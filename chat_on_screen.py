@@ -54,9 +54,10 @@ from pathlib import Path
 from typing import Any, Iterable
 
 DIRECTORY = "conduit-on-screen"
-# Conduit's TurnSurface places a chat can be on screen on (`windows`: Conduit
-# for desktop on a Windows PC, as for its turn surface).
-DEVICES = ("iphone", "ipad", "mac", "windows", "vision", "watch")
+# Conduit's TurnSurface places a chat can be on screen on (`windows` and
+# `linux`: Conduit for desktop on a Windows or Linux PC, as for its turn
+# surface).
+DEVICES = ("iphone", "ipad", "mac", "windows", "linux", "vision", "watch")
 MAX_HOLD_S = 600
 # A turn longer than this pushes even while held (see attended).
 MAX_TURN_S = 1800.0

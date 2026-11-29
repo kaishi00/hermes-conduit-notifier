@@ -173,10 +173,12 @@ def parse_browser(value: Any) -> Optional[dict]:
     if not isinstance(value, dict):
         raise ValueError("browser must be an object, or left out")
     url = value.get("url")
-    if (not isinstance(url, str) or not re.match(r"https?://\S+$", url, re.IGNORECASE)
+    # The whole value: an address with a line break after it isn't one (the turn's context is one line).
+    if (not isinstance(url, str) or not re.fullmatch(r"https?://\S+", url, re.IGNORECASE)
             or len(url) > MAX_BROWSER_URL_CHARS):
         raise ValueError("browser.url must be the page's http or https address")
-    return {"url": url.replace("[", "%5B").replace("]", "%5D"),
+    # What would end the line's brackets or its quoted title goes in as the address's own escapes.
+    return {"url": url.replace("[", "%5B").replace("]", "%5D").replace('"', "%22"),
             "title": _page_words(value.get("title"), MAX_BROWSER_TITLE_CHARS, "title"),
             "selection": _page_words(value.get("selection"), MAX_BROWSER_SELECTION_CHARS, "selection")}
 
@@ -234,9 +236,10 @@ def record(session: dict, report: Report, clock: Callable[[], float] = time.mono
              if digest in kept and digest != report.text_sha256} if isinstance(pages, dict) else {}
     if report.browser:
         pages[report.text_sha256] = dict(report.browser)
-    # One assignment each: the turn thread reads the whole map or the old one.
-    session[BROWSER_KEY] = pages
+    # One assignment each, the reports first: a turn that reads between the two takes its report
+    # without its page, never a page whose report it can't find (which would lose the report's line too).
     session[KEY] = kept
+    session[BROWSER_KEY] = pages
 
 
 def take(session: Any, message: Any, clock: Callable[[], float] = time.monotonic,
