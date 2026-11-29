@@ -178,6 +178,12 @@ test('the bare address says the relay is up', async () => {
   assert.equal(root.json.service, 'Conduit push relay');
   assert.equal(root.json.health, '/healthz');
   assert.equal(typeof root.json.version, 'string');
+  // A HEAD (curl -I, an uptime monitor) gets the same answer, without a body.
+  for (const path of ['/', '/healthz']) {
+    const head = await fetch(`http://127.0.0.1:${port}${path}`, { method: 'HEAD' });
+    assert.equal(head.status, 200, path);
+    assert.equal(await head.text(), '', path);
+  }
   // Only the address itself: anything else unknown is still a 404.
   assert.equal((await api(`http://127.0.0.1:${port}`, '/nothing-here')).status, 404);
 });

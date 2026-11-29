@@ -393,8 +393,8 @@ gateway-bound inactive records still require separately reviewed maintenance.
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/` | Says the relay is up (its version and where the health check is), for a person checking it in a browser |
-| GET | `/healthz` | Health check |
+| GET, HEAD | `/` | Says the relay is up (its version and where the health check is), for a person checking it in a browser |
+| GET, HEAD | `/healthz` | Health check |
 | GET | `/v1/meta` | The relay's version and capabilities, and with a phone's credential each paired gateway's plugin version and capabilities; a gateway's credential reads only the first two (0.21+), which the plugin checks before sending an event an older relay refuses |
 | POST | `/v1/token-challenges` | Push a one-time registration nonce to `device_token` (`bundle_id`, `environment` as for registering); 0.16+ |
 | POST | `/v1/installations` | Register a device; `token_proof` carries the pushed nonce (see "Registration proof") |
