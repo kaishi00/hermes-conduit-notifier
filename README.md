@@ -2481,7 +2481,10 @@ about sound files, since the answer is heard as well as read (0.156.0+).
   selected, quoted as a page's words (cut to 200 and 2,000 characters, with
   no bracket or double quote), and Hermes' tools for that browser:
   `desktop_preview`, `drive_preview` and `annotate_preview`, which Conduit
-  for desktop answers. A resend of the same words without the page drops it.
+  for desktop answers. The line tells the bot to use those before a browser
+  of its own on the host, loading them first when Hermes deferred them
+  (0.211.2+): a browser on the host can't see the user's page or their
+  sign-ins. A resend of the same words without the page drops it.
 - The report is kept on Hermes' in-memory record of that chat (up to 8, for
   15 minutes) and taken by the turn whose message has that hash, when the
   turn came from Conduit's socket. A message that steered or redirected a
