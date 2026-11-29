@@ -1316,6 +1316,8 @@ _DESKTOP_PROFILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 # A Markdown link to a chat in Conduit, whatever its words: group 1 the label,
 # group 2 the session id as written.
 _APP_LINK = re.compile(r"\[([^\]\n]*)\]\(conduit://session/([^)?\s]+)(?:\?[^)\s]*)?\)")
+# The profile a chat link names in its query ("?profile=nahida").
+_LINK_PROFILE = re.compile(r"[?&]profile=([^&)\s]+)")
 # A work link's label naming its workstream: "Open W3", "W3", "W3: Login bug".
 _LINK_REF = re.compile(r"\s*(?:Open\s+)?(W\d+)\b", re.IGNORECASE)
 # Desktop's reference the bot wrote after the link: after spaces, a dash, a
@@ -1348,8 +1350,11 @@ def mend_links(text: Any, home: Optional[Path] = None) -> Optional[str]:
                 # An id no chat of this bot's has, under a label naming one of its workstreams: the bot copied
                 # the link wrong (Furina's W32 link lost 16 characters from the middle of its id, 2026-11-29),
                 # so it opens nothing. The ref the label names is the workstream it meant.
+                # A link to another bot's chat (its profile in the query) is that bot's, never this one's W3.
                 named = _LINK_REF.match(match.group(1))
-                work = store.get(named.group(1)) if named else None
+                linked = _LINK_PROFILE.search(match.group(0))
+                theirs = linked is not None and unquote(linked.group(1)) != profile
+                work = store.get(named.group(1)) if named and not theirs else None
         except (sqlite3.Error, OSError):
             return None
         if work is None or not work.session_id:
@@ -1364,8 +1369,13 @@ def mend_links(text: Any, home: Optional[Path] = None) -> Optional[str]:
         wrong = near is not None and near_id == written_id != work.session_id
         mended = link + (desktop + reference if desktop and not written else "")
         end = match.end()
-        if wrong:
-            end = near.start(1) + len(near_id)  # with what the bot put between them: the reference is written again
+        if wrong and desktop:
+            # Written again in its place, after what the bot put between them ("— @session:…", "(@session:…").
+            between = near.group(0)[:near.group(0).index("@session:")]
+            mended = link + (between or " ") + "@session:" + reference
+            end = near.start(1) + len(near_id)
+        elif wrong:
+            end = near.start(1) + len(near_id)
         if mended != text[match.start():end]:
             out.append(text[last:match.start()] + mended)
             last = end
@@ -2303,11 +2313,9 @@ def _send(home: Path, store: work_store.Store, broker: work_broker.Broker, work:
     text = str(args.get("text") or "").strip()
     if not text:
         return {"ok": False, "ref": work.ref, "error": "missing", "note": "Say what to send."}
-    retitled = _retitle(store, work, args.get("title"))
-    if isinstance(retitled, dict):
-        return retitled
-    if retitled:
-        work = retitled
+    title = _new_title(work, args.get("title"))
+    if isinstance(title, dict):
+        return title
     if work.status == "starting":
         # Its brief may not be in yet, and a reply mustn't land before it.
         return {"ok": False, "ref": work.ref, "error": "starting",
@@ -2348,24 +2356,28 @@ def _send(home: Path, store: work_store.Store, broker: work_broker.Broker, work:
                     own=own, said=text)
     if softened and sent.get("outcome") in ("steered", "queued"):
         sent["note"] += work_coord.ADDED_NOT_REDIRECTED
+    if title and sent.get("ok"):
+        # Only once it's sent: a refused send changes nothing, as its reply_to is put back.
+        store.update(work.ref, title=title)
+        sent["title"] = (store.get(work.ref) or work).title
+        sent["note"] = sent.get("note", "") + f" It's titled {sent['title']} now."
     return sent
 
 
-def _retitle(store: work_store.Store, work: work_store.Work, title: Any) -> Any:
-    """A workstream with the title work_send gave it, before what it sends:
-    a hand-off is titled from the user's first words ("well, i mean no.
+def _new_title(work: work_store.Work, title: Any) -> Any:
+    """The title work_send gives a workstream, set once it's sent: a
+    hand-off is titled from the user's first words ("well, i mean no.
     you're not", Furina's W32, 2026-11-29), which say nothing when the ask
-    answers something earlier in the chat. None when no title was given or
-    it's the same; a refusal's answer for the coordinator's own title."""
+    answers something earlier in the chat. "" when none was given or it's
+    the same; a refusal's answer for the coordinator's own title."""
     from . import session_titles
     title = " ".join(title.split()) if isinstance(title, str) else ""
     if not title or title == work.title:
-        return None
+        return ""
     if title.casefold() == session_titles.BOT_CHAT_TITLE.casefold():
         return {"ok": False, "ref": work.ref, "error": "title",
                 "note": "That's the coordinator's own title. Give the workstream a title of its own; nothing was sent."}
-    store.update(work.ref, title=title)
-    return store.get(work.ref) or work
+    return title
 
 
 def _with_unsent_brief(store: work_store.Store, work: work_store.Work, words: str) -> str:

@@ -13,6 +13,13 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.208.4 (2026-11-29)
+
+### Fixes
+
+- A bot's rename of a workstream stuck even when what it sent wasn't delivered. It now takes only with the message.
+- A link to another bot's workstream could be rewritten to this bot's workstream with the same number. It's left as written.
+
 ## 0.208.3 (2026-11-29)
 
 ### Fixes

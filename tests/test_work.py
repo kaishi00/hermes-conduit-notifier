@@ -1406,6 +1406,12 @@ def test_a_send_can_give_a_hand_off_a_title_that_says_what_it_does(on, hermes):
                                 "title": "  Chromium on the bot screen "})
     assert answer["ok"] and answer["title"] == "Chromium on the bot screen", answer
     assert on.get("W1").title == "Chromium on the bot screen"
+    # A refused send renames nothing.
+    hermes._sessions.clear()
+    on.update("W1", status="starting")
+    assert call("work_send", {"ref": "W1", "text": "More", "title": "Something else"})["error"] == "starting"
+    assert on.get("W1").title == "Chromium on the bot screen"
+    on.update("W1", status="running")
     # The coordinator's own title is refused, and nothing is sent.
     sent = len(hermes.calls)
     refused = call("work_send", {"ref": "W1", "text": "More", "title": "bot chat"})
@@ -6982,6 +6988,14 @@ def test_a_work_link_with_a_miscopied_id_opens_the_workstream_its_label_names(on
     # A label naming no workstream of this bot's, or another chat, stays as written.
     assert work.mend_links(f"[Open W99](conduit://session/{bad})") is None
     assert work.mend_links(f"[Old chat](conduit://session/{bad})") is None
+    # Another bot's W32 (its profile in the query) isn't this bot's W32; this bot's own profile named is mended.
+    assert work.mend_links(f"[Open W32](conduit://session/20261129_nahida_w32?profile=nahida)") is None
+    assert work.mend_links(f"[Open W32](conduit://session/{bad}?profile=default)") == canonical
+    # What the bot put between the link and its wrong reference stays.
+    link, _, reference = canonical.partition(" @session:")
+    if reference:
+        assert work.mend_links(f"[Open W32](conduit://session/{bad}) — @session:{bad}.") == f"{link} — @session:{reference}."
+        assert work.mend_links(f"see [Open W32](conduit://session/{bad}) (@session:{bad})") == f"see {link} (@session:{reference})"
 
 
 def test_a_room_reply_is_mended_and_then_scrubbed(on, hermes, monkeypatch):
