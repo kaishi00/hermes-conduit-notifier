@@ -16,7 +16,7 @@ from typing import Any, Iterator
 
 from hermes_constants import get_hermes_home
 
-from . import (bot_chat_adopt, call_tool, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, cron_bot_chat, cron_runs,
+from . import (bot_chat_adopt, bot_chat_desktop, call_tool, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, cron_bot_chat, cron_runs,
                desktop_selected, forks, health_tool, helper_holds, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notify_tool, pc_control_tool, phone_tool, present_tool, profile_copies, pulse,
                quiet_turns, reactions, reply_sources, reply_speed, review_notices,
@@ -143,6 +143,10 @@ def register(ctx: Any) -> None:
     # predictions) shares the chat's session id: its turn is never the
     # chat's (forks).
     forks.install()
+    # A Bot Chat the gateway carried over as a terminal chat opens as a
+    # desktop chat, so it has the desktop's tools like every chat Conduit
+    # makes: the shared browser works in it (bot_chat_desktop).
+    bot_chat_desktop.install()
     # Hermes' memory provider discovery never parses this plugin's code,
     # which made each dashboard plugins hub build take seconds, minutes on a
     # phone (memory_scan, hermes-conduit#1931).
@@ -996,6 +1000,7 @@ def _unload() -> None:
     room_rules.forget()
     review_notices.uninstall()
     forks.uninstall()
+    bot_chat_desktop.uninstall()
     memory_scan.uninstall()
     deadline = time.monotonic() + 1.0
     live_activity.reporter.stop(timeout=max(0.0, deadline - time.monotonic()))
@@ -2107,7 +2112,7 @@ def _turn_surface_note(platform: Any, message: Any, session_id: str = "") -> str
         from_conduit = _turn_source(platform, session_id) == "conduit"
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         from_conduit = False
-    line = turn_surface.note(from_conduit, message, transport, session_id=session_id)
+    line = turn_surface.note(from_conduit, message, transport, session_id=session_id, platform=platform)
     if line is None:
         return None
     # The phone's state goes only with a turn Conduit sent, when the user
