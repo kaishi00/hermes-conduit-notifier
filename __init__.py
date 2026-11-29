@@ -377,7 +377,7 @@ def _pre_tool_call(**kwargs: Any) -> dict[str, str] | None:
         title_label="input.needed",
         session_title=wait or _session_title(kwargs.get("session_id")),
         body=clarification_text(kwargs.get("args")),
-        place="" if wait else push_place.place(_text(kwargs.get("session_id"))),
+        place="" if wait else push_place.place(_text(kwargs.get("session_id")), turn_id=kwargs.get("turn_id")),
     ))
     if queued:
         # Its push went: the Bot Chat's answer to the wait needs none (notifier issue 908).
@@ -1182,6 +1182,8 @@ def _on_session_end(**kwargs: Any) -> None:
     _drop_unnamed_end(session_id)
     routing = _lead_routing(kwargs.get("turn_id"), end=True)
     _waits_only_turn(kwargs.get("turn_id"), end=True)
+    # The work a failed answer to a work update was about, read before its note is dropped.
+    work = work_tool.update_place(session_id, kwargs.get("turn_id"))
     _quietly(work_tool.forget_update_turn, kwargs.get("turn_id"))
     # A workstream's turn is settled with its reply, or as failed, and its
     # coordinator told (work_tool); a failed one sends no push of its own.
@@ -1263,7 +1265,7 @@ def _on_session_end(**kwargs: Any) -> None:
         session_title=room_title or _session_title(session_id),
         room={"id": room[0]} if room else None,
         slot=slot,
-        place="" if room else push_place.place(session_id, task_id=kwargs.get("task_id"), turn_id=kwargs.get("turn_id")),
+        place="" if room else push_place.place(session_id, task_id=kwargs.get("task_id"), work=work),
     )
     if calls.turn_ended(session_id, "failed", profile=_current_profile(), fallback=failed):
         return
@@ -1346,7 +1348,7 @@ def _pre_approval_request(**kwargs: Any) -> None:
         session_title=named or _session_title(session_id),
         room={"id": room[0]} if room else None,
         # A workstream's ref already says where it is.
-        place="" if named else push_place.place(wait_session),
+        place="" if named else push_place.place(wait_session, turn_id=turn_id),
         # No description: the phone writes the generic line in its language.
         body=description,
         # Attach the structured card so Conduit can render an answerable

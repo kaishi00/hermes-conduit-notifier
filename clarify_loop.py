@@ -160,7 +160,7 @@ def middleware(is_child_session: Callable[[str], bool] | None = None, **kwargs: 
         title_label="input.needed",
         session_title=wait or chat_title(session_id),
         # Where the chat lives (push_place); a workstream's ref says it already.
-        place="" if wait else push_place.place(session_id),
+        place="" if wait else push_place.place(session_id, turn_id=kwargs.get("turn_id")),
         body=question,
         decision=clarify_decision(
             request_id=request_id,

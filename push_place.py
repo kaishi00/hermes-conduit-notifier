@@ -28,13 +28,15 @@ logger = logging.getLogger(__name__)
 MAX_CHARS = 60
 
 
-def place(session_id: Any, *, task_id: Any = None, turn_id: Any = None, job: Optional[str] = None) -> str:
+def place(session_id: Any, *, task_id: Any = None, turn_id: Any = None, job: Optional[str] = None,
+          work: Optional[str] = None) -> str:
     """The place of a push about ``session_id``'s turn: its scheduled job's
     name, else the work a Bot Chat's answer reports on (``turn_id``, noted by
-    work_tool.note_update_turn), else its project's name; "" when none."""
+    work_tool.note_update_turn, or ``work`` when it was read before the note
+    was dropped), else its project's name; "" when none."""
     try:
         found = (job_name(job or cron_runs.job_id(session_id, task_id))
-                 or work_tool.update_place(session_id, turn_id)
+                 or (work if work is not None else work_tool.update_place(session_id, turn_id))
                  or project_name(session_id))
     except Exception:  # noqa: BLE001 — a push never fails on its place
         logger.debug("conduit_push: couldn't work out a push's place", exc_info=True)
