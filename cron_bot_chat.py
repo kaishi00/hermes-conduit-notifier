@@ -329,6 +329,8 @@ def _push_note(job: dict, chat: str, name: str, report: str, key: str, for_failu
             title_label="turn.failed" if for_failure else "response.ready",
             body=plain_text(report),
             slot=f"cron:{load}:{job.get('id', '?')}",
+            # The job it comes from, over the Bot Chat's title (push_place).
+            place=name,
         ))
     except Exception:  # noqa: BLE001 — a push must never break the delivery
         logger.debug("conduit_push: cron note push failed", exc_info=True)

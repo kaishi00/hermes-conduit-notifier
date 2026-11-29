@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.211.0 (2026-11-29)
+
+### New and improved
+
+- Notifications say where they come from: the project a chat is in, the scheduled job a run belongs to, or the workstream a bot's update is about, beside the chat's name.
+
 ## 0.210.0 (2026-11-29)
 
 ### New and improved

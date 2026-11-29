@@ -22,7 +22,8 @@ from . import (bot_chat_adopt, call_tool, call_watches, calls, chat_done_tool, c
                quiet_turns, reactions, reply_sources, reply_speed, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
                room_memory, room_planner, room_posts, room_rules, room_tool,
-               room_wakeups, screen_lock, session_titles, settings_tool, show_tool, turn_surface, voice_archive, work_tool)
+               push_place, room_wakeups, screen_lock, session_titles, settings_tool, show_tool, turn_surface, voice_archive,
+               work_tool)
 from .session_titles import bot_name as _bot_name, title as _session_title, titled as _titled
 from .client import enqueue
 from .present_store import PresentStore
@@ -376,6 +377,7 @@ def _pre_tool_call(**kwargs: Any) -> dict[str, str] | None:
         title_label="input.needed",
         session_title=wait or _session_title(kwargs.get("session_id")),
         body=clarification_text(kwargs.get("args")),
+        place="" if wait else push_place.place(_text(kwargs.get("session_id"))),
     ))
     if queued:
         # Its push went: the Bot Chat's answer to the wait needs none (notifier issue 908).
@@ -717,10 +719,15 @@ def _post_llm_call(**kwargs: Any) -> None:
     # Conduit for desktop notifies from the gateway's own events: it reads
     # this decision, so a reply the phone hears nothing about stays quiet
     # there too (quiet_turns.py).
-    _note_quiet_turn(session_id, quiet)
     # A turn in a room this Hermes hosts opens the room, under its name.
     room = None if quiet or pulse_turn else _home_room(session_id)
     chat_title = "" if quiet or pulse_turn else (room and room[1]) or _session_title(session_id)
+    # Where the chat lives (its job, the work a Bot Chat's answer is about, its
+    # project): a room's name already says it.
+    where = "" if quiet or pulse_turn or room else push_place.place(
+        session_id, task_id=kwargs.get("task_id"), turn_id=kwargs.get("turn_id"))
+    # The desktop reads the place with the decision, for its own notification.
+    _note_quiet_turn(session_id, quiet, where)
     # Worked out whether or not a push goes: it learns which job a run's
     # chat belongs to, for a background task that reports later.
     slot = _slot(session_id, kwargs.get("task_id"), headline.key if headline and not pulse_turn else "",
@@ -749,6 +756,7 @@ def _post_llm_call(**kwargs: Any) -> None:
         private=copy.get("private") is True,
         room={"id": room[0]} if room else None,
         slot=slot,
+        place=where,
     )
     # A quick reply in a chat Hermes Desktop has selected: the user most
     # likely watched it arrive there (#87); so did one in a chat Conduit has
@@ -1033,14 +1041,14 @@ def _conduit_watched(session_id: str, started: float | None) -> bool:
         return False
 
 
-def _note_quiet_turn(session_id: str, quiet: bool) -> None:
+def _note_quiet_turn(session_id: str, quiet: bool, place: str = "") -> None:
     """Keeps this reply's push decision for Conduit for desktop
-    (quiet_turns.py); a store that can't be written lets its notification
-    through."""
+    (quiet_turns.py), with the chat's place (push_place) for its title; a
+    store that can't be written lets its notification through."""
     if not session_id:
         return
     try:
-        quiet_turns.QuietTurnStore(get_hermes_home()).note(session_id, quiet)
+        quiet_turns.QuietTurnStore(get_hermes_home()).note(session_id, quiet, place)
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         logger.debug("conduit_push: couldn't keep the reply's push decision", exc_info=True)
 
@@ -1174,6 +1182,7 @@ def _on_session_end(**kwargs: Any) -> None:
     _drop_unnamed_end(session_id)
     routing = _lead_routing(kwargs.get("turn_id"), end=True)
     _waits_only_turn(kwargs.get("turn_id"), end=True)
+    _quietly(work_tool.forget_update_turn, kwargs.get("turn_id"))
     # A workstream's turn is settled with its reply, or as failed, and its
     # coordinator told (work_tool); a failed one sends no push of its own.
     workstream = _work_turn_finished(session_id, kwargs)
@@ -1254,6 +1263,7 @@ def _on_session_end(**kwargs: Any) -> None:
         session_title=room_title or _session_title(session_id),
         room={"id": room[0]} if room else None,
         slot=slot,
+        place="" if room else push_place.place(session_id, task_id=kwargs.get("task_id"), turn_id=kwargs.get("turn_id")),
     )
     if calls.turn_ended(session_id, "failed", profile=_current_profile(), fallback=failed):
         return
@@ -1335,6 +1345,8 @@ def _pre_approval_request(**kwargs: Any) -> None:
         title_label="approval.needed",
         session_title=named or _session_title(session_id),
         room={"id": room[0]} if room else None,
+        # A workstream's ref already says where it is.
+        place="" if named else push_place.place(wait_session),
         # No description: the phone writes the generic line in its language.
         body=description,
         # Attach the structured card so Conduit can render an answerable
@@ -1541,6 +1553,7 @@ def _notify_background_task(parent: str, child: str, kwargs: dict[str, Any]) -> 
         body=summary or ("" if finished else f"A delegated task {status}."),
         room={"id": room[0]} if room else None,
         slot=slot,
+        place="" if room else push_place.place(parent, job=job or None),
     ))
 
 
@@ -1615,6 +1628,8 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         _quietly(work_tool.note_turn_ask, session_id, kwargs.get("turn_id"), kwargs.get("user_message"))
         # A work update of waits only, whose answer sends no push (notifier issue 908).
         _quietly(work_tool.note_wait_wake, session_id, kwargs.get("turn_id"), kwargs.get("user_message"))
+        # Which work a work update is about, for its answer's push to say (push_place).
+        _quietly(work_tool.note_update_turn, session_id, kwargs.get("turn_id"), kwargs.get("user_message"))
         _start_parent_turn(session_id, kwargs.get("turn_id"))
         _drop_unnamed_end(session_id)
         if not forks.inside():

@@ -213,9 +213,30 @@ test('Chat names titles a push with its chat, never with Hermes\' words (#1415)'
   assert.equal(approval.payload.aps.alert.title, 'Approval needed · Pesquisa de Skills');
   const prompt = notificationFor(validateEvent({ type: 'approval.needed', event_id: 'appr:22345679', title: 'rm -rf build' }), names);
   assert.equal(prompt.payload.aps.alert.title, 'Approval needed', 'a title with no chat title behind it stays generic');
-  const generic = notificationFor(validateEvent({ ...base, type: 'response.ready', title: 'Pesquisa de Skills' }), normalizePreferences({}));
-  assert.equal(generic.payload.aps.alert.title, 'Response ready', 'off by default');
+  const unpicked = notificationFor(validateEvent({ ...base, type: 'response.ready', title: 'Pesquisa de Skills' }), normalizePreferences({}));
+  assert.equal(unpicked.payload.aps.alert.title, 'Pesquisa de Skills', 'on by default (Eric, 2026-11-29)');
+  const generic = notificationFor(validateEvent({ ...base, type: 'response.ready', title: 'Pesquisa de Skills' }),
+    normalizePreferences({ show_chat_names: false }));
+  assert.equal(generic.payload.aps.alert.title, 'Response ready', 'Generic when picked');
   assert.equal(normalizePreferences({ show_chat_names: true }).show_chat_names, true, 'stored with the other preferences');
+});
+
+test('A push says where its chat lives: its job, workstream or project', () => {
+  const names = { show_previews: false, show_chat_names: true, completion_sound: false };
+  const previews = { show_previews: true, show_chat_names: true, completion_sound: false };
+  const base = { event_id: 'ready:32345678', session_id: 'sess-1', profile: 'kaleb', profile_name: 'Kaleb' };
+  const title = (extra, preferences = names) => notificationFor(validateEvent({ ...base, type: 'response.ready', ...extra }), preferences).payload.aps.alert;
+  assert.equal(title({ session_title: 'Fix the login bug', place: 'Conduit' }).title, 'Conduit · Fix the login bug');
+  assert.equal(title({ place: 'Daily digest' }).title, 'Daily digest', 'a run with no title yet is its job');
+  assert.equal(title({ session_title: 'Daily digest · Nov 29 08:00', place: 'Daily digest' }).title, 'Daily digest · Nov 29 08:00');
+  assert.equal(title({ session_title: 'Kaleb', place: 'W3 · Fix the export' }).title, 'W3 · Fix the export', 'a Bot Chat names its work');
+  const approval = notificationFor(validateEvent({ ...base, type: 'approval.needed', session_title: 'Deploy', place: 'Conduit' }), names);
+  assert.equal(approval.payload.aps.alert.title, 'Approval needed · Conduit · Deploy');
+  const full = title({ title: 'Fix the login bug', body: 'Done.', session_title: 'Fix the login bug', place: 'Conduit' }, previews);
+  assert.equal(full.subtitle, 'Conduit · Kaleb', 'Full previews keeps the plugin\'s title and says the place under it');
+  assert.equal(title({ session_title: 'Trip' }).title, 'Trip', 'no place: as before');
+  const call = validateEvent({ type: 'call.requested', event_id: 'call:32345678', place: 'Conduit' });
+  assert.equal('place' in call, false, 'only a chat turn\'s pushes carry it');
 });
 
 test('Full previews names the profile in the subtitle (#1415)', () => {

@@ -134,6 +134,8 @@ const ROOM_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 // A turn's reply, failure, background task or approval in a group room its
 // host hosts carries the room's id, which opens the room (hermes-conduit#2064).
 const ROOM_REPLY_TYPES = new Set(['response.ready', 'turn.failed', 'background_task.finished', 'approval.needed']);
+// The pushes about a chat's turn, which can say where the chat lives (place).
+const PLACE_TYPES = new Set(['response.ready', 'turn.failed', 'background_task.finished', 'approval.needed', 'input.needed']);
 // A location request is only worth answering right away.
 const LOCATION_PUSH_TTL_S = 60;
 // Locate and maps lookups (conduit_maps) share it; the plugin keeps tighter budgets per kind.
@@ -1156,7 +1158,7 @@ function notificationFor(event, preferences, gateway = undefined) {
   // of Hermes' words, and never the plugin's own title, which may quote a
   // tool's prompt.
   const title = preferences.show_previews && event.title ? event.title
-    : preferences.show_chat_names && event.sessionTitle ? chatNamesTitle(generic.title, event)
+    : preferences.show_chat_names && chatTitle(event) ? chatNamesTitle(generic.title, event)
       : generic.title;
   // Keep previews private by default, while still making notifications from
   // different profiles and sessions distinguishable in Notification Center.
@@ -1166,7 +1168,10 @@ function notificationFor(event, preferences, gateway = undefined) {
   // A call's title names its bot ("Cortana wants to talk", issue 2540); an
   // older plugin's "Hermes wants to talk" keeps the subtitle.
   const callNamesBot = event.type === 'call.requested' && String(title).startsWith(`${profileName(event)} `);
-  const subtitle = preferences.show_previews && event.body && !callNamesBot ? profileLine(event, title) : '';
+  // The chat's place (its job, workstream or project) leads it, unless the
+  // title already says it, as Conduit's own copy does.
+  const subtitle = preferences.show_previews && event.body && !callNamesBot
+    ? [placeLine(event, title), profileLine(event, title)].filter(Boolean).join(' · ') : '';
   const completion = event.type === 'response.ready' || event.type === 'background_task.finished';
   // Approval, clarify and call pushes wait on the user, so they chime by
   // default: `!== false` keeps installations whose stored preferences predate
@@ -1551,7 +1556,27 @@ function notificationContext(message, event, named = false) {
 }
 
 function chatNamesTitle(genericTitle, event) {
-  return event.type === 'response.ready' ? event.sessionTitle : `${genericTitle} · ${event.sessionTitle}`;
+  return event.type === 'response.ready' ? chatTitle(event) : `${genericTitle} · ${chatTitle(event)}`;
+}
+
+// The chat's title with where it lives (`place`: its scheduled job, the work
+// a Bot Chat's answer is about, its project), as Conduit's
+// NotificationCopy.chatTitle writes it: "Conduit · Fix the login bug"; the
+// place alone for a chat titled only by its bot or with no title yet, and
+// the chat's title alone when it already starts with the place (a run
+// Hermes titled "Daily digest · Nov 29 08:00").
+function chatTitle(event) {
+  const chat = String(event.sessionTitle || '').trim();
+  const place = String(event.place || '').trim();
+  if (!place) return chat;
+  if (!chat || chat.toLowerCase() === profileName(event).toLowerCase()) return place;
+  return chat.toLowerCase().startsWith(place.toLowerCase()) ? chat : `${place} · ${chat}`;
+}
+
+// The place for a Full previews subtitle: nothing when the title says it.
+function placeLine(event, title) {
+  const place = String(event.place || '').trim();
+  return place && !String(title || '').toLowerCase().includes(place.toLowerCase()) ? place : '';
 }
 
 // Which profile a push came from, as Conduit's NotificationCopy.profileLine
@@ -1659,6 +1684,8 @@ function validateEvent(body) {
     profileName: cleanText(body.profile_name, 64),
     // The chat's title, for Chat names (#1415).
     sessionTitle: cleanText(body.session_title, 120),
+    // Where the chat lives (the plugin's push_place), for Chat names too.
+    ...(PLACE_TYPES.has(body.type) && cleanText(body.place, 60) ? { place: cleanText(body.place, 60) } : {}),
     gateway: cleanIdentifier(body.gateway, 80),
     pluginVersion: cleanIdentifier(body.plugin_version, 40),
     pluginCapabilities: validCapabilities(body.plugin_capabilities),

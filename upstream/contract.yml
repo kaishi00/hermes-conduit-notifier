@@ -23,6 +23,8 @@ watch_paths:
   - hermes_cli/profiles*.py
   # chat_tasks.py reads the boards through hermes_cli.kanban_db (list_boards, kanban_db_path) and each board's tasks table.
   - hermes_cli/kanban_db*.py
+  # push_place.py names a chat's project on its push (hermes_cli.projects_db.connect_closing, project_for_path).
+  - hermes_cli/projects_db*.py
   - hermes_cli/dashboard_auth/
   # capabilities.sign_in_ends_on_restart mirrors the basic provider's signing-secret rule.
   - plugins/dashboard_auth/basic/
@@ -97,6 +99,13 @@ keywords: [websocket, profile, plugin_api, isolation, consent, refused, ticket, 
 # What each integration point feeds in Conduit, for whoever reads an alert.
 # Feature map entries are in hermes-conduit docs/FEATURE_MAP.md.
 notes:
+  push place: >-
+    push_place.py says where a push's chat lives, for the line Conduit puts in its title: a cron run's job
+    name (cron.jobs.get_job(job)["name"]), else the chat's project, from the session row's cwd and
+    git_repo_root and the profile's projects.db (hermes_cli.projects_db.connect_closing and project_for_path,
+    only when the file is there), else the git root's folder name, as the project tree's automatic projects
+    label it (feature map: "Notifications"). A change to those names or the row's columns leaves pushes
+    without a project, never without the push.
   shared browser: >-
     Nothing in the plugin: Conduit for desktop answers Hermes' own in-app browser tools. A chat Conduit
     creates (session.create source gui) is offered desktop_preview, drive_preview and annotate_preview
@@ -578,7 +587,7 @@ imports:
   gateway.warning_notifications:
     required: ["warning_notifications_enabled"]
   hermes_cli:
-    optional: ["__version__", "_launchers", "active_sessions", "config", "kanban_db", "lifecycle", "plugin_catalog", "providers", "web_server_config"]
+    optional: ["__version__", "_launchers", "active_sessions", "config", "kanban_db", "lifecycle", "plugin_catalog", "projects_db", "providers", "web_server_config"]
   hermes_cli._launchers:
     optional: ["runtime_command"]
   hermes_cli.active_sessions:

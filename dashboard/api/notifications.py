@@ -381,7 +381,8 @@ def _quiet_turns() -> Any:
 def quiet_turn(session_ids: list) -> Dict[str, Any]:
     """The newest reply decision for the chat ``session_ids`` names, through
     the sessions a compaction carried it through: ``{"turn": {"session_id",
-    "quiet", "age_s"}}``, or ``{"turn": None}`` when none was kept."""
+    "quiet", "age_s", "place"?}}`` (``place``: the chat's job, work or
+    project, push_place), or ``{"turn": None}`` when none was kept."""
     module = _quiet_turns()
     try:
         ids = module.parse_ids(session_ids)

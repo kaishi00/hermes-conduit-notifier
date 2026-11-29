@@ -111,6 +111,7 @@ def push_event(
     level: str | None = None,
     private: bool = False,
     slot: str = "",
+    place: str = "",
 ) -> dict[str, Any]:
     event: dict[str, Any] = {
         "event_id": identifier,
@@ -146,6 +147,11 @@ def push_event(
     chat_title = _clean(session_title, 120) if isinstance(session_title, str) else ""
     if chat_title:
         event["session_title"] = chat_title
+    # Where the chat lives (push_place): its scheduled job, the work a Bot
+    # Chat's answer reports on, or its project. Content, like the chat's title.
+    where = _clean(place, 60) if isinstance(place, str) and kind in PLACE_KINDS else ""
+    if where:
+        event["place"] = where
     # The title Hermes wrote for a reply's push (conduit_notify, #1415):
     # its own words, so Conduit shows it only with Full previews.
     written = _shown_clean(headline, 60) if isinstance(headline, str) and kind == "response.ready" else ""
@@ -223,6 +229,9 @@ def push_event(
         event["slot"] = slot_token(slot)
     return event
 
+
+# The pushes about a chat's turn, which can say where the chat lives (push_place).
+PLACE_KINDS = ("response.ready", "turn.failed", "background_task.finished", "approval.needed", "input.needed")
 
 # The pushes that report how a turn or a task ended; the phone keeps one of
 # them per chat, or per slot (relay COMPLETION_TYPES).
