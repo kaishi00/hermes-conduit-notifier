@@ -82,6 +82,12 @@ def test_a_windows_pc_holds_a_chat_beside_the_phone(tmp_path):
     assert on_screen.on_screen(tmp_path, "s-1", now=1001.0), "the PC still has it on screen"
 
 
+def test_a_linux_pc_holds_a_chat_as_its_turn_surface_names_it(tmp_path):
+    assert on_screen.parse({"device": "linux", "session_ids": ["s-1"], "hold_s": 90})[0] == "linux"
+    assert on_screen.hold(tmp_path, "linux", ["s-1"], 90, now=1000.0) is True
+    assert on_screen.on_screen(tmp_path, "s-1", now=1001.0)
+
+
 def test_a_new_hold_replaces_the_devices_last_chat(tmp_path):
     on_screen.hold(tmp_path, "ipad", ["s-1"], 90, now=1000.0)
     on_screen.hold(tmp_path, "ipad", ["s-2"], 90, now=1005.0)

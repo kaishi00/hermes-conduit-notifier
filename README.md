@@ -2360,7 +2360,7 @@ questions, failed turns and calls. There is nothing to set up.
 - After the turn ends the last hold runs out on its own, so the reply's own
   hooks still see it. Leaving the chat or the app sends `"hold_s": 0`, and
   the next reply there pushes as before.
-- Each device kind (`iphone`, `ipad`, `mac`, `vision`, `watch`, `windows`)
+- Each device kind (`iphone`, `ipad`, `mac`, `vision`, `watch`, `windows`, `linux`)
   keeps its own file in `<hermes home>/conduit-on-screen/` (private to the user), so one
   device leaving never ends another's hold (two devices of the same kind
   share a file, and the later report wins). A turn longer than 30 minutes
@@ -2451,7 +2451,7 @@ or said it to CarPlay while driving. Just before Conduit sends a message it
 tells the plugin the surface and how the message was entered, and that
 message's turn gets one line of context, for example
 `[Conduit: this message came from CarPlay in the user's car, spoken. They are likely driving: …]`.
-A message typed on an iPhone, iPad, Mac, Vision Pro or Windows PC adds that several
+A message typed on an iPhone, iPad, Mac, Vision Pro, Windows PC or Linux PC adds that several
 details only the user can give go in one clarify call with open questions,
 which Conduit shows as a form they may leave partly blank (0.82+). A spoken
 message adds that the answer is heard: Hermes says it in words, not with
@@ -2465,12 +2465,23 @@ about sound files, since the answer is heard as well as read (0.156.0+).
   answers `{"ok": true, "recorded": true}`. `text_sha256` is the SHA-256 of
   the UTF-8 text Conduit sends in `prompt.submit`. Surfaces: `iphone`,
   `ipad`, `mac`, `windows` (Conduit for desktop on a Windows PC, 0.182.0+;
-  capability `turn-surface-windows`; on a Mac it says `mac`), `vision`, `watch`, `carplay`, `siri`, and `widget` for a
+  capability `turn-surface-windows`; on a Mac it says `mac`), `linux` (Conduit
+  for desktop on a Linux PC, 0.210.0+; capability `turn-surface-linux`),
+  `vision`, `watch`, `carplay`, `siri`, and `widget` for a
   widget's button such as the Pulse widget's Do it (0.164.12+; an older
   plugin refuses it, and that turn has no line); `input` is `typed` or
   `spoken`, or left out when unknown (a Shortcut, a widget). `"heard": true` on a
   typed message says Conduit will read its reply aloud (0.156.0+; a plugin
   before it ignores the key). Capability `turn-surface`.
+- `"browser": {"url": "https://…", "title": "…", "selection": "…"}` on the
+  report is the page Conduit for desktop's shared browser shows beside the
+  chat, sent when that page goes with the message (0.210.0+, capability
+  `turn-surface-browser`; a plugin before it ignores the key). That turn gets
+  a second line with the page's address, its title and the text the user
+  selected, quoted as a page's words (cut to 200 and 2,000 characters, with
+  no bracket or double quote), and Hermes' tools for that browser:
+  `desktop_preview`, `drive_preview` and `annotate_preview`, which Conduit
+  for desktop answers. A resend of the same words without the page drops it.
 - The report is kept on Hermes' in-memory record of that chat (up to 8, for
   15 minutes) and taken by the turn whose message has that hash, when the
   turn came from Conduit's socket. A message that steered or redirected a

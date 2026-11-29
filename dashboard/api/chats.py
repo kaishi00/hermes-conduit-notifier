@@ -217,7 +217,10 @@ if "hermes_cli.web_server" in sys.modules:
 # the chat, so it needs the gateway in this process, like the Desktop views;
 # without it the answer says nothing was kept and the turn has no line.
 
-TURN_SURFACE_MAX_BODY_BYTES = 1024
+# A report with the shared browser's page carries its address, title and the user's selection
+# (turn_surface.py's caps: about 4,300 characters), each of which a client may send as a
+# six-byte \uXXXX escape.
+TURN_SURFACE_MAX_BODY_BYTES = 32 * 1024
 _turn_surface_module: Any = None
 _turn_surface_lock = threading.Lock()
 

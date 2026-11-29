@@ -58,8 +58,9 @@ class _FakeModel(BaseHTTPRequestHandler):
     """An OpenAI-compatible model that streams WORDS words, one every WORD_DELAY_S.
 
     A user message with RUN in it gets a terminal call that needs approval,
-    and one with ASK a clarify question, so a turn waits on a prompt. The
-    reply reports its usage, so a model switch has a context to guard.
+    and one with ASK a clarify question, so a turn waits on a prompt; one that
+    starts ``CALL <tool> <JSON>`` gets that tool call. The reply reports its
+    usage, so a model switch has a context to guard.
     """
 
     # Every request's model and messages, for what a turn was told.
@@ -114,8 +115,15 @@ class _FakeModel(BaseHTTPRequestHandler):
         messages = request.get("messages") or []
         last = messages[-1] if messages else {}
         text = last.get("content") if isinstance(last.get("content"), str) else ""
-        if last.get("role") == "user" and ("RUN" in text or "ASK" in text):
-            if "ASK" in text:
+        if last.get("role") == "user" and ("RUN" in text or "ASK" in text or text.startswith("CALL ")):
+            if text.startswith("CALL "):
+                # "CALL <tool> <JSON arguments>": that tool call, for a tool the test answers itself.
+                # Only the JSON is the arguments: a turn's notes may follow it in the message.
+                _, name, rest = text.split(" ", 2)
+                arguments = json.dumps(json.JSONDecoder().raw_decode(rest.lstrip())[0])
+                call = {"index": 0, "id": "call_1", "type": "function",
+                        "function": {"name": name, "arguments": arguments}}
+            elif "ASK" in text:
                 arguments = {"questions": [{"question": "Which one?", "choices": ["a", "b"]}]}
                 call = {"index": 0, "id": "call_1", "type": "function",
                         "function": {"name": "clarify", "arguments": json.dumps(arguments)}}
@@ -198,6 +206,8 @@ class ConduitSocket:
         self._next = 0
         self._event_seen = asyncio.Event()
         self.closed: Optional[str] = None
+        # Hermes' own requests to this socket (a method and an "srq-" id), for answer().
+        self.asked: List[Dict[str, Any]] = []
 
     async def read(self) -> None:
         from websockets.exceptions import ConnectionClosed
@@ -242,6 +252,27 @@ class ConduitSocket:
                 self.ready.set()
             self.events.append(params)
             self._event_seen.set()
+        elif isinstance(frame.get("id"), str) and frame.get("method"):
+            self.asked.append(frame)
+            self._event_seen.set()
+
+    async def request(self, method: str, timeout: float = 60) -> Dict[str, Any]:
+        """Hermes' next ``method`` request to this socket, taken off the list."""
+        deadline = time.monotonic() + timeout
+        while True:
+            self._event_seen.clear()
+            for frame in self.asked:
+                if frame.get("method") == method:
+                    self.asked.remove(frame)
+                    return frame
+            assert self.closed is None, f"no {method} request before {self.closed}"
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, f"no {method} request; asked {[f.get('method') for f in self.asked]}"
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._event_seen.wait(), remaining)
+
+    async def answer(self, frame: Dict[str, Any], result: Dict[str, Any]) -> None:
+        await self.ws.send(json.dumps({"jsonrpc": "2.0", "id": frame["id"], "result": result}))
 
     async def call(self, method: str, params: Dict[str, Any]) -> Dict[str, Any]:
         """The whole answer frame: ``result`` or ``error``."""
