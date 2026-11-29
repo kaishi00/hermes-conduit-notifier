@@ -50,6 +50,11 @@ ROUTE_CAPABILITIES = (
     "turn-surface-discard",
     # POST /turn-surface takes `windows`: Conduit for desktop on a Windows PC.
     "turn-surface-windows",
+    # POST /turn-surface takes `linux`: Conduit for desktop on a Linux PC.
+    "turn-surface-linux",
+    # POST /turn-surface takes `browser`: the page Conduit for desktop's shared
+    # browser shows beside the chat, for that message's turn.
+    "turn-surface-browser",
     # POST /sessions/history-page: Hermes' page of a chat's rows, the ones
     # Conduit holds sent as their fingerprints.
     "history-page",

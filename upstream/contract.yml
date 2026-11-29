@@ -78,6 +78,15 @@ watch_paths:
   - gateway/owner_identity.py
   # helper_holds.py wraps _emit_feasibility_notice and rewords its no-provider warning, loaded with importlib.
   - agent/conversation_compression.py
+  # Conduit for desktop's shared browser answers Hermes' in-app browser tools (desktop_preview,
+  # drive_preview, annotate_preview) on the chat's socket: upstream/test_shared_browser.py.
+  - tools/preview_tool.py
+  - tools/open_preview_tool.py
+  - tools/drive_preview_tool.py
+  - tools/annotate_preview_tool.py
+  - gateway/local_desktop_ui.py
+  - gateway/session_server_requests.py
+  - tui_gateway/contracts/server_requests.py
 
 # Words that make a changed hunk worth a closer look.
 keywords: [websocket, profile, plugin_api, isolation, consent, refused, ticket, session_token, x-hermes,
@@ -86,6 +95,16 @@ keywords: [websocket, profile, plugin_api, isolation, consent, refused, ticket, 
 # What each integration point feeds in Conduit, for whoever reads an alert.
 # Feature map entries are in hermes-conduit docs/FEATURE_MAP.md.
 notes:
+  shared browser: >-
+    Nothing in the plugin: Conduit for desktop answers Hermes' own in-app browser tools. A chat Conduit
+    creates (session.create source gui) is offered desktop_preview, drive_preview and annotate_preview
+    (deferred behind Tool Search). desktop_preview open/close reach Conduit as the events preview.open
+    {url, label} and preview.close {url}; a read, a click and a highlight reach it as the requests
+    preview.read {session_id, start, count} and preview.act {session_id, action, ref, selector, text, key,
+    submit, ...} with an "srq-" id, and what Conduit answers ({value: JSON text}) is the tool's result. A
+    change to the tools' parameters, the wire verbs (annotate add is "pin") or the request shapes breaks
+    the desktop's shared browser (feature map: "Shared browser"); upstream/test_shared_browser.py checks
+    each against a real gateway.
   password sign-in secret: >-
     dashboard/api/capabilities.py reports sign_in_ends_on_restart when Hermes' basic dashboard
     sign-in provider is registered (hermes_cli.dashboard_auth.registry.get_provider("basic"), asked

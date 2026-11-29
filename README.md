@@ -2465,12 +2465,23 @@ about sound files, since the answer is heard as well as read (0.156.0+).
   answers `{"ok": true, "recorded": true}`. `text_sha256` is the SHA-256 of
   the UTF-8 text Conduit sends in `prompt.submit`. Surfaces: `iphone`,
   `ipad`, `mac`, `windows` (Conduit for desktop on a Windows PC, 0.182.0+;
-  capability `turn-surface-windows`; on a Mac it says `mac`), `vision`, `watch`, `carplay`, `siri`, and `widget` for a
+  capability `turn-surface-windows`; on a Mac it says `mac`), `linux` (Conduit
+  for desktop on a Linux PC, 0.209.0+; capability `turn-surface-linux`),
+  `vision`, `watch`, `carplay`, `siri`, and `widget` for a
   widget's button such as the Pulse widget's Do it (0.164.12+; an older
   plugin refuses it, and that turn has no line); `input` is `typed` or
   `spoken`, or left out when unknown (a Shortcut, a widget). `"heard": true` on a
   typed message says Conduit will read its reply aloud (0.156.0+; a plugin
   before it ignores the key). Capability `turn-surface`.
+- `"browser": {"url": "https://…", "title": "…", "selection": "…"}` on the
+  report is the page Conduit for desktop's shared browser shows beside the
+  chat, sent when that page goes with the message (0.209.0+, capability
+  `turn-surface-browser`; a plugin before it ignores the key). That turn gets
+  a second line with the page's address, its title and the text the user
+  selected, quoted as a page's words (cut to 200 and 2,000 characters, with
+  no bracket or double quote), and Hermes' tools for that browser:
+  `desktop_preview`, `drive_preview` and `annotate_preview`, which Conduit
+  for desktop answers. A resend of the same words without the page drops it.
 - The report is kept on Hermes' in-memory record of that chat (up to 8, for
   15 minutes) and taken by the turn whose message has that hash, when the
   turn came from Conduit's socket. A message that steered or redirected a
