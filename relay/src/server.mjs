@@ -376,10 +376,11 @@ async function route(request, response) {
   // The bare address, which is what a person checks in a browser: it says
   // the relay is up, so a healthy relay doesn't read as down (a 404 there
   // did). Nothing about installations or gateways.
-  if (request.method === 'GET' && url.pathname === '/') {
+  // HEAD too, which `curl -I` and uptime monitors send.
+  if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/') {
     return sendJson(response, 200, { ok: true, service: 'Conduit push relay', version: RELAY_INFO.version, health: '/healthz' });
   }
-  if (request.method === 'GET' && url.pathname === '/healthz') {
+  if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/healthz') {
     // Still ok when writes fail: a restart would lose what only memory holds.
     return sendJson(response, 200, store.unsavedSince ? { ok: true, unsaved_since: store.unsavedSince } : { ok: true });
   }
