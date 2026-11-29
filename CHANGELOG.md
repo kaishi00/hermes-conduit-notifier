@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.209.0 (2026-11-29)
+
+### New and improved
+
+- The Plugins tab's catalog opens in a moment: the plugin builds it once and keeps it, sending only what Conduit shows, where Hermes rebuilt all 2,700 plugins on every open.
+
 ## 0.208.4 (2026-11-29)
 
 ### Fixes

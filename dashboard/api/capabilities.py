@@ -419,6 +419,9 @@ ROUTE_CAPABILITIES = (
     # backend's models, and a pick saved where that backend reads it, with
     # the env var overriding it named (Image and video generation models).
     "media-models",
+    # GET /plugin-catalog: the plugin catalog built once and kept, slimmed to
+    # the fields the apps read (hermes-conduit #3545).
+    "plugin-catalog",
 )
 
 
