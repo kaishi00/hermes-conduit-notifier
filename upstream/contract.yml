@@ -12,6 +12,8 @@ watch_paths:
   - hermes_cli/web_server*.py
   - hermes_cli/web_routers/
   - hermes_cli/plugins*.py
+  # plugin_catalog.py's live catalog cache path (dashboard/api/plugin_catalog.py's fingerprint).
+  - hermes_cli/plugin_catalog*.py
   - hermes_cli/lifecycle*.py
   - tools/plugin_guard*.py
   - tools/plugin_guard/
@@ -185,6 +187,15 @@ notes:
     Hermes' own pick writes image_gen.model alone, so an xAI pick never reached xAI; without the
     helpers the route answers 501 and Conduit falls back to Hermes' route
     (upstream/test_media_models.py).
+  plugin catalog: >-
+    dashboard/api/plugin_catalog.py builds GET /plugin-catalog the way Hermes' GET
+    /api/dashboard/plugins/catalog does (hermes_cli.plugins_cmd's _discover_all_plugins,
+    _get_enabled_set, _get_disabled_set, hermes_cli.web_server_dashboard._plugin_runtime_status,
+    hermes_cli.plugins_cmd_catalog.installed_catalog_state), keeps it until the installed plugins,
+    their install records or hermes_cli.plugin_catalog._live_cache_path() change, and sends only the
+    fields the apps read. Hermes re-reads its in-tree catalog once per request and once more per
+    adopted install record (about 2.2 s on .52, 2026-11-29); without the functions the route
+    answers 501 and the apps read Hermes' route (upstream/test_plugin_catalog.py).
   prediction fork lifecycle: >-
     dashboard/api/chats.py uses agent.background_review.release_cache_parity_fork
     when available to attribute prediction usage and release only fork clients
@@ -548,7 +559,7 @@ imports:
   gateway.warning_notifications:
     required: ["warning_notifications_enabled"]
   hermes_cli:
-    optional: ["__version__", "_launchers", "active_sessions", "config", "kanban_db", "lifecycle", "providers", "web_server_config"]
+    optional: ["__version__", "_launchers", "active_sessions", "config", "kanban_db", "lifecycle", "plugin_catalog", "providers", "web_server_config"]
   hermes_cli._launchers:
     optional: ["runtime_command"]
   hermes_cli.active_sessions:
@@ -583,6 +594,10 @@ imports:
   hermes_cli.plugins:
     required: ["invoke_hook"]
     optional: ["clear_thread_tool_whitelist", "set_thread_tool_whitelist"]
+  hermes_cli.plugins_cmd:
+    optional: ["_discover_all_plugins", "_get_disabled_set", "_get_enabled_set"]
+  hermes_cli.plugins_cmd_catalog:
+    optional: ["installed_catalog_state"]
   hermes_cli.profiles:
     required: ["get_profile_dir"]
     optional: ["get_active_profile_name", "list_profile_names"]
@@ -599,7 +614,7 @@ imports:
   hermes_cli.web_server_chat:
     optional: ["_ws_auth_ok", "_ws_request_is_allowed"]
   hermes_cli.web_server_dashboard:
-    optional: ["_plugin_api_request_refused"]
+    optional: ["_plugin_api_request_refused", "_plugin_runtime_status"]
   hermes_cli.web_server_files:
     optional: ["_agent_fs_path", "_managed_files_policy"]
   hermes_cli.web_server_profiles:
@@ -692,6 +707,8 @@ module_paths:
   - hermes_cli/model_switch
   - hermes_cli/models_validate
   - hermes_cli/plugins
+  - hermes_cli/plugins_cmd
+  - hermes_cli/plugins_cmd_catalog
   - hermes_cli/profiles
   - hermes_cli/providers
   - hermes_cli/tools_config
@@ -825,6 +842,7 @@ routes:
   - POST /phone/key
   - GET /phone/status
   - POST /phone/wipe
+  - GET /plugin-catalog
   - GET /predict
   - POST /predict
   - POST /present/exchange
