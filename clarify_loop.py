@@ -147,7 +147,7 @@ def middleware(is_child_session: Callable[[str], bool] | None = None, **kwargs: 
     )
 
     # A coordinated workstream's question is named by its ref (notifier issue 908).
-    from . import work_tool
+    from . import push_place, work_tool
 
     wait = work_tool.wait_title(session_id)
     push = push_event(
@@ -159,6 +159,8 @@ def middleware(is_child_session: Callable[[str], bool] | None = None, **kwargs: 
         title=f"Input needed · {wait}" if wait else titled("Input needed", session_id),
         title_label="input.needed",
         session_title=wait or chat_title(session_id),
+        # Where the chat lives (push_place); a workstream's ref says it already.
+        place="" if wait else push_place.place(session_id),
         body=question,
         decision=clarify_decision(
             request_id=request_id,

@@ -5424,6 +5424,62 @@ def waits_only_turn(turn_id: Any, *, end: bool = False) -> bool:
 
 
 
+# The workstreams each Bot Chat turn that answers a work update reports on,
+# by Hermes' turn id, for its push's place (push_place): newest last.
+_UPDATE_REF = re.compile(r"^- ([WA]\d{1,6})\b", re.MULTILINE)
+_update_turns: "OrderedDict[str, tuple[str, list[str]]]" = OrderedDict()
+_update_lock = threading.Lock()
+
+
+def note_update_turn(session_id: Any, turn_id: Any, user_message: Any) -> None:
+    """A Bot Chat turn starts (pre_llm_call): one whose message is a work
+    update keeps the refs its lines name, in order, for its push to say
+    which work it's about."""
+    if not isinstance(turn_id, str) or not turn_id or not isinstance(user_message, str):
+        return
+    if not user_message.startswith("Work update from "):
+        return
+    refs = list(dict.fromkeys(_UPDATE_REF.findall(user_message)))
+    if not refs:
+        return
+    with _update_lock:
+        _update_turns.pop(turn_id, None)
+        _update_turns[turn_id] = (str(session_id or ""), refs)
+        while len(_update_turns) > MAX_WAIT_LINES:
+            _update_turns.popitem(last=False)
+
+
+def update_place(session_id: Any, turn_id: Any) -> str:
+    """Which work a Bot Chat's answer to a work update is about, for its push:
+    one workstream by its ref and title ("W3 · Fix the export"), several by
+    their refs ("W3, W5"); "" for any other turn, or work this bot's registry
+    no longer has."""
+    if not isinstance(turn_id, str) or not turn_id:
+        return ""
+    with _update_lock:
+        noted = _update_turns.get(turn_id)
+    if noted is None or noted[0] != str(session_id or ""):
+        return ""
+    try:
+        home = _home()
+        store = _store(home) if home is not None else None
+        works = [work for work in (store.get(ref) for ref in noted[1]) if work is not None] if store else []
+    except Exception:  # noqa: BLE001 — a push never fails on its place: it goes without one
+        logger.debug("conduit_push: couldn't read the work an update names", exc_info=True)
+        return ""
+    if len(works) == 1:
+        work = works[0]
+        return f"{work.ref} · {work.title}" if work.title else work.ref
+    return ", ".join(work.ref for work in works)
+
+
+def forget_update_turn(turn_id: Any) -> None:
+    """The turn ended: its update's refs go."""
+    if isinstance(turn_id, str) and turn_id:
+        with _update_lock:
+            _update_turns.pop(turn_id, None)
+
+
 def wait_title(session_id: Any) -> str:
     """A coordinated workstream's name on its approval or question push:
     its ref and title ("W3 · Fix the export"), so the push reads as the Bot

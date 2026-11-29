@@ -15,7 +15,8 @@ hears nothing about stays quiet on the computer too.
 
 The hook writes before Hermes ends the turn, so the decision is on disk
 before any client hears ``message.complete``. Each entry is a chat's newest
-decision: its session id, whether it was quiet, and when. A client reads only
+decision: its session id, whether it was quiet, when, and where the chat
+lives (push_place), which the desktop titles its notification with. A client reads only
 a decision made since its turn started, so an earlier turn's never stands in.
 
 State lives in the profile's ``conduit-quiet-turns.json``: the newest
@@ -55,6 +56,8 @@ MAX_IDS = 16
 MAX_ID_LENGTH = 200
 # A decision older than this answers nothing: a client asks as its turn ends.
 MAX_AGE_S = 600
+# A chat's place (push_place.MAX_CHARS).
+MAX_PLACE_CHARS = 60
 _thread_lock = threading.Lock()
 
 
@@ -72,15 +75,18 @@ class QuietTurnStore:
         self.path = Path(home) / FILE_NAME
         self.clock = clock
 
-    def note(self, session_id: Any, quiet: bool) -> None:
-        """Keeps ``session_id``'s newest reply decision."""
+    def note(self, session_id: Any, quiet: bool, place: Any = "") -> None:
+        """Keeps ``session_id``'s newest reply decision, with where the chat
+        lives (push_place: its job, the work a Bot Chat's answer is about, its
+        project), which the desktop puts in its notification's title."""
         ids = _ids([session_id])
         if not ids:
             return
+        where = _place(place)
         with self._locked() as state:
             now = self.clock()
             kept = [entry for entry in state["turns"] if entry["id"] != ids[0] and now - entry["at"] <= MAX_AGE_S]
-            kept.append({"id": ids[0], "quiet": bool(quiet), "at": now})
+            kept.append({"id": ids[0], "quiet": bool(quiet), "at": now, **({"place": where} if where else {})})
             state["turns"] = kept[-MAX_TURNS:]
 
     def newest(self, session_ids: Iterable[Any]) -> dict[str, Any] | None:
@@ -96,7 +102,8 @@ class QuietTurnStore:
                 found = entry
         if found is None:
             return None
-        return {"session_id": found["id"], "quiet": found["quiet"], "age_s": round(max(0.0, now - found["at"]), 3)}
+        return {"session_id": found["id"], "quiet": found["quiet"], "age_s": round(max(0.0, now - found["at"]), 3),
+                **({"place": found["place"]} if found.get("place") else {})}
 
     def _load(self, *, for_write: bool = False) -> dict[str, Any]:
         try:
@@ -150,9 +157,15 @@ def _normalized(raw: Any) -> dict[str, Any]:
             ids = _ids([entry.get("id")])
             at = _number(entry.get("at"))
             if ids and at is not None:
-                turns.append({"id": ids[0], "quiet": entry["quiet"], "at": at})
+                where = _place(entry.get("place"))
+                turns.append({"id": ids[0], "quiet": entry["quiet"], "at": at, **({"place": where} if where else {})})
     turns.sort(key=lambda entry: entry["at"])
     return {"version": VERSION, "turns": turns[-MAX_TURNS:]}
+
+
+def _place(value: Any) -> str:
+    """A place on one line, at most MAX_PLACE_CHARS."""
+    return " ".join(value.split())[:MAX_PLACE_CHARS] if isinstance(value, str) else ""
 
 
 def _ids(values: Iterable[Any], limit: int | None = MAX_IDS) -> list[str]:
