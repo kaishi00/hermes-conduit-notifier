@@ -13,6 +13,13 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.211.2 (2026-11-29)
+
+### Fixes
+
+- A bot asked about the page in Conduit for desktop's browser could open a browser of its own on the host instead, which can't see your page or your sign-ins. It's now told to use the browser you share first.
+- A page address with parentheses in it no longer reads to the bot as ending early.
+
 ## 0.211.1 (2026-11-29)
 
 ### Fixes
