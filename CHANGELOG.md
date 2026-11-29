@@ -13,6 +13,13 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.208.3 (2026-11-29)
+
+### Fixes
+
+- A work link a bot copied with a few characters missing from its id gave a workstream card that opened nothing, while the same workstream named in its words opened. The plugin now puts back the link of the workstream its label names.
+- A workstream started for the rest of a long Bot Chat turn kept your message's first words as its title, even when they said nothing about the task ("well, i mean no. you're not"). The bot can now rename it when it sends it the task in its own words.
+
 ## 0.208.2 (2026-11-28)
 
 ### Fixes

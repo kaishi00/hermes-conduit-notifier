@@ -1398,6 +1398,26 @@ def test_send_takes_hermes_own_path(on, hermes, how, running, method, outcome):
     assert hermes.created == 1
 
 
+def test_a_send_can_give_a_hand_off_a_title_that_says_what_it_does(on, hermes):
+    # Furina's W32 (2026-11-29) was handed off from "well, i mean no. you're not using bot screen right now",
+    # and kept that as its title after she sent it the real task: the send that says what it is names it too.
+    start()
+    answer = call("work_send", {"ref": "W1", "text": "Launch Chromium on the bot screen.",
+                                "title": "  Chromium on the bot screen "})
+    assert answer["ok"] and answer["title"] == "Chromium on the bot screen", answer
+    assert on.get("W1").title == "Chromium on the bot screen"
+    # The coordinator's own title is refused, and nothing is sent.
+    sent = len(hermes.calls)
+    refused = call("work_send", {"ref": "W1", "text": "More", "title": "bot chat"})
+    assert refused["error"] == "title" and len(hermes.calls) == sent
+    assert on.get("W1").title == "Chromium on the bot screen"
+    # Left out, the title stays.
+    call("work_send", {"ref": "W1", "text": "Continue"})
+    assert on.get("W1").title == "Chromium on the bot screen"
+    assert "title" in work.SCHEMAS["work_send"]["parameters"]["properties"]
+    assert "work_send" in work.HANDED_OFF and "title" in work.HANDED_OFF
+
+
 def test_send_to_a_session_the_user_has_open_keeps_their_stream(on, hermes):
     start()
     app = object()
@@ -6942,6 +6962,26 @@ def test_a_work_link_the_bot_reworded_is_put_back_as_written(on, hermes, monkeyp
     # A registry that can't be read leaves the reply as the bot wrote it.
     monkeypatch.setattr(store_mod.Store, "by_session", lambda self, session_id: (_ for _ in ()).throw(sqlite3.OperationalError("locked")))
     assert work.mend_links(reworded) is None
+
+
+def test_a_work_link_with_a_miscopied_id_opens_the_workstream_its_label_names(on, hermes):
+    # Furina's W32 link (2026-11-29) lost 16 characters from the middle of its id, in the link and in Desktop's
+    # reference after it, so its card opened nothing while the ref named in her words did.
+    sid = "local-8e11e4767d55f0ce9692dc3ea839017b33e4848fa899f893153eceebc4ef66c1"
+    bad = "local-8e11e4767d55f0ce9692dc3ea899f893153eceebc4ef66c1"
+    for _ in range(31):
+        on.add("workstream", title="Earlier")
+    ref = on.add("workstream", title="well, i mean no. you're not").ref
+    on.update(ref, session_id=sid)
+    assert ref == "W32"
+    canonical = work._link(ref, sid, "default")
+    written = f"Right, the real one's in motion: [Open W32](conduit://session/{bad}) @session:{bad}. The screen is up."
+    assert work.mend_links(written) == f"Right, the real one's in motion: {canonical}. The screen is up."
+    # Without the reference, or with the bot's own words for the label, it's put back the same way.
+    assert work.mend_links(f"See [W32: Chromium](conduit://session/{bad}).") == f"See {canonical}."
+    # A label naming no workstream of this bot's, or another chat, stays as written.
+    assert work.mend_links(f"[Open W99](conduit://session/{bad})") is None
+    assert work.mend_links(f"[Old chat](conduit://session/{bad})") is None
 
 
 def test_a_room_reply_is_mended_and_then_scrubbed(on, hermes, monkeypatch):
