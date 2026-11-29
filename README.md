@@ -2485,6 +2485,14 @@ about sound files, since the answer is heard as well as read (0.156.0+).
   of its own on the host, loading them first when Hermes deferred them
   (0.211.2+): a browser on the host can't see the user's page or their
   sign-ins. A resend of the same words without the page drops it.
+- `"shared_browser": true` on the report says the chat's bot has that
+  browser, from Conduit for desktop on a chat it shows (0.211.3+; a plugin
+  before it ignores the key). When no page goes with the message, the turn
+  gets a second line saying the browser is there and that `desktop_preview`
+  and `drive_preview` open and use a page themselves, through Hermes' tool
+  search when it deferred them, with no page open first. Without it a bot
+  asked to use the browser found no such tool in its list and said a page
+  had to be open before it could.
 - The report is kept on Hermes' in-memory record of that chat (up to 8, for
   15 minutes) and taken by the turn whose message has that hash, when the
   turn came from Conduit's socket. A message that steered or redirected a

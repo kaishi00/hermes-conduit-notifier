@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.211.3 (2026-11-29)
+
+### Fixes
+
+- A bot asked to use Conduit for desktop's browser with no page open could say it had no browser tools until you opened a page and sent a message. It's now told the browser is there and that it can open a page itself. Needs the next Conduit for desktop.
+
 ## 0.211.2 (2026-11-29)
 
 ### Fixes

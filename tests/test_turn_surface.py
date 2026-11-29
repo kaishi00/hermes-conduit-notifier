@@ -205,6 +205,7 @@ def test_the_turn_of_a_message_read_aloud_says_so(gateway, client):
     {**_report("mac"), "browser": {"url": "https://example.com/" + "x" * 2048}},
     {**_report("mac"), "browser": {"url": "https://example.com", "title": 3}},
     {**_report("mac"), "browser": {"url": "https://example.com", "selection": ["x"]}},
+    {**_report("mac"), "shared_browser": "yes"}, {**_report("mac"), "shared_browser": 1},
 ])
 def test_a_body_that_isnt_one_is_refused(body):
     with pytest.raises(ValueError):
@@ -490,6 +491,42 @@ def test_a_message_sent_without_the_page_says_nothing_of_it(gateway, client):
     # The same words reported again with the chip off: the newest report is the one the turn takes.
     client.post(f"{BASE}/turn-surface", json=_report("mac", "hello", "typed"))
     assert gateway.turn(CONDUIT, "hello") == surfaces.line("mac", "typed")
+
+
+def test_a_chat_with_the_browser_and_no_page_hears_that_the_tools_open_one(gateway, client):
+    # Eric's bot, 2026-11-29: asked to use the browser with no page open, it found no such tool in its
+    # list (Hermes defers them) and said a page had to go with the message first.
+    body = {**_report("windows", "Test drive the browser", "typed"), "shared_browser": True}
+    assert client.post(f"{BASE}/turn-surface", json=body).json() == {"ok": True, "recorded": True}
+    told = gateway.turn(CONDUIT, "Test drive the browser")
+    assert told == surfaces.line("windows", "typed") + "\n" + surfaces.BROWSER_READY_LINE
+    ready = surfaces.BROWSER_READY_LINE
+    assert ready.startswith("[Conduit: ") and ready.count("[") == 1 and ready.count("]") == 1 and ready.endswith("]")
+    for words in ("desktop_preview", "drive_preview", "tool_search and tool_call when they're deferred",
+                  "no page has to be open first", "not a browser of your own"):
+        assert words in ready
+    assert gateway.turn(CONDUIT, "Test drive the browser") == ""
+
+
+def test_a_page_that_goes_with_the_message_is_what_the_turn_hears(gateway, client):
+    body = {**_report("mac", "this one", "typed"), "browser": PAGE, "shared_browser": True}
+    client.post(f"{BASE}/turn-surface", json=body)
+    told = gateway.turn(CONDUIT, "this one")
+    assert "eats.example.com/store/42" in told and surfaces.BROWSER_READY_LINE not in told
+
+
+def test_the_same_words_sent_again_from_a_chat_without_the_browser_say_nothing_of_it(gateway, client):
+    client.post(f"{BASE}/turn-surface", json={**_report("mac", "hello", "typed"), "shared_browser": True})
+    client.post(f"{BASE}/turn-surface", json=_report("mac", "hello", "typed"))
+    assert gateway.turn(CONDUIT, "hello") == surfaces.line("mac", "typed")
+
+
+def test_a_failed_send_forgets_that_its_chat_had_the_browser(gateway, client):
+    body = {**_report("mac", "open it", "typed"), "shared_browser": True}
+    client.post(f"{BASE}/turn-surface", json=body)
+    discard = {"session_id": body["session_id"], "text_sha256": body["text_sha256"]}
+    assert client.post(f"{BASE}/turn-surface/discard", json=discard).json()["discarded"] is True
+    assert gateway.session.get(surfaces.BROWSER_KEY) == {}
 
 
 def test_a_pages_own_words_cannot_close_the_line_or_their_quotes():
