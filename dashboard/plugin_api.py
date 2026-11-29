@@ -98,6 +98,8 @@ they run:
                           backend reads it
     pc_control            Control from Hermes: Conduit on the user's computer
                           runs a bot's conduit_user_computer actions
+    plugin_catalog        The plugin catalog, built once through Hermes' own
+                          functions and kept, with only the fields the apps read
 
 A module takes what it uses from another by module (``core.TokenError``), never
 by name, so a test that replaces ``plugin_api.core._calls_home`` replaces it

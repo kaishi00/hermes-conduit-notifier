@@ -214,6 +214,7 @@ def test_every_capability_names_a_served_route_family():
         "review-cards": "/boards/reviews",
         "config-unset": "/config/unset",
         "media-models": "/media-models/",
+        "plugin-catalog": "/plugin-catalog",
     }
     assert set(prefixes) == set(api.capabilities.ROUTE_CAPABILITIES)
     for capability, prefix in prefixes.items():

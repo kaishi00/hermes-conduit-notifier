@@ -2466,7 +2466,7 @@ about sound files, since the answer is heard as well as read (0.156.0+).
   the UTF-8 text Conduit sends in `prompt.submit`. Surfaces: `iphone`,
   `ipad`, `mac`, `windows` (Conduit for desktop on a Windows PC, 0.182.0+;
   capability `turn-surface-windows`; on a Mac it says `mac`), `linux` (Conduit
-  for desktop on a Linux PC, 0.209.0+; capability `turn-surface-linux`),
+  for desktop on a Linux PC, 0.210.0+; capability `turn-surface-linux`),
   `vision`, `watch`, `carplay`, `siri`, and `widget` for a
   widget's button such as the Pulse widget's Do it (0.164.12+; an older
   plugin refuses it, and that turn has no line); `input` is `typed` or
@@ -2475,7 +2475,7 @@ about sound files, since the answer is heard as well as read (0.156.0+).
   before it ignores the key). Capability `turn-surface`.
 - `"browser": {"url": "https://…", "title": "…", "selection": "…"}` on the
   report is the page Conduit for desktop's shared browser shows beside the
-  chat, sent when that page goes with the message (0.209.0+, capability
+  chat, sent when that page goes with the message (0.210.0+, capability
   `turn-surface-browser`; a plugin before it ignores the key). That turn gets
   a second line with the page's address, its title and the text the user
   selected, quoted as a page's words (cut to 200 and 2,000 characters, with
