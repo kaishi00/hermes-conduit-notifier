@@ -175,3 +175,20 @@ def test_a_quiet_reply_works_out_no_place(pushed, runs, monkeypatch, tmp_path):
     plugin._on_session_end(session_id="s", turn_id="t", completed=True, failed=False, interrupted=False)
     assert pushed == []
     assert "place" not in quiet_turns.QuietTurnStore(tmp_path).newest(["s"])
+
+
+def test_a_failed_answer_to_a_work_update_names_its_work(pushed, runs, registry, jobs, no_project):
+    first = _work(registry, "Fix the export", "w1")
+    update = f"Work update from your workstreams.\n- {first.ref} “Fix the export” finished."
+    plugin._pre_llm_call(session_id="bot-chat", turn_id="t", user_message=update)
+    plugin._on_session_end(session_id="bot-chat", turn_id="t", completed=False, failed=True, interrupted=False)
+    failed = [event for event in pushed if event.get("type") == "turn.failed"]
+    assert failed and failed[0]["place"] == f"{first.ref} · Fix the export", "read before the note is dropped"
+    assert push_place.place("bot-chat", turn_id="t") == "", "and the note is gone after"
+
+
+def test_the_desktops_place_is_cut_as_the_pushs_is(tmp_path):
+    store = quiet_turns.QuietTurnStore(tmp_path)
+    store.note("s", False, "x" * 90)
+    kept = store.newest(["s"])["place"]
+    assert len(kept) == quiet_turns.MAX_PLACE_CHARS and kept.endswith("…")

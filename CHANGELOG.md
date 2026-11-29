@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.211.1 (2026-11-29)
+
+### Fixes
+
+- A failed reply to a workstream update, and a question or approval asked in one, now say which workstream it was about.
+
 ## 0.211.0 (2026-11-29)
 
 ### New and improved

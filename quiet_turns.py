@@ -164,8 +164,9 @@ def _normalized(raw: Any) -> dict[str, Any]:
 
 
 def _place(value: Any) -> str:
-    """A place on one line, at most MAX_PLACE_CHARS."""
-    return " ".join(value.split())[:MAX_PLACE_CHARS] if isinstance(value, str) else ""
+    """A place on one line, at most MAX_PLACE_CHARS, cut as push_place cuts it."""
+    text = " ".join(value.split()) if isinstance(value, str) else ""
+    return text if len(text) <= MAX_PLACE_CHARS else text[: MAX_PLACE_CHARS - 1].rstrip() + "…"
 
 
 def _ids(values: Iterable[Any], limit: int | None = MAX_IDS) -> list[str]:

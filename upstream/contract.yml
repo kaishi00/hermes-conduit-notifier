@@ -101,7 +101,8 @@ keywords: [websocket, profile, plugin_api, isolation, consent, refused, ticket, 
 notes:
   push place: >-
     push_place.py says where a push's chat lives, for the line Conduit puts in its title: a cron run's job
-    name (cron.jobs.get_job(job)["name"]), else the chat's project, from the session row's cwd and
+    name (cron.jobs.get_job(job)["name"]), else the workstreams a Bot Chat's answer to a work update names
+    (the refs in the update's "- W3" lines, noted at pre_llm_call), else the chat's project, from the session row's cwd and
     git_repo_root and the profile's projects.db (hermes_cli.projects_db.connect_closing and project_for_path,
     only when the file is there), else the git root's folder name, as the project tree's automatic projects
     label it (feature map: "Notifications"). A change to those names or the row's columns leaves pushes
