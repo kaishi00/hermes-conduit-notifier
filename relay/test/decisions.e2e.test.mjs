@@ -171,6 +171,17 @@ before(async () => {
   }));
 });
 
+test('the bare address says the relay is up', async () => {
+  const root = await api(`http://127.0.0.1:${port}`, '/');
+  assert.equal(root.status, 200);
+  assert.equal(root.json.ok, true);
+  assert.equal(root.json.service, 'Conduit push relay');
+  assert.equal(root.json.health, '/healthz');
+  assert.equal(typeof root.json.version, 'string');
+  // Only the address itself: anything else unknown is still a 404.
+  assert.equal((await api(`http://127.0.0.1:${port}`, '/nothing-here')).status, 404);
+});
+
 test('authenticated installation updates are rate limited', async () => {
   const aPort = await closedPort();
   const isolatedPath = join(dir, 'relay-data-installation-update-budget.json');
