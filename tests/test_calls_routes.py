@@ -30,6 +30,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(api.core, "_profile_scope", lambda profile: contextlib.nullcontext())
     api.hermes_calls._calls_limiter._mints.clear()
     api.waiting._waiting_limiter._mints.clear()
+    api.waiting._answer_limiter._mints.clear()
     api.hermes_calls._rings_limiter._mints.clear()
     return tmp_path
 
@@ -407,6 +408,21 @@ def test_a_card_drawn_from_a_row_answers_its_questions_one_at_a_time(paired):
     assert store.take_answers("conduit-push-d") == {"q0": "prod", "q1": '["unit", "smoke"]', "q2": ""}
     assert http.post(answer, json={"request_id": "conduit-push-d", "question_id": "q0", "answer": "prod"}).json() == {
         "ok": True, "status": "not_waiting"}
+
+
+def test_a_tapped_choice_is_taken_as_hermes_offered_it(paired):
+    """A label whose spacing the card lost still picks the choice, stored as
+    Hermes offered it, so a multi-select tap stays a pick, not words."""
+    store = api.hermes_calls._calls_store().CallStore(paired)
+    store.note_waiting("rt-1", "question", request_id="conduit-push-s", questions=[
+        {"qid": "q0", "question": "Which?", "choices": ["unit  tests", "ui", "a" * 120], "multi_select": True},
+        {"qid": "q1", "question": "Why?", "choices": [], "multi_select": False}])
+    answer = f"{BASE}/waiting/answer"
+    _http().post(answer, json={"request_id": "conduit-push-s", "question_id": "q0", "answer": ["unit tests", "a" * 80]})
+    _http().post(answer, json={"request_id": "conduit-push-s", "question_id": "q1", "answer": ["x" * 2000, "y" * 2000]})
+    taken = store.take_answers("conduit-push-s")
+    assert json.loads(taken["q0"]) == ["unit  tests", "a" * 120], "a label cut to 80 picks the whole choice"
+    assert len(taken["q1"]) == 2000
 
 
 @pytest.mark.parametrize("body", [
