@@ -83,7 +83,10 @@ class _FakeModel(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length", 0))
         request = json.loads(self.rfile.read(length) or b"{}")
-        _FakeModel.seen.append({"model": request.get("model"), "messages": request.get("messages") or []})
+        _FakeModel.seen.append({"model": request.get("model"), "messages": request.get("messages") or [],
+                                # The tools the request offers the model, by name.
+                                "tools": [(tool.get("function") or {}).get("name")
+                                          for tool in request.get("tools") or []]})
         # A prediction's side question gets the JSON it asks for (predict.py).
         asked = json.dumps(request.get("messages") or [])
         reply = '{"replies":[{"text":"sounds good","p":0.9}]}' if "Predict what the user" in asked else "ok"
