@@ -2492,7 +2492,9 @@ about sound files, since the answer is heard as well as read (0.156.0+).
   (0.211.2+): a browser on the host can't see the user's page or their
   sign-ins. It also tells the bot to do the browsing itself, in that chat,
   for as many steps as it takes, never through a workstream (0.212.1+): the
-  browser answers only the chat on the user's screen. A resend of the same
+  browser answers only the chat on the user's screen. It says too that a
+  page the bot opens comes up beside the chat by itself, so the bot can
+  show the user a page when seeing it helps (0.213.4+). A resend of the same
   words without the page drops it.
 - `"marks": [{"n": 1, "what": "button \"Check dates\"", "text": "Check dates",
   "selector": "#book", "link": "https://…", "image": "https://…"}]` inside
@@ -2516,7 +2518,8 @@ about sound files, since the answer is heard as well as read (0.156.0+).
   gets a second line saying the browser is there and that `desktop_preview`
   and `drive_preview` open and use a page themselves, through Hermes' tool
   search when it deferred them, with no page open first, and to use it
-  itself, in that chat, never through a workstream (0.212.1+). Without it a bot
+  itself, in that chat, never through a workstream (0.212.1+), and that a
+  page it opens comes up beside the chat by itself (0.213.4+). Without it a bot
   asked to use the browser found no such tool in its list and said a page
   had to be open before it could.
 - Conduit for desktop answers those tools only for the chat a window of its

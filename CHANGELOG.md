@@ -13,7 +13,7 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.213.4 (2026-11-30)
+## 0.213.5 (2026-11-30)
 
 ### Security
 
@@ -23,6 +23,12 @@ checks it). The format is fixed, because Conduit reads it:
 
 - Pulse could show a reminder's due time, and the time of an event that just ended, in the zone it was set in rather than the one your brief reads in, with nothing to say so. They're now told in your brief's zone and say where they were set, as calendar events already did.
 - A link to another bot's workstream, named only by the Hermes Desktop reference after it, could be rewritten to one of this bot's, and a wrong reference written in brackets could leave a stray bracket behind.
+
+## 0.213.4 (2026-11-30)
+
+### New and improved
+
+- A bot can show you a page: it is told that a page it opens in Conduit for desktop's browser comes up beside the chat by itself, so after research it can open what it found instead of only naming a link.
 
 ## 0.213.3 (2026-11-30)
 
