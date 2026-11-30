@@ -1827,8 +1827,19 @@ def _maps_params(place: dict[str, Any]) -> str:
     return "&".join(f"{key}={quote(value, safe=',')}" for key, value in params)
 
 
+# A backslash and brackets are written as character references, never
+# backslash-escaped: Hermes Desktop turns `\(…\)` and `\[…\]` into math
+# before it parses Markdown, so a title with two bracketed parts showed the
+# span between them as KaTeX (notifier#1192). CommonMark decodes a reference
+# as plain text, so with no literal backslash or bracket left none of that
+# can match. A dollar is escaped, which every math reader here (Hermes
+# Desktop's remark-math, Conduit's InlineMath and replyMath) takes as text.
+_ENTITIES = {c: f"&#{ord(c)};" for c in "\\[]"}
+
+
 def _escape(text: str) -> str:
-    return re.sub(r"([\\`*_\[\]<>|])", r"\\\1", text)
+    return re.sub(r"([`*_<>|$])|([\\\[\]])",
+                  lambda m: "\\" + m.group(1) if m.group(1) else _ENTITIES[m.group(2)], text)
 
 
 def open_fence(text: str) -> str | None:
