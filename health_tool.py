@@ -70,10 +70,10 @@ SCHEMA: dict[str, Any] = {
                     "(sums for activity, avg/min/max for the rest). hourly: one day by hour. sleep: one summary "
                     "per night, minutes per stage. workouts: each workout. cycle: each day of a period logged in "
                     "Apple Health, with its flow. symptoms: each symptom the user logged, with its value (how "
-                    "severe, or for appetite, mood and sleep changes what changed). records: other logged entries "
-                    "(reproductive health, heart rate, rhythm, walking steadiness, low cardio fitness and hypertension "
-                    "notifications, mindful sessions, handwashing, toothbrushing; stand hours only when asked by "
-                    "type). "
+                    "severe; for appetite changes what changed; for mood and sleep changes whether they were "
+                    "present). records: other logged entries (reproductive health, heart rate, rhythm, walking "
+                    "steadiness, low cardio fitness, hypertension, sleep apnea and loud-noise notifications, mindful "
+                    "sessions, handwashing, toothbrushing; stand hours only when asked by type). "
                     "samples: raw readings, only where the user turned on detailed readings."
                 ),
             },
@@ -83,7 +83,9 @@ SCHEMA: dict[str, Any] = {
             },
             "types": {
                 "type": "array", "maxItems": len(_RECORD_TYPES), "items": {"type": "string", "enum": _RECORD_TYPES},
-                "description": "For symptoms and records: only these types. Leave out for all of them.",
+                "description": ("For symptoms and records: only these types. Left out, symptoms reads every "
+                                "symptom, and records every type but symptoms (read with symptoms) and "
+                                "stand_hour (name it to read it)."),
             },
             "from": {"type": "string", "description": f"First local date, YYYY-MM-DD. Default: 6 days before to. "
                                                       f"At most {MAX_DAYS} days per call."},
@@ -253,7 +255,8 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
             answer = {**base, "from": start, "to": end, action: found, **({"truncated": True} if more else {})}
             answer["note"] = (
                 ("Each symptom the user logged in Apple Health. value is how severe it was (not_present means they "
-                 "logged not having it), or for appetite, mood and sleep changes what changed. ")
+                 "logged not having it); for appetite changes, what changed; for mood and sleep changes, whether they "
+                 "were present. ")
                 if symptoms else
                 ("Each entry the user logged or the Watch recorded in Apple Health, by type; value says what was "
                  "logged where a type has one. An entry that spans days (a pregnancy, a contraceptive) shows in "
