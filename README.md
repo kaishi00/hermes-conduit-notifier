@@ -2494,6 +2494,21 @@ about sound files, since the answer is heard as well as read (0.156.0+).
   for as many steps as it takes, never through a workstream (0.212.1+): the
   browser answers only the chat on the user's screen. A resend of the same
   words without the page drops it.
+- `"marks": [{"n": 1, "what": "button \"Check dates\"", "text": "Check dates",
+  "selector": "#book", "link": "https://…", "image": "https://…"}]` inside
+  `browser` is what the user marked on that page for the bot, with Mark in
+  the shared browser's bar (0.213.0+, capability
+  `turn-surface-browser-marks`; a plugin before it ignores them, or refuses
+  a report they made larger than it takes, so Conduit for desktop shows Mark
+  only with the capability). Up to 9
+  marks, numbered as they are on the page. The page's line lists them by
+  number, each with what it is, its words, where its link leads, its
+  picture's address and its selector, and says that a number in the user's
+  message means that mark and that the selector is one `drive_preview` and
+  `annotate_preview` take. A mark's words are quoted as a page's (cut to 120
+  and 200 characters); a selector over 300 characters or with a character
+  no selector Conduit sends has, and an address that isn't a web address
+  under 500 characters, are left out. `link` and `image` may be left out.
 - `"shared_browser": true` on the report says the chat's bot has that
   browser, from Conduit for desktop on a chat it shows (0.211.3+; a plugin
   before it ignores the key). When no page goes with the message, the turn

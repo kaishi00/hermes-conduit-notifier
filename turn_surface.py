@@ -58,6 +58,15 @@ chat on its desktop surface: a turn it runs on another platform (a terminal
 or messaging chat opened in Conduit for desktop) hears that the browser is
 out of this chat's reach and where it works, not tools it would be refused.
 
+``browser.marks`` is what the user marked on that page for the bot (Mark in
+the browser's bar, Eric, 2026-11-29: "Yes, build a Mark mode"): up to
+``MAX_BROWSER_MARKS``, each with its number on the page, what it is, its
+words, a selector that finds it and the address of its link or picture. The
+line lists them by number, so "check 3" in the message means that mark, and
+says a selector is one drive_preview and annotate_preview take. They are a
+page's words like the title: quoted, cut short, and a selector or an address
+that could end the line is left out.
+
 Standalone (no imports from the plugin package): the dashboard loads it from
 its file, the plugin imports it.
 """
