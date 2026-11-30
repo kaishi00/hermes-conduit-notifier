@@ -244,6 +244,8 @@ RECORD_VALUES: dict[str, tuple[str, ...]] = {
     "stand_hour": ("stood", "idle"),
     "low_cardio": ("low_fitness",),
     "steadiness": ("initial_low", "initial_very_low", "repeat_low", "repeat_very_low"),
+    "environmental_audio": ("momentary_limit",),
+    "headphone_audio": ("seven_day_limit",),
 }
 RECORDS: dict[str, tuple[str, str]] = {
     "abdominal_cramps": ("symptoms", "severity"),
@@ -286,6 +288,8 @@ RECORDS: dict[str, tuple[str, str]] = {
     "sleep_changes": ("symptoms", "presence"),
     "bladder_incontinence": ("symptoms", "severity"),
     "bleeding_after_menopause": ("cycle", "bleeding"),
+    "bleeding_after_pregnancy": ("cycle", "bleeding"),
+    "bleeding_during_pregnancy": ("cycle", "bleeding"),
     "cervical_mucus_quality": ("cycle", "cervical_mucus"),
     "contraceptive": ("cycle", "contraceptive"),
     "infrequent_menstrual_cycles": ("cycle", "none"),
@@ -307,17 +311,22 @@ RECORDS: dict[str, tuple[str, str]] = {
     "low_heart_rate_event": ("heart", "none"),
     "irregular_heart_rhythm_event": ("heart", "none"),
     "hypertension_event": ("vitals", "none"),
+    "sleep_apnea_event": ("vitals", "none"),
+    "environmental_audio_exposure_event": ("hearing", "environmental_audio"),
+    "headphone_audio_exposure_event": ("hearing", "headphone_audio"),
     "mindful_session": ("other", "none"),
     "handwashing_event": ("other", "none"),
     "toothbrushing_event": ("other", "none"),
 }
 # What a record may carry beside its value: whether protection was used
-# (1 or 0), and the heart rate a high or low heart rate notification was
-# set to (count/min).
+# (1 or 0), the heart rate a high or low heart rate notification was set to
+# (count/min), and the sound level a loud-noise notification heard (dBASPL).
 RECORD_EXTRAS: dict[str, tuple[str, ...]] = {
     "sexual_activity": ("protection_used",),
     "high_heart_rate_event": ("threshold",),
     "low_heart_rate_event": ("threshold",),
+    "environmental_audio_exposure_event": ("level",),
+    "headphone_audio_exposure_event": ("level",),
 }
 METRICS.update({name: (category, "", "record") for name, (category, _) in RECORDS.items()})
 SYMPTOMS = tuple(name for name, (category, _) in RECORDS.items() if category == "symptoms")
@@ -1401,6 +1410,8 @@ def _parse_event(event: Any, index: int) -> dict[str, Any]:
             raise HealthError("malformed", f"{field}.data.protection_used is 1 or 0")
         if isinstance(data.get("threshold"), str):
             raise HealthError("malformed", f"{field}.data.threshold is a heart rate")
+        if isinstance(data.get("level"), str):
+            raise HealthError("malformed", f"{field}.data.level is a sound level in dBASPL")
     elif not isinstance(data.get("activity"), str):
         raise HealthError("malformed", f"{field}.data.activity names the workout")
     entry["data"] = json.dumps(data, sort_keys=True) if data else None

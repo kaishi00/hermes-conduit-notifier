@@ -725,7 +725,7 @@ def _record(metric, day, value=None, event_id=None, end_day=None, **extra):
 
 def test_symptoms_records_and_new_metrics_land_and_read_back(store, phone):
     # Issue 3577: the rest of Apple Health, its logged entries as records.
-    batch = _batch(categories=["symptoms", "cycle", "heart", "other", "nutrition"], windows=[
+    batch = _batch(categories=["symptoms", "cycle", "heart", "other", "nutrition", "hearing"], windows=[
         {"metric": "blood_glucose", "grain": "day", "unit": "mg/dL",
          "from": "2026-10-12T00:00:00+02:00", "to": "2026-10-13T00:00:00+02:00",
          "buckets": [{"start": "2026-10-12T00:00:00+02:00", "end": "2026-10-13T00:00:00+02:00", "avg": 98,
@@ -741,9 +741,11 @@ def test_symptoms_records_and_new_metrics_land_and_read_back(store, phone):
         _record("sexual_activity", "2026-10-11", protection_used=1),
         _record("high_heart_rate_event", "2026-10-12", threshold=120),
         _record("stand_hour", "2026-10-12", "stood"),
+        _record("headphone_audio_exposure_event", "2026-10-13", "seven_day_limit", level=92),
+        _record("bleeding_during_pregnancy", "2026-10-09", "light"),
     ])
     result = store.ingest(phone.seal(batch))
-    assert result["windows"] == 2 and result["events"] == 7 and result["skipped_events"] == 0
+    assert result["windows"] == 2 and result["events"] == 9 and result["skipped_events"] == 0
     with store.reader() as (db, (device_id, _, _)):
         assert store.daily(db, device_id, ["blood_glucose", "dietary_water"], "2026-10-12", "2026-10-12") == [
             {"date": "2026-10-12", "blood_glucose": {"avg": 98.0, "min": 85.0, "max": 131.0},
@@ -756,12 +758,16 @@ def test_symptoms_records_and_new_metrics_land_and_read_back(store, phone):
         ("appetite_changes", "decreased"), ("headache", "moderate")]
     records = read({"action": "records"})["records"]
     # The pregnancy began before the range and still shows; stand hours only when asked for.
-    assert [entry["type"] for entry in records] == ["pregnancy", "sexual_activity", "high_heart_rate_event"]
-    assert records[1]["protection_used"] == 1 and records[2]["threshold"] == 120
+    assert [entry["type"] for entry in records] == ["pregnancy", "sexual_activity", "high_heart_rate_event",
+                                                    "headphone_audio_exposure_event"]
+    assert records[1]["protection_used"] == 1 and records[2]["threshold"] == 120 and records[3]["level"] == 92
     assert [entry["value"] for entry in read({"action": "records", "types": ["stand_hour"]})["records"]] == ["stood"]
     assert read({"action": "symptoms", "types": ["pregnancy"]})["error"] == "invalid"
     assert read({"action": "records", "types": ["nope"]})["error"] == "unknown_type"
-    assert "symptoms" in tool._overview(store)["devices"][0]["categories_shared"]
+    overview = tool._overview(store)["devices"][0]
+    assert "symptoms" in overview["categories_shared"]
+    # An ongoing record spans to its end: the pregnancy's due date.
+    assert store.overview()["devices"][0]["metrics"]["pregnancy"]["last"] == "2027-02-20"
 
 
 def test_a_record_the_store_cant_keep_is_left_out(store, phone):
@@ -770,9 +776,10 @@ def test_a_record_the_store_cant_keep_is_left_out(store, phone):
            _record("not_a_type", "2026-10-11", "mild", event_id="R-c"),
            _record("headache", "2026-10-11", "mild", event_id="R-d", extra_field=1),
            _record("sexual_activity", "2026-10-11", event_id="R-e", protection_used=2),
-           _record("contraceptive", "2000-01-02", "oral", event_id="R-f", end_day="2026-10-11")]
+           _record("contraceptive", "2000-01-02", "oral", event_id="R-f", end_day="2026-10-11"),
+           _record("headphone_audio_exposure_event", "2026-10-11", "seven_day_limit", event_id="R-g", level="loud")]
     result = store.ingest(phone.seal(_batch(events=bad + [_record("headache", "2026-10-12", "mild")])))
-    assert result["skipped_events"] == 6 and result["events"] == 1
+    assert result["skipped_events"] == 7 and result["events"] == 1
 
 
 def test_a_record_metric_is_never_a_window(store, phone):

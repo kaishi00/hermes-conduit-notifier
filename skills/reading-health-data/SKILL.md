@@ -109,13 +109,16 @@ fatigue, nausea and 36 more), with `value`: how severe (`mild`, `moderate`,
 or for appetite, mood and sleep changes what changed. Filter with `types`.
 
 `records` lists the other entries Apple Health keeps as logged events, by
-`type`: reproductive health (cervical mucus, ovulation, pregnancy and
-progesterone tests, sexual activity with `protection_used`, contraceptives,
+`type`: reproductive health (cervical mucus, bleeding during or after
+pregnancy or after menopause, ovulation, pregnancy and progesterone tests, sexual activity with `protection_used`, contraceptives,
 pregnancy, lactation, menopausal state, cycle notifications), the Watch's
 heart notifications (`high_heart_rate_event` and `low_heart_rate_event` with
 the `threshold` that was set, `irregular_heart_rhythm_event`),
-`hypertension_event`, `low_cardio_fitness_event`, `walking_steadiness_event`,
-mindful sessions (their length is end minus start), handwashing and
+`hypertension_event`, `sleep_apnea_event` (the Watch noticed breathing
+disturbances over a month), `low_cardio_fitness_event`, `walking_steadiness_event`,
+the Watch's loud-noise notifications (`environmental_audio_exposure_event`,
+and `headphone_audio_exposure_event` for a week over the safe headphone
+level, each with the `level` heard in dBASPL), mindful sessions (their length is end minus start), handwashing and
 toothbrushing. Stand hours (`stand_hour`, `stood` or `idle`) come only when
 asked for by type, since there are up to 24 a day. An entry that spans days
 (a pregnancy, a contraceptive) shows in every range it overlaps. As with
