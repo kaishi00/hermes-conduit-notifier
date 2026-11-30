@@ -822,14 +822,21 @@ class CallStore:
             if entry["answer"] is not None:
                 return {"status": "already_answered", "remaining": remaining()}
             picked = [answer] if isinstance(answer, str) else list(answer or [])
-            picked = [" ".join(text.split())[:MAX_WAITING_ANSWER_CHARS] for text in picked if text.strip()]
+            picked = [" ".join(text.split()) for text in picked if text.strip()]
+
+            def stored(text: str) -> str | None:
+                # The choice as Hermes offered it, whatever spacing the card's label lost.
+                return next((choice for choice in entry["choices"] if " ".join(choice.split()) == text), None)
+
+            labels = [stored(text) for text in picked]
             if not picked:
                 value = ""
-            elif entry["multi_select"] and all(text in entry["choices"] for text in picked):
-                value = json.dumps(list(dict.fromkeys(picked)), ensure_ascii=False)
+            elif all(label is not None for label in labels):
+                kept = list(dict.fromkeys(label for label in labels if label is not None))
+                value = json.dumps(kept, ensure_ascii=False) if entry["multi_select"] else ", ".join(kept)
             else:
-                # One choice, or the user's own words.
-                value = ", ".join(picked)
+                # The user's own words.
+                value = ", ".join(picked)[:MAX_WAITING_ANSWER_CHARS]
             entry["answer"] = value
             return {"status": "answered", "remaining": remaining()}
 
