@@ -440,6 +440,23 @@ def test_a_tapped_label_the_card_drew_otherwise_picks_its_choice_by_place(paired
     assert json.loads(store.take_answers("conduit-push-t")["q0"]) == stored[:2]
 
 
+def test_a_card_answer_past_hermes_clarify_timeout_reads_as_gone(paired, monkeypatch):
+    """Once Hermes gave up on the question (its clarify timeout and the list's
+    grace), a card drawn before then refuses the answer nobody would take."""
+    store = api.hermes_calls._calls_store().CallStore(paired)
+    store.note_waiting("rt-1", "question", request_id="conduit-push-o", questions=[
+        {"qid": "q0", "question": "Which?", "choices": ["staging", "prod"], "multi_select": False}])
+    monkeypatch.setattr(api.waiting, "_clarify_timeout", lambda: 120.0)
+    answer = {"request_id": "conduit-push-o", "question_id": "q0", "answer": "prod"}
+    with store._locked() as state:
+        state["waiting"][0]["at"] -= 120.0 + api.waiting.WAITING_GRACE_S
+    assert _http().post(f"{BASE}/waiting/answer", json=answer).json()["status"] == "not_waiting"
+    # Within it, the answer is taken.
+    with store._locked() as state:
+        state["waiting"][0]["at"] += 60.0
+    assert _http().post(f"{BASE}/waiting/answer", json=answer).json()["status"] == "answered"
+
+
 @pytest.mark.parametrize("body", [
     {"question_id": "q0", "answer": "prod"},
     {"request_id": "conduit-push-d", "answer": "prod"},

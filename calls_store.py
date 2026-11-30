@@ -786,7 +786,8 @@ class CallStore:
             # Already answered, and not taken yet: these words aren't its answer.
             return filled
 
-    def answer_card(self, request_id: Any, question_id: Any, answer: Any) -> dict[str, Any]:
+    def answer_card(self, request_id: Any, question_id: Any, answer: Any, *,
+                    max_age: float | None = None) -> dict[str, Any]:
         """The user's answer, tapped on the card Conduit drew from a question's
         Needs you row (its ``decision``), to question ``question_id`` of the
         clarify loop's batch ``request_id``: on a computer, which no
@@ -797,7 +798,9 @@ class CallStore:
         once every question has its answer (``take_answers``).
         ``{"status": "answered", "remaining": [...]}`` lists the questions
         still open; ``not_waiting`` once the wait is gone (answered elsewhere,
-        or it ran out)."""
+        or it ran out) or older than ``max_age`` (Hermes gave up on it, as
+        waiting_list leaves it out), so a card drawn before then refuses the
+        answer nobody would take."""
         if not isinstance(request_id, str) or not request_id.strip():
             raise ValueError("request_id must be the question's id")
         if not isinstance(question_id, str) or not question_id.strip():
@@ -810,7 +813,7 @@ class CallStore:
         with self._locked() as state:
             item = next((entry for entry in state["waiting"]
                          if entry["kind"] == "question" and entry["request_id"] == request_id), None)
-            if item is None:
+            if item is None or (max_age is not None and self.clock() - item["at"] >= max_age):
                 return {"status": "not_waiting"}
             entry = next((question for question in item["questions"] if question["qid"] == question_id), None)
             if entry is None:

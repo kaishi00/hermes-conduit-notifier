@@ -18,6 +18,7 @@ checks it). The format is fixed, because Conduit reads it:
 ### Fixes
 
 - On Conduit for desktop, a choice with a file or a tab in it, picked on a question Hermes asked from another process, could reach Hermes as typed words instead of the choice.
+- On Conduit for desktop, a question's card left open after Hermes stopped waiting still took an answer that went nowhere; it now says the question is gone.
 
 ## 0.215.1 (2026-11-30)
 

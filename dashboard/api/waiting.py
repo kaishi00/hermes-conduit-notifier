@@ -160,7 +160,10 @@ def answer_card(body: Any) -> Dict[str, Any]:
         raise core.TokenError(400, "Expected a JSON object")
     store = hermes_calls._calls_store().CallStore(core._calls_home())
     try:
-        return store.answer_card(body.get("request_id"), body.get("question_id"), body.get("answer"))
+        # Past Hermes' clarify timeout (and the list's grace) nobody takes the answer, as the list no longer shows it.
+        clarify = _clarify_timeout()
+        return store.answer_card(body.get("request_id"), body.get("question_id"), body.get("answer"),
+                                 max_age=None if clarify is None else clarify + WAITING_GRACE_S)
     except ValueError as exc:
         raise core.TokenError(400, str(exc))
 
