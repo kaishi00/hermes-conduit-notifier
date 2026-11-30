@@ -73,9 +73,11 @@ def test_fallback_markdown_escapes_titles_and_names_no_mode_it_cant_open():
     assert "[Directions to B](https://maps.apple.com/?saddr=A&daddr=B)" in text, "Apple Maps links can't cycle"
 
 
-def test_fallback_markdown_leaves_nothing_a_math_reader_can_take():
+def test_fallback_markdown_leaves_no_math_marker_in_escaped_text():
     # Hermes Desktop turns \(…\), \[…\], [/math] and [/inline] into math
-    # before parsing, and reads single-dollar math (notifier#1192).
+    # before parsing, and reads single-dollar math (notifier#1192). This covers
+    # the text _escape writes; code (a mono element, a diff's lines) is written
+    # as it is, since a reference wouldn't decode there.
     [card] = card_schema.normalize_cards([{
         "type": "map", "title": "[a] and [b] cost $5 or $6", "places": [
             {"name": "\\(x\\) \\[y\\]", "note": "[/math]1+1[/math] and [/inline]2[/inline]"}]}])
