@@ -29,6 +29,7 @@ MODULES = (
     "chats",
     "history",
     "session_usage",
+    "context_baseline",
     "chat_tasks",
     "chat_marks",
     "pairing",

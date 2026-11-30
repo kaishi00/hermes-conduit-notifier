@@ -102,6 +102,13 @@ keywords: [websocket, profile, plugin_api, isolation, consent, refused, ticket, 
 # What each integration point feeds in Conduit, for whoever reads an alert.
 # Feature map entries are in hermes-conduit docs/FEATURE_MAP.md.
 notes:
+  context baseline: >-
+    context_baseline.py measures a new chat's context before its first message (the composer's context
+    ring, feature map: "Context ring before the first message"): `hermes prompt-size --json` run for the
+    profile's home (system_prompt, skills_index, memory, user_profile, sections' context tier, tools
+    json_bytes, read as Hermes' breakdown categories at 4 characters a token) and
+    agent.model_metadata.get_model_context_length for the window. A change to that JSON or that function
+    leaves the ring at 0% before the first message, never a chat broken.
   push place: >-
     push_place.py says where a push's chat lives, for the line Conduit puts in its title: a cron run's job
     name (cron.jobs.get_job(job)["name"]), else the workstreams a Bot Chat's answer to a work update names
@@ -581,6 +588,8 @@ imports:
     required: ["MemoryManager"]
   agent.memory_provider:
     optional: ["is_core_memory_provider"]
+  agent.model_metadata:
+    required: ["get_model_context_length"]
   agent.oneshot:
     optional: ["run_oneshot"]
   agent.prompt_builder:
@@ -733,6 +742,7 @@ module_paths:
   - agent/delegation_context
   - agent/memory_manager
   - agent/memory_provider
+  - agent/model_metadata
   - agent/oneshot
   - agent/prompt_builder
   - agent/redact
@@ -836,6 +846,7 @@ routes:
   - POST /conduit-prefs/import
   - PUT /conduit-settings
   - POST /config/unset
+  - GET /context/baseline
   - GET /cron/notifications
   - PUT /cron/notifications
   - GET /e2e

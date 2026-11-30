@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.212.0 (2026-11-30)
+
+### New and improved
+
+- A new chat's context ring shows what the chat already holds before your first message (its instructions, tools, skills and memory) against the model's window, on the Webapp too.
+
 ## 0.211.5 (2026-11-30)
 
 ### Fixes
