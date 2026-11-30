@@ -383,6 +383,7 @@ def phone_context(home: Path, now: float, *, reminders: Optional[dict[str, dict]
             if opened is not None:
                 db, device = opened
                 zone_name = zone_name or device.get("time_zone")
+                into = zone or (zone_for(zone_name) if zone_name else None)
                 found, more = phone.reminders(db, device["id"], limit=MAX_REMINDERS)
                 lines = []
                 gone = _left_out(leave_out, "reminder", found)
@@ -393,7 +394,13 @@ def phone_context(home: Path, now: float, *, reminders: Optional[dict[str, dict]
                     if reminders is not None and r.get("id"):
                         key = f"r{number} "
                         reminders[key.strip()] = r
-                    lines.append(f"- {key}{_clip(r.get('title'), 100)}" + (f" (due {r['due']})" if r.get("due") else ""))
+                    # A timed due is told in the report's zone, as event starts are, and says
+                    # where it was set when that differs (notifier#1159); a date stays as written.
+                    moment = None if r.get("due_all_day") else pulse_dates.in_zone(r.get("due"), into)
+                    made_in = pulse_dates.elsewhere(r.get("due"), moment, None)
+                    due = (f" (due {moment.isoformat() if moment else r['due']}"
+                           f"{f'; set in {made_in}' if made_in else ''})") if r.get("due") else ""
+                    lines.append(f"- {key}{_clip(r.get('title'), 100)}{due}")
                 lines += [ON_CARDS.format(count=len(gone))] if gone else []
                 parts.append("## Open reminders\n" + ("\n".join(lines) or "None.") + ("\n(and more)" if more else ""))
     except Exception as error:  # noqa: BLE001 — the report goes out without the phone
@@ -715,6 +722,10 @@ def ended_section(pulse_store: store.PulseStore, events: Sequence[dict], zone: t
         start, end = _instant(event.get("start")), _instant(event.get("end"))
         when = (f"{_local(start, zone)}–{datetime.fromtimestamp(end, zone):%H:%M}"
                 if start is not None and end is not None else "")
+        # Where it was set, when its own clock differs from the report's (notifier#1159).
+        made_in = (pulse_dates.elsewhere(event.get("start"), pulse_dates.in_zone(event.get("start"), zone),
+                                         event.get("time_zone")) if when else "")
+        when += f"; event set in {made_in}" if made_in else ""
         people = [str(person.get("name") or "").strip() for person in event.get("attendees") or []
                   if isinstance(person, dict)]
         people = [name for name in people if name][:6]

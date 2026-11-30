@@ -54,7 +54,8 @@ def test_where_an_event_was_made_is_said_only_when_its_clock_differs():
 
 def test_todays_events_are_told_at_their_time_in_the_briefs_zone():
     event = {"title": "Tour", "start": TOKYO_FIVE}
-    assert pulse.places._event_when(event, PARIS) == "09:00"
+    assert pulse.places._event_when(event, PARIS) == "09:00 (event set in UTC+09:00)"  # notifier#1159
+    assert pulse.places._event_when({**event, "time_zone": "Asia/Tokyo"}, PARIS) == "09:00 (event set in Asia/Tokyo)"
     assert pulse.places._event_when({"start": "2026-11-27T17:00:00"}, PARIS) == "17:00"  # floating
     assert pulse.places._event_when({"start": "soon"}, PARIS) == ""
 
@@ -79,3 +80,38 @@ def test_the_report_tells_the_calendar_in_pulses_own_zone(live):
     text = pulse.report.gather(live.home, live.store, home_chat_id=SID, now=at(14, 7)).text
     assert "(America/New_York)" in text.split("## Now")[1].split("\n")[1]  # the header's zone
     assert "Standup (2026-10-14T04:30:00-04:00; event set in Europe/London;" in text
+
+
+def test_a_reminders_due_is_told_in_the_reports_zone_and_says_where_it_was_set(tmp_path):
+    # notifier#1159: open-reminder lines follow the calendar's one-zone rule; a date stays as written.
+    from zoneinfo import ZoneInfo
+    from test_phone import _batch
+
+    reminders = _batch()["reminders"]
+    tokyo = {**reminders["upsert"][0], "id": "r_pay", "title": "Pay supplier", "due": "2026-10-14T17:00:00+09:00"}
+    home = phone_home(tmp_path, reminders={**reminders, "upsert": reminders["upsert"] + [tokyo]})
+    text, _ = pulse.report.phone_context(home, at(14, 7), zone=ZoneInfo("America/New_York"))
+    reminders_part = text.split("## Open reminders")[1]
+    assert "Pay supplier (due 2026-10-14T04:00:00-04:00; set in UTC+09:00)" in reminders_part
+    assert "Buy milk (due 2026-10-15T04:00:00-04:00; set in UTC+01:00)" in reminders_part
+    assert "File taxes (due 2026-10-31)" in reminders_part
+    london, _ = pulse.report.phone_context(home, at(14, 7), zone=ZoneInfo("Europe/London"))
+    assert "Buy milk (due 2026-10-15T09:00:00+01:00)" in london, "the phone's own zone: nothing to say"
+
+
+def test_an_ended_event_set_elsewhere_says_so(live):
+    from zoneinfo import ZoneInfo
+    flight = {"id": "e1", "title": "Late flight", "start": "2026-10-14T02:00:00+09:00",
+              "end": "2026-10-14T03:00:00+09:00", "time_zone": "Asia/Tokyo", "attendees": []}
+    section, _ = pulse.report.ended_section(live.store, [flight], ZoneInfo("America/New_York"), at(14, 7))
+    assert "- e1 Late flight (Tue 13 Oct 13:00–14:00; event set in Asia/Tokyo)" in section
+    here = {**flight, "start": "2026-10-13T13:00:00-04:00", "end": "2026-10-13T14:00:00-04:00",
+            "time_zone": "America/New_York"}
+    section, _ = pulse.report.ended_section(live.store, [here], ZoneInfo("America/New_York"), at(14, 7))
+    assert "- e1 Late flight (Tue 13 Oct 13:00–14:00)" in section
+
+
+def test_a_start_kept_in_utc_whose_zone_reads_as_the_readers_says_nothing():
+    kept = "2026-11-27T08:00:00+00:00"  # 09:00 in Paris, kept in UTC
+    assert dates.elsewhere(kept, dates.in_zone(kept, PARIS), "Europe/Paris") == ""
+    assert dates.elsewhere(kept, dates.in_zone(kept, PARIS), "Not/AZone") == "Not/AZone"

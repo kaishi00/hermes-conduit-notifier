@@ -113,3 +113,19 @@ def test_a_scope_that_wont_go_on_warns_once_and_leaves_hermes_recovery(scope, ca
     warnings = [r for r in caplog.records if r.levelname == "WARNING"]
     assert len(warnings) == 1 and "unscoped" in warnings[0].getMessage()
     assert scope.events == [("reconcile", True), ("reconcile", True)]
+
+
+def test_a_reload_warns_again(scope, caplog):
+    # notifier#1182: an unload and reload in the same process starts the warn-once over.
+    def broken():
+        raise OSError("home unreadable")
+
+    scope.scheduler._fire_secret_scope = broken
+    assert scope.install()
+    with caplog.at_level("DEBUG", logger=scope.logger.name):
+        scope.authority.reconcile_pending()
+        scope.uninstall()
+        assert scope.install()
+        scope.authority.reconcile_pending()
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 2

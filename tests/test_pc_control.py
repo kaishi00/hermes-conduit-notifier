@@ -257,6 +257,37 @@ def test_stop_waits_for_a_poll_taking_requests_under_the_queues_lock(store, monk
     assert stopped.is_set()
 
 
+def test_an_action_queued_as_stop_is_pressed_never_runs_unasked(store, monkeypatch):
+    # notifier#1167: add_request's grant read and its write hold the queue's lock, so
+    # Stop can't fall between them and leave an unasked action for the next poll.
+    store.note_computer(PC, "Asuka", "windows")
+    store.record_grant(PC, SESSION, "allowed", "A")
+    real = store.needs_ok
+    stopper = None
+    stopped = threading.Event()
+
+    def stop_after_the_read(computer, session):
+        nonlocal stopper
+        answer = real(computer, session)
+        if stopper is None:
+            stopper = threading.Thread(target=lambda: (store.stop(PC), stopped.set()))
+            stopper.start()
+            time.sleep(0.2)
+            assert not stopped.is_set(), "Stop ran between the grant read and the write"
+        return answer
+    monkeypatch.setattr(store, "needs_ok", stop_after_the_read)
+    request = store.add_request(PC, SESSION, "A", "type", {"text": "hi"})
+    stopper.join(5)
+    monkeypatch.undo()
+    assert stopped.is_set()
+    # Written before Stop's scan: Stop answered it, so no poll runs it.
+    assert request["needs_ok"] is False
+    assert store.claim(PC) == []
+    assert store.take_result(request["id"]) == {"ok": False, "code": "stopped"}
+    # The next action, after Stop, asks again.
+    assert store.add_request(PC, SESSION, "A", "type", {"text": "hi"})["needs_ok"] is True
+
+
 def test_stop_waits_for_an_answer_being_written_so_the_answer_stands(store, monkeypatch):
     # notifier#1146 review: Stop's check and its stopped write can't fall either side of an answer.
     store.note_computer(PC, "Asuka", "windows")

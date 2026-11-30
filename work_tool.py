@@ -1331,7 +1331,7 @@ _LINK_PROFILE = re.compile(r"[?&]profile=([^&)\s]+)")
 _LINK_REF = re.compile(r"\s*(?:Open\s+)?(W\d+)\b", re.IGNORECASE)
 # Desktop's reference the bot wrote after the link: after spaces, a dash, a
 # comma, a colon or an opening bracket, or on the next line.
-_WRITTEN_REF = re.compile(r"[\s,:(—–-]{0,6}@session:(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63}/)?([A-Za-z0-9_.:-]+)")
+_WRITTEN_REF = re.compile(r"[\s,:(—–-]{0,6}@session:(?:([A-Za-z0-9][A-Za-z0-9_-]{0,63})/)?([A-Za-z0-9_.:-]+)")
 
 
 def mend_links(text: Any, home: Optional[Path] = None) -> Optional[str]:
@@ -1353,16 +1353,22 @@ def mend_links(text: Any, home: Optional[Path] = None) -> Optional[str]:
     changed = False
     for match in _APP_LINK.finditer(text):
         written_id = unquote(match.group(2))
+        # Desktop's reference the bot wrote after the link, if any.
+        near = _WRITTEN_REF.match(text, match.end())
+        near_id = near.group(2).rstrip(".:-") if near is not None else ""
         try:
             work = store.by_session(written_id)
             if work is None:
                 # An id no chat of this bot's has, under a label naming one of its workstreams: the bot copied
                 # the link wrong (Furina's W32 link lost 16 characters from the middle of its id, 2026-11-29),
                 # so it opens nothing. The ref the label names is the workstream it meant.
-                # A link to another bot's chat (its profile in the query) is that bot's, never this one's W3.
+                # A link to another bot's chat (its profile in the query, or in the @session reference written
+                # with the link's id, notifier#1164) is that bot's, never this one's W3.
                 named = _LINK_REF.match(match.group(1))
                 linked = _LINK_PROFILE.search(match.group(0))
-                theirs = linked is not None and unquote(linked.group(1)) != profile
+                other = unquote(linked.group(1)) if linked is not None else (
+                    near.group(1) if near is not None and near_id == written_id else None)
+                theirs = other is not None and other != profile
                 work = store.get(named.group(1)) if named and not theirs else None
         except (sqlite3.Error, OSError):
             return None
@@ -1372,8 +1378,6 @@ def mend_links(text: Any, home: Optional[Path] = None) -> Optional[str]:
         link, desktop, reference = full.partition(" @session:")
         # Only a reference to this workstream counts: another chat's stays, and this one's still goes after the link.
         # One the bot wrote with the link's own wrong id goes, replaced by the right one.
-        near = _WRITTEN_REF.match(text, match.end())
-        near_id = near.group(1).rstrip(".:-") if near is not None else ""
         written = near_id == work.session_id
         wrong = near is not None and near_id == written_id != work.session_id
         mended = link + (desktop + reference if desktop and not written else "")
@@ -1382,9 +1386,13 @@ def mend_links(text: Any, home: Optional[Path] = None) -> Optional[str]:
             # Written again in its place, after what the bot put between them ("— @session:…", "(@session:…").
             between = near.group(0)[:near.group(0).index("@session:")]
             mended = link + (between or " ") + "@session:" + reference
-            end = near.start(1) + len(near_id)
+            end = near.start(2) + len(near_id)
         elif wrong:
-            end = near.start(1) + len(near_id)
+            # No reference to put back: the wrong one goes, with the bracket the bot closed it in
+            # ("(@session:bad)"), so none is left dangling (notifier#1164).
+            end = near.start(2) + len(near_id)
+            if "(" in near.group(0)[:near.group(0).index("@session:")] and text.startswith(")", end):
+                end += 1
         if mended != text[match.start():end]:
             out.append(text[last:match.start()] + mended)
             last = end

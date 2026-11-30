@@ -192,3 +192,51 @@ def test_the_desktops_place_is_cut_as_the_pushs_is(tmp_path):
     store.note("s", False, "x" * 90)
     kept = store.newest(["s"])["place"]
     assert len(kept) == quiet_turns.MAX_PLACE_CHARS and kept.endswith("…")
+
+
+def _noted_update(registry):
+    first = _work(registry, "Fix the export", "w1")
+    plugin._pre_llm_call(session_id="bot-chat", turn_id="t",
+                         user_message=f"Work update from your workstreams.\n- {first.ref} “Fix the export” finished.")
+    return f"{first.ref} · Fix the export"
+
+
+def test_a_question_asked_in_an_answer_to_a_work_update_names_its_work(pushed, runs, registry, jobs, no_project,
+                                                                       monkeypatch):
+    # notifier#1170: the hook's clarify push passes its turn, so it's named by the work.
+    monkeypatch.setattr(plugin, "_clarify_loop_active", False)
+    named = _noted_update(registry)
+    plugin._pre_tool_call(session_id="bot-chat", turn_id="t", tool_name="clarify", tool_call_id="c1",
+                          args={"question": "Ship it?"})
+    asked = [event for event in pushed if event.get("type") == "input.needed"]
+    assert asked and asked[0]["place"] == named
+
+
+def test_a_question_on_the_middleware_path_names_its_work(pushed, runs, registry, jobs, no_project, monkeypatch):
+    import time
+    loop = sys.modules["conduit_push.clarify_loop"]
+    named = _noted_update(registry)
+    queued = []
+    monkeypatch.setattr(loop.client, "load_state", lambda: {"credential": "x"})
+    monkeypatch.setattr(loop.client, "enqueue", lambda event: queued.append(event) or True)
+    monkeypatch.setattr(loop.client, "poll_decision", lambda request_id: {"status": "answered", "answer": "Yes"})
+    monkeypatch.setattr(loop.client, "cancel_decision", lambda request_id: True)
+    monkeypatch.setattr(loop, "POLL_INTERVAL_SECONDS", 0.01)
+    loop.middleware(tool_name="clarify", args={"question": "Ship it?", "choices": ["Yes", "No"]},
+                    next_call=lambda args: time.sleep(5), session_id="bot-chat", turn_id="t")
+    assert queued and queued[0]["type"] == "input.needed" and queued[0]["place"] == named
+
+
+def test_an_approval_asked_in_an_answer_to_a_work_update_names_its_work(pushed, runs, registry, jobs, no_project):
+    named = _noted_update(registry)
+    plugin._pre_approval_request(session_key="bot-chat", session_id="bot-chat", turn_id="t",
+                                 description="Run the migration")
+    asked = [event for event in pushed if event.get("type") == "approval.needed"]
+    assert asked and asked[0]["place"] == named
+
+
+def test_a_work_read_that_fails_at_turn_end_names_no_work_but_still_pushes(pushed, runs, monkeypatch):
+    def broken(*_):
+        raise RuntimeError("store unreadable")
+    monkeypatch.setattr(work_tool, "update_place", broken)
+    assert plugin._work_place("bot-chat", "t") == ""

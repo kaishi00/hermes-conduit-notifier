@@ -393,6 +393,15 @@ def elsewhere(value: Any, moved: Optional[datetime], event_zone: Any) -> str:
         return ""
     name = event_zone.strip() if isinstance(event_zone, str) else ""
     if name:
+        # A start kept in another offset (UTC, say) whose own zone reads as
+        # the reader's at that moment was set here: nothing to say.
+        try:
+            from zoneinfo import ZoneInfo
+
+            if original.astimezone(ZoneInfo(name)).utcoffset() == moved.utcoffset():
+                return ""
+        except Exception:  # noqa: BLE001 - a zone name this host doesn't know is still named
+            pass
         return name
     minutes = round(original.utcoffset().total_seconds() / 60)  # an offset with seconds rounds to its minute
     return f"UTC{'-' if minutes < 0 else '+'}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"

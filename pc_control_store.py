@@ -233,16 +233,21 @@ class PcControlStore:
     def add_request(self, computer: str, session: str, chat: str, action: str, args: dict[str, Any],
                     request_id: str = "", ask: str = "") -> dict[str, Any]:
         """``ask``: the phone's copy of the ask (present_store.ask_pc), which the computer's dialog follows."""
-        request = {"id": request_id or self.new_id(), "computer": computer, "session": session,
-                   "chat": chat[:MAX_TITLE_CHARS], "action": action, "args": args, "at": self.clock(),
-                   "needs_ok": self.needs_ok(computer, session)}
-        if ask and request["needs_ok"]:
-            request["ask"] = ask
-        current = self.grant(computer)
-        if request["needs_ok"] and current and current.get("state") == "allowed" \
-                and current.get("session") != session:
-            request["takes_over"] = str(current.get("chat") or "")
-        self._write_file(self._dir("requests") / f"{request['id']}.json", request)
+        folder = self._dir("requests")
+        # Under the queue's lock, which stop() takes too (notifier#1167): the
+        # grant is read and the request written either before Stop's scan (Stop
+        # answers it stopped) or after Stop forgot the grant (it asks again).
+        with _file_lock(self.root / "requests"):
+            request = {"id": request_id or self.new_id(), "computer": computer, "session": session,
+                       "chat": chat[:MAX_TITLE_CHARS], "action": action, "args": args, "at": self.clock(),
+                       "needs_ok": self.needs_ok(computer, session)}
+            if ask and request["needs_ok"]:
+                request["ask"] = ask
+            current = self.grant(computer)
+            if request["needs_ok"] and current and current.get("state") == "allowed" \
+                    and current.get("session") != session:
+                request["takes_over"] = str(current.get("chat") or "")
+            self._write_file(folder / f"{request['id']}.json", request)
         return request
 
     def claim(self, computer: str) -> list[dict[str, Any]]:

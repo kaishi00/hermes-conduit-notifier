@@ -7031,6 +7031,21 @@ def test_a_work_link_with_a_miscopied_id_opens_the_workstream_its_label_names(on
         assert work.mend_links(f"see [Open W32](conduit://session/{bad}) (@session:{bad})") == f"see {link} (@session:{reference})"
 
 
+def test_another_bots_link_named_only_by_its_reference_and_a_closed_bracket_stay_whole(on, hermes):
+    # notifier#1164: a link with no ?profile= but another bot's @session:<profile>/<id> after it is that bot's;
+    # with no reference to put back, a wrong one written in brackets goes with both of them.
+    ref = on.add("workstream", title="Mine").ref
+    long_sid = "local-" + "a" * 130  # too long for Desktop's reference: the canonical link has none
+    on.update(ref, session_id=long_sid)
+    theirs = f"[Open {ref}](conduit://session/20261129_nahida_w1) @session:nahida/20261129_nahida_w1"
+    assert work.mend_links(theirs) is None
+    bad = "local-miscopied"
+    canonical = work._link(ref, long_sid, "default")
+    assert " @session:" not in canonical
+    assert work.mend_links(f"see [Open {ref}](conduit://session/{bad}) (@session:{bad}) now") == f"see {canonical} now"
+    assert work.mend_links(f"see [Open {ref}](conduit://session/{bad}) — @session:{bad}.") == f"see {canonical}."
+
+
 def test_a_room_reply_is_mended_and_then_scrubbed(on, hermes, monkeypatch):
     sid = "20261107_091300_ab12cd"
     work_id = on.add("workstream", title="Provision OmniRoute LXC").ref

@@ -234,7 +234,14 @@ def _bot_chat_desktop(on: bool) -> Dict[str, Any]:
     current = migration.follow_bot_chat
     wrapped = bool(getattr(current, flag, False))
     if on and _UNWRAPPED and not wrapped:
-        migration.follow_bot_chat = _UNWRAPPED.pop()
+        held = _UNWRAPPED.pop()
+        # Only one its load still has on duty (notifier#1175): an unloaded load's would outlive it.
+        holder = sys.modules.get("conduit_push_bot_chat_desktop")
+        on_duty = [entry[1] for entry in getattr(holder, "wrappers", []) if isinstance(entry, tuple)]
+        if held in on_duty:
+            migration.follow_bot_chat = held
+        elif on_duty:
+            migration.follow_bot_chat = on_duty[-1]
     elif not on and wrapped:
         _UNWRAPPED.append(current)
         migration.follow_bot_chat = current.__wrapped__

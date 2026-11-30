@@ -370,10 +370,13 @@ def today_related(pulse_store: Any, home: Path, zone: tzinfo, now: float, *, lea
 
 
 def _event_when(event: dict, zone: tzinfo) -> str:
-    """An event's start in ``zone`` ("13:00"), or "" when it can't be read."""
+    """An event's start in ``zone`` ("13:00"), with where it was set when its
+    own clock differs ("13:00, event set in Asia/Tokyo", notifier#1159), or
+    "" when it can't be read."""
     moved = pulse_dates.in_zone(event.get("start"), zone)
     if moved is not None:
-        return moved.strftime("%H:%M")
+        made_in = pulse_dates.elsewhere(event.get("start"), moved, event.get("time_zone"))
+        return moved.strftime("%H:%M") + (f" (event set in {made_in})" if made_in else "")
     text = str(event.get("start") or "").strip()
     try:
         return datetime.fromisoformat(text).strftime("%H:%M")  # a floating time: the same clock everywhere

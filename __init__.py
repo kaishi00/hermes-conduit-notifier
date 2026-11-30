@@ -1193,7 +1193,7 @@ def _on_session_end(**kwargs: Any) -> None:
     routing = _lead_routing(kwargs.get("turn_id"), end=True)
     _waits_only_turn(kwargs.get("turn_id"), end=True)
     # The work a failed answer to a work update was about, read before its note is dropped.
-    work = work_tool.update_place(session_id, kwargs.get("turn_id"))
+    work = _work_place(session_id, kwargs.get("turn_id"))
     _quietly(work_tool.forget_update_turn, kwargs.get("turn_id"))
     # A workstream's turn is settled with its reply, or as failed, and its
     # coordinator told (work_tool); a failed one sends no push of its own.
@@ -1473,6 +1473,16 @@ def _has_live_turn(session_id: Any) -> bool:
         return isinstance(session_id, str) and live_activity.reporter.has_running_turn(session_id)
     except Exception:  # noqa: BLE001
         return False
+
+
+def _work_place(session_id: Any, turn_id: Any) -> str:
+    """The work a turn's answer to a work update was about, "" when it can't be
+    read: a push is named without it (notifier#1170), never dropped."""
+    try:
+        return work_tool.update_place(session_id, turn_id)
+    except Exception:  # noqa: BLE001
+        logger.debug("conduit_push: couldn't read the work a turn reported on", exc_info=True)
+        return ""
 
 
 def _quietly(function: Any, *args: Any) -> None:
