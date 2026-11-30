@@ -64,6 +64,7 @@ def test_every_capability_names_a_served_route_family():
         # Read-back servers ride the Local Live socket and the Watch bridge.
         "local-live-read-back": "/local-live/socket",
         "desktop-views": "/sessions/desktop-views",
+        "last-visible": "/sessions/last-visible",
         "turn-surface": "/turn-surface",
         "turn-surface-discard": "/turn-surface/discard",
         "turn-surface-windows": "/turn-surface",

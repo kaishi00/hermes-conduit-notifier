@@ -27,6 +27,15 @@ session end and pre-compress summary see the user's own turns there with
 Pulse's left out. A Pulse ask is told apart as Pulse's note hook tells it
 (pulse.pre_llm_call): it holds the whole text of an attempt this profile's
 Pulse store sent.
+
+Hermes' own background review (``memory.nudge_interval``: every tenth user
+turn a fork reads the chat and writes MEMORY.md, USER.md and skills) is a
+second way in, past the memory manager. ``review_snapshot`` fences it the
+same way (hermes-conduit#3515): a review a Pulse ask set off, or one in a
+guarded room, doesn't run; any other one reads the chat with Pulse's turns
+left out, so a morning brief's items aren't saved again, reworded, each day.
+A review the user asked for (/refine) still runs, without Pulse's turns.
+review_notices calls it, as it wraps that review already.
 """
 
 from __future__ import annotations
@@ -352,6 +361,21 @@ def without_pulse(home: Any, messages: Any) -> Any:
         if not skipping:
             kept.append(row)
     return kept
+
+
+def review_snapshot(home: Any, session_id: Any, messages: Any, explicit: bool = False) -> Any:
+    """What Hermes' background review of ``session_id`` may read: ``messages``
+    with Pulse's turns left out, or None when it shouldn't run at all (an
+    automatic review in a guarded room, or one a Pulse ask set off: the last
+    user message is Pulse's). ``explicit`` is a review the user asked for."""
+    if not isinstance(messages, list):
+        return messages
+    if not explicit and _room_guarded(session_room(session_id, home), home):
+        return None
+    asks = [row for row in messages if isinstance(row, dict) and row.get("role") == "user"]
+    if not explicit and asks and pulse_asks(home, [asks[-1].get("content")])[0]:
+        return None
+    return without_pulse(home, messages)
 
 
 def _hermes_home() -> Optional[Path]:

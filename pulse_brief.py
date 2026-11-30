@@ -121,7 +121,7 @@ def context(home: Path, pulse_store: store.PulseStore, cards: list[dict], *, hom
         return {n for n, entry in enumerate(entries) if entry.get("id") and ref(entry) in refs}
 
     phone = report.phone_context(home, now, leave_out=on_phone_cards, zone=zone)[0]
-    since = report.window_start(pulse_store, now)
+    since = report.window_start(pulse_store, now, zone)
     start = datetime.fromtimestamp(since, zone).strftime("%a %d %b %H:%M")
     logged = report.inbox_context(home, since, title=LOGGED_TITLE.format(start=start))
     nothing = ("" if held or listed or logged

@@ -45,6 +45,9 @@ ROUTE_CAPABILITIES = (
     "watch-local-live-approvals",
     "local-live-read-back",
     "desktop-views",
+    # POST /sessions/last-visible: when each chat last got a row it shows, so
+    # hidden rows don't make a chat unread (hermes-conduit#3594).
+    "last-visible",
     "turn-surface",
     # POST /turn-surface/discard: forgets a report whose send failed.
     "turn-surface-discard",

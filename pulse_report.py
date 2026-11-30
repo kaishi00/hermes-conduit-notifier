@@ -34,6 +34,7 @@ from . import pulse_hermes as hermes
 from . import pulse_learning as learning
 from . import pulse_ledger as ledger
 from . import pulse_memory
+from . import pulse_quiet as quiet
 from . import pulse_store as store
 
 # The report's own kinds, then the ones Pulse memory remembers, so a line
@@ -949,12 +950,33 @@ def ratings_section(pulse_store: store.PulseStore) -> str:
             + "\n".join(f"- {kind}: {yes} useful, {no} not" for kind, (yes, no) in counts.items()))
 
 
-def window_start(pulse_store: store.PulseStore, now: float) -> float:
+def window_start(pulse_store: store.PulseStore, now: float, zone: Optional[tzinfo] = None) -> float:
     """Where the next report's look back starts: the last delivered report,
-    at least MIN_WINDOW_S and at most WINDOW_S ago."""
-    delivered = [row["created_at"] for row in pulse_store.attempts_since("report", now - WINDOW_S)
+    at least MIN_WINDOW_S and at most WINDOW_S ago, not counting quiet days
+    (``look_back_limit``)."""
+    limit = look_back_limit(pulse_store, now, zone)
+    delivered = [row["created_at"] for row in pulse_store.attempts_since("report", limit)
                  if row["state"] == store.DELIVERED]
-    return min(now - MIN_WINDOW_S, max(delivered, default=now - WINDOW_S))
+    return min(now - MIN_WINDOW_S, max(delivered, default=limit))
+
+
+def look_back_limit(pulse_store: store.PulseStore, now: float, zone: Optional[tzinfo] = None) -> float:
+    """How far back a report may look: WINDOW_S, plus each quiet day in
+    between (notifier#1189). No report runs on a quiet day, so without this
+    the first one after a quiet weekend would start on Sunday morning and
+    nothing would ever read Friday evening to Sunday. Quiet is "don't
+    notify me", not "don't read what came in". A quiet spell set with
+    ``quiet_until`` doesn't stretch it: its start isn't kept, and a report
+    after a vacation shouldn't read the whole vacation."""
+    quiet_days = set(quiet.days(pulse_store))
+    zone = zone or zone_for(pulse_store.get("time_zone"))
+    limit = now - WINDOW_S
+    for _ in range(len(quiet.DAYS)):
+        day = datetime.fromtimestamp(limit, zone)
+        if day.weekday() not in quiet_days:
+            break
+        limit = (day - timedelta(days=1)).timestamp()  # a day further back for each quiet one
+    return limit
 
 
 @dataclass(frozen=True)

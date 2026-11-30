@@ -13,6 +13,17 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.214.0 (2026-11-30)
+
+### Fixes
+
+- Hermes' own memory review read Pulse's briefs as things you'd said, so the same items were saved into your memory again, reworded, every few days. It now leaves Pulse's turns out, and doesn't run on them at all. In a group room it no longer saves what other people said as yours.
+- With quiet days on, the first report after them only looked back a day, so whatever came in at the start of the quiet days was never read. It now looks back across them.
+
+### New and improved
+
+- Conduit can tell which chats got something you'd actually read, so a bot's background work no longer marks its chat unread (with Conduit's next update).
+
 ## 0.213.6 (2026-11-30)
 
 ### Fixes
