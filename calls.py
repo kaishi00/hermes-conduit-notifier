@@ -73,7 +73,8 @@ SCREEN_ALERT_DELAY_S = min(600, MAX_HOLD_S)
 # when it can't be read): an approval's call at a screen rings this long
 # before then, so there's time to answer it.
 APPROVAL_TIMEOUT_S = 300.0
-# The same for a question (clarify), whose timeout is an hour by default.
+# The same for a question (clarify) on a Hermes too old to say: its timeout
+# (agent.clarify_timeout) was an hour then, and is 90 s from Hermes v0.23.
 CLARIFY_TIMEOUT_S = 3600.0
 # How long before Hermes gives up the call rings.
 ANSWER_MARGIN_S = 90.0

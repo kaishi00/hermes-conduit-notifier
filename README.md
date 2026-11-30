@@ -1864,12 +1864,15 @@ question or a small task doesn't start a workstream. Change it in Conduit
   to four choices and the one she recommends, and it stays on your Needs you
   list past the turn and restarts until you answer or dismiss it, she
   withdraws it, or you delete its chat (filing the chat keeps it). Dismiss
-  takes it off your list with no answer, and she's told it was dismissed,
-  never a yes, no or pick (plugin 0.195.0+). Your tap goes back to the
+  takes it off your list with no answer and doesn't wake her: it's never a
+  yes, no or pick, her Bot Chat's board shows it dismissed, and she isn't
+  let ask it again that day (plugin 0.195.0+; no wake from 0.214.2). Your tap goes back to the
   chat that asked as a message she acts on. Under `auto` she may carry on
   with her recommendation meanwhile and undo it if you pick otherwise; under
   `ask` she waits, and she always waits on a step that can't be undone. A
-  clarify question nobody answers in time (one asked as a question batch,
+  clarify question nobody answers in time (Hermes' `agent.clarify_timeout`,
+  90 seconds by default and apart from the approval timeout; Conduit sets
+  it in Settings, Workspace, Question timeout) (one asked as a question batch,
   outside a workstream) is kept the same way instead of expiring, unless one
   with the same words already waits (plugin 0.189.0+). Rewording one with
   `replaces` keeps its choices, recommended one and going ahead unless the

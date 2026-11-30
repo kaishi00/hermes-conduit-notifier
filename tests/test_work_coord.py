@@ -816,21 +816,21 @@ def test_another_chat_asks_with_choices_and_the_tapped_answer_goes_back_there(on
     assert on.proposal(item)["status"] == "answered" and on.proposal(item)["answer"] == "Keep diagnosing"
 
 
-def test_a_question_dismissed_without_an_answer_is_told_as_no_answer(on, hermes, home, monkeypatch):
+def test_a_question_dismissed_without_an_answer_wakes_no_chat(on, hermes, home, monkeypatch):
     """Dismiss takes an open question off the user's list with no answer
-    (issue 3105): the chat that asked is told it was dismissed, never a
-    pick, and a second tap finds it closed."""
+    (issue 3105). It asks nothing of the bot, so no chat is woken for it,
+    not even one that went ahead meanwhile (a wake only drew a reply about
+    the dismissal, araidai 2026-11-30), and a second tap finds it closed."""
     monkeypatch.setattr(work, "WAKE_BATCH_S", 3600.0)
-    out = call("work_propose", {"text": "Dinner earlier or later?", "choices": ["Earlier", "Later"]},
+    monkeypatch.setattr(coord, "mode", lambda store: "auto")
+    out = call("work_propose", {"text": "Dinner earlier or later?", "choices": ["Earlier", "Later"],
+                                "recommended": "Earlier", "going_ahead": True},
                session_id=OTHER_CHAT)
     item = out["id"]
+    assert out["going_ahead"]
     done = work.app_act(on.home, item, "dismiss")
     assert done == {"ok": True, "id": item, "status": "dismissed"}
-    line, = batched()
-    assert line.startswith(f"- {item}: the user dismissed it just now without answering")
-    # The answers' wake tells the bot a dismissed one asks nothing of it, not to act on it.
-    assert "one they dismissed asks nothing of you, so leave its work as it is" in coord.ANSWER_TAIL
-    assert "isn't their yes, no or pick" in line and line.endswith("You asked: «Dinner earlier or later?»")
+    assert batched() == [] and on.outbox_rows("", "line_answer") == []
     row = on.proposal(item)
     assert row["status"] == "dismissed" and row["answer"] == ""
     assert coord.question_card(row)["actions"] == []
@@ -843,7 +843,9 @@ def test_a_question_dismissed_without_an_answer_is_told_as_no_answer(on, hermes,
     work._wakes.clear()
     assert work.app_act(on.home, second, "dismiss")["status"] == "dismissed"
     assert batched() == []
-    assert f"- {second} (about W1), dismissed by the user just now" in work.digest(BOT_CHAT)
+    board = work.digest(BOT_CHAT)
+    assert f"- {second} (about W1), dismissed by the user just now" in board
+    assert coord.DISMISSED_TAIL in board and "isn't their yes, no or pick" in coord.DISMISSED_TAIL
     # Like a no, a dismissed question isn't asked again that day without what's new.
     again = call("work_propose", {"text": "Stop W1 now?", "ref": "W1"})
     assert again["error"] == "dismissed" and again["id"] == second
