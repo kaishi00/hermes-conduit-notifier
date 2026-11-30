@@ -952,8 +952,8 @@ def ratings_section(pulse_store: store.PulseStore) -> str:
 
 def window_start(pulse_store: store.PulseStore, now: float, zone: Optional[tzinfo] = None) -> float:
     """Where the next report's look back starts: the last delivered report,
-    at least MIN_WINDOW_S and at most WINDOW_S ago, not counting quiet days
-    (``look_back_limit``)."""
+    at least MIN_WINDOW_S ago and at most WINDOW_S, or further back over the
+    quiet days just before (``look_back_limit``)."""
     limit = look_back_limit(pulse_store, now, zone)
     delivered = [row["created_at"] for row in pulse_store.attempts_since("report", limit)
                  if row["state"] == store.DELIVERED]
@@ -1028,7 +1028,6 @@ def gather(home: Path, pulse_store: store.PulseStore, *, home_chat_id: str, now:
     report's start (``done_section``, ``ended_section``), which the candidate
     list's next steps follow."""
     room = report_room(note(pulse_store)) if room is None else room
-    since = window_start(pulse_store, now)
     reminders: Optional[dict[str, dict]] = {} if keyed else None
     events: Optional[dict[str, dict]] = {} if keyed else None
     upcoming: Optional[list[dict]] = [] if keyed else None
@@ -1039,6 +1038,8 @@ def gather(home: Path, pulse_store: store.PulseStore, *, home_chat_id: str, now:
                                      zone=zone_for(chosen) if chosen else None)
     zone_name = chosen or zone_name
     zone = zone_for(zone_name)
+    # Quiet days are judged on the report's own clock, the phone's zone included.
+    since = window_start(pulse_store, now, zone)
     others = read_homes(pulse_store, home)
     header = f"## Now\n{datetime.fromtimestamp(now, zone).strftime('%A %d %B %Y, %H:%M')} ({zone_name or 'host time'})"
     start = _local(since, zone)

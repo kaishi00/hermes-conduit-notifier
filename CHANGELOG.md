@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.214.1 (2026-11-30)
+
+### Fixes
+
+- A Bot Chat with many quiet background turns since your last reply could show as read even with a reply you hadn't seen. Conduit now only treats it as read when the plugin can tell for sure.
+
 ## 0.214.0 (2026-11-30)
 
 ### Fixes
