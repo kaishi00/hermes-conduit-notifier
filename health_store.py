@@ -860,7 +860,8 @@ class HealthStore:
                     entry["first"] = min(entry.get("first", first), first)
                     entry["last"] = max(entry.get("last", last), last)
                 for metric, kind, count, first, last in db.execute(
-                        "SELECT metric, kind, COUNT(*), MIN(start_local), MAX(start_local) FROM events WHERE device=?"
+                        "SELECT metric, kind, COUNT(*), MIN(start_local),"
+                        " MAX(MAX(start_local, COALESCE(end_local, start_local))) FROM events WHERE device=?"
                         " GROUP BY metric, kind", (device_id,)):
                     entry = metrics.setdefault(metric, {"unit": METRICS.get(metric, ("", "", ""))[1], "grains": []})
                     entry.setdefault("events", {})[kind] = count
@@ -1392,8 +1393,10 @@ def _parse_event(event: Any, index: int) -> dict[str, Any]:
             raise HealthError("malformed", f"{field}.data.value must be one of {', '.join(values)}" if values
                               else f"{field}.data has no value for {metric}")
         extras = RECORD_EXTRAS.get(metric, ())
-        if set(data) - {"value", *extras}:
-            raise HealthError("malformed", f"{field}.data holds only {', '.join(('value',) + extras)}")
+        allowed = (("value",) if values else ()) + extras
+        if set(data) - set(allowed):
+            raise HealthError("malformed", f"{field}.data holds only {', '.join(allowed)}" if allowed
+                              else f"{field}.data holds nothing for {metric}")
         if "protection_used" in data and data["protection_used"] not in (0, 1):
             raise HealthError("malformed", f"{field}.data.protection_used is 1 or 0")
         if isinstance(data.get("threshold"), str):
