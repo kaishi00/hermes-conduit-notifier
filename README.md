@@ -2837,7 +2837,7 @@ Hermes' own background memory and skill review gets the same fence (plugin
 0.214.0+, hermes-conduit#3515): a review that a Pulse turn set off doesn't
 run, and any other review reads the chat with Pulse's turns left out, so the
 items of a brief aren't copied into `USER.md` or `MEMORY.md` again and again.
-A review you ask for yourself still reads the whole chat.
+A review you ask for yourself still runs, with Pulse's turns left out.
 
 ## Long group room threads (plugin 0.77.6+)
 

@@ -63,6 +63,25 @@ def test_only_rows_the_chat_shows_count(tmp_path):
         "bot": 110.0, "cron": 300.0, "quiet": None, "missing": None}
 
 
+def test_a_long_run_of_silence_markers_does_not_hide_the_reply_before_it(tmp_path, monkeypatch):
+    rows = [("bot", "assistant", "The reply you read.", None, 100.0)]
+    rows += [("bot", "assistant", "[SILENT]", None, 200.0 + i) for i in range(30)]
+    rows += [("all-quiet", "assistant", "[SILENT]", None, 300.0 + i) for i in range(5)]
+    home = _state(tmp_path, rows)
+    assert unread.last_visible(home, ["bot"]) == {"bot": 100.0}
+    # Past the rows looked at, the chat isn't known: left out, not answered None.
+    monkeypatch.setattr(unread, "NEWEST_ROWS", 5)
+    assert unread.last_visible(home, ["bot", "all-quiet"]) == {}
+
+
+def test_an_odd_row_time_leaves_only_its_chat_out(tmp_path):
+    home = _state(tmp_path, [
+        ("odd", "assistant", "A reply.", None, "2026-11-03 15:43:11"),
+        ("bot", "assistant", "Another.", None, 100.0),
+    ])
+    assert unread.last_visible(home, ["odd", "bot"]) == {"bot": 100.0}
+
+
 def test_a_home_without_hermes_chats_is_unreadable(tmp_path):
     with pytest.raises(unread.hermes.HermesUnreadable):
         unread.last_visible(tmp_path, ["bot"])
