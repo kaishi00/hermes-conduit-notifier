@@ -828,12 +828,17 @@ class CallStore:
             picked = [" ".join(text.split()) for text in picked if text.strip()]
 
             shown = _card_choices(item, entry)
+            # The card's choices stand in the store's places: the push keeps the first ones in order (8 of
+            # up to 12), and every label of it that names a stored choice names the one in its place.
+            aligned = len(shown) <= len(entry["choices"]) and all(
+                index == next((at for at, choice in enumerate(entry["choices"]) if label in _card_labels(choice)), index)
+                for index, label in enumerate(shown))
 
             def stored(text: str) -> str | None:
                 # The choice as Hermes offered it, from the label the card showed: whitespace collapsed
                 # and cut to 80, by this plugin or by the relay (events.card_choice_labels).
                 hit = next((choice for choice in entry["choices"] if text in _card_labels(choice)), None)
-                if hit is not None or len(shown) != len(entry["choices"]):
+                if hit is not None or not aligned:
                     return hit
                 # A label the card drew otherwise (a MEDIA tag read as its file, a tab kept as a space
                 # where the store dropped it): the kept card's choice in the same place.
