@@ -1,6 +1,7 @@
 """The shared card schema and its examples (cards/card-vectors.json), which
 Conduit's RichCardSchemaTests run too."""
 
+import re
 import importlib.util
 import json
 import pathlib
@@ -68,8 +69,24 @@ def test_fallback_markdown_escapes_titles_and_names_no_mode_it_cant_open():
         "type": "map", "title": "[x](https://evil.test) **bold**", "places": [{"name": "A"}, {"name": "B"}],
         "route": {"from": 0, "to": 1, "mode": "cycling"}}])
     text = card_schema.fallback_markdown([card])
-    assert text.startswith("### \\[x\\](https://evil.test) \\*\\*bold\\*\\*")
+    assert text.startswith("### &#91;x&#93;(https://evil.test) \\*\\*bold\\*\\*")
     assert "[Directions to B](https://maps.apple.com/?saddr=A&daddr=B)" in text, "Apple Maps links can't cycle"
+
+
+def test_fallback_markdown_leaves_no_math_marker_in_escaped_text():
+    # Hermes Desktop turns \(…\), \[…\], [/math] and [/inline] into math
+    # before parsing, and reads single-dollar math (notifier#1192). This covers
+    # the text _escape writes; code (a mono element, a diff's lines) is written
+    # as it is, since a reference wouldn't decode there.
+    [card] = card_schema.normalize_cards([{
+        "type": "map", "title": "[a] and [b] cost $5 or $6", "places": [
+            {"name": "\\(x\\) \\[y\\]", "note": "[/math]1+1[/math] and [/inline]2[/inline]"}]}])
+    text = card_schema.fallback_markdown([card])
+    for marker in ("\\(", "\\[", "[/math]", "[/inline]"):
+        assert marker not in text, marker
+    assert re.search(r"(?<!\\)\$", text) is None, "every dollar is escaped"
+    assert text.startswith("### &#91;a&#93; and &#91;b&#93; cost \\$5 or \\$6")
+    assert "&#92;(x&#92;) &#92;&#91;y&#92;&#93;" in text
 
 
 def test_fallback_markdown_shows_information_cards_and_their_sources():
@@ -94,7 +111,7 @@ def test_fallback_markdown_shows_information_cards_and_their_sources():
         {"name": "A", "recommended": True, "facts": [{"label": "Price", "value": "$1"}], "pros": ["Cheap"]},
         {"name": "B", "cons": ["Slow"]}]}])
     text = card_schema.fallback_markdown(comparison)
-    assert "**A** (recommended)  \nPrice: $1  \n+ Cheap" in text and "**B**  \n− Slow" in text
+    assert "**A** (recommended)  \nPrice: \\$1  \n+ Cheap" in text and "**B**  \n− Slow" in text
 
 
 def test_every_type_has_its_field_and_markdown():
@@ -186,11 +203,11 @@ def test_fallback_markdown_shows_the_board_kinds():
         {"type": "progress", "progress": [{"label": "Savings", "value": 500, "goal": 2000, "unit": "USD"}]},
         {"type": "callout", "callout": {"text": "Book *early*", "tone": "warning"}}])
     text = card_schema.fallback_markdown(cards)
-    assert "| Company | Cap |\n|---|---|\n| Apple | $3T |\n| Nvidia | 2.9 |" in text
+    assert "| Company | Cap |\n|---|---|\n| Apple | \\$3T |\n| Nvidia | 2.9 |" in text
     assert "**Day 1** · Valley\n- 09:00: Mist Trail ([Vernal Fall, Yosemite]" \
            "(https://maps.apple.com/?q=Vernal%20Fall,%20Yosemite)). _Go early_" in text
     assert "**Clothes**\n- [ ] Socks\n\n- [ ] Passport" in text
-    assert "1. **[Apple](https://a.test)** · $3T" in text
+    assert "1. **[Apple](https://a.test)** · \\$3T" in text
     assert "- **Savings:** 500 of 2,000 USD (25%)" in text
     assert "> **Warning:** Book \\*early\\*" in text
 
