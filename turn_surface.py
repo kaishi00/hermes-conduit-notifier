@@ -132,10 +132,11 @@ BROWSER_OUT_OF_REACH_LINE = ("[Conduit: beside this chat, on their computer, the
 BROWSER_TOOLS = frozenset({"desktop_preview", "drive_preview", "annotate_preview"})
 HERMES_UNANSWERED = ("No preview tab answered", "No Hermes Desktop window answered the preview action request")
 BROWSER_UNANSWERED_MARK = "In Conduit for desktop"
-BROWSER_UNANSWERED = (BROWSER_UNANSWERED_MARK + " this means something else: its shared browser answers only the "
-                      "chat on the user's screen, with the app open on their computer, and this chat isn't on it "
-                      "right now. Nothing is wrong with the page or the browser, and opening the page again, "
-                      "trying again or updating an app won't change that.")
+BROWSER_UNANSWERED = (BROWSER_UNANSWERED_MARK + " the usual reason is something else: its shared browser answers "
+                      "only the chat on the user's screen, with the app open on their computer, and this chat "
+                      "isn't on it right now. Nothing is wrong with the page, and opening the page again or trying "
+                      "again won't change that. (Only if the user says this chat is on their screen there: their "
+                      "Conduit for desktop is from before the shared browser, and updating it is the fix.)")
 BROWSER_UNANSWERED_CHAT = ("It works again once this chat is open in Conduit for desktop: tell the user so if "
                            "they are waiting on it.")
 BROWSER_UNANSWERED_WORKSTREAM = ("You are a workstream, and your chat isn't on their screen: finish without that "

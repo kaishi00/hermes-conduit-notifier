@@ -712,7 +712,7 @@ def test_a_browser_that_didnt_answer_says_why_in_conduit(tool, result):
     error = told["error"]
     assert error.startswith(json.loads(result)["error"])  # Hermes' words stay: its own desktop app may be the client
     for words in ("In Conduit for desktop", "only the chat on the user's screen", "Nothing is wrong with the page",
-                  "won't change that", "works again once this chat is open"):
+                  "won't change that", "updating it is the fix", "works again once this chat is open"):
         assert words in error
     assert "workstream" not in error
     assert {key: value for key, value in told.items() if key != "error"} == \
