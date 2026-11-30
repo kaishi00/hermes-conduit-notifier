@@ -39,6 +39,10 @@ PLUGIN_CAPABILITIES = [
     "maps-v1",
     "live-activities",
     "present-v1",
+    # An approval's sealed push carries its command, and its notification's
+    # Approve or Deny answers through POST /waiting/approval
+    # (hermes-conduit issue 3548).
+    "approval-push-answers",
 ]
 
 # PROTOCOL/STORE bounds for batch clarify decisions (8 questions x 8
@@ -372,6 +376,8 @@ def redact_event(event: dict[str, Any]) -> dict[str, Any]:
             "description": REDACTED_APPROVAL_TEXT,
             "session_key": decision["session_key"],
             "choices": choices or ["once", "deny"],
+            # Deny from the notification: routing, not content (issue 3548).
+            **({"push_answers": True} if decision.get("push_answers") is True else {}),
         }
     elif decision.get("kind") == "clarify":
         clarify: dict[str, Any] = {
@@ -421,7 +427,7 @@ _REDACTED_EVENT_KEYS = ("event_id", "type", "plugin_version", "plugin_capabiliti
                         "slot")
 
 
-def approval_decision(*, session_key: str, description: str) -> dict[str, Any]:
+def approval_decision(*, session_key: str, description: str, command: str = "") -> dict[str, Any]:
     """Build the structured payload for an approval notification.
 
     The `pre_approval_request` hook exposes `description` and `session_key` but
@@ -429,15 +435,41 @@ def approval_decision(*, session_key: str, description: str) -> dict[str, Any]:
     set is unknown here. ``once`` and ``deny`` are always valid choices (Hermes
     builds every `ApprovalRequest` with at least those two), so the push card
     offers that always-safe subset; the live foreground card still shows the
-    full set. The raw `command` is intentionally omitted — it can carry
-    secrets, and the relay/APNs path is an extra egress transport.
+    full set.
+
+    ``command`` rides with its sha256 so the notification can show what
+    Approve runs, and its Approve answers only that command (POST
+    /waiting/approval; hermes-conduit issue 3548, Eric 2026-11-30: never
+    approve what wasn't shown). It leaves the gateway only sealed end to end:
+    a pairing without a key, and `redact on`, drop it (client._sealed,
+    redact_event), and one too long to show whole is never sent.
     """
-    return {
+    decision: dict[str, Any] = {
         "kind": "approval",
         "session_key": session_key,
         "description": description,
         "choices": ["once", "deny"],
+        # Its notification may answer it (POST /waiting/approval): Deny
+        # always, Approve only with the command beside it. Routing, not
+        # content, so it stays in plaintext and with `redact on`.
+        "push_answers": True,
     }
+    if isinstance(command, str) and command.strip() and len(command) <= MAX_PUSH_COMMAND_CHARS:
+        decision["command"] = command
+        decision["command_sha"] = command_sha(command)
+    return decision
+
+
+# The longest command an approval's push shows whole: a call's limit
+# (calls_store.MAX_WAITING_COMMAND_CHARS), past which it can only be denied
+# from outside its chat.
+MAX_PUSH_COMMAND_CHARS = 600
+
+
+def command_sha(command: str) -> str:
+    """How a command is named when it is answered from outside its chat (a
+    call, a notification): the sha256 of it exactly as Hermes asked."""
+    return hashlib.sha256(command.encode("utf-8")).hexdigest()
 
 
 def clarify_decision(
@@ -629,6 +661,18 @@ def sanitize_decision(decision: dict[str, Any]) -> dict[str, Any]:
             return {}
         if not sanitized.get("choices"):
             return {}
+        # The command only as approval_decision built it, with its own sha:
+        # what the notification shows is what its Approve names (issue 3548).
+        # Shown as written, never cleaned: a cut or collapsed command would
+        # show something else than what runs.
+        command = decision.get("command")
+        sha = decision.get("command_sha")
+        if decision.get("push_answers") is True:
+            sanitized["push_answers"] = True
+        if (isinstance(command, str) and command.strip() and len(command) <= MAX_PUSH_COMMAND_CHARS
+                and "\x00" not in command and isinstance(sha, str) and sha == command_sha(command)):
+            sanitized["command"] = command
+            sanitized["command_sha"] = sha
         return sanitized
     if kind == "clarify":
         sanitized: dict[str, Any] = {"kind": "clarify"}

@@ -1849,7 +1849,10 @@ function validateDecision(value, eventType) {
         .filter((choice) => allowed.has(choice)),
     )];
     if (!choices.length) return undefined;
-    return { kind: 'approval', session_key: sessionKey, description, choices };
+    // Its notification may Deny it through the host (hermes-conduit issue
+    // 3548): routing, not content. A command never rides in plaintext.
+    return { kind: 'approval', session_key: sessionKey, description, choices,
+      ...(value.push_answers === true ? { push_answers: true } : {}) };
   }
   if (kind === 'clarify' && eventType === 'input.needed') {
     const requestId = typeof value.request_id === 'string' && /^[A-Za-z0-9_-]{4,128}$/.test(value.request_id)

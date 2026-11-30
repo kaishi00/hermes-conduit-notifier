@@ -679,6 +679,12 @@ def _sealed(event: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
         # Whether a Pulse push is private is for the phone, sealed: in
         # plaintext its body is already the private copy (pulse_push).
         plain = {key: value for key, value in event.items() if key != "private"}
+        # An approval's command travels only sealed (hermes-conduit issue
+        # 3548): in plaintext the relay and APNs would read it, and its sha
+        # could be checked against guessed commands.
+        if isinstance(plain.get("decision"), dict) and "command" in plain["decision"]:
+            plain["decision"] = {key: value for key, value in plain["decision"].items()
+                                 if key not in ("command", "command_sha")}
         # A slot (#1579) is keyed with the local secret, so the relay can't
         # check a guessed conduit_notify key against it.
         if not plain.get("slot"):

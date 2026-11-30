@@ -107,6 +107,28 @@ def test_push_event_attaches_sanitized_approval_decision():
     assert "command" not in decision
 
 
+def test_an_approvals_decision_carries_its_command_with_its_sha():
+    import hashlib
+
+    event = push_event(
+        "approval.needed",
+        identifier="approval:12345678",
+        session_id="sess-1",
+        decision=approval_decision(session_key="sess-1", description="Clear the cache", command="rm -rf  build\n"),
+    )
+    # As Hermes asked, never collapsed: what shows is what Approve names.
+    assert event["decision"]["command"] == "rm -rf  build\n"
+    assert event["decision"]["command_sha"] == hashlib.sha256("rm -rf  build\n".encode()).hexdigest()
+    too_long = approval_decision(session_key="sess-1", description="Run it", command="x" * 601)
+    assert "command" not in too_long and "command_sha" not in too_long
+
+
+def test_a_command_without_its_own_sha_is_not_echoed():
+    decision = {"kind": "approval", "session_key": "s", "description": "d", "choices": ["once", "deny"],
+                "command": "rm -rf /", "command_sha": "0" * 64}
+    assert "command" not in sanitize_decision(decision) and "command_sha" not in sanitize_decision(decision)
+
+
 def test_push_event_omits_decision_when_session_key_missing():
     event = push_event(
         "approval.needed",
@@ -400,15 +422,17 @@ def test_redact_event_strips_text_but_keeps_approval_routing():
         session_id="sess-1",
         title="Run rm -rf build",
         body="Run rm -rf build",
-        decision=approval_decision(session_key="sess-1", description="Run rm -rf build"),
+        decision=approval_decision(session_key="sess-1", description="Run rm -rf build", command="rm -rf build"),
     )
     redacted = redact_event(event)
     assert "title" not in redacted and "body" not in redacted
+    # No command (so no Approve on its notification), but Reject still routes (issue 3548).
     assert redacted["decision"] == {
         "kind": "approval",
         "session_key": "sess-1",
         "description": REDACTED_APPROVAL_TEXT,
         "choices": ["once", "deny"],
+        "push_answers": True,
     }
     assert redacted["session_id"] == "sess-1"
     # The original event is untouched.
