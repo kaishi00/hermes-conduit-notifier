@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.213.3 (2026-11-30)
+
+### Fixes
+
+- In Conduit for desktop's shared browser, a bot that tried to press a key without naming a field or button was only told to find one. It's now told how to press a key on the page itself, such as End, Escape or a site's shortcut.
+
 ## 0.213.2 (2026-11-30)
 
 ### New and improved

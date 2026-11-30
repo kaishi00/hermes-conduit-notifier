@@ -410,3 +410,21 @@ def test_a_read_no_window_answers_tells_the_bot_why_in_conduit(listener):
     assert told and "No preview tab answered" in told[0], told
     assert "In Conduit for desktop" in told[0] and "only the chat on the user's screen" in told[0], told
     assert "You are a workstream" not in told[0], told
+
+
+def test_a_press_with_nothing_named_tells_the_bot_how_to_press_a_key_on_the_page(listener):
+    """Hermes refuses a drive_preview press with no ref and no selector before it reaches Conduit, and
+    its words send the bot for a ref. A key for the page itself has none: the plugin adds the way
+    (Eric's bot, 2026-11-30: the error "doesn't mention that body-level printable keys need
+    allow_shortcut"). This fails when Hermes rewords the refusal, or stops refusing."""
+    async def script(sock: ConduitSocket) -> None:
+        sid = (await sock.result("session.create", _create()))["session_id"]
+        await sock.result("prompt.submit", _submit(sid, 'CALL drive_preview {"action": "press", "key": "End"}'))
+        await sock.event(sid, "message.complete", timeout=120)
+
+    listener.run(script)
+    told = [result for result in _tool_results('"key": "End"') if "press needs" in result][-1:]
+    assert told and "press needs a ref" in told[0], _tool_results('"key": "End"')
+    assert 'give selector \\"body\\"' in told[0] or 'give selector "body"' in told[0], told
+    assert "allow_shortcut" in told[0], told
+
