@@ -13,11 +13,17 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.215.0 (2026-11-30)
+## 0.216.0 (2026-11-30)
 
 ### New and improved
 
 - Approve or deny Hermes from its notification: touch and hold an approval to see the command, then tap Approve or Deny. Needs end-to-end encryption and Full previews; the command only travels encrypted.
+
+## 0.215.0 (2026-11-30)
+
+### New and improved
+
+- Conduit for desktop can answer a question that Hermes asked from another process, on the card in the chat, as the phone already does.
 
 ## 0.214.2 (2026-11-30)
 

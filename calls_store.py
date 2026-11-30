@@ -832,6 +832,53 @@ class CallStore:
             # Already answered, and not taken yet: these words aren't its answer.
             return filled
 
+    def answer_card(self, request_id: Any, question_id: Any, answer: Any) -> dict[str, Any]:
+        """The user's answer, tapped on the card Conduit drew from a question's
+        Needs you row (its ``decision``), to question ``question_id`` of the
+        clarify loop's batch ``request_id``: on a computer, which no
+        notification's relay card reaches (hermes-conduit issue 3626). A
+        choice is taken as tapped (several, for a question that takes several),
+        words as written, and None or blank leaves it blank, as the card's
+        Skip. Whether or not a call follows the wait; the loop takes the batch
+        once every question has its answer (``take_answers``).
+        ``{"status": "answered", "remaining": [...]}`` lists the questions
+        still open; ``not_waiting`` once the wait is gone (answered elsewhere,
+        or it ran out)."""
+        if not isinstance(request_id, str) or not request_id.strip():
+            raise ValueError("request_id must be the question's id")
+        if not isinstance(question_id, str) or not question_id.strip():
+            raise ValueError("question_id must be one of its questions")
+        if answer is not None and not isinstance(answer, str) and not (
+                isinstance(answer, list) and all(isinstance(item, str) for item in answer)):
+            raise ValueError("answer must be words, the choices picked, or null to leave it blank")
+        if not self.path.exists():
+            return {"status": "not_waiting"}
+        with self._locked() as state:
+            item = next((entry for entry in state["waiting"]
+                         if entry["kind"] == "question" and entry["request_id"] == request_id), None)
+            if item is None:
+                return {"status": "not_waiting"}
+            entry = next((question for question in item["questions"] if question["qid"] == question_id), None)
+            if entry is None:
+                raise ValueError("question_id must be one of its questions")
+
+            def remaining() -> list[str]:
+                return [question["qid"] for question in item["questions"] if question["answer"] is None]
+
+            if entry["answer"] is not None:
+                return {"status": "already_answered", "remaining": remaining()}
+            picked = [answer] if isinstance(answer, str) else list(answer or [])
+            picked = [" ".join(text.split())[:MAX_WAITING_ANSWER_CHARS] for text in picked if text.strip()]
+            if not picked:
+                value = ""
+            elif entry["multi_select"] and all(text in entry["choices"] for text in picked):
+                value = json.dumps(list(dict.fromkeys(picked)), ensure_ascii=False)
+            else:
+                # One choice, or the user's own words.
+                value = ", ".join(picked)
+            entry["answer"] = value
+            return {"status": "answered", "remaining": remaining()}
+
     def answers_ready(self, request_id: Any) -> bool:
         """Whether a call has answered every question of the clarify loop's
         batch ``request_id``. Reads only.
