@@ -1540,7 +1540,7 @@ start the agent or call a model. A resumed call appends to the same session.
 
 | Method | Route | Returns |
 | --- | --- | --- |
-| POST | `/api/plugins/conduit_push/voice/sessions` with `{call_id, engine, session_id?, chat_id?, title?, turns: [{index, role, text, at?}]}` | `{ok, session_id, chat_id?, written, appended, created}` |
+| POST | `/api/plugins/conduit_push/voice/sessions` with `{call_id, engine, session_id?, chat_id?, ring_id?, title?, turns: [{index, role, text, at?}]}` | `{ok, session_id, chat_id?, written, appended, created}` |
 | GET | `/api/plugins/conduit_push/voice/chat-calls?chat_id=[&call_id=]` | `{ok, chat_id, calls: [{call_id, engine, turns?: [{role, text, at}]}]}` |
 | GET | `/api/plugins/conduit_push/voice/tags` | `{ok, tags: {session_id: {kind, engine?, archived?, parent_id?, parent_title?}}, chat_calls: [{call_id, chat_id, engine?, started_at?, ended_at?}]}` |
 | POST | `/api/plugins/conduit_push/voice/tags` with `{session_id, kind: classic or job, parent_id?, parent_title?}` | `{ok, session_id, kind, ...}` |
@@ -1578,6 +1578,15 @@ start the agent or call a model. A resumed call appends to the same session.
   session, but no session-end hooks fire: the chat goes on. A chat that no
   longer exists gets 422, and Conduit then saves the call on its own. Older
   plugins ignore `chat_id` and save a session as before.
+- A chat call answered from a Hermes ring (`conduit_call_user`) also sends
+  `ring_id`, and the host remembers the call was placed by Hermes. Each save
+  of such a call hands its chat what the user said after the last thing the
+  call passed to Hermes (a line linking `conduit://session/...`), as a hidden
+  queued turn: the call's lines since then, newest kept within 6,000
+  characters, and only when a user line in them has words. The chat answers
+  `[SILENT]` when nothing needs doing. Without this, what the user said after
+  the last hand-off (or on a voice mode that hands nothing off) never reached
+  the chat that placed the call.
 - A call saved as its own session (one not kept with a chat) is archived
   when its first save lands, with Hermes' auto-archive stamp
   (`auto_archived`), so Hermes Desktop's chat list doesn't fill up with

@@ -1478,3 +1478,72 @@ def test_a_call_whose_list_write_failed_is_listed_on_the_retry(client, hermes, m
     monkeypatch.setattr(api.voice_calls, "_index_chat_call", real)
     assert save(client, chat_id="chat-1", turns=turns(("user", "a"))).json()["appended"] == 0
     assert [e["call_id"] for e in client.get(f"{BASE}/voice/tags").json()["chat_calls"]] == ["call-1"]
+
+
+# --- A call Hermes placed hands its words to its chat (notifier 1205) ------------
+
+@pytest.fixture
+def handed(monkeypatch):
+    sent = []
+    monkeypatch.setattr(api.voice_calls, "_queue_call_hand_off",
+                        lambda profile, chat_id, lines: sent.append((chat_id, [(m["role"], m["content"]) for m in lines])))
+    return sent
+
+
+def test_a_placed_calls_words_go_to_its_chat_once_per_save(client, hermes, handed):
+    chat(hermes)
+    save(client, chat_id="chat-1", ring_id="ring-7",
+         turns=turns(("assistant", "Did the test work?"), ("user", "Yep, everything works")))
+    # A reconnect's next save hands over only what it stored; the ring id isn't sent again.
+    body = save(client, chat_id="chat-1", turns=turns(("assistant", "Did the test work?"), ("user", "Yep, everything works"),
+                                                     ("assistant", "Great"), ("user", "Run the next one"))).json()
+    assert "_hand_off" not in body
+    assert handed == [("chat-1", [("assistant", "Did the test work?"), ("user", "Yep, everything works")]),
+                      ("chat-1", [("assistant", "Great"), ("user", "Run the next one")])]
+
+
+def test_only_what_came_after_the_last_hand_off_goes(client, hermes, handed):
+    chat(hermes)
+    save(client, chat_id="chat-1", ring_id="ring-7", turns=turns(
+        ("user", "Yep, this worked"),
+        ("assistant", "Asked the chat: Yep, this worked. [Open chat](conduit://session/chat-1)"),
+        ("assistant", "Good, I'll wrap that in."),
+        ("user", "Also bump the version")))
+    assert handed == [("chat-1", [("assistant", "Good, I'll wrap that in."), ("user", "Also bump the version")])]
+
+
+def test_nothing_goes_when_the_user_said_nothing_new_or_hermes_didnt_place_it(client, hermes, handed):
+    chat(hermes)
+    save(client, chat_id="chat-1", ring_id="ring-7", turns=turns(
+        ("user", "Okay, bye"), ("assistant", "Asked the chat: Okay, bye. [Open chat](conduit://session/chat-1)")))
+    save(client, chat_id="chat-1", call_id="call-2", turns=turns(("user", "a call I started"), ("assistant", "hi")))
+    save(client, chat_id="chat-1", call_id="call-3", ring_id="not a ring id!", turns=turns(("user", "hello")))
+    assert handed == []
+
+
+def test_the_hand_off_reads_as_the_calls_lines_newest_kept():
+    text = api.voice_calls.call_hand_off_text([{"role": "assistant", "content": "Did it ring?"},
+                                               {"role": "user", "content": "Yes,\n  it did"}])
+    assert "You (on the call): Did it ring?\nUser: Yes, it did" in text
+    assert text.endswith("answer with exactly [SILENT] and nothing else.]")
+    long = api.voice_calls.call_hand_off_text([{"role": "user", "content": "old " * 2000},
+                                               {"role": "user", "content": "the newest line"}])
+    assert "User: the newest line" in long and len(long) < api.voice_calls.CALL_HAND_OFF_MAX_CHARS + 1000
+
+
+def test_the_hand_off_wakes_the_chat_through_the_broker(hermes, monkeypatch):
+    woke = []
+
+    class Broker:
+        def __init__(self, home):
+            self.home = home
+
+        def wake(self, chat_id, text):
+            woke.append((chat_id, text))
+            return "queued"
+
+    module = types.SimpleNamespace(Broker=Broker, WAKE_SENT=frozenset({"queued"}))
+    real = api.core._plugin_package_module
+    monkeypatch.setattr(api.core, "_plugin_package_module", lambda name: module if name == "work_broker" else real(name))
+    api.voice_calls._hand_off_call("chat-1", [{"role": "user", "content": "yes go ahead"}])
+    assert woke and woke[0][0] == "chat-1" and "User: yes go ahead" in woke[0][1]
