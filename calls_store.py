@@ -158,6 +158,8 @@ WAITING_TTL_S = 24 * 3600
 # A call reads and answers a followed wait for as long as it always could, so
 # an approval's follower still ends once its wait is that old.
 FOLLOWED_TTL_S = 2 * 3600
+# The choices a question's card shows, the first ones offered (events.MAX_BATCH_CHOICES).
+CARD_MAX_CHOICES = 8
 # Every chat waiting at once, in one profile.
 MAX_WAITING = 32
 # The list's line for a wait: an approval's description, a question's text.
@@ -828,9 +830,10 @@ class CallStore:
             picked = [" ".join(text.split()) for text in picked if text.strip()]
 
             shown = _card_choices(item, entry)
-            # The card's choices stand in the store's places: the push keeps the first ones in order (8 of
-            # up to 12), and every label of it that names a stored choice names the one in its place.
-            aligned = len(shown) <= len(entry["choices"]) and all(
+            # The card's choices stand in the store's places: the push keeps the first 8 in order and drops
+            # none of them (a duplicate label or a blank one would shift the rest, so a shorter card maps
+            # nothing by place), and every label of it that names a stored choice names the one in its place.
+            aligned = len(shown) == min(CARD_MAX_CHOICES, len(entry["choices"])) and all(
                 index == next((at for at, choice in enumerate(entry["choices"]) if label in _card_labels(choice)), index)
                 for index, label in enumerate(shown))
 

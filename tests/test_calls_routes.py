@@ -441,10 +441,10 @@ def test_a_tapped_label_the_card_drew_otherwise_picks_its_choice_by_place(paired
 
 
 def test_a_card_that_shows_fewer_choices_maps_by_place_only_while_in_order(paired):
-    """The push shows the first 8 of up to 12 choices, so a shorter card still
-    maps by place; a card whose labels stand elsewhere than the store's
-    (reordered, a duplicate dropped) maps nothing by place, and the tap goes
-    as words rather than as the wrong choice."""
+    """The push shows the first 8 of up to 12 choices, so a card cut there
+    still maps by place; a card whose labels stand elsewhere than the store's
+    (reordered, or a duplicate dropped) maps nothing by place, and the tap
+    goes as words rather than as the wrong choice."""
     store = api.hermes_calls._calls_store().CallStore(paired)
     choices = ["MEDIA:/tmp/plan.pdf"] + [f"c{n}" for n in range(1, 10)]
     for request_id, shown in (("conduit-push-u", ["📎 plan.pdf"] + choices[1:8]),
@@ -457,6 +457,14 @@ def test_a_card_that_shows_fewer_choices_maps_by_place_only_while_in_order(paire
         _http().post(f"{BASE}/waiting/answer", json={"request_id": request_id, "question_id": "q0", "answer": "📎 plan.pdf"})
     assert store.take_answers("conduit-push-u")["q0"] == choices[0]
     assert store.take_answers("conduit-push-v")["q0"] == "📎 plan.pdf"
+    # A duplicate the card dropped shifts what follows: nothing maps by place.
+    store.note_waiting("rt-w", "question", request_id="conduit-push-w", questions=[
+        {"qid": "q0", "question": "Which?", "choices": ["Yes", "Yes", "MEDIA:/tmp/report.pdf"], "multi_select": False}])
+    assert store.keep_waiting_card("conduit-push-w", {
+        "kind": "clarify", "request_id": "conduit-push-w", "question": "Which?",
+        "questions": [{"qid": "q0", "question": "Which?", "choices": ["Yes", "📎 report.pdf"]}]})
+    _http().post(f"{BASE}/waiting/answer", json={"request_id": "conduit-push-w", "question_id": "q0", "answer": "📎 report.pdf"})
+    assert store.take_answers("conduit-push-w")["q0"] == "📎 report.pdf"
 
 
 def test_a_card_answer_past_hermes_clarify_timeout_reads_as_gone(paired, monkeypatch):
