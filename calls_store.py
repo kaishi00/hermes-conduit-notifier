@@ -1723,11 +1723,15 @@ def _card_labels(choice: str) -> set[str]:
 def _card_choices(item: dict[str, Any], entry: dict[str, Any]) -> list[str]:
     """The choices the wait's kept card (``decision``) showed for question
     ``entry``, in order: its batch's question with that qid, or a one-question
-    card's own choices. Empty when no card is kept."""
+    card's own choices (up to 8 offered). Empty when no card is kept."""
     card = item.get("decision") if isinstance(item.get("decision"), dict) else {}
     batch = card.get("questions") if isinstance(card.get("questions"), list) else []
     question = next((each for each in batch if isinstance(each, dict) and each.get("qid") == entry["qid"]), None)
     if question is None and not batch and len(item["questions"]) == 1:
+        # A one-question card cleans every choice before it keeps 8, so past 8 a dropped one pulls
+        # in the next and the card no longer stands in the store's places: none to map by.
+        if len(entry["choices"]) > CARD_MAX_CHOICES:
+            return []
         question = card
     choices = question.get("choices") if isinstance(question, dict) else None
     return [choice for choice in choices if isinstance(choice, str)] if isinstance(choices, list) else []

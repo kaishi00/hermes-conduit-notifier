@@ -465,6 +465,19 @@ def test_a_card_that_shows_fewer_choices_maps_by_place_only_while_in_order(paire
         "questions": [{"qid": "q0", "question": "Which?", "choices": ["Yes", "📎 report.pdf"]}]})
     _http().post(f"{BASE}/waiting/answer", json={"request_id": "conduit-push-w", "question_id": "q0", "answer": "📎 report.pdf"})
     assert store.take_answers("conduit-push-w")["q0"] == "📎 report.pdf"
+    # A one-question card past 8 choices may have dropped one and pulled in the next: none maps by place.
+    many = ["MEDIA:/a.pdf", "MEDIA:/b.pdf", "[[audio_as_voice]]", "MEDIA:/c.pdf"] + [f"MEDIA:/d{n}.pdf" for n in range(6)]
+    store.note_waiting("rt-x", "question", request_id="conduit-push-x", questions=[
+        {"qid": "q0", "question": "Which?", "choices": many, "multi_select": False}])
+    assert store.keep_waiting_card("conduit-push-x", {
+        "kind": "clarify", "request_id": "conduit-push-x", "question": "Which?",
+        "choices": ["📎 a.pdf", "📎 b.pdf", "📎 c.pdf"] + [f"📎 d{n}.pdf" for n in range(5)]})
+    _http().post(f"{BASE}/waiting/answer", json={"request_id": "conduit-push-x", "question_id": "q0", "answer": "📎 c.pdf"})
+    assert store.take_answers("conduit-push-x")["q0"] == "📎 c.pdf"
+
+
+def test_the_card_choice_cap_matches_the_push():
+    assert api.hermes_calls._calls_store().CARD_MAX_CHOICES == api.core._plugin_package_module("events").MAX_BATCH_CHOICES
 
 
 def test_a_card_answer_past_hermes_clarify_timeout_reads_as_gone(paired, monkeypatch):
