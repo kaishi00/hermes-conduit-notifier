@@ -688,3 +688,67 @@ def test_on_the_listener_a_chat_with_the_browser_and_no_page_says_so_to_the_auth
 
 def test_the_plugin_says_it_takes_the_page():
     assert "turn-surface-browser" in api.capabilities.ROUTE_CAPABILITIES
+
+
+# --- The shared browser didn't answer -----------------------------------------
+
+# Hermes' own words for a read and for an action nothing answered (tools/read_preview_tool.py,
+# gateway/local_desktop_ui.py): both tell the bot to open the page again or update "the Hermes Desktop app".
+NO_READ = json.dumps({"error": "No preview tab answered: no page is loaded (call open_preview first), or the "
+                               "bridge timed out. If the pane IS open, the desktop app may be older than this "
+                               "backend — update it and retry."})
+NO_ACT = json.dumps({"success": False, "error": "No Hermes Desktop window answered the preview action request. The "
+                                                 "drive_preview / annotate_preview bridge is served by the desktop "
+                                                 "app's renderer, which updates separately from this backend."})
+
+
+@pytest.mark.parametrize("tool, result", [("desktop_preview", NO_READ), ("drive_preview", NO_ACT),
+                                          ("annotate_preview", NO_ACT)])
+def test_a_browser_that_didnt_answer_says_why_in_conduit(tool, result):
+    # Eric's W34, 2026-11-29: a workstream read pages while he had its chat open, then "the bridge died" and
+    # "stayed dead even after reopening the tab". He had gone back to the Bot Chat: Conduit answers only the
+    # chat on screen, and Hermes' words sent the bot to reopen the page and update an app instead.
+    told = json.loads(surfaces.browser_unanswered(tool, result))
+    error = told["error"]
+    assert error.startswith(json.loads(result)["error"])  # Hermes' words stay: its own desktop app may be the client
+    for words in ("In Conduit for desktop", "only the chat on the user's screen", "Nothing is wrong with the page",
+                  "won't change that", "works again once this chat is open"):
+        assert words in error
+    assert "workstream" not in error
+    assert {key: value for key, value in told.items() if key != "error"} == \
+        {key: value for key, value in json.loads(result).items() if key != "error"}
+
+
+def test_a_workstream_whose_browser_didnt_answer_hears_what_to_do_instead():
+    error = json.loads(surfaces.browser_unanswered("desktop_preview", NO_READ, workstream=True))["error"]
+    for words in ("only the chat on the user's screen", "You are a workstream", "isn't on their screen",
+                  "say in your report", "the Bot Chat"):
+        assert words in error
+    assert "works again once this chat is open" not in error
+
+
+def test_any_other_result_is_left_as_it_is():
+    read = json.dumps({"success": True, "text": "No preview tab answered, said the page"})
+    assert surfaces.browser_unanswered("desktop_preview", read) is None  # a page's words, not an error
+    assert surfaces.browser_unanswered("desktop_preview", json.dumps({"error": "start and count must be integers."})) is None
+    assert surfaces.browser_unanswered("read_terminal", NO_READ) is None
+    assert surfaces.browser_unanswered("desktop_preview", "not json") is None
+    assert surfaces.browser_unanswered("desktop_preview", None) is None
+    # Said once: a result that already carries it isn't given it again.
+    once = surfaces.browser_unanswered("drive_preview", NO_ACT)
+    assert surfaces.browser_unanswered("drive_preview", once) is None
+
+
+def test_the_plugins_hook_tells_a_workstream_from_a_chat(monkeypatch):
+    monkeypatch.setattr(plugin.work_tool, "in_workstream", lambda session_id: session_id == "w1")
+    hook = lambda sid: json.loads(plugin._transform_tool_result(  # noqa: E731
+        tool_name="desktop_preview", args={"action": "read"}, result=NO_READ, session_id=sid))["error"]
+    assert "You are a workstream" in hook("w1") and "You are a workstream" not in hook("chat")
+    assert plugin._transform_tool_result(tool_name="desktop_preview", args={}, result='{"success": true}',
+                                         session_id="chat") is None
+
+    def broken(session_id):
+        raise RuntimeError("registry unreadable")
+
+    monkeypatch.setattr(plugin.work_tool, "in_workstream", broken)
+    assert "only the chat on the user's screen" in hook("chat")  # still explained, as a chat's

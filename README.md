@@ -2502,6 +2502,13 @@ about sound files, since the answer is heard as well as read (0.156.0+).
   itself, in that chat, never through a workstream (0.211.6+). Without it a bot
   asked to use the browser found no such tool in its list and said a page
   had to be open before it could.
+- Conduit for desktop answers those tools only for the chat a window of its
+  shows. For any other chat Hermes hears that no window answered and tells
+  the bot to open the page again or update its own desktop app; the plugin
+  adds to that result what it means in Conduit (0.211.6+): the chat isn't on
+  the user's screen, nothing is wrong with the page, and trying again won't
+  help. A workstream is told to finish without the browser and to say in its
+  report what still needs it, so the Bot Chat does that part.
 - Hermes offers those tools only to a chat on its desktop surface (the
   turn's platform is `desktop`). A turn it runs on another platform, such as
   a chat started in a terminal or on a messaging platform and opened in
