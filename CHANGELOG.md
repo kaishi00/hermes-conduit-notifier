@@ -24,6 +24,12 @@ checks it). The format is fixed, because Conduit reads it:
 - Pulse could show a reminder's due time, and the time of an event that just ended, in the zone it was set in rather than the one your brief reads in, with nothing to say so. They're now told in your brief's zone and say where they were set, as calendar events already did.
 - A link to another bot's workstream, named only by the Hermes Desktop reference after it, could be rewritten to one of this bot's, and a wrong reference written in brackets could leave a stray bracket behind.
 
+## 0.213.3 (2026-11-30)
+
+### Fixes
+
+- In Conduit for desktop's shared browser, a bot that tried to press a key without naming a field or button was only told to find one. It's now told how to press a key on the page itself, such as End, Escape or a site's shortcut.
+
 ## 0.213.2 (2026-11-30)
 
 ### New and improved

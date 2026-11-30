@@ -167,6 +167,18 @@ BROWSER_UNANSWERED_CHAT = ("It works again once this chat is open in Conduit for
 BROWSER_UNANSWERED_WORKSTREAM = ("You are a workstream, and your chat isn't on their screen: finish without that "
                                  "browser if you can, and say in your report what still needs it, so the Bot "
                                  "Chat does that part there, where the browser answers.")
+# Hermes' drive_preview refuses a press that names nothing to press before the press reaches Conduit
+# (tools/drive_preview_tool.py NEEDS_TARGET), and its words send the bot for a ref. A key for the page itself
+# (PageDown, End, Escape, a site's shortcut) has none: the way is selector "body", and a key that types is
+# held there unless the call says it's meant (Eric's bot, 2026-11-30: the error "doesn't mention that
+# body-level printable keys need allow_shortcut"). Hermes drops allow_shortcut on some versions; Conduit
+# takes text: "allow_shortcut" for the same say.
+HERMES_PRESS_NO_TARGET = "press needs a ref"
+PRESS_ON_PAGE_MARK = 'give selector "body"'
+PRESS_ON_PAGE = ("To press a key on the page itself, with no field or button in mind (PageDown, End, Escape, a "
+                 "site's shortcut), " + PRESS_ON_PAGE_MARK + ". A key that types a character is a page shortcut "
+                 "there and is refused unless the same call has allow_shortcut: true; add text: "
+                 "\"allow_shortcut\" too, which says the same where Hermes drops that field.")
 # The platform Hermes names for a turn whose chat has its desktop tools (gateway.session_policy SURFACES,
 # tui_gateway's agent factory).
 DESKTOP_PLATFORMS = frozenset({"desktop", "gui"})
@@ -387,6 +399,23 @@ def browser_unanswered(tool_name: Any, result: Any, workstream: bool = False) ->
     if not isinstance(error, str) or not any(words in error for words in HERMES_UNANSWERED):
         return None
     answer["error"] = f"{error} {BROWSER_UNANSWERED} {BROWSER_UNANSWERED_WORKSTREAM if workstream else BROWSER_UNANSWERED_CHAT}"
+    return json.dumps(answer, ensure_ascii=False)
+
+
+def press_on_page(tool_name: Any, result: Any) -> Optional[str]:
+    """Hermes' refusal of a drive_preview press with nothing named to press, with how a key is pressed on
+    the page itself added to its error; None for any other result, which stays as it is."""
+    if tool_name != "drive_preview" or not isinstance(result, str):
+        return None
+    try:
+        answer = json.loads(result)
+    except ValueError:
+        return None
+    error = answer.get("error") if isinstance(answer, dict) else None
+    # Said once: a result that already has it isn't given it again.
+    if not isinstance(error, str) or not error.startswith(HERMES_PRESS_NO_TARGET) or PRESS_ON_PAGE_MARK in error:
+        return None
+    answer["error"] = f"{error} {PRESS_ON_PAGE}"
     return json.dumps(answer, ensure_ascii=False)
 
 
