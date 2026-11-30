@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.213.1 (2026-11-30)
+
+### Fixes
+
+- Your agent could read a logged mood or sleep change as the way it changed, when Apple Health only records whether it happened, and could take a read of your other logged entries as complete when symptoms and stand hours are read separately. It's now told both plainly.
+
 ## 0.213.0 (2026-11-30)
 
 ### New and improved

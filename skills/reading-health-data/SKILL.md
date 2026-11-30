@@ -106,7 +106,8 @@ body temperature, breathing disturbances in sleep and lung function
 `symptoms` lists each symptom the user logged in Apple Health (headache,
 fatigue, nausea and 36 more), with `value`: how severe (`mild`, `moderate`,
 `severe`, `unspecified`, or `not_present` when they logged not having it),
-or for appetite, mood and sleep changes what changed. Filter with `types`.
+for appetite changes what changed, and for mood and sleep changes whether
+they were present (`present`, `not_present`). Filter with `types`.
 
 `records` lists the other entries Apple Health keeps as logged events, by
 `type`: reproductive health (cervical mucus, bleeding during or after
