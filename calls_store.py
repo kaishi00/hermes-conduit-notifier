@@ -868,14 +868,22 @@ class CallStore:
             if entry["answer"] is not None:
                 return {"status": "already_answered", "remaining": remaining()}
             picked = [answer] if isinstance(answer, str) else list(answer or [])
-            picked = [" ".join(text.split())[:MAX_WAITING_ANSWER_CHARS] for text in picked if text.strip()]
+            picked = [" ".join(text.split()) for text in picked if text.strip()]
+
+            def stored(text: str) -> str | None:
+                # The choice as Hermes offered it, from the label the card showed: whitespace collapsed
+                # and cut to 80, by this plugin or by the relay (events.card_choice_labels).
+                return next((choice for choice in entry["choices"] if text in _card_labels(choice)), None)
+
+            labels = [stored(text) for text in picked]
             if not picked:
                 value = ""
-            elif entry["multi_select"] and all(text in entry["choices"] for text in picked):
-                value = json.dumps(list(dict.fromkeys(picked)), ensure_ascii=False)
+            elif all(label is not None for label in labels):
+                kept = list(dict.fromkeys(label for label in labels if label is not None))
+                value = json.dumps(kept, ensure_ascii=False) if entry["multi_select"] else ", ".join(kept)
             else:
-                # One choice, or the user's own words.
-                value = ", ".join(picked)
+                # The user's own words.
+                value = ", ".join(picked)[:MAX_WAITING_ANSWER_CHARS]
             entry["answer"] = value
             return {"status": "answered", "remaining": remaining()}
 
@@ -1734,6 +1742,17 @@ def _public_waiting(item: dict[str, Any]) -> dict[str, Any]:
                 "command_cut": item["cut"], "answered": item["choice"] is not None}
     return {"kind": "question",
             "questions": [_public_question(entry, index) for index, entry in enumerate(item["questions"])]}
+
+
+def _card_labels(choice: str) -> set[str]:
+    """The labels a clarify card can show for ``choice``, as
+    events.card_choice_labels has them (this module can't import the plugin
+    package): the whole choice with its whitespace collapsed, and its cut to
+    80 code points or, by the relay, 80 UTF-16 units."""
+    whole = " ".join(choice.split())
+    cut = whole[:80]
+    units = cut.encode("utf-16-le", "surrogatepass")[:160].decode("utf-16-le", "ignore").strip()
+    return {label for label in (whole, cut, units) if label}
 
 
 def map_answer(answer: str, choices: list[str], multi_select: bool) -> tuple[str, list[str]]:

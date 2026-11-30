@@ -19,6 +19,12 @@ checks it). The format is fixed, because Conduit reads it:
 
 - Approve or deny Hermes from its notification: touch and hold an approval to see the command, then tap Approve or Deny. Needs end-to-end encryption and Full previews; the command only travels encrypted.
 
+## 0.215.1 (2026-11-30)
+
+### Fixes
+
+- On Conduit for desktop, picking several long choices on a question Hermes asked from another process could reach Hermes as one sentence instead of the choices you picked.
+
 ## 0.215.0 (2026-11-30)
 
 ### New and improved
