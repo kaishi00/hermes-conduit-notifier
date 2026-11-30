@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.213.2 (2026-11-30)
+
+### New and improved
+
+- In Conduit for desktop's shared browser you can mark things on a page for your bot: turn on Mark, click what you mean, and each gets a number. The marks go with your next message, so "check 3" tells your bot exactly which button, picture or paragraph you mean.
+
 ## 0.213.1 (2026-11-30)
 
 ### Fixes

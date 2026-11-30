@@ -69,6 +69,7 @@ def test_every_capability_names_a_served_route_family():
         "turn-surface-windows": "/turn-surface",
         "turn-surface-linux": "/turn-surface",
         "turn-surface-browser": "/turn-surface",
+        "turn-surface-browser-marks": "/turn-surface",
         "history-page": "/sessions/history-page",
         "session-usage": "/sessions/usage",
         "context-baseline": "/context/baseline",

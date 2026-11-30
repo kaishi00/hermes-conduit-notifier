@@ -55,6 +55,9 @@ ROUTE_CAPABILITIES = (
     # POST /turn-surface takes `browser`: the page Conduit for desktop's shared
     # browser shows beside the chat, for that message's turn.
     "turn-surface-browser",
+    # The report's `browser` takes `marks`: what the user marked on that page
+    # for the bot, by number (Conduit for desktop's Mark).
+    "turn-surface-browser-marks",
     # POST /sessions/history-page: Hermes' page of a chat's rows, the ones
     # Conduit holds sent as their fingerprints.
     "history-page",

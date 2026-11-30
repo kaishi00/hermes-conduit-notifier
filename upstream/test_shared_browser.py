@@ -136,6 +136,31 @@ def test_a_message_sent_with_the_page_tells_the_turn_what_the_browser_shows(list
     assert "desktop_preview" in told[0] and "drive_preview" in told[0], told
 
 
+def test_what_the_user_marked_on_the_page_goes_to_the_turn_by_number(listener):
+    """Mark in the browser's bar: the report's ``browser.marks`` are what the user clicked on the page,
+    numbered, and the turn hears each by its number with the selector the browser's tools take."""
+    text = "is 1 vegetarian, and add 2 to my order"
+
+    async def script(sock: ConduitSocket) -> None:
+        sid = (await sock.result("session.create", _create()))["session_id"]
+        status, body = listener.plugin_call("turn-surface", {
+            "session_id": sid, "text_sha256": hashlib.sha256(text.encode()).hexdigest(), "surface": "windows",
+            "input": "typed", "browser": {"url": "https://eats.example.com/store/42", "title": "Luigi's Pizza", "marks": [
+                {"n": 2, "what": "button \"Add\"", "text": "Add", "selector": "#add-margherita"},
+                {"n": 1, "what": "link \"Margherita\"", "text": "Margherita", "selector": "#menu > li:nth-of-type(2) > a",
+                 "link": "https://eats.example.com/item/7"}]}})
+        assert status == 200 and body == {"ok": True, "recorded": True}, (status, body)
+        await sock.result("prompt.submit", _submit(sid, text))
+        await sock.event(sid, "message.complete")
+
+    listener.run(script)
+    told = _told(text)
+    assert told, _FakeModel.seen[-1:]
+    assert "They marked these on the page for you, by the number each has there and in their message: " \
+           "1: link 'Margherita', leading to https://eats.example.com/item/7, selector #menu > li:nth-of-type(2) > a; " \
+           "2: button 'Add', selector #add-margherita. When their message says a number, it means that mark." in told[0], told
+
+
 def test_a_message_with_no_page_tells_the_turn_the_browser_is_there(listener):
     """No page goes with the message (the panel is shut, or the chip is off): Conduit reports
     ``shared_browser``, and the turn of a chat on Hermes' desktop surface hears that the tools open one."""
