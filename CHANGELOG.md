@@ -13,6 +13,17 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.213.4 (2026-11-30)
+
+### Security
+
+- With Control from Hermes, an action your bot sent in the same moment you pressed Stop could still run on your computer without asking. Stop now catches it, and the next action asks again.
+
+### Fixes
+
+- Pulse could show a reminder's due time, and the time of an event that just ended, in the zone it was set in rather than the one your brief reads in, with nothing to say so. They're now told in your brief's zone and say where they were set, as calendar events already did.
+- A link to another bot's workstream, named only by the Hermes Desktop reference after it, could be rewritten to one of this bot's, and a wrong reference written in brackets could leave a stray bracket behind.
+
 ## 0.213.2 (2026-11-30)
 
 ### New and improved

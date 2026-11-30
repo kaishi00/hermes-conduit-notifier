@@ -333,7 +333,7 @@ def calendar_section(home: Path, zone: tzinfo, now: float, events: Optional[dict
                     if key:
                         reminders[key] = item
                     lines.append(f"- {key + ' ' if key else ''}{_clip(item.get('title'), 100)} "
-                                 f"(due {_due_words(item['due'])})")
+                                 f"(due {_due_words(item['due'], zone, bool(item.get('due_all_day')))})")
                 anything = anything or bool(lines)
                 parts.append("## Open reminders due in the next two weeks\n" + ("\n".join(lines) or "None.")
                              + ("\n(and more)" if more else ""))
@@ -350,13 +350,17 @@ def _moment(value: Any) -> Optional[datetime]:
         return None
 
 
-def _due_words(value: Any) -> str:
-    """A reminder's due time as the phone gave it, "Thu 15 Oct 09:00", or its
-    day alone for an all-day one."""
+def _due_words(value: Any, zone: Optional[tzinfo] = None, all_day: bool = False) -> str:
+    """A reminder's due time in ``zone``, as event starts are told, "Thu 15
+    Oct 09:00", with where it was set when its own clock differs (", set in
+    UTC+09:00)", notifier#1159); its day alone for an all-day one."""
     text = str(value or "")
-    moment = _moment(text) if "T" in text else None
+    moment = _moment(text) if "T" in text and not all_day else None
     if moment is not None:
-        return f"{moment:%a} {moment.day} {moment:%b} {moment:%H:%M}"
+        moved = pulse_dates.in_zone(text, zone)
+        made_in = pulse_dates.elsewhere(text, moved, None)
+        moment = moved or moment
+        return f"{moment:%a} {moment.day} {moment:%b} {moment:%H:%M}" + (f", set in {made_in}" if made_in else "")
     try:
         day = date.fromisoformat(text[:10])
     except ValueError:

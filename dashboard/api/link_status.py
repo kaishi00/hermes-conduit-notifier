@@ -76,8 +76,14 @@ def _platform(headers: Any) -> Optional[str]:
 
 def _host_root() -> Any:
     """The root Hermes home, which keeps the host's per-app sightings:
-    Hermes' own answer where it has one, else the home with
-    ``profiles/<name>`` taken off (room_identity.root_home's rule)."""
+    room_identity.root_home, so sightings land under the rooms' own root
+    (notifier#1153). Its rule is copied below only for a plugin whose
+    room_identity can't load: Hermes' own answer where it has one, else the
+    home with ``profiles/<name>`` taken off."""
+    try:
+        return Path(core._plugin_package_module("room_identity").root_home())
+    except Exception:  # noqa: BLE001 - never fails the status read: the copy below
+        pass
     import hermes_constants
 
     home = Path(hermes_constants.get_hermes_home())

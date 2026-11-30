@@ -358,3 +358,19 @@ def test_sightings_go_to_the_root_home_on_a_hermes_that_doesnt_name_it(monkeypat
     assert api.link_status._host_root() == tmp_path
     constants.get_default_hermes_root = lambda home: tmp_path / "root"
     assert api.link_status._host_root() == tmp_path / "root"
+
+
+def test_sightings_take_the_rooms_root_rule_and_keep_a_copy_if_it_cant_load(monkeypatch, tmp_path):
+    # notifier#1153: room_identity.root_home first, so sightings and rooms share one root.
+    constants = types.ModuleType("hermes_constants")
+    constants.get_hermes_home = lambda: tmp_path / "profiles" / "work"
+    monkeypatch.setitem(sys.modules, "hermes_constants", constants)
+    real = api.core._plugin_package_module
+    monkeypatch.setattr(api.core, "_plugin_package_module", lambda name: types.SimpleNamespace(
+        root_home=lambda: tmp_path / "rooms-root") if name == "room_identity" else real(name))
+    assert api.link_status._host_root() == tmp_path / "rooms-root"
+
+    def unloadable(name):
+        raise ImportError(name)
+    monkeypatch.setattr(api.core, "_plugin_package_module", unloadable)
+    assert api.link_status._host_root() == tmp_path

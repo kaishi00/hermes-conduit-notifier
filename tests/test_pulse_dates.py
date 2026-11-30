@@ -276,7 +276,8 @@ def test_the_model_words_the_dates_and_adds_what_needs_getting_ready_for(live):
     assert re.search(r"\n- v\d+ Sat 24 Oct, all day, to Sat 31 Oct: Kyoto \(\w+ calendar\)\n", text)
     # 15:00 London time, told in the look ahead's own zone (UTC here), as its header and its days are.
     assert re.search(r"\n- v\d+ Fri 16 Oct 14:00 \(event set in Europe/London\): Dentist \(\w+ calendar\)\n", text)
-    assert "- r1 Buy milk (due Thu 15 Oct 09:00)" in text and "File taxes" not in text  # due after the two weeks
+    # 09:00 London, told in the look ahead's zone (UTC) and where it was set (notifier#1159).
+    assert "- r1 Buy milk (due Thu 15 Oct 08:00, set in UTC+01:00)" in text and "File taxes" not in text  # due after the two weeks
     assert f"#{suit} [commitment] The user will pick up the suit before the trip. (due 2026-10-23)" in text
     assert f"#{wedding} " not in text.split("## What Pulse remembers")[-1]  # the dates' own section has it
     assert done == {"tokens": 50, "checks": 1}

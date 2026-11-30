@@ -178,6 +178,26 @@ def test_an_earlier_load_that_goes_first_leaves_the_later_one_on_duty(hermes):
     assert hermes.follow_bot_chat is hermes.own
 
 
+def test_a_wrapper_around_a_function_hermes_replaced_isnt_handed_back(hermes):
+    # notifier#1175: Hermes replaced its follow in place while the earlier load's wrapper stayed listed.
+    desktop.install()
+    replaced = lambda *args, **kwargs: args[2]
+    hermes.follow_bot_chat = replaced
+    again = _another_load()
+    again.install()
+    assert hermes.follow_bot_chat.__wrapped__ is replaced
+    again.uninstall()
+    assert hermes.follow_bot_chat is replaced, "not the earlier wrapper, which calls the old function"
+    desktop.uninstall()
+
+
+def test_two_loads_on_first_use_share_one_list(hermes, monkeypatch):
+    # notifier#1175: the holder goes up with its lock and list already on it.
+    monkeypatch.delitem(sys.modules, desktop._SHARED, raising=False)
+    first = desktop._on_duty()
+    assert _another_load()._on_duty()[1] is first[1] and first[0] is desktop._on_duty()[0]
+
+
 def test_a_hermes_that_follows_a_bot_chat_another_way_is_left_alone(hermes, caplog):
     del hermes.follow_bot_chat
     assert desktop.install() is False

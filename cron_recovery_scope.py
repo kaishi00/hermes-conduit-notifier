@@ -65,9 +65,12 @@ def _guard(own: Callable[..., Any]) -> Callable[..., Any]:
 def install() -> bool:
     """Puts the guard on, once per process. False when this Hermes has no
     such recovery or scope (or isn't here: the relay, tests, the CLI)."""
+    global _scope_warned
     with _lock:
         if _installed:
             return True
+        # A reload warns again the first time the scope can't go on (notifier#1182).
+        _scope_warned = False
         try:
             authority = importlib.import_module(AUTHORITY)
             scheduler = importlib.import_module(SCHEDULER)

@@ -60,10 +60,15 @@ _SHARED = "conduit_push_bot_chat_desktop"
 
 
 def _on_duty() -> tuple[Any, list]:
-    """``(lock, wrappers)``, one pair for the process."""
-    holder = sys.modules.setdefault(_SHARED, types.ModuleType(_SHARED))
-    if not isinstance(getattr(holder, "wrappers", None), list):
-        holder.lock, holder.wrappers = threading.Lock(), []
+    """``(lock, wrappers)``, one pair for the process. ``wrappers`` holds ``(module, wrapper)``.
+
+    The holder is published with both already on it, in one step, so two loads installing at once on the
+    process's first use share one list (notifier#1175)."""
+    fresh = types.ModuleType(_SHARED)
+    fresh.lock, fresh.wrappers = threading.Lock(), []
+    holder = sys.modules.setdefault(_SHARED, fresh)
+    if not isinstance(getattr(holder, "wrappers", None), list) or getattr(holder, "lock", None) is None:
+        holder.lock, holder.wrappers = fresh.lock, fresh.wrappers  # an older load's holder, without the pair
     return holder.lock, holder.wrappers
 
 
@@ -138,7 +143,7 @@ def install() -> bool:
         wrapper = _build(own, migration)
         shared, wrappers = _on_duty()
         with shared:
-            wrappers.append(wrapper)
+            wrappers.append((migration, wrapper))
             migration.follow_bot_chat = wrapper
         _wrapped_module, _wrapped = migration, (own, wrapper)
         return True
@@ -155,7 +160,11 @@ def uninstall() -> None:
             return
         shared, wrappers = _on_duty()
         with shared:
-            if wrapped[1] in wrappers:
-                wrappers.remove(wrapped[1])
+            wrappers[:] = [entry for entry in wrappers if not (isinstance(entry, tuple) and entry[1] is wrapped[1])]
             if getattr(module, "follow_bot_chat", None) is wrapped[1]:
-                module.follow_bot_chat = wrappers[-1] if wrappers else wrapped[0]
+                # Only a wrapper built for this same module, around the same Hermes function, takes over: one
+                # left from a module Hermes has since replaced would call the old function (notifier#1175).
+                heirs = [wrapper for entry in wrappers if isinstance(entry, tuple)
+                         for owner, wrapper in [entry]
+                         if owner is module and getattr(wrapper, "__wrapped__", None) is wrapped[0]]
+                module.follow_bot_chat = heirs[-1] if heirs else wrapped[0]
