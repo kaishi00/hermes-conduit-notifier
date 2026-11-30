@@ -1340,6 +1340,7 @@ def _pre_approval_request(**kwargs: Any) -> None:
     # and the plugin's delivery queue never retries, so a stable id has no
     # at-least-once role to play there.
     turn_id = kwargs.get("turn_id") or uuid.uuid4().hex
+    _command = kwargs.get("command") if isinstance(kwargs.get("command"), str) else ""
     # One in a room this Hermes hosts opens the room, whose card answers it.
     room = _home_room(_text(kwargs.get("session_id")) or session_id)
     room_title = room[1] if room else ""
@@ -1366,10 +1367,11 @@ def _pre_approval_request(**kwargs: Any) -> None:
         # session_key (to route the choice back via approval.respond) and a
         # description (the card's display text); without either, the
         # sanitizer would reject it anyway, so skip the dead build.
-        # The raw command is omitted (see approval_decision) to avoid
-        # echoing secrets through APNs.
+        # The command rides only sealed end to end (approval_decision,
+        # client._sealed), so its notification shows what Approve runs
+        # (hermes-conduit issue 3548).
         decision=(
-            approval_decision(session_key=session_id, description=description)
+            approval_decision(session_key=session_id, description=description, command=_command)
             if session_id and description
             else None
         ),
@@ -1384,11 +1386,15 @@ def _pre_approval_request(**kwargs: Any) -> None:
     # The command and description, for Conduit's "Needs you" list, and for a
     # call answered with no chat open (the Watch) to read out; its spoken
     # answer reaches Hermes from here (followed only with alert calls on).
-    command = kwargs.get("command") if isinstance(kwargs.get("command"), str) else ""
+    # Its notification's Approve or Deny (issue 3548) is passed on the same
+    # way, whatever the alert calls, once its push went (Approve only for a
+    # command the push could show: calls_store.answer_pushed_approval).
+    command = _command
     if session_id and description and calls.note_waiting(
             session_id, "approval", turn_session_id=_text(kwargs.get("session_id")),
             description=description, command=command, title=room_title or _session_title(session_id),
-            room=room[0] if room else ""):
+            room=room[0] if room else "",
+            pushed=bool(queued)):
         calls.follow_approval(session_id, command)
 
 

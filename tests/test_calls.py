@@ -1971,3 +1971,32 @@ def test_the_computer_line_reaches_main_turns_only(home, clock, monkeypatch):
         assert "conduit_user_computer" not in ((plugin._pre_llm_call(session_id="child-2") or {}).get("context") or "")
     finally:
         plugin._subagent_stop(child_session_id="child-2", parent_session_id="")
+
+
+def test_an_approvals_push_carries_its_command_and_its_notification_may_answer_it(home, fake, monkeypatch):
+    # hermes-conduit issue 3548: with alert calls off, the push shows the
+    # command and Approve on it is passed on, by the same follower a call uses.
+    followed = []
+    monkeypatch.setattr(calls, "follow_approval", lambda session_key, command: followed.append((session_key, command)))
+    _settings(home)
+    plugin._pre_approval_request(session_key="sk-1", description="Clear the cache", command="rm -rf build",
+                                 turn_id="t1")
+    [event] = fake.enqueued
+    assert event["decision"]["command"] == "rm -rf build"
+    assert followed == [("sk-1", "rm -rf build")]
+    assert calls._store(home).answer_pushed_approval(
+        "sk-1", choice="once", command_sha=event["decision"]["command_sha"])["status"] == "answered"
+
+
+def test_an_approval_too_long_to_show_can_only_be_denied_from_its_push(home, fake, monkeypatch):
+    followed = []
+    monkeypatch.setattr(calls, "follow_approval", lambda session_key, command: followed.append(session_key))
+    _settings(home)
+    plugin._pre_approval_request(session_key="sk-1", description="Run it", command="x" * 601, turn_id="t1")
+    [event] = fake.enqueued
+    assert "command" not in event["decision"] and event["decision"]["push_answers"] is True
+    assert followed == ["sk-1"]
+    store = calls._store(home)
+    assert store.answer_pushed_approval("sk-1", choice="once", command_sha="a" * 64)["status"] == "changed"
+    assert store.answer_pushed_approval("sk-1", choice="once", command_sha="")["status"] == "refused"
+    assert store.answer_pushed_approval("sk-1", choice="deny", command_sha="")["status"] == "answered"

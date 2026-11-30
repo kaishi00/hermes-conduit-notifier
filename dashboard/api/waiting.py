@@ -4,8 +4,9 @@ on its profile strip and its in-app banner (hermes-conduit issue 1705).
 
 The waits are the ones the hooks keep in the profile's conduit-calls.json
 (calls_store.note_waiting), for every chat now, whether or not alert calls
-are on. The list only reads: an approval is answered on its chat's own card,
-and a question on the card Conduit draws from the row's ``decision`` when
+are on. The list only reads: an approval is answered on its chat's own card
+(or from its notification, POST /waiting/approval below, hermes-conduit
+issue 3548), and a question on the card Conduit draws from the row's ``decision`` when
 Hermes drew none in the chat (hermes-conduit issue 2556), through the relay on
 a phone, through ``/waiting/answer`` on a computer (hermes-conduit issue 3626). ``questions`` are
 the ones that wait past their turn (work_propose, and a clarify question kept
@@ -178,3 +179,50 @@ async def post_waiting_answer(request: Request, response: Response, profile: Opt
         raise
     except Exception as exc:
         raise core._unexpected("waiting answer", exc, feature="Calls")
+
+
+# Approve or Deny on an approval's notification, sent from the phone in the
+# background (hermes-conduit issue 3548): a small body, and the waiting
+# list's bucket, which a tap now and then never strains.
+APPROVAL_ANSWER_MAX_BODY_BYTES = 4096
+
+
+def _answer_pushed_approval(store: Any, body: Any) -> Dict[str, Any]:
+    if not isinstance(body, dict):
+        raise core.TokenError(400, "Expected a JSON object")
+    try:
+        return store.answer_pushed_approval(body.get("session_id"), choice=body.get("choice"),
+                                            command_sha=body.get("command_sha"))
+    except ValueError as exc:
+        raise core.TokenError(400, str(exc))
+
+
+@router.post("/waiting/approval")
+async def post_waiting_approval(request: Request, response: Response,
+                                profile: Optional[str] = None) -> Dict[str, Any]:
+    """Approve (``choice`` once) or Deny (deny) on an approval's
+    notification: ``session_id`` is its chat, ``command_sha`` the command the
+    notification showed (calls_store.answer_pushed_approval). Answered once
+    Hermes took it ("answered"), or why not: ``not_waiting``, ``changed``
+    (another command waits now), ``refused`` (one the notification couldn't
+    show), ``too_late``, ``failed`` or ``unconfirmed``."""
+    response.headers["Cache-Control"] = "no-store"
+    body = await core._read_json_body(request, APPROVAL_ANSWER_MAX_BODY_BYTES)
+    stores: list = []
+
+    def answer() -> Dict[str, Any]:
+        stores.append(hermes_calls._calls_store().CallStore(core._calls_home()))
+        return _answer_pushed_approval(stores[0], body)
+
+    try:
+        result = await core._run_scoped(profile, core._limited(_waiting_limiter, profile, answer))
+        if "answer_id" not in result:
+            return {"ok": True, **result}
+        return {"ok": True, **(await hermes_calls._approval_delivered_async(stores[0], result))}
+    except core.TokenError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc), headers={"Cache-Control": "no-store"})
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
+        raise
+    except Exception as exc:
+        raise core._unexpected("approval answer", exc, feature="Notifications")

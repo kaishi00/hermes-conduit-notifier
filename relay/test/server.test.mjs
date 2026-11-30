@@ -114,6 +114,14 @@ test('notificationFor degrades to a routing stub when the payload would exceed t
   assert.ok(Buffer.byteLength(JSON.stringify(inRoom)) <= 3800);
 });
 
+test('an approval decision keeps its push_answers marker but never a command', () => {
+  const decision = validateDecision({ ...approvalDecision, push_answers: true, command: 'rm -rf /', command_sha: 'a'.repeat(64) }, 'approval.needed');
+  assert.equal(decision.push_answers, true);
+  assert.equal(decision.command, undefined);
+  assert.equal(decision.command_sha, undefined);
+  assert.equal(validateDecision({ ...approvalDecision, push_answers: 'yes' }, 'approval.needed').push_answers, undefined);
+});
+
 test('validateDecision only accepts approval decisions on approval events', () => {
   assert.equal(validateDecision(approvalDecision, 'approval.needed').kind, 'approval');
   // Clarify is its own contract, bound to input.needed with a plugin-minted

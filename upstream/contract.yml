@@ -1052,6 +1052,7 @@ routes:
   - POST /voice/tags
   - GET /waiting
   - POST /waiting/answer
+  - POST /waiting/approval
   - POST /watch-audio/prepare
   - GET /watch-audio/status
   - POST /watch-tools/grant

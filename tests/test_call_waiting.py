@@ -452,3 +452,69 @@ def test_a_read_that_failed_is_not_remembered_as_not_yet(store, monkeypatch):
     monkeypatch.setattr(CallStore, "_load", lambda self, **kw: loads.append(kw) or real_load(self, **kw))
     assert store.answers_ready("conduit-push-f") is False
     assert loads, "the failed read wasn't remembered: the file is read again"
+
+
+# --- Approve or Deny on an approval's notification (hermes-conduit issue 3548) ---
+
+import hashlib  # noqa: E402
+
+BUILD_SHA = hashlib.sha256(b"rm -rf build").hexdigest()
+
+
+def test_a_pushed_approval_is_followed_with_alert_calls_off(tmp_path):
+    calls = CallStore(tmp_path)
+    assert calls.note_waiting("s1", "approval", description="Clear it?", command="rm -rf build", pushed=True) is True
+    assert calls.has_waiting("s1", "approval"), "its notification may answer it: the follower runs"
+    assert calls.waiting_for("s1") is None, "a call still reads only with alert calls on"
+    assert calls.answer_waiting("s1", choice="once")["status"] == "not_waiting", "nor answers it"
+
+
+def test_approve_on_the_notification_names_the_command_it_showed(tmp_path):
+    calls = CallStore(tmp_path)
+    calls.note_waiting("s1", "approval", description="Clear it?", command="rm -rf build", pushed=True)
+    assert calls.answer_pushed_approval("s1", choice="once", command_sha=None)["status"] == "refused"
+    other = hashlib.sha256(b"rm -rf /").hexdigest()
+    assert calls.answer_pushed_approval("s1", choice="once", command_sha=other)["status"] == "changed"
+    assert calls.answer_pushed_approval("s1", choice="deny", command_sha=other)["status"] == "changed"
+    answered = calls.answer_pushed_approval("s1", choice="once", command_sha=BUILD_SHA.upper())
+    assert answered["status"] == "answered" and answered["choice"] == "once" and answered["answer_id"]
+    taken = calls.take_approval("s1", keep=True)
+    assert taken["choice"] == "once" and taken["command_sha"] == BUILD_SHA
+    # A second tap (the Watch's copy) keeps the first answer.
+    again = calls.answer_pushed_approval("s1", choice="deny", command_sha=BUILD_SHA)
+    assert again["choice"] == "once" and again["answer_id"] == answered["answer_id"]
+
+
+def test_deny_on_the_notification_needs_no_command(tmp_path):
+    calls = CallStore(tmp_path)
+    calls.note_waiting("s1", "approval", description="Clear it?", command="x" * 700, pushed=False)
+    assert calls.answer_pushed_approval("s1", choice="deny", command_sha="")["status"] == "not_waiting", \
+        "one whose push couldn't show the command isn't answered from it"
+    calls.note_waiting("s2", "approval", description="Clear it?", command="rm -rf build", pushed=True)
+    assert calls.answer_pushed_approval("s2", choice="deny", command_sha="")["status"] == "answered"
+
+
+def test_a_pushed_approval_answers_for_a_calls_age_limit(tmp_path):
+    clock = {"now": 1000.0}
+    calls = CallStore(tmp_path, clock=lambda: clock["now"])
+    calls.note_waiting("s1", "approval", description="Clear it?", command="rm -rf build", pushed=True)
+    clock["now"] += 2 * 3600
+    assert calls.answer_pushed_approval("s1", choice="once", command_sha=BUILD_SHA)["status"] == "not_waiting"
+    assert not calls.has_waiting("s1", "approval")
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"session_id": "", "choice": "once", "command_sha": BUILD_SHA},
+    {"session_id": "s1", "choice": "always", "command_sha": BUILD_SHA},
+    {"session_id": "s1", "choice": "once", "command_sha": "abc"},
+])
+def test_a_malformed_notification_answer_is_refused(tmp_path, kwargs):
+    calls = CallStore(tmp_path)
+    calls.note_waiting("s1", "approval", description="Clear it?", command="rm -rf build", pushed=True)
+    with pytest.raises(ValueError):
+        calls.answer_pushed_approval(kwargs.pop("session_id"), **kwargs)
+
+
+def test_a_question_is_never_pushed_answerable(tmp_path):
+    calls = CallStore(tmp_path)
+    assert calls.note_waiting("s1", "question", request_id="conduit-push-a", questions=BATCH, pushed=True) is False
