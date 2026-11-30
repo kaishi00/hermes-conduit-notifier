@@ -1915,7 +1915,7 @@ question or a small task doesn't start a workstream. Change it in Conduit
   navigate's Go button included) and the password vault's unlock, save-login
   and code prompts (`browser_vault`). The browser the bot shares with you in
   Conduit for desktop is the Bot Chat's own too (`desktop_preview`,
-  `drive_preview`, `annotate_preview`; 0.211.7+): Conduit answers those only
+  `drive_preview`, `annotate_preview`; 0.212.1+): Conduit answers those only
   for the chat a window shows, which a workstream's rarely is (one the user
   has open is answered like any chat), so the Bot Chat uses it itself for as
   many steps as the task takes, and none of them counts as a quick step.
@@ -2491,7 +2491,7 @@ about sound files, since the answer is heard as well as read (0.156.0+).
   of its own on the host, loading them first when Hermes deferred them
   (0.211.2+): a browser on the host can't see the user's page or their
   sign-ins. It also tells the bot to do the browsing itself, in that chat,
-  for as many steps as it takes, never through a workstream (0.211.7+): the
+  for as many steps as it takes, never through a workstream (0.212.1+): the
   browser answers only the chat on the user's screen. A resend of the same
   words without the page drops it.
 - `"shared_browser": true` on the report says the chat's bot has that
@@ -2500,13 +2500,13 @@ about sound files, since the answer is heard as well as read (0.156.0+).
   gets a second line saying the browser is there and that `desktop_preview`
   and `drive_preview` open and use a page themselves, through Hermes' tool
   search when it deferred them, with no page open first, and to use it
-  itself, in that chat, never through a workstream (0.211.7+). Without it a bot
+  itself, in that chat, never through a workstream (0.212.1+). Without it a bot
   asked to use the browser found no such tool in its list and said a page
   had to be open before it could.
 - Conduit for desktop answers those tools only for the chat a window of its
   shows. For any other chat Hermes hears that no window answered and tells
   the bot to open the page again or update its own desktop app; the plugin
-  adds to that result what it means in Conduit (0.211.7+): the chat isn't on
+  adds to that result what it means in Conduit (0.212.1+): the chat isn't on
   the user's screen, nothing is wrong with the page, and trying again won't
   help (a Conduit for desktop from before the shared browser doesn't answer
   either, and there updating it is the fix). A workstream is told to finish without the browser and to say in its

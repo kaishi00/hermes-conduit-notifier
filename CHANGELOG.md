@@ -13,12 +13,18 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.211.7 (2026-11-30)
+## 0.212.1 (2026-11-30)
 
 ### Fixes
 
 - A bot asked in its Bot Chat to use the browser it shares with you in Conduit for desktop handed the task to a workstream, whose chat isn't on your screen, so that browser never answered it and nothing happened. The Bot Chat now uses the browser itself under every Work setting, for as many steps as the task takes.
 - A bot whose chat wasn't on your screen in Conduit for desktop was told the shared browser's page had to be opened again or an app updated, and reported the browser as broken. It's now told the browser answers only the chat on your screen, and a workstream is told to leave that step to the Bot Chat.
+
+## 0.212.0 (2026-11-30)
+
+### New and improved
+
+- A new chat's context ring shows what the chat already holds before your first message (its instructions, tools, skills and memory) against the model's window, on the Webapp too.
 
 ## 0.211.6 (2026-11-30)
 

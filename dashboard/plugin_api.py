@@ -29,6 +29,8 @@ they run:
     history               Chat history pages without the rows Conduit already
                           has
     session_usage         Chat usage: one chat's tokens and cost
+    context_baseline      Context baseline: a new chat's context before its first
+                          message
     chat_tasks            A chat's Kanban tasks: the cards it handed to the
                           board, on every board
     chat_marks            Done chats: the chats the user or their agent marked

@@ -61,6 +61,9 @@ ROUTE_CAPABILITIES = (
     # GET /sessions/usage: one chat's tokens and cost, its compressions and
     # subagent runs included (hermes-conduit#2699).
     "session-usage",
+    # GET /context/baseline: a new chat's context before its first message,
+    # measured as `hermes prompt-size` does, against the model's window.
+    "context-baseline",
     # GET /sessions/reply-speeds: each reply's tokens per second, measured by
     # the plugin from Hermes' model calls (reply_speed.py).
     "reply-speeds",
