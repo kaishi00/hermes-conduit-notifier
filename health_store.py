@@ -134,10 +134,209 @@ METRICS: dict[str, tuple[str, str, str]] = {
     "workout": ("workouts", "", "event"),
     # One event per logged day of a period, as Apple Health keeps it.
     "menstrual_flow": ("cycle", "", "event"),
+    # Plugin 0.213.0+ (hermes-conduit issue 3577): the rest of what Apple
+    # Health keeps as numbers. "sum" and "stats" as above.
+    "move_time": ("activity", "min", "sum"),
+    "distance_swimming": ("activity", "m", "sum"),
+    "swimming_strokes": ("activity", "count", "sum"),
+    "distance_wheelchair": ("activity", "m", "sum"),
+    "push_count": ("activity", "count", "sum"),
+    "distance_downhill_snow_sports": ("activity", "m", "sum"),
+    "distance_cross_country_skiing": ("activity", "m", "sum"),
+    "distance_paddle_sports": ("activity", "m", "sum"),
+    "distance_rowing": ("activity", "m", "sum"),
+    "distance_skating_sports": ("activity", "m", "sum"),
+    "nike_fuel": ("activity", "count", "sum"),
+    "heart_rate_recovery": ("heart", "count/min", "stats"),
+    "afib_burden": ("heart", "%", "stats"),
+    "heart_rate_variability_rmssd": ("heart", "ms", "stats"),
+    "body_temperature": ("vitals", "degC", "stats"),
+    "sleeping_breathing_disturbances": ("vitals", "count", "stats"),
+    "forced_expiratory_volume_1": ("vitals", "L", "stats"),
+    "forced_vital_capacity": ("vitals", "L", "stats"),
+    "peak_expiratory_flow": ("vitals", "L/min", "stats"),
+    "body_mass_index": ("body", "count", "stats"),
+    "lean_body_mass": ("body", "kg", "stats"),
+    "waist_circumference": ("body", "m", "stats"),
+    "cycling_speed": ("fitness", "m/s", "stats"),
+    "cycling_power": ("fitness", "W", "stats"),
+    "cycling_cadence": ("fitness", "count/min", "stats"),
+    "cycling_ftp": ("fitness", "W", "stats"),
+    "cross_country_skiing_speed": ("fitness", "m/s", "stats"),
+    "paddle_sports_speed": ("fitness", "m/s", "stats"),
+    "rowing_speed": ("fitness", "m/s", "stats"),
+    "workout_effort": ("fitness", "score", "stats"),
+    "estimated_workout_effort": ("fitness", "score", "stats"),
+    "basal_body_temperature": ("cycle", "degC", "stats"),
+    "environmental_audio_exposure": ("hearing", "dBASPL", "stats"),
+    "headphone_audio_exposure": ("hearing", "dBASPL", "stats"),
+    "environmental_sound_reduction": ("hearing", "dBASPL", "stats"),
+    "blood_glucose": ("other", "mg/dL", "stats"),
+    "insulin_delivery": ("other", "IU", "sum"),
+    "inhaler_usage": ("other", "count", "sum"),
+    "falls": ("other", "count", "sum"),
+    "electrodermal_activity": ("other", "uS", "stats"),
+    "perfusion_index": ("other", "%", "stats"),
+    "blood_alcohol": ("other", "%", "stats"),
+    "alcoholic_drinks": ("other", "count", "sum"),
+    "uv_exposure": ("other", "count", "stats"),
+    "underwater_depth": ("other", "m", "stats"),
+    "water_temperature": ("other", "degC", "stats"),
+    "dietary_energy": ("nutrition", "kcal", "sum"),
+    "dietary_water": ("nutrition", "mL", "sum"),
+    "dietary_caffeine": ("nutrition", "mg", "sum"),
+    "dietary_protein": ("nutrition", "g", "sum"),
+    "dietary_carbohydrates": ("nutrition", "g", "sum"),
+    "dietary_sugar": ("nutrition", "g", "sum"),
+    "dietary_fiber": ("nutrition", "g", "sum"),
+    "dietary_fat": ("nutrition", "g", "sum"),
+    "dietary_fat_saturated": ("nutrition", "g", "sum"),
+    "dietary_fat_monounsaturated": ("nutrition", "g", "sum"),
+    "dietary_fat_polyunsaturated": ("nutrition", "g", "sum"),
+    "dietary_cholesterol": ("nutrition", "mg", "sum"),
+    "dietary_sodium": ("nutrition", "mg", "sum"),
+    "dietary_potassium": ("nutrition", "mg", "sum"),
+    "dietary_chloride": ("nutrition", "mg", "sum"),
+    "dietary_calcium": ("nutrition", "mg", "sum"),
+    "dietary_iron": ("nutrition", "mg", "sum"),
+    "dietary_magnesium": ("nutrition", "mg", "sum"),
+    "dietary_phosphorus": ("nutrition", "mg", "sum"),
+    "dietary_zinc": ("nutrition", "mg", "sum"),
+    "dietary_copper": ("nutrition", "mg", "sum"),
+    "dietary_manganese": ("nutrition", "mg", "sum"),
+    "dietary_selenium": ("nutrition", "mcg", "sum"),
+    "dietary_iodine": ("nutrition", "mcg", "sum"),
+    "dietary_chromium": ("nutrition", "mcg", "sum"),
+    "dietary_molybdenum": ("nutrition", "mcg", "sum"),
+    "dietary_vitamin_a": ("nutrition", "mcg", "sum"),
+    "dietary_vitamin_b6": ("nutrition", "mg", "sum"),
+    "dietary_vitamin_b12": ("nutrition", "mcg", "sum"),
+    "dietary_vitamin_c": ("nutrition", "mg", "sum"),
+    "dietary_vitamin_d": ("nutrition", "mcg", "sum"),
+    "dietary_vitamin_e": ("nutrition", "mg", "sum"),
+    "dietary_vitamin_k": ("nutrition", "mcg", "sum"),
+    "dietary_thiamin": ("nutrition", "mg", "sum"),
+    "dietary_riboflavin": ("nutrition", "mg", "sum"),
+    "dietary_niacin": ("nutrition", "mg", "sum"),
+    "dietary_folate": ("nutrition", "mcg", "sum"),
+    "dietary_biotin": ("nutrition", "mcg", "sum"),
+    "dietary_pantothenic_acid": ("nutrition", "mg", "sum"),
 }
-CATEGORIES = ("activity", "heart", "sleep", "workouts", "body", "vitals", "fitness", "mobility", "cycle")
+# What Apple Health keeps as logged entries rather than numbers (a symptom,
+# a test result, a notification the Watch gave, a stand hour): one "record"
+# event each, its metric the entry's type, with `data.value` one of its
+# type's values (none for a type that has only the entry itself). Each is
+# in METRICS too, so /health/status lists it and Conduit sends only these.
+# name: (category, values)
+RECORD_VALUES: dict[str, tuple[str, ...]] = {
+    "none": (),
+    "severity": ("unspecified", "not_present", "mild", "moderate", "severe"),
+    "appetite": ("unspecified", "no_change", "decreased", "increased"),
+    "presence": ("present", "not_present"),
+    "bleeding": ("unspecified", "none", "light", "medium", "heavy"),
+    "cervical_mucus": ("dry", "sticky", "creamy", "watery", "egg_white"),
+    "contraceptive": ("unspecified", "implant", "injection", "intrauterine_device", "intravaginal_ring", "oral",
+                      "patch"),
+    "menopausal": ("none", "perimenopause", "menopause"),
+    "ovulation": ("negative", "lh_surge", "estrogen_surge", "indeterminate"),
+    "pregnancy_test": ("negative", "positive", "indeterminate"),
+    "progesterone_test": ("negative", "positive", "indeterminate"),
+    "stand_hour": ("stood", "idle"),
+    "low_cardio": ("low_fitness",),
+    "steadiness": ("initial_low", "initial_very_low", "repeat_low", "repeat_very_low"),
+    "environmental_audio": ("momentary_limit",),
+    "headphone_audio": ("seven_day_limit",),
+}
+RECORDS: dict[str, tuple[str, str]] = {
+    "abdominal_cramps": ("symptoms", "severity"),
+    "bloating": ("symptoms", "severity"),
+    "constipation": ("symptoms", "severity"),
+    "diarrhea": ("symptoms", "severity"),
+    "heartburn": ("symptoms", "severity"),
+    "nausea": ("symptoms", "severity"),
+    "vomiting": ("symptoms", "severity"),
+    "appetite_changes": ("symptoms", "appetite"),
+    "chills": ("symptoms", "severity"),
+    "dizziness": ("symptoms", "severity"),
+    "fainting": ("symptoms", "severity"),
+    "fatigue": ("symptoms", "severity"),
+    "fever": ("symptoms", "severity"),
+    "generalized_body_ache": ("symptoms", "severity"),
+    "hot_flashes": ("symptoms", "severity"),
+    "chest_tightness_or_pain": ("symptoms", "severity"),
+    "coughing": ("symptoms", "severity"),
+    "rapid_pounding_or_fluttering_heartbeat": ("symptoms", "severity"),
+    "shortness_of_breath": ("symptoms", "severity"),
+    "skipped_heartbeat": ("symptoms", "severity"),
+    "wheezing": ("symptoms", "severity"),
+    "lower_back_pain": ("symptoms", "severity"),
+    "headache": ("symptoms", "severity"),
+    "memory_lapse": ("symptoms", "severity"),
+    "mood_changes": ("symptoms", "presence"),
+    "loss_of_smell": ("symptoms", "severity"),
+    "loss_of_taste": ("symptoms", "severity"),
+    "runny_nose": ("symptoms", "severity"),
+    "sore_throat": ("symptoms", "severity"),
+    "sinus_congestion": ("symptoms", "severity"),
+    "breast_pain": ("symptoms", "severity"),
+    "pelvic_pain": ("symptoms", "severity"),
+    "vaginal_dryness": ("symptoms", "severity"),
+    "acne": ("symptoms", "severity"),
+    "dry_skin": ("symptoms", "severity"),
+    "hair_loss": ("symptoms", "severity"),
+    "night_sweats": ("symptoms", "severity"),
+    "sleep_changes": ("symptoms", "presence"),
+    "bladder_incontinence": ("symptoms", "severity"),
+    "bleeding_after_menopause": ("cycle", "bleeding"),
+    "bleeding_after_pregnancy": ("cycle", "bleeding"),
+    "bleeding_during_pregnancy": ("cycle", "bleeding"),
+    "cervical_mucus_quality": ("cycle", "cervical_mucus"),
+    "contraceptive": ("cycle", "contraceptive"),
+    "infrequent_menstrual_cycles": ("cycle", "none"),
+    "intermenstrual_bleeding": ("cycle", "none"),
+    "irregular_menstrual_cycles": ("cycle", "none"),
+    "lactation": ("cycle", "none"),
+    "menopausal_state": ("cycle", "menopausal"),
+    "ovulation_test_result": ("cycle", "ovulation"),
+    "persistent_intermenstrual_bleeding": ("cycle", "none"),
+    "pregnancy": ("cycle", "none"),
+    "pregnancy_test_result": ("cycle", "pregnancy_test"),
+    "progesterone_test_result": ("cycle", "progesterone_test"),
+    "prolonged_menstrual_periods": ("cycle", "none"),
+    "sexual_activity": ("cycle", "none"),
+    "stand_hour": ("activity", "stand_hour"),
+    "low_cardio_fitness_event": ("fitness", "low_cardio"),
+    "walking_steadiness_event": ("mobility", "steadiness"),
+    "high_heart_rate_event": ("heart", "none"),
+    "low_heart_rate_event": ("heart", "none"),
+    "irregular_heart_rhythm_event": ("heart", "none"),
+    "hypertension_event": ("vitals", "none"),
+    "sleep_apnea_event": ("vitals", "none"),
+    "environmental_audio_exposure_event": ("hearing", "environmental_audio"),
+    "headphone_audio_exposure_event": ("hearing", "headphone_audio"),
+    "mindful_session": ("other", "none"),
+    "handwashing_event": ("other", "none"),
+    "toothbrushing_event": ("other", "none"),
+}
+# What a record may carry beside its value: whether protection was used
+# (1 or 0), the heart rate a high or low heart rate notification was set to
+# (count/min), and the sound level a loud-noise notification heard (dBASPL).
+RECORD_EXTRAS: dict[str, tuple[str, ...]] = {
+    "sexual_activity": ("protection_used",),
+    "high_heart_rate_event": ("threshold",),
+    "low_heart_rate_event": ("threshold",),
+    "environmental_audio_exposure_event": ("level",),
+    "headphone_audio_exposure_event": ("level",),
+}
+METRICS.update({name: (category, "", "record") for name, (category, _) in RECORDS.items()})
+SYMPTOMS = tuple(name for name, (category, _) in RECORDS.items() if category == "symptoms")
+CATEGORIES = ("activity", "heart", "sleep", "workouts", "body", "vitals", "fitness", "mobility", "cycle", "symptoms",
+              "hearing", "nutrition", "other")
 GRAINS = ("hour", "day", "night")
-EVENT_KINDS = ("workout", "sleep", "sample", "cycle")
+EVENT_KINDS = ("workout", "sleep", "sample", "cycle", "record")
+# A record can last much longer than a workout (a pregnancy, a contraceptive,
+# lactation): up to this many days.
+MAX_RECORD_DAYS = 3660
 # How heavy a logged day of a period was; "unspecified" is a day logged
 # without a level, "none" one logged as no flow.
 FLOWS = ("unspecified", "none", "light", "medium", "heavy")
@@ -264,9 +463,9 @@ def open_sealed(key: bytes, nonce: str, ciphertext: str, aad: bytes) -> bytes:
 # --- Time helpers --------------------------------------------------------------
 
 
-def _parse_time(value: Any, field: str) -> datetime:
+def _parse_time(value: Any, field: str, ahead_days: int = 2) -> datetime:
     """An ISO 8601 time with an offset (the phone's local offset is kept so
-    "the 13th" means the user's 13th)."""
+    "the 13th" means the user's 13th), at most ``ahead_days`` from now."""
     if not isinstance(value, str) or len(value) > 40:
         raise HealthError("malformed", f"{field} must be an ISO 8601 time")
     try:
@@ -275,7 +474,7 @@ def _parse_time(value: Any, field: str) -> datetime:
         raise HealthError("malformed", f"{field} must be an ISO 8601 time") from None
     if parsed.tzinfo is None:
         raise HealthError("malformed", f"{field} needs a UTC offset")
-    if parsed < EARLIEST or parsed > datetime.now(timezone.utc) + timedelta(days=2):
+    if parsed < EARLIEST or parsed > datetime.now(timezone.utc) + timedelta(days=ahead_days):
         raise HealthError("malformed", f"{field} is out of range")
     return parsed
 
@@ -670,7 +869,8 @@ class HealthStore:
                     entry["first"] = min(entry.get("first", first), first)
                     entry["last"] = max(entry.get("last", last), last)
                 for metric, kind, count, first, last in db.execute(
-                        "SELECT metric, kind, COUNT(*), MIN(start_local), MAX(start_local) FROM events WHERE device=?"
+                        "SELECT metric, kind, COUNT(*), MIN(start_local),"
+                        " MAX(MAX(start_local, COALESCE(end_local, start_local))) FROM events WHERE device=?"
                         " GROUP BY metric, kind", (device_id,)):
                     entry = metrics.setdefault(metric, {"unit": METRICS.get(metric, ("", "", ""))[1], "grains": []})
                     entry.setdefault("events", {})[kind] = count
@@ -767,6 +967,25 @@ class HealthStore:
             for key, item in json.loads(data or "{}").items():
                 if key not in _EVENT_FIELDS:
                     entry[key] = item
+            if source:
+                entry["source"] = source
+            found.append(entry)
+        return found[:limit], len(found) > limit
+
+    def records(self, db: sqlite3.Connection, device: str, types: list[str], start: str, end: str,
+                limit: int) -> tuple[list[dict], bool]:
+        """Logged entries of ``types`` that overlap the local dates
+        [start, end]: a pregnancy that began before the range still shows."""
+        if not types:
+            return [], False
+        placeholders = ",".join("?" * len(types))
+        found = []
+        for metric, start_local, end_local, data, source in db.execute(
+                f"SELECT metric, start_local, end_local, data, source FROM events WHERE device=? AND kind='record'"
+                f" AND metric IN ({placeholders}) AND substr(start_local,1,10)<=? AND substr(end_local,1,10)>=?"
+                f" ORDER BY start_utc LIMIT ?", (device, *types, end, start, limit + 1)):
+            entry: dict[str, Any] = {"type": metric, "start": start_local, "end": end_local,
+                                     **json.loads(data or "{}")}
             if source:
                 entry["source"] = source
             found.append(entry)
@@ -1079,7 +1298,7 @@ def _parse_window(window: Any, index: int) -> dict[str, Any]:
     if not isinstance(window, dict):
         raise HealthError("malformed", f"{field} must be an object")
     metric, grain = window.get("metric"), window.get("grain")
-    if metric not in METRICS or METRICS[metric][2] == "event":
+    if metric not in METRICS or METRICS[metric][2] in ("event", "record"):
         raise HealthError("unknown_metric", f"{field}.metric isn't one this plugin keeps")
     category, unit, aggregation = METRICS[metric]
     if grain not in GRAINS or (grain == "night") != (aggregation == "night"):
@@ -1151,10 +1370,14 @@ def _parse_event(event: Any, index: int) -> dict[str, Any]:
         raise HealthError("malformed", f"{field}.metric must be {expected!r}")
     if kind == "sample" and (metric not in METRICS or METRICS[metric][2] not in ("sum", "stats")):
         raise HealthError("unknown_metric", f"{field}.metric isn't one this plugin keeps")
+    if kind == "record" and metric not in RECORDS:
+        raise HealthError("unknown_metric", f"{field}.metric isn't a record this plugin keeps")
     start = _parse_time(event.get("start"), f"{field}.start")
-    end = _parse_time(event.get("end"), f"{field}.end")
-    if end < start or end - start > timedelta(days=7):
-        raise HealthError("malformed", f"{field} must end after it starts, within a week")
+    longest = MAX_RECORD_DAYS if kind == "record" else 7
+    # A record may end ahead of now: an ongoing pregnancy ends on its due date.
+    end = _parse_time(event.get("end"), f"{field}.end", ahead_days=longest if kind == "record" else 2)
+    if end < start or end - start > timedelta(days=longest):
+        raise HealthError("malformed", f"{field} must end after it starts, within {longest} days")
     entry: dict[str, Any] = {"id": event_id, "kind": kind, "metric": metric, "start_utc": _epoch(start),
                              "end_utc": _epoch(end), "start_local": start.isoformat(), "end_local": end.isoformat(),
                              "source": _text(event.get("source"), f"{field}.source")}
@@ -1173,6 +1396,22 @@ def _parse_event(event: Any, index: int) -> dict[str, Any]:
             raise HealthError("malformed", f"{field}.data.flow must be one of {', '.join(FLOWS)}")
         if set(data) - {"flow", "cycle_start"} or data.get("cycle_start", 1) not in (0, 1):
             raise HealthError("malformed", f"{field}.data holds flow and cycle_start (1 or 0) only")
+    elif kind == "record":
+        values = RECORD_VALUES[RECORDS[metric][1]]
+        if (data.get("value") not in values) if values else ("value" in data):
+            raise HealthError("malformed", f"{field}.data.value must be one of {', '.join(values)}" if values
+                              else f"{field}.data has no value for {metric}")
+        extras = RECORD_EXTRAS.get(metric, ())
+        allowed = (("value",) if values else ()) + extras
+        if set(data) - set(allowed):
+            raise HealthError("malformed", f"{field}.data holds only {', '.join(allowed)}" if allowed
+                              else f"{field}.data holds nothing for {metric}")
+        if "protection_used" in data and data["protection_used"] not in (0, 1):
+            raise HealthError("malformed", f"{field}.data.protection_used is 1 or 0")
+        if isinstance(data.get("threshold"), str):
+            raise HealthError("malformed", f"{field}.data.threshold is a heart rate")
+        if isinstance(data.get("level"), str):
+            raise HealthError("malformed", f"{field}.data.level is a sound level in dBASPL")
     elif not isinstance(data.get("activity"), str):
         raise HealthError("malformed", f"{field}.data.activity names the workout")
     entry["data"] = json.dumps(data, sort_keys=True) if data else None

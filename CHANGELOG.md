@@ -13,11 +13,23 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.213.0 (2026-11-30)
+## 0.213.2 (2026-11-30)
 
 ### New and improved
 
 - In Conduit for desktop's shared browser you can mark things on a page for your bot: turn on Mark, click what you mean, and each gets a number. The marks go with your next message, so "check 3" tells your bot exactly which button, picture or paragraph you mean.
+
+## 0.213.1 (2026-11-30)
+
+### Fixes
+
+- Your agent could read a logged mood or sleep change as the way it changed, when Apple Health only records whether it happened, and could take a read of your other logged entries as complete when symptoms and stand hours are read separately. It's now told both plainly.
+
+## 0.213.0 (2026-11-30)
+
+### New and improved
+
+- Health sharing takes the rest of Apple Health: symptoms you log, hearing, nutrition, blood glucose and the other data you record, more activity, heart, body, vitals and fitness readings, and reproductive health entries under Cycle tracking. Your agent reads symptoms and the other logged entries with two new kinds of read.
 
 ## 0.212.1 (2026-11-30)
 
