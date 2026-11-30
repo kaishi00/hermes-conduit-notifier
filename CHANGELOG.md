@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.215.0 (2026-11-30)
+
+### New and improved
+
+- Conduit for desktop can answer a question that Hermes asked from another process, on the card in the chat, as the phone already does.
+
 ## 0.214.2 (2026-11-30)
 
 ### Fixes

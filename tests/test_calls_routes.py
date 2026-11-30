@@ -379,13 +379,56 @@ def test_the_waiting_list_names_every_chat_hermes_waits_on_but_workstreams(paire
     store.forget_waiting("w-1", "question")
     # Hermes gave up on it: gone from the list.
     monkeypatch.setattr(api.watch_local_live, "_hermes_approval_timeout", lambda: -1000.0)
-    assert http.get(f"{BASE}/waiting").json() == {"ok": True, "waiting": [], "gateway_id": "g"}
+    assert http.get(f"{BASE}/waiting").json() == {"ok": True, "waiting": [], "card_answers": True, "gateway_id": "g"}
+
+
+def test_a_card_drawn_from_a_row_answers_its_questions_one_at_a_time(paired):
+    """Conduit for desktop draws a relayed question's card from its row and
+    answers it here, as a call would: the clarify loop takes the batch once
+    every question has its answer (hermes-conduit issue 3626)."""
+    http = _http()
+    store = api.hermes_calls._calls_store().CallStore(paired)
+    batch = [{"qid": "q0", "question": "Which environment?", "choices": ["staging", "prod"], "multi_select": False},
+             {"qid": "q1", "question": "Which tests?", "choices": ["unit", "ui", "smoke"], "multi_select": True},
+             {"qid": "q2", "question": "Anything else?", "choices": [], "multi_select": False}]
+    store.note_waiting(["rt-1", "st-1"], "question", request_id="conduit-push-d", questions=batch,
+                       decision={"kind": "clarify", "request_id": "conduit-push-d", "question": "Which environment?"})
+    assert http.get(f"{BASE}/waiting").json()["card_answers"] is True
+    answer = f"{BASE}/waiting/answer"
+    response = http.post(answer, json={"request_id": "conduit-push-d", "question_id": "q1", "answer": ["unit", "smoke"]})
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    assert response.json() == {"ok": True, "status": "answered", "remaining": ["q0", "q2"]}
+    assert http.post(answer, json={"request_id": "conduit-push-d", "question_id": "q1", "answer": "ui"}).json() == {
+        "ok": True, "status": "already_answered", "remaining": ["q0", "q2"]}
+    assert store.take_answers("conduit-push-d") is None, "not until every question has its answer"
+    http.post(answer, json={"request_id": "conduit-push-d", "question_id": "q0", "answer": "prod"})
+    assert http.post(answer, json={"request_id": "conduit-push-d", "question_id": "q2", "answer": None}).json()[
+        "remaining"] == []
+    assert store.take_answers("conduit-push-d") == {"q0": "prod", "q1": '["unit", "smoke"]', "q2": ""}
+    assert http.post(answer, json={"request_id": "conduit-push-d", "question_id": "q0", "answer": "prod"}).json() == {
+        "ok": True, "status": "not_waiting"}
+
+
+@pytest.mark.parametrize("body", [
+    {"question_id": "q0", "answer": "prod"},
+    {"request_id": "conduit-push-d", "answer": "prod"},
+    {"request_id": "conduit-push-d", "question_id": "q9", "answer": "prod"},
+    {"request_id": "conduit-push-d", "question_id": "q0", "answer": 3},
+    [],
+])
+def test_a_malformed_card_answer_is_refused(paired, body):
+    store = api.hermes_calls._calls_store().CallStore(paired)
+    store.note_waiting("rt-1", "question", request_id="conduit-push-d", questions=[
+        {"qid": "q0", "question": "Which?", "choices": ["staging", "prod"], "multi_select": False}])
+    response = _http().post(f"{BASE}/waiting/answer", json=body)
+    assert response.status_code == 400
+    assert response.headers["cache-control"] == "no-store"
 
 
 def test_the_waiting_list_names_no_gateway_for_an_unpaired_profile(home):
     # The card's answer can't be sealed without it: Conduit then uses the
     # gateway the host reported for the profile (hermes-conduit#2683).
-    assert _http().get(f"{BASE}/waiting").json() == {"ok": True, "waiting": []}
+    assert _http().get(f"{BASE}/waiting").json() == {"ok": True, "waiting": [], "card_answers": True}
 
 
 def test_the_waiting_list_reads_an_unreadable_registry_as_no_workstreams(paired, monkeypatch):

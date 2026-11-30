@@ -6,7 +6,8 @@ The waits are the ones the hooks keep in the profile's conduit-calls.json
 (calls_store.note_waiting), for every chat now, whether or not alert calls
 are on. The list only reads: an approval is answered on its chat's own card,
 and a question on the card Conduit draws from the row's ``decision`` when
-Hermes drew none in the chat (hermes-conduit issue 2556). ``questions`` are
+Hermes drew none in the chat (hermes-conduit issue 2556), through the relay on
+a phone, through ``/waiting/answer`` on a computer (hermes-conduit issue 3626). ``questions`` are
 the ones that wait past their turn (work_propose, and a clarify question kept
 after it ran out), answered through the Work panel's question route. The list names the
 profile's relay gateway (``gateway_id``), so that card's answer is sealed for
@@ -18,7 +19,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from fastapi import HTTPException, Response
+from fastapi import HTTPException, Request, Response
 
 from . import core, hermes_calls, watch_local_live
 
@@ -104,7 +105,9 @@ def waiting_list() -> Dict[str, Any]:
     if clarify is not None:
         ages["question"] = clarify + WAITING_GRACE_S
     store = hermes_calls._calls_store().CallStore(home)
-    listed: Dict[str, Any] = {"waiting": store.waiting_list(max_age=ages, leave_out=_workstream_sessions(home))}
+    listed: Dict[str, Any] = {"waiting": store.waiting_list(max_age=ages, leave_out=_workstream_sessions(home)),
+                              # A card drawn from a row's ``decision`` may answer through /waiting/answer.
+                              "card_answers": True}
     questions = _open_questions(home)
     if questions:
         listed["questions"] = questions
@@ -141,3 +144,37 @@ async def get_waiting(response: Response, profile: Optional[str] = None) -> Dict
         raise
     except Exception as exc:
         raise core._unexpected("waiting list", exc, feature="Calls")
+
+
+# A tap on a card is small: its request, question and answer.
+WAITING_ANSWER_MAX_BODY_BYTES = 16 * 1024
+_answer_limiter = core._MintLimiter(WAITING_LIMIT, WAITING_WINDOW_S,
+                                    message="Too many answers; try again shortly")
+
+
+def answer_card(body: Any) -> Dict[str, Any]:
+    """The answer to a question tapped on the card Conduit drew from its row's
+    ``decision`` (Conduit for desktop, which no notification reaches): the
+    clarify loop takes it as it takes a call's (hermes-conduit issue 3626)."""
+    if not isinstance(body, dict):
+        raise core.TokenError(400, "Expected a JSON object")
+    store = hermes_calls._calls_store().CallStore(core._calls_home())
+    try:
+        return store.answer_card(body.get("request_id"), body.get("question_id"), body.get("answer"))
+    except ValueError as exc:
+        raise core.TokenError(400, str(exc))
+
+
+@router.post("/waiting/answer")
+async def post_waiting_answer(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    body = await core._read_json_body(request, WAITING_ANSWER_MAX_BODY_BYTES)
+    try:
+        return {"ok": True, **(await core._run_scoped(profile, core._limited(_answer_limiter, profile, lambda: answer_card(body))))}
+    except core.TokenError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc), headers={"Cache-Control": "no-store"})
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
+        raise
+    except Exception as exc:
+        raise core._unexpected("waiting answer", exc, feature="Calls")
