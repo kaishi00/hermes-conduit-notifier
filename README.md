@@ -1913,7 +1913,12 @@ question or a small task doesn't start a workstream. Change it in Conduit
   `conduit_notify`, its cards (`conduit_show`; a review card of a workstream's options goes with
   `for` set to it, and the user's marks go to it), Apple Maps (`conduit_maps`,
   navigate's Go button included) and the password vault's unlock, save-login
-  and code prompts (`browser_vault`). Strict ("Only Coordinates") leaves it
+  and code prompts (`browser_vault`). The browser the bot shares with you in
+  Conduit for desktop is the Bot Chat's own too (`desktop_preview`,
+  `drive_preview`, `annotate_preview`; 0.211.6+): Conduit answers those only
+  for the chat a window shows, which a workstream's isn't, so the Bot Chat
+  uses it itself for as many steps as the task takes, and none of them counts
+  as a quick step. Strict ("Only Coordinates") leaves it
   only those. Lookups ("Quick Things Here") also runs any other tool, reads
   and changes alike, under the bot's usual approvals, for 5 steps of a turn
   or a minute of those steps running (the user can pick 10 or 20 steps per
@@ -2484,13 +2489,17 @@ about sound files, since the answer is heard as well as read (0.156.0+).
   for desktop answers. The line tells the bot to use those before a browser
   of its own on the host, loading them first when Hermes deferred them
   (0.211.2+): a browser on the host can't see the user's page or their
-  sign-ins. A resend of the same words without the page drops it.
+  sign-ins. It also tells the bot to do the browsing itself, in that chat,
+  for as many steps as it takes, never through a workstream (0.211.6+): the
+  browser answers only the chat on the user's screen. A resend of the same
+  words without the page drops it.
 - `"shared_browser": true` on the report says the chat's bot has that
   browser, from Conduit for desktop on a chat it shows (0.211.3+; a plugin
   before it ignores the key). When no page goes with the message, the turn
   gets a second line saying the browser is there and that `desktop_preview`
   and `drive_preview` open and use a page themselves, through Hermes' tool
-  search when it deferred them, with no page open first. Without it a bot
+  search when it deferred them, with no page open first, and to use it
+  itself, in that chat, never through a workstream (0.211.6+). Without it a bot
   asked to use the browser found no such tool in its list and said a page
   had to be open before it could.
 - Hermes offers those tools only to a chat on its desktop surface (the

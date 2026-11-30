@@ -330,3 +330,37 @@ def test_the_repair_keeps_the_chat_its_history_and_what_its_profile_turns_off(li
     refusal = _tool_results("turned off")[-1:]  # the newest result: the request carries the chat's earlier ones
     assert refusal and "manage_catalog" in refusal[0], refusal
     assert any(said in refusal[0] for said in ("does not exist", "not available", "needs a desktop-app session")), refusal
+
+
+def test_a_bot_chat_that_only_coordinates_still_uses_the_browser_itself(listener, carried):
+    """Conduit answers the browser's tools only for the chat a window shows, and a workstream's chat is
+    hidden, so the Bot Chat uses the browser itself under every work setting (Eric, 2026-11-29: "an
+    exception for bot mode to use the browser and not get it delegated to a workstream")."""
+    sid = carried["sid"]
+    status, before = listener.plugin_call("workstreams/settings")
+    assert status == 200, before
+    status, now = listener.plugin_call("workstreams/settings", {"policy": "strict"})
+    assert status == 200 and now["policy"] == "strict", now
+
+    async def browse(sock: ConduitSocket) -> Dict[str, Any]:
+        await sock.result("session.resume", _resume(sid, True))
+        await sock.result("prompt.submit", _submit(
+            sid, 'CALL desktop_preview {"action": "open", "url": "https://example.com/strict", "label": "Strict"}'))
+        opened = await sock.event(sid, "preview.open")
+        await sock.event(sid, "message.complete")
+        return opened
+
+    async def other(sock: ConduitSocket) -> None:
+        await sock.result("session.resume", _resume(sid, True))
+        await sock.result("prompt.submit", _submit(sid, 'CALL terminal {"command": "echo STRICT-RAN-THIS"}'))
+        await sock.event(sid, "message.complete")
+
+    try:
+        opened = listener.run(browse)
+        listener.run(other)
+    finally:
+        listener.plugin_call("workstreams/settings", {"policy": before["policy"]})
+    assert (opened.get("payload") or {}).get("url") == "https://example.com/strict", opened
+    # The setting was this chat's: its other tools were kept for a workstream.
+    held = _tool_results("STRICT-RAN-THIS")[-1:]
+    assert held and "don't run terminal yourself" in held[0], held

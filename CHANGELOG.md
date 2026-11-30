@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.211.6 (2026-11-30)
+
+### Fixes
+
+- A bot asked in its Bot Chat to use the browser it shares with you in Conduit for desktop handed the task to a workstream, which can't reach that browser, so nothing happened in it. The Bot Chat now uses the browser itself under every Work setting, for as many steps as the task takes.
+
 ## 0.211.5 (2026-11-30)
 
 ### Fixes

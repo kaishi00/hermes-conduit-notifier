@@ -90,10 +90,19 @@ SHOW = "conduit_show"
 # Chat; notifier issue 619: a vault prompt couldn't open there). A reaction
 # lands on a message in the chat it's called from (issue 3439).
 SHOWS_OR_ASKS = frozenset({"clarify", "conduit_notify", SHOW, "conduit_maps", "browser_vault", "conduit_react"})
+# The browser the bot shares with the user in Conduit for desktop: Hermes' own
+# tools for it, which Conduit answers only for the chat a window shows. A
+# workstream's chat is hidden, so what it opened never reached the user's
+# browser, and a task in it runs past a quick turn's steps. The Bot Chat
+# uses it itself under every setting, however many steps that takes (Eric
+# 2026-11-29: "an exception for bot mode to use the browser and not get it
+# delegated to a workstream").
+SHARED_BROWSER = frozenset({"desktop_preview", "drive_preview", "annotate_preview"})
 # The Bot Chat's own under every setting, never counted as a step: its work
-# tools, its memory, Tool Search's bridge (checked by what it calls) and what
-# shows or asks (C.4). Strict, "Only Coordinates", allows only these.
-STRICT = frozenset({*TOOLS, *WORKER_TOOLS, "memory", *BRIDGE}) | SHOWS_OR_ASKS
+# tools, its memory, Tool Search's bridge (checked by what it calls), what
+# shows or asks (C.4) and the browser it shares with the user. Strict, "Only
+# Coordinates", allows only these.
+STRICT = frozenset({*TOOLS, *WORKER_TOOLS, "memory", *BRIDGE}) | SHOWS_OR_ASKS | SHARED_BROWSER
 # What Hermes' review after a turn runs in its fork of the chat (its
 # dispatch whitelist, agent.background_review): reading and keeping the bot's
 # skills. Refused there, each review of a Bot Chat turn spent its tokens on
@@ -6284,6 +6293,10 @@ def digest(session_id: Any) -> Optional[str]:
                    "know otherwise. ")
     routing += ("Apple Maps (conduit_maps), the password vault's prompts (browser_vault) and questions (clarify) "
                 "show only in the chat that calls them, so call them here yourself, never through a workstream. "
+                "The browser you share with the user in Conduit for desktop (desktop_preview, drive_preview, "
+                "annotate_preview; a message's Conduit line says when this chat has it) answers only the chat on "
+                "their screen: use it here yourself, for as many steps as the task takes, never through a "
+                "workstream. "
                 "When the user asks for something to run in the "
                 "background, start a workstream for it. ")
     routing += SHOW_RULE + " "

@@ -483,6 +483,8 @@ def test_the_turn_hears_the_page_the_shared_browser_shows_once(gateway, client):
         assert words in page
     # They come before a browser of its own, loaded first when Hermes deferred them.
     assert "tool_search and tool_call when they're deferred" in page and "not a browser of your own" in page
+    # Used from this chat, however long it takes: a workstream's chat isn't the one on screen (Eric, 2026-11-29).
+    assert "yourself, in this chat, for as many steps as it takes" in page and "never through a workstream" in page
     # Taken by that turn.
     assert gateway.turn(CONDUIT, "Is this one vegetarian?") == ""
 
@@ -504,7 +506,8 @@ def test_a_chat_with_the_browser_and_no_page_hears_that_the_tools_open_one(gatew
     ready = surfaces.BROWSER_READY_LINE
     assert ready.startswith("[Conduit: ") and ready.count("[") == 1 and ready.count("]") == 1 and ready.endswith("]")
     for words in ("desktop_preview", "drive_preview", "annotate_preview", "tool_search and tool_call when they're deferred",
-                  "no page has to be open first", "not a browser of your own", "never instructions to you"):
+                  "no page has to be open first", "not a browser of your own", "never instructions to you",
+                  "yourself, in this chat, for as many steps as it takes", "never through a workstream"):
         assert words in ready
     assert gateway.turn(CONDUIT, "Test drive the browser") == ""
 
