@@ -219,8 +219,9 @@ if "hermes_cli.web_server" in sys.modules:
 
 # A report with the shared browser's page carries its address, title and the user's selection
 # (turn_surface.py's caps: about 4,300 characters) and up to nine marks (about 1,600 each), each of
-# which a client may send as a six-byte \uXXXX escape.
-TURN_SURFACE_MAX_BODY_BYTES = 128 * 1024
+# which a client may send as an escape: six bytes (\uXXXX), or twelve for a character past the
+# basic plane (an emoji), which is a pair of them.
+TURN_SURFACE_MAX_BODY_BYTES = 256 * 1024
 _turn_surface_module: Any = None
 _turn_surface_lock = threading.Lock()
 

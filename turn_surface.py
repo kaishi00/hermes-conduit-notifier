@@ -64,8 +64,11 @@ the browser's bar, Eric, 2026-11-29: "Yes, build a Mark mode"): up to
 words, a selector that finds it and the address of its link or picture. The
 line lists them by number, so "check 3" in the message means that mark, and
 says a selector is one drive_preview and annotate_preview take. They are a
-page's words like the title: quoted, cut short, and a selector or an address
-that could end the line is left out.
+page's words like the title: quoted and cut short. A thing's name keeps no
+quote or semicolon, which would end the name or the mark and start a mark the
+user never made. A selector that isn't one Conduit makes is left out, and so
+is an address that isn't a web address short enough to sit there; one that
+could end the line goes in escaped.
 
 Standalone (no imports from the plugin package): the dashboard loads it from
 its file, the plugin imports it.
@@ -261,6 +264,37 @@ def _in_line(address: str) -> str:
 _MARK_SELECTOR = re.compile(r"[#\w\\:.>() -]+")
 
 
+# What a mark is, as Conduit sends it: its kind, then the thing's own name in double quotes.
+_MARK_WHAT = re.compile(r'^([^"]*)"(.*)"\s*$', re.DOTALL)
+MAX_MARK_KIND_CHARS = 40
+
+
+def _mark_what(value: Any) -> str:
+    """What a mark is, for the line: its kind, then the thing's own name in single quotes
+    (``button 'Add to cart'``). The name is a page's words, and the marks sit in the line as a list
+    parted by semicolons: a quote or a semicolon in a name would end the name or the mark and start a
+    mark the user never made, so a name's quotes become an apostrophe that closes nothing and its
+    semicolons commas."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("browser.marks.what must be text, or left out")
+
+    def calm(words: str) -> str:
+        words = " ".join(words.split()).replace("[", "(").replace("]", ")")
+        return words.replace('"', "\u2019").replace("'", "\u2019").replace(";", ",")
+
+    def cut(words: str, limit: int) -> str:
+        return words if len(words) <= limit else words[:max(limit - 1, 0)].rstrip() + "…"
+
+    found = _MARK_WHAT.match(value)
+    if not found or not found.group(2).strip():
+        return cut(calm(value), MAX_MARK_WHAT_CHARS)
+    kind = cut(calm(found.group(1)), MAX_MARK_KIND_CHARS)
+    name = cut(calm(found.group(2)), MAX_MARK_WHAT_CHARS - len(kind) - 3)
+    return f"{kind} '{name}'".strip()
+
+
 def _mark_address(value: Any) -> str:
     """A mark's link or picture address for the line: left out unless it is a web address short
     enough to sit there."""
@@ -284,7 +318,7 @@ def parse_marks(value: Any) -> list:
         if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_BROWSER_MARKS or n in seen:
             raise ValueError(f"a mark's n must be its number on the page, 1 to {MAX_BROWSER_MARKS}, each once")
         seen.add(n)
-        what = _page_words(entry.get("what"), MAX_MARK_WHAT_CHARS, "marks.what")
+        what = _mark_what(entry.get("what"))
         selector = entry.get("selector")
         selector = " ".join(selector.split()) if isinstance(selector, str) else ""
         mark = {"n": n, "what": what or "something on the page",
