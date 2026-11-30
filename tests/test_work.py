@@ -2103,7 +2103,8 @@ def test_strict_keeps_tools_to_workstreams(on, hermes, tool):
 
 
 @pytest.mark.parametrize("tool", ["work_start", "work_send", "clarify", "memory", "tool_search", "tool_describe",
-                                  "conduit_show", "conduit_maps", "browser_vault", "conduit_react"])
+                                  "conduit_show", "conduit_maps", "browser_vault", "conduit_react",
+                                  "desktop_preview", "drive_preview", "annotate_preview"])
 def test_strict_allows_the_coordinators_own_tools(on, hermes, tool):
     assert work.tool_block(BOT_CHAT, tool, {}) is None
 
@@ -2124,6 +2125,34 @@ def test_quick_runs_any_tool_for_a_few_steps_a_turn(on, hermes):
         assert work.tool_block(BOT_CHAT, tool, {}, turn_id="t1") is None
     assert work.tool_block(BOT_CHAT, "terminal", {}, turn_id="t2") is None  # the next turn starts afresh
     assert work.tool_block(OTHER_CHAT, "terminal", {}, turn_id="t1") is None  # other chats as before
+
+
+@pytest.mark.parametrize("setting", ["strict", "lookups", "open"])
+def test_the_bot_chat_uses_the_shared_browser_itself_however_long_it_takes(on, hermes, setting):
+    # Eric 2026-11-29: "an exception for bot mode to use the browser and not get it delegated to a
+    # workstream". Conduit for desktop answers Hermes' browser tools only for the chat a window shows,
+    # and a workstream's chat is hidden, so a page it opened never reached the user's browser.
+    on.set_policy(setting)
+    browsing = [("desktop_preview", {"action": "open", "url": "https://example.com"}),
+                ("desktop_preview", {"action": "read"}), ("drive_preview", {"action": "click", "ref": "e4"}),
+                ("drive_preview", {"action": "type", "ref": "e9", "text": "pizza"}),
+                ("annotate_preview", {"ref": "e9"})]
+    for _ in range(4):  # twenty steps, past every setting's count
+        for tool, args in browsing:
+            assert work.tool_block(BOT_CHAT, tool, args, turn_id="t1") is None
+            # Hermes defers them, so they come through its bridge as often as by name.
+            assert work.tool_block(BOT_CHAT, "tool_call", {"name": tool, "arguments": args}, turn_id="t1") is None
+    assert work._steps == {}  # none of it took a quick step
+    if setting == "lookups":
+        # The turn's quick steps are still all there for its other tools, and the browser runs after them.
+        for _ in range(work.QUICK_STEPS):
+            assert work.tool_block(BOT_CHAT, "web_search", {}, turn_id="t1") is None
+        assert "web_search didn't run" in work.tool_block(BOT_CHAT, "web_search", {}, turn_id="t1")["message"]
+        assert work.tool_block(BOT_CHAT, "drive_preview", {"action": "click", "ref": "e4"}, turn_id="t1") is None
+        # A browser of the bot's own on the host is a tool like any other.
+        assert work.tool_block(BOT_CHAT, "browser_navigate", {}, turn_id="t1")["action"] == "block"
+    if setting == "strict":
+        assert work.tool_block(BOT_CHAT, "browser_navigate", {}, turn_id="t1")["action"] == "block"
 
 
 def test_quick_counts_what_a_bridged_call_runs(on, hermes):
@@ -2400,6 +2429,10 @@ def test_each_setting_tells_the_coordinator_what_it_does_itself(on, home, hermes
     for rules in (strict, quick, everything):
         # What shows or asks the user is the Bot Chat's own under every setting (issue 619).
         assert "conduit_maps" in rules and "browser_vault" in rules and "never through a workstream" in rules
+        # The browser shared with the user answers only the chat on their screen (Eric 2026-11-29).
+        for tool in ("desktop_preview", "drive_preview", "annotate_preview"):
+            assert tool in rules
+        assert "for as many steps as the task takes, never through a workstream" in rules
         assert "asks for something to run in the background, start a workstream" in rules
 
 

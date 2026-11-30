@@ -330,3 +330,58 @@ def test_the_repair_keeps_the_chat_its_history_and_what_its_profile_turns_off(li
     refusal = _tool_results("turned off")[-1:]  # the newest result: the request carries the chat's earlier ones
     assert refusal and "manage_catalog" in refusal[0], refusal
     assert any(said in refusal[0] for said in ("does not exist", "not available", "needs a desktop-app session")), refusal
+
+
+def test_a_bot_chat_that_only_coordinates_still_uses_the_browser_itself(listener, carried):
+    """Conduit answers the browser's tools only for the chat a window shows, and a workstream's chat is
+    hidden, so the Bot Chat uses the browser itself under every work setting (Eric, 2026-11-29: "an
+    exception for bot mode to use the browser and not get it delegated to a workstream")."""
+    sid = carried["sid"]
+    status, before = listener.plugin_call("workstreams/settings")
+    assert status == 200, before
+    status, now = listener.plugin_call("workstreams/settings", {"policy": "strict"})
+    assert status == 200 and now["policy"] == "strict", now
+
+    async def browse(sock: ConduitSocket) -> Dict[str, Any]:
+        await sock.result("session.resume", _resume(sid, True))
+        await sock.result("prompt.submit", _submit(
+            sid, 'CALL desktop_preview {"action": "open", "url": "https://example.com/strict", "label": "Strict"}'))
+        opened = await sock.event(sid, "preview.open")
+        await sock.event(sid, "message.complete")
+        return opened
+
+    async def other(sock: ConduitSocket) -> None:
+        await sock.result("session.resume", _resume(sid, True))
+        await sock.result("prompt.submit", _submit(sid, 'CALL terminal {"command": "echo STRICT-RAN-THIS"}'))
+        await sock.event(sid, "message.complete")
+
+    try:
+        opened = listener.run(browse)
+        listener.run(other)
+    finally:
+        listener.plugin_call("workstreams/settings", {"policy": before["policy"]})
+    assert (opened.get("payload") or {}).get("url") == "https://example.com/strict", opened
+    # The setting was this chat's: its other tools were kept for a workstream.
+    held = _tool_results("STRICT-RAN-THIS")[-1:]
+    assert held and "don't run terminal yourself" in held[0], held
+
+
+def test_a_read_no_window_answers_tells_the_bot_why_in_conduit(listener):
+    """Conduit for desktop declines a browser request for a chat no window of its shows, and Hermes then
+    tells the bot to open the page again or update its own desktop app. The plugin adds what it means in
+    Conduit (Eric's W34, 2026-11-29: "the bridge died mid-session ... stayed dead even after reopening
+    the tab", after he left the workstream's chat for the Bot Chat)."""
+    async def script(sock: ConduitSocket) -> None:
+        sid = (await sock.result("session.create", _create()))["session_id"]
+        await sock.result("prompt.submit", _submit(sid, 'CALL desktop_preview {"action": "read", "count": 77}'))
+        asked = await sock.request("preview.read")
+        # What Conduit for desktop sends for a chat it doesn't show (json-rpc-channel's decline).
+        await sock.ws.send(json.dumps({"jsonrpc": "2.0", "id": asked["id"],
+                                       "error": {"code": 4404, "message": "No window here shows this chat"}}))
+        await sock.event(sid, "message.complete", timeout=120)
+
+    listener.run(script)
+    told = _tool_results('"count": 77')[-1:]
+    assert told and "No preview tab answered" in told[0], told
+    assert "In Conduit for desktop" in told[0] and "only the chat on the user's screen" in told[0], told
+    assert "You are a workstream" not in told[0], told
