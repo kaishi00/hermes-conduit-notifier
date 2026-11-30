@@ -100,6 +100,7 @@ def hermes(monkeypatch):
     monkeypatch.setitem(sys.modules, "gateway", gateway)
     monkeypatch.setitem(sys.modules, "gateway.session_local_migration", migration)
     monkeypatch.setitem(sys.modules, "gateway.session_policy", policy)
+    monkeypatch.delitem(sys.modules, desktop._SHARED, raising=False)
     yield migration
     desktop.uninstall()
 
@@ -142,15 +143,37 @@ def test_a_store_that_cannot_be_read_opens_the_chat_as_hermes_had_it(hermes):
     assert hermes.follow_bot_chat("authority", "bot", carried, {}) is carried
 
 
-def test_a_wrapper_an_earlier_load_left_is_unwrapped_first(hermes):
-    desktop.install()
-    left = hermes.follow_bot_chat
-    # A second load of the plugin: its own state, the same Hermes module.
+def _another_load():
+    """A second load of the plugin's module: its own state, the same Hermes module."""
     spec = importlib.util.spec_from_file_location("conduit_push_test_bot_chat_desktop_again", ROOT / "bot_chat_desktop.py")
     again = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(again)
+    return again
+
+
+def test_a_later_load_wraps_hermes_own_and_hands_back_to_the_earlier_one(hermes):
+    # A gateway serving several profiles loads the plugin once for each.
+    desktop.install()
+    first = hermes.follow_bot_chat
+    again = _another_load()
     assert again.install() is True
-    assert hermes.follow_bot_chat is not left and hermes.follow_bot_chat.__wrapped__ is hermes.own
+    assert hermes.follow_bot_chat is not first and hermes.follow_bot_chat.__wrapped__ is hermes.own
+    # The later load goes (its profile turned the plugin off): the earlier one's wrapper is on duty again.
+    again.uninstall()
+    assert hermes.follow_bot_chat is first
+    assert hermes.follow_bot_chat("authority", "bot", Policy(), {}).source == "gui"
+    desktop.uninstall()
+    assert hermes.follow_bot_chat is hermes.own
+
+
+def test_an_earlier_load_that_goes_first_leaves_the_later_one_on_duty(hermes):
+    desktop.install()
+    again = _another_load()
+    again.install()
+    later = hermes.follow_bot_chat
+    desktop.uninstall()
+    assert hermes.follow_bot_chat is later
+    # And it isn't handed back to once the later load goes too.
     again.uninstall()
     assert hermes.follow_bot_chat is hermes.own
 

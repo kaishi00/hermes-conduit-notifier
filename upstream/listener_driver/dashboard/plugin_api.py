@@ -232,9 +232,10 @@ def _bot_chat_desktop(on: bool) -> Dict[str, Any]:
 
     flag = "__conduit_bot_chat_desktop__"
     current = migration.follow_bot_chat
-    if on and _UNWRAPPED:
+    wrapped = bool(getattr(current, flag, False))
+    if on and _UNWRAPPED and not wrapped:
         migration.follow_bot_chat = _UNWRAPPED.pop()
-    elif not on and getattr(current, flag, False):
+    elif not on and wrapped:
         _UNWRAPPED.append(current)
         migration.follow_bot_chat = current.__wrapped__
     return {"wrapped": bool(getattr(migration.follow_bot_chat, flag, False))}
