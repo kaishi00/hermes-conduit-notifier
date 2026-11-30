@@ -106,11 +106,11 @@ def _measure_prompt(home: str) -> Dict[str, Any]:
         tail = [line.strip() for line in (done.stderr or done.stdout or "").splitlines() if line.strip()]
         logger.warning("Conduit plugin: `hermes prompt-size --json` failed (%s): %s", done.returncode, "\n".join(tail[-10:]))
         raise core.TokenError(502, "Hermes couldn't measure the prompt")
-    # Hermes may log a line before the JSON: the object is the last thing printed.
+    # Hermes may log lines around the JSON: read the first object.
     text = done.stdout or ""
     start = text.find("{")
     try:
-        data = json.loads(text[start:]) if start >= 0 else None
+        data = json.JSONDecoder().raw_decode(text[start:])[0] if start >= 0 else None
     except ValueError:
         data = None
     if not isinstance(data, dict):
@@ -145,8 +145,10 @@ def _window(model: str, provider: str) -> Tuple[str, int]:
     section = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
     configured = str(section.get("default") or section.get("model") or "")
     name = model or configured
-    same = not model or model == configured
-    provider = provider or (str(section.get("provider") or "") if same else "")
+    own_provider = str(section.get("provider") or "")
+    # The profile's route and window only for the profile's own model on its own provider.
+    same = (not model or model == configured) and (not provider or provider == own_provider)
+    provider = provider or (own_provider if same else "")
     length = section.get("context_length") if same else None
     custom = cfg.get("custom_providers") if isinstance(cfg.get("custom_providers"), list) else None
     window = get_model_context_length(

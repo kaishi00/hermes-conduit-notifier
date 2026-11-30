@@ -61,7 +61,7 @@ def host(tmp_path, monkeypatch):
 
     def run(argv, **kwargs):
         runs.append((argv, kwargs["env"]["HERMES_HOME"]))
-        return subprocess.CompletedProcess(argv, 0, stdout="Loading…\n" + json.dumps(PROMPT_SIZE), stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout="Loading…\n" + json.dumps(PROMPT_SIZE) + "\nDone.\n", stderr="")
 
     monkeypatch.setattr(baseline.subprocess, "run", run)
     config = types.ModuleType("hermes_cli.config")
@@ -99,6 +99,12 @@ def test_a_picked_model_gets_its_own_window_without_the_profiles_route(host):
     assert body["model"] == "other"
     assert host.windows[-1] == ("other", {"base_url": "", "provider": "anthropic", "config_context_length": None,
                                           "custom_providers": None})
+
+
+def test_the_profiles_model_on_another_provider_leaves_the_profiles_route(host):
+    _get("?model=m&provider=anthropic")
+    assert host.windows[-1] == ("m", {"base_url": "", "provider": "anthropic", "config_context_length": None,
+                                      "custom_providers": None})
 
 
 def test_the_prompt_is_measured_once_for_a_while(host):
