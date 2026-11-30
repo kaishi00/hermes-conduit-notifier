@@ -13,11 +13,17 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.211.5 (2026-11-30)
+## 0.211.6 (2026-11-30)
 
 ### Fixes
 
 - A scheduled job whose run was cut off before it finished could fail again every minute for good, logging "Cron receipt recovery deferred" with a MATRIX_HOME_ROOM error, and its result never arrived. Hermes now finishes and delivers that run once, as it does an ordinary run.
+
+## 0.211.5 (2026-11-30)
+
+### Fixes
+
+- On a Hermes that serves several profiles, the first things Conduit asked another profile's plugin after each Hermes restart could fail, so what Conduit showed for that bot (its features, the questions waiting, its muted chats) could be missing until Conduit asked again. Its plugin now answers them all.
 
 ## 0.211.4 (2026-11-30)
 

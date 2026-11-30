@@ -51,7 +51,7 @@ def _tick(tmp_path: Path, *guard: str) -> subprocess.CompletedProcess:
     home = tmp_path / "home"
     home.mkdir()
     (home / "config.yaml").write_text("{}\n")
-    env = {"HERMES_HOME": str(home), "PATH": "/usr/bin:/bin", "NO_COLOR": "1"}
+    env = {"HERMES_HOME": str(home), "HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "NO_COLOR": "1"}
     return subprocess.run([sys.executable, "-c", TICK, *guard], env=env, capture_output=True, text=True, timeout=120)
 
 

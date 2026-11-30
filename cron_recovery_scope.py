@@ -34,15 +34,23 @@ _GUARD_FLAG = "__conduit_cron_recovery_scope__"
 _lock = threading.Lock()
 # (module, Hermes' own, the guard) once installed.
 _installed: list[tuple[Any, Callable[..., Any], Callable[..., Any]]] = []
+# The first time the scope can't be put on is a warning: the fix is off then.
+_scope_warned = False
 
 
 def _guard(own: Callable[..., Any]) -> Callable[..., Any]:
     def reconcile(*args: Any, **kwargs: Any) -> Any:
+        global _scope_warned
         try:
             scope = getattr(importlib.import_module(SCHEDULER), SCOPE)()
             scope.__enter__()
         except Exception:  # noqa: BLE001 - no scope to install: Hermes' own, as it is
-            logger.debug("conduit_push: couldn't install the cron secret scope for recovery", exc_info=True)
+            if not _scope_warned:
+                _scope_warned = True
+                logger.warning("conduit_push: couldn't put the cron secret scope on a recovered run; "
+                               "Hermes recovers it unscoped", exc_info=True)
+            else:
+                logger.debug("conduit_push: couldn't install the cron secret scope for recovery", exc_info=True)
             return own(*args, **kwargs)
         try:
             return own(*args, **kwargs)

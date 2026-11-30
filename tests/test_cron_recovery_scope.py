@@ -99,3 +99,17 @@ def test_a_guard_an_earlier_load_left_wraps_hermes_own(scope):
     scope._installed.clear()  # an earlier load that never unloaded
     assert scope.install()
     assert scope.authority.reconcile_pending.__wrapped__ is own
+
+
+def test_a_scope_that_wont_go_on_warns_once_and_leaves_hermes_recovery(scope, caplog):
+    def broken():
+        raise OSError("home unreadable")
+
+    scope.scheduler._fire_secret_scope = broken
+    assert scope.install()
+    with caplog.at_level("DEBUG", logger=scope.logger.name):
+        assert scope.authority.reconcile_pending() == "booked"
+        assert scope.authority.reconcile_pending() == "booked"
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "unscoped" in warnings[0].getMessage()
+    assert scope.events == [("reconcile", True), ("reconcile", True)]

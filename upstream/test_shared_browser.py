@@ -308,8 +308,9 @@ def test_the_repair_keeps_the_chat_its_history_and_what_its_profile_turns_off(li
     assert rows[:len(carried["rows"])] == carried["rows"], (rows, carried["rows"])
     shown = [(m.get("role"), m.get("text") or m.get("content")) for m in full["messages"]]
     assert shown[:len(OLD_TURNS)] == OLD_TURNS, shown
-    request = next(r for r in _FakeModel.seen
-                   if any(m.get("role") == "user" and marker in str(m.get("content")) for m in r["messages"]))
+    request = next((r for r in _FakeModel.seen
+                    if any(m.get("role") == "user" and marker in str(m.get("content")) for m in r["messages"])), None)
+    assert request, f"no request to the model carried {marker!r}"
     read = [(m.get("role"), m.get("content")) for m in request["messages"] if m.get("role") in ("user", "assistant")]
     assert read[:len(OLD_TURNS)] == OLD_TURNS, read
 
