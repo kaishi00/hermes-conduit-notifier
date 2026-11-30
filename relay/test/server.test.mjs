@@ -213,8 +213,8 @@ test('Chat names titles a push with its chat, never with Hermes\' words (#1415)'
   assert.equal(approval.payload.aps.alert.title, 'Approval needed · Pesquisa de Skills');
   const prompt = notificationFor(validateEvent({ type: 'approval.needed', event_id: 'appr:22345679', title: 'rm -rf build' }), names);
   assert.equal(prompt.payload.aps.alert.title, 'Approval needed', 'a title with no chat title behind it stays generic');
-  const unpicked = notificationFor(validateEvent({ ...base, type: 'response.ready', title: 'Pesquisa de Skills' }), normalizePreferences({}));
-  assert.equal(unpicked.payload.aps.alert.title, 'Pesquisa de Skills', 'on by default (Eric, 2026-11-29)');
+  const beforeTheFlag = notificationFor(validateEvent({ ...base, type: 'response.ready', title: 'Pesquisa de Skills' }), normalizePreferences({}));
+  assert.equal(beforeTheFlag.payload.aps.alert.title, 'Response ready', 'a preference from before Chat names stays Generic (hermes-conduit 3592)');
   const generic = notificationFor(validateEvent({ ...base, type: 'response.ready', title: 'Pesquisa de Skills' }),
     normalizePreferences({ show_chat_names: false }));
   assert.equal(generic.payload.aps.alert.title, 'Response ready', 'Generic when picked');

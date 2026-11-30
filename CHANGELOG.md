@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.213.6 (2026-11-30)
+
+### Fixes
+
+- With Conduit on more than one profile of the same Hermes, turning it off for one profile could stop the others from following the self-improvement updates setting, and from keeping a background review's answer out of your notifications, until Hermes restarted. The profiles still using Conduit now keep both.
+
 ## 0.213.5 (2026-11-30)
 
 ### Security

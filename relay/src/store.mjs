@@ -28,9 +28,11 @@ const defaultPreferences = Object.freeze({
   // is easy to miss; default on, with its own opt-out.
   attention_sound: true,
   show_previews: false,
-  // With previews off, still name the chat in the title (#1415): on by
-  // default since Eric chose it, 2026-11-29 (Conduit sends its own pick).
-  show_chat_names: true,
+  // With previews off, still name the chat in the title (#1415). Conduit
+  // sends it, on for a new registration (Eric, 2026-11-29); a stored
+  // preference without it is from a Conduit before Chat names, whose level
+  // was Generic, and stays Generic (Eric, 2026-11-30, hermes-conduit 3592).
+  show_chat_names: false,
   // Dedicated opt-out for structured decision content (answerable approval
   // cards) in the push payload. Deliberately independent of show_previews:
   // the feature's audience is exactly the approval-gate crowd, so cards
