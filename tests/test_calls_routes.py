@@ -425,6 +425,78 @@ def test_a_tapped_choice_is_taken_as_hermes_offered_it(paired):
     assert len(taken["q1"]) == 2000
 
 
+def test_a_tapped_label_the_card_drew_otherwise_picks_its_choice_by_place(paired):
+    """A choice the store keeps differently from the card (a tab the store
+    dropped, a MEDIA tag the card read as its file) is matched through the
+    kept card's choice in the same place, so the picks stay picks."""
+    store = api.hermes_calls._calls_store().CallStore(paired)
+    store.note_waiting("rt-1", "question", request_id="conduit-push-t", questions=[
+        {"qid": "q0", "question": "Which?", "choices": ["unit\ttests", "MEDIA:/tmp/plan.pdf", "ui"], "multi_select": True}])
+    stored = [entry["choices"] for item in store._load()["waiting"] for entry in item["questions"]][0]
+    assert store.keep_waiting_card("conduit-push-t", {
+        "kind": "clarify", "request_id": "conduit-push-t", "question": "Which?",
+        "questions": [{"qid": "q0", "question": "Which?", "choices": ["unit tests", "📎 plan.pdf", "ui"], "multi_select": True}]})
+    _http().post(f"{BASE}/waiting/answer", json={"request_id": "conduit-push-t", "question_id": "q0", "answer": ["unit tests", "📎 plan.pdf"]})
+    assert json.loads(store.take_answers("conduit-push-t")["q0"]) == stored[:2]
+
+
+def test_a_card_that_shows_fewer_choices_maps_by_place_only_while_in_order(paired):
+    """The push shows the first 8 of up to 12 choices, so a card cut there
+    still maps by place; a card whose labels stand elsewhere than the store's
+    (reordered, or a duplicate dropped) maps nothing by place, and the tap
+    goes as words rather than as the wrong choice."""
+    store = api.hermes_calls._calls_store().CallStore(paired)
+    choices = ["MEDIA:/tmp/plan.pdf"] + [f"c{n}" for n in range(1, 10)]
+    for request_id, shown in (("conduit-push-u", ["📎 plan.pdf"] + choices[1:8]),
+                              ("conduit-push-v", ["c1", "📎 plan.pdf"] + choices[2:8])):
+        store.note_waiting(f"rt-{request_id}", "question", request_id=request_id, questions=[
+            {"qid": "q0", "question": "Which?", "choices": choices, "multi_select": False}])
+        assert store.keep_waiting_card(request_id, {
+            "kind": "clarify", "request_id": request_id, "question": "Which?",
+            "questions": [{"qid": "q0", "question": "Which?", "choices": shown}]})
+        _http().post(f"{BASE}/waiting/answer", json={"request_id": request_id, "question_id": "q0", "answer": "📎 plan.pdf"})
+    assert store.take_answers("conduit-push-u")["q0"] == choices[0]
+    assert store.take_answers("conduit-push-v")["q0"] == "📎 plan.pdf"
+    # A duplicate the card dropped shifts what follows: nothing maps by place.
+    store.note_waiting("rt-w", "question", request_id="conduit-push-w", questions=[
+        {"qid": "q0", "question": "Which?", "choices": ["Yes", "Yes", "MEDIA:/tmp/report.pdf"], "multi_select": False}])
+    assert store.keep_waiting_card("conduit-push-w", {
+        "kind": "clarify", "request_id": "conduit-push-w", "question": "Which?",
+        "questions": [{"qid": "q0", "question": "Which?", "choices": ["Yes", "📎 report.pdf"]}]})
+    _http().post(f"{BASE}/waiting/answer", json={"request_id": "conduit-push-w", "question_id": "q0", "answer": "📎 report.pdf"})
+    assert store.take_answers("conduit-push-w")["q0"] == "📎 report.pdf"
+    # A one-question card past 8 choices may have dropped one and pulled in the next: none maps by place.
+    many = ["MEDIA:/a.pdf", "MEDIA:/b.pdf", "[[audio_as_voice]]", "MEDIA:/c.pdf"] + [f"MEDIA:/d{n}.pdf" for n in range(6)]
+    store.note_waiting("rt-x", "question", request_id="conduit-push-x", questions=[
+        {"qid": "q0", "question": "Which?", "choices": many, "multi_select": False}])
+    assert store.keep_waiting_card("conduit-push-x", {
+        "kind": "clarify", "request_id": "conduit-push-x", "question": "Which?",
+        "choices": ["📎 a.pdf", "📎 b.pdf", "📎 c.pdf"] + [f"📎 d{n}.pdf" for n in range(5)]})
+    _http().post(f"{BASE}/waiting/answer", json={"request_id": "conduit-push-x", "question_id": "q0", "answer": "📎 c.pdf"})
+    assert store.take_answers("conduit-push-x")["q0"] == "📎 c.pdf"
+
+
+def test_the_card_choice_cap_matches_the_push():
+    assert api.hermes_calls._calls_store().CARD_MAX_CHOICES == api.core._plugin_package_module("events").MAX_BATCH_CHOICES
+
+
+def test_a_card_answer_past_hermes_clarify_timeout_reads_as_gone(paired, monkeypatch):
+    """Once Hermes gave up on the question (its clarify timeout and the list's
+    grace), a card drawn before then refuses the answer nobody would take."""
+    store = api.hermes_calls._calls_store().CallStore(paired)
+    store.note_waiting("rt-1", "question", request_id="conduit-push-o", questions=[
+        {"qid": "q0", "question": "Which?", "choices": ["staging", "prod"], "multi_select": False}])
+    monkeypatch.setattr(api.waiting, "_clarify_timeout", lambda: 120.0)
+    answer = {"request_id": "conduit-push-o", "question_id": "q0", "answer": "prod"}
+    with store._locked() as state:
+        state["waiting"][0]["at"] -= 120.0 + api.waiting.WAITING_GRACE_S
+    assert _http().post(f"{BASE}/waiting/answer", json=answer).json()["status"] == "not_waiting"
+    # Within it, the answer is taken.
+    with store._locked() as state:
+        state["waiting"][0]["at"] += 60.0
+    assert _http().post(f"{BASE}/waiting/answer", json=answer).json()["status"] == "answered"
+
+
 @pytest.mark.parametrize("body", [
     {"question_id": "q0", "answer": "prod"},
     {"request_id": "conduit-push-d", "answer": "prod"},

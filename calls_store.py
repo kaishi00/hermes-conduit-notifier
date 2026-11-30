@@ -158,6 +158,8 @@ WAITING_TTL_S = 24 * 3600
 # A call reads and answers a followed wait for as long as it always could, so
 # an approval's follower still ends once its wait is that old.
 FOLLOWED_TTL_S = 2 * 3600
+# The choices a question's card shows, the first ones offered (events.MAX_BATCH_CHOICES).
+CARD_MAX_CHOICES = 8
 # Every chat waiting at once, in one profile.
 MAX_WAITING = 32
 # The list's line for a wait: an approval's description, a question's text.
@@ -832,7 +834,8 @@ class CallStore:
             # Already answered, and not taken yet: these words aren't its answer.
             return filled
 
-    def answer_card(self, request_id: Any, question_id: Any, answer: Any) -> dict[str, Any]:
+    def answer_card(self, request_id: Any, question_id: Any, answer: Any, *,
+                    max_age: float | None = None) -> dict[str, Any]:
         """The user's answer, tapped on the card Conduit drew from a question's
         Needs you row (its ``decision``), to question ``question_id`` of the
         clarify loop's batch ``request_id``: on a computer, which no
@@ -843,7 +846,9 @@ class CallStore:
         once every question has its answer (``take_answers``).
         ``{"status": "answered", "remaining": [...]}`` lists the questions
         still open; ``not_waiting`` once the wait is gone (answered elsewhere,
-        or it ran out)."""
+        or it ran out) or older than ``max_age`` (Hermes gave up on it, as
+        waiting_list leaves it out), so a card drawn before then refuses the
+        answer nobody would take."""
         if not isinstance(request_id, str) or not request_id.strip():
             raise ValueError("request_id must be the question's id")
         if not isinstance(question_id, str) or not question_id.strip():
@@ -856,7 +861,7 @@ class CallStore:
         with self._locked() as state:
             item = next((entry for entry in state["waiting"]
                          if entry["kind"] == "question" and entry["request_id"] == request_id), None)
-            if item is None:
+            if item is None or (max_age is not None and self.clock() - item["at"] >= max_age):
                 return {"status": "not_waiting"}
             entry = next((question for question in item["questions"] if question["qid"] == question_id), None)
             if entry is None:
@@ -870,10 +875,24 @@ class CallStore:
             picked = [answer] if isinstance(answer, str) else list(answer or [])
             picked = [" ".join(text.split()) for text in picked if text.strip()]
 
+            shown = _card_choices(item, entry)
+            # The card's choices stand in the store's places: the push keeps the first 8 in order and drops
+            # none of them (a duplicate label or a blank one would shift the rest, so a shorter card maps
+            # nothing by place), and every label of it that names a stored choice names the one in its place.
+            aligned = len(shown) == min(CARD_MAX_CHOICES, len(entry["choices"])) and all(
+                index == next((at for at, choice in enumerate(entry["choices"]) if label in _card_labels(choice)), index)
+                for index, label in enumerate(shown))
+
             def stored(text: str) -> str | None:
                 # The choice as Hermes offered it, from the label the card showed: whitespace collapsed
                 # and cut to 80, by this plugin or by the relay (events.card_choice_labels).
-                return next((choice for choice in entry["choices"] if text in _card_labels(choice)), None)
+                hit = next((choice for choice in entry["choices"] if text in _card_labels(choice)), None)
+                if hit is not None or not aligned:
+                    return hit
+                # A label the card drew otherwise (a MEDIA tag read as its file, a tab kept as a space
+                # where the store dropped it): the kept card's choice in the same place.
+                return next((entry["choices"][index] for index, label in enumerate(shown)
+                             if text in _card_labels(label)), None)
 
             labels = [stored(text) for text in picked]
             if not picked:
@@ -1745,14 +1764,33 @@ def _public_waiting(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def _card_labels(choice: str) -> set[str]:
-    """The labels a clarify card can show for ``choice``, as
-    events.card_choice_labels has them (this module can't import the plugin
+    """The labels a clarify card can show for ``choice``, the way
+    events.card_choice_labels cuts them (this module can't import the plugin
     package): the whole choice with its whitespace collapsed, and its cut to
-    80 code points or, by the relay, 80 UTF-16 units."""
+    80 code points or, by the relay, 80 UTF-16 units. Unlike that one it
+    doesn't read MEDIA tags as their files; answer_card matches those through
+    the kept card's choices (``_card_choices``)."""
     whole = " ".join(choice.split())
     cut = whole[:80]
     units = cut.encode("utf-16-le", "surrogatepass")[:160].decode("utf-16-le", "ignore").strip()
     return {label for label in (whole, cut, units) if label}
+
+
+def _card_choices(item: dict[str, Any], entry: dict[str, Any]) -> list[str]:
+    """The choices the wait's kept card (``decision``) showed for question
+    ``entry``, in order: its batch's question with that qid, or a one-question
+    card's own choices (up to 8 offered). Empty when no card is kept."""
+    card = item.get("decision") if isinstance(item.get("decision"), dict) else {}
+    batch = card.get("questions") if isinstance(card.get("questions"), list) else []
+    question = next((each for each in batch if isinstance(each, dict) and each.get("qid") == entry["qid"]), None)
+    if question is None and not batch and len(item["questions"]) == 1:
+        # A one-question card cleans every choice before it keeps 8, so past 8 a dropped one pulls
+        # in the next and the card no longer stands in the store's places: none to map by.
+        if len(entry["choices"]) > CARD_MAX_CHOICES:
+            return []
+        question = card
+    choices = question.get("choices") if isinstance(question, dict) else None
+    return [choice for choice in choices if isinstance(choice, str)] if isinstance(choices, list) else []
 
 
 def map_answer(answer: str, choices: list[str], multi_select: bool) -> tuple[str, list[str]]:
