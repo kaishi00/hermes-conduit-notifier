@@ -67,8 +67,11 @@ def _on_duty() -> tuple[Any, list]:
     fresh = types.ModuleType(_SHARED)
     fresh.lock, fresh.wrappers = threading.Lock(), []
     holder = sys.modules.setdefault(_SHARED, fresh)
-    if not isinstance(getattr(holder, "wrappers", None), list) or getattr(holder, "lock", None) is None:
-        holder.lock, holder.wrappers = fresh.lock, fresh.wrappers  # an older load's holder, without the pair
+    # An older load's holder may lack one of the pair: add what's missing, keeping wrappers already on duty.
+    if not isinstance(getattr(holder, "wrappers", None), list):
+        holder.wrappers = fresh.wrappers
+    if getattr(holder, "lock", None) is None:
+        holder.lock = fresh.lock
     return holder.lock, holder.wrappers
 
 

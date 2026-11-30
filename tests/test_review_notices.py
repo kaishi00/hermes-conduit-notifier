@@ -189,6 +189,25 @@ def test_an_earlier_load_that_goes_first_leaves_the_later_one_on_duty(hermes):
     assert not getattr(hermes.review._run_review_in_thread, "__conduit_review_notices__", False)
 
 
+def test_a_wrapper_around_a_review_hermes_replaced_isnt_handed_back(hermes):
+    # notifier#1175: Hermes replaced its review in place while the earlier load's wrapper stayed listed.
+    replaced = lambda agent, *args, **kwargs: None
+    hermes.review._run_review_in_thread = replaced
+    second = _load("conduit_review_notices_second")
+    assert second.install()
+    assert hermes.review._run_review_in_thread.__wrapped__ is replaced
+    second.uninstall()
+    assert hermes.review._run_review_in_thread is replaced, "not the earlier wrapper, which calls the old review"
+
+
+def test_a_holder_without_its_lock_keeps_the_wrappers_on_duty(hermes):
+    holder = sys.modules["conduit_push_review_notice_wrappers"]
+    on_duty = list(holder.wrappers)
+    del holder.lock
+    lock, wrappers = hermes.module._on_duty()
+    assert wrappers == on_duty and lock is not None
+
+
 def test_a_hermes_without_reviews(monkeypatch):
     monkeypatch.setitem(sys.modules, "agent", types.ModuleType("agent"))
     monkeypatch.setitem(sys.modules, "agent.background_review", types.ModuleType("agent.background_review"))
