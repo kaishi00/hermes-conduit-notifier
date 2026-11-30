@@ -13,6 +13,14 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.211.3 (2026-11-29)
+
+### Fixes
+
+- A bot asked to use Conduit for desktop's browser with no page open could say it had no browser tools until you opened a page and sent a message. It's now told the browser is there and that it can open a page itself. Needs the next Conduit for desktop.
+- On the Hermes Webapp, a Bot Chat from before the Webapp couldn't use Conduit for desktop's browser at all: Hermes had carried it over as a terminal chat and refused it the browser tools. It now opens as a desktop chat, like every chat made in Conduit, the next time you open it.
+- A chat that can't use the browser (one started in a terminal) is told so plainly, where its bot used to guess that a page had to be open first.
+
 ## 0.211.2 (2026-11-29)
 
 ### Fixes

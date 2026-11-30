@@ -117,6 +117,17 @@ notes:
     change to the tools' parameters, the wire verbs (annotate add is "pin") or the request shapes breaks
     the desktop's shared browser (feature map: "Shared browser"); upstream/test_shared_browser.py checks
     each against a real gateway.
+  old bot chat on the desktop surface: >-
+    bot_chat_desktop.py wraps gateway.session_local_migration.follow_bot_chat, which
+    gateway.session_policy_refresh._prepare takes off the module at each session.resume of a local chat: for
+    the profile's Bot Chat (Hermes' own bot_chat_row and authority_persistence, the store's sessions.get,
+    sessions.get_by_title and bindings.conversation_ids) whose policy is a terminal chat's (source and
+    platform tui, no toolsets in request_json, no editor MCP, not ignore_user_config) the policy it returns
+    has source gui and platform gateway.session_policy.SURFACES["gui"], so Hermes re-derives the toolsets
+    for its desktop surface (desktop_ui, catalog) and commits them as the chat's next policy generation.
+    A rename of that function, an import of it at module level in the refresh, or a policy that is no
+    longer a dataclass with those fields leaves an old Bot Chat a terminal chat again: the shared browser's
+    tools are refused there (feature map: "Shared browser").
   password sign-in secret: >-
     dashboard/api/capabilities.py reports sign_in_ends_on_restart when Hermes' basic dashboard
     sign-in provider is registered (hermes_cli.dashboard_auth.registry.get_provider("basic"), asked
@@ -492,6 +503,12 @@ notes:
 # A listed test xfails while it fails with this signature, and fails when it
 # passes (upstream fixed it: review the workaround) or fails differently.
 known_failures:
+  - test: test_hermes_opens_an_old_bot_chat_with_the_desktops_tools
+    signature: old Bot Chat kept as a terminal chat
+    issue: kaishi00/hermes-conduit-notifier (bot_chat_desktop, 2026-11-29)
+    upstream: session_rules/legacy_local.py legacy_creation_source adopts a row under the source it carries (tui for a Bot Chat opened natively), and every open re-derives the toolsets from that source
+    since: v0.23.5
+    workaround: bot_chat_desktop.py has Hermes open the Bot Chat as a desktop chat (gui)
   - test: test_concurrent_chat_closes_all_reach_on_session_end
     signature: second close skipped
     issue: kaishi00/hermes-conduit-notifier#820
@@ -571,6 +588,8 @@ imports:
     optional: ["jobs"]
   cron.jobs:
     optional: ["get_job", "trigger_job"]
+  gateway:
+    optional: ["session_local_migration"]
   gateway.config:
     optional: ["Platform"]
   gateway.platforms.base:
@@ -583,6 +602,8 @@ imports:
     required: ["AuthorityConnection"]
   gateway.session_finite:
     optional: ["finite_turn_required"]
+  gateway.session_policy:
+    optional: ["SURFACES"]
   gateway.status:
     optional: ["read_runtime_status", "runtime_status_is_stale"]
   gateway.warning_notifications:
@@ -711,12 +732,14 @@ module_paths:
   - agent/web_search_registry
   - cron
   - cron/jobs
+  - gateway
   - gateway/config
   - gateway/platforms/base
   - gateway/response_filters
   - gateway/restart
   - gateway/session_controls
   - gateway/session_finite
+  - gateway/session_policy
   - gateway/status
   - gateway/warning_notifications
   - hermes_cli

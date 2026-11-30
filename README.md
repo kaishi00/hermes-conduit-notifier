@@ -2485,6 +2485,31 @@ about sound files, since the answer is heard as well as read (0.156.0+).
   of its own on the host, loading them first when Hermes deferred them
   (0.211.2+): a browser on the host can't see the user's page or their
   sign-ins. A resend of the same words without the page drops it.
+- `"shared_browser": true` on the report says the chat's bot has that
+  browser, from Conduit for desktop on a chat it shows (0.211.3+; a plugin
+  before it ignores the key). When no page goes with the message, the turn
+  gets a second line saying the browser is there and that `desktop_preview`
+  and `drive_preview` open and use a page themselves, through Hermes' tool
+  search when it deferred them, with no page open first. Without it a bot
+  asked to use the browser found no such tool in its list and said a page
+  had to be open before it could.
+- Hermes offers those tools only to a chat on its desktop surface (the
+  turn's platform is `desktop`). A turn it runs on another platform, such as
+  a chat started in a terminal and opened in Conduit for desktop, hears
+  instead that the browser is out of that chat's reach, that nothing the
+  user opens or sends changes it, and that it works in a chat started in
+  Conduit, with the page's address, title and selection when a page went
+  with the message (0.211.3+). Before, it was told to use tools Hermes then
+  refused by name.
+- On the gateway's own listener an old Bot Chat was such a chat: it was
+  carried over under the `tui` label its row had, and Hermes fixes a chat's
+  tools by that label. The plugin has Hermes open the profile's Bot Chat as
+  a desktop chat (`bot_chat_desktop.py` wraps
+  `gateway.session_local_migration.follow_bot_chat`; 0.211.3+): at its next
+  open while idle, Hermes commits the chat's policy with source `gui` and
+  the desktop toolsets, as it does for every chat Conduit creates. Only the
+  Bot Chat, and not one whose launch picked its toolsets; any other terminal
+  chat stays one.
 - The report is kept on Hermes' in-memory record of that chat (up to 8, for
   15 minutes) and taken by the turn whose message has that hash, when the
   turn came from Conduit's socket. A message that steered or redirected a
