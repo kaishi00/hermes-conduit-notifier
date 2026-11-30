@@ -106,6 +106,14 @@ const RING_SETTLE_TTL_S = 60;
 // that wakes Conduit to apply it. Background pushes are low priority, and
 // APNs throttles them anyway; this is the relay's ceiling per phone.
 const PHONE_CHANGE_CATEGORY = 'PHONE_CHANGE';
+// A chat's reply offers Reply, which opens Conduit at the chat to send the
+// words there (hermes-conduit issue 3607). Not a room's: its words would go
+// to every agent in the room. A sealed push gets it from Conduit's extension.
+const CHAT_REPLY_CATEGORY = 'CHAT_REPLY';
+// A reply's body is up to 1000 characters (the plugin's REPLY_BODY_MAX); one
+// whose payload outgrows the APNs bound goes with the 500 every push had.
+const BODY_MAX = 1000;
+const SHORT_BODY = 500;
 const PHONE_CHANGE_MODES = new Set(['alert', 'background']);
 const PHONE_BACKGROUND_PER_HOUR = 30;
 const PHONE_BACKGROUND_TTL_S = 24 * 60 * 60;
@@ -1225,6 +1233,7 @@ function notificationFor(event, preferences, gateway = undefined) {
     ...(sound ? { sound: 'default' } : {}),
     ...(event.type === 'call.requested' ? { category: CALL_CATEGORY } : {}),
     ...(event.type === 'phone.changes' ? { category: PHONE_CHANGE_CATEGORY } : {}),
+    ...(event.type === 'response.ready' && event.sessionId && !room ? { category: CHAT_REPLY_CATEGORY } : {}),
     ...levelAps(event),
     // A turn's reply, failure or task from a group room runs through
     // Conduit's notification service extension, as a sealed one does, so
@@ -1252,6 +1261,9 @@ function notificationFor(event, preferences, gateway = undefined) {
     // (e2e.seal_event), so its tap still opens the room.
     const replyRoom = room && ROOM_REPLY_TYPES.has(event.type) ? { room } : {};
     payload = { aps, body: { conduit: { ...routing, ...replyRoom } }, conduit: routing };
+  }
+  if (Buffer.byteLength(JSON.stringify(payload)) > MAX_NOTIFICATION_BYTES && [...aps.alert.body].length > SHORT_BODY) {
+    aps.alert.body = [...aps.alert.body].slice(0, SHORT_BODY).join('');
   }
   // Collapse key: same gateway + session + type collapses (repeat alerts
   // for one conversation replace each other) without ever colliding with
@@ -1677,7 +1689,7 @@ function validateEvent(body) {
     eventId,
     type: body.type,
     title: cleanText(body.title, 120),
-    body: cleanText(body.body, 500),
+    body: cleanText(body.body, BODY_MAX),
     sessionId: cleanSessionKey(body.session_id),
     profile: cleanText(body.profile, 80),
     // The bot's name as Conduit's Bots list shows it, when Hermes gave it one.

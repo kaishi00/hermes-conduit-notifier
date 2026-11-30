@@ -67,6 +67,8 @@ MAX_CT_CHARS = 2600
 INNER_FIELDS = ("title", "body", "session_id", "profile", "profile_name", "gateway", "stored_session_id", "decision", "call",
                 "locate", "maps", "title_label", "session_title", "headline", "count", "private", "room", "place")
 # How much a reply push may interrupt (events.PUSH_LEVELS): routing beside the envelope.
+# The body every push had before a reply's grew (events.BODY_MAX), for one that doesn't fit.
+SHORT_BODY = 500
 _PUSH_LEVELS = ("passive", "active", "time-sensitive")
 
 # The phone rotates a key this old (inline, or by a handover) on its next
@@ -323,6 +325,12 @@ def seal_event(
         inner = {key: value for key, value in inner.items() if key != "decision"}
         if clarify is not None:
             clarify["card"] = False
+        envelope = attempt(inner)
+    body = inner.get("body")
+    if envelope is None and isinstance(body, str) and len(body) > SHORT_BODY:
+        # A long reply's words that don't fit: the shorter preview every
+        # push had before (hermes-conduit issue 3607), not the generic banner.
+        inner = {**inner, "body": body[:SHORT_BODY]}
         envelope = attempt(inner)
     if envelope is None:
         # Only routing survives; the phone shows the generic banner.

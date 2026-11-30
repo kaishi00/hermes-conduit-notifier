@@ -20,11 +20,14 @@ def test_push_event_has_bounded_preview_and_session_context():
         identifier="response:12345678",
         session_id="session-1",
         profile="Furina",
-        body="x" * 700,
+        body="x" * 1200,
     )
     assert event["session_id"] == "session-1"
     assert event["profile"] == "Furina"
-    assert len(event["body"]) == 500
+    # A reply says more, for the expanded notification (hermes-conduit issue 3607).
+    assert len(event["body"]) == 1000
+    failed = push_event("turn.failed", identifier="failed:12345678", session_id="session-1", body="x" * 1200)
+    assert len(failed["body"]) == 500
 
 
 def test_clarification_text_accepts_single_and_multiple_question_shapes():
