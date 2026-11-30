@@ -1104,6 +1104,7 @@ def answer_tapped(store: work_store.Store, item: str, answer: str, coordinator: 
         return {"ok": False, "id": item, "error": "unknown_action", "note": f"{item} is a yes or no."}
 
     def line(done: dict) -> str:
+        # Never for a dismissal: ``told`` is False for one, as it wakes no chat.
         refs = work_store.proposal_refs(done)
         about = f" (about {_listed(refs)})" if refs else ""
         text = _short(done["text"], PROPOSAL_CHARS)

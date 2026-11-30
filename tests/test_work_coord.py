@@ -1103,6 +1103,9 @@ def test_a_chats_turns_list_its_own_questions_and_an_answer_said_elsewhere_reach
     note = work.asked_note(OTHER_CHAT)
     assert note.startswith(coord.ASKED_HERE_HEAD) and item in note and "«main», «release/2.4»" in note
     assert "You recommended «release/2.4»" in note and coord.ASKED_HERE_RULE in note
+    # A message telling the bot what to do about one is recorded in that turn (araidai 2026-11-30).
+    assert "or tells you what to do about it" in note and "record it in this turn" in note
+    assert "Until it's recorded or withdrawn it stays on their list." in note
     assert work.asked_note(BOT_CHAT) is None, "the Bot Chat has its questions on its board"
     assert work.asked_note("another-chat") is None
     # A spoken turn, wherever it runs (a call's, CarPlay's, the Watch's), hears every chat's.
