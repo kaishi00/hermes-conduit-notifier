@@ -1868,7 +1868,8 @@ question or a small task doesn't start a workstream. Change it in Conduit
   yes, no or pick, her Bot Chat's board shows it dismissed, and she isn't
   let ask it again that day (plugin 0.195.0+; no wake from 0.214.2). Your
   answer (Approve, Decline or a choice) goes back to the chat that asked as
-  a message she acts on. Under `auto` she may carry on
+  a message she acts on, except a no to a question her Bot Chat asked
+  itself and wasn't going ahead on, which only stays on its board. Under `auto` she may carry on
   with her recommendation meanwhile and undo it if you pick otherwise; under
   `ask` she waits, and she always waits on a step that can't be undone. A
   clarify question nobody answers in time (Hermes' `agent.clarify_timeout`,
