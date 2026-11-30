@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import pytest
+import yaml
 
 from test_gateway_listener import DRIVER, ConduitSocket, _create, _FakeModel, _resume, _submit, _told, listener  # noqa: F401
 
@@ -175,16 +176,41 @@ def _stored_policy(home: Path, session_id: str) -> Dict[str, Any]:
     return stored.get("policy") if isinstance(stored.get("policy"), dict) else stored
 
 
+# What the old Bot Chat's owner had said in it, and what its profile turns off: a toolset every chat would
+# have (the host's browser) and one of the desktop's own (the repair must not add what the user turned off).
+OLD_TURNS = [("user", "what was on the old menu?"), ("assistant", "The old menu had soup.")]
+TURNED_OFF = ["browser", "catalog"]
+
+
+def _rows(home: Path, session_id: str) -> List[tuple]:
+    """A chat's stored messages, oldest first: (id, role, content)."""
+    db = sqlite3.connect(home / "state.db")
+    try:
+        return db.execute("SELECT id, role, content FROM messages WHERE session_id = ? ORDER BY id",
+                          (session_id,)).fetchall()
+    finally:
+        db.close()
+
+
 @pytest.fixture(scope="module")
 def carried(listener):
     """A Bot Chat from before the gateway owned sessions, carried over the way a gateway without the
-    plugin's wrapper carried it: a ``tui`` row, taken by a native resume (the plugin's sweep, Hermes' bot
-    relay), then opened by Conduit. Its id and the policy the gateway kept for it."""
+    plugin's wrapper carried it: a ``tui`` row with its history, taken by a native resume (the plugin's
+    sweep, Hermes' bot relay), then opened by Conduit. Its profile turns two toolsets off for as long as
+    this module's tests of it run. Its id, the policy the gateway kept for it and its stored messages."""
     sid = f"old-bot-chat-{uuid.uuid4().hex[:8]}"
+    config_path = listener.home / "config.yaml"
+    config_before = config_path.read_text()
+    config = yaml.safe_load(config_before)
+    config.setdefault("agent", {})["disabled_toolsets"] = TURNED_OFF
+    config_path.write_text(yaml.safe_dump(config))
     db = sqlite3.connect(listener.home / "state.db")
     try:
+        started = time.time() - 3600
         db.execute("INSERT INTO sessions (id, source, title, started_at) VALUES (?, 'tui', 'Bot Chat', ?)",
-                   (sid, time.time()))
+                   (sid, started))
+        db.executemany("INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)",
+                       [(sid, role, text, started + index) for index, (role, text) in enumerate(OLD_TURNS)])
         db.commit()
     finally:
         db.close()
@@ -202,7 +228,10 @@ def carried(listener):
     finally:
         status, out = listener.plugin_call("bot-chat-desktop?on=1", plugin=DRIVER)
     assert status == 200 and out == {"wrapped": True}, (status, out)
-    return {"sid": sid, "policy": policy}
+    try:
+        yield {"sid": sid, "policy": policy, "rows": _rows(listener.home, sid)}
+    finally:
+        config_path.write_text(config_before)
 
 
 def test_hermes_opens_an_old_bot_chat_with_the_desktops_tools(carried, known_failure):
@@ -245,3 +274,58 @@ def test_a_bot_chat_carried_over_as_a_terminal_chat_gets_the_browser(listener, c
 
     assert (listener.run(again).get("payload") or {}).get("url") == "https://example.com/again"
     assert _stored_policy(listener.home, sid)["source"] == "gui"
+
+
+def test_the_repair_keeps_the_chat_its_history_and_what_its_profile_turns_off(listener, carried):
+    """The repair changes what kind of chat Hermes takes the Bot Chat for, and nothing else of it (Eric,
+    2026-11-29): the same chat under the same id, every message it had, and no toolset its profile turns
+    off, the desktop's own included. The model's next request shows all three."""
+    sid, before = carried["sid"], carried["policy"]
+    assert [(role, text) for _, role, text in carried["rows"]][:len(OLD_TURNS)] == OLD_TURNS, carried["rows"]
+    marker = f"anything else on it? {uuid.uuid4().hex[:8]}"
+
+    async def script(sock: ConduitSocket) -> Dict[str, Any]:
+        await sock.result("session.resume", _resume(sid, True))  # the open that repairs, when no test before did
+        await sock.result("prompt.submit", _submit(sid, marker))
+        await sock.event(sid, "message.complete")
+        return await sock.result("session.resume", _resume(sid, omit_messages=False))
+
+    full = listener.run(script)
+    now = _stored_policy(listener.home, sid)
+    assert (now["source"], now["platform"]) == ("gui", "desktop"), now
+
+    # The same chat: Conduit opens it under the id it had, and no second Bot Chat was made.
+    assert full.get("session_id") == sid, {k: v for k, v in full.items() if k != "messages"}
+    db = sqlite3.connect(listener.home / "state.db")
+    try:
+        chats = [row[0] for row in db.execute("SELECT id FROM sessions WHERE title = 'Bot Chat'")]
+    finally:
+        db.close()
+    assert chats == [sid], chats
+
+    # Its history: the rows it had are the rows it has, the open shows them, and the model reads them.
+    rows = _rows(listener.home, sid)
+    assert rows[:len(carried["rows"])] == carried["rows"], (rows, carried["rows"])
+    shown = [(m.get("role"), m.get("text") or m.get("content")) for m in full["messages"]]
+    assert shown[:len(OLD_TURNS)] == OLD_TURNS, shown
+    request = next(r for r in _FakeModel.seen
+                   if any(m.get("role") == "user" and marker in str(m.get("content")) for m in r["messages"]))
+    read = [(m.get("role"), m.get("content")) for m in request["messages"] if m.get("role") in ("user", "assistant")]
+    assert read[:len(OLD_TURNS)] == OLD_TURNS, read
+
+    # Its tools: what it had, and the desktop's; nothing its profile turns off came with them.
+    assert set(before["toolsets"]) <= set(now["toolsets"]), (before["toolsets"], now["toolsets"])
+    assert "desktop_ui" in set(now["toolsets"]) - set(before["toolsets"]), (before["toolsets"], now["toolsets"])
+    assert not set(TURNED_OFF) & set(now["toolsets"]), now["toolsets"]
+    assert not {name for name in request["tools"] if str(name).startswith("browser_")}, request["tools"]
+
+    # A tool of the desktop toolset the profile turns off is refused in the repaired chat, by Hermes.
+    async def reach(sock: ConduitSocket) -> None:
+        await sock.result("session.resume", _resume(sid, True))
+        await sock.result("prompt.submit", _submit(sid, 'CALL manage_catalog {"action": "list"} turned off'))
+        await sock.event(sid, "message.complete")
+
+    listener.run(reach)
+    refusal = _tool_results("turned off")[-1:]  # the newest result: the request carries the chat's earlier ones
+    assert refusal and "manage_catalog" in refusal[0], refusal
+    assert any(said in refusal[0] for said in ("does not exist", "not available", "needs a desktop-app session")), refusal
