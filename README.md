@@ -228,6 +228,8 @@ Hermes can write a reply's notification itself with the `conduit_notify` tool (p
 
 An approval's notification can be answered without opening Conduit (plugin 0.216+ and a Conduit build that offers it): with end-to-end encryption on and Show in notifications on Full previews, touch and hold it to see the command Hermes wants to run, then Approve (once, after unlocking the phone) or Deny. The command rides only in the sealed push, never in a plaintext one or with `redact on`, and Approve names it by its SHA-256: this profile passes the answer on (`POST /waiting/approval`) only while Hermes still waits on that exact command in that chat, whether or not alert calls are on. A command longer than 600 characters, or one that doesn't fit the push, isn't shown, and its notification offers Deny and Review only, as every approval's does without encryption, with `redact on` or below Full previews (on a pairing without encryption, from relay 0.28.6). Review opens the approval in its chat.
 
+A reply's notification says up to 1,000 characters of it (touch and hold it to read them all), 500 when a sealed push or the relay's plain copy can't fit more, and offers Reply: type or dictate, Send, and Conduit opens that chat and sends your words there as if typed (a turn still running gets them as the next one). Not on a group room's reply, whose words would reach every agent in it. Every other notification says up to 500.
+
 The iOS app controls which categories are enabled, how much a notification shows, whether completion sounds play, and whether approval and input-needed notifications play a sound (on by default).
 
 ## Privacy and security

@@ -745,7 +745,7 @@ test('call requests reach APNs with the call category and stop at the per-instal
   assert.equal(sent.length, 3);
   assert.equal(sent[0].aps.category, 'HERMES_CALL');
   assert.deepEqual(sent[0].body.conduit.call, { id: '000000000000000000000001', kind: 'done', session_ids: ['rt-1', 'st-1'] });
-  assert.equal(sent[2].aps.category, undefined);
+  assert.equal(sent[2].aps.category, 'CHAT_REPLY', 'a reply offers Reply, not the call');
 });
 
 test('a reply push goes at the level the plugin gave it, and /v1/meta says push-levels', async () => {

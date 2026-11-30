@@ -93,6 +93,10 @@ def session_key(value: Any) -> str:
     return value if size <= SESSION_KEY_MAX_BYTES else ""
 
 
+BODY_MAX = 500
+REPLY_BODY_MAX = 1000
+
+
 def push_event(
     kind: str,
     *,
@@ -138,7 +142,10 @@ def push_event(
     if title:
         event["title"] = _shown_clean(title, 120)
     if body:
-        event["body"] = _shown_clean(body, 500)
+        # A reply's push says more of it, for the expanded notification
+        # (hermes-conduit issue 3607); a sealed one that doesn't fit falls
+        # back to BODY_MAX (e2e.seal_event), the relay's plain copy to its own.
+        event["body"] = _shown_clean(body, REPLY_BODY_MAX if kind == "response.ready" else BODY_MAX)
     # Conduit writes the title in its own language (#1144): `title_label`
     # names which one (an event type, or `phone.<kind>`), and the chat's
     # title rides on its own instead of glued into `title`. `title` stays for

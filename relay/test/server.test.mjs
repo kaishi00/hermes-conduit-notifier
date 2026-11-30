@@ -803,8 +803,21 @@ test('a call request with previews on shows the plugin copy; other pushes get no
   const { payload } = notificationFor(validateEvent(callBody), { show_previews: true }, { id: 'gw-1' });
   assert.deepEqual(payload.aps.alert, { title: 'Hermes wants to talk', body: '“Check the server” finished.' });
   assert.deepEqual(payload.body.conduit.call, validateEvent(callBody).call);
-  const ready = notificationFor(validateEvent({ ...callBody, type: 'response.ready' }), { show_previews: true }, { id: 'gw-1' });
-  assert.equal(ready.payload.aps.category, undefined);
+  const failed = notificationFor(validateEvent({ ...callBody, type: 'turn.failed' }), { show_previews: true }, { id: 'gw-1' });
+  assert.equal(failed.payload.aps.category, undefined);
+});
+
+test("a chat's reply offers Reply outside rooms and says up to 1000 characters, 500 when the payload is too big", () => {
+  const readyBody = { ...callBody, type: 'response.ready', call: undefined };
+  const ready = notificationFor(validateEvent(readyBody), { show_previews: true }, { id: 'gw-1' }).payload;
+  assert.equal(ready.aps.category, 'CHAT_REPLY');
+  const inRoom = notificationFor({ ...validateEvent(readyBody), room: { id: 'conduit-1' } }, { show_previews: true }, { id: 'gw-1' }).payload;
+  assert.equal(inRoom.aps.category, undefined);
+  const long = notificationFor(validateEvent({ ...readyBody, body: 'word '.repeat(400) }), { show_previews: true }, { id: 'gw-1' }).payload;
+  assert.equal(long.aps.alert.body.length, 1000);
+  const wide = notificationFor(validateEvent({ ...readyBody, body: '😀'.repeat(1200) }), { show_previews: true }, { id: 'gw-1' }).payload;
+  assert.equal([...wide.aps.alert.body].length, 500);
+  assert.ok(Buffer.byteLength(JSON.stringify(wide)) <= 3800);
 });
 
 test('call requests have their own preference, on by default', () => {

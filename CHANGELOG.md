@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.217.0 (2026-11-30)
+
+### New and improved
+
+- A reply's notification shows up to twice as much of it when you touch and hold it, and has a Reply button: type or dictate, and Conduit opens that chat and sends it there (with the Conduit update that adds it).
+
 ## 0.216.3 (2026-11-30)
 
 ### Fixes

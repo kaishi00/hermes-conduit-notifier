@@ -198,12 +198,24 @@ def test_a_sealed_room_reply_carries_its_rooms_id_inside():
 def test_a_room_reply_too_big_to_seal_whole_or_unsealable_keeps_its_rooms_id():
     keys = _keys()
     for kind in ("response.ready", "turn.failed"):
-        sealed = e2e.seal_event(_room_reply(type=kind, body=os.urandom(3000).hex()), keys,
+        sealed = e2e.seal_event(_room_reply(type=kind, title=os.urandom(3000).hex()), keys,
                                 installation_id=INSTALLATION, gateway_id=GATEWAY)
         inner = e2e.open_event(sealed, keys, installation_id=INSTALLATION, gateway_id=GATEWAY)
         assert inner == {"session_id": "s", "room": {"id": "conduit-1"}}, kind
         assert e2e.content_free(_room_reply(type=kind))["room"] == {"id": "conduit-1"}, kind
     assert "room" not in e2e.content_free(_room_reply(room={"id": "bad/id"}))
+
+
+def test_a_long_reply_that_does_not_fit_keeps_the_short_preview():
+    # hermes-conduit issue 3607: a reply's push says up to 1000 characters;
+    # one that won't seal whole goes with the 500 every push had, not the
+    # generic banner.
+    keys = _keys()
+    body = os.urandom(3000).hex()
+    sealed = e2e.seal_event(_room_reply(body=body), keys, installation_id=INSTALLATION, gateway_id=GATEWAY)
+    inner = e2e.open_event(sealed, keys, installation_id=INSTALLATION, gateway_id=GATEWAY)
+    assert inner["body"] == body[:e2e.SHORT_BODY]
+    assert inner["title"] == "Zoo trip" and inner["room"] == {"id": "conduit-1"}
 
 
 @pytest.mark.parametrize("tamper", [
