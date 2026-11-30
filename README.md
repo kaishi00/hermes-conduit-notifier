@@ -2506,7 +2506,8 @@ about sound files, since the answer is heard as well as read (0.156.0+).
   picture's address and its selector, and says that a number in the user's
   message means that mark and that the selector is one `drive_preview` and
   `annotate_preview` take. A mark's words are quoted as a page's (cut to 120
-  and 200 characters); a selector over 300 characters or with a character
+  and 200 characters), and the name in `what` keeps no quote or semicolon,
+  so it can't end its mark and start another; a selector over 300 characters or with a character
   no selector Conduit sends has, and an address that isn't a web address
   under 500 characters, are left out. `link` and `image` may be left out.
 - `"shared_browser": true` on the report says the chat's bot has that
