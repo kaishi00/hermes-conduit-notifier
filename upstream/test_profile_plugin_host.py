@@ -25,8 +25,15 @@ def test_requests_arriving_together_for_a_second_profile_are_all_answered(listen
     # First in this module, so the second profile's plugin host has loaded nothing yet.
     with ThreadPoolExecutor(len(FIRST_REQUESTS)) as pool:
         answers = list(pool.map(ask, FIRST_REQUESTS))
-    refused = [(path, status, str(body)[:300]) for path, status, body in answers if status >= 500]
-    assert not refused, refused
-    # The second profile's plugin answered, not the launch profile's: its capabilities are a list.
-    status, capabilities = listener.plugin_call(f"capabilities?profile={SIBLING}")
-    assert status == 200 and isinstance(capabilities.get("capabilities"), list), (status, capabilities)
+    unanswered = [(path, status, str(body)[:300]) for path, status, body in answers if status != 200]
+    assert not unanswered, unanswered
+
+    # Where they landed: in the second profile's plugin host, not in the launch profile's plugin. Each
+    # load of the plugin's routes makes a boot id, so the host's is its own, and it is one for every
+    # request: the ones that arrived together shared one load, which the host kept.
+    status, launch = listener.plugin_call("capabilities")
+    assert status == 200 and launch.get("boot_id"), (status, launch)
+    status, later = listener.plugin_call(f"capabilities?profile={SIBLING}")
+    assert status == 200 and isinstance(later.get("capabilities"), list), (status, later)
+    hosts = {body["boot_id"] for path, _, body in answers if path == "capabilities"} | {later["boot_id"]}
+    assert len(hosts) == 1 and launch["boot_id"] not in hosts, (hosts, launch["boot_id"])

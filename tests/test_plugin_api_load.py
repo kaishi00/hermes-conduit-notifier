@@ -39,6 +39,8 @@ def clean():
     def forget():
         for key in [key for key in sys.modules if key == NAME or key.startswith(f"{NAME}.")]:
             del sys.modules[key]
+        # The loads' lock and count, which keep the last package made: a fresh pair starts at none.
+        sys.modules.pop("conduit_push_dashboard_api_loads", None)
 
     forget()
     yield

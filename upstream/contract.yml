@@ -12,6 +12,9 @@ watch_paths:
   - hermes_cli/web_server*.py
   - hermes_cli/web_routers/
   - hermes_cli/plugins*.py
+  # A profile's plugin host: where and when it runs dashboard/plugin_api.py (op_asgi, a thread per request),
+  # which plugin_api._load_api's shared load answers.
+  - hermes_cli/plugin_host*.py
   # plugin_catalog.py's live catalog cache path (dashboard/api/plugin_catalog.py's fingerprint).
   - hermes_cli/plugin_catalog*.py
   - hermes_cli/lifecycle*.py
