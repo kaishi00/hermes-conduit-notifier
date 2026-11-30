@@ -129,6 +129,21 @@ def test_a_command_without_its_own_sha_is_not_echoed():
     assert "command" not in sanitize_decision(decision) and "command_sha" not in sanitize_decision(decision)
 
 
+def test_the_push_and_the_store_cut_a_command_at_the_same_length():
+    # A command the notification showed whole is one the store kept whole:
+    # otherwise Approve on it is refused, or a command the store keeps loses
+    # Approve (hermes-conduit issue 3548).
+    import importlib.util
+
+    import events
+
+    spec = importlib.util.spec_from_file_location("conduit_push_test_events_store", Path(__file__).resolve().parents[1] / "calls_store.py")
+    store = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = store
+    spec.loader.exec_module(store)
+    assert events.MAX_PUSH_COMMAND_CHARS == store.MAX_WAITING_COMMAND_CHARS
+
+
 def test_push_event_omits_decision_when_session_key_missing():
     event = push_event(
         "approval.needed",

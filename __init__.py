@@ -1389,13 +1389,12 @@ def _pre_approval_request(**kwargs: Any) -> None:
     # Its notification's Approve or Deny (issue 3548) is passed on the same
     # way, whatever the alert calls, once its push went (Approve only for a
     # command the push could show: calls_store.answer_pushed_approval).
-    command = _command
     if session_id and description and calls.note_waiting(
             session_id, "approval", turn_session_id=_text(kwargs.get("session_id")),
-            description=description, command=command, title=room_title or _session_title(session_id),
+            description=description, command=_command, title=room_title or _session_title(session_id),
             room=room[0] if room else "",
             pushed=bool(queued)):
-        calls.follow_approval(session_id, command)
+        calls.follow_approval(session_id, _command)
 
 
 def _post_approval_response(**kwargs: Any) -> None:
