@@ -114,31 +114,53 @@ from __future__ import annotations
 import importlib.util
 import os
 import sys
+import threading
+import types
 
 
 def _load_api():
     """dashboard/api/ as the package ``<this module>.api``. Hermes loads this
     file as a plain module, outside any package, so the package is loaded by
     path too. Loading it again (a test, or Hermes loading the plugin anew)
-    gets fresh modules."""
+    gets fresh modules.
+
+    Runs of this file that overlap share one load. A profile's plugin host
+    loads the file on the first request it gets, on that request's thread,
+    and holds nothing while it does (Hermes ``plugin_host_child.op_asgi``):
+    Conduit's first requests arrive together, so the file ran several times
+    at once under one name, each run threw out the package the others were
+    halfway through, and those requests came back 502 after every gateway
+    start. So one run loads at a time, and a run that waited for another's
+    load takes the package that load made."""
     name = f"{__name__}.api"
+    # Every run of this file has its own globals, so the lock and the count of finished loads are kept
+    # outside it, one pair for the process. Made whole before it is shared: setdefault keeps the first.
+    made = types.ModuleType("conduit_push_dashboard_api_loads")
+    made.lock, made.finished = threading.RLock(), {}
+    loads = sys.modules.setdefault(made.__name__, made)
+    seen = loads.finished.get(name, (0, None))[0]
 
     def forget() -> None:
         for key in [key for key in sys.modules if key == name or key.startswith(f"{name}.")]:
             del sys.modules[key]
 
-    forget()
-    folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "api")
-    spec = importlib.util.spec_from_file_location(name, os.path.join(folder, "__init__.py"),
-                                                  submodule_search_locations=[folder])
-    package = importlib.util.module_from_spec(spec)
-    sys.modules[name] = package
-    try:
-        spec.loader.exec_module(package)
-    except BaseException:
+    with loads.lock:
+        count, package = loads.finished.get(name, (0, None))
+        if count != seen and sys.modules.get(name) is package:
+            return package  # loaded while this run waited for the lock: the same files, for the same reason
         forget()
-        raise
-    return package
+        folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "api")
+        spec = importlib.util.spec_from_file_location(name, os.path.join(folder, "__init__.py"),
+                                                      submodule_search_locations=[folder])
+        package = importlib.util.module_from_spec(spec)
+        sys.modules[name] = package
+        try:
+            spec.loader.exec_module(package)
+        except BaseException:
+            forget()
+            raise
+        loads.finished[name] = (count + 1, package)
+        return package
 
 
 _api = _load_api()
