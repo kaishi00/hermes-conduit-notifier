@@ -842,6 +842,42 @@ def test_any_other_result_is_left_as_it_is():
     assert surfaces.browser_unanswered("drive_preview", once) is None
 
 
+NO_TARGET = json.dumps({"error": "press needs a ref from action='elements' (e.g. 'btn-sign-in') or a CSS selector."})
+
+
+def test_a_press_with_nothing_named_hears_how_to_press_a_key_on_the_page():
+    # Eric's bot, 2026-11-30: "press with no target still says 'press needs a ref ...' and still doesn't
+    # mention that body-level printable keys need allow_shortcut". Hermes refuses it before Conduit sees it.
+    told = json.loads(surfaces.press_on_page("drive_preview", NO_TARGET))
+    error = told["error"]
+    assert error.startswith(json.loads(NO_TARGET)["error"])  # Hermes' words stay: a ref is still the way to a field
+    for words in ('give selector "body"', "PageDown, End, Escape", "allow_shortcut: true", 'text: "allow_shortcut"'):
+        assert words in error
+    assert list(told) == ["error"]
+    # Said once.
+    assert surfaces.press_on_page("drive_preview", json.dumps(told)) is None
+
+
+def test_only_that_refusal_of_that_tool_is_added_to():
+    click = json.dumps({"error": "click needs a ref from action='elements' (e.g. 'btn-sign-in') or a CSS selector."})
+    assert surfaces.press_on_page("drive_preview", click) is None  # a click has no page-wide form
+    assert surfaces.press_on_page("drive_preview", json.dumps({"error": "press needs a key, e.g. 'Enter' or 'Escape'."})) is None
+    assert surfaces.press_on_page("annotate_preview", NO_TARGET) is None
+    assert surfaces.press_on_page("drive_preview", json.dumps({"success": True, "acted": "press needs a ref"})) is None
+    assert surfaces.press_on_page("drive_preview", "not json") is None
+    assert surfaces.press_on_page("drive_preview", None) is None
+    assert surfaces.press_on_page("drive_preview", json.dumps(["press needs a ref"])) is None
+
+
+def test_the_plugins_hook_adds_it_to_the_tools_result():
+    told = plugin._transform_tool_result(tool_name="drive_preview", args={"action": "press", "key": "End"},
+                                         result=NO_TARGET, session_id="chat")
+    assert 'give selector "body"' in json.loads(told)["error"]
+    # A browser nothing answered still hears why, and nothing about keys.
+    unanswered = plugin._transform_tool_result(tool_name="drive_preview", args={}, result=NO_ACT, session_id="chat")
+    assert "In Conduit for desktop" in unanswered and 'give selector "body"' not in unanswered
+
+
 def test_the_plugins_hook_tells_a_workstream_from_a_chat(monkeypatch):
     monkeypatch.setattr(plugin.work_tool, "in_workstream", lambda session_id: session_id == "w1")
     hook = lambda sid: json.loads(plugin._transform_tool_result(  # noqa: E731

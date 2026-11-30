@@ -1825,8 +1825,9 @@ def _transform_tool_result(**kwargs: Any) -> str | None:
     """session_search's result without the sessions of rooms with other
     people's agents (room_rules), a cron job's with what Conduit does
     with its Bot Chat reports (cron_bot_chat), and a shared-browser tool's
-    that nothing answered with why that is in Conduit (turn_surface); None
-    leaves any other result as it is."""
+    that nothing answered with why that is in Conduit, or its refusal of a
+    key with nothing named to press with how a key is pressed on the page
+    itself (turn_surface); None leaves any other result as it is."""
     if kwargs.get("tool_name") == cron_bot_chat.CRON_TOOL:
         try:
             return cron_bot_chat.annotate(kwargs.get("tool_name"), kwargs.get("result"))
@@ -1839,7 +1840,8 @@ def _transform_tool_result(**kwargs: Any) -> str | None:
                 at_work = work_tool.in_workstream(kwargs.get("session_id"))
             except Exception:  # noqa: BLE001 — told as a chat's, which holds for a workstream too
                 at_work = False
-            return turn_surface.browser_unanswered(kwargs.get("tool_name"), kwargs.get("result"), at_work)
+            return (turn_surface.browser_unanswered(kwargs.get("tool_name"), kwargs.get("result"), at_work)
+                    or turn_surface.press_on_page(kwargs.get("tool_name"), kwargs.get("result")))
         except Exception:  # noqa: BLE001 — a hook must never break the turn
             logger.debug("conduit_push: shared browser note failed", exc_info=True)
             return None
