@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.213.0 (2026-11-30)
+
+### New and improved
+
+- Health sharing takes the rest of Apple Health: symptoms you log, hearing, nutrition, blood glucose and the other data you record, more activity, heart, body, vitals and fitness readings, and reproductive health entries under Cycle tracking. Your agent reads symptoms and the other logged entries with two new kinds of read.
+
 ## 0.212.0 (2026-11-30)
 
 ### New and improved

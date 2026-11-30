@@ -409,7 +409,8 @@ def test_the_tool_answers_from_the_store(home):
     phone.accept(store.register_key(phone.key_request()))
     store.ingest(phone.seal(_batch()))
     overview = _call({"action": "overview"})
-    assert overview["devices"][0]["categories_not_shared"] == ["body", "vitals", "fitness", "mobility", "cycle"]
+    assert overview["devices"][0]["categories_not_shared"] == ["body", "vitals", "fitness", "mobility", "cycle",
+                                                                   "symptoms", "hearing", "nutrition", "other"]
     assert overview["devices"][0]["metrics"]["steps"]["first"] == "2026-10-11"
     daily = _call({"action": "daily", "metrics": ["steps"]})
     assert daily["days"][-1] == {"date": "2026-10-12", "steps": 800.0} and daily["units"] == {"steps": "count"}
@@ -672,6 +673,8 @@ def test_status_lists_the_metrics_this_plugin_keeps(store, phone, tmp_path):
     empty = health.HealthStore(tmp_path / "empty", clock=lambda: NOW)
     assert empty.status()["metrics"] == sorted(health.METRICS)
     assert {"walking_steadiness", "running_power", "basal_energy", "menstrual_flow"} <= set(health.METRICS)
+    # Issue 3577: the logged entries are listed too, so the phone sends them.
+    assert {"headache", "blood_glucose", "dietary_water", "sexual_activity", "stand_hour"} <= set(health.METRICS)
 
 
 def _cycle_day(day, flow, start=None, event_id=None):
@@ -709,3 +712,71 @@ def test_a_cycle_day_the_store_cant_keep_is_left_out(store, phone):
            {**_cycle_day("2026-10-12", "light", event_id="CYCLE-c"), "metric": "workout"}]
     result = store.ingest(phone.seal(_batch(events=bad + [_cycle_day("2026-10-13", "heavy", 1)])))
     assert result["skipped_events"] == 3 and result["events"] == 1
+
+
+def _record(metric, day, value=None, event_id=None, end_day=None, **extra):
+    data = dict(extra)
+    if value is not None:
+        data["value"] = value
+    return {"id": event_id or f"REC-{metric}-{day}", "kind": "record", "metric": metric,
+            "start": f"{day}T09:00:00+02:00", "end": f"{end_day or day}T09:30:00+02:00", "source": "Health",
+            "data": data}
+
+
+def test_symptoms_records_and_new_metrics_land_and_read_back(store, phone):
+    # Issue 3577: the rest of Apple Health, its logged entries as records.
+    batch = _batch(categories=["symptoms", "cycle", "heart", "other", "nutrition"], windows=[
+        {"metric": "blood_glucose", "grain": "day", "unit": "mg/dL",
+         "from": "2026-10-12T00:00:00+02:00", "to": "2026-10-13T00:00:00+02:00",
+         "buckets": [{"start": "2026-10-12T00:00:00+02:00", "end": "2026-10-13T00:00:00+02:00", "avg": 98,
+                      "min": 85, "max": 131}]},
+        {"metric": "dietary_water", "grain": "day", "unit": "mL",
+         "from": "2026-10-12T00:00:00+02:00", "to": "2026-10-13T00:00:00+02:00",
+         "buckets": [{"start": "2026-10-12T00:00:00+02:00", "end": "2026-10-13T00:00:00+02:00", "sum": 1750}]},
+    ], events=[
+        _record("headache", "2026-10-12", "moderate"),
+        _record("appetite_changes", "2026-10-11", "decreased"),
+        _record("fatigue", "2026-10-01", "mild"),
+        _record("pregnancy", "2026-06-01", end_day="2027-02-20"),
+        _record("sexual_activity", "2026-10-11", protection_used=1),
+        _record("high_heart_rate_event", "2026-10-12", threshold=120),
+        _record("stand_hour", "2026-10-12", "stood"),
+    ])
+    result = store.ingest(phone.seal(batch))
+    assert result["windows"] == 2 and result["events"] == 7 and result["skipped_events"] == 0
+    with store.reader() as (db, (device_id, _, _)):
+        assert store.daily(db, device_id, ["blood_glucose", "dietary_water"], "2026-10-12", "2026-10-12") == [
+            {"date": "2026-10-12", "blood_glucose": {"avg": 98.0, "min": 85.0, "max": 131.0},
+             "dietary_water": 1750.0}]
+    def read(args):
+        return tool.voice_handle({"from": "2026-10-10", "to": "2026-10-13", **args}, device_id=DEVICE, store=store,
+                                 today=lambda: date(2026, 10, 13))
+    symptoms = read({"action": "symptoms"})["symptoms"]
+    assert [(entry["type"], entry["value"]) for entry in symptoms] == [
+        ("appetite_changes", "decreased"), ("headache", "moderate")]
+    records = read({"action": "records"})["records"]
+    # The pregnancy began before the range and still shows; stand hours only when asked for.
+    assert [entry["type"] for entry in records] == ["pregnancy", "sexual_activity", "high_heart_rate_event"]
+    assert records[1]["protection_used"] == 1 and records[2]["threshold"] == 120
+    assert [entry["value"] for entry in read({"action": "records", "types": ["stand_hour"]})["records"]] == ["stood"]
+    assert read({"action": "symptoms", "types": ["pregnancy"]})["error"] == "invalid"
+    assert read({"action": "records", "types": ["nope"]})["error"] == "unknown_type"
+    assert "symptoms" in tool._overview(store)["devices"][0]["categories_shared"]
+
+
+def test_a_record_the_store_cant_keep_is_left_out(store, phone):
+    bad = [_record("headache", "2026-10-11", "awful", event_id="R-a"),
+           _record("pregnancy", "2026-10-11", "yes", event_id="R-b"),
+           _record("not_a_type", "2026-10-11", "mild", event_id="R-c"),
+           _record("headache", "2026-10-11", "mild", event_id="R-d", extra_field=1),
+           _record("sexual_activity", "2026-10-11", event_id="R-e", protection_used=2),
+           _record("contraceptive", "2000-01-02", "oral", event_id="R-f", end_day="2026-10-11")]
+    result = store.ingest(phone.seal(_batch(events=bad + [_record("headache", "2026-10-12", "mild")])))
+    assert result["skipped_events"] == 6 and result["events"] == 1
+
+
+def test_a_record_metric_is_never_a_window(store, phone):
+    window = {"metric": "headache", "grain": "day", "unit": "",
+              "from": "2026-10-12T00:00:00+02:00", "to": "2026-10-13T00:00:00+02:00", "buckets": []}
+    with pytest.raises(health.HealthError):
+        store.ingest(phone.seal(_batch(windows=[window])))
