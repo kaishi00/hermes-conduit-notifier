@@ -7,7 +7,8 @@ description: How to read and talk about the Apple Health data Conduit shares (co
 
 Conduit can share the user's Apple Health data with this Hermes profile.
 They chose which categories (activity, heart, sleep, workouts, body, vitals,
-fitness, mobility, cycle) and how far back. The `conduit_health` tool reads it; it can't
+fitness, mobility, cycle, symptoms, hearing, nutrition, other) and how far
+back. The `conduit_health` tool reads it; it can't
 change anything.
 
 ## What it's for
@@ -49,6 +50,10 @@ Read it before answering anything that depends on what exists.
 | "Is my resting heart rate trending up?" | `daily` over a few weeks, `resting_heart_rate` |
 | "Is my walking getting steadier?" | `daily` over a few weeks, the mobility metrics |
 | "When did my last period start?" | `cycle` over the last two months |
+| "Have I had more headaches lately?" | `symptoms` over a few weeks, `types: ["headache"]` |
+| "What was my glucose this morning?" | `hourly` or `daily` with `blood_glucose`; `samples` if detailed readings are on |
+| "How much water did I drink today?" | `daily` with `dietary_water` |
+| "Did my Watch flag anything with my heart?" | `records` with the heart notification types |
 
 Dates are the user's local dates. Activity metrics are totals per day or
 hour; the rest are `avg`, `min` and `max`. Totals come from Apple Health on
@@ -81,6 +86,44 @@ in a pocket; walking steadiness comes about once a week. Running form
 (`running_speed`, `running_stride_length`, `running_ground_contact_time`,
 `running_vertical_oscillation`, `running_power`) comes from runs with a
 Watch. Percentages are 0 to 100.
+
+## Nutrition, hearing and other data
+
+Nutrition is what the user logs, often through a food app: `dietary_energy`
+(kcal), `dietary_water` (mL), `dietary_caffeine`, the macronutrients in g and
+the vitamins and minerals in mg or mcg, as daily totals. A day with nothing
+logged isn't a fast. Hearing is sound levels in dBASPL (environmental and
+headphone audio, and how much AirPods reduced the sound around them). Other
+data covers what the user records, usually by hand or from a device:
+`blood_glucose` (mg/dL), `insulin_delivery` (IU), `inhaler_usage`, `falls`,
+`alcoholic_drinks`, `blood_alcohol`, `uv_exposure`, diving depth and water
+temperature, electrodermal activity and perfusion index. Vitals include
+body temperature, breathing disturbances in sleep and lung function
+(`forced_expiratory_volume_1`, `forced_vital_capacity`, `peak_expiratory_flow`).
+
+## Symptoms and records
+
+`symptoms` lists each symptom the user logged in Apple Health (headache,
+fatigue, nausea and 36 more), with `value`: how severe (`mild`, `moderate`,
+`severe`, `unspecified`, or `not_present` when they logged not having it),
+or for appetite, mood and sleep changes what changed. Filter with `types`.
+
+`records` lists the other entries Apple Health keeps as logged events, by
+`type`: reproductive health (cervical mucus, bleeding during or after
+pregnancy or after menopause, ovulation, pregnancy and progesterone tests, sexual activity with `protection_used`, contraceptives,
+pregnancy, lactation, menopausal state, cycle notifications), the Watch's
+heart notifications (`high_heart_rate_event` and `low_heart_rate_event` with
+the `threshold` that was set, `irregular_heart_rhythm_event`),
+`hypertension_event`, `sleep_apnea_event` (the Watch noticed breathing
+disturbances over a month), `low_cardio_fitness_event`, `walking_steadiness_event`,
+the Watch's loud-noise notifications (`environmental_audio_exposure_event`,
+and `headphone_audio_exposure_event` for a week over the safe headphone
+level, each with the `level` heard in dBASPL), mindful sessions (their length is end minus start), handwashing and
+toothbrushing. Stand hours (`stand_hour`, `stood` or `idle`) come only when
+asked for by type, since there are up to 24 a day. An entry that spans days
+(a pregnancy, a contraceptive) shows in every range it overlaps. As with
+cycle, a symptom or reproductive record is among the most private data the
+user has: bring it up only when they ask or for a use they set up.
 
 ## Cycle
 
