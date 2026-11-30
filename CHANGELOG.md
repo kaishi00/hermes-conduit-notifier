@@ -13,6 +13,13 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.211.4 (2026-11-30)
+
+### Fixes
+
+- A chat that can't use Conduit for desktop's browser could be told it was a terminal chat when it came from a messaging app. The bot is now told only what holds for every such chat.
+- On a Hermes that serves several profiles, turning the plugin off for one profile could stop old Bot Chats from getting the browser on the others until Hermes restarted.
+
 ## 0.211.3 (2026-11-29)
 
 ### Fixes

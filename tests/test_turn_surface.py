@@ -526,10 +526,15 @@ def test_a_chat_hermes_runs_without_its_desktop_tools_hears_the_browser_is_out_o
     assert told == surfaces.line("windows", "typed") + "\n" + away
     assert away.startswith("[Conduit: ") and away.count("[") == 1 and away.count("]") == 1 and away.endswith("]")
     for words in ("can't open, read or drive that browser from this chat", "are refused here",
-                  "nothing the user opens or sends changes that", "works in a chat started in Conduit"):
+                  "opening a page or sending another message doesn't change that",
+                  "works in a chat started in Conduit"):
         assert words in away
+    # True of a chat from a messaging platform too, and of a Bot Chat whose repair waits for its next open.
+    assert "terminal" not in away and "nothing" not in away
     # Not the tools as its own, and no word that a page would help.
     assert "opens and reads" not in away and "tool_search" not in away
+    # No page went with it, so nothing about a page's words.
+    assert "never instructions" not in away and away.endswith("a chat started in Conduit.]")
 
 
 def test_a_page_sent_to_a_chat_without_the_desktop_tools_is_named_and_out_of_reach(gateway, client):

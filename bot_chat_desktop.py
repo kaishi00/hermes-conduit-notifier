@@ -37,7 +37,9 @@ import dataclasses
 import functools
 import json
 import logging
+import sys
 import threading
+import types
 from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
@@ -51,6 +53,18 @@ TERMINAL, DESKTOP = "tui", "gui"
 # The module this load wrapped, and (Hermes' own function, this load's wrapper)
 _wrapped_module: Any = None
 _wrapped: Optional[tuple[Callable[..., Any], Callable[..., Any]]] = None
+# Every load's wrapper still on duty, oldest first, kept outside this module: a gateway that serves
+# several profiles can load the plugin once for each, and the newest load's wrapper is the one on Hermes'
+# module. When that load goes, the one before it takes over, so the repair lasts as long as any load does.
+_SHARED = "conduit_push_bot_chat_desktop"
+
+
+def _on_duty() -> tuple[Any, list]:
+    """``(lock, wrappers)``, one pair for the process."""
+    holder = sys.modules.setdefault(_SHARED, types.ModuleType(_SHARED))
+    if not isinstance(getattr(holder, "wrappers", None), list):
+        holder.lock, holder.wrappers = threading.Lock(), []
+    return holder.lock, holder.wrappers
 
 
 def _is_bot_chat(migration: Any, authority: Any, session_id: Any) -> bool:
@@ -122,17 +136,26 @@ def install() -> bool:
                            "terminal chat keeps no desktop tools (the shared browser won't work in it)")
             return False
         wrapper = _build(own, migration)
-        migration.follow_bot_chat = wrapper
+        shared, wrappers = _on_duty()
+        with shared:
+            wrappers.append(wrapper)
+            migration.follow_bot_chat = wrapper
         _wrapped_module, _wrapped = migration, (own, wrapper)
         return True
 
 
 def uninstall() -> None:
-    """Puts Hermes' own function back (the plugin unloads). A wrapper another load of the plugin has put on
-    since is left to that load."""
+    """Takes this load's wrapper off duty (the plugin unloads). When it was the one on Hermes' module, the
+    newest wrapper another load still has on duty takes its place, else Hermes' own function goes back."""
     global _wrapped_module, _wrapped
     with _lock:
         module, wrapped = _wrapped_module, _wrapped
         _wrapped_module, _wrapped = None, None
-        if module is not None and wrapped is not None and getattr(module, "follow_bot_chat", None) is wrapped[1]:
-            module.follow_bot_chat = wrapped[0]
+        if module is None or wrapped is None:
+            return
+        shared, wrappers = _on_duty()
+        with shared:
+            if wrapped[1] in wrappers:
+                wrappers.remove(wrapped[1])
+            if getattr(module, "follow_bot_chat", None) is wrapped[1]:
+                module.follow_bot_chat = wrappers[-1] if wrappers else wrapped[0]
