@@ -88,6 +88,9 @@ ROUTE_CAPABILITIES = (
     # GET /calls/waiting, POST /calls/waiting/answer, and answer_call on a
     # Watch grant: a call reads and answers what Hermes waits on.
     "hermes-call-answers",
+    # POST /waiting/approval: Approve or Deny on an approval's notification,
+    # for the command it showed (hermes-conduit issue 3548).
+    "approval-push-answers",
     "conduit-settings",
     "conduit-prefs",
     "pulse",

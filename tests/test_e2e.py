@@ -1295,3 +1295,65 @@ def test_the_relays_date_is_read_from_its_answers_and_refusals(relay_clock, monk
     with pytest.raises(client.RelayRejected):
         client.request_json("https://relay/v1/events", method="POST", payload={})
     assert client._relay_clock_ahead == {}
+
+
+# --- An approval's command (hermes-conduit issue 3548) -------------------------
+
+
+def _approval_event(command="rm -rf build", description="Clear the build cache"):
+    events = _load("conduit_push.events", ROOT / "events.py")
+    return {
+        "event_id": "approval:0123456789abcdef",
+        "type": "approval.needed",
+        "plugin_version": "0.5.0",
+        "plugin_capabilities": ["e2e-v1", "approval-push-answers"],
+        "session_id": "sess-1",
+        "profile": "default",
+        "body": description,
+        "decision": events.sanitize_decision(events.approval_decision(
+            session_key="sess-1", description=description, command=command)),
+    }
+
+
+def test_an_approvals_command_travels_sealed_with_its_sha():
+    import hashlib
+
+    keys = _keys()
+    sealed = client.build_outgoing(_approval_event(), _state())
+    assert "rm -rf build" not in json.dumps(sealed)
+    inner = e2e.open_event(sealed, keys, installation_id=INSTALLATION, gateway_id=GATEWAY)
+    assert inner["decision"]["command"] == "rm -rf build"
+    assert inner["decision"]["command_sha"] == hashlib.sha256(b"rm -rf build").hexdigest()
+
+
+def test_a_plaintext_pairing_never_sends_an_approvals_command():
+    state = _state()
+    state.pop("e2e")
+    outgoing = client.build_outgoing(_approval_event(), state)
+    assert outgoing["decision"]["session_key"] == "sess-1"
+    assert "command" not in outgoing["decision"] and "command_sha" not in outgoing["decision"]
+    assert "rm -rf build" not in json.dumps(outgoing)
+
+
+def test_redacting_drops_an_approvals_command_on_a_sealed_pairing_too():
+    keys = _keys()
+    sealed = client.build_outgoing(_approval_event(), _state(redact_content=True, redact_key="k" * 64))
+    inner = e2e.open_event(sealed, keys, installation_id=INSTALLATION, gateway_id=GATEWAY)
+    assert "command" not in inner["decision"] and "command_sha" not in inner["decision"]
+
+
+def test_a_command_too_big_for_the_push_leaves_the_card_without_it(monkeypatch):
+    keys = _keys()
+    event = _approval_event(command=os.urandom(300).hex())
+    without = {**event, "decision": {key: value for key, value in event["decision"].items()
+                                     if key not in ("command", "command_sha")}}
+
+    def size(sealing):
+        return len(e2e.seal_event(sealing, keys, installation_id=INSTALLATION, gateway_id=GATEWAY)["e2e"]["ct"])
+
+    # Room for the card, but not for the command beside it.
+    monkeypatch.setattr(e2e, "MAX_CT_CHARS", (size(without) + size(event)) // 2)
+    sealed = e2e.seal_event(event, keys, installation_id=INSTALLATION, gateway_id=GATEWAY)
+    inner = e2e.open_event(sealed, keys, installation_id=INSTALLATION, gateway_id=GATEWAY)
+    assert inner["decision"]["session_key"] == "sess-1" and inner["decision"]["choices"] == ["once", "deny"]
+    assert "command" not in inner["decision"] and "command_sha" not in inner["decision"]

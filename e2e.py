@@ -309,6 +309,13 @@ def seal_event(
                 "n": b64u(nonce), "ct": ct}
 
     envelope = attempt(inner)
+    if envelope is None and decision is not None and "command" in decision:
+        # An approval's command doesn't fit beside the rest: the card goes
+        # without it, so its notification offers Deny and Review but no
+        # Approve (hermes-conduit issue 3548).
+        inner = {**inner, "decision": {key: value for key, value in decision.items()
+                                       if key not in ("command", "command_sha")}}
+        envelope = attempt(inner)
     if envelope is None and decision is not None:
         # The card doesn't fit one push. Send the banner without it; the
         # relay parks the decision as undeliverable, so the clarify loop falls

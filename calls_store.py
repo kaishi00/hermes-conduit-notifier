@@ -546,7 +546,7 @@ class CallStore:
 
     def note_waiting(self, session_id: str | list[str], kind: str, *, request_id: str = "",
                      questions: Any = None, description: Any = "", command: Any = "",
-                     title: Any = "", room: Any = "", decision: Any = None) -> bool:
+                     title: Any = "", room: Any = "", decision: Any = None, pushed: bool = False) -> bool:
         """Hermes waits on the user in ``session_id`` (or the ids its session
         goes by, the chat titled ``title``): a question batch (``request_id``,
         the clarify loop's own decision id, and ``questions``) or an approval
@@ -557,8 +557,12 @@ class CallStore:
         it (hermes-conduit#2556). Kept for Conduit's "Needs you"
         list always, and so a call about it can read and answer it with no
         chat open while alert calls are on: True only then (the wait is
-        ``followed``). A newer wait of the same kind in the session replaces
-        the older one."""
+        ``followed``). An approval whose notification may answer it
+        (``pushed``: its sealed push carried the command, hermes-conduit
+        issue 3548) keeps its command too, whatever the alert calls, and is
+        True as well: its answer may come from outside the chat
+        (``answer_pushed_approval``). A newer wait of the same kind in the
+        session replaces the older one."""
         if kind not in ALERT_KINDS:
             raise ValueError(f"unknown wait {kind}")
         named = session_id if isinstance(session_id, list) else [session_id]
@@ -576,18 +580,20 @@ class CallStore:
             "command": command if isinstance(command, str) else "",
             "command_sha": hashlib.sha256(command.encode("utf-8")).hexdigest() if isinstance(command, str) and command else "",
             "cut": isinstance(command, str) and len(command) > MAX_WAITING_COMMAND_CHARS,
+            "pushed": bool(pushed) and kind == "approval",
         }, self.clock())
         if entry is None:
             return False
         with self._locked() as state:
             entry["followed"] = bool(state["settings"]["enabled"] and state["settings"]["alerts"])
-            if not entry["followed"]:
-                # Only listed: no call ever reads its command, so none is kept.
+            if not entry["followed"] and not entry.get("pushed"):
+                # Only listed: nothing outside the chat ever answers it, so no
+                # command is kept.
                 entry.update(command="", command_sha="", cut=False)
             kept = [item for item in state["waiting"]
                     if not (item["kind"] == kind and set(item["session_ids"]) & set(ids))]
             state["waiting"] = _capped_waiting([*kept, entry])
-            return entry["followed"]
+            return entry["followed"] or bool(entry.get("pushed"))
 
     def forget_waiting(self, session_id: Any, kind: str | None = None) -> int:
         """The wait ended (answered anywhere, or the turn moved on): how many
@@ -717,14 +723,7 @@ class CallStore:
                     return {"status": "refused",
                             "message": "Hermes didn't say which command it wants to run, so it can only be denied "
                                        "here. The user can approve it in Conduit."}
-                if item["choice"] is not None:
-                    return {"status": "answered", "choice": item["choice"], "answer_id": item["answer_id"]}
-                item["choice"] = picked
-                item["reason"] = _waiting_text(reason, MAX_WAITING_ANSWER_CHARS) if picked == "deny" else ""
-                item["answer_id"] = secrets.token_hex(12)
-                state["delivered"] = [*state["delivered"],
-                                      {"id": item["answer_id"], "state": "sent", "at": self.clock()}][-MAX_DELIVERED:]
-                return {"status": "answered", "choice": picked, "answer_id": item["answer_id"]}
+                return self._answer_approval(state, item, picked, reason)
             if not isinstance(answer, str) or not answer.strip():
                 raise ValueError("answer must be the user's answer")
             open_numbers = [index for index, entry in enumerate(item["questions"]) if entry["answer"] is None]
@@ -755,6 +754,53 @@ class CallStore:
             if following is not None:
                 result["next"] = _public_question(item["questions"][following], following)
             return result
+
+    def _answer_approval(self, state: dict[str, Any], item: dict[str, Any], picked: str,
+                         reason: Any) -> dict[str, Any]:
+        """Records ``picked`` on the approval ``item`` for the agent's process
+        to pass on (``take_approval``); one answered already keeps its first
+        answer. Call with the store locked."""
+        if item["choice"] is not None:
+            return {"status": "answered", "choice": item["choice"], "answer_id": item["answer_id"]}
+        item["choice"] = picked
+        item["reason"] = _waiting_text(reason, MAX_WAITING_ANSWER_CHARS) if picked == "deny" else ""
+        item["answer_id"] = secrets.token_hex(12)
+        state["delivered"] = [*state["delivered"],
+                              {"id": item["answer_id"], "state": "sent", "at": self.clock()}][-MAX_DELIVERED:]
+        return {"status": "answered", "choice": picked, "answer_id": item["answer_id"]}
+
+    def answer_pushed_approval(self, session_id: Any, *, choice: Any, command_sha: Any) -> dict[str, Any]:
+        """Approve or Deny on an approval's notification (hermes-conduit
+        issue 3548): ``choice`` (once or deny) for the approval waiting in
+        ``session_id`` whose command is the one the notification showed,
+        named by ``command_sha``. Approving needs that sha and the wait's own
+        command (never approve what wasn't shown); denying needs neither,
+        but a sha that names another command refuses either way, since the
+        notification was about that one. The agent's process passes it on,
+        as a call's (``approval_delivery`` says whether Hermes took it)."""
+        if not isinstance(session_id, str) or not _session_key(session_id.strip()):
+            raise ValueError("session_id must be a session id")
+        picked = choice.strip().lower() if isinstance(choice, str) else ""
+        if picked not in APPROVAL_CHOICES:
+            raise ValueError("choice must be once or deny")
+        sha = command_sha.strip().lower() if isinstance(command_sha, str) else ""
+        if sha and not re.fullmatch(r"[0-9a-f]{64}", sha):
+            raise ValueError("command_sha must be a sha256")
+        session_id = session_id.strip()
+        with self._locked() as state:
+            now = self.clock()
+            found = [item for item in state["waiting"]
+                     if item["kind"] == "approval" and item.get("pushed") and session_id in item["session_ids"]
+                     and now - item["at"] < FOLLOWED_TTL_S]
+            if not found:
+                return {"status": "not_waiting", "message": "Hermes isn't waiting on an approval in that chat any more."}
+            item = max(found, key=lambda entry: entry["at"])
+            if sha and sha != item["command_sha"]:
+                return {"status": "changed", "message": "Hermes is waiting on another command in that chat now."}
+            if picked == "once" and (not sha or not item["command"] or item["cut"]):
+                return {"status": "refused",
+                        "message": "Only a command the notification showed can be approved from it."}
+            return self._answer_approval(state, item, picked, None)
 
     def answer_in_writing(self, session_id: Any, words: Any, *, asked_before: float | None = None) -> bool:
         """The user's written answer, from outside the chat (the Bot Chat
@@ -1014,10 +1060,11 @@ class CallStore:
     def has_waiting(self, session_id: Any, kind: str) -> bool:
         if not isinstance(session_id, str) or not session_id.strip() or not self.path.exists():
             return False
-        # Followed waits only: an approval's follower, started with alert
-        # calls on, ends once they're off even as unfollowed ones arrive.
+        # Waits answered from outside the chat only: an approval's follower,
+        # started with alert calls on, ends once they're off even as
+        # unfollowed ones arrive, unless their notification may answer them.
         now = self.clock()
-        return any(_calls_wait(item, now) and item["kind"] == kind and session_id.strip() in item["session_ids"]
+        return any(_answered_outside(item, now) and item["kind"] == kind and session_id.strip() in item["session_ids"]
                    for item in self._load()["waiting"])
 
     # --- Presence -----------------------------------------------------------
@@ -1548,13 +1595,20 @@ def _calls_wait(item: dict[str, Any], now: float) -> bool:
     return bool(item["followed"]) and now - item["at"] < FOLLOWED_TTL_S
 
 
+def _answered_outside(item: dict[str, Any], now: float) -> bool:
+    """Whether an answer from outside the chat may come for this wait: a
+    call's (``_calls_wait``) or, for an approval, its notification's
+    (hermes-conduit issue 3548), within a call's age limit."""
+    return bool(item["followed"] or item.get("pushed")) and now - item["at"] < FOLLOWED_TTL_S
+
+
 def _capped_waiting(waiting: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """At most MAX_WAITING, oldest out first, but a wait only listed goes
     before one a call may be answering."""
     over = len(waiting) - MAX_WAITING
     if over <= 0:
         return waiting
-    listed_only = [id(item) for item in waiting if not item["followed"]][:over]
+    listed_only = [id(item) for item in waiting if not item["followed"] and not item.get("pushed")][:over]
     kept = [item for item in waiting if id(item) not in set(listed_only)]
     return kept[-MAX_WAITING:]
 
@@ -1600,6 +1654,8 @@ def _waiting_entry(raw: dict[str, Any], now: float) -> dict[str, Any] | None:
             "command": _waiting_text(raw.get("command"), MAX_WAITING_COMMAND_CHARS),
             "command_sha": sha if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha) else "",
             "cut": raw.get("cut") is True,
+            # Its notification may answer it (issue 3548).
+            "pushed": raw.get("pushed") is True,
             "choice": choice if choice in APPROVAL_CHOICES else None,
             "reason": _waiting_text(raw.get("reason"), MAX_WAITING_ANSWER_CHARS),
             "answer_id": answer_id if choice in APPROVAL_CHOICES else "",

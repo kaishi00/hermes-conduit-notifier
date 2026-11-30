@@ -575,3 +575,46 @@ def test_rings_are_read_from_a_bucket_of_their_own(paired):
     # A computer's polling leaves presence and watches working.
     assert http.put(f"{BASE}/calls/presence", json={"hold_s": 0}).status_code == 200
     assert http.get(f"{BASE}/calls").status_code == 200
+
+
+def test_approve_on_an_approvals_notification_waits_for_hermes_to_take_it(paired):
+    import hashlib
+    import threading
+    import time
+
+    http = _http()
+    store = api.hermes_calls._calls_store().CallStore(paired)
+    sha = hashlib.sha256(b"rm -rf build").hexdigest()
+
+    def hermes_takes(resolved):
+        def follow():
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                answer = store.take_approval("rt-1", keep=True)
+                if answer is not None:
+                    store.settle_approval(answer["answer_id"], resolved)
+                    return
+                time.sleep(0.01)
+        threading.Thread(target=follow, daemon=True).start()
+
+    # Alert calls off: its notification still answers it.
+    store.note_waiting("rt-1", "approval", description="Clear the build cache", command="rm -rf build", pushed=True)
+    hermes_takes(True)
+    response = http.post(f"{BASE}/waiting/approval", json={"session_id": "rt-1", "choice": "once", "command_sha": sha})
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {"ok": True, "status": "answered", "choice": "once"}
+
+    store.note_waiting("rt-1", "approval", description="Clear the build cache", command="rm -rf build", pushed=True)
+    hermes_takes(False)
+    response = http.post(f"{BASE}/waiting/approval", json={"session_id": "rt-1", "choice": "deny"})
+    assert response.json()["status"] == "too_late"
+
+    response = http.post(f"{BASE}/waiting/approval", json={"session_id": "rt-1", "choice": "once", "command_sha": sha})
+    assert response.json() == {"ok": True, "status": "not_waiting",
+                               "message": "Hermes isn't waiting on an approval in that chat any more."}
+
+
+@pytest.mark.parametrize("body", [{"choice": "once"}, {"session_id": "rt-1", "choice": "always"}, []])
+def test_a_malformed_notification_answer_is_refused_by_the_route(paired, body):
+    response = _http().post(f"{BASE}/waiting/approval", json=body)
+    assert response.status_code == 400
