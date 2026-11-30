@@ -425,6 +425,21 @@ def test_a_tapped_choice_is_taken_as_hermes_offered_it(paired):
     assert len(taken["q1"]) == 2000
 
 
+def test_a_tapped_label_the_card_drew_otherwise_picks_its_choice_by_place(paired):
+    """A choice the store keeps differently from the card (a tab the store
+    dropped, a MEDIA tag the card read as its file) is matched through the
+    kept card's choice in the same place, so the picks stay picks."""
+    store = api.hermes_calls._calls_store().CallStore(paired)
+    store.note_waiting("rt-1", "question", request_id="conduit-push-t", questions=[
+        {"qid": "q0", "question": "Which?", "choices": ["unit\ttests", "MEDIA:/tmp/plan.pdf", "ui"], "multi_select": True}])
+    stored = [entry["choices"] for item in store._load()["waiting"] for entry in item["questions"]][0]
+    assert store.keep_waiting_card("conduit-push-t", {
+        "kind": "clarify", "request_id": "conduit-push-t", "question": "Which?",
+        "questions": [{"qid": "q0", "question": "Which?", "choices": ["unit tests", "📎 plan.pdf", "ui"], "multi_select": True}]})
+    _http().post(f"{BASE}/waiting/answer", json={"request_id": "conduit-push-t", "question_id": "q0", "answer": ["unit tests", "📎 plan.pdf"]})
+    assert json.loads(store.take_answers("conduit-push-t")["q0"]) == stored[:2]
+
+
 @pytest.mark.parametrize("body", [
     {"question_id": "q0", "answer": "prod"},
     {"request_id": "conduit-push-d", "answer": "prod"},
