@@ -249,6 +249,12 @@ notes:
     fields the apps read. Hermes re-reads its in-tree catalog once per request and once more per
     adopted install record (about 2.2 s on .52, 2026-11-29); without the functions the route
     answers 501 and the apps read Hermes' route (upstream/test_plugin_catalog.py).
+  background review fence: >-
+    review_notices wraps agent.background_review._run_review_in_thread and, through
+    room_memory.review_snapshot, leaves Pulse's turns out of what Hermes' memory/skill review reads,
+    and stops an automatic review a Pulse ask set off or one in a guarded group room
+    (hermes-conduit#3515, feature map: "Pulse"). A stopped review is released with
+    finish_background_review_run, as Hermes ends a cancelled one; without it the review just isn't run.
   prediction fork lifecycle: >-
     dashboard/api/chats.py uses agent.background_review.release_cache_parity_fork
     when available to attribute prediction usage and release only fork clients
@@ -600,7 +606,7 @@ imports:
   agent.auxiliary_client:
     optional: ["scoped_runtime_main"]
   agent.background_review:
-    optional: ["_digest_history", "_record_review_usage_to_parent", "_snapshot_review_usage", "build_cache_parity_fork"]
+    optional: ["_digest_history", "_record_review_usage_to_parent", "_snapshot_review_usage", "build_cache_parity_fork", "finish_background_review_run"]
   agent.delegation_context:
     optional: ["is_delegated_child_context"]
   agent.memory_manager:
@@ -1014,6 +1020,7 @@ routes:
   - GET /sessions/desktop-views
   - POST /sessions/history-page
   - GET /sessions/kanban-tasks
+  - POST /sessions/last-visible
   - GET /sessions/live-work
   - GET /sessions/reply-speeds
   - POST /sessions/takeover

@@ -9,12 +9,16 @@ Before each background review of a dashboard chat (Conduit's chats, Bot
 Chat and group rooms all are), the plugin reads the setting again from that
 chat's profile and puts it on the agent. Chats on messaging platforms read it
 every turn already and are left alone.
+
+The same wrapper keeps Pulse's turns and guarded group rooms out of the
+review (room_memory.review_snapshot, hermes-conduit#3515).
 """
 
 from __future__ import annotations
 
 import contextlib
 import functools
+import importlib.util
 import logging
 import sys
 import threading
@@ -116,6 +120,69 @@ def _setting_unread() -> None:
         logger.debug("conduit_push: couldn't read the self-improvement updates setting", exc_info=True)
 
 
+# room_memory.py, when this module is loaded on its own (the tests).
+ROOM_MEMORY_MODULE = "conduit_push_room_memory"
+
+
+def _room_memory() -> Any:
+    """room_memory.py: the plugin's own, or loaded by path beside this file
+    when this module was."""
+    try:
+        from . import room_memory
+
+        return room_memory
+    except ImportError:
+        pass
+    module = sys.modules.get(ROOM_MEMORY_MODULE)
+    if module is None:
+        spec = importlib.util.spec_from_file_location(ROOM_MEMORY_MODULE,
+                                                      Path(__file__).resolve().with_name("room_memory.py"))
+        if spec is None or spec.loader is None:
+            raise ImportError("room_memory.py is missing")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[ROOM_MEMORY_MODULE] = module
+        spec.loader.exec_module(module)
+    return module
+
+
+def _fenced(agent: Any, args: tuple, kwargs: dict) -> Optional[tuple[tuple, dict]]:
+    """The review's arguments with Pulse's turns left out of what it reads,
+    or None when it shouldn't run: a Pulse ask set it off, or it's in a
+    guarded group room (room_memory.review_snapshot, hermes-conduit#3515).
+    Anything unexpected runs the review as Hermes called it."""
+    try:
+        if args:
+            messages, rest, in_kwargs = args[0], args[1:], False
+        else:
+            messages, rest, in_kwargs = kwargs.get("messages_snapshot"), (), True
+        found, home = _session_home(agent)
+        if not found or not home:
+            home = _room_memory()._hermes_home()
+        kept = _room_memory().review_snapshot(home, getattr(agent, "session_id", ""), messages,
+                                           explicit=bool(kwargs.get("explicit")))
+        if kept is None:
+            return None
+        if kept is messages:
+            return args, kwargs
+        return ((args, {**kwargs, "messages_snapshot": kept}) if in_kwargs else ((kept, *rest), kwargs))
+    except Exception:  # noqa: BLE001 - never stop a review over the fence
+        logger.debug("conduit_push: couldn't fence the background review", exc_info=True)
+        return args, kwargs
+
+
+def _finish(agent: Any, review_run: Any) -> None:
+    """Releases a review Hermes prepared that the fence stopped, the way
+    Hermes ends one cancelled before it starts."""
+    if review_run is None:
+        return
+    try:
+        from agent.background_review import finish_background_review_run
+
+        finish_background_review_run(agent, review_run)
+    except Exception:  # noqa: BLE001 - an older Hermes has no review run to finish
+        logger.debug("conduit_push: couldn't finish a fenced background review", exc_info=True)
+
+
 def _run_review(original: Callable[..., Any]) -> Callable[..., Any]:
     # Hands on whatever Hermes passes, so a change to the signature upstream
     # can't stop reviews.
@@ -126,7 +193,11 @@ def _run_review(original: Callable[..., Any]) -> Callable[..., Any]:
                 agent.memory_notifications = mode
         except Exception:  # noqa: BLE001 - the review runs with what the agent has
             _setting_unread()
-        return original(agent, *args, **kwargs)
+        fenced = _fenced(agent, args, kwargs)
+        if fenced is None:
+            _finish(agent, kwargs.get("review_run"))
+            return None
+        return original(agent, *fenced[0], **fenced[1])
 
     functools.update_wrapper(run_review_in_thread, original)
     setattr(run_review_in_thread, _GUARD_FLAG, True)

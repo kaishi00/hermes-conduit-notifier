@@ -26,7 +26,7 @@ import sys
 import threading
 import time
 import types
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pytest
 
@@ -1510,6 +1510,27 @@ def test_the_report_context_is_the_recent_real_chats(live, db, tmp_path):
     assert "build → error: exit 1" in context
     assert len(context) <= report.report_room()
     ledger.forget_cache()
+
+
+def test_a_report_after_quiet_days_looks_back_past_them(pulse_store):
+    """notifier#1189: Monday's first report after a quiet weekend reads from
+    Friday's last report, not just Sunday morning on."""
+    pulse_store.set("time_zone", "UTC")
+    monday = datetime(2026, 11, 30, 8, 0, tzinfo=timezone.utc).timestamp()
+    friday_evening = datetime(2026, 11, 27, 20, 0, tzinfo=timezone.utc).timestamp()
+    pulse_store.add_attempt(attempt_id="r:1", item_id="r", attempt=1, kind="report", tag="pr-1", text="x",
+                            session_key=SID)
+    pulse_store.update_attempt("r:1", state=store.DELIVERED)
+    with sqlite3.connect(pulse_store.path) as conn:
+        conn.execute("UPDATE attempts SET created_at=?", (friday_evening,))
+    assert report.window_start(pulse_store, monday) == monday - report.WINDOW_S  # no quiet days: 24 h
+    pulse_store.set("quiet_days", [5, 6])
+    assert report.window_start(pulse_store, monday) == friday_evening
+    assert report.look_back_limit(pulse_store, monday) == monday - 3 * 86400  # Friday 08:00
+    tuesday = monday + 86400  # a day after a weekday: no stretch
+    assert report.look_back_limit(pulse_store, tuesday) == tuesday - report.WINDOW_S
+    pulse_store.set("quiet_days", list(range(7)))  # every day quiet: at most a week more
+    assert report.look_back_limit(pulse_store, monday) == monday - 8 * 86400
 
 
 def test_a_report_looks_back_to_the_last_delivered_one(pulse_store):

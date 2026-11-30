@@ -2806,6 +2806,11 @@ a warning and treats that session as an ordinary chat. A host set to
 `conduit_rooms_only` (Room settings for a shared Hermes, below) guards only
 the rooms Conduit made.
 
+Hermes' own background memory and skill review (the one that runs every few
+turns and may write `MEMORY.md`, `USER.md` or a skill) doesn't run on its own
+in a guarded room either (plugin 0.214.0+, hermes-conduit#3515); a review you
+ask for there yourself still runs.
+
 ## Pulse and memory providers (plugin 0.147.1+)
 
 Pulse's reports, morning briefs, follow-ups and delivery checks are hidden
@@ -2827,6 +2832,12 @@ when it holds the whole text Pulse sent from this profile (its store,
 `conduit-pulse.db`, says), so quoting a Pulse tag doesn't make your message
 Pulse's. If that store can't be read, the turn goes to the provider as
 Hermes sends it.
+
+Hermes' own background memory and skill review gets the same fence (plugin
+0.214.0+, hermes-conduit#3515): a review that a Pulse turn set off doesn't
+run, and any other review reads the chat with Pulse's turns left out, so the
+items of a brief aren't copied into `USER.md` or `MEMORY.md` again and again.
+A review you ask for yourself still reads the whole chat.
 
 ## Long group room threads (plugin 0.77.6+)
 

@@ -32,6 +32,7 @@ MODULES = (
     "context_baseline",
     "chat_tasks",
     "chat_marks",
+    "chat_unread",
     "pairing",
     "notifications",
     "hermes_calls",

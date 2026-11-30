@@ -1,4 +1,5 @@
 """An open chat's self-improvement updates follow the setting as it is now."""
+import importlib
 import importlib.util
 import sys
 import threading
@@ -31,10 +32,14 @@ def hermes(monkeypatch, tmp_path):
     seen = []
     background_review = types.ModuleType("agent.background_review")
 
+    read, finished = [], []
+
     def _run_review_in_thread(agent, messages_snapshot, prompt, task_cfg=None, review_run=None, **kwargs):
         seen.append(agent.memory_notifications)
+        read.append(messages_snapshot)
 
     background_review._run_review_in_thread = _run_review_in_thread
+    background_review.finish_background_review_run = lambda agent, review_run: finished.append(review_run)
     agent_package = types.ModuleType("agent")
     agent_package.background_review = background_review
     monkeypatch.setitem(sys.modules, "agent", agent_package)
@@ -58,7 +63,8 @@ def hermes(monkeypatch, tmp_path):
 
     module = _load()
     assert module.install()
-    yield types.SimpleNamespace(module=module, review=background_review, server=server, launch=launch, seen=seen)
+    yield types.SimpleNamespace(module=module, review=background_review, server=server, launch=launch, seen=seen,
+                                read=read, finished=finished)
     module.uninstall()
 
 
@@ -214,3 +220,43 @@ def test_a_hermes_without_reviews(monkeypatch):
     module = _load("conduit_review_notices_none")
     assert not module.install()
     module.uninstall()
+
+
+class _Sent:
+    ok, status, detail = True, "streaming", ""
+
+
+def _pulse_ask(home):
+    """An ask Pulse sent into its chat from the profile at ``home``."""
+    if "conduit_push" not in sys.modules:
+        package = types.ModuleType("conduit_push")
+        package.__path__ = [str(ROOT)]
+        sys.modules["conduit_push"] = package
+    store = importlib.import_module("conduit_push.pulse_store")
+    delivery = importlib.import_module("conduit_push.pulse_delivery")
+    attempt = delivery.submit(store.PulseStore(Path(home) / store.DB_NAME), lambda chat_id, body: _Sent(),
+                              kind="report", chat_id="sess_pulse",
+                              text=lambda tag: f"Pulse report {tag}.\nWhat Pulse remembers: Eric likes short answers.\n")
+    return attempt["text"]
+
+
+def test_a_review_set_off_by_pulse_does_not_run_and_others_skip_pulses_turns(hermes, tmp_path):
+    """hermes-conduit#3515: Pulse's briefs aren't copied into USER.md, again each day."""
+    home = tmp_path / "profile"
+    home.mkdir()
+    agent = Agent("on")
+    agent.session_id = "sess_pulse"
+    hermes.server._sessions["sid"] = {"agent": agent, "profile_home": str(home)}
+    ask = _pulse_ask(home)
+    pulse = [{"role": "user", "content": ask}, {"role": "assistant", "content": "Three cards."}]
+    mine = [{"role": "user", "content": "remind me about the dentist"}, {"role": "assistant", "content": "Done."}]
+
+    hermes.review._run_review_in_thread(agent, mine + pulse, "prompt", task_cfg={}, review_run="run-1")
+    assert hermes.read == [] and hermes.finished == ["run-1"]
+
+    hermes.review._run_review_in_thread(agent, pulse + mine, "prompt", task_cfg={}, review_run="run-2")
+    assert hermes.read == [mine] and hermes.finished == ["run-1"]
+
+    # /refine runs whatever set it off, without Pulse's turns.
+    hermes.review._run_review_in_thread(agent, mine + pulse, "prompt", task_cfg={}, review_run="run-3", explicit=True)
+    assert hermes.read == [mine, mine]

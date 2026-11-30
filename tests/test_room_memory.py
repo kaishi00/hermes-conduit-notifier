@@ -717,3 +717,33 @@ def test_a_helpers_title_isnt_its_rooms_and_a_desktop_groups_isnt_conduits(guard
     family = _bound(hermes, "sess_family", tmp_path)
     family.sync_all("Mum: dinner at 7", "Furina: noted", session_id="sess_family")
     assert family.saved == [("sync_all", "Mum: dinner at 7", "sess_family")]
+
+
+# Hermes' own background review (hermes-conduit#3515) --------------------------
+
+def test_hermes_review_reads_the_chat_without_pulses_turns(guard, tmp_path):
+    ask = _pulse_sent(tmp_path, REPORT)
+    chat = [{"role": "user", "content": ask}, {"role": "assistant", "content": "Three cards."},
+            {"role": "user", "content": "remind me about the dentist"}, {"role": "assistant", "content": "Done."}]
+
+    # The user's own turn set it off: the review reads the user's turns only.
+    assert guard.review_snapshot(tmp_path, "sess_pulse", chat) == chat[2:]
+    # A Pulse ask set it off: no review, so the brief's items aren't saved again.
+    assert guard.review_snapshot(tmp_path, "sess_pulse", chat[2:] + chat[:2]) is None
+    # Only Pulse's turns: nothing to review either.
+    assert guard.review_snapshot(tmp_path, "sess_pulse", chat[:2]) is None
+    # /refine: the user asked, so it runs, still without Pulse's turns.
+    assert guard.review_snapshot(tmp_path, "sess_pulse", chat[2:] + chat[:2], explicit=True) == chat[2:]
+    # A chat with nothing of Pulse's is handed on as it came.
+    plain = chat[2:]
+    assert guard.review_snapshot(tmp_path, "sess_other", plain) is plain
+
+
+def test_hermes_review_does_not_run_in_a_group_room(guard, tmp_path):
+    """Other people's words in a room aren't saved into USER.md as the owner's."""
+    home = _state_db(tmp_path, [("sess_room", "bot_room", None, None), ("sess_mine", "cli", None, None)])
+    chat = [{"role": "user", "content": "Mona: plan the trip"}, {"role": "assistant", "content": "Sure."}]
+
+    assert guard.review_snapshot(home, "sess_room", chat) is None
+    assert guard.review_snapshot(home, "sess_room", chat, explicit=True) == chat
+    assert guard.review_snapshot(home, "sess_mine", chat) == chat
