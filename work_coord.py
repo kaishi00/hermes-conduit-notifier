@@ -132,17 +132,11 @@ ANSWER_HEAD = ("Work update from Conduit: the user answered what you asked them,
                "or in another of your chats (a call's, said aloud). "
                "This is their own answer, already recorded (no work_propose call is needed):\n{lines}\n")
 ANSWER_TAIL = ("Act on it now: do what they said yes to or picked, and undo what you went ahead with that they "
-               "didn't pick or said no to; one they dismissed asks nothing of you, so leave its work as it is. "
-               "Then tell them in a line what you did, with its link when it has one.")
+               "didn't pick or said no to. Then tell them in a line what you did, with its link when it has one.")
 ANSWER_LINE = "- {id}{about}, approved by the user just now: «{text}»"
 ANSWER_PICKED = "- {id}{about}: the user picked «{choice}» just now. You asked: «{text}»"
 ANSWER_SAID = "- {id}{about}: the user answered «{choice}» just now. You asked: «{text}»"
 ANSWER_DECLINED = "- {id}{about}, declined by the user just now: «{text}»"
-# Dismissed: the user took the question off their list without answering it
-# (issue 3105), which is no answer, so nothing it asked is done or undone.
-ANSWER_DISMISSED = ("- {id}{about}: the user dismissed it just now without answering, so it needs no answer any "
-                    "more. It isn't their yes, no or pick: leave what you already did as it is, and don't ask it "
-                    "again unless something new comes up. You asked: «{text}»")
 # What the user added with an answer given by voice or in another chat.
 ANSWER_WORDS = ". They added: «{note}»."
 # After a work update's lines, in place of "tell the user what came back".
@@ -584,6 +578,14 @@ def _open_questions(store: work_store.Store) -> Optional[list[dict]]:
     return [row for row in rows if row["id"] not in gone]
 
 
+# A question the user dismissed (issue 3105) took it off their list without an
+# answer. The chat that asked isn't woken for it, since it asks nothing of the
+# bot (a wake only drew a reply about the dismissal, araidai 2026-11-30): the
+# Bot Chat reads it here, and any chat asking it again that day is refused.
+DISMISSED_TAIL = ("They took it off their list without answering: it isn't their yes, no or pick, so leave what "
+                  "you did as it is, and don't ask again unless something new came up.")
+
+
 def proposals_lines(store: work_store.Store, ago: Callable[[float], str]) -> list[str]:
     """What the Bot Chat asked the user and hasn't heard back on, and what
     they answered lately, so a later turn doesn't ask the same again."""
@@ -611,6 +613,7 @@ def proposals_lines(store: work_store.Store, ago: Callable[[float], str]) -> lis
             continue
         answer = f" They said: «{_short(row['answer'], 160)}»" if row["answer"] else ""
         tail = ("Act on it if you haven't." if row["status"] in ("approved", "answered")
+                else DISMISSED_TAIL if row["status"] == "dismissed"
                 else "Don't ask again unless something new came up.")
         lines.append(f"- {row['id']}{about}, {row['status']} by the user {ago(row['answered_at'])}: "
                      f"«{text}».{answer} {tail}")
@@ -836,10 +839,11 @@ def answer_given(row: dict, given: str) -> tuple[str, str]:
 # A chat's own questions in its turns, so it records an answer the user gives
 # there, typed or said on a call in it (the Bot Chat has its on its board).
 ASKED_HERE_HEAD = "Your questions in this chat that still wait on the user (work_propose), on their Needs you list:"
-ASKED_HERE_RULE = ("When the user answers one here, typed or said on a call, record it with work_propose "
-                   '{"id": "P1", "answer": ...}: one of its choices, approved or declined for a yes or no, or their '
-                   "own words for one with neither. Then act on it. Don't ask one again unless something new came "
-                   "up, and withdraw one that no longer needs an answer.")
+ASKED_HERE_RULE = ("When the user answers one here, typed or said on a call, or tells you what to do about it, "
+                   'record it in this turn with work_propose {"id": "P1", "answer": ...}: one of its choices, '
+                   "approved or declined for a yes or no, or their own words for one with neither. Then act on "
+                   "it. Until it's recorded or withdrawn it stays on their list. Don't ask one again unless "
+                   "something new came up, and withdraw one that no longer needs an answer.")
 
 
 # Every open question in a spoken turn's note (a call's, CarPlay's, the
@@ -1103,17 +1107,18 @@ def answer_tapped(store: work_store.Store, item: str, answer: str, coordinator: 
         refs = work_store.proposal_refs(done)
         about = f" (about {_listed(refs)})" if refs else ""
         text = _short(done["text"], PROPOSAL_CHARS)
-        if answer == "dismissed":
-            said = ANSWER_DISMISSED.format(id=item, about=about, text=text)
-        elif choice:
+        if choice:
             said = (ANSWER_SAID if free_answer(row) else ANSWER_PICKED).format(id=item, about=about,
                                                                              choice=choice, text=text)
         else:
             said = (ANSWER_LINE if answer == "approved" else ANSWER_DECLINED).format(id=item, about=about, text=text)
         return said + (ANSWER_WORDS.format(note=note) if note else "")
 
-    told = bool(coordinator) and (answer not in ("declined", "dismissed") or bool(row.get("chat"))
-                                  or bool(row.get("going_ahead")))
+    # A dismissal is no answer and asks nothing of the bot, so no chat is
+    # woken for it (araidai 2026-11-30): it's on the Bot Chat's board, and
+    # work_propose refuses asking it again that day.
+    told = bool(coordinator) and answer != "dismissed" and (
+        answer != "declined" or bool(row.get("chat")) or bool(row.get("going_ahead")))
     note = _short(note, PROPOSAL_CHARS)
     kept = (f"{choice}: {note}" if choice else note) if note else choice
     done = store.proposal_answer(item, answer, kept, target=coordinator if told else "",

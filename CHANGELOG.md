@@ -13,6 +13,13 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.214.2 (2026-11-30)
+
+### Fixes
+
+- Dismissing a question a bot asked you woke the bot, which then replied about the dismissal. Dismiss now just takes the question off your list.
+- A bot could leave a question on your list after you answered it by writing in the chat. It's now told to record such an answer in the same turn.
+
 ## 0.214.1 (2026-11-30)
 
 ### Fixes
