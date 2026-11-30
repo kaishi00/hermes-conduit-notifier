@@ -18,6 +18,7 @@ import functools
 import logging
 import sys
 import threading
+import types
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -31,6 +32,36 @@ _lock = threading.Lock()
 _wrapped_module: Any = None
 _wrapped: Optional[tuple[Callable[..., Any], Callable[..., Any]]] = None
 _unread_count = 0
+# Every load's wrapper still on duty, oldest first, kept outside this module, as bot_chat_desktop keeps
+# its own: a gateway that serves several profiles can load the plugin once for each, and the newest load's
+# wrapper is the one on Hermes' module. When that load goes, the one before it takes over, so the live setting
+# lasts as long as any load does (notifier#1175).
+_ON_DUTY = "conduit_push_review_notice_wrappers"
+
+
+def _on_duty() -> tuple[Any, list]:
+    """``(lock, wrappers)``, one pair for the process. ``wrappers`` holds ``(module, wrapper)``, and the
+    holder goes up with both already on it, so two loads on the process's first use share one list."""
+    fresh = types.ModuleType(_ON_DUTY)
+    fresh.lock, fresh.wrappers = threading.Lock(), []
+    holder = sys.modules.setdefault(_ON_DUTY, fresh)
+    if not isinstance(getattr(holder, "wrappers", None), list) or getattr(holder, "lock", None) is None:
+        holder.lock, holder.wrappers = fresh.lock, fresh.wrappers
+    return holder.lock, holder.wrappers
+
+
+def _hand_back(module: Any, attribute: str, wrapped: tuple[Callable[..., Any], Callable[..., Any]]) -> None:
+    """Takes this load's wrapper off duty. When it was the one on Hermes' module, the newest wrapper another
+    load still has on duty for the same module, around the same Hermes function, takes its place, else
+    Hermes' own function goes back."""
+    shared, wrappers = _on_duty()
+    with shared:
+        wrappers[:] = [entry for entry in wrappers if not (isinstance(entry, tuple) and entry[1] is wrapped[1])]
+        if getattr(module, attribute, None) is wrapped[1]:
+            heirs = [wrapper for entry in wrappers if isinstance(entry, tuple)
+                     for owner, wrapper in [entry]
+                     if owner is module and getattr(wrapper, "__wrapped__", None) is wrapped[0]]
+            setattr(module, attribute, heirs[-1] if heirs else wrapped[0])
 
 
 def _mode(display: Any) -> str:
@@ -120,17 +151,20 @@ def install() -> bool:
                            "already open keep the self-improvement updates setting they started with")
             return False
         wrapper = _run_review(own)
-        background_review._run_review_in_thread = wrapper
+        shared, wrappers = _on_duty()
+        with shared:
+            wrappers.append((background_review, wrapper))
+            background_review._run_review_in_thread = wrapper
         _wrapped_module, _wrapped = background_review, (own, wrapper)
         return True
 
 
 def uninstall() -> None:
-    """Puts Hermes' own function back (the plugin unloads). A wrapper another
-    load of the plugin has put on since is left to that load."""
+    """Takes this load's wrapper off duty (the plugin unloads): another load's
+    takes over, else Hermes' own function goes back (`_hand_back`)."""
     global _wrapped_module, _wrapped
     with _lock:
         module, wrapped = _wrapped_module, _wrapped
         _wrapped_module, _wrapped = None, None
-        if module is not None and wrapped is not None and getattr(module, "_run_review_in_thread", None) is wrapped[1]:
-            module._run_review_in_thread = wrapped[0]
+        if module is not None and wrapped is not None:
+            _hand_back(module, "_run_review_in_thread", wrapped)

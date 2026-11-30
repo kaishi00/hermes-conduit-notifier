@@ -54,6 +54,7 @@ def hermes(monkeypatch, tmp_path):
 
     config_effective.load_user_config_effective = load_user_config_effective
     monkeypatch.setitem(sys.modules, "hermes_cli.config_effective", config_effective)
+    monkeypatch.delitem(sys.modules, "conduit_push_review_notice_wrappers", raising=False)
 
     module = _load()
     assert module.install()
@@ -161,6 +162,31 @@ def test_installs_once_and_puts_hermes_own_back(hermes):
     assert second._wrapped[0] is own
     second.uninstall()
     assert hermes.review._run_review_in_thread is own
+
+
+def test_a_later_load_hands_back_to_the_earlier_one(hermes):
+    # notifier#1175: a gateway serving several profiles loads the plugin once for each.
+    earlier = hermes.review._run_review_in_thread
+    second = _load("conduit_review_notices_second")
+    assert second.install()
+    assert hermes.review._run_review_in_thread is not earlier
+    second.uninstall()
+    assert hermes.review._run_review_in_thread is earlier, "the earlier load keeps reading the live setting"
+    _write(hermes.launch, "display:\n  memory_notifications: off\n")
+    agent = Agent("on")
+    hermes.server._sessions["chat"] = {"agent": agent}
+    _run(hermes, agent)
+    assert hermes.seen == ["off"]
+
+
+def test_an_earlier_load_that_goes_first_leaves_the_later_one_on_duty(hermes):
+    second = _load("conduit_review_notices_second")
+    second.install()
+    later = hermes.review._run_review_in_thread
+    hermes.module.uninstall()
+    assert hermes.review._run_review_in_thread is later
+    second.uninstall()
+    assert not getattr(hermes.review._run_review_in_thread, "__conduit_review_notices__", False)
 
 
 def test_a_hermes_without_reviews(monkeypatch):

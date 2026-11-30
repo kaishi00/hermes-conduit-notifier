@@ -56,6 +56,7 @@ def hermes(monkeypatch):
     agent_package.background_review = background_review
     monkeypatch.setitem(sys.modules, "agent", agent_package)
     monkeypatch.setitem(sys.modules, "agent.background_review", background_review)
+    monkeypatch.delitem(sys.modules, "conduit_push_fork_wrappers", raising=False)
     return types.SimpleNamespace(module=background_review, own=build_cache_parity_fork, built=built)
 
 
@@ -106,7 +107,43 @@ def test_a_wrapper_an_earlier_load_left_is_not_wrapped_again(hermes):
     assert second.install()
     assert second._wrapped[0] is hermes.own
     second.uninstall()
+    # The earlier load is still on duty, so its wrapper goes back on (notifier#1175).
+    assert hermes.module.build_cache_parity_fork is first._wrapped[1]
+
+
+def test_a_later_load_hands_back_to_the_earlier_one(hermes):
+    # notifier#1175: a gateway serving several profiles loads the plugin once for each.
+    first, second = _load("conduit_forks_first"), _load("conduit_forks_second")
+    assert first.install()
+    earlier = hermes.module.build_cache_parity_fork
+    assert second.install()
+    assert hermes.module.build_cache_parity_fork is not earlier
+    second.uninstall()
+    assert hermes.module.build_cache_parity_fork is earlier, "the earlier load's marking stays on"
+    first.uninstall()
     assert hermes.module.build_cache_parity_fork is hermes.own
+
+
+def test_an_earlier_load_that_goes_first_leaves_the_later_one_on_duty(hermes):
+    first, second = _load("conduit_forks_first"), _load("conduit_forks_second")
+    first.install()
+    second.install()
+    later = hermes.module.build_cache_parity_fork
+    first.uninstall()
+    assert hermes.module.build_cache_parity_fork is later
+    second.uninstall()
+    assert hermes.module.build_cache_parity_fork is hermes.own
+
+
+def test_a_wrapper_around_a_builder_hermes_replaced_isnt_handed_back(hermes):
+    first, second = _load("conduit_forks_first"), _load("conduit_forks_second")
+    first.install()
+    replaced = lambda *args, **kwargs: (Fork(), {}, False)
+    hermes.module.build_cache_parity_fork = replaced
+    second.install()
+    second.uninstall()
+    assert hermes.module.build_cache_parity_fork is replaced, "not the earlier wrapper, which calls the old builder"
+    first.uninstall()
 
 
 def test_a_hermes_without_the_builder_is_left_alone(monkeypatch):
