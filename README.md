@@ -3045,7 +3045,8 @@ and the dashboard routes under one file lock, so they survive restarts:
 | GET | `/api/plugins/conduit_push/calls/rings?after=&profile=` (0.180+) | | `{ok, rings: [{id, kind, title, reason, session_ids, name, heading, body, at, state, changed}], now, paired}`: the calls the iPhone rang in the last two minutes, for Conduit on a computer to ring too (with no iPhone paired, 0.186+, the calls that ring the computer alone, while it keeps asking; `paired` false then tells it to report a miss itself), and those settled since `after` (the `now` of its last answer): `state` is `ringing`, `answered` (a call started on any device), `declined` or `missed`. Polled, so it has a bucket of its own |
 | GET | `/api/plugins/conduit_push/calls/waiting?session_id=&profile=` (0.70+) | | `{ok, waiting}`: null, `{kind: "question", questions: [{number, question, choices, multi_select, answered, may_leave_blank}]}` (`may_leave_blank` 0.82+) or `{kind: "approval", description, command, command_cut, answered}` |
 | POST | `/api/plugins/conduit_push/calls/waiting/answer?profile=` (0.70+) | `{session_id, answer?, question?, choice?, reason?}` | `{ok, status: "answered", ...}`, `{ok, status: "not_waiting"}`, `{ok, status: "refused", message}`, or for an approval Hermes didn't take (0.70.1+) `{ok, status: "too_late" or "failed" or "unconfirmed", message}` |
-| GET | `/api/plugins/conduit_push/waiting?profile=` (0.131+) | | `{ok, waiting: [{id, kind: "approval" or "question", session_ids, title, summary, questions, at, room?, decision?}], questions?, gateway_id?}`, newest first (`room` 0.150.1+, `decision` 0.177.17+); `questions` (0.189.0+, only when there are any) are the bot's open questions that wait past their turn, each its card (`id`, `refs`, `title`, `text`, `at`, `actions`, `choices`, `recommended`, `going_ahead`, `chat`, `source`) with the chat its row opens (`session_ids`, `chat_title`); `gateway_id` (0.177.31+) is the relay gateway the profile pairs through, for sealing a `decision` card's answer |
+| GET | `/api/plugins/conduit_push/waiting?profile=` (0.131+) | | `{ok, waiting: [{id, kind: "approval" or "question", session_ids, title, summary, questions, at, room?, decision?}], questions?, gateway_id?}`, newest first (`room` 0.150.1+, `decision` 0.177.17+); `questions` (0.189.0+, only when there are any) are the bot's open questions that wait past their turn, each its card (`id`, `refs`, `title`, `text`, `at`, `actions`, `choices`, `recommended`, `going_ahead`, `chat`, `source`) with the chat its row opens (`session_ids`, `chat_title`); `gateway_id` (0.177.31+) is the relay gateway the profile pairs through, for sealing a `decision` card's answer; `card_answers` (0.215.0+) says `/waiting/answer` takes a `decision` card's answer |
+| POST | `/api/plugins/conduit_push/waiting/answer?profile=` (0.215.0+) | `{request_id, question_id, answer}`: a choice, the choices picked (a list), words, or null to leave it blank | `{ok, status: "answered", remaining: [...]}` (the questions still open), `{ok, status: "already_answered", remaining}` or `{ok, status: "not_waiting"}` |
 
 - Every chat Hermes waits on the user in is listed by `/waiting` (0.131+),
   one profile at a time, for Conduit's Needs you list, the counts on its
@@ -3057,8 +3058,12 @@ and the dashboard routes under one file lock, so they survive restarts:
   on screen draws in the chat when Hermes drew none there. Never a
   command, never a workstream's approval (its Work panel answers it; a
   workstream's question is listed, 0.177.17+), and a
-  wait goes once it's answered anywhere or Hermes gave up on it. The list
-  only reads; an approval is answered on its chat's card.
+  wait goes once it's answered anywhere or Hermes gave up on it. An
+  approval is answered on its chat's card. A `decision` card is answered
+  through the relay on a phone, and on a computer, which no notification
+  reaches, one question at a time through `/waiting/answer` (0.215.0+): the
+  clarify loop takes the batch once every question has its answer, as it
+  takes a call's.
 - With alert calls on, what Hermes waits on is kept too (0.70+): a question
   batch's choices, or an approval's description and command (up to 600
   characters). A call answered with no chat open, the Apple Watch's, reads it

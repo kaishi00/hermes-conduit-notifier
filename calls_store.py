@@ -825,8 +825,9 @@ class CallStore:
             picked = [" ".join(text.split()) for text in picked if text.strip()]
 
             def stored(text: str) -> str | None:
-                # The choice as Hermes offered it, whatever spacing the card's label lost.
-                return next((choice for choice in entry["choices"] if " ".join(choice.split()) == text), None)
+                # The choice as Hermes offered it, from the label the card showed: whitespace collapsed
+                # and cut to 80, by this plugin or by the relay (events.card_choice_labels).
+                return next((choice for choice in entry["choices"] if text in _card_labels(choice)), None)
 
             labels = [stored(text) for text in picked]
             if not picked:
@@ -1685,6 +1686,17 @@ def _public_waiting(item: dict[str, Any]) -> dict[str, Any]:
                 "command_cut": item["cut"], "answered": item["choice"] is not None}
     return {"kind": "question",
             "questions": [_public_question(entry, index) for index, entry in enumerate(item["questions"])]}
+
+
+def _card_labels(choice: str) -> set[str]:
+    """The labels a clarify card can show for ``choice``, as
+    events.card_choice_labels has them (this module can't import the plugin
+    package): the whole choice with its whitespace collapsed, and its cut to
+    80 code points or, by the relay, 80 UTF-16 units."""
+    whole = " ".join(choice.split())
+    cut = whole[:80]
+    units = cut.encode("utf-16-le", "surrogatepass")[:160].decode("utf-16-le", "ignore").strip()
+    return {label for label in (whole, cut, units) if label}
 
 
 def map_answer(answer: str, choices: list[str], multi_select: bool) -> tuple[str, list[str]]:

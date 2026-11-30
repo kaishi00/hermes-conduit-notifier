@@ -415,13 +415,13 @@ def test_a_tapped_choice_is_taken_as_hermes_offered_it(paired):
     Hermes offered it, so a multi-select tap stays a pick, not words."""
     store = api.hermes_calls._calls_store().CallStore(paired)
     store.note_waiting("rt-1", "question", request_id="conduit-push-s", questions=[
-        {"qid": "q0", "question": "Which?", "choices": ["unit  tests", "ui"], "multi_select": True},
+        {"qid": "q0", "question": "Which?", "choices": ["unit  tests", "ui", "a" * 120], "multi_select": True},
         {"qid": "q1", "question": "Why?", "choices": [], "multi_select": False}])
     answer = f"{BASE}/waiting/answer"
-    _http().post(answer, json={"request_id": "conduit-push-s", "question_id": "q0", "answer": ["unit tests", "ui"]})
+    _http().post(answer, json={"request_id": "conduit-push-s", "question_id": "q0", "answer": ["unit tests", "a" * 80]})
     _http().post(answer, json={"request_id": "conduit-push-s", "question_id": "q1", "answer": ["x" * 2000, "y" * 2000]})
     taken = store.take_answers("conduit-push-s")
-    assert taken["q0"] == '["unit  tests", "ui"]'
+    assert json.loads(taken["q0"]) == ["unit  tests", "a" * 120], "a label cut to 80 picks the whole choice"
     assert len(taken["q1"]) == 2000
 
 

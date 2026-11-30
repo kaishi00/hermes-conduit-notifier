@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.215.1 (2026-11-30)
+
+### Fixes
+
+- On Conduit for desktop, picking several long choices on a question Hermes asked from another process could reach Hermes as one sentence instead of the choices you picked.
+
 ## 0.215.0 (2026-11-30)
 
 ### New and improved
