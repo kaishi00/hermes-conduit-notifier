@@ -736,6 +736,19 @@ def _handed_count(call: Optional[Dict[str, Any]]) -> int:
     return handed if isinstance(handed, int) and not isinstance(handed, bool) and handed > 0 else 0
 
 
+def _in_flight_upto(call: Optional[Dict[str, Any]]) -> int:
+    """The turns a queued hand-off of the call is still sending, 0 when none
+    is on its way."""
+    handing = (call or {}).get("handing")
+    if not isinstance(handing, dict):
+        return 0
+    upto, at = handing.get("upto"), handing.get("at")
+    if not isinstance(upto, int) or isinstance(upto, bool) or not isinstance(at, (int, float)) \
+            or isinstance(at, bool) or not 0 <= time.time() - at < CALL_HAND_OFF_IN_FLIGHT_S:
+        return 0
+    return max(upto, 0)
+
+
 def call_hand_off_text(lines: list) -> str:
     """The hidden turn: the call's lines, the newest kept when they're long."""
     said = []
@@ -757,6 +770,10 @@ def call_hand_off_text(lines: list) -> str:
 # tried again after these waits; one still not taken is tried again by the
 # call's next save, or Conduit's retry of this one (notifier#1209).
 CALL_HAND_OFF_RETRY_S = (10.0, 30.0)
+# How long a queued hand-off counts as on its way: a save meanwhile (Conduit
+# retrying one whose answer it lost) hands only what comes after it, so the
+# chat never hears the same lines twice. Longer than the retries take.
+CALL_HAND_OFF_IN_FLIGHT_S = 60.0
 
 
 def _hand_off_call(chat_id: str, lines: list) -> bool:
@@ -777,8 +794,26 @@ def _mark_call_handed(call_id: str, upto: int) -> None:
             call = _chat_call(db, call_id)
             if call is None or _handed_count(call) >= upto:
                 return
-            db.set_meta(VOICE_CHAT_CALL_KEY.format(call_id=call_id),
-                        json.dumps({**call, "handed": upto}, separators=(",", ":")))
+            marked = {**call, "handed": upto}
+            if _in_flight_upto(call) <= upto:
+                marked.pop("handing", None)
+            db.set_meta(VOICE_CHAT_CALL_KEY.format(call_id=call_id), json.dumps(marked, separators=(",", ":")))
+        finally:
+            db.close()
+
+
+def _release_call_hand_off(call_id: str, upto: int) -> None:
+    """A hand-off the chat never took is no longer on its way: the call's
+    next save hands its lines again."""
+    with _voice_lock():
+        db = _open_voice_db(_VOICE_WRITE)
+        try:
+            call = _chat_call(db, call_id)
+            handing = (call or {}).get("handing")
+            if call is None or not isinstance(handing, dict) or handing.get("upto") != upto:
+                return
+            db.set_meta(VOICE_CHAT_CALL_KEY.format(call_id=call_id), json.dumps(
+                {k: v for k, v in call.items() if k != "handing"}, separators=(",", ":")))
         finally:
             db.close()
 
@@ -787,7 +822,7 @@ def _call_handed_through(call_id: str, upto: int) -> bool:
     """Whether the chat already took the call's first ``upto`` turns, from
     another save's hand-off."""
     with _voice_lock():
-        db = _open_voice_db(_VOICE_WRITE)
+        db = _open_voice_db(("get_meta",))
         try:
             return _handed_count(_chat_call(db, call_id)) >= upto
         finally:
@@ -808,7 +843,7 @@ def _queue_call_hand_off(profile: Optional[str], hand_off: Dict[str, Any],
                 with core._profile_scope(profile):
                     # A retry stands down once another save's hand-off
                     # carried these lines, so the chat never hears them twice.
-                    if wait and _call_handed_through(hand_off["call_id"], hand_off["upto"]):
+                    if _call_handed_through(hand_off["call_id"], hand_off["upto"]):
                         return
                     if not _hand_off_call(chat_id, lines):
                         continue
@@ -823,6 +858,11 @@ def _queue_call_hand_off(profile: Optional[str], hand_off: Dict[str, Any],
                 logger.warning("Conduit voice: chat %s took its call's words but the call didn't keep that",
                                chat_id, exc_info=True)
             return
+        try:
+            with core._profile_scope(profile):
+                _release_call_hand_off(hand_off["call_id"], hand_off["upto"])
+        except Exception:  # noqa: BLE001 — it lapses after CALL_HAND_OFF_IN_FLIGHT_S anyway
+            logger.warning("Conduit voice: couldn't release chat %s's untaken hand-off", chat_id, exc_info=True)
 
     try:
         threading.Thread(target=run, name="conduit-voice-hand-off", daemon=True).start()
@@ -874,9 +914,15 @@ def _save_chat_call_turns(chat_id: str, call_id: str, engine: str, turns: list,
             # Conduit's retry. With nothing to hand yet, only what the voice
             # passed on itself counts as heard: the call's own lines and a
             # user turn without words wait for the user's next words.
-            hand_off = _unhanded_lines((stored + messages)[handed:]) if placed else []
-            if placed and not hand_off:
+            # A hand-off still on its way covers its lines: only what comes
+            # after them goes now.
+            in_flight = min(_in_flight_upto(call), len(stored))
+            start = max(handed, in_flight)
+            hand_off = _unhanded_lines((stored + messages)[start:]) if placed else []
+            if placed and not hand_off and start == handed:
                 handed += _past_last_hand_off((stored + messages)[handed:])
+            handing = ({"upto": len(stored) + len(messages), "at": time.time()} if hand_off
+                       else (call or {}).get("handing") if in_flight > handed else None)
             if len(stored) + len(messages) > VOICE_MAX_CHAT_CALL_TURNS:
                 raise core.TokenError(413, f"A call kept with a chat holds at most {VOICE_MAX_CHAT_CALL_TURNS} turns")
             if messages or call is not None:
@@ -893,11 +939,13 @@ def _save_chat_call_turns(chat_id: str, call_id: str, engine: str, turns: list,
                         db.set_meta(VOICE_CHAT_CALL_KEY.format(call_id=old), "")
                     if evicted:
                         _unindex_chat_calls(db, lambda entry: entry["call_id"] in evicted)
-            if messages:
+            if messages or (call is not None and hand_off):
                 db.set_meta(VOICE_CHAT_CALL_KEY.format(call_id=call_id), json.dumps(
                     {"chat_id": chat_id, "engine": engine, "turns": stored + messages,
-                     **({"placed": True, "handed": handed} if placed else {})},
+                     **({"placed": True, "handed": handed} if placed else {}),
+                     **({"handing": handing} if placed and handing else {})},
                     separators=(",", ":")))
+            if messages:
                 _index_chat_call(db, call_id, chat_id, engine, stored + messages)
             elif call is not None:
                 # A retry after a failed list write: the turns are stored, so
