@@ -115,6 +115,10 @@ def test_sensitive_narrows_a_bots_own_setting_and_an_update_too(directory):
     papers = directory.add("finn", passport())
     moved = directory.update("finn", papers["id"], {"category": "documents"})
     assert moved["sensitive"] and not directory.can_discover(moved, "vanessa"), "moving it doesn't open it"
+    directory.set_policy("identity", "my_bots")
+    widened = directory.add("finn", passport(title="Old passport"))
+    kept = directory.update("finn", widened["id"], {"category": "identity", "summary": "Expired"})
+    assert directory.can_discover(kept, "vanessa"), "naming the same category keeps the user's widening"
     said_no = directory.add("finn", recipes(title="Shopping", sensitive="false"))
     assert not said_no["sensitive"] and directory.can_discover(said_no, "vanessa"), '"false" is no'
 

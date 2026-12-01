@@ -441,7 +441,8 @@ class Directory:
                         entry["visibility"], entry["bots"] = level, sorted(kept)
             if entry["category"] in SENSITIVE_CATEGORIES:
                 entry["sensitive"] = True
-            moved_out = "category" in cleaned and entry["sensitive"] and entry["visibility"] == "category"
+            moved_out = (row["category"] in SENSITIVE_CATEGORIES and entry["category"] not in SENSITIVE_CATEGORIES
+                         and entry["sensitive"] and entry["visibility"] == "category")
             if by != "user" and (cleaned.get("sensitive") or moved_out):
                 # Marked sensitive by its bot, or a sensitive entry its bot moved to an open category: Private, as
                 # on add. The user's own setting stands until they change it.
