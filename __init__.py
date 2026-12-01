@@ -1852,14 +1852,20 @@ def _transform_tool_result(**kwargs: Any) -> str | None:
             return None
     if kwargs.get("tool_name") in turn_surface.BROWSER_TOOLS:
         try:
+            # A tool an execute_code script calls comes with no session id, only the script's task
+            # (_pre_tool_call): it is that script's chat, whose browser it uses.
             try:
-                at_work = work_tool.in_workstream(kwargs.get("session_id"))
+                session_id = work_tool.code_chat(kwargs.get("session_id"), kwargs.get("turn_id"),
+                                                 kwargs.get("task_id"))[0]
+            except Exception:  # noqa: BLE001 — as the hook named it
+                session_id = kwargs.get("session_id")
+            try:
+                at_work = work_tool.in_workstream(session_id)
             except Exception:  # noqa: BLE001 — told as a chat's, which holds for a workstream too
                 at_work = False
             return (turn_surface.browser_unanswered(kwargs.get("tool_name"), kwargs.get("result"), at_work)
                     or turn_surface.press_on_page(kwargs.get("tool_name"), kwargs.get("result"))
-                    or turn_surface.close_outcome(kwargs.get("tool_name"), kwargs.get("result"),
-                                                  kwargs.get("session_id")))
+                    or turn_surface.close_outcome(kwargs.get("tool_name"), kwargs.get("result"), session_id))
         except Exception:  # noqa: BLE001 — a hook must never break the turn
             logger.debug("conduit_push: shared browser note failed", exc_info=True)
             return None

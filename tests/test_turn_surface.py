@@ -1045,3 +1045,29 @@ def test_the_route_takes_conduits_word_and_the_hook_tells_the_bot(client, closes
     assert told["success"] is False and told["tabs"] == [SUB, POST]
     refused = client.post(f"{BASE}/browser/closed", json={"session_id": "chat", "closed": [], "open": ["ftp://x"]})
     assert refused.status_code == 400 and "open must hold" in refused.json()["detail"]
+
+
+def test_an_outcome_that_comes_after_its_result_gave_up_is_nobodys(closes):
+    # Conduit's word was slow: the result went to the bot unconfirmed, and the outcome landed after. Kept
+    # for the next close of the same words, it would tell the bot's retry what the first close did.
+    surfaces.note_browser_chat("chat")
+    first = json.loads(surfaces.close_outcome("desktop_preview", CLOSED("/comments/a/"), "chat", wait_s=0, clock=lambda: 100.0))
+    assert first["note"] == surfaces.CLOSE_UNCONFIRMED
+    surfaces.record_closed("chat", outcome("/comments/a/", closed=[POST], still=[SUB], matched=1), clock=lambda: 103.0)  # late
+    retry_at = 103.0 + surfaces.CLOSED_BEFORE_S + 4
+    unconfirmed = json.loads(surfaces.close_outcome("desktop_preview", CLOSED("/comments/a/"), "chat", wait_s=0, clock=lambda: retry_at))
+    assert unconfirmed["note"] == surfaces.CLOSE_UNCONFIRMED and unconfirmed["closed"] == "/comments/a/"
+    # The retry's own outcome, landed a moment before its result or after, is taken.
+    surfaces.record_closed("chat", outcome("/comments/a/", still=[SUB]), clock=lambda: retry_at + 5 - 0.2)
+    retry = json.loads(surfaces.close_outcome("desktop_preview", CLOSED("/comments/a/"), "chat", wait_s=0, clock=lambda: retry_at + 5))
+    assert retry["success"] is False and retry["tabs"] == [SUB]
+
+
+def test_a_close_a_script_makes_is_its_chats(closes, monkeypatch):
+    # A tool an execute_code script calls comes with no session id, only the script's task.
+    monkeypatch.setattr(plugin.work_tool, "code_chat",
+                        lambda session_id, turn_id, task_id: ("chat", "t1") if task_id == "task-1" else (session_id, turn_id))
+    surfaces.record_closed("chat", outcome("/comments/zzz/", still=[SUB]))
+    told = json.loads(plugin._transform_tool_result(tool_name="desktop_preview", args={"action": "close"},
+                                                    result=CLOSED("/comments/zzz/"), session_id=None, task_id="task-1"))
+    assert told["success"] is False and told["tabs"] == [SUB]
