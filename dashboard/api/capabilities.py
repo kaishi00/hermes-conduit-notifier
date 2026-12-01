@@ -82,6 +82,10 @@ ROUTE_CAPABILITIES = (
     # GET/POST /chats/done: the chats the user or their agent marked done
     # (chat_marks_store), and the conduit_chat_done tool.
     "chat-done",
+    # GET /directory/holds, POST /directory/holds/remove and /visibility,
+    # GET/POST /directory/policy: the bot directory's Holds list and its
+    # category policy table, and the work_directory tool.
+    "bot-directory",
     # GET/POST /profiles/plugin: whether a bot's profile has this plugin on,
     # and turning it on there (New Bot and Edit Bot, hermes-conduit#2803).
     "bot-plugin",

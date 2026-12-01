@@ -1688,10 +1688,27 @@ question or a small task doesn't start a workstream. Change it in Conduit
     hermes -p <bot> conduit-push work status
 
 - The Bot Chat gets `work_list`, `work_start`, `work_send`, `work_stop`,
-  `work_read`, `work_close`, `work_note`, `work_propose`, `work_ask`, `work_reply` and `work_tell` (behind
+  `work_read`, `work_close`, `work_note`, `work_propose`, `work_ask`, `work_reply`, `work_tell` and
+  `work_directory` (behind
   Hermes' Tool Search). They answer in that bot's canonical Bot Chat, and
   name work by ref (W1, W2 for workstreams, A1, A2 for asks), never by session
   id, so a bot only ever reaches its own work.
+- The bot directory (`work_directory`, plugin 0.219.0+) says which of your
+  bots has, maintains or can get a resource (a document, an account, an
+  inventory, knowledge it keeps), so a bot asks the right teammate instead of
+  you or all of them. It holds metadata only, never contents: a title, a
+  short summary, aliases, a category and where it lives. A bot registers what
+  it holds with `work_directory add` (a workstream with `work_progress`'s
+  `holds`), and `find` searches it with no model call, ranked by whether the
+  owner confirmed the entry lately. Finding an entry grants nothing: the
+  contents still move only through `work_ask`, which can name the entry, and
+  the owner's answer says whether it still holds it. Who may find an entry is
+  set per category: My bots for the usual ones, Private (its owner and you)
+  for identity, health, finance and access; a bot can only narrow that, and
+  you widen it in Conduit (the bot's Holds list, and the category table in
+  Settings). Entries nobody confirms in their check interval (180 days by
+  default) stay findable, marked as needing confirmation, and the owner's
+  Bot Chat note names at most two at a time. Each bot keeps up to 60.
 - In a group room hosted on this Hermes with only its own bots in it, a bot's
   turn can use `work_list`, `work_start`, `work_send`, `work_stop` and
   `work_read` too, so it starts work from the room instead of asking for a

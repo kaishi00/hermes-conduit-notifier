@@ -104,6 +104,8 @@ they run:
                           runs a bot's conduit_user_computer actions
     plugin_catalog        The plugin catalog, built once through Hermes' own
                           functions and kept, with only the fields the apps read
+    directory             The bot directory: each bot's Holds list and the
+                          category policy table (who may discover what)
 
 A module takes what it uses from another by module (``core.TokenError``), never
 by name, so a test that replaces ``plugin_api.core._calls_home`` replaces it

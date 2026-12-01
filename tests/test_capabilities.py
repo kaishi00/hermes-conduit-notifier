@@ -78,6 +78,7 @@ def test_every_capability_names_a_served_route_family():
         "chat-kanban-tasks": "/sessions/kanban-tasks",
         "chat-live-work": "/sessions/live-work",
         "chat-done": "/chats/done",
+        "bot-directory": "/directory/",
         "bot-plugin": "/profiles/plugin",
         "hermes-calls": "/calls",
         "hermes-call-presence": "/calls/presence",
