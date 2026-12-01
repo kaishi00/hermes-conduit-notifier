@@ -1160,7 +1160,9 @@ function notificationFor(event, preferences, gateway = undefined) {
   if (event.e2e) return encryptedNotificationFor(event, preferences, { gatewayId, dashboardId, scopeToken });
   const generic = genericCopy(event.type, profileName(event));
   // What threads and replaces this push on the phone: its slot, else its chat.
-  const threadSeed = event.slot ? `slot:${event.slot}` : event.sessionId;
+  // A chat's pushes thread and replace each other by its first session,
+  // which a compression's continuation names as `chat` (hermes-conduit#3607).
+  const threadSeed = event.slot ? `slot:${event.slot}` : (event.chat ?? event.sessionId);
   // Chat names (#1415) joins the chat's title to the generic one, as
   // Conduit's NotificationCopy.chatNames does, over the generic body: none
   // of Hermes' words, and never the plugin's own title, which may quote a
@@ -1695,6 +1697,9 @@ function validateEvent(body) {
     title: cleanText(body.title, 120),
     body: cleanPoints(body.body, BODY_MAX),
     sessionId: cleanSessionKey(body.session_id),
+    // The chat's first session, when compression moved it on (the plugin's
+    // events.chat_root): routing only, for threading.
+    ...(cleanSessionKey(body.chat) && cleanSessionKey(body.session_id) ? { chat: cleanSessionKey(body.chat) } : {}),
     profile: cleanText(body.profile, 80),
     // The bot's name as Conduit's Bots list shows it, when Hermes gave it one.
     profileName: cleanText(body.profile_name, 64),

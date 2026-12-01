@@ -1096,6 +1096,18 @@ def test_a_slot_threads_a_sealed_push_by_the_slot_and_never_shows_it():
     assert "slot" not in runs[0] and "slot" not in e2e.open_event(runs[0], keys, installation_id=INSTALLATION, gateway_id=GATEWAY)
 
 
+def test_a_compressed_chats_sealed_pushes_thread_by_its_first_session():
+    # hermes-conduit#3607: after a compression the chat's pushes keep its token.
+    keys = _keys()
+    base = {"type": "response.ready", "plugin_version": "0.5.0", "profile": "default", "body": "News."}
+    before = e2e.seal_event({**base, "event_id": "response:1", "session_id": "s0"}, keys,
+                            installation_id=INSTALLATION, gateway_id=GATEWAY)
+    after = e2e.seal_event({**base, "event_id": "response:2", "session_id": "s1", "chat": "s0"}, keys,
+                           installation_id=INSTALLATION, gateway_id=GATEWAY)
+    assert before["e2e"]["tok"] == after["e2e"]["tok"]
+    assert "chat" not in after
+
+
 def test_redaction_keys_a_slot_so_a_guessed_key_cant_be_checked(monkeypatch):
     # #1579: under `redact on` the relay gets the slot keyed with the local
     # secret, still the same for every push in it.

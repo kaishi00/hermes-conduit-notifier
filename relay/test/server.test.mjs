@@ -545,6 +545,15 @@ test('a slot threads and replaces in place of the chat: each run of a job replac
   assert.equal('slot' in validateEvent({ type: 'response.ready', event_id: 'response:bad00000', session_id: 's', slot: 'report' }), false);
 });
 
+test('a compressed chat\'s pushes thread and replace by its first session (hermes-conduit#3607)', () => {
+  const before = notificationFor(validateEvent({ type: 'response.ready', event_id: 'response:cmp00000', session_id: 's0' }), preferences, gatewayA);
+  const after = notificationFor(validateEvent({ type: 'response.ready', event_id: 'response:cmp00001', session_id: 's1', chat: 's0' }), preferences, gatewayA);
+  assert.equal(before.collapseId, after.collapseId);
+  assert.equal(before.payload.aps['thread-id'], after.payload.aps['thread-id']);
+  assert.equal(after.payload.conduit.session_id, 's1', 'a tap opens the chat where it is now');
+  assert.equal('chat' in validateEvent({ type: 'response.ready', event_id: 'response:cmp00002', chat: 's0' }), false);
+});
+
 test('a passive reply makes no sound, whatever the preferences (#1579)', () => {
   const loud = { ...preferences, completion_sound: true };
   const quiet = notificationFor(validateEvent({ type: 'response.ready', event_id: 'response:quiet000', session_id: 's', level: 'passive' }), loud, gatewayA);
