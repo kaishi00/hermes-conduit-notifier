@@ -206,6 +206,12 @@ def test_a_room_reply_too_big_to_seal_whole_or_unsealable_keeps_its_rooms_id():
     assert "room" not in e2e.content_free(_room_reply(room={"id": "bad/id"}))
 
 
+def test_the_short_preview_is_the_body_every_push_had():
+    # A deliberate copy (e2e can't import events): held equal here.
+    from events import BODY_MAX  # noqa: PLC0415
+    assert e2e.SHORT_BODY == BODY_MAX
+
+
 def test_a_long_reply_that_does_not_fit_keeps_the_short_preview():
     # hermes-conduit issue 3607: a reply's push says up to 1000 characters;
     # one that won't seal whole goes with the 500 every push had, not the

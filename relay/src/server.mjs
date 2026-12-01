@@ -1265,6 +1265,10 @@ function notificationFor(event, preferences, gateway = undefined) {
   if (Buffer.byteLength(JSON.stringify(payload)) > MAX_NOTIFICATION_BYTES && [...aps.alert.body].length > SHORT_BODY) {
     aps.alert.body = [...aps.alert.body].slice(0, SHORT_BODY).join('');
   }
+  // Still over (a wide body beside the longest routing): the generic line, never a push APNs refuses.
+  if (Buffer.byteLength(JSON.stringify(payload)) > MAX_NOTIFICATION_BYTES) {
+    aps.alert.body = notificationContext(generic.body, event, namesBot(event.type));
+  }
   // Collapse key: same gateway + session + type collapses (repeat alerts
   // for one conversation replace each other) without ever colliding with
   // another gateway's identical session; ~41 bytes worst case, under the
@@ -1689,7 +1693,7 @@ function validateEvent(body) {
     eventId,
     type: body.type,
     title: cleanText(body.title, 120),
-    body: cleanText(body.body, BODY_MAX),
+    body: cleanPoints(body.body, BODY_MAX),
     sessionId: cleanSessionKey(body.session_id),
     profile: cleanText(body.profile, 80),
     // The bot's name as Conduit's Bots list shows it, when Hermes gave it one.
@@ -1951,6 +1955,12 @@ function validAnswer(value, { blank = false } = {}) {
 
 function cleanText(value, max) {
   return typeof value === 'string' ? value.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max) || undefined : undefined;
+}
+
+// cleanText counted in characters (code points), as the plugin counts a body,
+// so a cut never splits an emoji's surrogate pair.
+function cleanPoints(value, max) {
+  return typeof value === 'string' ? [...value.replace(/[\u0000-\u001f]/g, ' ').trim()].slice(0, max).join('') || undefined : undefined;
 }
 
 function cleanIdentifier(value, max) {

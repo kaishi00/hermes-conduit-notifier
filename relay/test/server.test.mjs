@@ -815,9 +815,17 @@ test("a chat's reply offers Reply outside rooms and says up to 1000 characters, 
   assert.equal(inRoom.aps.category, undefined);
   const long = notificationFor(validateEvent({ ...readyBody, body: 'word '.repeat(400) }), { show_previews: true }, { id: 'gw-1' }).payload;
   assert.equal(long.aps.alert.body.length, 1000);
+  // Counted in characters, as the plugin counts: 1,000 emoji pass whole, then the payload's bound cuts them to 500.
   const wide = notificationFor(validateEvent({ ...readyBody, body: '😀'.repeat(1200) }), { show_previews: true }, { id: 'gw-1' }).payload;
   assert.equal([...wide.aps.alert.body].length, 500);
   assert.ok(Buffer.byteLength(JSON.stringify(wide)) <= 3800);
+  const cjk = notificationFor(validateEvent({ ...readyBody, body: '字'.repeat(1000) }), { show_previews: true }, { id: 'gw-1' }).payload;
+  assert.equal([...cjk.aps.alert.body].length, 1000, 'a 1,000-character CJK reply fits whole');
+  assert.ok(Buffer.byteLength(JSON.stringify(cjk)) <= 3800);
+  // Beside the longest session id the cut body still fits.
+  const key = 'k'.repeat(512);
+  const widest = notificationFor(validateEvent({ ...readyBody, session_id: key, body: '😀'.repeat(1000) }), { show_previews: true }, { id: 'gw-1' }).payload;
+  assert.ok(Buffer.byteLength(JSON.stringify(widest)) <= 3800);
 });
 
 test('call requests have their own preference, on by default', () => {

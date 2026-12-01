@@ -1586,7 +1586,10 @@ start the agent or call a model. A resumed call appends to the same session.
   call passed to Hermes (a line linking `conduit://session/...`), as a hidden
   queued turn: the call's lines since then, newest kept within 6,000
   characters, and only when a user line in them has words. The chat answers
-  `[SILENT]` when nothing needs doing. Without this, what the user said after
+  `[SILENT]` when nothing needs doing. The host keeps how many of the call's
+  turns the chat took, so a hand-off the chat didn't take (it was busy; tried
+  again after 10 and 30 seconds) or a save that failed partway goes with the
+  call's next save or Conduit's retry. Without this, what the user said after
   the last hand-off (or on a voice mode that hands nothing off) never reached
   the chat that placed the call.
 - A call saved as its own session (one not kept with a chat) is archived
