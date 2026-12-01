@@ -2615,6 +2615,22 @@ about sound files, since the answer is heard as well as read (0.156.0+).
   that text for a minute, and the report is dropped when it lands (0.140.1+).
   Conduit tries a discard that didn't go again after 1, 3 and 9 seconds.
   Capability `turn-surface-discard` (0.126.0+).
+- `POST /api/plugins/conduit_push/browser/closed` with
+  `{"session_id": "<runtime session id>", "url": "<what the close named, or
+  empty>", "closed": ["<address>"], "open": ["<address>"], "matched": 1}`
+  answers `{"ok": true}`: what a bot's `desktop_preview` close did in Conduit
+  for desktop's shared browser. Hermes sends a close as an event and answers
+  the bot `{"success": true, "closed": ...}` itself, whatever the app did
+  with it, so a close that fit no tab read as done. Conduit for desktop
+  closes the tab on the address named, or the one tab whose address has
+  those words in it, and sends this; the plugin holds the bot's result up to
+  1.5 seconds for it, then gives the bot the closed tab's address and the
+  addresses still open (`tabs`), or `success: false` with why nothing closed
+  (no tab fits, several do, or none of the open tabs is one the bot opened).
+  With no word from Conduit (an older Conduit for desktop, or the chat isn't
+  on screen there) the result gets a `note` that the close isn't confirmed.
+  Only in a chat whose reports said it has the shared browser. Up to 20
+  addresses each. Capability `browser-closed` (0.218.2+).
 - `prompt.submit` refuses keys Hermes doesn't know, so the value can't ride
   there. With the gateway out of this process (`plugins.isolation: host`, a
   compute host) the route answers `"recorded": false`, and a turn on a chat

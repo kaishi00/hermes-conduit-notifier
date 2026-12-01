@@ -857,6 +857,7 @@ routes:
   - GET /boards/rooms
   - DELETE /boards/taps
   - POST /boards/taps
+  - POST /browser/closed
   - GET /calls
   - PUT /calls
   - POST /calls/outcomes

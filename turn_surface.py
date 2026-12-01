@@ -188,6 +188,33 @@ PRESS_ON_PAGE = ("To press a key on the page itself, with no field or button in 
                  "site's shortcut), " + PRESS_ON_PAGE_MARK + ". A key that types a character is a page shortcut "
                  "there and is refused unless the same call has allow_shortcut: true; add text: "
                  "\"allow_shortcut\" too, which says the same where Hermes drops that field.")
+# Hermes' desktop_preview sends a close as an event, with no answer to wait for, and tells the bot
+# {"success": true, "closed": <what it named>} itself (tools/preview_tool.py), whatever the client did with
+# it. Conduit for desktop closed only a tab on that whole address, so a part of one closed nothing and was
+# answered as done (Eric's bot, 2026-12-01: "exact-match only, and it reports success when it matched
+# nothing. For a tool whose job is 'did that actually happen,' that's the same failure class as the old
+# scroll bug"). Conduit for desktop now tells the plugin what each close did (POST /browser/closed), and the
+# bot's result is held for that for a moment (CLOSED_WAIT_S): the tab's address when one closed, an error
+# when none did. Only in a chat known to have the shared browser; with no word from Conduit (an older
+# Conduit for desktop, or the chat isn't on screen there) the result says it isn't confirmed.
+CLOSE_TOOL = "desktop_preview"
+HERMES_CLOSED_ALL = "all"
+CLOSED_WAIT_S = 1.5
+# How long a close's outcome is kept for the result it belongs to.
+CLOSED_FRESH_S = 15.0
+MAX_CLOSED_ADDRESSES = 20
+MAX_CLOSED_KEPT = 16
+MAX_CLOSED_MATCHED = 10_000
+MAX_CLOSE_ASKED_CHARS = 200
+# Chats known to have the shared browser; the one heard from longest ago goes first.
+MAX_BROWSER_CHATS = 512
+CLOSE_UNCONFIRMED_MARK = "Conduit didn't say what this close did"
+CLOSE_UNCONFIRMED = (CLOSE_UNCONFIRMED_MARK + ", so the tab may still be open: this chat may not be on the "
+                     "user's screen in Conduit for desktop, or their Conduit for desktop may be an older one "
+                     "that closes a tab only by its whole address. Read the page (desktop_preview read lists "
+                     "the open tabs) before saying a tab is closed.")
+CLOSE_TABS = "tabs has the addresses of the open tabs."
+CLOSE_NONE_OPEN = "No tab was closed: none is open."
 # The platform Hermes names for a turn whose chat has its desktop tools (gateway.session_policy SURFACES,
 # tui_gateway's agent factory).
 DESKTOP_PLATFORMS = frozenset({"desktop", "gui"})
@@ -428,6 +455,142 @@ def press_on_page(tool_name: Any, result: Any) -> Optional[str]:
     return json.dumps(answer, ensure_ascii=False)
 
 
+def _closed_store() -> Tuple[Any, dict, "OrderedDict[str, bool]"]:
+    """One for the process: the dashboard's copy of this module takes Conduit's word and the plugin's
+    copy waits for it."""
+    store = sys.__dict__.get(_CLOSED_STORE)
+    if store is None:
+        store = sys.__dict__.setdefault(_CLOSED_STORE, (threading.Condition(), {}, OrderedDict()))
+    return store
+
+
+def has_browser(session_id: Any) -> bool:
+    """Whether ``session_id`` is a chat Conduit for desktop said has the shared browser."""
+    if not isinstance(session_id, str) or not session_id:
+        return False
+    waiting, _outcomes, chats = _closed_store()
+    with waiting:
+        return session_id in chats
+
+
+def note_browser_chat(session_id: Any) -> None:
+    """``session_id`` has the shared browser: Conduit for desktop sent a page of it, or said it's there."""
+    if not isinstance(session_id, str) or not session_id:
+        return
+    waiting, _outcomes, chats = _closed_store()
+    with waiting:
+        chats.pop(session_id, None)
+        chats[session_id] = True
+        while len(chats) > MAX_BROWSER_CHATS:
+            chats.popitem(last=False)
+
+
+def _addresses(value: Any, name: str) -> list:
+    if not isinstance(value, list) or len(value) > MAX_CLOSED_ADDRESSES:
+        raise ValueError(f"{name} must be a list of at most {MAX_CLOSED_ADDRESSES} addresses")
+    for url in value:
+        if (not isinstance(url, str) or not re.fullmatch(r"https?://\S+", url, re.IGNORECASE)
+                or len(url) > MAX_BROWSER_URL_CHARS):
+            raise ValueError(f"{name} must hold http or https addresses")
+    return list(value)
+
+
+def parse_closed(body: Any) -> Tuple[str, dict]:
+    """A route's body as what a bot's close did: the chat, and ``url`` (what the close named, empty for
+    none), ``closed`` (the addresses of the tabs that went), ``open`` (those still there) and ``matched``
+    (how many tabs what it named fits). Raises ValueError, with what's wrong, for anything else."""
+    if not isinstance(body, dict):
+        raise ValueError("body must be an object")
+    session_id = body.get("session_id")
+    if not isinstance(session_id, str) or not session_id.strip() or len(session_id) > MAX_SESSION_ID_CHARS:
+        raise ValueError("session_id must be a chat's runtime session id")
+    url = body.get("url", "")
+    if not isinstance(url, str) or len(url) > MAX_BROWSER_URL_CHARS:
+        raise ValueError("url must be what the close named, or empty")
+    matched = body.get("matched", 0)
+    if isinstance(matched, bool) or not isinstance(matched, int) or not 0 <= matched <= MAX_CLOSED_MATCHED:
+        raise ValueError("matched must be how many tabs the close's words fit")
+    return session_id.strip(), {"url": url.strip(), "closed": _addresses(body.get("closed"), "closed"),
+                                "open": _addresses(body.get("open"), "open"), "matched": matched}
+
+
+def record_closed(session_id: str, outcome: dict, clock: Callable[[], float] = time.monotonic) -> None:
+    """Keeps what a close did for the result that waits for it, and wakes it."""
+    waiting, outcomes, _chats = _closed_store()
+    now = clock()
+    with waiting:
+        kept = [entry for entry in outcomes.pop(session_id, []) if 0 <= now - entry[0] <= CLOSED_FRESH_S]
+        kept.append((now, dict(outcome)))
+        outcomes[session_id] = kept[-MAX_CLOSED_KEPT:]
+        while len(outcomes) > MAX_BROWSER_CHATS:
+            outcomes.pop(next(iter(outcomes)))
+        waiting.notify_all()
+    note_browser_chat(session_id)
+
+
+def _take_closed(session_id: str, asked: str, wait_s: float, clock: Callable[[], float]) -> Optional[dict]:
+    """The oldest outcome kept for a close of ``asked`` in ``session_id``, waiting up to ``wait_s`` for it."""
+    waiting, outcomes, _chats = _closed_store()
+    names = ("", HERMES_CLOSED_ALL) if asked in ("", HERMES_CLOSED_ALL) else (asked,)
+    until = time.monotonic() + max(0.0, wait_s)
+    with waiting:
+        while True:
+            now = clock()
+            kept = outcomes.get(session_id, [])
+            for index, (at, outcome) in enumerate(kept):
+                if outcome.get("url") in names and 0 <= now - at <= CLOSED_FRESH_S:
+                    del kept[index]
+                    return outcome
+            left = until - time.monotonic()
+            if left <= 0:
+                return None
+            waiting.wait(left)
+
+
+def _quoted(words: str) -> str:
+    """What the bot named, short and with nothing that would end its quotes."""
+    return _UNSAFE_IN_LINE.sub(" ", words)[:MAX_CLOSE_ASKED_CHARS]
+
+
+def close_outcome(tool_name: Any, result: Any, session_id: Any, wait_s: float = CLOSED_WAIT_S,
+                  clock: Callable[[], float] = time.monotonic) -> Optional[str]:
+    """Hermes' result for a desktop_preview close, as what Conduit for desktop did with it: the address of
+    the tab that closed, or an error when none did, with the addresses still open. With no word from
+    Conduit within ``wait_s`` it says it isn't confirmed. None for any other result, and for a chat not
+    known to have the shared browser (Hermes' own app closes its own pane), which stays as it is."""
+    if tool_name != CLOSE_TOOL or not isinstance(result, str) or CLOSE_UNCONFIRMED_MARK in result:
+        return None
+    try:
+        answer = json.loads(result)
+    except ValueError:
+        return None
+    if not isinstance(answer, dict) or answer.get("success") is not True or not isinstance(answer.get("closed"), str):
+        return None
+    if not has_browser(session_id):
+        return None
+    asked = answer["closed"].strip()
+    outcome = _take_closed(session_id, asked, wait_s, clock)
+    if outcome is None:
+        answer["note"] = CLOSE_UNCONFIRMED
+        return json.dumps(answer, ensure_ascii=False)
+    closed, still, matched = outcome["closed"], outcome["open"], outcome["matched"]
+    if closed:
+        return json.dumps({**answer, "closed": closed[0] if len(closed) == 1 else closed, "tabs": still},
+                          ensure_ascii=False)
+    if not still:
+        error = CLOSE_NONE_OPEN
+    elif not outcome["url"]:
+        error = ("No tab was closed: a close that names no address closes the tabs you opened, and you opened "
+                 f"none of the open ones. To close one of those, name its address. {CLOSE_TABS}")
+    elif matched > 1:
+        error = (f'No tab was closed: {matched} open tabs have "{_quoted(outcome["url"])}" in their address. '
+                 f"Name the one you mean by its whole address. {CLOSE_TABS}")
+    else:
+        error = (f'No tab was closed: no open tab is on "{_quoted(outcome["url"])}" or has it in its address. '
+                 f"{CLOSE_TABS}")
+    return json.dumps({"success": False, "error": error, "tabs": still}, ensure_ascii=False)
+
+
 def desktop_chat(platform: Any) -> bool:
     """Whether Hermes runs a turn of this platform with its desktop tools, the shared browser's among them.
     A turn Hermes names no platform for is taken to, as before the platform was read."""
@@ -498,6 +661,8 @@ def record(session: dict, report: Report, clock: Callable[[], float] = time.mono
         pages[report.text_sha256] = dict(report.browser)
     elif report.shared_browser:
         pages[report.text_sha256] = {}
+    if report.browser or report.shared_browser:
+        note_browser_chat(report.session_id)
     # One assignment each, the reports first: a turn that reads between the two takes its report
     # without its page, never a page whose report it can't find (which would lose the report's line too).
     session[KEY] = kept
@@ -559,6 +724,8 @@ def line(surface: str, entry: Optional[str] = None, heard: bool = False) -> str:
 # kept on ``sys`` so the dashboard's copy of this module (loaded from its
 # file) and the plugin's share them.
 _AUTHORITY_STORE = "_conduit_turn_surface_authority"
+# What Conduit for desktop said each close of a tab did, and the chats known to have the shared browser.
+_CLOSED_STORE = "_conduit_browser_closed"
 # Chats with reports kept at once; the one reported to longest ago goes first.
 MAX_AUTHORITY_CHATS = 256
 
