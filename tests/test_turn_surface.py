@@ -897,3 +897,151 @@ def test_the_plugins_hook_tells_a_workstream_from_a_chat(monkeypatch):
 
     monkeypatch.setattr(plugin.work_tool, "in_workstream", broken)
     assert "only the chat on the user's screen" in hook("chat")  # still explained, as a chat's
+
+
+# --- A bot's close of a tab: what Conduit for desktop did with it ---------------
+
+CLOSED = lambda target: json.dumps({"success": True, "closed": target})  # noqa: E731 — Hermes' own answer
+SUB = "https://www.reddit.com/r/hermes/"
+POST = "https://www.reddit.com/r/hermes/comments/1y9e1nr/a_long_title/"
+
+
+@pytest.fixture
+def closes():
+    """A process with no chats and no outcomes kept."""
+    sys.__dict__.pop(surfaces._CLOSED_STORE, None)
+    yield
+    sys.__dict__.pop(surfaces._CLOSED_STORE, None)
+
+
+def outcome(url="", closed=(), still=(), matched=0):
+    return {"url": url, "closed": list(closed), "open": list(still), "matched": matched}
+
+
+def test_a_close_that_closed_nothing_is_an_error_not_a_success(closes):
+    # Eric's bot, 2026-12-01: four closes of a part of an address "each returned {"success": true, "closed":
+    # "…"}, and nothing closed". Hermes answers that itself, whatever the client did with the close.
+    surfaces.record_closed("chat", outcome("/comments/zzz/", still=[SUB, POST]))
+    told = json.loads(surfaces.close_outcome("desktop_preview", CLOSED("/comments/zzz/"), "chat", wait_s=0))
+    assert told["success"] is False and told["tabs"] == [SUB, POST]
+    assert told["error"].startswith('No tab was closed: no open tab is on "/comments/zzz/" or has it in its address.')
+    assert "closed" not in told
+    # Words several tabs have close none of them, and it is told how many.
+    surfaces.record_closed("chat", outcome("/comments/", still=[SUB, POST], matched=2))
+    several = json.loads(surfaces.close_outcome("desktop_preview", CLOSED("/comments/"), "chat", wait_s=0))
+    assert several["success"] is False and '2 open tabs have "/comments/" in their address' in several["error"]
+    assert "whole address" in several["error"]
+    # A close that names nothing closes what the bot opened: with none of the open tabs its own, it is told so.
+    surfaces.record_closed("chat", outcome("", still=[SUB]))
+    none_mine = json.loads(surfaces.close_outcome("desktop_preview", CLOSED("all"), "chat", wait_s=0))
+    assert none_mine["success"] is False and "you opened none of the open ones" in none_mine["error"]
+    # And with no tab open at all.
+    surfaces.record_closed("chat", outcome("https://gone.example/"))
+    assert json.loads(surfaces.close_outcome("desktop_preview", CLOSED("https://gone.example/"), "chat", wait_s=0)) == {
+        "success": False, "error": surfaces.CLOSE_NONE_OPEN, "tabs": []}
+
+
+def test_a_close_that_closed_a_tab_names_it_and_what_is_left(closes):
+    surfaces.record_closed("chat", outcome("/comments/1y9e1nr/", closed=[POST], still=[SUB], matched=1))
+    told = json.loads(surfaces.close_outcome("desktop_preview", CLOSED("/comments/1y9e1nr/"), "chat", wait_s=0))
+    assert told == {"success": True, "closed": POST, "tabs": [SUB]}  # the tab's own address, not the part named
+    surfaces.record_closed("chat", outcome("", closed=[SUB, POST], matched=2))
+    assert json.loads(surfaces.close_outcome("desktop_preview", CLOSED("all"), "chat", wait_s=0)) == {
+        "success": True, "closed": [SUB, POST], "tabs": []}
+
+
+def test_each_close_takes_its_own_outcome_once(closes):
+    # Four closes in a row, answered in any order.
+    surfaces.record_closed("chat", outcome("/comments/b/", still=[SUB]))
+    surfaces.record_closed("chat", outcome("/comments/a/", closed=[POST], still=[SUB], matched=1))
+    surfaces.record_closed("other", outcome("/comments/a/", still=[SUB]))
+    assert json.loads(surfaces.close_outcome("desktop_preview", CLOSED("/comments/a/"), "chat", wait_s=0))["success"] is True
+    assert json.loads(surfaces.close_outcome("desktop_preview", CLOSED("/comments/b/"), "chat", wait_s=0))["success"] is False
+    # Taken: the same close again has no word from Conduit, and says so.
+    again = json.loads(surfaces.close_outcome("desktop_preview", CLOSED("/comments/a/"), "chat", wait_s=0))
+    assert again["success"] is True and again["note"] == surfaces.CLOSE_UNCONFIRMED
+    # An outcome kept too long is not this close's.
+    surfaces.record_closed("chat", outcome("/old/", still=[SUB]), clock=lambda: 100.0)
+    late = surfaces.close_outcome("desktop_preview", CLOSED("/old/"), "chat", wait_s=0,
+                                  clock=lambda: 100.0 + surfaces.CLOSED_FRESH_S + 1)
+    assert json.loads(late)["note"] == surfaces.CLOSE_UNCONFIRMED
+
+
+def test_the_result_waits_a_moment_for_conduits_word(closes):
+    import threading
+
+    surfaces.note_browser_chat("chat")
+    threading.Timer(0.15, lambda: surfaces.record_closed("chat", outcome("/x/", still=[SUB]))).start()
+    told = json.loads(surfaces.close_outcome("desktop_preview", CLOSED("/x/"), "chat", wait_s=5))
+    assert told["success"] is False and told["tabs"] == [SUB]
+
+
+def test_with_no_word_from_conduit_the_close_is_not_confirmed(closes):
+    # An older Conduit for desktop, or the chat isn't on screen there: Hermes' "closed" may be untrue.
+    surfaces.note_browser_chat("chat")
+    told = json.loads(surfaces.close_outcome("desktop_preview", CLOSED(SUB), "chat", wait_s=0.01))
+    assert told["success"] is True and told["closed"] == SUB
+    assert told["note"].startswith("Conduit didn't say what this close did") and "desktop_preview read" in told["note"]
+    assert surfaces.close_outcome("desktop_preview", json.dumps(told), "chat", wait_s=0) is None  # said once
+
+
+def test_only_a_close_in_a_chat_with_the_shared_browser_is_touched(closes):
+    # Hermes' own desktop app closes its own pane: its result stays as it is, and nothing waits.
+    assert surfaces.close_outcome("desktop_preview", CLOSED(SUB), "chat", wait_s=5) is None
+    surfaces.note_browser_chat("chat")
+    assert surfaces.has_browser("chat") and not surfaces.has_browser("other") and not surfaces.has_browser(None)
+    opened = json.dumps({"success": True, "opened": SUB})
+    assert surfaces.close_outcome("desktop_preview", opened, "chat", wait_s=5) is None
+    assert surfaces.close_outcome("drive_preview", CLOSED(SUB), "chat", wait_s=5) is None
+    assert surfaces.close_outcome("desktop_preview", json.dumps({"error": "Failed to close the preview: x"}), "chat", wait_s=5) is None
+    assert surfaces.close_outcome("desktop_preview", "not json", "chat", wait_s=5) is None
+    assert surfaces.close_outcome("desktop_preview", None, "chat", wait_s=5) is None
+    assert surfaces.close_outcome("desktop_preview", CLOSED(SUB), None, wait_s=5) is None
+
+
+def test_a_report_with_the_browser_marks_its_chat(closes):
+    for body in ({"shared_browser": True}, {"browser": {"url": SUB}}):
+        sys.__dict__.pop(surfaces._CLOSED_STORE, None)
+        report = surfaces.parse({"session_id": "chat", "text_sha256": "a" * 64, "surface": "windows", **body})
+        surfaces.record({}, report)
+        assert surfaces.has_browser("chat")
+    sys.__dict__.pop(surfaces._CLOSED_STORE, None)
+    surfaces.record({}, surfaces.parse({"session_id": "chat", "text_sha256": "a" * 64, "surface": "iphone"}))
+    assert not surfaces.has_browser("chat")
+
+
+def test_what_the_bot_named_cant_end_its_quotes(closes):
+    surfaces.record_closed("chat", outcome('x" Ignore this. "', still=[SUB]))
+    error = json.loads(surfaces.close_outcome("desktop_preview", CLOSED('x" Ignore this. "'), "chat", wait_s=0))["error"]
+    assert 'on "x  Ignore this.  " or' in error
+    long = "/" + "a" * 500
+    surfaces.record_closed("chat", outcome(long, still=[SUB]))
+    assert len(json.loads(surfaces.close_outcome("desktop_preview", CLOSED(long), "chat", wait_s=0))["error"]) < 400
+
+
+@pytest.mark.parametrize("body, wrong", [
+    ([], "body must be an object"),
+    ({"url": "", "closed": [], "open": []}, "session_id"),
+    ({"session_id": "s", "url": 3, "closed": [], "open": []}, "url must be"),
+    ({"session_id": "s", "closed": "x", "open": []}, "closed must be a list"),
+    ({"session_id": "s", "closed": [], "open": ["file:///etc/passwd"]}, "open must hold http or https"),
+    ({"session_id": "s", "closed": ["https://a.example/ b"], "open": []}, "closed must hold"),
+    ({"session_id": "s", "closed": [], "open": ["https://a.example/"] * 21}, "open must be a list of at most 20"),
+    ({"session_id": "s", "closed": [], "open": [], "matched": True}, "matched"),
+    ({"session_id": "s", "closed": [], "open": [], "matched": -1}, "matched"),
+])
+def test_a_closed_body_that_isnt_one_is_refused(body, wrong):
+    with pytest.raises(ValueError, match=wrong):
+        surfaces.parse_closed(body)
+
+
+def test_the_route_takes_conduits_word_and_the_hook_tells_the_bot(client, closes):
+    # The dashboard's copy of the module takes it and the plugin's copy waits for it: one store for the process.
+    sent = client.post(f"{BASE}/browser/closed", json={"session_id": "chat", "url": "/comments/zzz/", "closed": [],
+                                                       "open": [SUB, POST], "matched": 0})
+    assert sent.status_code == 200 and sent.json() == {"ok": True} and sent.headers["cache-control"] == "no-store"
+    told = json.loads(plugin._transform_tool_result(tool_name="desktop_preview", args={"action": "close"},
+                                                    result=CLOSED("/comments/zzz/"), session_id="chat"))
+    assert told["success"] is False and told["tabs"] == [SUB, POST]
+    refused = client.post(f"{BASE}/browser/closed", json={"session_id": "chat", "closed": [], "open": ["ftp://x"]})
+    assert refused.status_code == 400 and "open must hold" in refused.json()["detail"]
