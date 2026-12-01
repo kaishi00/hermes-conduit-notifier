@@ -28,12 +28,26 @@ def holder(name: str) -> tuple[Any, list]:
     fresh = types.ModuleType(name)
     fresh.lock, fresh.wrappers = threading.Lock(), []
     held = sys.modules.setdefault(name, fresh)
-    # An older load's holder may lack one of the pair: add what's missing, keeping wrappers already on duty.
-    if not isinstance(getattr(held, "wrappers", None), list):
-        held.wrappers = fresh.wrappers
-    if getattr(held, "lock", None) is None:
-        held.lock = fresh.lock
-    return held.lock, held.wrappers
+    if held is fresh or (isinstance(getattr(held, "wrappers", None), list) and getattr(held, "lock", None) is not None):
+        return held.lock, held.wrappers
+    # An older load's holder may lack one of the pair: add what's missing, keeping wrappers already on duty, under
+    # one lock for the process, so two loads arming it at once get the same lock and list.
+    with _arming_lock():
+        if not isinstance(getattr(held, "wrappers", None), list):
+            held.wrappers = fresh.wrappers
+        if getattr(held, "lock", None) is None:
+            held.lock = fresh.lock
+        return held.lock, held.wrappers
+
+
+_ARMING = "conduit_push_on_duty_arming"
+
+
+def _arming_lock() -> Any:
+    """The process's one lock for arming an older load's holder, put up in one step like a holder."""
+    fresh = types.ModuleType(_ARMING)
+    fresh.lock = threading.Lock()
+    return sys.modules.setdefault(_ARMING, fresh).lock
 
 
 def put_on(name: str, owner: Any, attribute: str, wrapper: Callable[..., Any]) -> None:

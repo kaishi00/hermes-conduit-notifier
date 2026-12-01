@@ -109,6 +109,25 @@ def test_a_holder_without_its_lock_keeps_the_wrappers_on_duty():
     assert wrappers == held and lock is not None
 
 
+
+def test_loads_arming_an_older_holder_at_once_share_its_lock_and_list():
+    import threading
+
+    held = types.ModuleType(NAME)  # an older load's holder, with neither
+    sys.modules[NAME] = held
+    start, got = threading.Barrier(8), []
+
+    def arm():
+        start.wait()
+        got.append(on_duty.holder(NAME))
+
+    threads = [threading.Thread(target=arm) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len({id(lock) for lock, _ in got}) == 1 and len({id(wrappers) for _, wrappers in got}) == 1
+
 # memory_scan keeps a count of loaded copies instead, and restores Hermes' own only when the last one goes.
 COUNTED = {"memory_scan.py"}
 

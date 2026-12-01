@@ -13,11 +13,17 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.218.2 (2026-12-01)
+## 0.218.3 (2026-12-01)
 
 ### Fixes
 
 - On a gateway that serves several profiles, turning the plugin off for one profile, or updating it, quietly took nine of the plugin's fixes away from every other profile until the gateway restarted: group rooms stalled or spun, cron reports started bot turns, recovered cron runs kept failing and hidden turns were lost to compaction. Every profile still using the plugin now keeps them.
+
+## 0.218.2 (2026-12-01)
+
+### Fixes
+
+- In Conduit for desktop's shared browser, when your bot closed a tab by part of its address, nothing closed and the bot was still told it had. The bot is now told which tab closed, or that none did and which are open. Needs the next Conduit for desktop update too.
 
 ## 0.218.1 (2026-12-01)
 
