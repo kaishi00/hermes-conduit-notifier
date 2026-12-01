@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.218.3 (2026-12-01)
+
+### Fixes
+
+- In Conduit for desktop's shared browser, a tab your bot closed from a script was still answered as closed when nothing closed, and a slow report from Conduit could be taken for the next close's answer.
+
 ## 0.218.2 (2026-12-01)
 
 ### Fixes

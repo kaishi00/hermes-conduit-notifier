@@ -202,6 +202,10 @@ HERMES_CLOSED_ALL = "all"
 CLOSED_WAIT_S = 1.5
 # How long a close's outcome is kept for the result it belongs to.
 CLOSED_FRESH_S = 15.0
+# How long before its result an outcome may have landed and still be that close's. Hermes sends the close
+# and hands over its result within moments, so an outcome older than this is an earlier close's that came
+# after its own result stopped waiting: taken, it would tell a retry of the same words what the first did.
+CLOSED_BEFORE_S = 1.0
 MAX_CLOSED_ADDRESSES = 20
 MAX_CLOSED_KEPT = 16
 MAX_CLOSED_MATCHED = 10_000
@@ -529,16 +533,18 @@ def record_closed(session_id: str, outcome: dict, clock: Callable[[], float] = t
 
 
 def _take_closed(session_id: str, asked: str, wait_s: float, clock: Callable[[], float]) -> Optional[dict]:
-    """The oldest outcome kept for a close of ``asked`` in ``session_id``, waiting up to ``wait_s`` for it."""
+    """The oldest outcome kept for this close of ``asked`` in ``session_id``, one that landed no longer
+    than ``CLOSED_BEFORE_S`` before now, waiting up to ``wait_s`` for it."""
     waiting, outcomes, _chats = _closed_store()
     names = ("", HERMES_CLOSED_ALL) if asked in ("", HERMES_CLOSED_ALL) else (asked,)
     until = time.monotonic() + max(0.0, wait_s)
+    since = clock() - CLOSED_BEFORE_S
     with waiting:
         while True:
             now = clock()
             kept = outcomes.get(session_id, [])
             for index, (at, outcome) in enumerate(kept):
-                if outcome.get("url") in names and 0 <= now - at <= CLOSED_FRESH_S:
+                if outcome.get("url") in names and since <= at and now - at <= CLOSED_FRESH_S:
                     del kept[index]
                     return outcome
             left = until - time.monotonic()
