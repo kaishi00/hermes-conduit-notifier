@@ -880,6 +880,11 @@ routes:
   - GET /context/baseline
   - GET /cron/notifications
   - PUT /cron/notifications
+  - GET /directory/holds
+  - POST /directory/holds/remove
+  - POST /directory/holds/visibility
+  - GET /directory/policy
+  - POST /directory/policy
   - GET /e2e
   - POST /e2e
   - POST /e2e/rotate

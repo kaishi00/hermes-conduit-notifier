@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.219.0 (2026-12-01)
+
+### New and improved
+
+- Bots can now find which of your bots has a document, an account or something it keeps track of, in a shared directory of who holds what, so they ask the right teammate instead of you. It lists only titles and where things live, never their contents, and finding an entry gives a bot nothing by itself. Identity, health, finance and access entries stay private to the bot that registered them unless you widen them.
+
 ## 0.218.4 (2026-12-01)
 
 ### Fixes

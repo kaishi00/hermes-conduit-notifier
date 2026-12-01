@@ -67,6 +67,7 @@ MODULES = (
     "media_models",
     "pc_control",
     "plugin_catalog",
+    "directory",
 )
 
 
