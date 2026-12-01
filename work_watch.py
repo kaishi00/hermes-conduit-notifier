@@ -154,10 +154,11 @@ def noticed(home: Path, ref: str, *, words: bool = False) -> None:
         if words:
             state["words"].add(ref)
         if state["running"]:
-            state["again"] = True
-        elif state["timer"] is None:
-            state["fails"] = 0  # a fresh read, not a retry: it gets retries of its own
-            _start_timer(Path(home), state)
+            state["again"] = True  # _run starts a fresh read for it
+        else:
+            state["fails"] = 0  # a new line makes the next read a fresh one, with retries of its own
+            if state["timer"] is None:
+                _start_timer(Path(home), state)
 
 
 def _start_timer(home: Path, state: dict, delay: float = BATCH_S) -> None:
@@ -180,13 +181,13 @@ def _run(home: Path) -> None:
         context.run(check, home, words)
         state["fails"] = 0
     except Exception as error:  # noqa: BLE001 — the board still has every line
-        fails = state.get("fails", 0)
-        state["fails"] = fails + 1
+        with _lock:
+            fails = state.get("fails", 0)
+            state["fails"] = fails + 1
+            state["words"] |= set(words)  # the user's words it missed are read with the rest
         retry = RETRY_S[fails] if fails < len(RETRY_S) else None
         logger.warning("conduit_push: the work watch couldn't read: %s%s", error,
                        f" (trying again in {retry:g} s)" if retry else "")
-        with _lock:
-            state["words"] |= set(words)  # the user's words it missed are read with the rest
     finally:
         with _lock:
             state["running"] = False
@@ -269,27 +270,31 @@ def check(home: Path, words: Any = (), ask: Optional[Callable[[str, str], tuple[
                     detail=json.dumps({"tokens": tokens, "flag": flagged}))
     logger.info("conduit_push: work watch read %d line(s) of %s: %s (%d tokens)", len(new), ", ".join(sorted(sources)),
                 "flagged " + ", ".join([source, *others]) if flagged else "nothing to flag", tokens)
-    kept = flagged and _keep_flag(store, works, new, flags, source, others, why, last, now)
-    # The cursor moves only once what this read found is kept, so a read
-    # that failed on the way is tried again from the same lines.
+    # Keyed by the read's first line, which a retry starts from too (the
+    # cursor hasn't moved), even when more lines came in the meantime.
+    kept = flagged and _keep_flag(store, works, new, flags, source, others, why, last, now,
+                                  key=f"flag:{fresh[0]['id']}")
+    flag = None
+    if kept:  # None when nothing was flagged, or another process read the same lines first
+        woke, read = kept
+        flag = {"ref": source, "with": others, "why": why, "woke": woke}
+        if woke and _tell is not None:
+            line = FLAG_LINE.format(
+                source=_named(works[source]), others=" and ".join(_named(works[ref]) for ref in others), why=why,
+                read="; ".join(f"{event['ref']} {_SAID[event['kind']]}, {_ago(event['at'])}: «{event['text']}»"
+                               for event in read))
+            _tell(home, source, line)
+    # The cursor moves only once what this read found is kept and told, so
+    # a read that failed on the way is tried again from the same lines (the
+    # flag's key keeps a second read from flagging or telling it twice).
     store.set_meta(_CURSOR, str(last))
     if more:  # only once this read went through: a failed one waits for the next report
         noticed(home, "")
-    if not kept:
-        return None  # nothing to flag, or another process read the same lines first
-    woke, read = kept
-    flag = {"ref": source, "with": others, "why": why, "woke": woke}
-    if woke and _tell is not None:
-        line = FLAG_LINE.format(
-            source=_named(works[source]), others=" and ".join(_named(works[ref]) for ref in others), why=why,
-            read="; ".join(f"{event['ref']} {_SAID[event['kind']]}, {_ago(event['at'])}: «{event['text']}»"
-                           for event in read))
-        _tell(home, source, line)
     return flag
 
 
 def _keep_flag(store, works: dict, new: list, flags: list, source: str, others: list, why: str, last: int,
-               now: float) -> tuple[bool, list] | None:
+               now: float, *, key: str) -> tuple[bool, list] | None:
     """Keep the flag with the lines it rests on; None when another process
     kept it first."""
     woke = sum(1 for flag in flags if _detail(flag).get("woke")) < FLAGS_PER_HOUR
@@ -302,7 +307,7 @@ def _keep_flag(store, works: dict, new: list, flags: list, source: str, others: 
                                                    limit=WORK_LINES + len(new)) if event["id"] <= last]
             read = had[-1:] + read  # one the helper was shown, not one that came as it answered
     kept = store.event_add(source, "flag", "watch", why, source="events:" + ",".join(str(event["id"]) for event in read),
-                           key=f"flag:{last}", detail=json.dumps({"with": others, "woke": woke}))
+                           key=key, detail=json.dumps({"with": others, "woke": woke}))
     return (woke, read) if kept else None
 
 

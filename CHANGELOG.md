@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.220.2 (2026-12-01)
+
+### Fixes
+
+- When the helper that keeps your workstreams in step hits a hiccup right after spotting a conflict, the Bot Chat still hears about it once, not twice or never, and a report that comes in while the helper waits to try again gets its own retries.
+
 ## 0.220.1 (2026-12-01)
 
 ### Fixes
