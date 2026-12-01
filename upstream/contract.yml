@@ -28,6 +28,9 @@ watch_paths:
   - hermes_cli/kanban_db*.py
   # push_place.py names a chat's project on its push (hermes_cli.projects_db.connect_closing, project_for_path).
   - hermes_cli/projects_db*.py
+  # hidden_silence.py wraps the gateway's silence rule (silence_allowed) for hidden turns.
+  - gateway/response_filters.py
+  - gateway/run_config_loaders.py
   - hermes_cli/dashboard_auth/
   # capabilities.sign_in_ends_on_restart mirrors the basic provider's signing-secret rule.
   - plugins/dashboard_auth/basic/
@@ -473,6 +476,15 @@ notes:
     responses so neither becomes a card or a push. upstream/test_compaction_skip.py checks
     Hermes' own verdict (a known failure until Hermes counts the ask) and runs a hidden turn that
     has to compact first on the canary.
+  hidden turns ending silent: >-
+    A bot's work update and the predictive nudge are hidden turns that tell the model to answer
+    exactly [SILENT] when the user has nothing to hear (feature map "Bot workstreams"). The gateway
+    lets a bare marker through only on a machinery display kind or reply_expected=False
+    (gateway.response_filters.silence_allowed), and posts its "needed a reply" warning otherwise
+    (hermes-conduit#3697). hidden_silence wraps that rule, reached by name through the module (each
+    caller imports it at call time), so a hidden turn's silence counts as its internal turns' does.
+    upstream/test_hidden_silence.py checks Hermes' own rule (a known failure until Hermes allows it)
+    and the gateway's check (GatewayConfigLoadersMixin._silence_allowed_for_source) with the guard on.
   helper models on hold: >-
     When a compaction summary runs into its host deadline, Hermes walks its fallbacks, each fails at
     once ("timed out at the host compression deadline after 0s") and agent.auxiliary_client.
@@ -577,6 +589,12 @@ known_failures:
     upstream: NousResearch/hermes-agent#80622's guard counts no display_kind row as an ask
     since: v0.22.3
     workaround: compaction_skip.py lets a hidden turn's own ask through Hermes' check
+  - test: test_hermes_lets_a_hidden_turn_stay_silent
+    signature: hidden turn's silence rejected
+    issue: kaishi00/hermes-conduit#3697
+    upstream: gateway/response_filters.py silence_allowed lets a bare marker through only on a machinery display kind or reply_expected=False, and a client may set only hidden
+    since: v0.23.5
+    workaround: hidden_silence.py lets a hidden turn's silence through Hermes' rule
   - test: test_hermes_delivers_a_recovered_cron_run_inside_its_profile
     signature: recovered run unscoped
     issue: kaishi00/hermes-conduit-notifier (cron_recovery_scope, 2026-11-29)

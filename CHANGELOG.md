@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.219.3 (2026-12-01)
+
+### Fixes
+
+- A Bot Chat no longer shows "The model returned only a silence marker for a message that needed a reply" when its bot quietly takes in a work update from its workstreams on a gateway that runs your chats. The same goes for a predictive nudge the bot had nothing to add to.
+
 ## 0.219.2 (2026-12-01)
 
 ### Fixes
