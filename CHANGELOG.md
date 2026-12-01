@@ -19,6 +19,12 @@ checks it). The format is fixed, because Conduit reads it:
 
 - Bots can now find which of your bots has a document, an account or something it keeps track of, in a shared directory of who holds what, so they ask the right teammate instead of you. It lists only titles and where things live, never their contents, and finding an entry gives a bot nothing by itself. Identity, health, finance and access entries stay private to the bot that registered them unless you widen them.
 
+## 0.218.3 (2026-12-01)
+
+### Fixes
+
+- On a gateway that serves several profiles, turning the plugin off for one profile, or updating it, quietly took nine of the plugin's fixes away from every other profile until the gateway restarted: group rooms stalled or spun, cron reports started bot turns, recovered cron runs kept failing and hidden turns were lost to compaction. Every profile still using the plugin now keeps them.
+
 ## 0.218.2 (2026-12-01)
 
 ### Fixes

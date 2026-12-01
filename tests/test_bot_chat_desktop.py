@@ -100,7 +100,7 @@ def hermes(monkeypatch):
     monkeypatch.setitem(sys.modules, "gateway", gateway)
     monkeypatch.setitem(sys.modules, "gateway.session_local_migration", migration)
     monkeypatch.setitem(sys.modules, "gateway.session_policy", policy)
-    monkeypatch.delitem(sys.modules, desktop._SHARED, raising=False)
+    monkeypatch.delitem(sys.modules, desktop.ON_DUTY, raising=False)
     yield migration
     desktop.uninstall()
 
@@ -189,13 +189,6 @@ def test_a_wrapper_around_a_function_hermes_replaced_isnt_handed_back(hermes):
     again.uninstall()
     assert hermes.follow_bot_chat is replaced, "not the earlier wrapper, which calls the old function"
     desktop.uninstall()
-
-
-def test_two_loads_on_first_use_share_one_list(hermes, monkeypatch):
-    # notifier#1175: the holder goes up with its lock and list already on it.
-    monkeypatch.delitem(sys.modules, desktop._SHARED, raising=False)
-    first = desktop._on_duty()
-    assert _another_load()._on_duty()[1] is first[1] and first[0] is desktop._on_duty()[0]
 
 
 def test_a_hermes_that_follows_a_bot_chat_another_way_is_left_alone(hermes, caplog):

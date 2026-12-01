@@ -37,10 +37,18 @@ import dataclasses
 import functools
 import json
 import logging
-import sys
 import threading
-import types
 from typing import Any, Callable, Optional
+
+try:
+    from . import on_duty
+except ImportError:  # this file loaded on its own, by path (tests, the upstream contract)
+    import importlib.util as _util
+    import pathlib as _pathlib
+
+    _spec = _util.spec_from_file_location("conduit_push_on_duty", _pathlib.Path(__file__).with_name("on_duty.py"))
+    on_duty = _util.module_from_spec(_spec)
+    _spec.loader.exec_module(on_duty)
 
 logger = logging.getLogger(__name__)
 _lock = threading.Lock()
@@ -53,26 +61,8 @@ TERMINAL, DESKTOP = "tui", "gui"
 # The module this load wrapped, and (Hermes' own function, this load's wrapper)
 _wrapped_module: Any = None
 _wrapped: Optional[tuple[Callable[..., Any], Callable[..., Any]]] = None
-# Every load's wrapper still on duty, oldest first, kept outside this module: a gateway that serves
-# several profiles can load the plugin once for each, and the newest load's wrapper is the one on Hermes'
-# module. When that load goes, the one before it takes over, so the repair lasts as long as any load does.
-_SHARED = "conduit_push_bot_chat_desktop"
-
-
-def _on_duty() -> tuple[Any, list]:
-    """``(lock, wrappers)``, one pair for the process. ``wrappers`` holds ``(module, wrapper)``.
-
-    The holder is published with both already on it, in one step, so two loads installing at once on the
-    process's first use share one list (notifier#1175)."""
-    fresh = types.ModuleType(_SHARED)
-    fresh.lock, fresh.wrappers = threading.Lock(), []
-    holder = sys.modules.setdefault(_SHARED, fresh)
-    # An older load's holder may lack one of the pair: add what's missing, keeping wrappers already on duty.
-    if not isinstance(getattr(holder, "wrappers", None), list):
-        holder.wrappers = fresh.wrappers
-    if getattr(holder, "lock", None) is None:
-        holder.lock = fresh.lock
-    return holder.lock, holder.wrappers
+# Every load's wrapper on duty, so the repair lasts as long as any load does (on_duty, notifier#1175).
+ON_DUTY = "conduit_push_bot_chat_desktop"
 
 
 def _is_bot_chat(migration: Any, authority: Any, session_id: Any) -> bool:
@@ -144,10 +134,7 @@ def install() -> bool:
                            "terminal chat keeps no desktop tools (the shared browser won't work in it)")
             return False
         wrapper = _build(own, migration)
-        shared, wrappers = _on_duty()
-        with shared:
-            wrappers.append((migration, wrapper))
-            migration.follow_bot_chat = wrapper
+        on_duty.put_on(ON_DUTY, migration, "follow_bot_chat", wrapper)
         _wrapped_module, _wrapped = migration, (own, wrapper)
         return True
 
@@ -159,15 +146,5 @@ def uninstall() -> None:
     with _lock:
         module, wrapped = _wrapped_module, _wrapped
         _wrapped_module, _wrapped = None, None
-        if module is None or wrapped is None:
-            return
-        shared, wrappers = _on_duty()
-        with shared:
-            wrappers[:] = [entry for entry in wrappers if not (isinstance(entry, tuple) and entry[1] is wrapped[1])]
-            if getattr(module, "follow_bot_chat", None) is wrapped[1]:
-                # Only a wrapper built for this same module, around the same Hermes function, takes over: one
-                # left from a module Hermes has since replaced would call the old function (notifier#1175).
-                heirs = [wrapper for entry in wrappers if isinstance(entry, tuple)
-                         for owner, wrapper in [entry]
-                         if owner is module and getattr(wrapper, "__wrapped__", None) is wrapped[0]]
-                module.follow_bot_chat = heirs[-1] if heirs else wrapped[0]
+        if module is not None and wrapped is not None:
+            on_duty.hand_back(ON_DUTY, module, "follow_bot_chat", *wrapped)

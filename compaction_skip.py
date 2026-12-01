@@ -25,12 +25,24 @@ import logging
 import threading
 from typing import Any, Callable, Optional
 
+try:
+    from . import on_duty
+except ImportError:  # this file loaded on its own, by path (tests, the upstream contract)
+    import importlib.util as _util
+    import pathlib as _pathlib
+
+    _spec = _util.spec_from_file_location("conduit_push_on_duty", _pathlib.Path(__file__).with_name("on_duty.py"))
+    on_duty = _util.module_from_spec(_spec)
+    _spec.loader.exec_module(on_duty)
+
 logger = logging.getLogger(__name__)
 
 LOOP = "agent.conversation_loop"
 METHOD = "_should_skip_model_call_for_reference_handoff"
 HIDDEN = "hidden"
 _GUARD_FLAG = "__conduit_compaction_skip__"
+# Every load's guard on duty (on_duty, notifier#1196).
+ON_DUTY = "conduit_push_compaction_skip_guards"
 
 # Hermes' final responses for a turn compaction ended without a model call
 # (agent/conversation_loop.py, _HANDOFF_SKIP_FINAL_RESPONSE and
@@ -118,18 +130,17 @@ def install() -> bool:
                         "left as Hermes ends it", METHOD)
             return False
         guard = _guard(own)
-        setattr(loop, METHOD, guard)
+        on_duty.put_on(ON_DUTY, loop, METHOD, guard)
         _installed = (loop, own, guard)
         return True
 
 
 def uninstall() -> None:
-    """Puts Hermes' own check back (the plugin unloads). A guard another
-    load has set since is left to that load."""
+    """Takes this load's guard off duty (the plugin unloads): another load's
+    takes over, else Hermes' own check goes back (on_duty)."""
     global _installed
     with _lock:
         installed, _installed = _installed, None
         if installed is not None:
             loop, own, guard = installed
-            if getattr(loop, METHOD, None) is guard:
-                setattr(loop, METHOD, own)
+            on_duty.hand_back(ON_DUTY, loop, METHOD, own, guard)

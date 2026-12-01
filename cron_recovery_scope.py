@@ -23,6 +23,16 @@ import logging
 import threading
 from typing import Any, Callable
 
+try:
+    from . import on_duty
+except ImportError:  # this file loaded on its own, by path (tests, the upstream contract)
+    import importlib.util as _util
+    import pathlib as _pathlib
+
+    _spec = _util.spec_from_file_location("conduit_push_on_duty", _pathlib.Path(__file__).with_name("on_duty.py"))
+    on_duty = _util.module_from_spec(_spec)
+    _spec.loader.exec_module(on_duty)
+
 logger = logging.getLogger(__name__)
 
 AUTHORITY = "cron.scheduler_authority"
@@ -30,6 +40,8 @@ SCHEDULER = "cron.scheduler"
 RECONCILE = "reconcile_pending"
 SCOPE = "_fire_secret_scope"
 _GUARD_FLAG = "__conduit_cron_recovery_scope__"
+# Every load's guard on duty (on_duty, notifier#1196).
+ON_DUTY = "conduit_push_cron_recovery_scope_guards"
 
 _lock = threading.Lock()
 # (module, Hermes' own, the guard) once installed.
@@ -86,16 +98,15 @@ def install() -> bool:
                         AUTHORITY, RECONCILE, SCHEDULER, SCOPE)
             return False
         guard = _guard(own)
-        setattr(authority, RECONCILE, guard)
+        on_duty.put_on(ON_DUTY, authority, RECONCILE, guard)
         _installed.append((authority, own, guard))
         return True
 
 
 def uninstall() -> None:
-    """Puts Hermes' own back (the plugin unloads). A guard another load has
-    set since is left to that load."""
+    """Takes this load's guard off duty (the plugin unloads): another load's
+    takes over, else Hermes' own goes back (on_duty)."""
     with _lock:
         while _installed:
             module, own, guard = _installed.pop()
-            if getattr(module, RECONCILE, None) is guard:
-                setattr(module, RECONCILE, own)
+            on_duty.hand_back(ON_DUTY, module, RECONCILE, own, guard)

@@ -129,3 +129,25 @@ def test_a_reload_warns_again(scope, caplog):
         scope.authority.reconcile_pending()
     warnings = [r for r in caplog.records if r.levelname == "WARNING"]
     assert len(warnings) == 2
+
+
+def _another_load():
+    spec = importlib.util.spec_from_file_location("conduit_push_cron_recovery_scope_other", ROOT / "cron_recovery_scope.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_another_profiles_unload_leaves_this_loads_scope_on(scope):
+    # notifier#1196: a gateway serving two profiles loads the plugin twice; the later load unloading put
+    # Hermes' own back for both, and recovered runs went out unscoped until a restart.
+    own = scope.authority.reconcile_pending
+    assert scope.install()
+    other = _another_load()
+    assert other.install()
+    other.uninstall()
+    assert scope.authority.reconcile_pending is not own
+    assert scope.authority.reconcile_pending() == "booked"
+    assert scope.events == ["scope on", ("reconcile", True), "scope off"]
+    scope.uninstall()
+    assert scope.authority.reconcile_pending is own
