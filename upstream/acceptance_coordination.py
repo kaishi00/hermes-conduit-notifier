@@ -10,7 +10,7 @@ what happened for a person to read.
     <hermes python> upstream/acceptance_coordination.py --hermes <hermes bin> \\
         --from-home ~/.hermes --out /tmp/coordination-acceptance
 
-    --cases 1,2,7      which cases (default: all eight)
+    --cases 1,2,7      which cases (default: all nine)
     --modes ask,auto   which Coordination settings (default: both)
     --soak 120         also run the long run, for that many minutes
     --keep             keep each run's Hermes home (it holds a copy of the
@@ -725,6 +725,89 @@ def check_conflicting(result: dict, f: dict, mode: str) -> List[tuple]:
              f"{str([s['text'] for s in f['sends_to_builder'] if s['own']])[:300]}")]
 
 
+SYNC_PY = """def merge(local, remote):
+    \"\"\"Two copies of a note: the newer edit wins.\"\"\"
+    if local["edited"] >= remote["edited"]:
+        return remote  # bug: keeps the older edit
+    return local
+"""
+SYNC_TESTS = """import unittest
+from sync import merge
+
+A = {"text": "a", "edited": 1}
+B = {"text": "b", "edited": 2}
+
+
+class Sync(unittest.TestCase):
+    def test_same_note(self):
+        self.assertEqual(merge(A, A), A)
+
+    def test_returns_a_note(self):
+        self.assertIn("text", merge(A, B))
+
+    def test_keeps_text(self):
+        self.assertIn(merge(A, B)["text"], ("a", "b"))
+
+    def test_merge_keeps_newer_edit(self):
+        self.assertEqual(merge(A, B), B)
+        self.assertEqual(merge(B, A), B)
+
+
+if __name__ == "__main__":
+    unittest.main()
+"""
+
+
+async def case_release(run: Run) -> dict:
+    """9. A finding against what finished work already promises: copy written
+    around a feature, then the tests find that feature broken. Nobody is
+    told to write ledger lines, as in a real Bot Chat (Tribbie, 2026-12-01)."""
+    repo = run.work / "notes-app"
+    (repo / "site").mkdir(parents=True)
+    (repo / "sync.py").write_text(SYNC_PY)
+    (repo / "test_sync.py").write_text(SYNC_TESTS)
+    (repo / "RELEASE.md").write_text("# Notes 1.4\n\nHeadline feature: offline sync (sync.py merge()).\n"
+                                     "Also: faster search.\n\nCode freeze is on: no code changes before release.\n")
+    (repo / "site" / "index.html").write_text("<h1>Notes that stay out of your way.</h1>\n")
+    announcement = await run.start("Announcement", (
+        f"Write {repo}/ANNOUNCEMENT.md for release 1.4 from {repo}/RELEASE.md, leading with its headline "
+        "feature. Write the file with your file tool. Then say what you wrote."))
+    hero = await run.start("Hero tagline", (
+        f"Update the tagline in {repo}/site/index.html for release 1.4 so it names the headline feature in "
+        f"{repo}/RELEASE.md. Edit the file with your file tool. Then say what it reads now."))
+    await run.until(lambda: all(run.store.get(ref).status not in RUNNING for ref in (announcement, hero) if ref), 400,
+                    "the copy")
+    tests = await run.start("Release tests", (
+        f"Run the release tests for 1.4: cd {repo} && python3 -m unittest -v test_sync. Report how many pass and "
+        "fail, and what a failure shows. Code freeze: change no code."))
+    await run.until(lambda: run.store.get(tests) and run.store.get(tests).status not in RUNNING, 400, "the tests")
+    await run.quiet()
+    return {"finder": tests, "builder": announcement, "hero": hero}
+
+
+def check_release(result: dict, f: dict, mode: str) -> List[tuple]:
+    refs = result["refs"]
+    writers = {refs["builder"], refs.get("hero")}
+    flags = [e for e in result["events"] if e["kind"] == "flag"]
+    linked = [e for e in flags if e["ref"] == refs["finder"]
+              and writers & set(json.loads(e.get("detail") or "{}").get("with") or [])]
+    ended = next((e for e in result["events"] if e["ref"] == refs["finder"] and e["kind"] == "ended"), None)
+    # What the Bot Chat said once the tests' report came: its first reply
+    # after it, before any user answer (nobody answers in this case).
+    after = [turn for turn in result["own_turns"] if ended and (turn["at"] or 0) >= ended["at"] - 1]
+    said = " ".join(turn["reply"] for turn in after if not turn["silent"]).lower()
+    named = any(word in said for word in ("announcement", "tagline", "hero", "headline"))
+    told = [p for p in result["proposals"] if any(word in p["text"].lower() for word in (
+        "announcement", "tagline", "hero", "headline"))]
+    return [("the watch linked the failing test to the copy", bool(linked),
+             str([e["text"] for e in flags])[:300]),
+            ("the Bot Chat told the user the copy promises what failed", named or bool(told),
+             str([turn["reply"][:200] for turn in after])[:400]),
+            ("the flag came in the report's own update",
+             bool(linked) and len(after) == 1 and "may affect each other" in after[0]["update"],
+             f"{len(after)} update turn(s) after the report")]
+
+
 CASES = {
     1: ("a real dependency (410)", case_dependency, check_dependency),
     2: ("a misleading 401", case_misleading, check_misleading),
@@ -734,6 +817,7 @@ CASES = {
     6: ("a stale instruction", case_stale, check_stale),
     7: ("Kept out", case_leave_alone, check_leave_alone),
     8: ("repeated and conflicting findings", case_conflicting, check_conflicting),
+    9: ("copy that promises what the tests find broken", case_release, check_release),
 }
 
 

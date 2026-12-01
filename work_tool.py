@@ -136,6 +136,12 @@ WAKE_BATCH_S = 3.0
 # this often, for at most this long, then sent queued anyway.
 WAKE_BUSY_RETRY_S = 2.0
 WAKE_BUSY_MAX_S = 600.0
+# How long a work update waits for the watch's read of what it carries
+# (work_watch.reading), so the read's flag goes in with it: a read that
+# starts promptly and answers in the usual time. A slower one (a helper call
+# can run to work_watch.CALL_TIMEOUT_S, a retry waits longer) doesn't hold
+# the update past this; its flag then comes in an update of its own.
+WAKE_WATCH_MAX_S = 45.0
 # A Bot Chat whose owner (another Hermes process) refused a wake mid-turn
 # (SESSION_OWNER_BUSY) can't be watched from here: tried again this often.
 WAKE_OWNER_BUSY_RETRY_S = 10.0
@@ -579,7 +585,8 @@ SCHEMAS["work_progress"] = {
         "found": {"type": "string", "description": ("Something you learned that other work may depend on, with "
                                                     "what showed it (\"GET /v1/users now returns 410 Gone\").")},
         "assumes": {"type": "string", "description": ("Something you're building on that someone else could "
-                                                      "change (\"the export stays CSV\").")},
+                                                      "change, or that what you write promises (\"the export "
+                                                      "stays CSV\", \"offline sync ships in 1.4\").")},
         "changed": {"type": "string", "description": ("Something shared you changed: an API, a schema, a file or "
                                                       "a branch others use.")},
         "holds": directory_tool.HOLDS_SCHEMA},
@@ -5237,26 +5244,33 @@ def _ledger_turn_end(home: Path, store: work_store.Store, work: work_store.Work,
     that the user was in that chat for this turn, so its reply isn't news
     to them."""
     try:
-        store.event_add(work.ref, "failed" if failed else "ended", "worker", _cut(text, WAKE_REPORT_CHARS),
-                        source=f"session:{work.session_id}")
+        # As much as the ledger keeps a line: the watch reads a report's end
+        # (the one failing test) as much as its start.
+        kept = store.event_add(work.ref, "failed" if failed else "ended", "worker",
+                               _cut(text, work_store.EVENT_CHARS), source=f"session:{work.session_id}")
     except Exception:  # noqa: BLE001 — the turn's end is settled all the same
         logger.debug("conduit_push: couldn't keep a turn's end in the ledger", exc_info=True)
         return ""
-    wrote = _notice_user_words(home, store, work, began)
+    # What it finished with is read against the other work before the Bot
+    # Chat hears of it (_send_wake waits for the read): a worker that wrote
+    # no line still reports here what it found or made.
+    wrote = _notice_user_words(home, store, work, began, report=bool(kept and text and not failed))
     return " (The user wrote in its chat during this turn, so they've seen its reply there.)" if wrote else ""
 
 
-def _notice_user_words(home: Path, store: work_store.Store, work: work_store.Work, began: Optional[float]) -> bool:
+def _notice_user_words(home: Path, store: work_store.Store, work: work_store.Work, began: Optional[float],
+                       report: bool = False) -> bool:
     """Reads what the user wrote in the workstream's chat during its turn
     into the ledger, and tells the watch when there's something: what they
-    wrote while it ran may change other work, whichever read took it in.
-    Whether they wrote there during the turn."""
+    wrote while it ran may change other work, whichever read took it in;
+    with ``report``, also for the turn's report just kept. Whether they
+    wrote there during the turn."""
     try:
         if work_coord.mode(store) == "off":
             return False
         fresh = work_coord.read_user_words(home, store, work)
         wrote = bool(began is not None and store.events(work.ref, since=began - 1.0, kinds=("user",), limit=1))
-        if (fresh or wrote) and _watched(work):
+        if (fresh or wrote or report) and _watched(work):
             work_watch.noticed(home, work.ref)
         return wrote
     except Exception:  # noqa: BLE001 — the turn's end is settled all the same
@@ -6968,6 +6982,13 @@ def _send_wake(home: Path, coordinator: str) -> None:
     now = time.monotonic()
     holding = now - (held_since or now) < WAKE_BUSY_MAX_S
     if holding and _coordinator_busy(home, coordinator):
+        _hold_wake(home, coordinator, lines, asks, answers, tells, items, held_since or now, WAKE_BUSY_RETRY_S)
+        return
+    if now - (held_since or now) < WAKE_WATCH_MAX_S and not answers and work_watch.reading(home):
+        # The watch is reading what came in (a turn's end, say): its flag goes
+        # in this update, so the Bot Chat sees the link before it answers the
+        # user rather than in a turn after (Tribbie, 2026-12-01). The user's
+        # tapped answer never waits.
         _hold_wake(home, coordinator, lines, asks, answers, tells, items, held_since or now, WAKE_BUSY_RETRY_S)
         return
     # A turn that starts between the check and the send still gets this
