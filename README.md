@@ -6102,7 +6102,13 @@ gateway (`POST /api/gateway/restart`), then this dashboard:
   password sign-in is on and the dashboard started without a usable
   `dashboard.basic_auth.secret` (or `HERMES_DASHBOARD_BASIC_AUTH_SECRET`), so
   every restart, an update's included, ends every sign-in (plugin 0.193.6+).
-  Conduit says so on its sign-in screen. Setting the secret to a long random
+  Since 0.218.0 the plugin saves a random secret in `config.yaml` as Hermes
+  loads it, the way `hermes dashboard password` does, when the password
+  sign-in is set up there with none: the next restart ends sign-ins one last
+  time, and the flag isn't reported. It still is, and Conduit says so on its
+  sign-in screen, when the secret can't be saved there (a managed or
+  unwritable config, or `HERMES_DASHBOARD_BASIC_AUTH_SECRET` set to something
+  unusable, since the environment wins). Setting the secret to a long random
   value and restarting Hermes clears it.
 - `POST /api/plugins/conduit_push/self/restart` answers
   `{ok, restarting, boot_id, loaded_version, version}` and a second later

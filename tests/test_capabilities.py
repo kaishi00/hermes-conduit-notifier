@@ -316,6 +316,7 @@ def _fake_basic_sign_in(monkeypatch, *, basic: bool, config):
 def _start_dashboard(monkeypatch):
     # The secret is read as Hermes imports the plugin, when the dashboard starts.
     monkeypatch.setattr(api.capabilities, "_SECRET_MISSING_AT_START", api.capabilities._secret_is_missing())
+    monkeypatch.setattr(api.capabilities, "_SECRET_SAVED", False)
 
 
 def test_password_sign_in_without_a_secret_says_restarts_sign_everyone_out(monkeypatch):
@@ -400,3 +401,87 @@ def test_a_registry_that_fails_to_import_reports_nothing(monkeypatch):
     reply = _client().get(f"{BASE}/capabilities")
     assert reply.status_code == 200
     assert "sign_in_ends_on_restart" not in reply.json()
+
+
+def _fake_config_file(monkeypatch, config, *, managed=False, broken_save=False):
+    # Hermes' config module as the plugin writes through it: a raw read and save_config.
+    saved = []
+    config_module = types.ModuleType("hermes_cli.config")
+    config_module.read_raw_config = lambda: config
+    config_module.load_config = lambda: config
+    config_module.is_managed = lambda: managed
+
+    def save_config(value):
+        if broken_save:
+            raise OSError("read-only file system")
+        saved.append(value)
+
+    config_module.save_config = save_config
+    hermes_cli = types.ModuleType("hermes_cli")
+    hermes_cli.config = config_module
+    monkeypatch.setitem(sys.modules, "hermes_cli", hermes_cli)
+    monkeypatch.setitem(sys.modules, "hermes_cli.config", config_module)
+    monkeypatch.delenv("HERMES_DASHBOARD_BASIC_AUTH_SECRET", raising=False)
+    return saved
+
+
+def _password_config(**basic):
+    return {"dashboard": {"basic_auth": {"username": "admin", "password_hash": "scrypt$x", **basic}}, "model": "m"}
+
+
+def test_a_password_sign_in_without_a_secret_gets_one_saved(monkeypatch):
+    # As `hermes dashboard password` does: a random secret in config.yaml, the rest untouched.
+    config = _password_config(secret="")
+    saved = _fake_config_file(monkeypatch, config)
+    assert api.capabilities.save_missing_secret() is True
+    assert len(saved) == 1
+    written = saved[0]["dashboard"]["basic_auth"]
+    assert len(written["secret"]) >= 32
+    assert written["username"] == "admin" and written["password_hash"] == "scrypt$x"
+    assert saved[0]["model"] == "m"
+    assert api.capabilities._secret_is_missing() is False
+
+
+def test_shell_text_in_place_of_the_secret_is_replaced(monkeypatch):
+    saved = _fake_config_file(monkeypatch, _password_config(secret="$(openssl rand -base64 32)"))
+    assert api.capabilities.save_missing_secret() is True
+    assert "openssl" not in saved[0]["dashboard"]["basic_auth"]["secret"]
+
+
+def test_a_plaintext_password_counts_as_set_up(monkeypatch):
+    config = {"dashboard": {"basic_auth": {"username": "admin", "password": "pw"}}}
+    _fake_config_file(monkeypatch, config)
+    assert api.capabilities.save_missing_secret() is True
+
+
+def test_nothing_is_saved_where_it_isnt_needed_or_wouldnt_be_read(monkeypatch):
+    # A secret already set.
+    saved = _fake_config_file(monkeypatch, _password_config(secret="c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0"))
+    assert api.capabilities.save_missing_secret() is False
+    # No password sign-in set up: no username, or no password.
+    saved += _fake_config_file(monkeypatch, {"dashboard": {"basic_auth": {"password_hash": "h"}}})
+    assert api.capabilities.save_missing_secret() is False
+    saved += _fake_config_file(monkeypatch, {"dashboard": {"basic_auth": {"username": "admin"}}})
+    assert api.capabilities.save_missing_secret() is False
+    saved += _fake_config_file(monkeypatch, {})
+    assert api.capabilities.save_missing_secret() is False
+    # A managed config.
+    saved += _fake_config_file(monkeypatch, _password_config(), managed=True)
+    assert api.capabilities.save_missing_secret() is False
+    # The environment gives the secret (even shell text): it wins, so a saved one is never read.
+    saved += _fake_config_file(monkeypatch, _password_config())
+    monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_SECRET", "`openssl rand -base64 32`")
+    assert api.capabilities.save_missing_secret() is False
+    assert saved == []
+
+
+def test_a_failed_save_is_logged_and_the_flag_stays(monkeypatch):
+    _fake_config_file(monkeypatch, _password_config(), broken_save=True)
+    assert api.capabilities.save_missing_secret() is False
+
+
+def test_a_saved_secret_clears_the_flag_though_this_process_still_signs_with_its_own_key(monkeypatch):
+    # The restart that loads the saved secret is the last that signs everyone out: no need to say so.
+    _fake_basic_sign_in(monkeypatch, basic=True, config={"dashboard": {"basic_auth": {"username": "me"}}})
+    monkeypatch.setattr(api.capabilities, "_SECRET_SAVED", True)
+    assert "sign_in_ends_on_restart" not in _client().get(f"{BASE}/capabilities").json()

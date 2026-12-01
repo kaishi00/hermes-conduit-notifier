@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import os
+import secrets
+import sys
+from contextlib import nullcontext
 from typing import Any, Dict, Optional
 
 from fastapi import Response
@@ -513,7 +516,13 @@ async def get_capabilities(response: Response) -> Dict[str, Any]:
 # with dashboard.basic_auth.secret (or HERMES_DASHBOARD_BASIC_AUTH_SECRET).
 # Without one, or with unexpanded shell text in its place, it signs them with
 # a key made for each dashboard process, so every restart (an update, a
-# plugin update) signs everyone out. Conduit says why on its sign-in screen.
+# plugin update) signs everyone out. Since the Webapp moved the dashboard into
+# the gateway, that is every gateway restart. Hermes' own password setup
+# (`hermes dashboard password`) saves a secret; one set any other way has none.
+# So as Hermes loads the plugin, it saves one the same way, and from Hermes'
+# next start sign-ins survive restarts. Where it can't (a managed config, an
+# unwritable one, a secret given in the environment), Conduit says why on its
+# sign-in screen.
 _BASIC_SECRET_ENV = "HERMES_DASHBOARD_BASIC_AUTH_SECRET"
 _UNEXPANDED_SHELL_MARKERS = ("$(", "`", "openssl rand")
 
@@ -531,21 +540,76 @@ def _secret_is_missing() -> Optional[bool]:
             return None
         basic = dashboard.get("basic_auth") if isinstance(dashboard, dict) else None
         raw = str((basic or {}).get("secret") or "").strip() if isinstance(basic, dict) else ""
-    return not raw or any(marker in raw for marker in _UNEXPANDED_SHELL_MARKERS)
+    return _unusable(raw)
+
+
+def _unusable(secret: str) -> bool:
+    return not secret or any(marker in secret for marker in _UNEXPANDED_SHELL_MARKERS)
+
+
+def _config_lock() -> Any:
+    """The lock Hermes' config routes hold across a read and its save, in the
+    dashboard's process; none elsewhere (save_config still takes its own)."""
+    lock = getattr(sys.modules.get("hermes_cli.web_server"), "_CONFIG_MUTATION_LOCK", None)
+    return lock if hasattr(lock, "__enter__") else nullcontext()
+
+
+def save_missing_secret() -> bool:
+    """Saves a random dashboard.basic_auth.secret in this profile's
+    config.yaml when Hermes' password sign-in is set up there (a username and
+    a password or its hash) with no usable secret, as Hermes' own password
+    setup does. True when it saved one. Hermes reads it at its next start, so
+    this process's sign-ins still end at that restart, and none after it.
+    Nothing is written when the environment gives the secret (it wins over the
+    config, so a saved one would never be read), when the config is managed,
+    or when it can't be read or written."""
+    if (os.environ.get(_BASIC_SECRET_ENV) or "").strip():
+        return False
+    try:
+        from hermes_cli import config as hermes_config
+    except Exception:  # noqa: BLE001 - not inside Hermes, or a broken install
+        return False
+    try:
+        if getattr(hermes_config, "is_managed", lambda: False)():
+            return False
+        # The strict read refuses a file it can't parse, where the plain one answers {}.
+        read = getattr(hermes_config, "require_readable_config_before_write", None) or hermes_config.read_raw_config
+        with _config_lock():
+            config = read()
+            dashboard = config.get("dashboard") if isinstance(config, dict) else None
+            basic = dashboard.get("basic_auth") if isinstance(dashboard, dict) else None
+            if not isinstance(basic, dict) or not str(basic.get("username") or "").strip():
+                return False
+            if not (str(basic.get("password_hash") or "").strip() or str(basic.get("password") or "").strip()):
+                return False
+            if not _unusable(str(basic.get("secret") or "").strip()):
+                return False
+            basic["secret"] = secrets.token_urlsafe(32)
+            hermes_config.save_config(config)
+    except Exception:  # noqa: BLE001 - the plugin still loads; Conduit keeps saying why
+        core.logger.warning("Conduit plugin: couldn't save a dashboard sign-in secret", exc_info=True)
+        return False
+    core.logger.warning(
+        "Conduit plugin: Hermes' password sign-in had no dashboard.basic_auth.secret, so every restart "
+        "signed everyone out. Saved a random one in config.yaml: from Hermes' next start, sign-ins "
+        "survive restarts.")
+    return True
 
 
 # Read as Hermes imports the plugin, which is as the dashboard starts: Hermes
 # reads the secret then too, so a secret added since doesn't keep this
-# process's sign-ins, and the flag stays until the next restart.
+# process's sign-ins. One the plugin saved ends them only at the next restart,
+# and none after it, so the flag says so only when none could be saved.
 _SECRET_MISSING_AT_START = _secret_is_missing()
+_SECRET_SAVED = bool(_SECRET_MISSING_AT_START) and save_missing_secret()
 
 
 def sign_in_ends_on_restart() -> bool:
     """Whether this dashboard's password sign-ins end when it restarts: Hermes'
-    basic provider is serving and started with no stable signing secret. No
-    when that can't be read (an older Hermes, no provider registry, an
-    unreadable config)."""
-    if not _SECRET_MISSING_AT_START:
+    basic provider is serving and started with no stable signing secret, and
+    the plugin couldn't save one for its next start. No when that can't be read
+    (an older Hermes, no provider registry, an unreadable config)."""
+    if not _SECRET_MISSING_AT_START or _SECRET_SAVED:
         return False
     try:
         from hermes_cli.dashboard_auth import registry
