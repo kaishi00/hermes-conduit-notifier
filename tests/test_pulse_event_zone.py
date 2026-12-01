@@ -115,3 +115,19 @@ def test_a_start_kept_in_utc_whose_zone_reads_as_the_readers_says_nothing():
     kept = "2026-11-27T08:00:00+00:00"  # 09:00 in Paris, kept in UTC
     assert dates.elsewhere(kept, dates.in_zone(kept, PARIS), "Europe/Paris") == ""
     assert dates.elsewhere(kept, dates.in_zone(kept, PARIS), "Not/AZone") == "Not/AZone"
+
+
+def test_the_reports_look_back_judges_quiet_days_in_the_reports_own_zone(live, monkeypatch):
+    phone_home(live.home)  # a London phone
+    seen = []
+    real = pulse.report.window_start
+
+    def spy(pulse_store, now, zone=None):
+        seen.append(getattr(zone, "key", None))
+        return real(pulse_store, now, zone)
+
+    monkeypatch.setattr(pulse.report, "window_start", spy)
+    pulse.report.gather(live.home, live.store, home_chat_id=SID, now=at(14, 7))
+    live.store.set("time_zone", "America/New_York")
+    pulse.report.gather(live.home, live.store, home_chat_id=SID, now=at(14, 7))
+    assert seen == ["Europe/London", "America/New_York"]  # the phone's zone when Pulse has none set
