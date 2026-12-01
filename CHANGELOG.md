@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.219.1 (2026-12-01)
+
+### Fixes
+
+- When a bot closes a browser tab in Conduit for desktop, it now hears how many open tabs its list leaves out (blank tabs, pages Hermes drew, or past the first 20), and a close with only a blank tab left is no longer told none is open.
+
 ## 0.219.0 (2026-12-01)
 
 ### New and improved

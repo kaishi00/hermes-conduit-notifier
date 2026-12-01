@@ -950,6 +950,29 @@ def test_a_close_that_closed_a_tab_names_it_and_what_is_left(closes):
         "success": True, "closed": [SUB, POST], "tabs": []}
 
 
+def test_a_close_says_how_many_open_tabs_its_list_leaves_out(closes):
+    # Desktop issue 980: tabs is the first 20 web addresses, so blank tabs, pages Hermes drew and the rest
+    # went unsaid. Conduit for desktop sends open_total beside the list (desktop#983).
+    many = [f"https://a.example/{n}" for n in range(20)]
+    surfaces.record_closed("chat", {**outcome("/zzz/", still=many), "open_total": 42})
+    told = json.loads(surfaces.close_outcome("desktop_preview", CLOSED("/zzz/"), "chat", wait_s=0))
+    assert told["tabs"] == many and told["tabs_not_listed"] == 22
+    assert told["error"].endswith("and 22 more open tabs are not listed there (blank tabs, pages Hermes drew, "
+                                  "or past the first 20).")
+    surfaces.record_closed("chat", {**outcome("/a/", closed=[POST], still=[SUB], matched=1), "open_total": 2})
+    assert json.loads(surfaces.close_outcome("desktop_preview", CLOSED("/a/"), "chat", wait_s=0)) == {
+        "success": True, "closed": POST, "tabs": [SUB], "tabs_not_listed": 1}
+    # Only a blank tab left is not "none is open".
+    surfaces.record_closed("chat", {**outcome("https://gone.example/"), "open_total": 1})
+    blank = json.loads(surfaces.close_outcome("desktop_preview", CLOSED("https://gone.example/"), "chat", wait_s=0))
+    assert blank["error"] != surfaces.CLOSE_NONE_OPEN and "and 1 more open tab is not listed" in blank["error"]
+    # A list with nothing left out says nothing more, as from an older Conduit for desktop with no total.
+    surfaces.record_closed("chat", {**outcome("/b/", still=[SUB]), "open_total": 1})
+    exact = json.loads(surfaces.close_outcome("desktop_preview", CLOSED("/b/"), "chat", wait_s=0))
+    assert "tabs_not_listed" not in exact and exact["error"].endswith(surfaces.CLOSE_TABS)
+    assert surfaces.parse_closed({"session_id": "s", "closed": [], "open": [SUB]})[1]["open_total"] == 1
+
+
 def test_each_close_takes_its_own_outcome_once(closes):
     # Four closes in a row, answered in any order.
     surfaces.record_closed("chat", outcome("/comments/b/", still=[SUB]))
@@ -1029,6 +1052,9 @@ def test_what_the_bot_named_cant_end_its_quotes(closes):
     ({"session_id": "s", "closed": [], "open": ["https://a.example/"] * 21}, "open must be a list of at most 20"),
     ({"session_id": "s", "closed": [], "open": [], "matched": True}, "matched"),
     ({"session_id": "s", "closed": [], "open": [], "matched": -1}, "matched"),
+    ({"session_id": "s", "closed": [], "open": [SUB, POST], "open_total": 1}, "open_total"),
+    ({"session_id": "s", "closed": [], "open": [], "open_total": True}, "open_total"),
+    ({"session_id": "s", "closed": [], "open": [], "open_total": "3"}, "open_total"),
 ])
 def test_a_closed_body_that_isnt_one_is_refused(body, wrong):
     with pytest.raises(ValueError, match=wrong):

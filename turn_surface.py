@@ -219,6 +219,15 @@ CLOSE_UNCONFIRMED = (CLOSE_UNCONFIRMED_MARK + ", so the tab may still be open: t
                      "the open tabs) before saying a tab is closed.")
 CLOSE_TABS = "tabs has the addresses of the open tabs."
 CLOSE_NONE_OPEN = "No tab was closed: none is open."
+
+
+def _close_tabs(more: int) -> str:
+    """CLOSE_TABS, saying how many open tabs ``tabs`` leaves out (blank tabs, pages Hermes drew, or past the
+    first MAX_CLOSED_ADDRESSES) when there are any."""
+    if more <= 0:
+        return CLOSE_TABS
+    return (f"{CLOSE_TABS[:-1]}, and {more} more open {'tab is' if more == 1 else 'tabs are'} not listed there "
+            f"(blank tabs, pages Hermes drew, or past the first {MAX_CLOSED_ADDRESSES}).")
 # The platform Hermes names for a turn whose chat has its desktop tools (gateway.session_policy SURFACES,
 # tui_gateway's agent factory).
 DESKTOP_PLATFORMS = frozenset({"desktop", "gui"})
@@ -501,8 +510,9 @@ def _addresses(value: Any, name: str) -> list:
 
 def parse_closed(body: Any) -> Tuple[str, dict]:
     """A route's body as what a bot's close did: the chat, and ``url`` (what the close named, empty for
-    none), ``closed`` (the addresses of the tabs that went), ``open`` (those still there) and ``matched``
-    (how many tabs what it named fits). Raises ValueError, with what's wrong, for anything else."""
+    none), ``closed`` (the addresses of the tabs that went), ``open`` (those still there, the first few),
+    ``open_total`` (how many tabs are still there, named or not) and ``matched`` (how many tabs what it
+    named fits). Raises ValueError, with what's wrong, for anything else."""
     if not isinstance(body, dict):
         raise ValueError("body must be an object")
     session_id = body.get("session_id")
@@ -514,8 +524,13 @@ def parse_closed(body: Any) -> Tuple[str, dict]:
     matched = body.get("matched", 0)
     if isinstance(matched, bool) or not isinstance(matched, int) or not 0 <= matched <= MAX_CLOSED_MATCHED:
         raise ValueError("matched must be how many tabs the close's words fit")
+    still = _addresses(body.get("open"), "open")
+    # Every tab still open, named in open or not; an older Conduit for desktop sends none.
+    total = body.get("open_total", len(still))
+    if isinstance(total, bool) or not isinstance(total, int) or not len(still) <= total <= MAX_CLOSED_MATCHED:
+        raise ValueError("open_total must be how many tabs are still open, at least as many as open names")
     return session_id.strip(), {"url": url.strip(), "closed": _addresses(body.get("closed"), "closed"),
-                                "open": _addresses(body.get("open"), "open"), "matched": matched}
+                                "open": still, "open_total": total, "matched": matched}
 
 
 def record_closed(session_id: str, outcome: dict, clock: Callable[[], float] = time.monotonic) -> None:
@@ -580,21 +595,24 @@ def close_outcome(tool_name: Any, result: Any, session_id: Any, wait_s: float = 
         answer["note"] = CLOSE_UNCONFIRMED
         return json.dumps(answer, ensure_ascii=False)
     closed, still, matched = outcome["closed"], outcome["open"], outcome["matched"]
+    more = outcome.get("open_total", len(still)) - len(still)
+    unlisted = {"tabs_not_listed": more} if more > 0 else {}
     if closed:
-        return json.dumps({**answer, "closed": closed[0] if len(closed) == 1 else closed, "tabs": still},
-                          ensure_ascii=False)
-    if not still:
+        return json.dumps({**answer, "closed": closed[0] if len(closed) == 1 else closed, "tabs": still,
+                           **unlisted}, ensure_ascii=False)
+    tabs = _close_tabs(more)
+    if not still and more <= 0:
         error = CLOSE_NONE_OPEN
     elif not outcome["url"]:
         error = ("No tab was closed: a close that names no address closes the tabs you opened, and you opened "
-                 f"none of the open ones. To close one of those, name its address. {CLOSE_TABS}")
+                 f"none of the open ones. To close one of those, name its address. {tabs}")
     elif matched > 1:
         error = (f'No tab was closed: {matched} open tabs have "{_quoted(outcome["url"])}" in their address. '
-                 f"Name the one you mean by its whole address. {CLOSE_TABS}")
+                 f"Name the one you mean by its whole address. {tabs}")
     else:
         error = (f'No tab was closed: no open tab is on "{_quoted(outcome["url"])}" or has it in its address. '
-                 f"{CLOSE_TABS}")
-    return json.dumps({"success": False, "error": error, "tabs": still}, ensure_ascii=False)
+                 f"{tabs}")
+    return json.dumps({"success": False, "error": error, "tabs": still, **unlisted}, ensure_ascii=False)
 
 
 def desktop_chat(platform: Any) -> bool:
