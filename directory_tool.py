@@ -144,10 +144,10 @@ def handle(here: Here, args: dict, *, worker: Optional[str] = None,
             refused = _secret(args, masked)
             if refused:
                 return refused
-            entry = directory.update(here.me, str(args.get("id") or ""), _fields(args), by="bot",
-                                     confirm=ds.truthy(args.get("confirm")))
+            confirm = ds.truthy(args.get("confirm"))
+            entry = directory.update(here.me, str(args.get("id") or ""), _fields(args), by="bot", confirm=confirm)
             return {"ok": True, "entry": _own_row(here, entry),
-                    "note": "Updated." + (" Confirmed as current." if args.get("confirm") else "")}
+                    "note": "Updated." + (" Confirmed as current." if confirm else "")}
         if action == "remove":
             directory.remove(here.me, str(args.get("id") or ""))
             return {"ok": True, "note": "Removed. Other bots won't find it any more."}
