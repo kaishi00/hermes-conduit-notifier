@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.218.1 (2026-12-01)
+
+### Fixes
+
+- After Hermes compresses a long chat, its next reply notification replaces the one before instead of showing up beside it.
+
 ## 0.218.0 (2026-12-01)
 
 ### Fixes

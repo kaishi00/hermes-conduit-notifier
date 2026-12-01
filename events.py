@@ -1,4 +1,5 @@
-"""Pure event builders for Hermes lifecycle hooks."""
+"""Event builders for Hermes lifecycle hooks. Pure, except that push_event
+reads the session store for a compressed chat's first session (chat_root)."""
 
 from __future__ import annotations
 
@@ -129,6 +130,13 @@ def push_event(
     }
     if session_key(session_id):
         event["session_id"] = session_id
+        # The chat's first session, when Hermes' compression has moved it to
+        # another: the phone threads and replaces a chat's pushes by it, so a
+        # reply after a compression replaces the one before (hermes-conduit
+        # issue 3607).
+        root = chat_root(session_id)
+        if root and root != session_id and session_key(root):
+            event["chat"] = root
     if profile:
         event["profile"] = profile[:80]
     # The bot's name as the Bots list shows it (session_titles.bot_name), so
@@ -247,6 +255,17 @@ PLACE_KINDS = ("response.ready", "turn.failed", "background_task.finished", "app
 # The pushes that report how a turn or a task ended; the phone keeps one of
 # them per chat, or per slot (relay COMPLETION_TYPES).
 SLOT_KINDS = ("response.ready", "turn.failed", "background_task.finished")
+
+
+def chat_root(session_id: str) -> str:
+    """The first session of the chat ``session_id`` continues through
+    compression; empty when it continues none, or the store can't be read."""
+    try:
+        from . import _compaction_ancestors
+        ancestors = _compaction_ancestors(session_id)
+    except Exception:  # noqa: BLE001 — the push goes, threaded by its own session
+        return ""
+    return ancestors[-1] if ancestors else ""
 
 
 def slot_token(seed: str) -> str:
@@ -431,7 +450,7 @@ def redact_event(event: dict[str, Any]) -> dict[str, Any]:
 # The gateway's approval vocabulary (the relay whitelists the same set).
 _APPROVAL_CHOICES = ("once", "session", "always", "deny")
 _REDACTED_EVENT_KEYS = ("event_id", "type", "plugin_version", "plugin_capabilities", "session_id", "profile", "gateway",
-                        "slot")
+                        "slot", "chat")
 
 
 def approval_decision(*, session_key: str, description: str, command: str = "") -> dict[str, Any]:
