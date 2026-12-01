@@ -606,8 +606,14 @@ def save_missing_secret() -> bool:
 # reads the secret then too, so a secret added since doesn't keep this
 # process's sign-ins. One the plugin saved ends them only at the next restart,
 # and none after it, so the flag says so only when none could be saved.
-_SECRET_MISSING_AT_START = _secret_is_missing()
-_SECRET_SAVED = bool(_SECRET_MISSING_AT_START) and save_missing_secret()
+def _read_secret_at_start():
+    """(missing, saved): whether the dashboard starts with no usable secret, and
+    whether the plugin saved one for its next start."""
+    missing = _secret_is_missing()
+    return missing, bool(missing) and save_missing_secret()
+
+
+_SECRET_MISSING_AT_START, _SECRET_SAVED = _read_secret_at_start()
 
 
 def sign_in_ends_on_restart() -> bool:

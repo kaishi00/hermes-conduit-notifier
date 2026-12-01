@@ -475,9 +475,38 @@ def test_nothing_is_saved_where_it_isnt_needed_or_wouldnt_be_read(monkeypatch):
     assert saved == []
 
 
+def _load_with_config_file(monkeypatch, config, **options):
+    # Hermes imports the plugin: the secret is read, and saved when missing.
+    saved = _fake_config_file(monkeypatch, config, **options)
+    registry = types.ModuleType("hermes_cli.dashboard_auth.registry")
+    registry.get_provider = lambda name, scope=None: object() if name == "basic" else None
+    dashboard_auth = types.ModuleType("hermes_cli.dashboard_auth")
+    dashboard_auth.registry = registry
+    sys.modules["hermes_cli"].dashboard_auth = dashboard_auth
+    monkeypatch.setitem(sys.modules, "hermes_cli.dashboard_auth", dashboard_auth)
+    monkeypatch.setitem(sys.modules, "hermes_cli.dashboard_auth.registry", registry)
+    missing, saved_now = api.capabilities._read_secret_at_start()
+    monkeypatch.setattr(api.capabilities, "_SECRET_MISSING_AT_START", missing)
+    monkeypatch.setattr(api.capabilities, "_SECRET_SAVED", saved_now)
+    return saved
+
+
 def test_a_failed_save_is_logged_and_the_flag_stays(monkeypatch):
-    _fake_config_file(monkeypatch, _password_config(), broken_save=True)
-    assert api.capabilities.save_missing_secret() is False
+    saved = _load_with_config_file(monkeypatch, _password_config(), broken_save=True)
+    assert saved == []
+    assert _client().get(f"{BASE}/capabilities").json()["sign_in_ends_on_restart"] is True
+
+
+def test_loading_saves_the_secret_and_drops_the_flag(monkeypatch):
+    saved = _load_with_config_file(monkeypatch, _password_config(secret=""))
+    assert len(saved) == 1
+    assert "sign_in_ends_on_restart" not in _client().get(f"{BASE}/capabilities").json()
+
+
+def test_loading_with_a_managed_config_keeps_the_flag(monkeypatch):
+    saved = _load_with_config_file(monkeypatch, _password_config(), managed=True)
+    assert saved == []
+    assert _client().get(f"{BASE}/capabilities").json()["sign_in_ends_on_restart"] is True
 
 
 def test_a_saved_secret_clears_the_flag_though_this_process_still_signs_with_its_own_key(monkeypatch):
