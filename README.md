@@ -2629,7 +2629,11 @@ about sound files, since the answer is heard as well as read (0.156.0+).
   addresses still open (`tabs`), or `success: false` with why nothing closed
   (no tab fits, several do, or none of the open tabs is one the bot opened).
   With no word from Conduit (an older Conduit for desktop, or the chat isn't
-  on screen there) the result gets a `note` that the close isn't confirmed.
+  on screen there) the result gets a `note` that the close isn't confirmed,
+  and the next report for the same words in that chat, within 15 seconds, is
+  that close's, late, so a retry of it never hears what the first close did
+  (0.219.2+; Conduit for desktop sends a chat's reports in the order of its
+  closes).
   Only in a chat whose reports said it has the shared browser. Up to 20
   addresses each. `open_total` (optional, 0.219.1+; an older Conduit for
   desktop leaves it out) is how many tabs are still open, blank tabs and
@@ -6147,8 +6151,11 @@ gateway (`POST /api/gateway/restart`), then this dashboard:
   time, and the flag isn't reported. It still is, and Conduit says so on its
   sign-in screen, when the secret can't be saved there (a managed or
   unwritable config, or `HERMES_DASHBOARD_BASIC_AUTH_SECRET` set to something
-  unusable, since the environment wins). Setting the secret to a long random
-  value and restarting Hermes clears it.
+  unusable, since the environment wins). With the flag comes
+  `sign_in_ends_on_restart_reason` (plugin 0.219.2+): `env` when
+  `HERMES_DASHBOARD_BASIC_AUTH_SECRET` held the unusable secret, so a secret in
+  `config.yaml` would do nothing, else `unsaved`. Setting the secret to a long
+  random value and restarting Hermes clears it.
 - `POST /api/plugins/conduit_push/self/restart` answers
   `{ok, restarting, boot_id, loaded_version, version}` and a second later
   re-executes the dashboard with the command line it started with, keeping its
