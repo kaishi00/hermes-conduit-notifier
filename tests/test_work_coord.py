@@ -447,6 +447,17 @@ def test_past_the_names_an_update_takes_it_says_how_many_more(on, hermes, home):
     assert said.count("W1 “Tests”") == coord.TURN_OTHERS and ", and 2 more on the board in your note." in said
 
 
+def test_a_turns_finding_stays_in_its_update_past_the_lines_it_takes(on, hermes, home):
+    start("Tests", "Run the test suite.")
+    w1 = on.get("W1")
+    on.event_add("W1", "found", "worker", "the sync test fails", source="session:x")
+    for number in range(5):
+        on.event_add("W1", "changed", "worker", f"file {number}", source="session:x")
+    said = coord.turn_for_others(on, w1, time.time() - 60, [w1])
+    assert "found «the sync test fails»" in said and "changed «file 4»" in said
+    assert "changed «file 0»" not in said and "; and 2 more on the board in your note." in said
+
+
 def test_the_rules_count_finished_work_and_the_users_decisions():
     for setting in ("ask", "auto"):
         assert "already made (a finished result, or one waiting for the user's review" in coord.RULES[setting]
