@@ -1589,7 +1589,9 @@ start the agent or call a model. A resumed call appends to the same session.
   `[SILENT]` when nothing needs doing. The host keeps how many of the call's
   turns the chat took, so a hand-off the chat didn't take (it was busy; tried
   again after 10 and 30 seconds) or a save that failed partway goes with the
-  call's next save or Conduit's retry. Without this, what the user said after
+  call's next save or Conduit's retry. A retry stands down once another
+  save's hand-off carried the same lines, and the call's own lines with no
+  user words after them wait for the user's next words. Without this, what the user said after
   the last hand-off (or on a voice mode that hands nothing off) never reached
   the chat that placed the call.
 - A call saved as its own session (one not kept with a chat) is archived

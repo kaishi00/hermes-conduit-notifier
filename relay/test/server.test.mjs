@@ -826,6 +826,13 @@ test("a chat's reply offers Reply outside rooms and says up to 1000 characters, 
   const key = 'k'.repeat(512);
   const widest = notificationFor(validateEvent({ ...readyBody, session_id: key, body: '😀'.repeat(1000) }), { show_previews: true }, { id: 'gw-1' }).payload;
   assert.ok(Buffer.byteLength(JSON.stringify(widest)) <= 3800);
+  // Wide names beside it too: past the bound even cut, the reply says the generic line.
+  const crowded = notificationFor(validateEvent({ ...readyBody, session_id: key, body: '😀'.repeat(1000),
+    profile_name: '字'.repeat(200), place: '字'.repeat(200), session_title: '字'.repeat(200) }),
+  { show_previews: true }, { id: 'gw-1' }).payload;
+  assert.ok(!crowded.aps.alert.body.includes('😀'));
+  assert.match(crowded.aps.alert.body, /has finished responding/);
+  assert.ok(Buffer.byteLength(JSON.stringify(crowded)) <= 3800);
 });
 
 test('call requests have their own preference, on by default', () => {
