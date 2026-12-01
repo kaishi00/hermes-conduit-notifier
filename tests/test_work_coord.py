@@ -444,7 +444,7 @@ def test_past_the_names_an_update_takes_it_says_how_many_more(on, hermes, home):
     on.event_add("W1", "found", "worker", "the sync test fails", source="session:x")
     others = [w1] * (coord.TURN_OTHERS + 2)
     said = coord.turn_for_others(on, w1, time.time() - 60, others)
-    assert said.count("W1 “Tests”") == coord.TURN_OTHERS and ", and 2 more on the board in your note." in said
+    assert said.count("W1 “Tests”") == coord.TURN_OTHERS and ", and 2 more in your work list." in said
 
 
 def test_a_turns_finding_stays_in_its_update_past_the_lines_it_takes(on, hermes, home):
@@ -455,7 +455,7 @@ def test_a_turns_finding_stays_in_its_update_past_the_lines_it_takes(on, hermes,
         on.event_add("W1", "changed", "worker", f"file {number}", source="session:x")
     said = coord.turn_for_others(on, w1, time.time() - 60, [w1])
     assert "found «the sync test fails»" in said and "changed «file 4»" in said
-    assert "changed «file 0»" not in said and "; and 2 more on the board in your note." in said
+    assert "changed «file 0»" not in said and "; and 2 more (work_read has every line)." in said
 
 
 def test_the_rules_count_finished_work_and_the_users_decisions():
