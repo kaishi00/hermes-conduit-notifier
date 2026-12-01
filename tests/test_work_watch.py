@@ -2,6 +2,7 @@
 as they work and tells the Bot Chat when one may affect another. It only
 points: the Bot Chat decides, and no workstream hears from the watch."""
 import json
+import threading
 import time
 
 import pytest
@@ -267,6 +268,57 @@ def test_a_read_that_failed_is_tried_again_on_its_own(on, hermes, home, monkeypa
         time.sleep(0.01)
     watch.stop()
     assert len(ran) == 8
+
+
+def test_lines_that_come_while_a_failing_read_runs_get_retries_of_their_own(on, hermes, home, monkeypatch):
+    ran, gate = [], threading.Event()
+
+    class Ctx:
+        llm = object()
+
+    def check(where, words=()):
+        ran.append(1)
+        if len(ran) == 2:
+            gate.wait(2)  # the retry is still reading when the next line comes
+        if len(ran) < 4:
+            raise RuntimeError("Error code: 429")
+
+    monkeypatch.setattr(watch, "_ctx", Ctx())
+    monkeypatch.setattr(watch, "_tell", lambda *args: None)
+    monkeypatch.setattr(watch, "BATCH_S", 0.01)
+    monkeypatch.setattr(watch, "RETRY_S", (0.05,))
+    monkeypatch.setattr(watch, "check", check)
+    watch.noticed(home, "W1")
+    deadline = time.time() + 5
+    while len(ran) < 2 and time.time() < deadline:
+        time.sleep(0.01)
+    watch.noticed(home, "W2")  # mid-read, with the retries spent once this one fails
+    gate.set()
+    deadline = time.time() + 5
+    while len(ran) < 4 and time.time() < deadline:
+        time.sleep(0.01)
+    watch.stop()
+    assert len(ran) == 4
+
+
+def test_a_read_that_failed_after_the_helper_answered_is_read_again_from_the_same_lines(on, hermes, home, told,
+                                                                                         monkeypatch):
+    two(on)
+    call("work_progress", {"found": "GET /v1/users now returns 410 Gone"}, session_id=WORKER)
+    real, failed = work.work_store.Store.event_add, []
+
+    def event_add(self, ref, kind, *args, **kwargs):
+        if kind == "flag" and not failed:
+            failed.append(kind)
+            raise RuntimeError("database is locked")
+        return real(self, ref, kind, *args, **kwargs)
+
+    monkeypatch.setattr(work.work_store.Store, "event_add", event_add)
+    with pytest.raises(RuntimeError):
+        watch.check(home, ask=Helper(FLAG))
+    helper = Helper(FLAG)
+    assert watch.check(home, ask=helper)["ref"] == "W1"
+    assert "410 Gone" in helper.read[0]
 
 
 def test_the_work_panel_lists_what_coordination_did_and_why(on, hermes, home, told):

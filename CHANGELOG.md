@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.220.1 (2026-12-01)
+
+### Fixes
+
+- The helper that keeps your workstreams in step no longer drops a warning when its read fails partway or while a busy model keeps refusing it: it tries those lines again instead of moving past them.
+
 ## 0.220.0 (2026-12-01)
 
 ### Fixes
