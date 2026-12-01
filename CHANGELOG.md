@@ -13,12 +13,18 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.219.3 (2026-12-01)
+## 0.219.4 (2026-12-01)
 
 ### Fixes
 
 - A bot's Bot Chat could pass on a workstream's finding without saying what it meant for its other work, such as a failed test that pulls a feature another workstream has already announced. A work update now quotes what the workstream reported for other work and names the work it may touch, finished work waiting for your review included. When the bot asks you to decide, it says which other work your answer changes, and once you decide, it takes your decision to each of them.
 - The helper that reads a bot's workstreams as they run stopped reading after one failed read, such as a provider's rate limit, until another workstream reported something. It now tries again a few times over the next few minutes.
+
+## 0.219.3 (2026-12-01)
+
+### Fixes
+
+- A Bot Chat no longer shows "The model returned only a silence marker for a message that needed a reply" when its bot quietly takes in a work update from its workstreams on a gateway that runs your chats. The same goes for a predictive nudge the bot had nothing to add to.
 
 ## 0.219.2 (2026-12-01)
 
