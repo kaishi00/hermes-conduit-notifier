@@ -544,12 +544,18 @@ def _secret_is_missing() -> Optional[bool]:
 
 
 def _unusable(secret: str) -> bool:
+    """Whether Hermes' basic provider would ignore *secret*: empty, or holding
+    any of its markers for unexpanded shell text (plugins/dashboard_auth/basic
+    _resolve_secret tests the same substrings), so a secret it uses is never
+    replaced."""
     return not secret or any(marker in secret for marker in _UNEXPANDED_SHELL_MARKERS)
 
 
 def _config_lock() -> Any:
     """The lock Hermes' config routes hold across a read and its save, in the
-    dashboard's process; none elsewhere (save_config still takes its own)."""
+    dashboard's process; none elsewhere (save_config still takes its own).
+    config_unset has the same helper, but this runs as the plugin loads,
+    before config_unset (later in MODULES) has."""
     lock = getattr(sys.modules.get("hermes_cli.web_server"), "_CONFIG_MUTATION_LOCK", None)
     return lock if hasattr(lock, "__enter__") else nullcontext()
 
