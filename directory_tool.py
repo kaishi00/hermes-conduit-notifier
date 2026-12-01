@@ -31,8 +31,8 @@ NOTE_LINE = ("When you need an existing resource, previously supplied informatio
 SCHEMA = {
     "name": TOOL,
     "description": (
-        "The resource directory: which of the user's bots has, maintains or can get a document, an account, an "
-        "inventory, knowledge or a duty. It describes resources, never their contents, and finding an entry gives "
+        "Find which of the user's bots has a resource, or register one you hold. The directory says which bot "
+        "has, maintains or can get a document, an account, an inventory, knowledge or a duty. It describes resources, never their contents, and finding an entry gives "
         "no right to the resource: to get it, ask its bot with work_ask (and entry set to the entry's id). "
         "find takes 1 to 3 phrasings of what you need (query: [\"passport\", \"travel ID\"]). list shows your own "
         "entries. add registers something you hold, keep current or can fetch that other bots may need again in "
@@ -79,7 +79,7 @@ HOLDS_SCHEMA = {
     "description": (
         "Something lasting you now hold, keep current or can fetch that other bots may need again (a document "
         "you saved, an account you set up): registered in the resource directory under this bot, with this "
-        "workstream as its source. Never a passing fact, a secret or the thing itself.")}
+        "workstream as its source, up to 4 in one report. Never a passing fact, a secret or the thing itself.")}
 
 ENTRY_ASK_SCHEMA = {"type": "string", "description": (
     "The directory entry's id when the ask is for that resource (from work_directory find): its bot then says "
@@ -189,7 +189,7 @@ def add(here: Here, args: dict, *, source: str, masked: Callable[[str], str] = l
         return {"ok": False, "error": "refused", "note": f"{error} Nothing was registered."}
     directory.count("registered")
     note = f"Registered. {_who_sees(here, entry, directory)}"
-    clash = directory.conflicts(entry)
+    clash = directory.conflicts(entry, viewer=here.me)
     if clash:
         other = clash[0]
         note += (f" {here.name_of(other['owner'])} already maintains «{other['title']}». If you only hold a copy or "
@@ -268,7 +268,7 @@ def find(here: Here, query: Any) -> dict:
             row["summary"] = entry["summary"]
         if entry["owner"] == here.me:
             row["yours"] = True
-        if directory.conflicts(entry, live):
+        if directory.conflicts(entry, live, viewer=here.me):
             row["conflict"] = "another bot also says it maintains this"
         owner_home = here.home_of(entry["owner"])
         if entry["owner"] != here.me and owner_home is not None and here.off(owner_home):
@@ -290,13 +290,18 @@ def _own_row(here: Here, entry: dict) -> dict:
     return row
 
 
+HOLDS_PER_REPORT = 4
+
+
 def holds_from_progress(here: Here, holds: Any, ref: str, masked: Callable[[str], str] = lambda text: text
                         ) -> list[str]:
     """work_progress's holds: each registered under the bot with the workstream as its source. The lines say
     what happened, for the worker's result."""
     items = holds if isinstance(holds, list) else [holds] if isinstance(holds, dict) else []
     lines = []
-    for item in items[:4]:
+    if len(items) > HOLDS_PER_REPORT:
+        lines.append(f"Only the first {HOLDS_PER_REPORT} holds were taken; send the rest in a later work_progress.")
+    for item in items[:HOLDS_PER_REPORT]:
         if not isinstance(item, dict):
             continue
         done = add(here, item, source=ref, masked=masked)
@@ -320,9 +325,18 @@ def ask_entry(here: Here, entry_id: Any, target: str) -> tuple[Optional[dict], O
         return None, {"ok": False, "error": "entry",
                       "note": (f"That entry is {here.name_of(entry['owner'])}'s, not this bot's. Ask "
                                f"{here.name_of(entry['owner'])}, or leave entry out. Nothing was sent.")}
-    directory.bump([entry["id"]], "asked")
-    directory.count("asks_from_find")
     return entry, None
+
+
+def ask_sent(here: Here, entry: Optional[dict]) -> None:
+    """Counts an ask that named an entry, once it went: demand for the entry and the stage 3 metric."""
+    if entry is None:
+        return
+    try:
+        here.directory.bump([entry["id"]], "asked")
+        here.directory.count("asks_from_find")
+    except Exception:  # noqa: BLE001 — a count never fails the ask
+        pass
 
 
 def ask_line(entry: dict) -> str:
@@ -344,6 +358,8 @@ def reply_entry(here: Here, entry_id: Any, state: Any, moved_to: Any = "") -> st
     entry = directory.get(str(entry_id))
     if entry is None or entry["owner"] != here.me:
         return ""
+    if entry.get("deleted"):
+        return " You removed that directory entry since the ask, so nothing changed there."
     directory.mark(entry["id"], state=state, detail=str(moved_to or ""))
     directory.count(f"entry_{state}")
     if state == "provided":
@@ -404,7 +420,7 @@ def board_lines(here: Here) -> list[str]:
             lines.append((1, 0.0, f"- Directory: {entry.get('via') or 'the file'} for «{title}» ({entry['id']}) "
                                   "is missing: update or remove the entry."))
         else:
-            clash = directory.conflicts(entry, live)
+            clash = directory.conflicts(entry, live, viewer=here.me)
             if clash:
                 lines.append((2, 0.0, f"- Directory: {here.name_of(clash[0]['owner'])} also says it maintains "
                                       f"«{clash[0]['title']}», like your «{title}» ({entry['id']}): one of you "

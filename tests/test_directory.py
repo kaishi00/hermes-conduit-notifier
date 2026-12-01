@@ -103,6 +103,17 @@ def test_a_bot_marking_something_sensitive_makes_it_private(directory):
     assert not directory.can_discover(notes, "vanessa")
 
 
+def test_sensitive_narrows_a_bots_own_setting_and_an_update_too(directory):
+    picked = directory.add("finn", recipes(sensitive=True, visibility="selected", bots=["vanessa"]))
+    assert not directory.can_discover(picked, "vanessa"), "sensitive is Private, as the tool says"
+    shared = directory.add("finn", recipes(title="Dinner list"))
+    assert directory.can_discover(shared, "vanessa")
+    marked = directory.update("finn", shared["id"], {"sensitive": True})
+    assert not directory.can_discover(marked, "vanessa")
+    opened = directory.update(None, shared["id"], {"visibility": "my_bots"}, by="user")
+    assert directory.can_discover(opened, "vanessa"), "the user may open it up again"
+
+
 def test_find_matches_aliases_and_ranks_maintains_first(directory):
     directory.add("finn", passport(relation="has"))
     keeper = directory.add("vanessa", passport(relation="maintains", title="Passport renewal file"))
@@ -195,9 +206,16 @@ def test_two_bots_maintaining_the_same_thing_are_a_conflict(directory):
     assert [entry["id"] for entry in directory.conflicts(second)] == [first["id"]]
     copy = directory.add("finn", {"title": "Deploy keys", "relation": "has", "category": "access"})
     assert directory.conflicts(copy) == [], "a copy isn't a second maintainer"
+    # access is Private by default: a bot is never told of an entry it couldn't find.
+    assert directory.conflicts(second, viewer="zhongli") == []
+    directory.set_policy("access", "my_bots")
+    assert [entry["id"] for entry in directory.conflicts(second, viewer="zhongli")] == [first["id"]]
 
 
 def test_entries_refuse_what_doesnt_fit(directory):
+    for endless in ("inf", "1e400"):
+        with pytest.raises(ds.DirectoryError):
+            directory.add("finn", recipes(check_every=endless))
     with pytest.raises(ds.DirectoryError):
         directory.add("finn", recipes(category="secrets"))
     with pytest.raises(ds.DirectoryError):
@@ -266,6 +284,18 @@ def test_an_ask_naming_an_entry_carries_it_and_provided_confirms_it(bots, hermes
     assert not ds.needs_confirmation(directory.get(entry_id), time.time()) and later
 
 
+def test_provided_for_an_entry_removed_since_the_ask_confirms_nothing(bots, hermes, monkeypatch):
+    as_bot(monkeypatch, bots, "nahida")
+    entry_id = call("work_directory", {"action": "add", "title": "Family recipes", "category": "knowledge"},
+                    session_id=NAHIDA_CHAT)["id"]
+    as_bot(monkeypatch, bots, "hermes")
+    call("work_ask", {"bot": "nahida", "text": "Send the lasagna recipe", "entry": entry_id})
+    as_bot(monkeypatch, bots, "nahida")
+    call("work_directory", {"action": "remove", "id": entry_id}, session_id=NAHIDA_CHAT)
+    replied = call("work_reply", {"ref": "A1", "text": "Here.", "entry_state": "provided"}, session_id=NAHIDA_CHAT)
+    assert "removed" in replied["note"] and "confirmed" not in replied["note"]
+
+
 def test_an_unrelated_answer_changes_nothing(bots, hermes, monkeypatch):
     as_bot(monkeypatch, bots, "nahida")
     entry_id = call("work_directory", {"action": "add", "title": "Family recipes", "relation": "maintains",
@@ -316,6 +346,17 @@ def test_a_workstream_finds_but_registers_only_through_holds(bots, hermes, monke
     assert reported["ok"] and "Registered" in reported["note"]
     entry, = ds.Directory(bots["hermes"]).owned("default")
     assert entry["source"] == started["ref"]
+
+
+def test_holds_past_four_and_a_failed_report_say_what_was_registered(bots, hermes, monkeypatch):
+    started = call("work_start", {"title": "File the papers", "instructions": "File them."})
+    worker = store_mod.Store(bots["hermes"]).get(started["ref"]).session_id
+    five = [{"title": f"Paper {index}", "category": "documents"} for index in range(5)]
+    reported = call("work_progress", {"holds": five}, session_id=worker)
+    assert "first 4" in reported["note"] and len(ds.Directory(bots["hermes"]).owned("default")) == 4
+    failed = call("work_progress", {"holds": [{"title": "Receipt", "category": "documents"}], "steps": {"bad": 1}},
+                  session_id=worker)
+    assert not failed["ok"] and "don't send them again" in failed["note"]
 
 
 def test_the_owners_board_shows_at_most_two_lines(bots, hermes, monkeypatch):

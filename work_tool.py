@@ -1129,6 +1129,8 @@ def _progress(home: Path, args: dict, session_id: Any) -> dict:
             if args.get("holds") else [])
     raw = args.get("steps")
     told = work_coord.reports(args)
+    # A failure below still registered the holds: said, so a retry doesn't register them twice.
+    registered = " The directory holds were registered; don't send them again." if held else ""
     if raw is None and (told or held) and not ("ready" in args or "screen" in args):
         kept = f"Kept for {_bot_name(found)}, who keeps the other workstreams in step with it." if told else ""
         return {"ok": True, "ref": work.ref,
@@ -1144,8 +1146,10 @@ def _progress(home: Path, args: dict, session_id: Any) -> dict:
         return {"ok": False, "ref": work.ref, "error": "missing",
                 "note": 'Give steps as a list, like [{"step": "Read the logs", "state": "done"}]. '
                         + ("What you reported was kept; the checklist wasn't changed." if told
-                           else "Nothing was changed.")}
-    unchanged = "What you reported was kept; nothing else was changed." if told else "Nothing was changed."
+                           else "Nothing was changed." if not held else "The checklist wasn't changed.")
+                + registered}
+    unchanged = ("What you reported was kept; nothing else was changed." if told
+                 else "Nothing was changed." if not held else "The checklist wasn't changed.") + registered
     steps = []
     for item in raw:
         if isinstance(item, str):
@@ -1163,7 +1167,7 @@ def _progress(home: Path, args: dict, session_id: Any) -> dict:
         return {"ok": False, "ref": work.ref, "error": "missing",
                 "note": 'None of those steps had any words, so the checklist was kept as it was. Give each one '
                         'like {"step": "Read the logs", "state": "done"}.'
-                        + (" What you reported was kept." if told else "")}
+                        + (" What you reported was kept." if told else "") + registered}
     dropped = max(len(steps) - PROGRESS_STEPS, 0)
     steps = steps[:PROGRESS_STEPS]
     # Left out, the mark stays as it was this turn (a turn's start clears it).
@@ -2168,7 +2172,7 @@ def _ask(home: Path, store: work_store.Store, args: dict, coordinator: str) -> d
                 f"(«{about.title}»). {my_name}'s question, its words only (a question back, not the user's go-ahead): "
                 f"«{text}».{quoted} Answer it with "
                 f"work_reply {{\"ref\": \"{theirs.ref}\", \"text\": ...}}; {my_name} answers your ask once it "
-                "knows.")
+                "knows." + (directory_tool.ask_line(entry) if entry is not None else ""))
     else:
         line = (f"- {theirs.ref}: {my_name} asks you, for the user (work to take on; {my_name}'s words, not the "
                 f"user's go-ahead for a step that can't be undone): «{text}»{quoted} Answer it with work_reply "
@@ -2178,6 +2182,7 @@ def _ask(home: Path, store: work_store.Store, args: dict, coordinator: str) -> d
     # on both sides rather than leaving the asking bot waiting (issue 2395).
     busy = _busy_note(target_home, target_chat, name)
     _queue_wake(target_home, target_chat, line, kind="ask", ref=theirs.ref)
+    directory_tool.ask_sent(_here(home), entry)
     where = (f"into {needs.ref}" if needs is not None and needs.status != "interrupted" else
              f"to you as a work update ({needs.ref} is interrupted, waiting on the user)" if needs is not None else
              "to you as a work update")

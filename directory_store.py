@@ -108,7 +108,7 @@ def check_days(value: Any) -> int:
         return CHECK_WORDS[value.strip().casefold()]
     try:
         days = int(float(value))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise DirectoryError("check_every is default, yearly, rare or a number of days.") from None
     if days < 7 or days > MAX_CHECK_DAYS:
         raise DirectoryError(f"check_every is between 7 and {MAX_CHECK_DAYS} days.")
@@ -372,9 +372,9 @@ class Directory:
                      "found": 0, "asked": 0, "deleted": False, "deleted_at": 0.0, **cleaned}
             if entry["category"] in SENSITIVE_CATEGORIES:
                 entry["sensitive"] = True
-            if entry["sensitive"] and entry["visibility"] == "category" and entry["category"] not in SENSITIVE_CATEGORIES:
-                # A bot marking something sensitive in a normal category narrows it to Private.
-                entry["visibility"] = "private"
+            if cleaned.get("sensitive"):
+                # A bot marking something sensitive narrows it to Private, as the tool says: only it and the user.
+                entry["visibility"], entry["bots"] = "private", []
             con.execute(
                 "INSERT INTO entries (id, origin, owner, rev, title, summary, relation, category, sensitive, visibility, "
                 "bots, visibility_by, aliases, via, check_days, source, created_at, updated_at, confirmed_at, "
@@ -434,6 +434,9 @@ class Directory:
                         entry["visibility"], entry["bots"] = level, sorted(kept)
             if entry["category"] in SENSITIVE_CATEGORIES:
                 entry["sensitive"] = True
+            if by != "user" and cleaned.get("sensitive"):
+                # Marked sensitive by its bot: Private, as on add. The user's own setting stands until they change it.
+                entry["visibility"], entry["bots"] = "private", []
             now = self.clock()
             entry["rev"] += 1
             entry["updated_at"] = now
@@ -671,16 +674,21 @@ class Directory:
         found.sort(key=lambda pair: pair[0], reverse=True)
         return [entry for _, entry in found[:limit]], withheld
 
-    def conflicts(self, entry: dict[str, Any], live: Optional[list[dict[str, Any]]] = None) -> list[dict[str, Any]]:
-        """Other bots' live "maintains" entries for what looks like the same thing."""
+    def conflicts(self, entry: dict[str, Any], live: Optional[list[dict[str, Any]]] = None, *,
+                  viewer: Optional[str] = None) -> list[dict[str, Any]]:
+        """Other bots' live "maintains" entries for what looks like the same thing: only those ``viewer`` may
+        discover, so a conflict never tells a bot of an entry it couldn't find (None is the user, who sees all)."""
         if entry.get("relation") != "maintains":
             return []
         mine = set(words(" ".join([entry["title"], " ".join(entry.get("aliases") or [])])))
         if not mine:
             return []
         out = []
+        policy = self.policy() if viewer is not None else None
         for other in live if live is not None else self.live():
             if other["owner"] == entry["owner"] or other["relation"] != "maintains" or other["id"] == entry["id"]:
+                continue
+            if viewer is not None and other["owner"] != viewer and not self.can_discover(other, viewer, policy):
                 continue
             theirs = set(words(" ".join([other["title"], " ".join(other.get("aliases") or [])])))
             if theirs and len(mine & theirs) / max(1, min(len(mine), len(theirs))) >= OVERLAP:
