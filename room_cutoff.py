@@ -24,6 +24,16 @@ import threading
 from collections.abc import Mapping
 from typing import Any, Callable, Optional
 
+try:
+    from . import on_duty
+except ImportError:  # this file loaded on its own, by path (tests, the upstream contract)
+    import importlib.util as _util
+    import pathlib as _pathlib
+
+    _spec = _util.spec_from_file_location("conduit_push_on_duty", _pathlib.Path(__file__).with_name("on_duty.py"))
+    on_duty = _util.module_from_spec(_spec)
+    _spec.loader.exec_module(on_duty)
+
 logger = logging.getLogger(__name__)
 
 DRIVER = "tui_gateway.hosted_room_driver"
@@ -32,6 +42,8 @@ METHOD = "_transport_for"
 LINKS = "gateway.hosted_room_links"
 CUT_OFF = "needs_reauthorization"
 _GUARD_FLAG = "__conduit_room_guard__"
+# Every load's guard on duty (on_duty, notifier#1196).
+ON_DUTY = "conduit_push_room_cutoff_guards"
 
 _lock = threading.Lock()
 # The runtime class this load guards, Hermes' own method and this load's guard.
@@ -127,18 +139,17 @@ def install() -> bool:
                         "a room is retried as Hermes retries it", METHOD)
             return False
         guard = _guard(own)
-        setattr(runtime, METHOD, guard)
+        on_duty.put_on(ON_DUTY, runtime, METHOD, guard)
         _guarded = (runtime, own, guard)
         return True
 
 
 def uninstall() -> None:
-    """Puts Hermes' own method back (the plugin unloads). A guard another
-    load of the plugin has set since is left to that load."""
+    """Takes this load's guard off duty (the plugin unloads): another load's
+    takes over, else Hermes' own method goes back (on_duty)."""
     global _guarded
     with _lock:
         guarded, _guarded = _guarded, None
         if guarded is not None:
             runtime, own, guard = guarded
-            if vars(runtime).get(METHOD) is guard:
-                setattr(runtime, METHOD, own)
+            on_duty.hand_back(ON_DUTY, runtime, METHOD, own, guard)

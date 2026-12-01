@@ -206,14 +206,6 @@ def test_a_wrapper_around_a_review_hermes_replaced_isnt_handed_back(hermes):
     assert hermes.review._run_review_in_thread is replaced, "not the earlier wrapper, which calls the old review"
 
 
-def test_a_holder_without_its_lock_keeps_the_wrappers_on_duty(hermes):
-    holder = sys.modules["conduit_push_review_notice_wrappers"]
-    on_duty = list(holder.wrappers)
-    del holder.lock
-    lock, wrappers = hermes.module._on_duty()
-    assert wrappers == on_duty and lock is not None
-
-
 def test_a_hermes_without_reviews(monkeypatch):
     monkeypatch.setitem(sys.modules, "agent", types.ModuleType("agent"))
     monkeypatch.setitem(sys.modules, "agent.background_review", types.ModuleType("agent.background_review"))

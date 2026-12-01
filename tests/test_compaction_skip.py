@@ -83,3 +83,18 @@ def test_hermes_status_lines_are_told_apart_from_replies(skip):
     assert skip.notice(skip.TIMED_OUT) == skip.TIMED_OUT_DETAIL
     assert skip.notice("Context was compacted. Here's your report: 1. [date] Mum's birthday") == ""
     assert skip.notice(None) == "" and skip.notice("") == ""
+
+
+def test_another_profiles_unload_leaves_this_loads_guard_on(skip):
+    # notifier#1196: the later load unloading used to put Hermes' own check back for every profile.
+    spec = importlib.util.spec_from_file_location("conduit_push_compaction_skip_other", ROOT / "compaction_skip.py")
+    other = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(other)
+    assert skip.install() and other.install()
+    other.uninstall()
+    check = skip.loop._should_skip_model_call_for_reference_handoff
+    assert check is not skip.own and check.__wrapped__ is skip.own
+    ask = "Pulse report pAB-1."
+    assert check([HANDOFF, {"role": "user", "content": ask, "display_kind": "hidden"}], ask) is False
+    skip.uninstall()
+    assert skip.loop._should_skip_model_call_for_reference_handoff is skip.own

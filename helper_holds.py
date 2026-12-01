@@ -30,6 +30,16 @@ import time
 from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
 
+try:
+    from . import on_duty
+except ImportError:  # this file loaded on its own, by path (tests, the upstream contract)
+    import importlib.util as _util
+    import pathlib as _pathlib
+
+    _spec = _util.spec_from_file_location("conduit_push_on_duty", _pathlib.Path(__file__).with_name("on_duty.py"))
+    on_duty = _util.module_from_spec(_spec)
+    _spec.loader.exec_module(on_duty)
+
 logger = logging.getLogger(__name__)
 
 CLIENT = "agent.auxiliary_client"
@@ -37,6 +47,8 @@ COMPRESSION = "agent.conversation_compression"
 QUARANTINE = "_quarantine_fallback_candidate"
 NOTICE = "_emit_feasibility_notice"
 _GUARD_FLAG = "__conduit_helper_holds__"
+# Every load's guard on duty (on_duty, notifier#1196).
+ON_DUTY = "conduit_push_helper_holds_guards"
 
 TIMED_OUT = "request timed out"
 # Hermes' own words for a call stopped because its caller's deadline passed
@@ -154,7 +166,7 @@ def _wrap(module: Any, name: str, make: Callable[[Callable[..., Any]], Callable[
         logger.info("conduit_push: this Hermes has no %s.%s; left as Hermes has it", module.__name__, name)
         return False
     guard = make(own)
-    setattr(module, name, guard)
+    on_duty.put_on(ON_DUTY, module, name, guard)
     _installed.append((module, name, own, guard))
     return True
 
@@ -180,10 +192,9 @@ def install() -> bool:
 
 
 def uninstall() -> None:
-    """Puts Hermes' own back (the plugin unloads). A guard another load has
-    set since is left to that load."""
+    """Takes this load's guards off duty (the plugin unloads): another load's
+    take over, else Hermes' own go back (on_duty)."""
     with _lock:
         while _installed:
             module, name, own, guard = _installed.pop()
-            if getattr(module, name, None) is guard:
-                setattr(module, name, own)
+            on_duty.hand_back(ON_DUTY, module, name, own, guard)

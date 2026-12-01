@@ -22,6 +22,16 @@ import sys
 import threading
 from typing import Any, Callable, Optional
 
+try:
+    from . import on_duty
+except ImportError:  # this file loaded on its own, by path (tests, the upstream contract)
+    import importlib.util as _util
+    import pathlib as _pathlib
+
+    _spec = _util.spec_from_file_location("conduit_push_on_duty", _pathlib.Path(__file__).with_name("on_duty.py"))
+    on_duty = _util.module_from_spec(_spec)
+    _spec.loader.exec_module(on_duty)
+
 logger = logging.getLogger(__name__)
 
 DRIVER = "tui_gateway.hosted_room_driver"
@@ -30,6 +40,8 @@ METHOD = "wakeup"
 # The room pass that wakes the driver as it ends.
 PASS = "_run_room_once"
 _GUARD_FLAG = "__conduit_room_wakeups__"
+# Every load's guard on duty (on_duty, notifier#1196).
+ON_DUTY = "conduit_push_room_wakeups_guards"
 
 _lock = threading.Lock()
 # The runtime class this load guards, Hermes' own wakeup and this load's guard.
@@ -81,7 +93,7 @@ def install() -> bool:
                        else None)
             if missing is None:
                 guard = _guard(own, pass_code)
-                setattr(runtime, METHOD, guard)
+                on_duty.put_on(ON_DUTY, runtime, METHOD, guard)
         except Exception:  # noqa: BLE001 - a driver the guard can't read is left to Hermes
             logger.info("conduit_push: couldn't read Hermes' room driver, so its group rooms are scheduled as "
                         "Hermes schedules them", exc_info=True)
@@ -96,12 +108,11 @@ def install() -> bool:
 
 
 def uninstall() -> None:
-    """Puts Hermes' own wakeup back (the plugin unloads). A guard another
-    load of the plugin has set since is left to that load."""
+    """Takes this load's guard off duty (the plugin unloads): another load's
+    takes over, else Hermes' own wakeup goes back (on_duty)."""
     global _guarded
     with _lock:
         guarded, _guarded = _guarded, None
         if guarded is not None:
             runtime, own, guard = guarded
-            if vars(runtime).get(METHOD) is guard:
-                setattr(runtime, METHOD, own)
+            on_duty.hand_back(ON_DUTY, runtime, METHOD, own, guard)

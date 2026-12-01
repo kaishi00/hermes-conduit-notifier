@@ -22,9 +22,18 @@ import importlib.util
 import logging
 import sys
 import threading
-import types
 from pathlib import Path
 from typing import Any, Callable, Optional
+
+try:
+    from . import on_duty
+except ImportError:  # this file loaded on its own, by path (tests, the upstream contract)
+    import importlib.util as _util
+    import pathlib as _pathlib
+
+    _spec = _util.spec_from_file_location("conduit_push_on_duty", _pathlib.Path(__file__).with_name("on_duty.py"))
+    on_duty = _util.module_from_spec(_spec)
+    _spec.loader.exec_module(on_duty)
 
 logger = logging.getLogger(__name__)
 
@@ -36,39 +45,8 @@ _lock = threading.Lock()
 _wrapped_module: Any = None
 _wrapped: Optional[tuple[Callable[..., Any], Callable[..., Any]]] = None
 _unread_count = 0
-# Every load's wrapper still on duty, oldest first, kept outside this module, as bot_chat_desktop keeps
-# its own: a gateway that serves several profiles can load the plugin once for each, and the newest load's
-# wrapper is the one on Hermes' module. When that load goes, the one before it takes over, so the live setting
-# lasts as long as any load does (notifier#1175).
-_ON_DUTY = "conduit_push_review_notice_wrappers"
-
-
-def _on_duty() -> tuple[Any, list]:
-    """``(lock, wrappers)``, one pair for the process. ``wrappers`` holds ``(module, wrapper)``, and the
-    holder goes up with both already on it, so two loads on the process's first use share one list."""
-    fresh = types.ModuleType(_ON_DUTY)
-    fresh.lock, fresh.wrappers = threading.Lock(), []
-    holder = sys.modules.setdefault(_ON_DUTY, fresh)
-    # An older load's holder may lack one of the pair: add what's missing, keeping wrappers already on duty.
-    if not isinstance(getattr(holder, "wrappers", None), list):
-        holder.wrappers = fresh.wrappers
-    if getattr(holder, "lock", None) is None:
-        holder.lock = fresh.lock
-    return holder.lock, holder.wrappers
-
-
-def _hand_back(module: Any, attribute: str, wrapped: tuple[Callable[..., Any], Callable[..., Any]]) -> None:
-    """Takes this load's wrapper off duty. When it was the one on Hermes' module, the newest wrapper another
-    load still has on duty for the same module, around the same Hermes function, takes its place, else
-    Hermes' own function goes back."""
-    shared, wrappers = _on_duty()
-    with shared:
-        wrappers[:] = [entry for entry in wrappers if not (isinstance(entry, tuple) and entry[1] is wrapped[1])]
-        if getattr(module, attribute, None) is wrapped[1]:
-            heirs = [wrapper for entry in wrappers if isinstance(entry, tuple)
-                     for owner, wrapper in [entry]
-                     if owner is module and getattr(wrapper, "__wrapped__", None) is wrapped[0]]
-            setattr(module, attribute, heirs[-1] if heirs else wrapped[0])
+# Every load's wrapper on duty, so the live setting lasts as long as any load does (on_duty, notifier#1175).
+ON_DUTY = "conduit_push_review_notice_wrappers"
 
 
 def _mode(display: Any) -> str:
@@ -225,20 +203,17 @@ def install() -> bool:
                            "already open keep the self-improvement updates setting they started with")
             return False
         wrapper = _run_review(own)
-        shared, wrappers = _on_duty()
-        with shared:
-            wrappers.append((background_review, wrapper))
-            background_review._run_review_in_thread = wrapper
+        on_duty.put_on(ON_DUTY, background_review, "_run_review_in_thread", wrapper)
         _wrapped_module, _wrapped = background_review, (own, wrapper)
         return True
 
 
 def uninstall() -> None:
     """Takes this load's wrapper off duty (the plugin unloads): another load's
-    takes over, else Hermes' own function goes back (`_hand_back`)."""
+    takes over, else Hermes' own function goes back (on_duty)."""
     global _wrapped_module, _wrapped
     with _lock:
         module, wrapped = _wrapped_module, _wrapped
         _wrapped_module, _wrapped = None, None
         if module is not None and wrapped is not None:
-            _hand_back(module, "_run_review_in_thread", wrapped)
+            on_duty.hand_back(ON_DUTY, module, "_run_review_in_thread", *wrapped)
