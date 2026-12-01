@@ -27,6 +27,16 @@ import types
 from collections.abc import Mapping
 from typing import Any, Callable, Optional
 
+try:
+    from . import on_duty
+except ImportError:  # this file loaded on its own, by path (tests, the upstream contract)
+    import importlib.util as _util
+    import pathlib as _pathlib
+
+    _spec = _util.spec_from_file_location("conduit_push_on_duty", _pathlib.Path(__file__).with_name("on_duty.py"))
+    on_duty = _util.module_from_spec(_spec)
+    _spec.loader.exec_module(on_duty)
+
 logger = logging.getLogger(__name__)
 
 PLANNER = "gateway.hosted_room_discussion"
@@ -36,6 +46,8 @@ TRIMMED_DISCUSSION = "turn.settled references no matching user discussion"
 # Hermes' _TURN_ID_RE: d<the discussion's seq>.r<round>.p<position>.s<seen through>.m<member digest>.
 TURN_ID = re.compile(r"d(?P<discussion>[1-9][0-9]*)\.r[0-2]\.p[0-5]\.s[1-9][0-9]*\.m[0-9a-f]{24}")
 _GUARD_FLAG = "__conduit_room_guard__"
+# Every load's guard on duty (on_duty, notifier#1196).
+ON_DUTY = "conduit_push_room_planner_guards"
 
 _lock = threading.Lock()
 # The planner module this load guards, Hermes' own function and this load's guard.
@@ -135,18 +147,17 @@ def install() -> bool:
             logger.info("conduit_push: Hermes' room planner has no %s, so the plugin leaves it as it is", DERIVE)
             return False
         guard = _guard(own)
-        setattr(planner, DERIVE, guard)
+        on_duty.put_on(ON_DUTY, planner, DERIVE, guard)
         _guarded = (planner, own, guard)
         return True
 
 
 def uninstall() -> None:
-    """Puts Hermes' own function back (the plugin unloads). A guard another
-    load of the plugin has set since is left to that load."""
+    """Takes this load's guard off duty (the plugin unloads): another load's
+    takes over, else Hermes' own function goes back (on_duty)."""
     global _guarded
     with _lock:
         guarded, _guarded = _guarded, None
         if guarded is not None:
             planner, own, guard = guarded
-            if vars(planner).get(DERIVE) is guard:
-                setattr(planner, DERIVE, own)
+            on_duty.hand_back(ON_DUTY, planner, DERIVE, own, guard)

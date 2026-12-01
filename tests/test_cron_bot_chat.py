@@ -487,9 +487,14 @@ def test_a_hermes_without_the_note_keeps_its_own_delivery(hermes, monkeypatch):
 def test_unloading_puts_hermes_own_back_and_a_reload_wraps_it_once(hermes):
     own = hermes.delivery._deliver_to_bot_chat
     assert cron_bot_chat.install()
-    cron_bot_chat._installed = None  # a reload: the replacement is still in place
+    first = cron_bot_chat._installed
+    cron_bot_chat._installed = None  # another load: the first one's replacement is still in place
     assert cron_bot_chat.install()
     assert hermes.delivery._deliver_to_bot_chat.__wrapped__ is own
+    cron_bot_chat.uninstall()
+    # The first load is still loaded, so its replacement goes back on (notifier#1196).
+    assert hermes.delivery._deliver_to_bot_chat is first[2]
+    cron_bot_chat._installed = first
     cron_bot_chat.uninstall()
     assert hermes.delivery._deliver_to_bot_chat is own
 
