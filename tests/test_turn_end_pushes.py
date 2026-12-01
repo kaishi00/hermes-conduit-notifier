@@ -1270,7 +1270,10 @@ def test_a_compressed_chats_pushes_name_its_first_session(monkeypatch):
     monkeypatch.setattr(package, "_compaction_ancestors", lambda session_id: ["s1", "s0"] if session_id == "s2" else [],
                         raising=False)
     assert events.push_event("response.ready", identifier="r:1", session_id="s2")["chat"] == "s0"
-    assert events.push_event("approval.needed", identifier="a:1", session_id="s2")["chat"] == "s0"
+    assert events.push_event("task.done", identifier="t:1", session_id="s2")["chat"] == "s0"
+    # An approval names the gateway's session key, which compression keeps,
+    # so its thread already holds without one.
+    assert "chat" not in events.push_event("approval.needed", identifier="a:1", session_id="agent:main:telegram:dm:7")
     assert "chat" not in events.push_event("response.ready", identifier="r:2", session_id="s0")
     assert events.redact_event(events.push_event("response.ready", identifier="r:3", session_id="s2"))["chat"] == "s0"
     monkeypatch.setattr(package, "_compaction_ancestors",
