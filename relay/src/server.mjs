@@ -1691,15 +1691,17 @@ function validateEvent(body) {
         : undefined,
     };
   }
+  const sessionId = cleanSessionKey(body.session_id);
+  const chat = sessionId ? cleanSessionKey(body.chat) : undefined;
   return {
     eventId,
     type: body.type,
     title: cleanText(body.title, 120),
     body: cleanPoints(body.body, BODY_MAX),
-    sessionId: cleanSessionKey(body.session_id),
+    sessionId,
     // The chat's first session, when compression moved it on (the plugin's
     // events.chat_root): routing only, for threading.
-    ...(cleanSessionKey(body.chat) && cleanSessionKey(body.session_id) ? { chat: cleanSessionKey(body.chat) } : {}),
+    ...(chat ? { chat } : {}),
     profile: cleanText(body.profile, 80),
     // The bot's name as Conduit's Bots list shows it, when Hermes gave it one.
     profileName: cleanText(body.profile_name, 64),

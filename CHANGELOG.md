@@ -13,17 +13,17 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.218.1 (2026-12-01)
+
+### Fixes
+
+- After Hermes compresses a long chat, its next reply notification replaces the one before instead of showing up beside it.
+
 ## 0.218.0 (2026-12-01)
 
 ### Fixes
 
 - When your dashboard's password sign-in had no saved sign-in key, every Hermes restart signed all your devices out, and since the web app moved into the gateway that's every gateway restart. The plugin now saves a random key in config.yaml, as Hermes' own password setup does: after the next restart, you stay signed in.
-
-## 0.217.5 (2026-12-01)
-
-### Fixes
-
-- After Hermes compresses a long chat, its next reply notification replaces the one before instead of showing up beside it.
 
 ## 0.217.4 (2026-12-01)
 

@@ -1,4 +1,5 @@
-"""Pure event builders for Hermes lifecycle hooks."""
+"""Event builders for Hermes lifecycle hooks. Pure, except that push_event
+reads the session store for a compressed chat's first session (chat_root)."""
 
 from __future__ import annotations
 
