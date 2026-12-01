@@ -516,6 +516,10 @@ async def get_capabilities(response: Response) -> Dict[str, Any]:
         body["degraded"] = degraded
     if sign_in_ends_on_restart():
         body["sign_in_ends_on_restart"] = True
+        # Why no secret could be saved, so Conduit names the right fix: "env" when
+        # HERMES_DASHBOARD_BASIC_AUTH_SECRET holds an unusable one (Hermes reads it
+        # over config.yaml, so a secret there would do nothing), else "unsaved".
+        body["sign_in_ends_on_restart_reason"] = "env" if _SECRET_IN_ENV_AT_START else "unsaved"
     return body
 
 
@@ -532,6 +536,12 @@ async def get_capabilities(response: Response) -> Dict[str, Any]:
 # sign-in screen.
 _BASIC_SECRET_ENV = "HERMES_DASHBOARD_BASIC_AUTH_SECRET"
 _UNEXPANDED_SHELL_MARKERS = ("$(", "`", "openssl rand")
+
+
+def _secret_in_env() -> bool:
+    """Whether the environment gives the password sign-in's secret, usable or
+    not: Hermes then reads it over config.yaml, and the plugin saves none."""
+    return bool((os.environ.get(_BASIC_SECRET_ENV) or "").strip())
 
 
 def _secret_is_missing() -> Optional[bool]:
@@ -576,7 +586,7 @@ def save_missing_secret() -> bool:
     Nothing is written when the environment gives the secret (it wins over the
     config, so a saved one would never be read), when the config is managed,
     or when it can't be read or written."""
-    if (os.environ.get(_BASIC_SECRET_ENV) or "").strip():
+    if _secret_in_env():
         return False
     try:
         from hermes_cli import config as hermes_config
@@ -621,6 +631,7 @@ def _read_secret_at_start():
 
 
 _SECRET_MISSING_AT_START, _SECRET_SAVED = _read_secret_at_start()
+_SECRET_IN_ENV_AT_START = _secret_in_env()
 
 
 def sign_in_ends_on_restart() -> bool:

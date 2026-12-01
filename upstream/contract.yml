@@ -155,8 +155,9 @@ notes:
     _CONFIG_MUTATION_LOCK when it has one), as hermes dashboard password does, when the section has
     a username and a password or its hash, and then leaves the flag out: the next start reads it.
     The flag stays when it couldn't save one, and Conduit then says on its sign-in screen why a
-    restart signed the user out (feature map: "Connection failure messages"). Without the registry
-    the flag is left out.
+    restart signed the user out (feature map: "Connection failure messages"), naming the variable
+    when sign_in_ends_on_restart_reason is "env" (a non-blank HERMES_DASHBOARD_BASIC_AUTH_SECRET,
+    which the provider reads over the config). Without the registry the flag is left out.
   chat kanban tasks: >-
     dashboard/api/chat_tasks.py lists Hermes' boards (hermes_cli.kanban_db.list_boards, include_archived=False,
     each board's db_path or kanban_db_path) and reads each board's tasks table read-only for the rows whose

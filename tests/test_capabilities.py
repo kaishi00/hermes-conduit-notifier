@@ -319,6 +319,7 @@ def _start_dashboard(monkeypatch):
     # The secret is read as Hermes imports the plugin, when the dashboard starts.
     monkeypatch.setattr(api.capabilities, "_SECRET_MISSING_AT_START", api.capabilities._secret_is_missing())
     monkeypatch.setattr(api.capabilities, "_SECRET_SAVED", False)
+    monkeypatch.setattr(api.capabilities, "_SECRET_IN_ENV_AT_START", api.capabilities._secret_in_env())
 
 
 def test_password_sign_in_without_a_secret_says_restarts_sign_everyone_out(monkeypatch):
@@ -351,6 +352,30 @@ def test_shell_text_in_the_environment_counts_as_no_secret(monkeypatch):
     monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_SECRET", "`openssl rand -base64 32`")
     _start_dashboard(monkeypatch)
     assert _client().get(f"{BASE}/capabilities").json()["sign_in_ends_on_restart"] is True
+
+
+def test_the_flag_says_why_no_secret_could_be_saved(monkeypatch):
+    # hermes-conduit#3662: shell text in the environment wins over config.yaml, so the fix is the variable.
+    _fake_basic_sign_in(monkeypatch, basic=True, config={"dashboard": {"basic_auth": {"username": "me"}}})
+    monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_SECRET", "$(openssl rand -base64 32)")
+    _start_dashboard(monkeypatch)
+    body = _client().get(f"{BASE}/capabilities").json()
+    assert body["sign_in_ends_on_restart"] is True and body["sign_in_ends_on_restart_reason"] == "env"
+    # Blank in the environment is no secret there: Hermes reads config.yaml, where none could be saved.
+    monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_SECRET", "  ")
+    _start_dashboard(monkeypatch)
+    body = _client().get(f"{BASE}/capabilities").json()
+    assert body["sign_in_ends_on_restart"] is True and body["sign_in_ends_on_restart_reason"] == "unsaved"
+    # A variable set after the dashboard started changes neither the flag nor its reason.
+    monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_SECRET", "$(openssl rand -base64 32)")
+    assert _client().get(f"{BASE}/capabilities").json()["sign_in_ends_on_restart_reason"] == "unsaved"
+
+
+def test_a_failed_or_managed_save_says_unsaved_and_no_flag_has_no_reason(monkeypatch):
+    _load_with_config_file(monkeypatch, _password_config(), managed=True)
+    assert _client().get(f"{BASE}/capabilities").json()["sign_in_ends_on_restart_reason"] == "unsaved"
+    _load_with_config_file(monkeypatch, _password_config(secret=""))
+    assert "sign_in_ends_on_restart_reason" not in _client().get(f"{BASE}/capabilities").json()
 
 
 def test_a_secret_added_after_the_dashboard_started_doesnt_clear_the_flag(monkeypatch):
@@ -490,6 +515,7 @@ def _load_with_config_file(monkeypatch, config, **options):
     missing, saved_now = api.capabilities._read_secret_at_start()
     monkeypatch.setattr(api.capabilities, "_SECRET_MISSING_AT_START", missing)
     monkeypatch.setattr(api.capabilities, "_SECRET_SAVED", saved_now)
+    monkeypatch.setattr(api.capabilities, "_SECRET_IN_ENV_AT_START", api.capabilities._secret_in_env())
     return saved
 
 

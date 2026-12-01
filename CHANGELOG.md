@@ -13,11 +13,20 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.219.2 (2026-12-01)
+## 0.219.3 (2026-12-01)
 
 ### Fixes
 
 - A Bot Chat no longer shows "The model returned only a silence marker for a message that needed a reply" when its bot quietly takes in a work update from its workstreams on a gateway that runs your chats. The same goes for a predictive nudge the bot had nothing to add to.
+
+## 0.219.2 (2026-12-01)
+
+### Fixes
+
+- When a bot closed a browser tab in Conduit for desktop and Conduit was slow to say what happened, a second close of the same tab straight after could be told what the first one did. Each close now only hears its own outcome.
+- When a password sign-in will end at Hermes' next restart because `HERMES_DASHBOARD_BASIC_AUTH_SECRET` holds something unusable, Conduit can now say to fix that variable rather than config.yaml, which Hermes ignores while it's set.
+- One message with an odd time could stop Conduit from telling which of your chats have replies you haven't seen. Since 0.214.1 only that chat is left out.
+- Since 0.214.1, Pulse's report works out your quiet days in its own time zone (your phone's when Pulse has none set), so the report after a quiet day looks back over the right days.
 
 ## 0.219.1 (2026-12-01)
 
