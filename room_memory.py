@@ -53,6 +53,16 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+try:
+    from . import on_duty
+except ImportError:  # this file loaded on its own, by path (tests, the upstream contract)
+    import importlib.util as _util
+    import pathlib as _pathlib
+
+    _spec = _util.spec_from_file_location("conduit_push_on_duty", _pathlib.Path(__file__).with_name("on_duty.py"))
+    on_duty = _util.module_from_spec(_spec)
+    _spec.loader.exec_module(on_duty)
+
 logger = logging.getLogger(__name__)
 
 STATE_DB = "state.db"
@@ -79,6 +89,8 @@ READ_RETRIES, READ_RETRY_PAUSE = 3, 0.05
 MARK = "_conduit_room_session"
 HOME = "_conduit_room_home"
 _GUARD_FLAG = "__conduit_room_guard__"
+# Every load's guard on duty (on_duty, notifier#1196).
+ON_DUTY = "conduit_push_room_memory_guards"
 # Pulse's store in a profile's home (pulse_store.DB_NAME), and the tag every
 # attempt's text holds (pulse_delivery.new_tag: "p", 8 hex digits, "-", the
 # attempt's number). Every ask names Pulse (pulse.pre_llm_call reads only those).
@@ -560,19 +572,19 @@ def install() -> bool:
             return False
         guards = {name: _WRAPPERS[name](method) for name, method in found.items()}
         for name, guard in guards.items():
-            setattr(MemoryManager, name, guard)
+            on_duty.put_on(ON_DUTY, MemoryManager, name, guard)
         _guarded.update({name: (found[name], guard) for name, guard in guards.items()})
         _guarded_class = MemoryManager
         return True
 
 
 def uninstall() -> None:
-    """Puts Hermes' own methods back (the plugin unloads). A method another
-    load of the plugin has guarded since is left to that load."""
+    """Takes this load's guards off duty (the plugin unloads): another load's
+    take over, else Hermes' own methods go back (on_duty)."""
     global _guarded_class
     with _lock:
         manager_class, _guarded_class = _guarded_class, None
         for name, (own, guard) in _guarded.items():
-            if manager_class is not None and manager_class.__dict__.get(name) is guard:
-                setattr(manager_class, name, own)
+            if manager_class is not None:
+                on_duty.hand_back(ON_DUTY, manager_class, name, own, guard)
         _guarded.clear()

@@ -32,7 +32,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
-from . import hermes_store, room_rules, room_settings
+from . import hermes_store, on_duty, room_rules, room_settings
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +42,8 @@ STATE_DB = "state.db"
 SOURCE = "bot_room"
 ROOM_TITLE = "Group: "
 _GUARD_FLAG = "__conduit_room_guard__"
+# Every load's guard on duty (on_duty, notifier#1196).
+ON_DUTY = "conduit_push_room_cleanup_guards"
 # Set on Hermes' module: one sweep for every copy of the plugin a process
 # loads (the dashboard's and the plugin's own), until one unloads.
 _SWEPT_FLAG = "__conduit_room_sweep__"
@@ -513,7 +515,7 @@ def install() -> bool:
             _missing("this Hermes can't delete a session with its compression chain")
             return False
         guard = _guard(own)
-        setattr(rooms, FUNCTION, guard)
+        on_duty.put_on(ON_DUTY, rooms, FUNCTION, guard)
         _guarded = (rooms, own, guard)
         _stop = threading.Event()
         _sweeper = None
@@ -535,15 +537,14 @@ def install() -> bool:
 
 
 def uninstall() -> None:
-    """Puts Hermes' own function back and stops a retry or a sweep that
-    hasn't run (the plugin unloads), so the next load sweeps. A guard
-    another load has set since is left to that load."""
+    """Takes this load's guard off duty and stops a retry or a sweep that
+    hasn't run (the plugin unloads), so the next load sweeps. Another load's
+    guard takes over, else Hermes' own function goes back (on_duty)."""
     global _guarded
     with _lock:
         guarded, _guarded = _guarded, None
         _stop.set()
         if guarded is not None:
             rooms, own, guard = guarded
-            if vars(rooms).get(FUNCTION) is guard:
-                setattr(rooms, FUNCTION, own)
+            on_duty.hand_back(ON_DUTY, rooms, FUNCTION, own, guard)
             setattr(rooms, _SWEPT_FLAG, False)

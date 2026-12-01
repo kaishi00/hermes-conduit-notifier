@@ -28,6 +28,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from . import on_duty
 from .cron_store import CronStore
 from .events import _FENCE, _MEDIA_DIRECTIVE, _MEDIA_TAG, _TRAILING
 
@@ -39,6 +40,8 @@ DELIVERY = "cron.scheduler_delivery"
 LOCAL_NOTE = "gateway.session_cron"
 METHOD = "_deliver_to_bot_chat"
 _GUARD_FLAG = "__conduit_cron_bot_chat__"
+# Every load's guard on duty (on_duty, notifier#1196).
+ON_DUTY = "conduit_push_cron_bot_chat_guards"
 # The note's first line. Conduit reads the job's name from it and shows the
 # rest as the report; the bot, on its next turn, reads that nobody asked it
 # to act.
@@ -511,18 +514,17 @@ def install() -> bool:
                         "jobs delivered to a Bot Chat start the bot's turn")
             return False
         replacement = _replacement(own)
-        setattr(module, METHOD, replacement)
+        on_duty.put_on(ON_DUTY, module, METHOD, replacement)
         _installed = (module, own, replacement)
         return True
 
 
 def uninstall() -> None:
-    """Puts Hermes' own delivery back (the plugin unloads). A replacement
-    another load has set since is left to that load."""
+    """Takes this load's replacement off duty (the plugin unloads): another
+    load's takes over, else Hermes' own delivery goes back (on_duty)."""
     global _installed
     with _lock:
         installed, _installed = _installed, None
         if installed is not None:
             module, own, replacement = installed
-            if getattr(module, METHOD, None) is replacement:
-                setattr(module, METHOD, own)
+            on_duty.hand_back(ON_DUTY, module, METHOD, own, replacement)
