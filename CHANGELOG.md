@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.218.2 (2026-12-01)
+
+### Fixes
+
+- In Conduit for desktop's shared browser, when your bot closed a tab by part of its address, nothing closed and the bot was still told it had. The bot is now told which tab closed, or that none did and which are open. Needs the next Conduit for desktop update too.
+
 ## 0.218.1 (2026-12-01)
 
 ### Fixes

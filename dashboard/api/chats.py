@@ -319,6 +319,28 @@ async def post_turn_surface_discard(request: Request, response: Response) -> Dic
     return {"ok": True, "discarded": discarded}
 
 
+def record_browser_closed(body: Any) -> None:
+    """Keeps what Conduit for desktop says a bot's close of a tab did, for the bot's result, which waits
+    a moment for it (turn_surface.close_outcome). Raises ValueError for a body that isn't one."""
+    module = _turn_surface()
+    session_id, outcome = module.parse_closed(body)
+    module.record_closed(session_id, outcome)
+
+
+@router.post("/browser/closed")
+async def post_browser_closed(request: Request, response: Response) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    no_store = {"Cache-Control": "no-store"}
+    body = await core._read_json_body(request, TURN_SURFACE_MAX_BODY_BYTES)
+    try:
+        record_browser_closed(body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc), headers=no_store)
+    except Exception as exc:
+        raise core._unexpected("browser-closed", exc, feature="Shared browser")
+    return {"ok": True}
+
+
 # --- Predictions (predict.py) -------------------------------------------------
 #
 # Conduit's opt-in Predictive features ask about a chat open on this host:
