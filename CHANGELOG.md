@@ -18,6 +18,8 @@ checks it). The format is fixed, because Conduit reads it:
 ### Fixes
 
 - A Bot Chat that keeps its workstreams in step now catches when one workstream's result breaks what another already wrote, even when neither noted it as it worked: the helper that reads your workstreams also reads each one's final report, and the Bot Chat hears its warning in the same update, before it asks you anything. Before, a failing test could go unlinked from an announcement that promised the broken feature.
+- When the helper that reads your workstreams hits a rate limit or a timeout, it tries again on its own. Before, one failed read lost what it was reading for good.
+- When the Bot Chat asks you about a workstream's result, it now names the other work that result touches, including what the report itself says it affects.
 
 ## 0.219.2 (2026-12-01)
 

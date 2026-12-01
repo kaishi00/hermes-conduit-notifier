@@ -223,6 +223,45 @@ def test_reads_wait_a_moment_and_run_one_at_a_time(on, hermes, home, monkeypatch
     assert ran == [{"W2"}]
 
 
+def test_a_read_that_failed_is_tried_again_on_its_own(on, hermes, home, monkeypatch):
+    """Tribbie, 2026-12-01: a 429 on the read of W7's finding, and no line
+    came after it, so nothing read it again. A failed read retries by
+    itself, a few times, with the user's words it missed, and holds the
+    Bot Chat's update meanwhile."""
+    ran, answers = [], [RuntimeError("Error code: 429"), RuntimeError("timed out"), None]
+
+    class Ctx:
+        llm = object()
+
+    def check(where, words=()):
+        ran.append(set(words))
+        answer = answers.pop(0)
+        if answer is not None:
+            raise answer
+
+    monkeypatch.setattr(watch, "_ctx", Ctx())
+    monkeypatch.setattr(watch, "_tell", lambda *args: None)
+    monkeypatch.setattr(watch, "BATCH_S", 0.01)
+    monkeypatch.setattr(watch, "RETRY_S", (0.05, 0.05))
+    monkeypatch.setattr(watch, "check", check)
+    watch.noticed(home, "W1", words=True)
+    assert watch.reading(home)
+    deadline = time.time() + 5
+    while len(ran) < 3 and time.time() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.1)
+    assert ran == [{"W1"}, {"W1"}, {"W1"}] and not watch.reading(home)
+    # Past the last retry it waits for the next line.
+    answers[:] = [RuntimeError("429")] * 3
+    watch.noticed(home, "W1")
+    deadline = time.time() + 5
+    while len(ran) < 6 and time.time() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.2)
+    watch.stop()
+    assert len(ran) == 6
+
+
 def test_the_work_panel_lists_what_coordination_did_and_why(on, hermes, home, told):
     two(on)
     call("work_progress", {"found": "GET /v1/users now returns 410 Gone"}, session_id=WORKER)

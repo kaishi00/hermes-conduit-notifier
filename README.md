@@ -1938,7 +1938,9 @@ question or a small task doesn't start a workstream. Change it in Conduit
   result checked, so a failing test is linked to the announcement that
   promises the broken feature. That update waits for the read (45 seconds
   at most), so the warning reaches the Bot Chat with the report, before it
-  asks you anything. The helper only points: it
+  asks you anything. A read that fails (a rate limit, a timeout) is tried
+  again after 20, 60 and 180 seconds, so one busy moment at the provider
+  doesn't lose what it was reading. The helper only points: it
   never messages a workstream, and what the Bot Chat does about it follows
   your Coordination setting. It is one of Hermes' helper models ("Conduit
   work watch" under Models, or Watch Model under Coordination in Conduit's

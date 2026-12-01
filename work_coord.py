@@ -140,8 +140,9 @@ ANSWER_DECLINED = "- {id}{about}, declined by the user just now: «{text}»"
 # What the user added with an answer given by voice or in another chat.
 ANSWER_WORDS = ". They added: «{note}»."
 # After a work update's lines, in place of "tell the user what came back".
-WAKE_TAIL = ("First see whether what came back matters to your other open work (the board in your note): act on "
-             "it as your coordination setting says. Then the user: tell them in a line or two when a result is "
+WAKE_TAIL = ("First see whether what came back matters to your other open work (the board in your note, and any "
+             "other work a report itself says it affects): act on it as your coordination setting says, and when "
+             "you ask the user about a result, name the other work it touches in the same message. Then the user: tell them in a line or two when a result is "
              "ready for them, with its link, when you changed a workstream's course or started or stopped "
              "one, or when you need them. The full report is in the workstream's chat, and work_read has it if "
              "they ask. When there's nothing they need to hear (they already know it, or it's only routine "

@@ -57,6 +57,10 @@ FLAGS_PER_HOUR = 12
 # workstream working alone costs no read.
 SETTLED_AGE_S = 6 * 3600.0
 CALL_TIMEOUT_S = 60.0
+# A read that failed (a rate limit, a timeout) is tried again after these
+# pauses: the lines it missed are still past the cursor, and nothing else
+# may come to read them (Tribbie, 2026-12-01: one 429 lost the finding).
+RETRY_S = (20.0, 60.0, 180.0)
 # A reasoning model can spend 300 tokens thinking and answer nothing
 # (notifier issue 848); an answer is a few dozen, and only what's used is paid.
 MAX_TOKENS = 1_000
@@ -144,7 +148,8 @@ def noticed(home: Path, ref: str, *, words: bool = False) -> None:
         return
     key = str(home)
     with _lock:
-        state = _pending.setdefault(key, {"words": set(), "timer": None, "running": False, "again": False})
+        state = _pending.setdefault(key, {"words": set(), "timer": None, "running": False, "again": False,
+                                          "fails": 0})
         state["context"] = contextvars.copy_context()
         if words:
             state["words"].add(ref)
@@ -154,8 +159,8 @@ def noticed(home: Path, ref: str, *, words: bool = False) -> None:
             _start_timer(Path(home), state)
 
 
-def _start_timer(home: Path, state: dict) -> None:
-    timer = threading.Timer(BATCH_S, _run, args=(home,))
+def _start_timer(home: Path, state: dict, delay: float = BATCH_S) -> None:
+    timer = threading.Timer(delay, _run, args=(home,))
     timer.daemon = True
     state["timer"] = timer
     timer.start()
@@ -169,15 +174,23 @@ def _run(home: Path) -> None:
         state.update(timer=None, running=True, again=False)
         words, state["words"] = state["words"], set()
         context = state["context"]
+    retry = None
     try:
         context.run(check, home, words)
+        state["fails"] = 0
     except Exception as error:  # noqa: BLE001 — the board still has every line
-        logger.warning("conduit_push: the work watch couldn't read: %s", error)
+        fails = state.get("fails", 0)
+        state["fails"] = fails + 1
+        retry = RETRY_S[fails] if fails < len(RETRY_S) else None
+        logger.warning("conduit_push: the work watch couldn't read: %s%s", error,
+                       f" (trying again in {retry:g} s)" if retry else "")
+        with _lock:
+            state["words"] |= set(words)  # the user's words it missed are read with the rest
     finally:
         with _lock:
             state["running"] = False
-            if state["again"] and _pending.get(str(home)) is state:
-                _start_timer(home, state)
+            if _pending.get(str(home)) is state and (state["again"] or retry):
+                _start_timer(home, state, BATCH_S if state["again"] else retry)
 
 
 def _ask(instructions: str, text: str) -> tuple[Any, int]:
