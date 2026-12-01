@@ -1484,10 +1484,21 @@ def test_a_call_whose_list_write_failed_is_listed_on_the_retry(client, hermes, m
 
 @pytest.fixture
 def handed(monkeypatch):
-    sent = []
-    monkeypatch.setattr(api.voice_calls, "_queue_call_hand_off",
-                        lambda profile, chat_id, lines: sent.append((chat_id, [(m["role"], m["content"]) for m in lines])))
+    sent = _HandOffList()
+    taken = {"ok": True}
+
+    def queue(profile, hand_off):
+        sent.append((hand_off["chat_id"], [(m["role"], m["content"]) for m in hand_off["lines"]]))
+        if taken["ok"]:
+            api.voice_calls._mark_call_handed(hand_off["call_id"], hand_off["upto"])
+
+    monkeypatch.setattr(api.voice_calls, "_queue_call_hand_off", queue)
+    sent.taken = taken  # type: ignore[attr-defined]
     return sent
+
+
+class _HandOffList(list):
+    pass
 
 
 def test_a_placed_calls_words_go_to_its_chat_once_per_save(client, hermes, handed):
@@ -1547,3 +1558,55 @@ def test_the_hand_off_wakes_the_chat_through_the_broker(hermes, monkeypatch):
     monkeypatch.setattr(api.core, "_plugin_package_module", lambda name: module if name == "work_broker" else real(name))
     api.voice_calls._hand_off_call("chat-1", [{"role": "user", "content": "yes go ahead"}])
     assert woke and woke[0][0] == "chat-1" and "User: yes go ahead" in woke[0][1]
+
+
+def test_a_hand_off_the_chat_didnt_take_goes_with_the_next_save(client, hermes, handed):
+    # notifier#1209: what the chat didn't hear is handed again, with what came after.
+    chat(hermes)
+    handed.taken["ok"] = False
+    said = [("assistant", "Did the test work?"), ("user", "Yep")]
+    save(client, chat_id="chat-1", ring_id="ring-7", turns=turns(*said))
+    handed.taken["ok"] = True
+    save(client, chat_id="chat-1", turns=turns(*said, ("user", "And ship it")))
+    # A retry with nothing new hands nothing: the chat has it all.
+    save(client, chat_id="chat-1", turns=turns(*said, ("user", "And ship it")))
+    assert handed == [("chat-1", [("assistant", "Did the test work?"), ("user", "Yep")]),
+                      ("chat-1", [("assistant", "Did the test work?"), ("user", "Yep"), ("user", "And ship it")])]
+
+
+def test_a_retry_with_nothing_new_hands_what_the_chat_didnt_hear(client, hermes, handed):
+    chat(hermes)
+    handed.taken["ok"] = False
+    said = [("user", "Book it for six")]
+    save(client, chat_id="chat-1", ring_id="ring-7", turns=turns(*said))
+    handed.taken["ok"] = True
+    save(client, chat_id="chat-1", ring_id="ring-7", turns=turns(*said))
+    assert handed == [("chat-1", [("user", "Book it for six")])] * 2
+
+
+def test_a_refused_hand_off_is_tried_again_then_marked(hermes, monkeypatch):
+    tries, marked, waits = [], [], []
+    answers = iter([RuntimeError("owner busy"), False, True])
+
+    def hand(chat_id, lines):
+        tries.append(chat_id)
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(api.voice_calls, "_hand_off_call", hand)
+    monkeypatch.setattr(api.voice_calls, "_mark_call_handed", lambda call_id, upto: marked.append((call_id, upto)))
+
+    class Now:
+        def __init__(self, target, name, daemon):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    monkeypatch.setattr(api.voice_calls.threading, "Thread", Now)
+    api.voice_calls._queue_call_hand_off(None, {"chat_id": "chat-1", "call_id": "call-1", "lines": [], "upto": 3},
+                                         sleep=waits.append)
+    assert tries == ["chat-1"] * 3 and waits == list(api.voice_calls.CALL_HAND_OFF_RETRY_S)
+    assert marked == [("call-1", 3)]
