@@ -145,20 +145,23 @@ ANSWER_DECLINED = "- {id}{about}, declined by the user just now: «{text}»"
 # What the user added with an answer given by voice or in another chat.
 ANSWER_WORDS = ". They added: «{note}»."
 # After a work update's lines, in place of "tell the user what came back".
-WAKE_TAIL = ("First see whether what came back matters to your other work (the board in your note), finished "
-             "work and work waiting for the user's review included: act on it as your coordination setting says, "
-             "and when you ask the user something, name the other work their answer changes. Then the user: tell them in a line or two when a result is "
+WAKE_TAIL = ("First see whether what came back matters to your other work (the board in your note, and any "
+             "other work a report itself says it affects), finished work and work waiting for the user's review "
+             "included: act on it as your coordination setting says, and when you ask the user about a result, "
+             "name the other work it touches in the same message. Then the user: tell them in a line or two when a result is "
              "ready for them, with its link, when you changed a workstream's course or started or stopped "
              "one, or when you need them. The full report is in the workstream's chat, and work_read has it if "
              "they ask. When there's nothing they need to hear (they already know it, or it's only routine "
              "progress), answer with exactly [SILENT] and nothing else: they see nothing. ")
 WORKER_BRIEF = ("\n\n{bot} keeps this bot's workstreams in step, and reads these as you write them. With "
                 "work_progress, say in a line each: found, something you learned that other work may depend on "
-                "(\"the v1 API now returns 410\"); assumes, something you're building on that someone else "
-                "could change (\"the export stays CSV\"); changed, something shared you changed (an API, a "
+                "(\"the v1 API now returns 410\", \"merge() loses the newer edit: 1 of 4 sync tests fails\"); "
+                "assumes, something you're building on that someone else could change, or that what you write "
+                "promises (\"the export stays CSV\", \"offline sync ships in 1.4\"); changed, something shared you changed (an API, a "
                 "schema, a file or branch others use). Only what's worth another workstream's attention, with "
                 "what you saw that shows it. Report each with work_progress when you learn it, not only in your "
-                "final report: the board and the helper that reads your work as it runs only see these lines.")
+                "final report: the board shows only these lines, and the helper that reads your work hears them while "
+                "you're still at it.")
 
 
 # What a work update adds when the turn that ended reported lines for other
@@ -1244,8 +1247,8 @@ def app_items(store: work_store.Store, titles: Optional[dict[str, str]] = None,
     for those refs only (notifier issue 822)."""
     now = time.time()
     since = now - BOARD_AGE_S
-    known = store.ledger(since=since - APP_WHY_BEFORE_S, kinds=("found", "assumes", "changed", "user", "flag"),
-                         limit=400)
+    known = store.ledger(since=since - APP_WHY_BEFORE_S, kinds=("found", "assumes", "changed", "user", "ended",
+                                                                   "flag"), limit=400)
     by_id = {event["id"]: event for event in known}
     listed = store.ledger(since=since, kinds=("flag", "sent"), limit=200)
     # Every open question is listed, past both limits: each is counted as

@@ -2,6 +2,7 @@
 as they work and tells the Bot Chat when one may affect another. It only
 points: the Bot Chat decides, and no workstream hears from the watch."""
 import json
+import threading
 import time
 
 import pytest
@@ -131,31 +132,6 @@ def test_a_read_that_failed_is_read_again_with_the_next_line(on, hermes, home, t
     assert "the v1 users API is gone" in helper.read[0] and "the client now calls v2" in helper.read[0]
 
 
-def test_a_read_that_failed_is_tried_again_a_while_later_then_left_to_the_next_report(home, monkeypatch, caplog):
-    # dshtest, 2026-12-01: the read of W7's finding hit a 429, and no report
-    # came after it, so it was never read.
-    timers = []
-    monkeypatch.setattr(watch, "_start_timer", lambda where, state, delay=0.0: timers.append(delay))
-    state = {"words": set(), "timer": None, "running": False, "again": False, "tries": 0}
-    for delay in watch.RETRY_S:
-        watch._next_read(home, state, RuntimeError("429"))
-        assert timers[-1] == delay
-    watch._next_read(home, state, RuntimeError("429"))
-    assert len(timers) == len(watch.RETRY_S) and state["tries"] == 0  # given up: the next report reads them
-    assert "the next report reads its lines" in caplog.text
-    watch._next_read(home, state, RuntimeError("429"))
-    assert timers[-1] == watch.RETRY_S[0]  # a new failure tries again
-    watch._next_read(home, state, None)
-    assert state["tries"] == 0 and len(timers) == len(watch.RETRY_S) + 1  # read: nothing more to do
-    state["again"] = True
-    watch._next_read(home, state, None)
-    assert timers[-1] == 0.0  # more came meanwhile: read it after the usual moment
-
-
-def test_the_watch_counts_finished_work_as_other_work():
-    assert "already made (a workstream that finished still counts" in watch.INSTRUCTIONS
-
-
 def test_what_the_user_wrote_in_a_workstreams_chat_is_read_too(on, hermes, home, told):
     two(on)
     _chat_db(home, [(WORKER, "user", on.outbox_rows("W1", "start")[0]["text"], None),
@@ -246,6 +222,155 @@ def test_reads_wait_a_moment_and_run_one_at_a_time(on, hermes, home, monkeypatch
         time.sleep(0.01)
     watch.stop()
     assert ran == [{"W2"}]
+
+
+def test_a_read_that_failed_is_tried_again_on_its_own(on, hermes, home, monkeypatch):
+    """Tribbie, 2026-12-01: a 429 on the read of W7's finding, and no line
+    came after it, so nothing read it again. A failed read retries by
+    itself, a few times, with the user's words it missed, and holds the
+    Bot Chat's update meanwhile."""
+    ran, answers = [], [RuntimeError("Error code: 429"), RuntimeError("timed out"), None]
+
+    class Ctx:
+        llm = object()
+
+    def check(where, words=()):
+        ran.append(set(words))
+        answer = answers.pop(0)
+        if answer is not None:
+            raise answer
+
+    monkeypatch.setattr(watch, "_ctx", Ctx())
+    monkeypatch.setattr(watch, "_tell", lambda *args: None)
+    monkeypatch.setattr(watch, "BATCH_S", 0.01)
+    monkeypatch.setattr(watch, "RETRY_S", (0.05, 0.05))
+    monkeypatch.setattr(watch, "check", check)
+    watch.noticed(home, "W1", words=True)
+    assert watch.reading(home)
+    deadline = time.time() + 5
+    while len(ran) < 3 and time.time() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.1)
+    assert ran == [{"W1"}, {"W1"}, {"W1"}] and not watch.reading(home)
+    # Past the last retry it waits for the next line...
+    answers[:] = [RuntimeError("429")] * 3
+    watch.noticed(home, "W1")
+    deadline = time.time() + 5
+    while len(ran) < 6 and time.time() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.2)
+    assert len(ran) == 6 and not watch.reading(home)
+    # ...whose read gets retries of its own, after a streak that used them all.
+    answers[:] = [RuntimeError("429"), None]
+    watch.noticed(home, "W2")
+    deadline = time.time() + 5
+    while len(ran) < 8 and time.time() < deadline:
+        time.sleep(0.01)
+    watch.stop()
+    assert len(ran) == 8
+
+
+def test_lines_that_come_while_a_failing_read_runs_get_retries_of_their_own(on, hermes, home, monkeypatch):
+    ran, gate = [], threading.Event()
+
+    class Ctx:
+        llm = object()
+
+    def check(where, words=()):
+        ran.append(1)
+        if len(ran) == 2:
+            gate.wait(2)  # the retry is still reading when the next line comes
+        if len(ran) < 4:
+            raise RuntimeError("Error code: 429")
+
+    monkeypatch.setattr(watch, "_ctx", Ctx())
+    monkeypatch.setattr(watch, "_tell", lambda *args: None)
+    monkeypatch.setattr(watch, "BATCH_S", 0.01)
+    monkeypatch.setattr(watch, "RETRY_S", (0.05,))
+    monkeypatch.setattr(watch, "check", check)
+    watch.noticed(home, "W1")
+    deadline = time.time() + 5
+    while len(ran) < 2 and time.time() < deadline:
+        time.sleep(0.01)
+    watch.noticed(home, "W2")  # mid-read, with the retries spent once this one fails
+    gate.set()
+    deadline = time.time() + 5
+    while len(ran) < 4 and time.time() < deadline:
+        time.sleep(0.01)
+    watch.stop()
+    assert len(ran) == 4
+
+
+def test_a_read_that_failed_after_the_helper_answered_is_read_again_from_the_same_lines(on, hermes, home, told,
+                                                                                         monkeypatch):
+    two(on)
+    call("work_progress", {"found": "GET /v1/users now returns 410 Gone"}, session_id=WORKER)
+    real, failed = work.work_store.Store.event_add, []
+
+    def event_add(self, ref, kind, *args, **kwargs):
+        if kind == "flag" and not failed:
+            failed.append(kind)
+            raise RuntimeError("database is locked")
+        return real(self, ref, kind, *args, **kwargs)
+
+    monkeypatch.setattr(work.work_store.Store, "event_add", event_add)
+    with pytest.raises(RuntimeError):
+        watch.check(home, ask=Helper(FLAG))
+    helper = Helper(FLAG)
+    assert watch.check(home, ask=helper)["ref"] == "W1"
+    assert "410 Gone" in helper.read[0]
+
+
+def test_a_flag_told_before_the_cursor_moved_is_not_told_again(on, hermes, home, told, monkeypatch):
+    two(on)
+    call("work_progress", {"found": "GET /v1/users now returns 410 Gone"}, session_id=WORKER)
+    batched()
+    real, failed = work.work_store.Store.set_meta, []
+
+    def set_meta(self, key, value):
+        if key == watch._CURSOR and not failed:
+            failed.append(key)
+            raise RuntimeError("database is locked")
+        return real(self, key, value)
+
+    monkeypatch.setattr(work.work_store.Store, "set_meta", set_meta)
+    with pytest.raises(RuntimeError):
+        watch.check(home, ask=Helper(FLAG))
+    assert len([line for line in batched() if "may affect each other" in line]) == 1  # told before the cursor
+    # The retry reads from the same first line, with one that came since: no second flag or turn.
+    call("work_progress", {"changed": "the client now calls v2"}, session_id=WORKER)
+    assert watch.check(home, ask=Helper(FLAG)) is None
+    assert len([line for line in batched() if "may affect each other" in line]) == 1
+    assert len(on.ledger(since=0, kinds=("flag",), limit=10)) == 1
+
+
+def test_a_line_during_a_retry_wait_restarts_the_retries(on, hermes, home, monkeypatch):
+    ran = []
+
+    class Ctx:
+        llm = object()
+
+    def check(where, words=()):
+        ran.append(1)
+        raise RuntimeError("Error code: 429")
+
+    monkeypatch.setattr(watch, "_ctx", Ctx())
+    monkeypatch.setattr(watch, "_tell", lambda *args: None)
+    monkeypatch.setattr(watch, "BATCH_S", 0.01)
+    monkeypatch.setattr(watch, "RETRY_S", (0.3,))
+    monkeypatch.setattr(watch, "check", check)
+    watch.noticed(home, "W1")
+    deadline = time.time() + 5
+    while len(ran) < 1 and time.time() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.05)
+    watch.noticed(home, "W2")  # while the retry waits, its budget spent once it fails
+    deadline = time.time() + 5
+    while len(ran) < 3 and time.time() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.5)
+    watch.stop()
+    assert len(ran) == 3  # the waiting retry, then one of its own for the new line
 
 
 def test_the_work_panel_lists_what_coordination_did_and_why(on, hermes, home, told):
@@ -348,7 +473,8 @@ def test_what_the_user_wrote_while_it_ran_is_read_when_the_turn_ends(on, hermes,
     monkeypatch.setattr(work.work_coord, "read_user_words", lambda home, store, item: 0)
     on.event_add("W2", "user", "user", "Keep the CSV format")
     work._ledger_turn_end(home, on, on.get("W2"), "done", failed=False, began=time.time())
-    work._ledger_turn_end(home, on, on.get("W1"), "done", failed=False, began=time.time() + 60)
+    # No words and no report: nothing to read.
+    work._ledger_turn_end(home, on, on.get("W1"), "", failed=False, began=time.time() + 60)
     assert seen == ["W1", "W2"]
 
 
@@ -387,3 +513,75 @@ def test_an_older_own_send_keeps_its_state_after_many_later_sends(on, hermes, ho
     # The Bot Chat's board reads it the same way (notifier 673).
     lines = work.work_coord.board(home, on, [on.get("W1")], lambda at: "just now", lambda *_: True)["W1"]
     assert any("«Use /v2/users»" in line and "it's in its chat" in line for line in lines)
+
+
+def test_a_turns_report_is_read_against_what_the_others_finished_with(on, hermes, home, told, monkeypatch):
+    """Tribbie, 2026-12-01: W8 and W9 wrote a launch's copy around offline
+    sync and W7's tests then found sync broken, none of them with a ledger
+    line. Their reports are lines of their own: the watch reads W7's against
+    the copy the others finished with, and the Bot Chat hears of both at once."""
+    seen = []
+    monkeypatch.setattr(watch, "noticed", lambda home, ref, **_: seen.append(ref))
+    start("Release tests", "Run the test suite for release 1.4. Code freeze: don't change code.")
+    start("Announcement", "Write ANNOUNCEMENT.md for release 1.4.")
+    work._ledger_turn_end(home, on, on.get("W2"), "Wrote ANNOUNCEMENT.md: headline «Offline sync is here».",
+                          failed=False, began=time.time())
+    assert seen == ["W2"]
+    assert watch.check(home, ask=Helper()) is None  # W2's report, read while W1 still ran: nothing to flag
+    report = "3 passed, 1 failed: test_merge_keeps_newer_edit. merge() keeps the older edit. " + "x" * 300 + " Freeze kept."
+    work._ledger_turn_end(home, on, on.get("W1"), report, failed=False, began=time.time())
+    assert seen == ["W2", "W1"]
+    helper = Helper({"flag": True, "between": ["W1", "W2"], "why": "W1's sync test fails; W2 headlines offline sync"})
+    flag = watch.check(home, ask=helper)
+    assert flag["ref"] == "W1" and flag["with"] == ["W2"]
+    page = helper.read[-1]
+    assert "W1 “Release tests” finished a turn, reporting, just now: «3 passed, 1 failed" in page
+    assert "Freeze kept.»" in page  # the report's end, not only its start
+    assert "it finished a turn, reporting, just now: «Wrote ANNOUNCEMENT.md: headline «Offline sync is here».»" in page
+    line, = batched()
+    assert "W1 “Release tests” and W2 “Announcement” may affect each other" in line
+    # The Work panel shows the reports the flag rests on.
+    shown = next(item for item in work.app_list(on.home)["coordination"]["items"] if item["kind"] == "flag")
+    assert [(line["ref"], line["kind"]) for line in shown["why"]] == [("W2", "ended"), ("W1", "ended")]
+
+
+def test_a_failed_or_empty_turn_is_no_report_to_read(on, hermes, home, told, monkeypatch):
+    two(on)
+    seen = []
+    monkeypatch.setattr(watch, "noticed", lambda home, ref, **_: seen.append(ref))
+    work._ledger_turn_end(home, on, on.get("W1"), "rate limited", failed=True, began=time.time())
+    work._ledger_turn_end(home, on, on.get("W2"), "", failed=False, began=time.time())
+    assert seen == []
+    on.set_coordination("off")
+    work._ledger_turn_end(home, on, on.get("W1"), "done", failed=False, began=time.time())
+    assert seen == []
+
+
+def test_a_work_update_waits_for_the_watchs_read_so_its_flag_goes_with_it(on, hermes, home, monkeypatch):
+    """The report and the watch's flag about it reach the Bot Chat in one
+    update, before it answers the user; a tapped answer never waits, nor
+    does an update past the wait's limit."""
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    monkeypatch.setattr(work, "_coordinator_busy", lambda home, chat: False)
+    reading = {"on": True}
+    monkeypatch.setattr(watch, "reading", lambda home: reading["on"])
+    start()
+    work._queue_wake(on.home, BOT_CHAT, "- W1 “Login bug” finished. In short: the sync test fails")
+    work._send_wake(on.home, BOT_CHAT)
+    assert [row for row in on.outbox_rows("", "wake")] == []  # held for the read
+    work._queue_wake(on.home, BOT_CHAT, "- A helper model ... thinks W1 and W2 may affect each other")
+    reading["on"] = False
+    work._send_wake(on.home, BOT_CHAT)
+    sent, = on.outbox_rows("", "wake")
+    assert "the sync test fails" in sent["text"] and "may affect each other" in sent["text"]
+    assert batched() == []
+    # Past the limit it goes, read or not.
+    reading["on"] = True
+    work._queue_wake(on.home, BOT_CHAT, "- W1 “Login bug” finished again")
+    first = time.monotonic() - work.WAKE_WATCH_MAX_S - 1
+    work._wakes[(str(on.home), BOT_CHAT)][1].cancel()
+    with work._wake_lock:
+        work._wake_held[(str(on.home), BOT_CHAT)] = first
+    work._send_wake(on.home, BOT_CHAT)
+    assert len(on.outbox_rows("", "wake")) == 2
+    batched()

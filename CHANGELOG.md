@@ -13,12 +13,31 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.219.4 (2026-12-01)
+## 0.220.3 (2026-12-01)
 
 ### Fixes
 
-- A bot's Bot Chat could pass on a workstream's finding without saying what it meant for its other work, such as a failed test that pulls a feature another workstream has already announced. A work update now quotes what the workstream reported for other work and names the work it may touch, finished work waiting for your review included. When the bot asks you to decide, it says which other work your answer changes, and once you decide, it takes your decision to each of them.
-- The helper that reads a bot's workstreams as they run stopped reading after one failed read, such as a provider's rate limit, until another workstream reported something. It now tries again a few times over the next few minutes.
+- A bot's Bot Chat could pass on a workstream's finding without saying what it meant for its other work, such as a failed test that pulls a feature another workstream already announced, and once you decided what to do, it didn't take your decision back to that work. A work update now quotes what the workstream reported for other work and names the work it may touch, finished work waiting for your review included. When the bot asks you to decide, it says which other work your answer changes, and once you decide, it takes your decision to each of them.
+
+## 0.220.2 (2026-12-01)
+
+### Fixes
+
+- When the helper that keeps your workstreams in step hits a hiccup right after spotting a conflict, the Bot Chat still hears about it once, not twice or never, and a report that comes in while the helper waits to try again gets its own retries.
+
+## 0.220.1 (2026-12-01)
+
+### Fixes
+
+- The helper that keeps your workstreams in step no longer drops a warning when its read fails partway or while a busy model keeps refusing it: it tries those lines again instead of moving past them.
+
+## 0.220.0 (2026-12-01)
+
+### Fixes
+
+- A Bot Chat that keeps its workstreams in step now catches when one workstream's result breaks what another already wrote, even when neither noted it as it worked: the helper that reads your workstreams also reads each one's final report, and the Bot Chat hears its warning in the same update, before it asks you anything. Before, a failing test could go unlinked from an announcement that promised the broken feature.
+- When the helper that reads your workstreams hits a rate limit or a timeout, it tries again on its own. Before, one failed read lost what it was reading for good.
+- When the Bot Chat asks you about a workstream's result, it now names the other work that result touches, including what the report itself says it affects.
 
 ## 0.219.3 (2026-12-01)
 
