@@ -1081,12 +1081,62 @@ def test_an_outcome_that_comes_after_its_result_gave_up_is_nobodys(closes):
     assert first["note"] == surfaces.CLOSE_UNCONFIRMED
     surfaces.record_closed("chat", outcome("/comments/a/", closed=[POST], still=[SUB], matched=1), clock=lambda: 103.0)  # late
     retry_at = 103.0 + surfaces.CLOSED_BEFORE_S + 4
-    unconfirmed = json.loads(surfaces.close_outcome("desktop_preview", CLOSED("/comments/a/"), "chat", wait_s=0, clock=lambda: retry_at))
-    assert unconfirmed["note"] == surfaces.CLOSE_UNCONFIRMED and unconfirmed["closed"] == "/comments/a/"
-    # The retry's own outcome, landed a moment before its result or after, is taken.
-    surfaces.record_closed("chat", outcome("/comments/a/", still=[SUB]), clock=lambda: retry_at + 5 - 0.2)
-    retry = json.loads(surfaces.close_outcome("desktop_preview", CLOSED("/comments/a/"), "chat", wait_s=0, clock=lambda: retry_at + 5))
+    # The retry's own outcome, landed a moment before its result, is taken.
+    surfaces.record_closed("chat", outcome("/comments/a/", still=[SUB]), clock=lambda: retry_at - 0.2)
+    retry = json.loads(surfaces.close_outcome("desktop_preview", CLOSED("/comments/a/"), "chat", wait_s=0, clock=lambda: retry_at))
     assert retry["success"] is False and retry["tabs"] == [SUB]
+
+
+def test_a_late_outcome_landing_while_a_retry_waits_is_not_the_retrys(closes):
+    # notifier#1222: the first close's result gives up at 100; the bot closes the same words again at 100.8,
+    # and the first close's report lands while the retry waits, before the retry's own.
+    surfaces.note_browser_chat("chat")
+    first = json.loads(surfaces.close_outcome("desktop_preview", CLOSED("/comments/a/"), "chat", wait_s=0, clock=lambda: 100.0))
+    assert first["note"] == surfaces.CLOSE_UNCONFIRMED
+    surfaces.record_closed("chat", outcome("/comments/a/", closed=[POST], still=[SUB], matched=1), clock=lambda: 101.2)
+    surfaces.record_closed("chat", outcome("/comments/a/", still=[SUB]), clock=lambda: 101.5)
+    retry = json.loads(surfaces.close_outcome("desktop_preview", CLOSED("/comments/a/"), "chat", wait_s=0, clock=lambda: 101.6))
+    assert retry["success"] is False and retry["tabs"] == [SUB]
+
+
+def test_a_late_outcome_landing_during_a_real_wait_is_not_the_retrys(closes):
+    # The same timing with the retry's result really waiting, the reports landing from another thread.
+    import threading
+    import time
+    surfaces.note_browser_chat("chat")
+    surfaces.close_outcome("desktop_preview", CLOSED("/comments/a/"), "chat", wait_s=0)
+
+    def reports():
+        time.sleep(0.05)
+        surfaces.record_closed("chat", outcome("/comments/a/", closed=[POST], still=[SUB], matched=1))  # the first's
+        time.sleep(0.05)
+        surfaces.record_closed("chat", outcome("/comments/a/", still=[SUB]))  # the retry's own
+
+    sender = threading.Thread(target=reports)
+    sender.start()
+    retry = json.loads(surfaces.close_outcome("desktop_preview", CLOSED("/comments/a/"), "chat", wait_s=2))
+    sender.join()
+    assert retry["success"] is False and retry["tabs"] == [SUB]
+
+
+def test_a_gave_up_close_owes_one_report_for_its_own_words_for_a_while(closes):
+    surfaces.note_browser_chat("chat")
+    surfaces.close_outcome("desktop_preview", CLOSED(""), "chat", wait_s=0, clock=lambda: 100.0)
+    # Another address's report is not the one owed.
+    surfaces.record_closed("chat", outcome("/comments/b/", still=[SUB]), clock=lambda: 100.5)
+    other = json.loads(surfaces.close_outcome("desktop_preview", CLOSED("/comments/b/"), "chat", wait_s=0, clock=lambda: 100.6))
+    assert other["success"] is False and other["tabs"] == [SUB]
+    # A close of "all" is the same close as one of nothing: its report is the one owed, and only one is.
+    surfaces.record_closed("chat", outcome("all", closed=[POST], still=[SUB]), clock=lambda: 101.0)
+    surfaces.record_closed("chat", outcome("", closed=[SUB]), clock=lambda: 101.2)
+    taken = json.loads(surfaces.close_outcome("desktop_preview", CLOSED("all"), "chat", wait_s=0, clock=lambda: 101.3))
+    assert taken["closed"] == SUB
+    # A report that never came stops being owed after CLOSED_FRESH_S.
+    surfaces.close_outcome("desktop_preview", CLOSED("/comments/c/"), "chat", wait_s=0, clock=lambda: 200.0)
+    later = 200.0 + surfaces.CLOSED_FRESH_S + 1
+    surfaces.record_closed("chat", outcome("/comments/c/", closed=[POST]), clock=lambda: later)
+    taken = json.loads(surfaces.close_outcome("desktop_preview", CLOSED("/comments/c/"), "chat", wait_s=0, clock=lambda: later + 0.1))
+    assert taken["closed"] == POST
 
 
 def test_a_close_a_script_makes_is_its_chats(closes, monkeypatch):

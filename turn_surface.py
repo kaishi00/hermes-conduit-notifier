@@ -206,6 +206,14 @@ CLOSED_FRESH_S = 15.0
 # and hands over its result within moments, so an outcome older than this is an earlier close's that came
 # after its own result stopped waiting: taken, it would tell a retry of the same words what the first did.
 CLOSED_BEFORE_S = 1.0
+# That alone leaves one timing: a result gives up, the bot closes the same words again within a moment, and
+# the first close's report lands while the retry waits (notifier#1222). Hermes' preview.close event carries
+# only the address, nothing a report could hand back, so the plugin keeps, per chat and words, when each
+# result gave up: the next report for those words is that close's, late, and goes to nobody. Conduit for
+# desktop sends a chat's reports as each close comes in, so the retry's own report comes after it.
+# A gave-up close's report that never comes (the chat wasn't on screen then) stops being owed after
+# CLOSED_FRESH_S; until then a retry's report goes to that close instead, and the retry says it isn't
+# confirmed, which only sends the bot to read the page.
 MAX_CLOSED_ADDRESSES = 20
 MAX_CLOSED_KEPT = 16
 MAX_CLOSED_MATCHED = 10_000
@@ -468,20 +476,25 @@ def press_on_page(tool_name: Any, result: Any) -> Optional[str]:
     return json.dumps(answer, ensure_ascii=False)
 
 
-def _closed_store() -> Tuple[Any, dict, "OrderedDict[str, bool]"]:
+def _closed_store() -> Tuple[Any, dict, "OrderedDict[str, bool]", dict]:
     """One for the process: the dashboard's copy of this module takes Conduit's word and the plugin's
-    copy waits for it."""
+    copy waits for it. The last part is when results gave up, by chat and words (CLOSED_BEFORE_S)."""
     store = sys.__dict__.get(_CLOSED_STORE)
     if store is None:
-        store = sys.__dict__.setdefault(_CLOSED_STORE, (threading.Condition(), {}, OrderedDict()))
+        store = sys.__dict__.setdefault(_CLOSED_STORE, (threading.Condition(), {}, OrderedDict(), {}))
     return store
+
+
+def _close_words(words: Any) -> str:
+    """What a close named, as the plugin keys it: a close of nothing and one of all are the same close."""
+    return "" if words in ("", HERMES_CLOSED_ALL) else str(words)
 
 
 def has_browser(session_id: Any) -> bool:
     """Whether ``session_id`` is a chat Conduit for desktop said has the shared browser."""
     if not isinstance(session_id, str) or not session_id:
         return False
-    waiting, _outcomes, chats = _closed_store()
+    waiting, _outcomes, chats, _gave_up = _closed_store()
     with waiting:
         return session_id in chats
 
@@ -490,7 +503,7 @@ def note_browser_chat(session_id: Any) -> None:
     """``session_id`` has the shared browser: Conduit for desktop sent a page of it, or said it's there."""
     if not isinstance(session_id, str) or not session_id:
         return
-    waiting, _outcomes, chats = _closed_store()
+    waiting, _outcomes, chats, _gave_up = _closed_store()
     with waiting:
         chats.pop(session_id, None)
         chats[session_id] = True
@@ -534,24 +547,33 @@ def parse_closed(body: Any) -> Tuple[str, dict]:
 
 
 def record_closed(session_id: str, outcome: dict, clock: Callable[[], float] = time.monotonic) -> None:
-    """Keeps what a close did for the result that waits for it, and wakes it."""
-    waiting, outcomes, _chats = _closed_store()
+    """Keeps what a close did for the result that waits for it, and wakes it. The report of a close whose
+    result already gave up (the oldest one owed for these words in this chat) is kept for nobody."""
+    waiting, outcomes, _chats, gave_up = _closed_store()
     now = clock()
     with waiting:
-        kept = [entry for entry in outcomes.pop(session_id, []) if 0 <= now - entry[0] <= CLOSED_FRESH_S]
-        kept.append((now, dict(outcome)))
-        outcomes[session_id] = kept[-MAX_CLOSED_KEPT:]
-        while len(outcomes) > MAX_BROWSER_CHATS:
-            outcomes.pop(next(iter(outcomes)))
-        waiting.notify_all()
+        key = (session_id, _close_words(outcome.get("url", "")))
+        owed = [at for at in gave_up.pop(key, []) if 0 <= now - at <= CLOSED_FRESH_S]
+        if owed:
+            # The report of a close whose result already gave up, telling the bot it isn't confirmed.
+            if owed[1:]:
+                gave_up[key] = owed[1:]
+        else:
+            kept = [entry for entry in outcomes.pop(session_id, []) if 0 <= now - entry[0] <= CLOSED_FRESH_S]
+            kept.append((now, dict(outcome)))
+            outcomes[session_id] = kept[-MAX_CLOSED_KEPT:]
+            while len(outcomes) > MAX_BROWSER_CHATS:
+                outcomes.pop(next(iter(outcomes)))
+            waiting.notify_all()
     note_browser_chat(session_id)
 
 
 def _take_closed(session_id: str, asked: str, wait_s: float, clock: Callable[[], float]) -> Optional[dict]:
     """The oldest outcome kept for this close of ``asked`` in ``session_id``, one that landed no longer
-    than ``CLOSED_BEFORE_S`` before now, waiting up to ``wait_s`` for it."""
-    waiting, outcomes, _chats = _closed_store()
-    names = ("", HERMES_CLOSED_ALL) if asked in ("", HERMES_CLOSED_ALL) else (asked,)
+    than ``CLOSED_BEFORE_S`` before now, waiting up to ``wait_s`` for it. With none, notes that this
+    close's result gave up, so its report, landing later, is taken by nobody (record_closed)."""
+    waiting, outcomes, _chats, gave_up = _closed_store()
+    words = _close_words(asked)
     until = time.monotonic() + max(0.0, wait_s)
     since = clock() - CLOSED_BEFORE_S
     with waiting:
@@ -559,11 +581,16 @@ def _take_closed(session_id: str, asked: str, wait_s: float, clock: Callable[[],
             now = clock()
             kept = outcomes.get(session_id, [])
             for index, (at, outcome) in enumerate(kept):
-                if outcome.get("url") in names and since <= at and now - at <= CLOSED_FRESH_S:
+                if _close_words(outcome.get("url")) == words and since <= at and now - at <= CLOSED_FRESH_S:
                     del kept[index]
                     return outcome
             left = until - time.monotonic()
             if left <= 0:
+                key = (session_id, words)
+                owed = [at for at in gave_up.pop(key, []) if 0 <= now - at <= CLOSED_FRESH_S]
+                gave_up[key] = (owed + [now])[-MAX_CLOSED_KEPT:]
+                while len(gave_up) > MAX_BROWSER_CHATS:
+                    gave_up.pop(next(iter(gave_up)))
                 return None
             waiting.wait(left)
 
@@ -749,7 +776,8 @@ def line(surface: str, entry: Optional[str] = None, heard: bool = False) -> str:
 # file) and the plugin's share them.
 _AUTHORITY_STORE = "_conduit_turn_surface_authority"
 # What Conduit for desktop said each close of a tab did, and the chats known to have the shared browser.
-_CLOSED_STORE = "_conduit_browser_closed"
+# (A new name when its shape changes, so a copy loaded before an update never finds the old shape.)
+_CLOSED_STORE = "_conduit_browser_closes"
 # Chats with reports kept at once; the one reported to longest ago goes first.
 MAX_AUTHORITY_CHATS = 256
 
