@@ -1602,9 +1602,13 @@ def test_an_approval_follower_still_reads_an_unchanged_file_now_and_then(home, f
                                  command="rm -rf build", turn_id="t1")
     loads = {"n": 0}
     real_load = calls_store.CallStore._load
+    ours = calls._store(home).path
 
     def counted(self, *args, **kwargs):
-        loads["n"] += 1
+        # Only this home's file: a follower another test left running polls
+        # its own home at the same patched pace.
+        if self.path == ours:
+            loads["n"] += 1
         return real_load(self, *args, **kwargs)
 
     monkeypatch.setattr(calls_store.CallStore, "_load", counted)

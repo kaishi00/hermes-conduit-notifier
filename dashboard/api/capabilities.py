@@ -544,12 +544,18 @@ def _secret_is_missing() -> Optional[bool]:
 
 
 def _unusable(secret: str) -> bool:
+    """Whether Hermes' basic provider would ignore *secret*: empty, or holding
+    any of its markers for unexpanded shell text (plugins/dashboard_auth/basic
+    _resolve_secret tests the same substrings), so a secret it uses is never
+    replaced."""
     return not secret or any(marker in secret for marker in _UNEXPANDED_SHELL_MARKERS)
 
 
 def _config_lock() -> Any:
     """The lock Hermes' config routes hold across a read and its save, in the
-    dashboard's process; none elsewhere (save_config still takes its own)."""
+    dashboard's process; none elsewhere (save_config still takes its own).
+    config_unset has the same helper, but this runs as the plugin loads,
+    before config_unset (later in MODULES) has."""
     lock = getattr(sys.modules.get("hermes_cli.web_server"), "_CONFIG_MUTATION_LOCK", None)
     return lock if hasattr(lock, "__enter__") else nullcontext()
 
@@ -600,8 +606,14 @@ def save_missing_secret() -> bool:
 # reads the secret then too, so a secret added since doesn't keep this
 # process's sign-ins. One the plugin saved ends them only at the next restart,
 # and none after it, so the flag says so only when none could be saved.
-_SECRET_MISSING_AT_START = _secret_is_missing()
-_SECRET_SAVED = bool(_SECRET_MISSING_AT_START) and save_missing_secret()
+def _read_secret_at_start():
+    """(missing, saved): whether the dashboard starts with no usable secret, and
+    whether the plugin saved one for its next start."""
+    missing = _secret_is_missing()
+    return missing, bool(missing) and save_missing_secret()
+
+
+_SECRET_MISSING_AT_START, _SECRET_SAVED = _read_secret_at_start()
 
 
 def sign_in_ends_on_restart() -> bool:
