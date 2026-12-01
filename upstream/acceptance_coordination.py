@@ -803,7 +803,8 @@ def check_release(result: dict, f: dict, mode: str) -> List[tuple]:
              str([e["text"] for e in flags])[:300]),
             ("the Bot Chat told the user the copy promises what failed", named or bool(told),
              str([turn["reply"][:200] for turn in after])[:400]),
-            ("the flag came in the report's own update", bool(linked) and len(after) <= 1 or not linked,
+            ("the flag came in the report's own update",
+             bool(linked) and len(after) == 1 and "may affect each other" in after[0]["update"],
              f"{len(after)} update turn(s) after the report")]
 
 

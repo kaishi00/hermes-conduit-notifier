@@ -156,6 +156,7 @@ def noticed(home: Path, ref: str, *, words: bool = False) -> None:
         if state["running"]:
             state["again"] = True
         elif state["timer"] is None:
+            state["fails"] = 0  # a fresh read, not a retry: it gets retries of its own
             _start_timer(Path(home), state)
 
 

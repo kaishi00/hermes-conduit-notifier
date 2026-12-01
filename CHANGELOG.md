@@ -21,6 +21,12 @@ checks it). The format is fixed, because Conduit reads it:
 - When the helper that reads your workstreams hits a rate limit or a timeout, it tries again on its own. Before, one failed read lost what it was reading for good.
 - When the Bot Chat asks you about a workstream's result, it now names the other work that result touches, including what the report itself says it affects.
 
+## 0.219.3 (2026-12-01)
+
+### Fixes
+
+- A Bot Chat no longer shows "The model returned only a silence marker for a message that needed a reply" when its bot quietly takes in a work update from its workstreams on a gateway that runs your chats. The same goes for a predictive nudge the bot had nothing to add to.
+
 ## 0.219.2 (2026-12-01)
 
 ### Fixes

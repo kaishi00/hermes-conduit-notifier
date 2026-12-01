@@ -251,15 +251,22 @@ def test_a_read_that_failed_is_tried_again_on_its_own(on, hermes, home, monkeypa
         time.sleep(0.01)
     time.sleep(0.1)
     assert ran == [{"W1"}, {"W1"}, {"W1"}] and not watch.reading(home)
-    # Past the last retry it waits for the next line.
+    # Past the last retry it waits for the next line...
     answers[:] = [RuntimeError("429")] * 3
     watch.noticed(home, "W1")
     deadline = time.time() + 5
     while len(ran) < 6 and time.time() < deadline:
         time.sleep(0.01)
     time.sleep(0.2)
+    assert len(ran) == 6 and not watch.reading(home)
+    # ...whose read gets retries of its own, after a streak that used them all.
+    answers[:] = [RuntimeError("429"), None]
+    watch.noticed(home, "W2")
+    deadline = time.time() + 5
+    while len(ran) < 8 and time.time() < deadline:
+        time.sleep(0.01)
     watch.stop()
-    assert len(ran) == 6
+    assert len(ran) == 8
 
 
 def test_the_work_panel_lists_what_coordination_did_and_why(on, hermes, home, told):
