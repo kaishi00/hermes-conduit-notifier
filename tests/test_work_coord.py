@@ -438,6 +438,15 @@ def test_a_work_update_whose_turn_reported_nothing_for_other_work_adds_nothing(o
     assert "W2 “Announcement” finished" in update and "Your other work this may touch" not in update
 
 
+def test_past_the_names_an_update_takes_it_says_how_many_more(on, hermes, home):
+    start("Tests", "Run the test suite.")
+    w1 = on.get("W1")
+    on.event_add("W1", "found", "worker", "the sync test fails", source="session:x")
+    others = [w1] * (coord.TURN_OTHERS + 2)
+    said = coord.turn_for_others(on, w1, time.time() - 60, others)
+    assert said.count("W1 “Tests”") == coord.TURN_OTHERS and ", and 2 more on the board in your note." in said
+
+
 def test_the_rules_count_finished_work_and_the_users_decisions():
     for setting in ("ask", "auto"):
         assert "already made (a finished result, or one waiting for the user's review" in coord.RULES[setting]
