@@ -1652,11 +1652,52 @@ def test_the_calls_own_line_waits_for_the_users_answer(client, hermes, handed):
     assert handed == [("chat-1", [("assistant", "I'll book it for six, okay?"), ("user", "👍"), ("user", "Yes")])]
 
 
-def test_a_mark_that_fails_after_the_chat_took_the_words_doesnt_wake_it_again(client, hermes, handed, monkeypatch):
-    chat(hermes)
+def test_a_mark_that_fails_once_is_tried_again_and_the_chat_isnt_woken_twice(client, hermes, handed, monkeypatch):
+    store = chat(hermes)
+    monkeypatch.setattr(api.voice_calls, "CALL_HAND_OFF_RETRY_S", (10.0,))
+    real, fails = api.voice_calls._mark_call_handed, iter([True])
+
+    def mark(call_id, upto):
+        if next(fails, False):
+            raise RuntimeError("locked")
+        real(call_id, upto)
+
+    monkeypatch.setattr(api.voice_calls, "_mark_call_handed", mark)
+    save(client, chat_id="chat-1", ring_id="ring-7", turns=turns(("user", "Book it")))
+    save(client, chat_id="chat-1", turns=turns(("user", "Book it"), ("user", "for six")))
+    assert handed == [("chat-1", [("user", "Book it")]), ("chat-1", [("user", "for six")])]
+    assert _stored_call(store)["handed"] == 2
+
+
+def test_a_mark_that_never_holds_lets_the_next_save_hand_again(client, hermes, handed, monkeypatch):
+    # Saves never join a hand-off nobody sends: the chat may hear the first
+    # line twice, but the new one isn't stalled.
+    store = chat(hermes)
     monkeypatch.setattr(api.voice_calls, "_mark_call_handed",
                         lambda call_id, upto: (_ for _ in ()).throw(RuntimeError("locked")))
     save(client, chat_id="chat-1", ring_id="ring-7", turns=turns(("user", "Book it")))
+    assert handed == [("chat-1", [("user", "Book it")])] and "handing" not in _stored_call(store)
+    save(client, chat_id="chat-1", turns=turns(("user", "Book it"), ("user", "for six")))
+    assert handed[-1] == ("chat-1", [("user", "Book it"), ("user", "for six")])
+
+
+def test_a_hand_off_with_no_thread_lets_the_next_save_start_one(client, hermes, handed, monkeypatch):
+    store = chat(hermes)
+    threads = api.voice_calls.threading
+
+    class NoThread:
+        def __init__(self, target, name, daemon):
+            self.name = name
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(api.voice_calls, "threading", types.SimpleNamespace(
+        Thread=NoThread, Lock=threading.Lock, Event=threading.Event))
+    save(client, chat_id="chat-1", ring_id="ring-7", turns=turns(("user", "Book it")))
+    assert handed == [] and "handing" not in _stored_call(store)
+    monkeypatch.setattr(api.voice_calls, "threading", threads)
+    save(client, chat_id="chat-1", turns=turns(("user", "Book it")))
     assert handed == [("chat-1", [("user", "Book it")])]
 
 
