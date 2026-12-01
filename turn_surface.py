@@ -478,7 +478,7 @@ def press_on_page(tool_name: Any, result: Any) -> Optional[str]:
 
 def _closed_store() -> Tuple[Any, dict, "OrderedDict[str, bool]", dict]:
     """One for the process: the dashboard's copy of this module takes Conduit's word and the plugin's
-    copy waits for it. The last part is when results gave up, by chat and words (CLOSED_BEFORE_S)."""
+    copy waits for it. The last part is when results gave up, by chat and words (CLOSED_FRESH_S)."""
     store = sys.__dict__.get(_CLOSED_STORE)
     if store is None:
         store = sys.__dict__.setdefault(_CLOSED_STORE, (threading.Condition(), {}, OrderedDict(), {}))
