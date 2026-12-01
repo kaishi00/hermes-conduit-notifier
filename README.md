@@ -2617,7 +2617,8 @@ about sound files, since the answer is heard as well as read (0.156.0+).
   Capability `turn-surface-discard` (0.126.0+).
 - `POST /api/plugins/conduit_push/browser/closed` with
   `{"session_id": "<runtime session id>", "url": "<what the close named, or
-  empty>", "closed": ["<address>"], "open": ["<address>"], "matched": 1}`
+  empty>", "closed": ["<address>"], "open": ["<address>"], "open_total": 3,
+  "matched": 1}`
   answers `{"ok": true}`: what a bot's `desktop_preview` close did in Conduit
   for desktop's shared browser. Hermes sends a close as an event and answers
   the bot `{"success": true, "closed": ...}` itself, whatever the app did
@@ -2630,7 +2631,12 @@ about sound files, since the answer is heard as well as read (0.156.0+).
   With no word from Conduit (an older Conduit for desktop, or the chat isn't
   on screen there) the result gets a `note` that the close isn't confirmed.
   Only in a chat whose reports said it has the shared browser. Up to 20
-  addresses each. Capability `browser-closed` (0.218.2+).
+  addresses each. `open_total` (optional, 0.219.1+; an older Conduit for
+  desktop leaves it out) is how many tabs are still open, blank tabs and
+  pages Hermes drew included: when `tabs` leaves some out, the result carries
+  `tabs_not_listed` and its error says how many more are open, and a close
+  with only a blank tab left isn't told none is open. Capability
+  `browser-closed` (0.218.2+).
 - `prompt.submit` refuses keys Hermes doesn't know, so the value can't ride
   there. With the gateway out of this process (`plugins.isolation: host`, a
   compute host) the route answers `"recorded": false`, and a turn on a chat
