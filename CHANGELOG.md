@@ -17,7 +17,7 @@ checks it). The format is fixed, because Conduit reads it:
 
 ### Fixes
 
-- When Conduit has to save a call from Hermes again (a dropped connection), the chat that placed the call no longer gets what you said a second time.
+- When Conduit has to save a call from Hermes again (a dropped connection), or saves more of it while the chat is still being told, the chat that placed the call hears each thing you said once, with nothing left out.
 
 ## 0.217.2 (2026-12-01)
 

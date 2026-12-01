@@ -1589,9 +1589,10 @@ start the agent or call a model. A resumed call appends to the same session.
   `[SILENT]` when nothing needs doing. The host keeps how many of the call's
   turns the chat took, so a hand-off the chat didn't take (it was busy; tried
   again after 10 and 30 seconds) or a save that failed partway goes with the
-  call's next save or Conduit's retry. While a hand-off is on its way (up
-  to a minute), a save hands only what came after it, and a retry stands
-  down once another save's hand-off carried the same lines, and the call's own lines with no
+  call's next save or Conduit's retry. A call has one hand-off on its way at
+  a time: a save meanwhile adds its turns to it, so the chat hears every line
+  once and none is skipped (one whose sender went quiet for two minutes
+  lapses, and the next save starts another). The call's own lines with no
   user words after them wait for the user's next words. Without this, what the user said after
   the last hand-off (or on a voice mode that hands nothing off) never reached
   the chat that placed the call.
