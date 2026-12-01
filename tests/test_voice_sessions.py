@@ -1610,3 +1610,59 @@ def test_a_refused_hand_off_is_tried_again_then_marked(hermes, monkeypatch):
                                          sleep=waits.append)
     assert tries == ["chat-1"] * 3 and waits == list(api.voice_calls.CALL_HAND_OFF_RETRY_S)
     assert marked == [("call-1", 3)]
+
+
+def test_the_calls_own_line_waits_for_the_users_answer(client, hermes, handed):
+    # A save with only the call's question keeps it for the answer's hand-off.
+    chat(hermes)
+    save(client, chat_id="chat-1", ring_id="ring-7", turns=turns(("assistant", "I'll book it for six, okay?")))
+    save(client, chat_id="chat-1", turns=turns(("assistant", "I'll book it for six, okay?"), ("user", "👍")))
+    save(client, chat_id="chat-1", turns=turns(("assistant", "I'll book it for six, okay?"), ("user", "👍"),
+                                               ("user", "Yes")))
+    assert handed == [("chat-1", [("assistant", "I'll book it for six, okay?"), ("user", "👍"), ("user", "Yes")])]
+
+
+def test_a_retry_stands_down_once_another_save_handed_the_lines(hermes, monkeypatch):
+    tries, checks = [], iter([True])
+    monkeypatch.setattr(api.voice_calls, "_hand_off_call", lambda chat_id, lines: tries.append(chat_id) or False)
+    monkeypatch.setattr(api.voice_calls, "_call_handed_through", lambda call_id, upto: next(checks))
+
+    class Now:
+        def __init__(self, target, name, daemon):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    monkeypatch.setattr(api.voice_calls.threading, "Thread", Now)
+    api.voice_calls._queue_call_hand_off(None, {"chat_id": "chat-1", "call_id": "call-1", "lines": [], "upto": 2},
+                                         sleep=lambda s: None)
+    assert tries == ["chat-1"]
+
+
+def test_a_mark_that_fails_after_the_chat_took_the_words_doesnt_wake_it_again(hermes, monkeypatch):
+    tries = []
+    monkeypatch.setattr(api.voice_calls, "_hand_off_call", lambda chat_id, lines: tries.append(chat_id) or True)
+    monkeypatch.setattr(api.voice_calls, "_mark_call_handed",
+                        lambda call_id, upto: (_ for _ in ()).throw(RuntimeError("locked")))
+
+    class Now:
+        def __init__(self, target, name, daemon):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    monkeypatch.setattr(api.voice_calls.threading, "Thread", Now)
+    api.voice_calls._queue_call_hand_off(None, {"chat_id": "chat-1", "call_id": "call-1", "lines": [], "upto": 2},
+                                         sleep=lambda s: None)
+    assert tries == ["chat-1"]
+
+
+def test_a_handed_count_that_isnt_one_reads_as_none(client, hermes, handed):
+    store = chat(hermes)
+    save(client, chat_id="chat-1", ring_id="ring-7", turns=turns(("user", "Book it")))
+    key = api.voice_calls.VOICE_CHAT_CALL_KEY.format(call_id="call-1")
+    store.meta[key] = json.dumps({**json.loads(store.meta[key]), "handed": "x"})
+    assert save(client, chat_id="chat-1", turns=turns(("user", "Book it"), ("user", "for six"))).status_code == 200
+    assert handed[-1] == ("chat-1", [("user", "Book it"), ("user", "for six")])
