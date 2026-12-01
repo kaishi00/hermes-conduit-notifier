@@ -321,6 +321,58 @@ def test_a_read_that_failed_after_the_helper_answered_is_read_again_from_the_sam
     assert "410 Gone" in helper.read[0]
 
 
+def test_a_flag_told_before_the_cursor_moved_is_not_told_again(on, hermes, home, told, monkeypatch):
+    two(on)
+    call("work_progress", {"found": "GET /v1/users now returns 410 Gone"}, session_id=WORKER)
+    batched()
+    real, failed = work.work_store.Store.set_meta, []
+
+    def set_meta(self, key, value):
+        if key == watch._CURSOR and not failed:
+            failed.append(key)
+            raise RuntimeError("database is locked")
+        return real(self, key, value)
+
+    monkeypatch.setattr(work.work_store.Store, "set_meta", set_meta)
+    with pytest.raises(RuntimeError):
+        watch.check(home, ask=Helper(FLAG))
+    assert len([line for line in batched() if "may affect each other" in line]) == 1  # told before the cursor
+    # The retry reads from the same first line, with one that came since: no second flag or turn.
+    call("work_progress", {"changed": "the client now calls v2"}, session_id=WORKER)
+    assert watch.check(home, ask=Helper(FLAG)) is None
+    assert len([line for line in batched() if "may affect each other" in line]) == 1
+    assert len(on.ledger(since=0, kinds=("flag",), limit=10)) == 1
+
+
+def test_a_line_during_a_retry_wait_restarts_the_retries(on, hermes, home, monkeypatch):
+    ran = []
+
+    class Ctx:
+        llm = object()
+
+    def check(where, words=()):
+        ran.append(1)
+        raise RuntimeError("Error code: 429")
+
+    monkeypatch.setattr(watch, "_ctx", Ctx())
+    monkeypatch.setattr(watch, "_tell", lambda *args: None)
+    monkeypatch.setattr(watch, "BATCH_S", 0.01)
+    monkeypatch.setattr(watch, "RETRY_S", (0.3,))
+    monkeypatch.setattr(watch, "check", check)
+    watch.noticed(home, "W1")
+    deadline = time.time() + 5
+    while len(ran) < 1 and time.time() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.05)
+    watch.noticed(home, "W2")  # while the retry waits, its budget spent once it fails
+    deadline = time.time() + 5
+    while len(ran) < 3 and time.time() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.5)
+    watch.stop()
+    assert len(ran) == 3  # the waiting retry, then one of its own for the new line
+
+
 def test_the_work_panel_lists_what_coordination_did_and_why(on, hermes, home, told):
     two(on)
     call("work_progress", {"found": "GET /v1/users now returns 410 Gone"}, session_id=WORKER)
