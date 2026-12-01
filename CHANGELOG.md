@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.220.3 (2026-12-01)
+
+### Fixes
+
+- A bot whose profile was removed from your Hermes no longer shows up as a second keeper of something in the bot directory. Before, your other bots were told to change their own entry because of it, and the Bot Chat note spent one of its two directory lines on it for good.
+
 ## 0.220.1 (2026-12-01)
 
 ### Fixes
