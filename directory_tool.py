@@ -294,11 +294,11 @@ HOLDS_PER_REPORT = 4
 
 
 def holds_from_progress(here: Here, holds: Any, ref: str, masked: Callable[[str], str] = lambda text: text
-                        ) -> list[str]:
+                        ) -> tuple[list[str], int]:
     """work_progress's holds: each registered under the bot with the workstream as its source. The lines say
-    what happened, for the worker's result."""
+    what happened, for the worker's result, and the count is how many were registered."""
     items = holds if isinstance(holds, list) else [holds] if isinstance(holds, dict) else []
-    lines = []
+    lines, took = [], 0
     if len(items) > HOLDS_PER_REPORT:
         lines.append(f"Only the first {HOLDS_PER_REPORT} holds were taken; send the rest in a later work_progress.")
     for item in items[:HOLDS_PER_REPORT]:
@@ -306,8 +306,9 @@ def holds_from_progress(here: Here, holds: Any, ref: str, masked: Callable[[str]
             continue
         done = add(here, item, source=ref, masked=masked)
         title = ds.clean_line(item.get("title"), 60) or "an entry"
+        took += 1 if done.get("ok") else 0
         lines.append(f"«{title}»: " + (done["note"] if done.get("ok") else f"not registered. {done['note']}"))
-    return lines
+    return lines, took
 
 
 # --- asks ---------------------------------------------------------------------------------------------------

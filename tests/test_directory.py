@@ -356,7 +356,12 @@ def test_holds_past_four_and_a_failed_report_say_what_was_registered(bots, herme
     assert "first 4" in reported["note"] and len(ds.Directory(bots["hermes"]).owned("default")) == 4
     failed = call("work_progress", {"holds": [{"title": "Receipt", "category": "documents"}], "steps": {"bad": 1}},
                   session_id=worker)
-    assert not failed["ok"] and "don't send them again" in failed["note"]
+    assert not failed["ok"] and "don't send those again" in failed["note"] and "Receipt" in failed["note"]
+    # A hold that was refused isn't claimed as registered.
+    refused = call("work_progress", {"holds": [{"title": "Thing", "category": "nope"}], "steps": {"bad": 1}},
+                   session_id=worker)
+    assert not refused["ok"] and "not registered" in refused["note"] and "don't send those again" not in refused["note"]
+    assert "Nothing was changed." in refused["note"]
 
 
 def test_the_owners_board_shows_at_most_two_lines(bots, hermes, monkeypatch):

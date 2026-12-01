@@ -1125,12 +1125,13 @@ def _progress(home: Path, args: dict, session_id: Any) -> dict:
         work_watch.noticed(found, work.ref)
     if wrong:
         return {"ok": False, "ref": work.ref, "error": "report", "note": wrong}
-    held = (directory_tool.holds_from_progress(_here(found), args.get("holds"), work.ref, masked=_masked)
-            if args.get("holds") else [])
+    held, took = (directory_tool.holds_from_progress(_here(found), args.get("holds"), work.ref, masked=_masked)
+                  if args.get("holds") else ([], 0))
     raw = args.get("steps")
     told = work_coord.reports(args)
     # A failure below still registered the holds: said, so a retry doesn't register them twice.
-    registered = " The directory holds were registered; don't send them again." if held else ""
+    registered = "".join(f" Directory: {line}" for line in held) + (
+        " The registered holds were kept; don't send those again." if took else "")
     if raw is None and (told or held) and not ("ready" in args or "screen" in args):
         kept = f"Kept for {_bot_name(found)}, who keeps the other workstreams in step with it." if told else ""
         return {"ok": True, "ref": work.ref,
@@ -1146,10 +1147,11 @@ def _progress(home: Path, args: dict, session_id: Any) -> dict:
         return {"ok": False, "ref": work.ref, "error": "missing",
                 "note": 'Give steps as a list, like [{"step": "Read the logs", "state": "done"}]. '
                         + ("What you reported was kept; the checklist wasn't changed." if told
-                           else "Nothing was changed." if not held else "The checklist wasn't changed.")
+                           else "Nothing was changed." if not took else "The checklist wasn't changed.")
                 + registered}
-    unchanged = ("What you reported was kept; nothing else was changed." if told
-                 else "Nothing was changed." if not held else "The checklist wasn't changed.") + registered
+    unchanged = ("What you reported was kept; nothing else was changed." if told and not took
+                 else "What you reported was kept; the checklist wasn't changed." if told
+                 else "Nothing was changed." if not took else "The checklist wasn't changed.") + registered
     steps = []
     for item in raw:
         if isinstance(item, str):
