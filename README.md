@@ -1932,7 +1932,13 @@ question or a small task doesn't start a workstream. Change it in Conduit
   line in the ledger (a worker's `found`, `assumes` or `changed`, or what you
   wrote in a workstream's chat) is read against the bot's other open work,
   and when it could matter to another workstream the Bot Chat is told in a
-  work update while the first is still running. The helper only points: it
+  work update while the first is still running. Each turn's final report is
+  read the same way, against what the other workstreams finished with
+  (plugin 0.220+): a worker that noted nothing as it went still has its
+  result checked, so a failing test is linked to the announcement that
+  promises the broken feature. That update waits for the read (45 seconds
+  at most), so the warning reaches the Bot Chat with the report, before it
+  asks you anything. The helper only points: it
   never messages a workstream, and what the Bot Chat does about it follows
   your Coordination setting. It is one of Hermes' helper models ("Conduit
   work watch" under Models, or Watch Model under Coordination in Conduit's
