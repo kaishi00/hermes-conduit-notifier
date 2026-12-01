@@ -491,7 +491,7 @@ def _load_with_config_file(monkeypatch, config, **options):
     return saved
 
 
-def test_a_failed_save_is_logged_and_the_flag_stays(monkeypatch):
+def test_a_failed_save_keeps_the_flag(monkeypatch):
     saved = _load_with_config_file(monkeypatch, _password_config(), broken_save=True)
     assert saved == []
     assert _client().get(f"{BASE}/capabilities").json()["sign_in_ends_on_restart"] is True
