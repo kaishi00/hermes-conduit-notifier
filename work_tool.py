@@ -137,8 +137,10 @@ WAKE_BATCH_S = 3.0
 WAKE_BUSY_RETRY_S = 2.0
 WAKE_BUSY_MAX_S = 600.0
 # How long a work update waits for the watch's read of what it carries
-# (work_watch.reading), so the read's flag goes in with it: a read is a
-# batch pause and one helper call (work_watch.CALL_TIMEOUT_S at most).
+# (work_watch.reading), so the read's flag goes in with it: a read that
+# starts promptly and answers in the usual time. A slower one (a helper call
+# can run to work_watch.CALL_TIMEOUT_S, a retry waits longer) doesn't hold
+# the update past this; its flag then comes in an update of its own.
 WAKE_WATCH_MAX_S = 45.0
 # A Bot Chat whose owner (another Hermes process) refused a wake mid-turn
 # (SESSION_OWNER_BUSY) can't be watched from here: tried again this often.

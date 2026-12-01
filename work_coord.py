@@ -1186,8 +1186,8 @@ def app_items(store: work_store.Store, titles: Optional[dict[str, str]] = None,
     for those refs only (notifier issue 822)."""
     now = time.time()
     since = now - BOARD_AGE_S
-    known = store.ledger(since=since - APP_WHY_BEFORE_S, kinds=("found", "assumes", "changed", "user", "flag"),
-                         limit=400)
+    known = store.ledger(since=since - APP_WHY_BEFORE_S, kinds=("found", "assumes", "changed", "user", "ended",
+                                                                   "flag"), limit=400)
     by_id = {event["id"]: event for event in known}
     listed = store.ledger(since=since, kinds=("flag", "sent"), limit=200)
     # Every open question is listed, past both limits: each is counted as

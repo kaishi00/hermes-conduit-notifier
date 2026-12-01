@@ -429,6 +429,9 @@ def test_a_turns_report_is_read_against_what_the_others_finished_with(on, hermes
     assert "it finished a turn, reporting, just now: «Wrote ANNOUNCEMENT.md: headline «Offline sync is here».»" in page
     line, = batched()
     assert "W1 “Release tests” and W2 “Announcement” may affect each other" in line
+    # The Work panel shows the reports the flag rests on.
+    shown = next(item for item in work.app_list(on.home)["coordination"]["items"] if item["kind"] == "flag")
+    assert [(line["ref"], line["kind"]) for line in shown["why"]] == [("W2", "ended"), ("W1", "ended")]
 
 
 def test_a_failed_or_empty_turn_is_no_report_to_read(on, hermes, home, told, monkeypatch):
