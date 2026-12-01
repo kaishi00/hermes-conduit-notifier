@@ -146,9 +146,14 @@ notes:
     sign-in provider is registered (hermes_cli.dashboard_auth.registry.get_provider("basic"), asked
     on each request) and, as the dashboard started, neither HERMES_DASHBOARD_BASIC_AUTH_SECRET nor
     dashboard.basic_auth.secret held a usable secret (unset, or unexpanded shell text), the rule the
-    basic provider applies before falling back to a per-process key. Conduit then says on its
-    sign-in screen why a restart signed the user out (feature map: "Connection failure messages").
-    Without the registry the flag is left out.
+    basic provider applies before falling back to a per-process key. As the plugin loads, it saves
+    a random dashboard.basic_auth.secret in that case (hermes_cli.config: is_managed,
+    require_readable_config_before_write or read_raw_config, save_config, under web_server's
+    _CONFIG_MUTATION_LOCK when it has one), as hermes dashboard password does, when the section has
+    a username and a password or its hash, and then leaves the flag out: the next start reads it.
+    The flag stays when it couldn't save one, and Conduit then says on its sign-in screen why a
+    restart signed the user out (feature map: "Connection failure messages"). Without the registry
+    the flag is left out.
   chat kanban tasks: >-
     dashboard/api/chat_tasks.py lists Hermes' boards (hermes_cli.kanban_db.list_boards, include_archived=False,
     each board's db_path or kanban_db_path) and reads each board's tasks table read-only for the rows whose
