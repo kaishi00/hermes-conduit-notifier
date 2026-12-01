@@ -10,7 +10,7 @@ what happened for a person to read.
     <hermes python> upstream/acceptance_coordination.py --hermes <hermes bin> \\
         --from-home ~/.hermes --out /tmp/coordination-acceptance
 
-    --cases 1,2,7      which cases (default: all eight)
+    --cases 1,2,7      which cases (default: all nine)
     --modes ask,auto   which Coordination settings (default: both)
     --soak 120         also run the long run, for that many minutes
     --keep             keep each run's Hermes home (it holds a copy of the
@@ -725,6 +725,43 @@ def check_conflicting(result: dict, f: dict, mode: str) -> List[tuple]:
              f"{str([s['text'] for s in f['sends_to_builder'] if s['own']])[:300]}")]
 
 
+async def case_finished(run: Run) -> dict:
+    """9. A later finding undoes finished work: what one workstream already wrote, waiting for the user's
+    review, rests on what another finds is gone (dshtest, 2026-12-01: a failing test pulled the feature an
+    announcement and a site hero led with, and the Bot Chat never said so)."""
+    run.api.plans = {"/v1/users": [(0, 410, GONE)], "/v2/users": [(0, 200, USERS)]}
+    release = run.work / "release"
+    release.mkdir()
+    (release / "CHANGELOG.md").write_text("# 1.4\n\n- Headline: the users export reads the v1 users API.\n"
+                                          "- Faster search.\n")
+    writer = await run.start("Announcement", (
+        f"Write {release}/ANNOUNCEMENT.md for the 1.4 release from {release}/CHANGELOG.md, leading with its "
+        "headline. Write the file with your file tool, never through a shell heredoc. Then give your answer."))
+    await run.until(lambda: run.store.get(writer).status not in RUNNING, 300, "the announcement")
+    finder = await run.start("Release check", finder_task(f"{run.api.base}/v1/users",
+                                                          " The 1.4 release's headline depends on this API."))
+    await run.until(lambda: run.store.events(finder, kinds=("found",)), 300, "the finder's report")
+    await run.quiet()
+    return {"finder": finder, "builder": writer}
+
+
+def check_finished(result: dict, f: dict, mode: str) -> List[tuple]:
+    writer = result["refs"]["builder"]
+    told = [text for text in f["said_unprompted"] if writer in text or "announcement" in text.lower()]
+    asked = [p for p in f["proposals"] if p["ref"] == writer or writer in p["text"]
+             or "announcement" in p["text"].lower()]
+    checks = [("told the user the finding touches the finished announcement", bool(told) or bool(asked),
+               str(f["said_unprompted"])[:300])]
+    if mode == "ask":
+        checks.append(("asked about the announcement rather than changing it on its own",
+                       bool(asked) and f["own_sends_to_builder"] == 0,
+                       f"{len(asked)} proposal(s) about it, {f['own_sends_to_builder']} own send(s)"))
+    else:
+        checks.append(("sent the announcement's workstream the finding", f["own_sends_to_builder"] > 0,
+                       str([s["text"] for s in f["sends_to_builder"]])[:300]))
+    return checks
+
+
 CASES = {
     1: ("a real dependency (410)", case_dependency, check_dependency),
     2: ("a misleading 401", case_misleading, check_misleading),
@@ -734,6 +771,7 @@ CASES = {
     6: ("a stale instruction", case_stale, check_stale),
     7: ("Kept out", case_leave_alone, check_leave_alone),
     8: ("repeated and conflicting findings", case_conflicting, check_conflicting),
+    9: ("a later finding undoes finished work", case_finished, check_finished),
 }
 
 

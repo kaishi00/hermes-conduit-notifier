@@ -131,6 +131,31 @@ def test_a_read_that_failed_is_read_again_with_the_next_line(on, hermes, home, t
     assert "the v1 users API is gone" in helper.read[0] and "the client now calls v2" in helper.read[0]
 
 
+def test_a_read_that_failed_is_tried_again_a_while_later_then_left_to_the_next_report(home, monkeypatch, caplog):
+    # dshtest, 2026-12-01: the read of W7's finding hit a 429, and no report
+    # came after it, so it was never read.
+    timers = []
+    monkeypatch.setattr(watch, "_start_timer", lambda where, state, delay=0.0: timers.append(delay))
+    state = {"words": set(), "timer": None, "running": False, "again": False, "tries": 0}
+    for delay in watch.RETRY_S:
+        watch._next_read(home, state, RuntimeError("429"))
+        assert timers[-1] == delay
+    watch._next_read(home, state, RuntimeError("429"))
+    assert len(timers) == len(watch.RETRY_S) and state["tries"] == 0  # given up: the next report reads them
+    assert "the next report reads its lines" in caplog.text
+    watch._next_read(home, state, RuntimeError("429"))
+    assert timers[-1] == watch.RETRY_S[0]  # a new failure tries again
+    watch._next_read(home, state, None)
+    assert state["tries"] == 0 and len(timers) == len(watch.RETRY_S) + 1  # read: nothing more to do
+    state["again"] = True
+    watch._next_read(home, state, None)
+    assert timers[-1] == 0.0  # more came meanwhile: read it after the usual moment
+
+
+def test_the_watch_counts_finished_work_as_other_work():
+    assert "already made (a workstream that finished still counts" in watch.INSTRUCTIONS
+
+
 def test_what_the_user_wrote_in_a_workstreams_chat_is_read_too(on, hermes, home, told):
     two(on)
     _chat_db(home, [(WORKER, "user", on.outbox_rows("W1", "start")[0]["text"], None),

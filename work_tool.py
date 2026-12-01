@@ -1226,6 +1226,21 @@ def _watched(work: work_store.Work) -> bool:
     return work.kind == "workstream" and bool(work.coordinator) and not _in_room(work) and not _from_call(work)
 
 
+def _other_work(store: work_store.Store, work: work_store.Work) -> list[work_store.Work]:
+    """The Bot Chat's other work a turn's report may touch, as the watch
+    reads it: still at it, or settled lately and not closed. Newest first,
+    work still at it before the rest."""
+    now = time.time()
+    try:
+        works = store.list(limit=-1, calls=False)
+    except Exception:  # noqa: BLE001 — the update goes out without it
+        logger.debug("conduit_push: couldn't list the other work for an update", exc_info=True)
+        return []
+    others = [other for other in works if other.ref != work.ref and _watched(other) and not other.closed_at
+              and (other.active or other.updated_at >= now - work_watch.SETTLED_AGE_S)]
+    return sorted(others, key=lambda other: (not other.active, -other.updated_at))
+
+
 def _watch_tell(home: Path, ref: str, line: str) -> None:
     """The watch's flag about a workstream, for its Bot Chat's next work
     update (a hidden turn)."""
@@ -5020,6 +5035,9 @@ def _settle(home: Path, store: work_store.Store, work: work_store.Work, text: st
     shown, shown_turn = _shown_line(store, work)  # a failed turn's cards too: they're in its chat
     line += shown
     line += _ledger_turn_end(home, store, work, text, failed=failed, began=began)
+    if _watched(work):
+        # What it reported for other work, with that work named, in the update itself (work_coord).
+        line += work_coord.turn_for_others(store, work, began, _other_work(store, work))
     # Only while it's still active: a stop that came meanwhile wins, and an
     # end reported twice settles (and tells the coordinator) once.
     if store.update(work.ref, only_if=_SETTLES, **fields) is None:
