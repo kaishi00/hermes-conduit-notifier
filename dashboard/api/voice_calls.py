@@ -854,6 +854,30 @@ def _queue_call_hand_off(profile: Optional[str], hand_off: Dict[str, Any]) -> No
     save would make Conduit send them again."""
     chat_id, call_id, by = hand_off["chat_id"], hand_off["call_id"], hand_off["by"]
 
+    def mark(upto: int) -> bool:
+        """Keeps that the chat took the call's first ``upto`` turns, tried
+        again in the retry waits: a sender that gives up on the mark lets
+        the next save hand them again rather than leave saves joining a
+        hand-off nobody sends."""
+        for wait in (0.0, *CALL_HAND_OFF_RETRY_S):
+            if wait:
+                _sleep(wait)
+            try:
+                with core._profile_scope(profile):
+                    _mark_call_handed(call_id, upto)
+                return True
+            except Exception:  # noqa: BLE001 — the chat took them; tried again, then a later save may hand them again
+                logger.warning("Conduit voice: chat %s took its call's words but the call didn't keep that",
+                               chat_id, exc_info=True)
+        return False
+
+    def release() -> None:
+        try:
+            with core._profile_scope(profile):
+                _release_call_hand_off(call_id, by)
+        except Exception:  # noqa: BLE001 — it lapses after CALL_HAND_OFF_IN_FLIGHT_S anyway
+            logger.warning("Conduit voice: couldn't release chat %s's hand-off", chat_id, exc_info=True)
+
     def run() -> None:
         waits = list(CALL_HAND_OFF_RETRY_S)
         while True:
@@ -869,29 +893,22 @@ def _queue_call_hand_off(profile: Optional[str], hand_off: Dict[str, Any]) -> No
                                exc_info=True)
                 took = False
             if took:
-                try:
-                    with core._profile_scope(profile):
-                        _mark_call_handed(call_id, upto)
-                except Exception:  # noqa: BLE001 — the chat took them; a later save may hand them again
-                    logger.warning("Conduit voice: chat %s took its call's words but the call didn't keep that",
-                                   chat_id, exc_info=True)
-                    return
+                if not mark(upto):
+                    break
                 # Turns a save added meanwhile go next.
                 waits = list(CALL_HAND_OFF_RETRY_S)
                 continue
             if not waits:
                 break
             _sleep(waits.pop(0))
-        try:
-            with core._profile_scope(profile):
-                _release_call_hand_off(call_id, by)
-        except Exception:  # noqa: BLE001 — it lapses after CALL_HAND_OFF_IN_FLIGHT_S anyway
-            logger.warning("Conduit voice: couldn't release chat %s's untaken hand-off", chat_id, exc_info=True)
+        release()
 
     try:
         threading.Thread(target=run, name="conduit-voice-hand-off", daemon=True).start()
     except RuntimeError:
+        # Nothing went: the call's next save starts a sender of its own.
         logger.warning("Conduit voice: no thread to hand chat %s its call's words", chat_id)
+        release()
 
 
 def _save_chat_call_turns(chat_id: str, call_id: str, engine: str, turns: list,

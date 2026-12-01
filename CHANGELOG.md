@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.217.4 (2026-12-01)
+
+### Fixes
+
+- When the host couldn't start telling the chat that placed a call what you said, or couldn't note that it had, the call's next save tells it right away instead of a couple of minutes later.
+
 ## 0.217.3 (2026-12-01)
 
 ### Fixes
