@@ -145,7 +145,7 @@ def handle(here: Here, args: dict, *, worker: Optional[str] = None,
             if refused:
                 return refused
             entry = directory.update(here.me, str(args.get("id") or ""), _fields(args), by="bot",
-                                     confirm=bool(args.get("confirm")))
+                                     confirm=ds.truthy(args.get("confirm")))
             return {"ok": True, "entry": _own_row(here, entry),
                     "note": "Updated." + (" Confirmed as current." if args.get("confirm") else "")}
         if action == "remove":
@@ -359,9 +359,11 @@ def reply_entry(here: Here, entry_id: Any, state: Any, moved_to: Any = "") -> st
     entry = directory.get(str(entry_id))
     if entry is None or entry["owner"] != here.me:
         return ""
+    removed = " You removed that directory entry since the ask, so nothing changed there."
     if entry.get("deleted"):
-        return " You removed that directory entry since the ask, so nothing changed there."
-    directory.mark(entry["id"], state=state, detail=str(moved_to or ""))
+        return removed
+    if directory.mark(entry["id"], state=state, detail=str(moved_to or "")) is None:
+        return removed
     directory.count(f"entry_{state}")
     if state == "provided":
         return f" «{entry['title']}» is confirmed as current."

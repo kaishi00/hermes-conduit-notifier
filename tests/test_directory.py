@@ -112,6 +112,11 @@ def test_sensitive_narrows_a_bots_own_setting_and_an_update_too(directory):
     assert not directory.can_discover(marked, "vanessa")
     opened = directory.update(None, shared["id"], {"visibility": "my_bots"}, by="user")
     assert directory.can_discover(opened, "vanessa"), "the user may open it up again"
+    papers = directory.add("finn", passport())
+    moved = directory.update("finn", papers["id"], {"category": "documents"})
+    assert moved["sensitive"] and not directory.can_discover(moved, "vanessa"), "moving it doesn't open it"
+    said_no = directory.add("finn", recipes(title="Shopping", sensitive="false"))
+    assert not said_no["sensitive"] and directory.can_discover(said_no, "vanessa"), '"false" is no'
 
 
 def test_find_matches_aliases_and_ranks_maintains_first(directory):

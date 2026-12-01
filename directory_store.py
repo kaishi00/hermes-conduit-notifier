@@ -100,6 +100,13 @@ def clean_line(value: Any, limit: int) -> str:
     return " ".join(str(value or "").split())[:limit].strip()
 
 
+def truthy(value: Any) -> bool:
+    """A yes from a model or a client: true, 1 or yes; "false" or "no" is no, not a non-empty string."""
+    if isinstance(value, str):
+        return value.strip().casefold() in {"true", "1", "yes", "y"}
+    return bool(value)
+
+
 def check_days(value: Any) -> int:
     """A check interval in days from a word (default, yearly, rare) or a number of days."""
     if value is None or value == "":
@@ -352,7 +359,7 @@ class Directory:
         if "check_every" in fields or adding:
             out["check_days"] = check_days(fields.get("check_every"))
         if "sensitive" in fields:
-            out["sensitive"] = bool(fields.get("sensitive"))
+            out["sensitive"] = truthy(fields.get("sensitive"))
         return out
 
     def add(self, owner: str, fields: dict[str, Any], *, source: str = "", how: str = "registered") -> dict[str, Any]:
@@ -434,8 +441,10 @@ class Directory:
                         entry["visibility"], entry["bots"] = level, sorted(kept)
             if entry["category"] in SENSITIVE_CATEGORIES:
                 entry["sensitive"] = True
-            if by != "user" and cleaned.get("sensitive"):
-                # Marked sensitive by its bot: Private, as on add. The user's own setting stands until they change it.
+            moved_out = "category" in cleaned and entry["sensitive"] and entry["visibility"] == "category"
+            if by != "user" and (cleaned.get("sensitive") or moved_out):
+                # Marked sensitive by its bot, or a sensitive entry its bot moved to an open category: Private, as
+                # on add. The user's own setting stands until they change it.
                 entry["visibility"], entry["bots"] = "private", []
             now = self.clock()
             entry["rev"] += 1
