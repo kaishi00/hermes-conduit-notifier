@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.222.9 (2026-12-02)
+
+### Fixes
+
+- A bot's Tools page showed only the toolsets its profile names, so one set to the standard bundle plus one more read as one tool on, and saving there could drop the rest. It now shows every toolset the bot really has.
+
 ## 0.222.8 (2026-12-02)
 
 ### New and improved

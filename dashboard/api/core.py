@@ -24,7 +24,7 @@ from typing import Any, Callable, Dict, Optional, TypeVar
 from fastapi import APIRouter, Depends, HTTPException, Request
 from starlette.requests import HTTPConnection
 
-from . import link_status, session_route
+from . import bot_toolsets, link_status, session_route
 
 # The plugin's logger, under the name it always had (the module Hermes loads,
 # plugin_api.py): every module logs through it.
@@ -50,6 +50,8 @@ async def _note_conduit_request(connection: HTTPConnection) -> None:
     link_status._note_app_request(connection)
     # Before the app can pick a model, its pick sticks (api/session_route.py).
     session_route.ensure_installed()
+    # A bot editor's Tools switches read what the runtime gives (api/bot_toolsets.py).
+    bot_toolsets.ensure_installed()
 
 
 router = APIRouter(dependencies=[Depends(_note_conduit_request)])
