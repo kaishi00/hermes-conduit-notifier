@@ -221,6 +221,19 @@ def test_two_bots_maintaining_the_same_thing_are_a_conflict(directory):
     assert [entry["id"] for entry in directory.conflicts(second, viewer="zhongli")] == [first["id"]]
 
 
+def test_a_bot_gone_from_the_roster_is_no_conflict(directory):
+    # notifier#1226: search() hides a removed profile's entries, so conflicts() mustn't name it either.
+    directory.set_policy("access", "my_bots")
+    gone = directory.add("gonebot", {"title": "Deploy keys", "relation": "maintains", "category": "access",
+                                     "aliases": ["deploy keys", "ssh keys"]})
+    mine = directory.add("zhongli", {"title": "Deploy keys for prod", "relation": "maintains",
+                                     "category": "access", "aliases": ["deploy keys"]})
+    assert directory.conflicts(mine, viewer="zhongli", roster={"zhongli", "raiden"}) == []
+    assert [entry["id"] for entry in directory.conflicts(mine, viewer="zhongli", roster={"zhongli", "gonebot"})] == [
+        gone["id"]], "a bot still on the roster is still a conflict"
+    assert [entry["id"] for entry in directory.conflicts(mine)] == [gone["id"]], "the user's view keeps every entry"
+
+
 def test_entries_refuse_what_doesnt_fit(directory):
     for endless in ("inf", "1e400"):
         with pytest.raises(ds.DirectoryError):
@@ -383,6 +396,37 @@ def test_the_owners_board_shows_at_most_two_lines(bots, hermes, monkeypatch):
     directory.mark(old[2]["id"], state="no_longer_held")
     lines = dt.board_lines(here)
     assert len(lines) == 2 and "no longer hold" in lines[0] and "still true?" in lines[1]
+
+
+def _ghost(bots, owner="gonebot"):
+    """A maintains entry left by a profile no longer on the host (notifier#1226), and a live bot's twin of it."""
+    directory = ds.Directory(bots["hermes"])
+    return directory, directory.add(owner, recipes(aliases=["cooking", "dinner ideas", "family recipes"]))
+
+
+def test_a_removed_bots_entry_is_named_nowhere(bots, hermes, monkeypatch):
+    directory, ghost = _ghost(bots)
+    added = call("work_directory", {"action": "add", "title": "Family recipes", "relation": "maintains",
+                                    "category": "knowledge", "aliases": ["cooking"]})
+    assert added["ok"] and "gonebot" not in added["note"] and "already maintains" not in added["note"]
+    as_bot(monkeypatch, bots, "nahida")
+    found = call("work_directory", {"action": "find", "query": ["cooking", "dinner"]}, session_id=NAHIDA_CHAT)
+    assert ghost["id"] not in [row["id"] for row in found["entries"]]
+    assert all("conflict" not in row for row in found["entries"])
+    assert all("gonebot" not in line and "also says it maintains" not in line
+               for line in dt.board_lines(work._here(bots["hermes"])))
+
+
+def test_a_bot_still_on_the_host_is_still_a_conflict(bots, hermes, monkeypatch):
+    _ghost(bots, owner="raiden")
+    added = call("work_directory", {"action": "add", "title": "Family recipes", "relation": "maintains",
+                                    "category": "knowledge", "aliases": ["cooking"]})
+    assert "Raiden already maintains «Family recipes»" in added["note"]
+    as_bot(monkeypatch, bots, "nahida")
+    found = call("work_directory", {"action": "find", "query": ["cooking", "dinner"]}, session_id=NAHIDA_CHAT)
+    assert {row["conflict"] for row in found["entries"]} == {"another bot also says it maintains this"}
+    lines = dt.board_lines(work._here(bots["hermes"]))
+    assert any("Raiden also says it maintains «Family recipes»" in line for line in lines)
 
 
 # The routes ------------------------------------------------------------------------------------------------

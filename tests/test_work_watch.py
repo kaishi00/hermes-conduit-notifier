@@ -337,11 +337,54 @@ def test_a_flag_told_before_the_cursor_moved_is_not_told_again(on, hermes, home,
     with pytest.raises(RuntimeError):
         watch.check(home, ask=Helper(FLAG))
     assert len([line for line in batched() if "may affect each other" in line]) == 1  # told before the cursor
-    # The retry reads from the same first line, with one that came since: no second flag or turn.
+    # The retry reads from the same cursor, with one that came since: no second flag or turn, and no
+    # second answer paid for (notifier issue 1238).
     call("work_progress", {"changed": "the client now calls v2"}, session_id=WORKER)
-    assert watch.check(home, ask=Helper(FLAG)) is None
+    helper = Helper(FLAG)
+    assert watch.check(home, ask=helper) is None
+    assert helper.read == []
     assert len([line for line in batched() if "may affect each other" in line]) == 1
     assert len(on.ledger(since=0, kinds=("flag",), limit=10)) == 1
+    # The cursor moved only as far as the flagged read went: the line that came since gets a read of its own.
+    later = Helper()
+    assert watch.check(home, ask=later) is None
+    page, = later.read
+    assert "the client now calls v2" in page and "410 Gone" not in page.split("The open workstreams:")[0]
+    assert watch.check(home, ask=later) is None and len(later.read) == 1
+
+
+def test_a_retry_whose_first_line_aged_out_keeps_no_second_flag(on, hermes, home, told, monkeypatch):
+    """Notifier issue 1238: the flag is keyed by the cursor, which a
+    failing cursor write leaves where it was, not by the read's first line,
+    which can age out of the read before the retry."""
+    two(on)
+    call("work_progress", {"found": "GET /v1/users now returns 410 Gone"}, session_id=WORKER)
+    batched()
+    real, failed = work.work_store.Store.set_meta, []
+
+    def set_meta(self, key, value):
+        if key == watch._CURSOR and not failed:
+            failed.append(key)
+            raise RuntimeError("database is locked")
+        return real(self, key, value)
+
+    monkeypatch.setattr(work.work_store.Store, "set_meta", set_meta)
+    with pytest.raises(RuntimeError):
+        watch.check(home, ask=Helper(FLAG))
+    call("work_progress", {"changed": "the client now calls v2"}, session_id=WORKER)
+    store = work.work_store.Store(home)
+    with store._db() as con:  # the first line is past NEW_AGE_S by the retry
+        con.execute("UPDATE events SET at = ? WHERE kind = 'found'", (time.time() - watch.NEW_AGE_S - 60,))
+    helper = Helper(FLAG)
+    assert watch.check(home, ask=helper) is None
+    assert helper.read == []
+    assert len(on.ledger(since=0, kinds=("flag",), limit=10)) == 1
+    assert len([line for line in batched() if "may affect each other" in line]) == 1
+    # The line that came after the flagged read isn't skipped: it's read next, as a read of its own.
+    later = Helper()
+    assert watch.check(home, ask=later) is None
+    page, = later.read
+    assert "the client now calls v2" in page
 
 
 def test_a_line_during_a_retry_wait_restarts_the_retries(on, hermes, home, monkeypatch):
