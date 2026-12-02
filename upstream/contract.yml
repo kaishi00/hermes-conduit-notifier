@@ -1051,6 +1051,7 @@ routes:
   - POST /sessions/history-page
   - GET /sessions/kanban-tasks
   - POST /sessions/last-visible
+  - POST /sessions/latest-preview
   - GET /sessions/live-work
   - GET /sessions/reply-speeds
   - POST /sessions/takeover

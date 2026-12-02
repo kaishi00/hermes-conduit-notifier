@@ -65,6 +65,7 @@ def test_every_capability_names_a_served_route_family():
         "local-live-read-back": "/local-live/socket",
         "desktop-views": "/sessions/desktop-views",
         "last-visible": "/sessions/last-visible",
+        "latest-preview": "/sessions/latest-preview",
         "turn-surface": "/turn-surface",
         "turn-surface-discard": "/turn-surface/discard",
         "turn-surface-windows": "/turn-surface",

@@ -37,6 +37,8 @@ they run:
                           done
     chat_unread           Unread chats: when each chat last got a row the chat
                           shows
+    chat_previews         Chat list previews: each chat's newest message the
+                          chat shows
     pairing               End-to-end encrypted notifications and pairing from
                           Conduit
     notifications         Cron and reply notifications, the chat Conduit has on
