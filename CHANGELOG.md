@@ -17,7 +17,7 @@ checks it). The format is fixed, because Conduit reads it:
 
 ### Fixes
 
-- On Hermes 0.23.6, which moved several of its parts, workstreams can work in their own git worktree again, stopping a waiting workstream stops its background agents again, and Grok Live finds your xAI sign-in again. Older Hermes versions keep working as before.
+- On Hermes 0.23.6, which moved several of its parts, workstreams can work in their own git worktree again, stopping a waiting workstream stops its background agents again, /stop ends the wait for a question nobody saw again (instead of at the 30-minute cap), and Grok Live finds your xAI sign-in again. Older Hermes versions keep working as before.
 
 ## 0.222.2 (2026-12-02)
 

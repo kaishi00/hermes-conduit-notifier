@@ -286,7 +286,8 @@ notes:
     for them stops them itself. Without it they run on, and the turns their results start are
     stopped instead.
   stopping a clarify the host couldn't show: >-
-    clarify_loop._interrupted calls tools.interrupt.is_interrupted on the agent's thread while the
+    clarify_loop._interrupted calls tools.context.is_interrupted (tools.interrupt before v0.23.6) on
+    the agent's thread while the
     device card waits for a question Hermes answered "undelivered" (a Bot Chat turn with nobody
     looking). Without it /stop doesn't end that wait, which still ends at the 30-minute cap.
   old Bot Chat move: >-
