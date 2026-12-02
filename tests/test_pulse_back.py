@@ -225,3 +225,20 @@ def test_a_do_it_that_ended_is_no_longer_in_progress(live):
     live.store.decide_act(other["id"], acted_at=acted_at, check_at=None, checks=3, outcome="not done", why="")
     [entry] = [shown for shown in control.feed(live.store)["cards"] if shown["id"] == other["id"]]
     assert (entry["acted_at"], entry["done_at"], entry["back"]) == (None, None, "")
+
+
+def test_a_card_put_away_or_back_from_a_rest_is_not_in_progress(live):
+    # Review of #1263: Not now takes it off the list, and when its rest ends it comes back as new,
+    # though Pulse may still be checking on the Do it from before.
+    card = told_card(live)
+    acted_at = time.time() + 1
+    control.acted(live.store, card["id"], now=acted_at)
+    assert live.store.acted_at([card["id"]]) == {card["id"]: acted_at}
+    assert live.store.dismiss_card(card["id"], True, now=acted_at + 30, rest_until=acted_at + 60)
+    assert live.store.acted_at([card["id"]]) == {}
+    assert live.store.return_card(card["id"], acted_at + 60, acted_at + 60)
+    [entry] = [shown for shown in control.feed(live.store)["cards"] if shown["id"] == card["id"]]
+    assert entry["acted_at"] is None
+    control.acted(live.store, card["id"], now=acted_at + 90)  # Do it again: In progress again
+    [entry] = [shown for shown in control.feed(live.store)["cards"] if shown["id"] == card["id"]]
+    assert entry["acted_at"] == acted_at + 90

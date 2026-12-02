@@ -1892,12 +1892,14 @@ class PulseStore:
         stays up, in progress). One whose checks ended (done, not done,
         given up, or its item closed) isn't in progress any more: a done
         mark or a come-back says what happened, and otherwise the card shows
-        as before."""
+        as before. Nor is one put away, or one back from a rest since the
+        tap: it came back as new."""
         if not ids:
             return {}
         with self._connect() as conn:
-            rows = conn.execute("SELECT card_id, acted_at FROM card_acts WHERE check_at IS NOT NULL "
-                                f"AND card_id IN ({','.join('?' * len(ids))})", tuple(ids)).fetchall()
+            rows = conn.execute("SELECT a.card_id, a.acted_at FROM card_acts a JOIN cards c ON c.id = a.card_id "
+                                "WHERE a.check_at IS NOT NULL AND c.dismissed_at IS NULL AND a.acted_at >= c.created_at "
+                                f"AND a.card_id IN ({','.join('?' * len(ids))})", tuple(ids)).fetchall()
         return {int(row["card_id"]): float(row["acted_at"]) for row in rows}
 
     def act_on_card(self, card_id: int, *, now: float, check_at: float,
