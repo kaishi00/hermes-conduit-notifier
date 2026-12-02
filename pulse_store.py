@@ -1888,12 +1888,16 @@ class PulseStore:
 
     def acted_at(self, ids: list[int]) -> dict[int, float]:
         """When Do it was last tapped on each of these cards, for the ones
-        it was (notifier issue 1234: the card stays up, in progress)."""
+        whose Do it is still being followed (notifier issue 1234: the card
+        stays up, in progress). One whose checks ended (done, not done,
+        given up, or its item closed) isn't in progress any more: a done
+        mark or a come-back says what happened, and otherwise the card shows
+        as before."""
         if not ids:
             return {}
         with self._connect() as conn:
-            rows = conn.execute("SELECT card_id, acted_at FROM card_acts "
-                                f"WHERE card_id IN ({','.join('?' * len(ids))})", tuple(ids)).fetchall()
+            rows = conn.execute("SELECT card_id, acted_at FROM card_acts WHERE check_at IS NOT NULL "
+                                f"AND card_id IN ({','.join('?' * len(ids))})", tuple(ids)).fetchall()
         return {int(row["card_id"]): float(row["acted_at"]) for row in rows}
 
     def act_on_card(self, card_id: int, *, now: float, check_at: float,

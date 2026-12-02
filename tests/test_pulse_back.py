@@ -210,11 +210,18 @@ def test_a_card_tapped_do_it_says_when_in_the_feed(live):
     assert entry["acted_at"] == acted_at + 60
 
 
-def test_a_card_done_after_do_it_keeps_both_times_in_the_feed(live):
-    # The app clears In progress once a done time comes: the feed carries both.
+def test_a_do_it_that_ended_is_no_longer_in_progress(live):
+    # Review of #1263: once its checks end, done or not, the card isn't In progress: a done mark
+    # or a come-back says what happened, else it shows as before.
     card = told_card(live)
     acted_at = time.time() + 1
     control.acted(live.store, card["id"], now=acted_at)
     assert control.done(live.store, card["id"], True, now=acted_at + 30)
     [entry] = [shown for shown in control.feed(live.store)["cards"] if shown["id"] == card["id"]]
-    assert entry["acted_at"] == acted_at and entry["done_at"] is not None
+    assert entry["acted_at"] is None and entry["done_at"] is not None
+    other = told_card(live, "Reply to Sam about the venue")
+    control.acted(live.store, other["id"], now=acted_at)
+    # Its checks ran out without a come-back (next steps off, or its item closed since).
+    live.store.decide_act(other["id"], acted_at=acted_at, check_at=None, checks=3, outcome="not done", why="")
+    [entry] = [shown for shown in control.feed(live.store)["cards"] if shown["id"] == other["id"]]
+    assert (entry["acted_at"], entry["done_at"], entry["back"]) == (None, None, "")
