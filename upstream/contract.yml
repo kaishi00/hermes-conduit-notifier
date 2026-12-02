@@ -31,6 +31,8 @@ watch_paths:
   # hidden_silence.py wraps the gateway's silence rule (silence_allowed) for hidden turns.
   - gateway/response_filters.py
   - gateway/run_config_loaders.py
+  # upstream/test_hidden_silence.py reads the warning's text from gateway.run_turn._unexpected_silence_reply.
+  - gateway/run_turn.py
   - hermes_cli/dashboard_auth/
   # capabilities.sign_in_ends_on_restart mirrors the basic provider's signing-secret rule.
   - plugins/dashboard_auth/basic/
@@ -495,7 +497,9 @@ notes:
     (hermes-conduit#3697). hidden_silence wraps that rule, reached by name through the module (each
     caller imports it at call time), so a hidden turn's silence counts as its internal turns' does.
     upstream/test_hidden_silence.py checks Hermes' own rule (a known failure until Hermes allows it)
-    and the gateway's check (GatewayConfigLoadersMixin._silence_allowed_for_source) with the guard on.
+    and the gateway's check (GatewayConfigLoadersMixin._silence_allowed_for_source) with the guard on,
+    and drives a hidden turn the model answers [SILENT] through the gateway's session authority with
+    the plugin loaded, checking no warning row (gateway.run_turn._unexpected_silence_reply) is stored.
   helper models on hold: >-
     When a compaction summary runs into its host deadline, Hermes walks its fallbacks, each fails at
     once ("timed out at the host compression deadline after 0s") and agent.auxiliary_client.

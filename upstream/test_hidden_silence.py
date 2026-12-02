@@ -89,9 +89,14 @@ def test_a_hidden_turn_answered_silent_on_the_gateway_writes_no_warning(listener
         events = [event for event in sock.events if event.get("session_id") == sid]
         return full["messages"], events
 
+    before = len(_FakeModel.seen)
     messages, events = listener.run(script)
-    # The model was asked and answered the bare marker: the test bites.
-    assert any(SILENT_ASK in json.dumps(seen["messages"]) for seen in _FakeModel.seen), "the model was never asked"
+    # This turn asked the model (not another test's request in the shared log).
+    assert any(SILENT_ASK in json.dumps(seen["messages"]) for seen in _FakeModel.seen[before:]), "the model was never asked"
+    # And the turn ended on the bare marker: had the ask missed the fake
+    # model's silent branch, it would answer "ok" and write no warning either.
+    replies = [(m.get("content") or "").strip() for m in messages if m.get("role") == "assistant"]
+    assert replies and all(reply in ("", "[SILENT]") for reply in replies), replies
     # The finished turn's text and the stored rows, as Conduit reads them.
     shown = json.dumps([messages, events], ensure_ascii=False)
     assert warning not in shown, [m for m in messages if m.get("role") == "assistant"]
