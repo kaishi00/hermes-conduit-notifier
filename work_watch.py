@@ -257,9 +257,15 @@ def check(home: Path, words: Any = (), ask: Optional[Callable[[str, str], tuple[
     # too while the cursor's write keeps failing, even when its first line
     # has aged out of the read or more lines came in the meantime.
     key = f"flag:after:{cursor}"
-    if store.has_event_key(key):  # a retry of a read whose flag was kept and told: only the cursor moves
-        store.set_meta(_CURSOR, str(last))
-        if more:
+    kept_before = store.event_by_key(key)
+    if kept_before is not None:
+        # A retry of a read whose flag was kept: no second answer is asked
+        # for. The cursor moves only as far as that read went, and lines
+        # that came after it get a read of their own.
+        upto = _detail(kept_before).get("upto")
+        upto = min(upto, last) if isinstance(upto, int) and upto > cursor else last
+        store.set_meta(_CURSOR, str(upto))
+        if more or upto < last:
             noticed(home, "")
         return None
     flags = store.ledger(since=now - 3600.0, kinds=("flag",), limit=FLAGS_COUNTED)
@@ -314,7 +320,7 @@ def _keep_flag(store, works: dict, new: list, flags: list, source: str, others: 
                                                    limit=WORK_LINES + len(new)) if event["id"] <= last]
             read = had[-1:] + read  # one the helper was shown, not one that came as it answered
     kept = store.event_add(source, "flag", "watch", why, source="events:" + ",".join(str(event["id"]) for event in read),
-                           key=key, detail=json.dumps({"with": others, "woke": woke}))
+                           key=key, detail=json.dumps({"with": others, "woke": woke, "upto": last}))
     return (woke, read) if kept else None
 
 

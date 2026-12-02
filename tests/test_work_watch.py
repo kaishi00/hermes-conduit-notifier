@@ -345,8 +345,12 @@ def test_a_flag_told_before_the_cursor_moved_is_not_told_again(on, hermes, home,
     assert helper.read == []
     assert len([line for line in batched() if "may affect each other" in line]) == 1
     assert len(on.ledger(since=0, kinds=("flag",), limit=10)) == 1
-    # The cursor moved past both: nothing is read again.
-    assert watch.check(home, ask=helper) is None and helper.read == []
+    # The cursor moved only as far as the flagged read went: the line that came since gets a read of its own.
+    later = Helper()
+    assert watch.check(home, ask=later) is None
+    page, = later.read
+    assert "the client now calls v2" in page and "410 Gone" not in page.split("The open workstreams:")[0]
+    assert watch.check(home, ask=later) is None and len(later.read) == 1
 
 
 def test_a_retry_whose_first_line_aged_out_keeps_no_second_flag(on, hermes, home, told, monkeypatch):
@@ -376,6 +380,11 @@ def test_a_retry_whose_first_line_aged_out_keeps_no_second_flag(on, hermes, home
     assert helper.read == []
     assert len(on.ledger(since=0, kinds=("flag",), limit=10)) == 1
     assert len([line for line in batched() if "may affect each other" in line]) == 1
+    # The line that came after the flagged read isn't skipped: it's read next, as a read of its own.
+    later = Helper()
+    assert watch.check(home, ask=later) is None
+    page, = later.read
+    assert "the client now calls v2" in page
 
 
 def test_a_line_during_a_retry_wait_restarts_the_retries(on, hermes, home, monkeypatch):

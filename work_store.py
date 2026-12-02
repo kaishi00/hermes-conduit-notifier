@@ -840,9 +840,10 @@ class Store:
             con.execute("DELETE FROM events WHERE at < ?", (now - EVENTS_KEEP_S,))
         return True
 
-    def has_event_key(self, key: str) -> bool:
-        """Whether an event named ``key`` (event_add's) is kept."""
-        return bool(key) and bool(self._read("SELECT 1 FROM events WHERE key = ? LIMIT 1", (key,)))
+    def event_by_key(self, key: str) -> Optional[dict]:
+        """The event named ``key`` (event_add's), if it's kept."""
+        rows = self._read("SELECT * FROM events WHERE key = ? LIMIT 1", (key,)) if key else []
+        return rows[0] if rows else None
 
     def events(self, ref: str, *, since: float = 0.0, kinds: Optional[tuple[str, ...]] = None,
                limit: int = 50) -> list[dict]:
