@@ -49,6 +49,7 @@ MODULES = (
     "link_status",
     "desktop_views",
     "session_route",
+    "bot_toolsets",
     "rooms",
     "workspace",
     "source_control",
