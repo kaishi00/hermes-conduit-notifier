@@ -35,9 +35,10 @@ def read_latest_preview(body: Any) -> Dict[str, Any]:
 async def post_latest_preview(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
     """Per chat id in ``ids``, its newest message the chat shows:
     ``{"role", "text", "at"}`` (a prompt as typed, whitespace folded, at most
-    300 characters), or null when it has none; a chat it can't tell for (past
-    200 ids, newest 1,000 shown rows that are all silence markers) is left
-    out."""
+    300 characters, without a summary a compaction folded into it), or null
+    when it has none; a chat it can't tell for (past 200 ids, newest 1,000
+    shown rows that are all silence markers or prompts with no words left,
+    such as only pictures) is left out."""
     response.headers["Cache-Control"] = "no-store"
     body = await core._read_json_body(request, CHAT_PREVIEWS_MAX_BODY_BYTES)
     profile = await core._conduit_route_profile_no_store(request, profile)

@@ -89,7 +89,7 @@ def latest_preview(home: Path, ids: Iterable[Any]) -> dict[str, Optional[dict[st
     found: dict[str, Optional[dict[str, Any]]] = {}
     for chat_id, row in _newest_shown(home, ids, text_only=True).items():
         found[chat_id] = None if row is None else {
-            "role": row["role"], "text": preview_text(row["role"], row["content"]), "at": _seconds(row["timestamp"])}
+            "role": row["role"], "text": preview_text(row["role"], row["shown"]), "at": _seconds(row["timestamp"])}
     return found
 
 
@@ -105,15 +105,17 @@ def _newest_shown(home: Path, ids: Iterable[Any], *, text_only: bool) -> dict[st
         return found
     conn = hermes._connect(home)
     try:
-        query = (f"SELECT role, content, timestamp FROM messages WHERE session_id = ? AND {_visible_rows()} "
-                 "ORDER BY id DESC LIMIT ?")
+        # ``shown``: the row's own words, without a summary a compaction
+        # folded into it (pulse_hermes._shown), which the preview reads.
+        query = (f"SELECT role, content, {hermes._shown()} AS shown, timestamp FROM messages "
+                 f"WHERE session_id = ? AND {_visible_rows()} ORDER BY id DESC LIMIT ?")
         for chat_id in wanted:
             rows = 0
             for row in conn.execute(query, (chat_id, NEWEST_ROWS)):
                 rows += 1
                 if events.is_silent_response(row["content"]):
                     continue
-                if text_only and not preview_text(row["role"], row["content"]):
+                if text_only and not preview_text(row["role"], row["shown"]):
                     continue
                 found[chat_id] = row
                 break

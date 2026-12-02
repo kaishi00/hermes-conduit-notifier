@@ -171,3 +171,17 @@ def test_the_preview_route_answers_per_chat(route_home):
 def test_the_preview_route_says_when_hermes_cant_be_read(route_home):
     api.chat_previews._chat_previews_limiter._mints.clear()
     assert _http().post(f"{BASE}/sessions/latest-preview", json={"ids": ["bot"]}).status_code == 503
+
+
+def test_a_summary_folded_into_the_newest_row_is_not_its_preview(tmp_path):
+    home = _state(tmp_path, [
+        ("prior", "user", "lets wire those up", None, 1.0),
+        ("prior", "assistant", "[PRIOR CONTEXT — for reference only; not a new message]\nWiring all three now.\n\n"
+         "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]\n\n[CONTEXT COMPACTION — REFERENCE ONLY] "
+         "Earlier turns were compacted.", None, 2.0),
+        ("ended", "user", "[CONTEXT SUMMARY]: Earlier.\n\n--- END OF CONTEXT SUMMARY — respond to the message below, "
+         "not the summary above ---\n\nWhat about j3?", None, 3.0),
+    ])
+    found = unread.latest_preview(home, ["prior", "ended"])
+    assert found["prior"]["text"] == "Wiring all three now."
+    assert found["ended"] == {"role": "user", "text": "What about j3?", "at": 3.0}
