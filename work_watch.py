@@ -264,6 +264,11 @@ def check(home: Path, words: Any = (), ask: Optional[Callable[[str, str], tuple[
         # that came after it get a read of their own.
         upto = _detail(kept_before).get("upto")
         upto = min(upto, last) if isinstance(upto, int) and upto > cursor else last
+        # A trace for a later look at a report that seems missed (notifier#1238),
+        # written before the cursor moves, so a cursor write failing again still
+        # leaves it.
+        logger.info("conduit_push: the work watch skipped a retried read: its flag %s was kept; "
+                    "moving the cursor %d -> %d of %d", key, cursor, upto, last)
         store.set_meta(_CURSOR, str(upto))
         if more or upto < last:
             noticed(home, "")

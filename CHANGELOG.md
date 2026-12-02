@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.222.1 (2026-12-02)
+
+### Fixes
+
+- When the work watch skips a retried read because its alert was already kept, it now writes a line to the log saying so, so a report that seems missed can be traced.
+
 ## 0.222.0 (2026-12-02)
 
 ### New and improved
