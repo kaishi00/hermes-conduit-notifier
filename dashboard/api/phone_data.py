@@ -41,8 +41,12 @@ HEALTH_WIPE_WINDOW_S = 60.0
 HEALTH_INGEST_LIMIT = 120
 HEALTH_INGEST_WINDOW_S = 60.0
 HEALTH_MAX_KEY_BODY_BYTES = 4 * 1024
-# A sealed batch is base64url of at most ~3 MiB of JSON.
-HEALTH_MAX_INGEST_BODY_BYTES = 4 * 1024 * 1024
+# A sealed batch is base64url of its JSON and the seal's tag, inside a small
+# JSON envelope. Conduit keeps a batch's JSON to 2 MiB and halves a part this
+# route refuses; the limit takes base64url of a full 3 MiB of JSON with room
+# for the envelope (base64 of exactly 3 MiB alone is 4 MiB; notifier issue 1250).
+HEALTH_MAX_INGEST_JSON_BYTES = 3 * 1024 * 1024
+HEALTH_MAX_INGEST_BODY_BYTES = 4 * 1024 * 1024 + 64 * 1024
 
 _health_key_limiter = core._MintLimiter(HEALTH_KEY_LIMIT, HEALTH_KEY_WINDOW_S,
                                    message="Too many health key requests; try again shortly")

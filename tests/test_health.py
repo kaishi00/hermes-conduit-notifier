@@ -1,3 +1,4 @@
+import base64
 import importlib.util
 import json
 import os
@@ -482,6 +483,24 @@ def test_ingest_refuses_an_oversized_body(client):
                            headers={"content-type": "application/json"})
     assert response.status_code == 413
     assert "code" not in response.json()  # not a store refusal: the body is as before
+
+
+def test_ingest_takes_a_full_size_sealed_batch(client, caplog):
+    # Notifier issue 1250: base64url of 3 MiB of JSON is 4 MiB on its own,
+    # so the envelope pushed a full batch past the old 4 MiB limit.
+    phone = Phone()
+    phone.accept(client.post(f"{BASE}/health/key", json=phone.key_request()).json())
+    envelope = phone.seal(_batch())
+    sealed = base64.urlsafe_b64encode(b"\0" * (api.phone_data.HEALTH_MAX_INGEST_JSON_BYTES + 16)).rstrip(b"=")
+    body = json.dumps({**envelope, "ct": sealed.decode()}).encode()
+    assert len(body) > 4 * 1024 * 1024
+    response = client.post(f"{BASE}/health/ingest", content=body, headers={"content-type": "application/json"})
+    assert response.status_code != 413
+    # A refused body says its size in the log.
+    with caplog.at_level("WARNING"):
+        client.post(f"{BASE}/health/ingest", content=b"x" * (api.phone_data.HEALTH_MAX_INGEST_BODY_BYTES + 1),
+                    headers={"content-type": "application/json"})
+    assert any("/health/ingest" in record.getMessage() and "bytes" in record.getMessage() for record in caplog.records)
 
 
 # --- Shared with the host's other profiles ---------------------------------------

@@ -316,13 +316,20 @@ async def _read_json_body(request: Request, max_bytes: int = SEARCH_MAX_BODY_BYT
         declared = int(request.headers.get("content-length") or 0)
     except ValueError:
         declared = 0
+    def too_large(size: str) -> HTTPException:
+        # The size in the log, so a refusal can be traced to its sender
+        # (notifier issue 1250); the answer stays as it was.
+        logger.warning("conduit_push: refused a %s %s body of %s bytes (limit %d)",
+                       request.method, request.url.path, size, max_bytes)
+        return HTTPException(status_code=413, detail="Request body is too large", headers=no_store)
+
     if declared > max_bytes:
-        raise HTTPException(status_code=413, detail="Request body is too large", headers=no_store)
+        raise too_large(str(declared))
     raw = bytearray()
     async for chunk in request.stream():
         raw.extend(chunk)
         if len(raw) > max_bytes:
-            raise HTTPException(status_code=413, detail="Request body is too large", headers=no_store)
+            raise too_large(f"more than {len(raw)}")
     try:
         if len(raw) > 1_000_000:
             # A file upload's body: parse it off the event loop.
