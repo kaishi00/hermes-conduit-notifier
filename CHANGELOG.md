@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.221.0 (2026-12-02)
+
+### New and improved
+
+- Your chat list can show each chat's latest message under its title, the bot's last reply or what you last sent, instead of the first prompt, so you can tell at a glance which chats are waiting on you.
+
 ## 0.220.3 (2026-12-01)
 
 ### Fixes
