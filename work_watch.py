@@ -179,7 +179,8 @@ def _run(home: Path) -> None:
     retry = None
     try:
         context.run(check, home, words)
-        state["fails"] = 0
+        with _lock:
+            state["fails"] = 0
     except Exception as error:  # noqa: BLE001 — the board still has every line
         with _lock:
             fails = state.get("fails", 0)
@@ -252,6 +253,21 @@ def check(home: Path, words: Any = (), ask: Optional[Callable[[str, str], tuple[
         if more:
             noticed(home, "")
         return None
+    # Keyed by the cursor the read starts from, which a retry starts from
+    # too while the cursor's write keeps failing, even when its first line
+    # has aged out of the read or more lines came in the meantime.
+    key = f"flag:after:{cursor}"
+    kept_before = store.event_by_key(key)
+    if kept_before is not None:
+        # A retry of a read whose flag was kept: no second answer is asked
+        # for. The cursor moves only as far as that read went, and lines
+        # that came after it get a read of their own.
+        upto = _detail(kept_before).get("upto")
+        upto = min(upto, last) if isinstance(upto, int) and upto > cursor else last
+        store.set_meta(_CURSOR, str(upto))
+        if more or upto < last:
+            noticed(home, "")
+        return None
     flags = store.ledger(since=now - 3600.0, kinds=("flag",), limit=FLAGS_COUNTED)
     parsed, tokens = (ask or _ask)(INSTRUCTIONS, _page(store, new, opened, works, flags, now))
     parsed = parsed if isinstance(parsed, dict) else {}
@@ -270,10 +286,7 @@ def check(home: Path, words: Any = (), ask: Optional[Callable[[str, str], tuple[
                     detail=json.dumps({"tokens": tokens, "flag": flagged}))
     logger.info("conduit_push: work watch read %d line(s) of %s: %s (%d tokens)", len(new), ", ".join(sorted(sources)),
                 "flagged " + ", ".join([source, *others]) if flagged else "nothing to flag", tokens)
-    # Keyed by the read's first line, which a retry starts from too (the
-    # cursor hasn't moved), even when more lines came in the meantime.
-    kept = flagged and _keep_flag(store, works, new, flags, source, others, why, last, now,
-                                  key=f"flag:{fresh[0]['id']}")
+    kept = flagged and _keep_flag(store, works, new, flags, source, others, why, last, now, key=key)
     flag = None
     if kept:  # None when nothing was flagged, or another process read the same lines first
         woke, read = kept
@@ -307,7 +320,7 @@ def _keep_flag(store, works: dict, new: list, flags: list, source: str, others: 
                                                    limit=WORK_LINES + len(new)) if event["id"] <= last]
             read = had[-1:] + read  # one the helper was shown, not one that came as it answered
     kept = store.event_add(source, "flag", "watch", why, source="events:" + ",".join(str(event["id"]) for event in read),
-                           key=key, detail=json.dumps({"with": others, "woke": woke}))
+                           key=key, detail=json.dumps({"with": others, "woke": woke, "upto": last}))
     return (woke, read) if kept else None
 
 
