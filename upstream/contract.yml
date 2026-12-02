@@ -59,6 +59,10 @@ watch_paths:
   - tui_gateway/transport.py
   - tui_gateway/methods_session*.py
   - tui_gateway/methods_prompt.py
+  # reply_sources.turn_client_source reads hermes_cli.plugin_session.turn_client through sys.modules
+  # (which client typed a message into a chat the authority runs: Desktop's mute, notifier#1254).
+  - hermes_cli/plugin_session.py
+  - gateway/session_surface.py
   # bot_chat_adopt.py's child (imports inside a string, which the scanner can't see).
   - hermes_cli/gateway_client.py
   - hermes_cli/gateway_runtime*.py

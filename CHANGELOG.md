@@ -13,6 +13,13 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.222.4 (2026-12-02)
+
+### Fixes
+
+- A reply to a message you typed into Hermes Desktop or the web dashboard no longer sends a push to your phone when you turned those off in Settings > Notifications. On the new web app gateway every such reply used to notify.
+- A call no longer says "Hermes is working on this" when a request waits behind earlier ones, so a call with its own persona keeps one name.
+
 ## 0.222.3 (2026-12-02)
 
 ### Fixes

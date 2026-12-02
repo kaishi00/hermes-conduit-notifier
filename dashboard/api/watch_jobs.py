@@ -871,8 +871,7 @@ class _WatchJobs:
                 self.changed.notify_all()
         if answer is None:
             return {"ok": True, "status": "accepted", "job_id": job.job_id, "title": job.title,
-                    "message": "Hermes is starting the job. Its result will arrive later as a message; don't wait "
-                               "for it."}
+                    "message": "The job is starting. Its result will arrive later as a message; don't wait for it."}
         undelivered = watch_tools._watch_undelivered.get()
         if undelivered is not None and answer.get("status") == "not_started":
             # Lost on the way, the failure or cancel goes out as news instead.
@@ -1091,7 +1090,9 @@ class _WatchJobs:
                     "message": f"{job.title} was cancelled before it started."}
         return {"ok": True, "status": "started", "job_id": job.job_id, "title": job.title,
                 "session_id": job.stored_session_id or job.session_id,
-                "message": "Hermes is working on this in the call's chat, after the earlier requests there. "
+                # Not "Hermes is working on this": the voice repeats it, and on a call the
+                # voice and Hermes are one assistant (notifier#1248).
+                "message": "Sent to the call's chat, to run after the earlier requests there. "
                            "Its result will arrive later as a message; don't wait for it."}
 
     def list(self) -> Dict[str, Any]:
