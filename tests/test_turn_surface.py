@@ -1159,3 +1159,26 @@ def test_the_browser_lines_say_the_bot_can_look_only_where_hermes_has_look():
     assert surfaces.BROWSER_LOOKS in surfaces.browser_line(page, True, looks=True)
     without = surfaces.browser_line(page, True, looks=False)
     assert surfaces.BROWSER_LOOKS not in without and surfaces.BROWSER_SHOWS in without
+
+
+def test_the_browser_lines_follow_whether_the_plugin_added_look(monkeypatch):
+    # A turn's line is made with no looks argument: it asks browser_look, through the plugin's hook.
+    monkeypatch.setattr(plugin.turn_surface, "looks_installed", plugin.browser_look.installed)
+    monkeypatch.setattr(plugin.browser_look, "_saved", {"stub": True})
+    assert plugin.turn_surface.BROWSER_LOOKS in plugin.turn_surface.browser_line({}, True)
+    monkeypatch.setattr(plugin.browser_look, "_saved", None)
+    assert plugin.turn_surface.BROWSER_LOOKS not in plugin.turn_surface.browser_line({}, True)
+
+
+def test_the_plugin_hooks_the_browser_lines_to_look_when_it_registers_the_middleware(monkeypatch):
+    monkeypatch.setattr(plugin, "_clarify_loop_active", plugin._clarify_loop_active)
+    monkeypatch.setattr(plugin.clarify_loop, "profile", plugin.clarify_loop.profile)
+    monkeypatch.setattr(plugin.browser_look, "install", lambda: True)
+    monkeypatch.setattr(plugin.turn_surface, "looks_installed", plugin.turn_surface.looks_installed)
+    ctx = types.SimpleNamespace(profile_name="default", register_hook=lambda name, fn: None,
+                                register_tool=lambda name, **kwargs: None,
+                                register_skill=lambda name, path: None,
+                                register_middleware=lambda kind, fn: None,
+                                register_cli_command=lambda **kwargs: None)
+    plugin.register(ctx)
+    assert plugin.turn_surface.looks_installed is plugin.browser_look.installed

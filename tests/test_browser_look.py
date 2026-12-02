@@ -180,3 +180,19 @@ def test_the_vision_models_words_never_replace_the_page_line():
     words = json.dumps({"page": "not this", "analysis": "A mug."})
     told = json.loads(look.looked(ANSWER, None, "", see=lambda p, q, t: words))
     assert told["page"].endswith("Blue mug (https://shop.example.com/item).")
+
+
+def test_a_look_half_added_is_taken_back_and_not_said(hermes):
+    class Refusing(dict):
+        def __setitem__(self, key, value):
+            if key == "description":
+                raise TypeError("frozen")
+            super().__setitem__(key, value)
+
+    hermes.ACT_PREVIEW_SCHEMA["parameters"]["properties"]["text"] = Refusing(
+        hermes.ACT_PREVIEW_SCHEMA["parameters"]["properties"]["text"])
+    assert look.install() is False and look.installed() is False
+    schema = hermes.ACT_PREVIEW_SCHEMA
+    assert hermes.ACTIONS == ("elements", "click")
+    assert schema["parameters"]["properties"]["action"]["enum"] == ["elements", "click"]
+    assert schema["description"] == "Use the desktop preview-pane page."
