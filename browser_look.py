@@ -93,19 +93,34 @@ def _install() -> bool:
                            "the bot can't look at the shared browser's page")
             return False
         text = properties.get("text")
-        _saved = {"module": drive_preview_tool, "actions": actions, "schema": schema,
-                  "enum": list(action["enum"]), "description": schema["description"],
-                  "text": dict(text) if isinstance(text, dict) else None}
-        if LOOK not in actions:
-            drive_preview_tool.ACTIONS = actions + (LOOK,)
-        if LOOK not in action["enum"]:
-            action["enum"].append(LOOK)
-        if LOOK_DESCRIBED not in schema["description"]:
-            schema["description"] += LOOK_DESCRIBED
-        if isinstance(text, dict) and LOOK_TEXT not in str(text.get("description") or ""):
-            text["description"] = str(text.get("description") or "") + LOOK_TEXT
-        _loads = 1
+        saved = {"module": drive_preview_tool, "actions": actions, "schema": schema,
+                 "enum": list(action["enum"]), "description": schema["description"],
+                 "text": dict(text) if isinstance(text, dict) else None}
+        try:
+            if LOOK not in actions:
+                drive_preview_tool.ACTIONS = actions + (LOOK,)
+            if LOOK not in action["enum"]:
+                action["enum"].append(LOOK)
+            if LOOK_DESCRIBED not in schema["description"]:
+                schema["description"] += LOOK_DESCRIBED
+            if isinstance(text, dict) and LOOK_TEXT not in str(text.get("description") or ""):
+                text["description"] = str(text.get("description") or "") + LOOK_TEXT
+        except Exception:
+            # Half added: put back what was there, so neither the tool nor the browser lines offer look.
+            _restore(saved)
+            raise
+        _saved, _loads = saved, 1
         return True
+
+
+def _restore(saved: dict) -> None:
+    saved["module"].ACTIONS = saved["actions"]
+    schema = saved["schema"]
+    properties = schema["parameters"]["properties"]
+    properties["action"]["enum"][:] = saved["enum"]
+    schema["description"] = saved["description"]
+    if saved["text"] is not None:
+        properties["text"] = saved["text"]
 
 
 def uninstall() -> None:
@@ -117,13 +132,7 @@ def uninstall() -> None:
         if _loads > 0:
             return
         saved, _saved, _loads = _saved, None, 0
-        saved["module"].ACTIONS = saved["actions"]
-        schema = saved["schema"]
-        properties = schema["parameters"]["properties"]
-        properties["action"]["enum"][:] = saved["enum"]
-        schema["description"] = saved["description"]
-        if saved["text"] is not None:
-            properties["text"] = saved["text"]
+        _restore(saved)
 
 
 def is_look(tool_name: Any, args: Any) -> bool:

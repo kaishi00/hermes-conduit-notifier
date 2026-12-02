@@ -299,6 +299,7 @@ def register(ctx: Any) -> None:
         # A look at the shared browser's page is offered only with the middleware that hands its picture
         # over: without it, the picture's letters would reach the model as text (browser_look).
         browser_look.install()
+        turn_surface.looks_installed = browser_look.installed
     from .cli import dispatch, register_cli
     ctx.register_cli_command(
         name="conduit-push",

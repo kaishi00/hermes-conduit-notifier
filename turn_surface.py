@@ -656,21 +656,25 @@ def desktop_chat(platform: Any) -> bool:
     return not name or name in DESKTOP_PLATFORMS
 
 
+# Whether Hermes here has drive_preview's look. The plugin sets it to browser_look.installed when it loads;
+# loaded on its own (the dashboard's copy, tests) this file says nothing of look.
+looks_installed: Callable[[], bool] = lambda: False
+
+
 def _looks(line: str, looks: Optional[bool]) -> str:
     """*line* without BROWSER_LOOKS when Hermes here has no look (browser_look couldn't add it)."""
     if looks is None:
         try:
-            from . import browser_look
-        except ImportError:  # this file loaded on its own, by path (tests)
-            return line
-        looks = browser_look.installed()
+            looks = bool(looks_installed())
+        except Exception:  # noqa: BLE001 — no look said is the safe side
+            looks = False
     return line if looks else line.replace(BROWSER_LOOKS + " ", "")
 
 
 def browser_line(page: dict, in_reach: bool = True, looks: Optional[bool] = None) -> str:
     """What the turn hears of the shared browser: *page* that goes with its message (empty: none does).
     *in_reach*: Hermes offers this chat the tools for it. *looks*: it has drive_preview's look (None: as
-    browser_look installed it)."""
+    looks_installed says)."""
     if not page.get("url"):
         return _looks(BROWSER_READY_LINE, looks) if in_reach else BROWSER_OUT_OF_REACH_LINE
     title = f"\"{page['title']}\" " if page.get("title") else ""
