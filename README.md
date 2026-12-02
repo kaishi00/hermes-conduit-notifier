@@ -4163,14 +4163,14 @@ click and type there. Its actions are `computer_use`'s (`capture` with `som`,
 `list_windows`, `focus_app`, plus `launch_app`), and Conduit runs each with
 trycua's cua-driver, which it downloads when the user turns the feature on.
 
-`type` and `key` go to the window the bot captured. On a Mac they arrive
-without bringing it to the front, so the user can keep working in another
-window; on Windows the window comes to the front first, since background keys
-there landed in a Notepad tab the user wasn't on (plugin 0.222.8+, Conduit for
-desktop 1.1.8+). The bot can choose with `delivery_mode` (`background` or
-`foreground`, which raises the window for that one action), and `focus_app`
-on a Mac only aims the next actions at a window unless it passes
-`raise_window`. Each input action's answer carries the driver's verdict:
+`type` and `key` go to the window the bot captured without bringing it to
+the front, on a Mac and on Windows, so the user can keep working in another
+window (plugin 0.222.8+, Conduit for desktop 1.1.8+). The bot can ask for
+`delivery_mode: foreground`, which raises the window for that one action, when
+the verdict recommends it or a capture shows the keys didn't land (an app with
+tabs, like Notepad, can take them in a tab the user isn't on). `focus_app`
+only aims the next actions at a window unless it passes `raise_window`.
+Each input action's answer carries the driver's verdict:
 `effect` (`confirmed`, `unverifiable`, `suspected_noop`, `partial` or
 `refused`), `route`, `delivery`, and when it has one, `escalation`
 (`{target: pixel|foreground|..., reason}`) and a `hint` on what to try next.
