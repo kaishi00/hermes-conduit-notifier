@@ -4690,6 +4690,10 @@ keeps it.
   comes back again. Feed cards carry `back` (`unsent` or `not_done`, empty
   for a card never back) and `back_acted_at`, and `hermes conduit-push
   pulse cards` marks them.
+- **In progress after Do it** (plugin 0.222.6+). A card you tapped Do it
+  on stays on the Pulse screen, dimmed and marked In progress, until it's
+  done, put away or back. Feed cards carry `acted_at`, when Do it was
+  last tapped (null for none).
 - **Do it in a bot's chat** (plugin 0.164+). A card from no chat opens a
   new chat on Do it, or the Bot Chat of the bot picked in Conduit's
   Settings > Pulse, or for one card from a long press on Do it. Conduit
