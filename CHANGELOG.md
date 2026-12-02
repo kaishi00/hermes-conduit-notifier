@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.222.8 (2026-12-02)
+
+### New and improved
+
+- A bot controlling your computer types and presses keys without bringing its window to the front, so you can keep working in another window. Each step now tells the bot whether it landed, and the bot brings the window forward only when it has to.
+
 ## 0.222.7 (2026-12-02)
 
 ### Fixes
