@@ -495,7 +495,8 @@ def test_ingest_takes_a_full_size_sealed_batch(client, caplog):
     body = json.dumps({**envelope, "ct": sealed.decode()}).encode()
     assert len(body) > 4 * 1024 * 1024
     response = client.post(f"{BASE}/health/ingest", content=body, headers={"content-type": "application/json"})
-    assert response.status_code != 413
+    # Past the size gate to the store, which can't open the made-up seal.
+    assert response.status_code == 409 and response.json()["code"] == "bad_seal"
     # A refused body says its size in the log.
     with caplog.at_level("WARNING"):
         client.post(f"{BASE}/health/ingest", content=b"x" * (api.phone_data.HEALTH_MAX_INGEST_BODY_BYTES + 1),
