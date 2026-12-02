@@ -1898,18 +1898,32 @@ def test_a_blank_line_inside_a_speakers_words_does_not_end_the_block():
 def test_no_answer_the_call_model_reads_names_hermes():
     # Issue 1248: the call's voice speaks as the bot's persona, so a job answer that says "Hermes is working on
     # this" gives one call two names. Every answer string of the job path is neutral; Hermes' own error
-    # texts (WatchJobError) are the software's and aren't answers.
+    # texts (WatchJobError) are the software's and aren't answers. The answers are the answer dicts' texts,
+    # what a job's error or result is set to (a news item's error), and list()'s status lines (its summary).
     import ast
     import pathlib
     tree = ast.parse(pathlib.Path(api.watch_jobs.__file__).read_text(encoding="utf-8"))
-    said = []
+    said, set_on_job, status_lines = [], [], []
     for node in ast.walk(tree):
         if isinstance(node, ast.Dict):
             for key, value in zip(node.keys, node.values):
                 if isinstance(key, ast.Constant) and key.value in ("message", "error", "summary", "detail"):
                     said.append(ast.unparse(value))
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if isinstance(target, ast.Tuple) and isinstance(node.value, ast.Tuple):
+                    pairs = list(zip(target.elts, node.value.elts))
+                else:
+                    pairs = [(target, node.value)]
+                for name, value in pairs:
+                    if isinstance(name, ast.Attribute) and name.attr in ("error", "result"):
+                        set_on_job.append(ast.unparse(value))
+                    elif isinstance(name, ast.Name) and name.id == "lines" and isinstance(value, ast.Dict):
+                        status_lines.extend(ast.unparse(line) for line in value.values)
     assert said, "the answers were found"
-    assert [text for text in said if "Hermes" in text] == []
+    assert any("The call ended before it was taken" in text for text in set_on_job), "job.error was read"
+    assert any("is still running" in text for text in status_lines), "list()'s status lines were read"
+    assert [text for text in said + set_on_job + status_lines if "Hermes" in text] == []
 
 
 def test_a_turn_that_ends_in_an_error_with_no_words_says_so_without_a_name():
