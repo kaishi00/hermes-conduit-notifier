@@ -75,7 +75,7 @@ def corrected(rows: Any, pinned: Any, cfg: Any, runtime: Optional[tuple] = None)
                 count = 0
             out.append({"name": name, "label": label, "description": description or "",
                         "tool_count": count, "enabled": True})
-    # A row Hermes listed that the catalog doesn't (a newer Hermes) stays as Hermes gave it.
+    # A row Hermes listed that the catalog doesn't (a newer Hermes) stays as Hermes gave it, after the rest.
     out.extend(row for row in rows if isinstance(row, dict) and row.get("name") in shown)
     return out
 

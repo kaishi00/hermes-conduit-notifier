@@ -61,6 +61,9 @@ watch_paths:
   - tui_gateway/transport.py
   - tui_gateway/methods_session*.py
   - tui_gateway/methods_prompt.py
+  # bot_toolsets.py wraps tui_gateway.server._describe_toolsets, which methods_profiles.py
+  # defines and publishes there, and unpacks its (rows, pinned) answer.
+  - tui_gateway/methods_profiles.py
   # reply_sources.turn_client_source reads hermes_cli.plugin_session.turn_client through sys.modules
   # (which client typed a message into a chat the authority runs: Desktop's mute, notifier#1254).
   - hermes_cli/plugin_session.py
