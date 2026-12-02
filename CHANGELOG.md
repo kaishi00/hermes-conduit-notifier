@@ -13,11 +13,17 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.221.1 (2026-12-02)
+## 0.221.2 (2026-12-02)
 
 ### Fixes
 
 - When the helper that keeps your workstreams in step hit a hiccup right after warning the Bot Chat, its retry could still warn a second time if the report it started from was over an hour old by then, and it asked the helper model again for an answer it then threw away. A retry now picks up where the warned read left off without asking again.
+
+## 0.221.1 (2026-12-02)
+
+### Fixes
+
+- A bot whose profile was removed from your Hermes no longer shows up as a second keeper of something in the bot directory. Before, your other bots were told to change their own entry because of it, and the Bot Chat note spent one of its two directory lines on it for good.
 
 ## 0.221.0 (2026-12-02)
 
