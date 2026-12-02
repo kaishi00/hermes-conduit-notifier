@@ -240,11 +240,15 @@ def test_hook_fires_on_a_voice_live_turn_with_list_content():
     assert plugin._pre_llm_call(conversation_history=_history(content)) == {"context": plugin.PERSONA_VOICE_NOTE}
 
 
-def test_hook_uses_hermes_own_note_when_available(monkeypatch):
-    voice_live = types.ModuleType("tools.voice_live")
+@pytest.mark.parametrize("module", ["speech.voice.live", "tools.voice_live"])  # Hermes 0.23.6 on, and before
+def test_hook_uses_hermes_own_note_when_available(monkeypatch, module):
+    voice_live = types.ModuleType(module)
     voice_live.VOICE_LIVE_TURN_NOTE = "[Note: a newer spoken-delegation wording]"
-    monkeypatch.setitem(sys.modules, "tools", types.ModuleType("tools"))
-    monkeypatch.setitem(sys.modules, "tools.voice_live", voice_live)
+    for name in ("speech", "speech.voice", "tools"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.delitem(sys.modules, "speech.voice.live", raising=False)
+    monkeypatch.delitem(sys.modules, "tools.voice_live", raising=False)
+    monkeypatch.setitem(sys.modules, module, voice_live)
     monkeypatch.setattr(plugin, "_voice_live_prefix", None)
     assert plugin._pre_llm_call(conversation_history=_history("[Note: a newer spoken-delegation wording]\n\nhi"))
     assert plugin._pre_llm_call(conversation_history=_history(f"{VOICE_NOTE}\n\nhi")) is None

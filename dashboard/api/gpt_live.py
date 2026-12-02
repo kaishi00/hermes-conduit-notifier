@@ -39,8 +39,8 @@ router = core.router
 # fallback: a sign-in, entitlement or transport failure is an error, never an
 # API-billed session.
 #
-# Once Hermes ships the same exchange (tools.voice_live grows
-# _create_subscription_session), this route hands the request to Hermes and
+# Once Hermes ships the same exchange (speech.voice.live, tools.voice_live
+# before Hermes 0.23.6, grows _create_subscription_session), this route hands the request to Hermes and
 # keeps only its URL, so Conduit needs no change when upstream lands.
 #
 # GPT-Live on an API key is a separate path Conduit must ask for by name
