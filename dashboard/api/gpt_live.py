@@ -95,8 +95,9 @@ _GPT_LIVE_CALL_ID = re.compile(r"rtc_[A-Za-z0-9_-]+|[0-9a-fA-F-]{36}")
 # The two ways a GPT-Live call is paid for. A request names one; a request
 # that names none is a subscription request.
 GPT_LIVE_BILLINGS = ("subscription", "api")
-# The public GPT-Live API, on this host's OpenAI key (Hermes' tools.voice_live
-# defaults, read from voice.gpt_live's model / voice / api_key / base_url).
+# The public GPT-Live API, on this host's OpenAI key (the defaults of Hermes'
+# speech.voice.live, tools.voice_live before v0.23.6, read from
+# voice.gpt_live's model / voice / api_key / base_url).
 GPT_LIVE_API_BASE_URL = "https://api.openai.com/v1"
 GPT_LIVE_API_DEFAULT_MODEL = "gpt-live-1"
 GPT_LIVE_API_DEFAULT_VOICE = "marin"
@@ -114,8 +115,8 @@ GPT_LIVE_NO_SUBSCRIPTION = "The ChatGPT subscription was not used."
 # echoed back to Conduit, never put in a URL or header.
 GPT_LIVE_API_SESSION_ID_MAX = 256
 
-# Hermes' own voice-layer persona (tools/voice_live.py), for a Hermes that
-# predates that module. Short on purpose: the live model delegates real work.
+# Hermes' own voice-layer persona (speech/voice/live.py, tools/voice_live.py
+# before v0.23.6), for a Hermes that has neither. Short on purpose: the live model delegates real work.
 GPT_LIVE_PERSONA = (
     "You are Hermes, a calm and friendly voice assistant. Speak naturally at an unhurried pace. "
     "Be clear and direct, not overly cheerful. If the user is frustrated, acknowledge it briefly "

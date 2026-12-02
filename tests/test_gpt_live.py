@@ -43,7 +43,7 @@ class AuthError(RuntimeError):
 
 @pytest.fixture
 def hermes(monkeypatch):
-    """Stub Hermes: config, Codex sign-in, profile scope; no tools.voice_live (pre-#108940)."""
+    """Stub Hermes: config, Codex sign-in, profile scope; no speech.voice.live or tools.voice_live (pre-#108940)."""
     state = types.SimpleNamespace(config={}, token=GOOD_TOKEN, auth_error=False, refresh=[], read_only=[], entered=[])
 
     def resolve(*, refresh_if_expiring=True, read_only=False, **_):
