@@ -16,7 +16,7 @@ from typing import Any, Iterator
 
 from hermes_constants import get_hermes_home
 
-from . import (bot_chat_adopt, bot_chat_desktop, call_tool, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, cron_bot_chat, cron_recovery_scope, cron_runs,
+from . import (bot_chat_adopt, bot_chat_desktop, browser_look, call_tool, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, cron_bot_chat, cron_recovery_scope, cron_runs,
                desktop_selected, forks, health_tool, helper_holds, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notify_tool, pc_control_tool, phone_tool, present_tool, profile_copies, pulse,
                quiet_turns, reactions, reply_sources, reply_speed, review_notices,
@@ -92,6 +92,15 @@ def _current_profile() -> str:
         return session_titles.current_profile(_profile)
     except Exception:  # noqa: BLE001 — a push must never break the turn
         return _profile or "default"
+
+
+def _tool_execution(**kwargs: Any) -> Any:
+    """The plugin's ``tool_execution`` middleware (the manifest declares one): a look at the shared
+    browser's page has its picture handed to Hermes' vision (browser_look), and a clarify gets a card a
+    backgrounded device can answer (clarify_loop)."""
+    if browser_look.is_look(kwargs.get("tool_name"), kwargs.get("args")):
+        return browser_look.middleware(**kwargs)
+    return clarify_loop.middleware(is_child_session=_is_child, **kwargs)
 
 
 def register(ctx: Any) -> None:
@@ -283,13 +292,13 @@ def register(ctx: Any) -> None:
     # (plugin-minted id, answered through the relay). Older gateways without
     # middleware support simply keep the original clarify path.
     if hasattr(ctx, "register_middleware"):
-        ctx.register_middleware(
-            "tool_execution",
-            functools.partial(clarify_loop.middleware, is_child_session=_is_child),
-        )
+        ctx.register_middleware("tool_execution", _tool_execution)
         clarify_loop.set_profile(_profile)
         global _clarify_loop_active
         _clarify_loop_active = True
+        # A look at the shared browser's page is offered only with the middleware that hands its picture
+        # over: without it, the picture's letters would reach the model as text (browser_look).
+        browser_look.install()
     from .cli import dispatch, register_cli
     ctx.register_cli_command(
         name="conduit-push",
@@ -1011,6 +1020,7 @@ def _unload() -> None:
     review_notices.uninstall()
     forks.uninstall()
     bot_chat_desktop.uninstall()
+    browser_look.uninstall()
     memory_scan.uninstall()
     deadline = time.monotonic() + 1.0
     live_activity.reporter.stop(timeout=max(0.0, deadline - time.monotonic()))

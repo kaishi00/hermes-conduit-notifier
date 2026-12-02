@@ -1,0 +1,197 @@
+"""The bot looks at the shared browser's page when it asks to (hermes-conduit FEATURE_MAP "Shared browser").
+
+Hermes' tools for the in-app browser give a bot the page's words (``desktop_preview`` action ``read``)
+and its controls (``drive_preview`` action ``elements``), never what the page looks like: an image, a
+chart, a layout, what the user means by "this one". Eric (2026-12-01): "turns out the bot can't see
+images, or look at the websites like i do. can we solve that", then "that effects the speed, so it
+shouldn't be automatic. but the agent should be able to see if asked", and "some models also aren't
+multi-modal".
+
+So a look is a step of its own, taken only when the bot calls for it: the plugin adds ``look`` to
+``drive_preview``'s actions (its list and its schema, in place, at load). Hermes sends it to the app as
+any other action (``preview.act``), and Conduit for desktop answers with a picture of the page as the
+user sees it, a JPEG data URL under ``screenshot`` (secret fields and payment frames kept out of it).
+
+What the model gets is decided as Hermes' own ``vision_analyze`` decides it, by handing the picture to
+that tool's handler: a main model that sees images gets the picture itself (Hermes' ``_multimodal``
+result), any other gets the words of Hermes' vision model (``auxiliary.vision``) about it; with neither,
+the bot is told it can't see pictures here. The picture's letters never reach the model as text.
+
+A Hermes whose ``drive_preview`` is laid out differently is left as it is: no look, and the rest of the
+plugin works.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from typing import Any, Callable, Optional
+
+logger = logging.getLogger(__name__)
+_lock = threading.Lock()
+
+TOOL = "drive_preview"
+LOOK = "look"
+# What the bot is told a look is, after Hermes' own list of actions in the tool's description.
+LOOK_DESCRIBED = (" Conduit adds look: a picture of the page as the user sees it, for when its words aren't "
+                  "enough (an image, a chart, a layout, what the user points at) or the user asks you to look; "
+                  "slower than a read, so not for every page. text: what to look for.")
+LOOK_TEXT = "type: the text. look: what to look for on the page."
+# The question a look with no text asks of the picture.
+LOOK_QUESTION = "What does this page show? Describe what is on screen as the user sees it."
+NO_VISION = ("Conduit took a picture of the page, but this bot's model can't see pictures and Hermes has no vision "
+             "model set up to describe one (auxiliary.vision in its config), so there's nothing to show you. Read "
+             "its words with desktop_preview action=read, and tell the user a look needs a model that sees images.")
+NOT_SEEN = "Conduit took a picture of the page, but Hermes couldn't look at it just now: {error}"
+# Conduit for desktop's answer to an action it doesn't know, from before looks.
+OLD_APP = "doesn’t know the action"
+OLD_APP_NOTE = ("The user's Conduit for desktop is from before the bot could look at a page: updating it is the "
+                "fix. Its words are still there: desktop_preview action=read.")
+
+_saved: Optional[dict] = None
+
+
+def install() -> bool:
+    """Adds ``look`` to Hermes' ``drive_preview``: its list of actions and the schema the model is
+    given. True when it's there."""
+    global _saved
+    with _lock:
+        if _saved is not None:
+            return True
+        try:
+            from tools import drive_preview_tool
+            from tools.registry import registry
+        except Exception:  # noqa: BLE001 — a Hermes without the in-app browser tools
+            logger.debug("conduit_push: no drive_preview to add look to", exc_info=True)
+            return False
+        actions = getattr(drive_preview_tool, "ACTIONS", None)
+        schema = registry.get_schema(TOOL) or getattr(drive_preview_tool, "ACT_PREVIEW_SCHEMA", None)
+        properties = ((schema or {}).get("parameters") or {}).get("properties") or {}
+        action = properties.get("action")
+        if (not isinstance(actions, tuple) or not isinstance(action, dict)
+                or not isinstance(action.get("enum"), list) or not isinstance(schema.get("description"), str)):
+            logger.warning("conduit_push: Hermes' drive_preview isn't laid out as the plugin knows it; "
+                           "the bot can't look at the shared browser's page")
+            return False
+        text = properties.get("text")
+        _saved = {"module": drive_preview_tool, "actions": actions, "schema": schema,
+                  "enum": list(action["enum"]), "description": schema["description"],
+                  "text": dict(text) if isinstance(text, dict) else None}
+        if LOOK not in actions:
+            drive_preview_tool.ACTIONS = actions + (LOOK,)
+        if LOOK not in action["enum"]:
+            action["enum"].append(LOOK)
+        if LOOK_DESCRIBED not in schema["description"]:
+            schema["description"] += LOOK_DESCRIBED
+        if isinstance(text, dict):
+            text["description"] = LOOK_TEXT
+        return True
+
+
+def uninstall() -> None:
+    global _saved
+    with _lock:
+        saved, _saved = _saved, None
+        if saved is None:
+            return
+        saved["module"].ACTIONS = saved["actions"]
+        schema = saved["schema"]
+        properties = schema["parameters"]["properties"]
+        properties["action"]["enum"][:] = saved["enum"]
+        schema["description"] = saved["description"]
+        if saved["text"] is not None:
+            properties["text"] = saved["text"]
+
+
+def is_look(tool_name: Any, args: Any) -> bool:
+    return (tool_name == TOOL and isinstance(args, dict)
+            and str(args.get("action") or "").strip().lower() == LOOK)
+
+
+def _see(picture: str, question: str, task_id: str) -> Any:
+    """Hermes' vision_analyze on the picture: a ``_multimodal`` result for a main model that sees
+    images, its vision model's words for any other; None with neither."""
+    from model_tools import _run_async
+    from tools import vision_tools
+
+    if not vision_tools.check_vision_requirements():
+        return None
+    return _run_async(vision_tools._handle_vision_analyze({"image_url": picture, "question": question},
+                                                         task_id=task_id or None))
+
+
+def _page_line(answer: dict) -> str:
+    title = str(answer.get("title") or "").strip()[:200]
+    url = str(answer.get("url") or "").strip()[:500]
+    where = f"{title} ({url})" if title and url else (title or url)
+    line = f"A picture of the shared browser's page as the user sees it: {where}." if where else \
+        "A picture of the shared browser's page as the user sees it."
+    note = str(answer.get("note") or "").strip()
+    return f"{line} {note}" if note else line
+
+
+def looked(result: Any, question: Any = None, task_id: Any = "",
+           see: Callable[[str, str, str], Any] = _see) -> Any:
+    """What the model gets for a look: Conduit's answer with its picture handed to Hermes' vision
+    (*see*), or the answer as it came when it has no picture."""
+    if not isinstance(result, str):
+        return result
+    try:
+        answer = json.loads(result)
+    except ValueError:
+        return result
+    if not isinstance(answer, dict):
+        return result
+    picture = answer.pop("screenshot", None)
+    if not isinstance(picture, str) or not picture.startswith("data:image/"):
+        error = answer.get("error")
+        if isinstance(error, str) and OLD_APP in error and OLD_APP_NOTE not in error:
+            answer["error"] = f"{error} {OLD_APP_NOTE}"
+            return json.dumps(answer, ensure_ascii=False)
+        return result if picture is None else json.dumps(answer, ensure_ascii=False)
+    asked = question.strip() if isinstance(question, str) and question.strip() else LOOK_QUESTION
+    page = _page_line(answer)
+    try:
+        seen = see(picture, asked, str(task_id or ""))
+    except Exception as exc:  # noqa: BLE001 — the bot is told, the turn goes on
+        logger.debug("conduit_push: a look's picture wasn't seen", exc_info=True)
+        return json.dumps({"success": False, "error": NOT_SEEN.format(error=str(exc)[:300] or type(exc).__name__)},
+                          ensure_ascii=False)
+    if seen is None:
+        return json.dumps({"success": False, "error": NO_VISION}, ensure_ascii=False)
+    if isinstance(seen, dict) and seen.get("_multimodal") is True and isinstance(seen.get("content"), list):
+        # The picture itself, for a model that sees images: said what page it is.
+        parts = [dict(part) if isinstance(part, dict) else part for part in seen["content"]]
+        first = next((part for part in parts if isinstance(part, dict) and part.get("type") == "text"), None)
+        if first is not None:
+            first["text"] = f"{page}\n\n{first.get('text') or ''}".strip()
+        else:
+            parts.insert(0, {"type": "text", "text": page})
+        summary = seen.get("text_summary")
+        return {**seen, "content": parts,
+                "text_summary": f"{page} {summary}".strip() if isinstance(summary, str) else page}
+    # Hermes' vision model's words about it, for a model that doesn't see images.
+    if isinstance(seen, str):
+        try:
+            words = json.loads(seen)
+        except ValueError:
+            words = None
+        if isinstance(words, dict):
+            return json.dumps({"page": page, **words}, ensure_ascii=False)
+        return json.dumps({"page": page, "analysis": seen}, ensure_ascii=False)
+    return seen
+
+
+def middleware(**kwargs: Any) -> Any:
+    """``tool_execution`` middleware: a ``drive_preview`` look's answer handed to Hermes' vision."""
+    args = kwargs.get("args") or {}
+    if not is_look(kwargs.get("tool_name"), args):
+        return kwargs["next_call"](args)
+    result = kwargs["next_call"](args)
+    try:
+        return looked(result, args.get("text"), kwargs.get("task_id") or "")
+    except Exception as exc:  # noqa: BLE001 — middleware must never break the tool call
+        logger.warning("conduit_push: a look's answer couldn't be handed over", exc_info=True)
+        # Never the picture's letters as text: the bot is told it wasn't seen.
+        return json.dumps({"success": False, "error": NOT_SEEN.format(error=type(exc).__name__)}, ensure_ascii=False)
