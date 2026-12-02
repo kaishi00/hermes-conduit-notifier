@@ -192,3 +192,36 @@ def test_the_brief_keeps_why_a_long_card_came_back():
     why = "You tapped Do it yesterday but didn't send it."
     line = pulse.brief.line({"news": "word " * 200, "chat_title": "", "back": "unsent", "why": why})
     assert line.endswith(f"[came back: {why}]") and len(line) <= pulse.brief.LINE_LIMIT + 2
+
+
+def test_a_card_tapped_do_it_says_when_in_the_feed(live):
+    # Notifier issue 1234: a card Do it was tapped on stays up, in progress, so the feed says when
+    # Do it was tapped; the app shows it dimmed until it's done, put away or back.
+    card = told_card(live)
+    [entry] = [shown for shown in control.feed(live.store)["cards"] if shown["id"] == card["id"]]
+    assert entry["acted_at"] is None
+    acted_at = time.time() + 1
+    control.acted(live.store, card["id"], now=acted_at)
+    [entry] = [shown for shown in control.feed(live.store)["cards"] if shown["id"] == card["id"]]
+    assert (entry["acted_at"], entry["done_at"], entry["back"]) == (acted_at, None, "")
+    # A second Do it starts over: the newest tap.
+    control.acted(live.store, card["id"], now=acted_at + 60)
+    [entry] = [shown for shown in control.feed(live.store)["cards"] if shown["id"] == card["id"]]
+    assert entry["acted_at"] == acted_at + 60
+
+
+def test_a_do_it_that_ended_is_no_longer_in_progress(live):
+    # Review of #1263: once its checks end, done or not, the card isn't In progress: a done mark
+    # or a come-back says what happened, else it shows as before.
+    card = told_card(live)
+    acted_at = time.time() + 1
+    control.acted(live.store, card["id"], now=acted_at)
+    assert control.done(live.store, card["id"], True, now=acted_at + 30)
+    [entry] = [shown for shown in control.feed(live.store)["cards"] if shown["id"] == card["id"]]
+    assert entry["acted_at"] is None and entry["done_at"] is not None
+    other = told_card(live, "Reply to Sam about the venue")
+    control.acted(live.store, other["id"], now=acted_at)
+    # Its checks ran out without a come-back (next steps off, or its item closed since).
+    live.store.decide_act(other["id"], acted_at=acted_at, check_at=None, checks=3, outcome="not done", why="")
+    [entry] = [shown for shown in control.feed(live.store)["cards"] if shown["id"] == other["id"]]
+    assert (entry["acted_at"], entry["done_at"], entry["back"]) == (None, None, "")

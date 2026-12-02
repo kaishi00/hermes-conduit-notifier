@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.222.6 (2026-12-02)
+
+### New and improved
+
+- A Pulse card you tapped Do it on stays on the Pulse screen, dimmed and marked In progress, until it's done, instead of looking like Pulse dropped it. Needs the Conduit update that draws it.
+
 ## 0.222.5 (2026-12-02)
 
 ### New and improved
