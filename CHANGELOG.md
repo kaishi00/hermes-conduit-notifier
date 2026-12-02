@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.222.8 (2026-12-02)
+
+### Fixes
+
+- On an Apple Watch call whose jobs run on your host, what the call's voice is told about a job that can't start, fails or misses the call no longer names Hermes (such as "Hermes couldn't start the job"), so a call that speaks as your bot's persona doesn't switch to another name halfway through.
+
 ## 0.222.7 (2026-12-02)
 
 ### Fixes
