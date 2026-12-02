@@ -318,9 +318,11 @@ async def _read_json_body(request: Request, max_bytes: int = SEARCH_MAX_BODY_BYT
         declared = 0
     def too_large(size: str) -> HTTPException:
         # The size in the log, so a refusal can be traced to its sender
-        # (notifier issue 1250); the answer stays as it was.
+        # (notifier issue 1250); the answer stays as it was. The route's
+        # template, not the path, which may carry a decoded line break.
+        route = getattr(request.scope.get("route"), "path", None) or "a Conduit route"
         logger.warning("conduit_push: refused a %s %s body of %s bytes (limit %d)",
-                       request.method, request.url.path, size, max_bytes)
+                       request.method, route, size, max_bytes)
         return HTTPException(status_code=413, detail="Request body is too large", headers=no_store)
 
     if declared > max_bytes:
