@@ -208,3 +208,13 @@ def test_a_card_tapped_do_it_says_when_in_the_feed(live):
     control.acted(live.store, card["id"], now=acted_at + 60)
     [entry] = [shown for shown in control.feed(live.store)["cards"] if shown["id"] == card["id"]]
     assert entry["acted_at"] == acted_at + 60
+
+
+def test_a_card_done_after_do_it_keeps_both_times_in_the_feed(live):
+    # The app clears In progress once a done time comes: the feed carries both.
+    card = told_card(live)
+    acted_at = time.time() + 1
+    control.acted(live.store, card["id"], now=acted_at)
+    assert control.done(live.store, card["id"], True, now=acted_at + 30)
+    [entry] = [shown for shown in control.feed(live.store)["cards"] if shown["id"] == card["id"]]
+    assert entry["acted_at"] == acted_at and entry["done_at"] is not None
