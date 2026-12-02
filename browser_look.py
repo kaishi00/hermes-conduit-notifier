@@ -50,14 +50,18 @@ OLD_APP_NOTE = ("The user's Conduit for desktop is from before the bot could loo
                 "fix. Its words are still there: desktop_preview action=read.")
 
 _saved: Optional[dict] = None
+# How many of the plugin's loads in this process have look on: a gateway serving several profiles loads the
+# plugin once for each, and one profile's unload leaves it on for the others.
+_loads = 0
 
 
 def install() -> bool:
     """Adds ``look`` to Hermes' ``drive_preview``: its list of actions and the schema the model is
     given. True when it's there."""
-    global _saved
+    global _saved, _loads
     with _lock:
         if _saved is not None:
+            _loads += 1
             return True
         try:
             from tools import drive_preview_tool
@@ -86,15 +90,19 @@ def install() -> bool:
             schema["description"] += LOOK_DESCRIBED
         if isinstance(text, dict):
             text["description"] = LOOK_TEXT
+        _loads = 1
         return True
 
 
 def uninstall() -> None:
-    global _saved
+    global _saved, _loads
     with _lock:
-        saved, _saved = _saved, None
-        if saved is None:
+        if _saved is None:
             return
+        _loads -= 1
+        if _loads > 0:
+            return
+        saved, _saved, _loads = _saved, None, 0
         saved["module"].ACTIONS = saved["actions"]
         schema = saved["schema"]
         properties = schema["parameters"]["properties"]

@@ -127,8 +127,10 @@ def hermes(monkeypatch):
     monkeypatch.setitem(sys.modules, "tools.drive_preview_tool", tool)
     monkeypatch.setitem(sys.modules, "tools.registry", types.SimpleNamespace(registry=registry))
     monkeypatch.setattr(look, "_saved", None)
+    monkeypatch.setattr(look, "_loads", 0)
     yield tool
-    look.uninstall()
+    while look._saved is not None:
+        look.uninstall()
 
 
 def test_install_adds_look_to_drive_preview_and_uninstall_takes_it_off(hermes):
@@ -138,8 +140,10 @@ def test_install_adds_look_to_drive_preview_and_uninstall_takes_it_off(hermes):
     assert schema["parameters"]["properties"]["action"]["enum"] == ["elements", "click", "look"]
     assert schema["description"].endswith(look.LOOK_DESCRIBED)
     assert schema["parameters"]["properties"]["text"]["description"] == look.LOOK_TEXT
-    # Twice is once.
+    # A second profile's load adds nothing, and its unload leaves look on for the first.
     assert look.install() is True and hermes.ACTIONS.count("look") == 1
+    look.uninstall()
+    assert hermes.ACTIONS == ("elements", "click", "look")
     look.uninstall()
     assert hermes.ACTIONS == ("elements", "click")
     assert schema["parameters"]["properties"]["action"]["enum"] == ["elements", "click"]
