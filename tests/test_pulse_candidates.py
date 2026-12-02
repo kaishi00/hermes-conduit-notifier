@@ -939,7 +939,7 @@ def test_bringing_up_what_pulse_left_out_makes_a_card_once(live):
     assert (card["kind"], card["level"], card["topic"], card["news"], card["why"]) == (
         store.NOTICED, "screen", "watch", "The gym at 7", "You go on Tuesdays.")
     assert (card["chat_id"], card["chat_title"], card["item_id"], card["learned"]) == (CHAT, "Deploy", None, QUIETED_BY)
-    assert control.bring_up(live.store, left, live.home, now=now + 60)["id"] == card["id"]
+    assert card["acted_at"] is None
     assert {each["id"] for each in live.store.cards()} == {report_card["id"], card["id"]}
     [entry] = [entry for entry in control.left_out(live.store, live.home, now=now) if entry["id"] == left]
     assert entry["card_id"] == card["id"]
@@ -949,6 +949,9 @@ def test_bringing_up_what_pulse_left_out_makes_a_card_once(live):
     # From no chat: it points at none, so Do it starts a new chat.
     from_calendar = control.bring_up(live.store, own, live.home, now=now)
     assert (from_calendar["chat_id"], from_calendar["topic"]) == ("", "date")
+    control.acted(live.store, from_calendar["id"], now=now + 30)
+    shown = control.bring_up(live.store, own, live.home, now=now + 60)
+    assert (shown["id"], shown["acted_at"]) == (from_calendar["id"], now + 30)  # In progress, as the feed shows it
     with sqlite3.connect(live.store.path) as conn:
         conn.execute("DELETE FROM cards WHERE id=?", (card["id"],))
     again = control.bring_up(live.store, left, live.home, now=now + 120)

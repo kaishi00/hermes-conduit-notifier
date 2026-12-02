@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.222.7 (2026-12-02)
+
+### Fixes
+
+- A Pulse card you put away with Not now after tapping Do it no longer comes back marked In progress when its rest ends; it comes back as new.
+
 ## 0.222.6 (2026-12-02)
 
 ### New and improved
