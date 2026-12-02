@@ -1239,6 +1239,11 @@ def start() -> None:
     again without a fresh import)."""
     _clear_refusal()
     _stopped.clear()
+    # Back on the exit list stop() took it off, once (unregister drops every
+    # copy). register() starts client before calls, so calls' wait still
+    # runs first.
+    atexit.unregister(_drain_at_exit)
+    atexit.register(_drain_at_exit)
 
 
 def stop(timeout: float = 1.0) -> None:
@@ -1246,6 +1251,9 @@ def stop(timeout: float = 1.0) -> None:
     worker exits after the send in progress (its retries end), and later
     enqueue() calls are refused. Waits up to ``timeout`` for the worker."""
     global _worker_started, _worker, _generation
+    # Off the exit list: it holds this load's module, and every module it
+    # imports, after Hermes drops the plugin to load it again (#1262).
+    atexit.unregister(_drain_at_exit)
     with _worker_lock:
         _stopped.set()
         _generation += 1

@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.222.9 (2026-12-02)
+
+### Fixes
+
+- Turning the plugin off and on, or Hermes reloading its plugins, no longer leaves the old copy in memory each time. A Hermes that reloaded plugins often grew by gigabytes over a few days and could stall for minutes.
+
 ## 0.222.8 (2026-12-02)
 
 ### New and improved
