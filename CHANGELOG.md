@@ -26,6 +26,12 @@ checks it). The format is fixed, because Conduit reads it:
 - A reply to a message you typed into Hermes Desktop or the web dashboard no longer sends a push to your phone when you turned those off in Settings > Notifications. On the new web app gateway every such reply used to notify.
 - A call no longer says "Hermes is working on this" when a request waits behind earlier ones, so a call with its own persona keeps one name.
 
+## 0.222.6 (2026-12-02)
+
+### New and improved
+
+- A Pulse card you tapped Do it on stays on the Pulse screen, dimmed and marked In progress, until it's done, instead of looking like Pulse dropped it. Needs the Conduit update that draws it.
+
 ## 0.222.3 (2026-12-02)
 
 ### Fixes

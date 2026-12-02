@@ -475,13 +475,14 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
     without = () if proposals else (pulse_proposals.PROPOSAL,)
     cards = pulse_store.cards(limit, without=without)
     marks = pulse_store.done_marks([card["id"] for card in cards])
+    acts = pulse_store.acted_at([card["id"] for card in cards])
     now = time.time()
     zone = pulse.report_zone(pulse_store, Path(home) if home is not None else Path("."), now)
     # A card from a Kanban task's worker names the task (pulse_followup.worker_tasks).
     workers = pulse_followup.worker_tasks(Path(home), cards) if home is not None else {}
     entries = []
     for card in cards:
-        entry = pulse_learning.card_entry(card, marks.get(card["id"]))
+        entry = pulse_learning.card_entry(card, marks.get(card["id"]), acts.get(card["id"]))
         entry["news"] = pulse_learning.shown_news(pulse_store, card)  # a week-old ask names what it's about
         task = workers.get((card.get("profile") or "", card.get("chat_id") or ""))
         if task is not None:

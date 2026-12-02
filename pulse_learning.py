@@ -445,8 +445,11 @@ def left_out_card(pulse_store: store.PulseStore, found: dict, *, kinds: tuple[st
     return row
 
 
-def card_entry(card: dict, done: Optional[dict] = None) -> dict[str, Any]:
-    """``done``: its done mark, as ``done_marks`` gives it. ``learned``: the
+def card_entry(card: dict, done: Optional[dict] = None, acted_at: Optional[float] = None) -> dict[str, Any]:
+    """``done``: its done mark, as ``done_marks`` gives it. ``acted_at``:
+    when Do it was last tapped on it, as ``acted_at`` gives it, or None: the
+    app keeps a card tapped Do it on up, in progress, until it's done, put
+    away or back (notifier issue 1234). ``learned``: the
     biggest part learning played in bringing it up (``factor_entry``), or
     None. ``back``: why it came back after a Do it that stalled
     (pulse_followup.UNSENT, NOT_DONE, or ""), and ``back_acted_at`` when
@@ -456,6 +459,7 @@ def card_entry(card: dict, done: Optional[dict] = None) -> dict[str, Any]:
                                         "briefed_at", "brief", "dismissed_at", "rest_until", "rating", "reason",
                                         "rated_at", "back", "back_acted_at")}
     return {**entry, "done_at": done["done_at"] if done else None, "done_by": done["done_by"] if done else "",
+            "acted_at": acted_at,
             "learned": factor_entry(card.get("learned")), "looked": store.looked_labels(card.get("looked"))}
 
 
