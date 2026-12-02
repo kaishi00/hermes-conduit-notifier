@@ -54,6 +54,10 @@ DRIVER = "conduit_listener_driver"
 SIBLING = "second"
 
 
+# A user message with this in it is answered with only "[SILENT]".
+SILENT_ASK = "SILENT-ASK"
+
+
 class _FakeModel(BaseHTTPRequestHandler):
     """An OpenAI-compatible model that streams WORDS words, one every WORD_DELAY_S.
 
@@ -89,7 +93,15 @@ class _FakeModel(BaseHTTPRequestHandler):
                                           for tool in request.get("tools") or []]})
         # A prediction's side question gets the JSON it asks for (predict.py).
         asked = json.dumps(request.get("messages") or [])
-        reply = '{"replies":[{"text":"sounds good","p":0.9}]}' if "Predict what the user" in asked else "ok"
+        newest = (request.get("messages") or [{}])[-1]
+        newest_text = newest.get("content") if isinstance(newest.get("content"), str) else ""
+        if "Predict what the user" in asked:
+            reply = '{"replies":[{"text":"sounds good","p":0.9}]}'
+        elif newest.get("role") == "user" and SILENT_ASK in newest_text:
+            # A turn that tells the model to stay silent gets the bare marker (test_hidden_silence).
+            reply = "[SILENT]"
+        else:
+            reply = "ok"
         if not request.get("stream") or reply != "ok":
             if request.get("stream"):
                 self.send_response(200)
