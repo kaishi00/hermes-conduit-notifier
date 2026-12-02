@@ -250,8 +250,8 @@ STEP_BLOCK = ("This is turning into longer work than the Bot Chat should hold up
 # retrying and told the user "the runtime is blocking" instead).
 HANDED_OFF = ("This is turning into longer work than the Bot Chat should hold up, so {tool} didn't run, and the "
               "plugin started workstream {ref} ({title}) for the rest, with the user's ask, the steps this turn "
-              "took and what they returned. It's titled from the ask's first words: if they don't say what the task "
-              "is (the ask answers something earlier in this chat), send {ref} the task in your own words with "
+              "took and what they returned. It's titled from the ask alone: if the ask doesn't say what the task "
+              "is (it answers something earlier in this chat), send {ref} the task in your own words with "
               "work_send, with a title of a few words for it, as your one more call. Don't run any other tools for "
               "it here. Tell the user in a line that {ref} is on it in the background and its result comes back "
               "here{link}.")
@@ -3982,6 +3982,34 @@ def note_turn_ask(session_id: Any, turn_id: Any, user_message: Any) -> None:
 _CRON_WRAPPER = re.compile(r'\A\s*\[Cronjob "(?P<job>[^\n]*?)" output\b[^\]]*\]\s*')
 
 
+# How long a hand-off waits for Hermes' title model before it takes the
+# ask's first words (issue desktop#1071).
+HANDOFF_TITLE_SECONDS = 8.0
+
+
+def _model_title(ask: str, steps: str) -> str:
+    """A hand-off's title from Hermes' title model (auxiliary.title_generation),
+    read from the whole ask and the steps taken, since people rarely open
+    with the point, a spoken ask least of all (desktop#1071). Asked before
+    the workstream starts, so its card never renames itself; "" when Hermes
+    has no title model, it's turned off, or it fails or is slow. A
+    scheduled job's output keeps its job-named title."""
+    if _CRON_WRAPPER.match(ask):
+        return ""
+    try:
+        from agent.title_generator import generate_title
+    except Exception:  # noqa: BLE001 — an older Hermes: the first words
+        return ""
+    text = ask.strip() + (f"\n\nSteps taken so far:\n{steps}" if steps else "")
+    try:
+        title = generate_title(text, timeout=HANDOFF_TITLE_SECONDS)
+    except Exception:  # noqa: BLE001 — the first words
+        logger.debug("conduit_push: no model title for a hand-off", exc_info=True)
+        return ""
+    title = " ".join(title.split()) if isinstance(title, str) else ""
+    return _cut(title, 60) if title else ""
+
+
 def _hand_off_title(ask: str) -> str:
     """A hand-off's title: the ask's first words. A scheduled job's output
     leaves out Hermes' wrapper, the same on every delivery, and names the job
@@ -4010,7 +4038,6 @@ def _hand_off(session_id: Any, turn_id: Any, tool: str) -> str:
         return _handed_off(tool, *handed)
     if not ask:
         return STEP_BLOCK.format(tool=tool)
-    title = _hand_off_title(ask)
     # Whole steps only, and a tool_call batch's together, so every result
     # below has its steps above it. The "(and N more)" line has its room.
     lines, size, shown = [], 0, 0
@@ -4027,6 +4054,7 @@ def _hand_off(session_id: Any, turn_id: Any, tool: str) -> str:
     if shown < len(did):
         lines.append(HANDOFF_MORE.format(count=len(did) - shown))
     steps = "\n".join(lines)
+    title = _model_title(ask, steps) or _hand_off_title(ask)
     instructions = HANDOFF_INSTRUCTIONS.format(
         ask=_cut_keeping_lines(ask, HANDOFF_ASK_CHARS), did=steps or "- nothing",
         results=HANDOFF_RESULTS if returned else HANDOFF_NO_RESULTS,
