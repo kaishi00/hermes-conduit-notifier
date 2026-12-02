@@ -2569,7 +2569,13 @@ about sound files, since the answer is heard as well as read (0.156.0+).
   and `drive_preview` open and use a page themselves, through Hermes' tool
   search when it deferred them, with no page open first, and to use it
   itself, in that chat, never through a workstream (0.212.1+), and that a
-  page it opens comes up beside the chat by itself (0.213.4+). Without it a bot
+  page it opens comes up beside the chat by itself (0.213.4+). Both lines also
+  say `drive_preview` action `look` shows the bot the page as a picture, only
+  when its words aren't enough or the user asks (0.222.0+, with a Conduit for
+  desktop that answers it): the plugin adds `look` to Hermes' tool and hands
+  the picture to Hermes' vision, the picture itself for a model that sees
+  images, Hermes' vision model's words (`auxiliary.vision`) for one that
+  doesn't. Without it a bot
   asked to use the browser found no such tool in its list and said a page
   had to be open before it could.
 - Conduit for desktop answers those tools only for the chat a window of its

@@ -133,6 +133,15 @@ notes:
     change to the tools' parameters, the wire verbs (annotate add is "pin") or the request shapes breaks
     the desktop's shared browser (feature map: "Shared browser"); upstream/test_shared_browser.py checks
     each against a real gateway.
+  a look at the shared browser's page: >-
+    browser_look.py adds "look" to tools.drive_preview_tool.ACTIONS (a tuple the tool checks each call) and,
+    in place, to the schema tools.registry.registry.get_schema("drive_preview") serves (parameters.properties
+    .action.enum, description, text.description). Hermes sends it to Conduit as preview.act {action: "look",
+    text}, and a tool_execution middleware hands Conduit's picture (a data URL under "screenshot") to
+    tools.vision_tools._handle_vision_analyze, after check_vision_requirements, run with model_tools._run_async:
+    a _multimodal result for a main model that sees images, the auxiliary vision model's words otherwise. A
+    drive_preview laid out differently is left alone (no look); a rename of those vision functions makes every
+    look tell the bot it couldn't be seen. upstream/test_shared_browser.py checks the look end to end.
   old bot chat on the desktop surface: >-
     bot_chat_desktop.py wraps gateway.session_local_migration.follow_bot_chat, which
     gateway.session_policy_refresh._prepare takes off the module at each session.resume of a local chat: for
@@ -746,7 +755,8 @@ imports:
   plugins.memory:
     required: ["load_memory_provider"]
   tools:
-    optional: ["subagent_worktree", "voice_live"]
+    required: ["vision_tools"]
+    optional: ["drive_preview_tool", "subagent_worktree", "voice_live"]
   tools.approval:
     required: ["list_gateway_approvals", "resolve_gateway_approval"]
     optional: ["_get_approval_timeout"]
@@ -769,6 +779,8 @@ imports:
     optional: ["is_interrupted"]
   tools.memory_tool:
     required: ["MemoryStore", "get_builtin_memory_config", "get_builtin_memory_store_flags", "get_memory_dir"]
+  tools.registry:
+    optional: ["registry"]
   tools.tool_backend_helpers:
     optional: ["*"]
   tools.voice_live:
@@ -854,6 +866,7 @@ module_paths:
   - tools/delegate_tool_registry
   - tools/interrupt
   - tools/memory_tool
+  - tools/registry
   - tools/tool_backend_helpers
   - tools/voice_live
   - tools/web_tools

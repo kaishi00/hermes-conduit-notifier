@@ -120,8 +120,14 @@ MAX_MARK_ADDRESS_CHARS = 500
 BROWSER_SHOWS = ("A page you open comes up in that browser beside the chat by itself, with nothing for them to "
                  "click, so you can show them one: open a page when seeing it helps, such as what your research "
                  "found or the thing you're telling them about. A link alone is enough otherwise.")
+# What a bot may ask for: a picture of the page (browser_look). Eric, 2026-12-01: "the bot can't see images,
+# or look at the websites like i do", and "it shouldn't be automatic. but the agent should be able to see if asked".
+BROWSER_LOOKS = ("drive_preview action look shows you the page as a picture, for when its words aren't enough (an "
+                 "image, a chart, a layout, what they point at) or they ask you to look; it's slower than a read, "
+                 "so only then.")
 BROWSER_HINT = ("You share this browser with them, live: desktop_preview opens and reads its pages, drive_preview "
-                "clicks and types in it, annotate_preview highlights what you point at. " + BROWSER_SHOWS + " "
+                "clicks and types in it, annotate_preview highlights what you point at. " + BROWSER_LOOKS + " "
+                + BROWSER_SHOWS + " "
                 "For this page and anything "
                 "else they'd watch you do on the web, use these (through tool_search and tool_call when they're "
                 "deferred), not a browser of your own on the host: yours can't see their page or their sign-ins. "
@@ -139,7 +145,8 @@ MARKS_HINT = (MARKS_NUMBERS + " A mark's selector is one drive_preview and annot
 BROWSER_READY_LINE = ("[Conduit: this chat has a browser you share with the user, on their computer; no page of it "
                       "goes with this message. desktop_preview opens and reads pages in it, drive_preview clicks and "
                       "types in it and annotate_preview highlights what you point at (through tool_search and "
-                      "tool_call when they're deferred; no page has to be open first). " + BROWSER_SHOWS + " "
+                      "tool_call when they're deferred; no page has to be open first). " + BROWSER_LOOKS + " "
+                      + BROWSER_SHOWS + " "
                       "For what they'd watch you do "
                       "on the web, use it, not a browser of your own on the host, and do it yourself, in this "
                       "chat, for as many steps as it takes, never through a workstream or other background work: "
@@ -649,16 +656,28 @@ def desktop_chat(platform: Any) -> bool:
     return not name or name in DESKTOP_PLATFORMS
 
 
-def browser_line(page: dict, in_reach: bool = True) -> str:
+def _looks(line: str, looks: Optional[bool]) -> str:
+    """*line* without BROWSER_LOOKS when Hermes here has no look (browser_look couldn't add it)."""
+    if looks is None:
+        try:
+            from . import browser_look
+        except ImportError:  # this file loaded on its own, by path (tests)
+            return line
+        looks = browser_look.installed()
+    return line if looks else line.replace(BROWSER_LOOKS + " ", "")
+
+
+def browser_line(page: dict, in_reach: bool = True, looks: Optional[bool] = None) -> str:
     """What the turn hears of the shared browser: *page* that goes with its message (empty: none does).
-    *in_reach*: Hermes offers this chat the tools for it."""
+    *in_reach*: Hermes offers this chat the tools for it. *looks*: it has drive_preview's look (None: as
+    browser_look installed it)."""
     if not page.get("url"):
-        return BROWSER_READY_LINE if in_reach else BROWSER_OUT_OF_REACH_LINE
+        return _looks(BROWSER_READY_LINE, looks) if in_reach else BROWSER_OUT_OF_REACH_LINE
     title = f"\"{page['title']}\" " if page.get("title") else ""
     selected = f" They selected this text on the page: \"{page['selection']}\"." if page.get("selection") else ""
     return (f"[Conduit: beside this chat, on their computer, the user has the shared browser open on "
             f"{title}({page['url']}).{selected}{marks_words(page.get('marks'), in_reach)} "
-            f"{BROWSER_HINT if in_reach else BROWSER_OUT_OF_REACH}]")
+            f"{_looks(BROWSER_HINT, looks) if in_reach else BROWSER_OUT_OF_REACH}]")
 
 
 def parse(body: Any) -> Report:

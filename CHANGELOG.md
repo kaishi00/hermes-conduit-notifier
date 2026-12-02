@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.222.0 (2026-12-02)
+
+### New and improved
+
+- In Conduit for desktop's shared browser your bot can now look at the page as you see it, its pictures and layout included, when it needs to or you ask it to look. A bot whose model can't see images gets a description from Hermes' vision model instead.
+
 ## 0.221.2 (2026-12-02)
 
 ### Fixes
