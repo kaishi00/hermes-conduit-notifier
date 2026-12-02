@@ -2574,7 +2574,8 @@ about sound files, since the answer is heard as well as read (0.156.0+).
   a page had to be open before it could. Both lines also say `drive_preview`
   action `look` shows the bot the page as a picture, only when its words
   aren't enough or the user asks (0.222.0+, with a Conduit for desktop that
-  answers it): the plugin adds `look` to Hermes' tool and hands the picture to
+  answers it, and only where the plugin could add `look` to Hermes' tool; a
+  Hermes laid out differently hears nothing of it): the plugin adds `look` to Hermes' tool and hands the picture to
   Hermes' vision, the picture itself for a model that sees images, Hermes'
   vision model's words (`auxiliary.vision`) for one that doesn't.
 - Conduit for desktop answers those tools only for the chat a window of its
