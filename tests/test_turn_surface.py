@@ -605,7 +605,7 @@ def test_a_chat_with_the_browser_and_no_page_hears_that_the_tools_open_one(gatew
     body = {**_report("windows", "Test drive the browser", "typed"), "shared_browser": True}
     assert client.post(f"{BASE}/turn-surface", json=body).json() == {"ok": True, "recorded": True}
     told = gateway.turn(CONDUIT, "Test drive the browser", platform="desktop")
-    assert told == surfaces.line("windows", "typed") + "\n" + surfaces.BROWSER_READY_LINE
+    assert told == surfaces.line("windows", "typed") + "\n" + surfaces.browser_line({}, True)
     ready = surfaces.BROWSER_READY_LINE
     assert ready.startswith("[Conduit: ") and ready.count("[") == 1 and ready.count("]") == 1 and ready.endswith("]")
     for words in ("desktop_preview", "drive_preview", "annotate_preview", "tool_search and tool_call when they're deferred",
@@ -788,7 +788,7 @@ def test_on_the_listener_a_chat_with_the_browser_and_no_page_says_so_to_the_auth
     assert client.post(f"{BASE}/turn-surface", json=body).json() == {"ok": True, "recorded": True}
     # A desktop chat hears the tools open a page; the same chat as a terminal one, that they're out of reach.
     told = surfaces.note(True, "Open the menu", session_id="auth-1", platform="desktop")
-    assert told == surfaces.line("windows", "typed") + "\n" + surfaces.BROWSER_READY_LINE
+    assert told == surfaces.line("windows", "typed") + "\n" + surfaces.browser_line({}, True)
     assert surfaces.note(True, "Open the menu", session_id="auth-1", platform="desktop") is None
     client.post(f"{BASE}/turn-surface", json=body)
     told = surfaces.note(True, "Open the menu", session_id="auth-1", platform="tui")
@@ -1147,3 +1147,15 @@ def test_a_close_a_script_makes_is_its_chats(closes, monkeypatch):
     told = json.loads(plugin._transform_tool_result(tool_name="desktop_preview", args={"action": "close"},
                                                     result=CLOSED("/comments/zzz/"), session_id=None, task_id="task-1"))
     assert told["success"] is False and told["tabs"] == [SUB]
+
+
+def test_the_browser_lines_say_the_bot_can_look_only_where_hermes_has_look():
+    # Eric, 2026-12-01: "the agent should be able to see if asked"; a Hermes the plugin couldn't add look to
+    # isn't told about it (browser_look.installed).
+    ready = surfaces.browser_line({}, True, looks=True)
+    assert surfaces.BROWSER_LOOKS in ready and surfaces.BROWSER_LOOKS in surfaces.BROWSER_HINT
+    assert surfaces.BROWSER_LOOKS not in surfaces.browser_line({}, True, looks=False)
+    page = {"url": "https://example.com/", "title": "Example", "selection": ""}
+    assert surfaces.BROWSER_LOOKS in surfaces.browser_line(page, True, looks=True)
+    without = surfaces.browser_line(page, True, looks=False)
+    assert surfaces.BROWSER_LOOKS not in without and surfaces.BROWSER_SHOWS in without

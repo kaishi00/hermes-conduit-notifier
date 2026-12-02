@@ -66,8 +66,16 @@ def test_a_failed_look_says_why_without_the_picture():
         raise RuntimeError("vision provider timed out")
 
     told = json.loads(look.looked(ANSWER, None, "", see=broken))
-    assert told["success"] is False and "vision provider timed out" in told["error"]
+    assert told["success"] is False and "RuntimeError" in told["error"]
     assert "base64" not in json.dumps(told)
+
+
+def test_a_failure_that_quotes_the_picture_never_passes_it_on():
+    def quoting(picture, question, task_id):
+        raise ValueError(f"provider rejected image_url {picture}")
+
+    told = look.looked(ANSWER, None, "", see=quoting)
+    assert "/9j/" not in told and "base64" not in told
 
 
 def test_an_answer_with_no_picture_stays_as_it_came():
@@ -139,7 +147,8 @@ def test_install_adds_look_to_drive_preview_and_uninstall_takes_it_off(hermes):
     assert hermes.ACTIONS == ("elements", "click", "look")
     assert schema["parameters"]["properties"]["action"]["enum"] == ["elements", "click", "look"]
     assert schema["description"].endswith(look.LOOK_DESCRIBED)
-    assert schema["parameters"]["properties"]["text"]["description"] == look.LOOK_TEXT
+    assert schema["parameters"]["properties"]["text"]["description"] == "type: the text." + look.LOOK_TEXT
+    assert look.installed() is True
     # A second profile's load adds nothing, and its unload leaves look on for the first.
     assert look.install() is True and hermes.ACTIONS.count("look") == 1
     look.uninstall()
@@ -149,9 +158,25 @@ def test_install_adds_look_to_drive_preview_and_uninstall_takes_it_off(hermes):
     assert schema["parameters"]["properties"]["action"]["enum"] == ["elements", "click"]
     assert schema["description"] == "Use the desktop preview-pane page."
     assert schema["parameters"]["properties"]["text"]["description"] == "type: the text."
+    assert look.installed() is False
 
 
 def test_a_drive_preview_laid_out_differently_is_left_alone(hermes):
     hermes.ACTIONS = ["elements", "click"]
     assert look.install() is False
     assert hermes.ACT_PREVIEW_SCHEMA["parameters"]["properties"]["action"]["enum"] == ["elements", "click"]
+
+
+def test_a_registry_that_breaks_leaves_look_off_and_the_load_going(hermes, monkeypatch):
+    def broken(name):
+        raise TypeError("get_schema() missing 1 required positional argument")
+
+    monkeypatch.setattr(sys.modules["tools.registry"].registry, "get_schema", broken)
+    assert look.install() is False and look.installed() is False
+    assert hermes.ACTIONS == ("elements", "click")
+
+
+def test_the_vision_models_words_never_replace_the_page_line():
+    words = json.dumps({"page": "not this", "analysis": "A mug."})
+    told = json.loads(look.looked(ANSWER, None, "", see=lambda p, q, t: words))
+    assert told["page"].endswith("Blue mug (https://shop.example.com/item).")

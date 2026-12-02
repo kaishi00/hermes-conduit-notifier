@@ -37,13 +37,14 @@ LOOK = "look"
 LOOK_DESCRIBED = (" Conduit adds look: a picture of the page as the user sees it, for when its words aren't "
                   "enough (an image, a chart, a layout, what the user points at) or the user asks you to look; "
                   "slower than a read, so not for every page. text: what to look for.")
-LOOK_TEXT = "type: the text. look: what to look for on the page."
+LOOK_TEXT = " look: what to look for on the page."
 # The question a look with no text asks of the picture.
 LOOK_QUESTION = "What does this page show? Describe what is on screen as the user sees it."
 NO_VISION = ("Conduit took a picture of the page, but this bot's model can't see pictures and Hermes has no vision "
              "model set up to describe one (auxiliary.vision in its config), so there's nothing to show you. Read "
              "its words with desktop_preview action=read, and tell the user a look needs a model that sees images.")
-NOT_SEEN = "Conduit took a picture of the page, but Hermes couldn't look at it just now: {error}"
+NOT_SEEN = ("Conduit took a picture of the page, but Hermes couldn't look at it just now ({error}). Its words "
+            "are still there: desktop_preview action=read.")
 # Conduit for desktop's answer to an action it doesn't know, from before looks.
 OLD_APP = "doesn’t know the action"
 OLD_APP_NOTE = ("The user's Conduit for desktop is from before the bot could look at a page: updating it is the "
@@ -57,7 +58,20 @@ _loads = 0
 
 def install() -> bool:
     """Adds ``look`` to Hermes' ``drive_preview``: its list of actions and the schema the model is
-    given. True when it's there."""
+    given. True when it's there; anything unexpected leaves it off and the rest of the plugin loading."""
+    try:
+        return _install()
+    except Exception:  # noqa: BLE001 — a Hermes that changed under us: no look
+        logger.warning("conduit_push: couldn't add look to Hermes' drive_preview", exc_info=True)
+        return False
+
+
+def installed() -> bool:
+    """Whether this process's Hermes has look: what the browser lines tell the bot follows it."""
+    return _saved is not None
+
+
+def _install() -> bool:
     global _saved, _loads
     with _lock:
         if _saved is not None:
@@ -88,8 +102,8 @@ def install() -> bool:
             action["enum"].append(LOOK)
         if LOOK_DESCRIBED not in schema["description"]:
             schema["description"] += LOOK_DESCRIBED
-        if isinstance(text, dict):
-            text["description"] = LOOK_TEXT
+        if isinstance(text, dict) and LOOK_TEXT not in str(text.get("description") or ""):
+            text["description"] = str(text.get("description") or "") + LOOK_TEXT
         _loads = 1
         return True
 
@@ -164,7 +178,7 @@ def looked(result: Any, question: Any = None, task_id: Any = "",
         seen = see(picture, asked, str(task_id or ""))
     except Exception as exc:  # noqa: BLE001 — the bot is told, the turn goes on
         logger.debug("conduit_push: a look's picture wasn't seen", exc_info=True)
-        return json.dumps({"success": False, "error": NOT_SEEN.format(error=str(exc)[:300] or type(exc).__name__)},
+        return json.dumps({"success": False, "error": NOT_SEEN.format(error=type(exc).__name__)},
                           ensure_ascii=False)
     if seen is None:
         return json.dumps({"success": False, "error": NO_VISION}, ensure_ascii=False)
@@ -186,7 +200,7 @@ def looked(result: Any, question: Any = None, task_id: Any = "",
         except ValueError:
             words = None
         if isinstance(words, dict):
-            return json.dumps({"page": page, **words}, ensure_ascii=False)
+            return json.dumps({**words, "page": page}, ensure_ascii=False)
         return json.dumps({"page": page, "analysis": seen}, ensure_ascii=False)
     return seen
 

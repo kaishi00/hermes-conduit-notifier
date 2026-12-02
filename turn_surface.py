@@ -656,16 +656,28 @@ def desktop_chat(platform: Any) -> bool:
     return not name or name in DESKTOP_PLATFORMS
 
 
-def browser_line(page: dict, in_reach: bool = True) -> str:
+def _looks(line: str, looks: Optional[bool]) -> str:
+    """*line* without BROWSER_LOOKS when Hermes here has no look (browser_look couldn't add it)."""
+    if looks is None:
+        try:
+            from . import browser_look
+        except ImportError:  # this file loaded on its own, by path (tests)
+            return line
+        looks = browser_look.installed()
+    return line if looks else line.replace(BROWSER_LOOKS + " ", "")
+
+
+def browser_line(page: dict, in_reach: bool = True, looks: Optional[bool] = None) -> str:
     """What the turn hears of the shared browser: *page* that goes with its message (empty: none does).
-    *in_reach*: Hermes offers this chat the tools for it."""
+    *in_reach*: Hermes offers this chat the tools for it. *looks*: it has drive_preview's look (None: as
+    browser_look installed it)."""
     if not page.get("url"):
-        return BROWSER_READY_LINE if in_reach else BROWSER_OUT_OF_REACH_LINE
+        return _looks(BROWSER_READY_LINE, looks) if in_reach else BROWSER_OUT_OF_REACH_LINE
     title = f"\"{page['title']}\" " if page.get("title") else ""
     selected = f" They selected this text on the page: \"{page['selection']}\"." if page.get("selection") else ""
     return (f"[Conduit: beside this chat, on their computer, the user has the shared browser open on "
             f"{title}({page['url']}).{selected}{marks_words(page.get('marks'), in_reach)} "
-            f"{BROWSER_HINT if in_reach else BROWSER_OUT_OF_REACH}]")
+            f"{_looks(BROWSER_HINT, looks) if in_reach else BROWSER_OUT_OF_REACH}]")
 
 
 def parse(body: Any) -> Report:
