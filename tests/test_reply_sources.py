@@ -213,6 +213,44 @@ def test_on_the_gateways_authority_a_turn_conduit_reported_is_conduits(tmp_path,
     assert plugin._turn_source("local", "local-1") is None
 
 
+def test_on_the_gateways_authority_a_turn_is_the_client_that_announced_itself(tmp_path, monkeypatch):
+    # notifier#1254: the authority binds no client to a turn, but each turn
+    # carries the label its connection announced (Hermes' turn_client()), so
+    # a message typed into Hermes Desktop or the web dashboard is Desktop's
+    # and Settings > Notifications' Desktop switch applies.
+    monkeypatch.setattr(plugin, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(plugin.reply_sources, "current_transport", lambda: None)
+    monkeypatch.delitem(sys.__dict__, plugin.turn_surface._AUTHORITY_STORE, raising=False)
+    client: list = [None]
+    session = types.ModuleType("hermes_cli.plugin_session")
+    session.turn_client = lambda: client[0]
+    monkeypatch.setitem(sys.modules, "hermes_cli.plugin_session", session)
+    surfaces = plugin.turn_surface
+    surfaces.note(False, "from Desktop", session_id="local-3")
+    assert plugin._turn_source("local", "local-3") is None, "automation, or a client that announced nothing"
+    for kind, expected in (("desktop", "desktop"), ("webapp", "desktop"), ("tui", "terminal"), ("mobile", None)):
+        client[0] = {"name": "x", "kind": kind}
+        assert plugin._turn_source("local", "local-3") == expected, kind
+    client[0] = {"name": "hermes-webapp", "kind": "webapp"}
+    assert plugin._source_notifies("local", "local-3") is True
+    Store(tmp_path).set_notify("desktop", False)
+    assert plugin._source_notifies("local", "local-3") is False
+    # Conduit's report still says Conduit sent it, whatever label rides along.
+    surfaces.record_for_authority(surfaces.Report("local-3", surfaces.text_sha256("hi"), "iphone", "typed"))
+    assert surfaces.note(False, "hi", session_id="local-3")
+    assert plugin._turn_source("local", "local-3") == "conduit"
+    # The plugin's own work update is no client's.
+    surfaces.expect_wake("Work update from your workstreams. ...")
+    surfaces.start_turn("local-3", "Work update from your workstreams. ...")
+    try:
+        assert plugin._turn_source("local", "local-3") is None
+    finally:
+        surfaces.start_turn("local-3")
+    session.turn_client = lambda: (_ for _ in ()).throw(RuntimeError("gone"))
+    surfaces.note(False, "again", session_id="local-3")
+    assert plugin._turn_source("local", "local-3") is None
+
+
 def test_unreadable_fanout_clients_are_unknown():
     class Broken:
         def transports(self):

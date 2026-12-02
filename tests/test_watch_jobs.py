@@ -1344,8 +1344,7 @@ def test_a_start_hermes_is_slow_to_take_is_answered_accepted_and_followed(monkey
     server.on_create = lambda: release.wait(5)
     answer = start(grant)
     assert answer == {"ok": True, "status": "accepted", "job_id": "watch-1", "title": "Check the build logs",
-                      "message": "Hermes is starting the job. Its result will arrive later as a message; don't "
-                                 "wait for it."}
+                      "message": "The job is starting. Its result will arrive later as a message; don't wait for it."}
     release.set()
     deadline = time.monotonic() + 5
     while grant.jobs.jobs["watch-1"].status == "starting" and time.monotonic() < deadline:
@@ -1906,7 +1905,8 @@ def test_a_calls_later_ordinary_requests_run_in_the_chat_its_first_one_made():
     second = start_joining(grant, "and book the hotel")
     assert second["status"] == "started"
     assert second["session_id"] == "st-1"
-    assert second["message"].startswith("Hermes is working on this in the call's chat")
+    assert second["message"].startswith("Sent to the call's chat, to run after the earlier requests there.")
+    assert "Hermes" not in second["message"], "the voice repeats it as said (notifier#1248)"
     assert len(server.methods("session.create")) == 1, "no second chat"
     prompts = server.methods("prompt.submit")
     assert [p["session_id"] for p in prompts] == ["rt-1", "rt-1"]

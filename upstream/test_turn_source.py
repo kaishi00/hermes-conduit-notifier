@@ -65,3 +65,38 @@ def test_a_chat_open_on_two_clients_reads_as_theirs(tmp_path, second, expected):
     assert found["alone"] == "conduit"
     assert found["attached"] and found["fanout"], f"Hermes bound {found['bound']}, not a fanout"
     assert found["source"] == expected
+
+
+# notifier#1254: on the session authority no client is bound to a turn, so the
+# plugin reads the label the submitting connection announced, which Hermes
+# stamps on the admission (gateway/session_surface.py) and hands plugins as
+# hermes_cli.plugin_session.turn_client().
+CLIENT_PROBE = r"""
+import importlib.util, json, sys
+from gateway.session_surface import admit_surface, surface_turn_scope
+import hermes_cli.plugin_session
+
+spec = importlib.util.spec_from_file_location("conduit_reply_sources", sys.argv[1])
+sources = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sources)
+found = {"outside": sources.turn_client_source()}
+for kind in ("desktop", "webapp", "tui"):
+    committed = admit_surface({"client": {"name": "probe", "kind": kind}})["surface_v1"]
+    with surface_turn_scope(committed):
+        found[kind] = sources.turn_client_source()
+with surface_turn_scope(admit_surface({"surface": "hud"})["surface_v1"]):
+    found["unlabelled"] = sources.turn_client_source()
+open(sys.argv[2], "w").write(json.dumps(found))
+"""
+
+
+def test_a_turn_on_the_authority_names_the_client_that_sent_it(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"HERMES_HOME": str(home), "PATH": "/usr/bin:/bin", "NO_COLOR": "1"}
+    answer = tmp_path / "answer.json"
+    out = subprocess.run([sys.executable, "-c", CLIENT_PROBE, str(ROOT / "reply_sources.py"), str(answer)],
+                         env=env, capture_output=True, text=True, timeout=300, cwd=home)
+    assert out.returncode == 0, out.stderr[-4000:]
+    assert json.loads(answer.read_text()) == {
+        "outside": None, "desktop": "desktop", "webapp": "desktop", "tui": "terminal", "unlabelled": None}
