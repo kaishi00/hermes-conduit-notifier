@@ -33,6 +33,7 @@ MODULES = (
     "chat_tasks",
     "chat_marks",
     "chat_unread",
+    "chat_previews",
     "pairing",
     "notifications",
     "hermes_calls",

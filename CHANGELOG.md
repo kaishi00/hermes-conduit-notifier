@@ -13,11 +13,29 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.220.3 (2026-12-01)
+## 0.221.1 (2026-12-02)
 
 ### Fixes
 
 - A bot whose profile was removed from your Hermes no longer shows up as a second keeper of something in the bot directory. Before, your other bots were told to change their own entry because of it, and the Bot Chat note spent one of its two directory lines on it for good.
+
+## 0.221.0 (2026-12-02)
+
+### New and improved
+
+- Your chat list can show each chat's latest message under its title, the bot's last reply or what you last sent, instead of the first prompt, so you can tell at a glance which chats are waiting on you.
+
+## 0.220.3 (2026-12-01)
+
+### Fixes
+
+- A bot's Bot Chat could pass on a workstream's finding without saying what it meant for its other work, such as a failed test that pulls a feature another workstream already announced, and once you decided what to do, it didn't take your decision back to that work. A work update now quotes what the workstream reported for other work and names the work it may touch, finished work waiting for your review included. When the bot asks you to decide, it says which other work your answer changes, and once you decide, it takes your decision to each of them.
+
+## 0.220.2 (2026-12-01)
+
+### Fixes
+
+- When the helper that keeps your workstreams in step hits a hiccup right after spotting a conflict, the Bot Chat still hears about it once, not twice or never, and a report that comes in while the helper waits to try again gets its own retries.
 
 ## 0.220.1 (2026-12-01)
 
