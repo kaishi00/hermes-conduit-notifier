@@ -1601,7 +1601,7 @@ def _notify_background_task(parent: str, child: str, kwargs: dict[str, Any]) -> 
 
 
 # Hermes' voice-live delegation note starts with this; used when the running
-# Hermes has no tools.voice_live to import it from.
+# Hermes has no voice-live module to import it from.
 _VOICE_LIVE_NOTE_PREFIX = "[Note: this message is a delegation from a live spoken conversation"
 _voice_live_prefix: str | None = None
 
@@ -1622,8 +1622,11 @@ SHOW_VOICE_NOTE = (
 def _voice_note_prefix() -> str:
     global _voice_live_prefix
     if _voice_live_prefix is None:
-        try:
-            from tools.voice_live import VOICE_LIVE_TURN_NOTE
+        try:  # speech/voice/live.py since Hermes 0.23.6, tools/voice_live.py before
+            try:
+                from speech.voice.live import VOICE_LIVE_TURN_NOTE
+            except ImportError:
+                from tools.voice_live import VOICE_LIVE_TURN_NOTE
 
             prefix = VOICE_LIVE_TURN_NOTE if isinstance(VOICE_LIVE_TURN_NOTE, str) and VOICE_LIVE_TURN_NOTE else ""
         except Exception:  # noqa: BLE001 — an older Hermes, or none (tests)

@@ -1652,6 +1652,24 @@ def test_a_hermes_that_cant_stop_agents_still_stops_the_workstream(on, hermes, m
     assert on.get("W1").status == "stopped" and (str(on.home), "W1") in work._stopped_agents
 
 
+def test_a_stop_reaches_hermes_0_23_6s_subagent_registry(on, hermes, monkeypatch):
+    """Hermes 0.23.6 moved the registry to agent/subagents/registry.py; it's tried first."""
+    start()
+    hermes.live(BOT_CHAT, transport=object())
+    work.agent_started("child-1", "20261031_work_1", "sa-1")
+    work.turn_ended("20261031_work_1", "An agent is on it.")
+    work.turn_finished("20261031_work_1", failed=False, interrupted=False)
+    interrupted, older = [], []
+    registry = types.ModuleType("agent.subagents.registry")
+    registry.interrupt_subagent = lambda subagent_id: interrupted.append(subagent_id) or True
+    old = types.ModuleType("tools.delegate_tool_registry")
+    old.interrupt_subagent = lambda subagent_id: older.append(subagent_id) or True
+    monkeypatch.setitem(sys.modules, "agent.subagents.registry", registry)
+    monkeypatch.setitem(sys.modules, "tools.delegate_tool_registry", old)
+    assert call("work_stop", {"ref": "W1"})["ok"]
+    assert (interrupted, older) == (["sa-1"], [])
+
+
 def fake_registry(monkeypatch) -> list:
     interrupted: list = []
     registry = types.ModuleType("tools.delegate_tool_registry")

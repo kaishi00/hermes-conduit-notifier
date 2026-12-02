@@ -2,7 +2,8 @@
 
 A coding workstream can work in a git worktree of its own, so two of a
 bot's workstreams in one repo don't write over each other. The worktree is
-Hermes' own subagent worktree (``tools/subagent_worktree.py``), reused, not
+Hermes' own subagent worktree (``agent/subagents/worktree.py``, ``tools/subagent_worktree.py``
+before Hermes 0.23.6), reused, not
 copied: it lives under ``<repo>/.worktrees/``, on a branch of its own, with
 Hermes' hardened git and its worktree sweep looking after leftovers.
 
@@ -23,7 +24,7 @@ from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
-NO_HERMES = "This Hermes can't make worktrees (it has no tools/subagent_worktree.py)."
+NO_HERMES = "This Hermes can't make worktrees (it has no subagent worktree module)."
 NOT_LOCAL = ("Worktrees need Hermes' local terminal; on docker, ssh or modal the worktree isn't where the "
              "terminal runs.")
 NOT_A_REPO = "That folder isn't in a git repository, so it can't have a worktree."
@@ -37,6 +38,12 @@ class WorktreeError(Exception):
 
 
 def _hermes() -> Any:
+    # agent/subagents/worktree.py since Hermes 0.23.6, tools/subagent_worktree.py before.
+    try:
+        from agent.subagents import worktree
+        return worktree
+    except Exception:  # noqa: BLE001 — an older Hermes, or none (tests)
+        pass
     try:
         from tools import subagent_worktree
     except Exception:  # noqa: BLE001 — an older Hermes, or none (tests)

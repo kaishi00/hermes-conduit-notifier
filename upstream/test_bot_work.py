@@ -722,7 +722,8 @@ out.write_text(json.dumps(seen))
 
 def test_a_workstreams_worktree_is_hermes_own(tmp_path: Path) -> None:
     """M4: a coding workstream's worktree is made with Hermes' own subagent
-    worktree code (tools/subagent_worktree.py) on its own branch, removed on
+    worktree code (agent/subagents/worktree.py, tools/subagent_worktree.py before
+    0.23.6) on its own branch, removed on
     resolve only when it holds nothing, made again at the same path when
     the workstream is sent words again, and refused outside a repository."""
     home = tmp_path / "home"
