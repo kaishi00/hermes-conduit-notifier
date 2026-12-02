@@ -176,12 +176,17 @@ _generation = 0
 
 def start() -> None:
     _stopped.clear()
+    # Back on the exit list stop() took it off, once (see client.start).
+    atexit.unregister(_wait_at_exit)
+    atexit.register(_wait_at_exit)
 
 
 def stop() -> None:
     """The plugin is being unloaded: held calls stay in the store (the next
     load's resume() waits on them again) but nothing here sends them."""
     global _generation
+    # Off the exit list, so it doesn't hold this load's modules (#1262).
+    atexit.unregister(_wait_at_exit)
     with _waiting_lock:
         _stopped.set()
         _generation += 1

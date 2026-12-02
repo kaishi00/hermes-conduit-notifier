@@ -538,6 +538,9 @@ sys.modules["conduit_push.client"] = client
 spec.loader.exec_module(client)
 client.state_path = lambda: state
 client.EXIT_DRAIN_S = float(sys.argv[3])
+if sys.argv[4] == "enabled-again":
+    client.stop()
+    client.start()
 assert client.enqueue({"event_id": "response:0123456789abcdef", "type": "response.ready",
                        "title": "Hermes", "body": "Done."})
 # Exits at once, as a cron job's worker does after its turn (#388).
@@ -545,18 +548,19 @@ raise SystemExit(0)
 """
 
 
-def _exit_right_after_enqueue(paired, tmp_path, delay, drain=3.0):
+def _exit_right_after_enqueue(paired, tmp_path, delay, drain=3.0, load="loaded"):
     relay = paired([])
     relay.delay = delay
     script = tmp_path / "worker.py"
     script.write_text(_EXITING_WORKER)
-    subprocess.run([sys.executable, str(script), str(ROOT), str(tmp_path / "conduit-push.json"), str(drain)],
+    subprocess.run([sys.executable, str(script), str(ROOT), str(tmp_path / "conduit-push.json"), str(drain), load],
                    check=True, timeout=30)
     return relay
 
 
-def test_a_process_that_exits_right_after_queueing_still_sends_it(paired, tmp_path):
-    relay = _exit_right_after_enqueue(paired, tmp_path, 0.5)
+@pytest.mark.parametrize("load", ["loaded", "enabled-again"])
+def test_a_process_that_exits_right_after_queueing_still_sends_it(paired, tmp_path, load):
+    relay = _exit_right_after_enqueue(paired, tmp_path, 0.5, load=load)
     assert relay.event_ids == ["response:0123456789abcdef"]
 
 
