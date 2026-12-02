@@ -359,8 +359,12 @@ def test_delivery_mode_reaches_the_computer_and_its_verdict_reaches_the_bot(stor
     assert desktop.seen[0]["args"] == {"text": "hi", "delivery_mode": "background"}
     answer = json.loads(result)
     assert answer["effect"] == "unverifiable" and answer["delivery"] == "background"
+    assert answer["route"] == "synthetic_events"
     assert answer["escalation"] == {"target": "foreground", "reason": "effect_unconfirmed"}
     assert answer["hint"] == "Capture to check."
+    _, desktop = run_tool(store, {"action": "key", "keys": "enter", "delivery_mode": "foreground"},
+                          answer=lambda r: {"ok": True})
+    assert desktop.seen[0]["args"] == {"keys": "enter", "delivery_mode": "foreground"}
     _, desktop = run_tool(store, {"action": "focus_app", "app": "Excel", "raise_window": True},
                           answer=lambda r: {"ok": True})
     assert desktop.seen[0]["args"] == {"app": "Excel", "raise_window": True}
@@ -375,6 +379,8 @@ def test_delivery_mode_reaches_the_computer_and_its_verdict_reaches_the_bot(stor
     ({"action": "wait", "seconds": -1}, "seconds is a number"),
     ({"action": "explode"}, "action must be"),
     ({"action": "type", "text": "hi", "delivery_mode": "sideways"}, "delivery_mode is background or foreground"),
+    ({"action": "capture", "delivery_mode": "foreground"}, "delivery_mode is for type and key"),
+    ({"action": "click", "element": 1, "raise_window": True}, "raise_window is for focus_app"),
 ])
 def test_bad_args_never_reach_the_computer(store, args, fragment):
     store.note_computer(PC, "Asuka", "windows")

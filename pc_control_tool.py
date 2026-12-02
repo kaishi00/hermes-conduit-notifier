@@ -330,8 +330,13 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
     seconds = args.get("seconds")
     if seconds is not None and (isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 <= seconds <= 30):
         return "seconds is a number from 0 to 30."
-    if args.get("delivery_mode") is not None and args.get("delivery_mode") not in ("background", "foreground"):
-        return "delivery_mode is background or foreground."
+    if args.get("delivery_mode") is not None:
+        if action not in ("type", "key"):
+            return "delivery_mode is for type and key."
+        if args["delivery_mode"] not in ("background", "foreground"):
+            return "delivery_mode is background or foreground."
+    if args.get("raise_window") is not None and action != "focus_app":
+        return "raise_window is for focus_app."
     if action in ("focus_app", "launch_app") and not (isinstance(args.get("app"), str) and args["app"].strip()):
         return f"{action} needs app."
     return ""
