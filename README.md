@@ -4163,6 +4163,18 @@ click and type there. Its actions are `computer_use`'s (`capture` with `som`,
 `list_windows`, `focus_app`, plus `launch_app`), and Conduit runs each with
 trycua's cua-driver, which it downloads when the user turns the feature on.
 
+`type` and `key` go to the window the bot captured. On a Mac they arrive
+without bringing it to the front, so the user can keep working in another
+window; on Windows the window comes to the front first, since background keys
+there landed in a Notepad tab the user wasn't on (plugin 0.222.8+, Conduit for
+desktop 1.1.8+). The bot can choose with `delivery_mode` (`background` or
+`foreground`, which raises the window for that one action), and `focus_app`
+on a Mac only aims the next actions at a window unless it passes
+`raise_window`. Each input action's answer carries the driver's verdict:
+`effect` (`confirmed`, `unverifiable`, `suspected_noop`, `partial` or
+`refused`), `route`, `delivery`, and when it has one, `escalation`
+(`{target: pixel|foreground|..., reason}`) and a `hint` on what to try next.
+
 The user is in charge on that computer:
 
 - Off until they turn on Control from Hermes in Conduit's Settings there, and
@@ -4190,7 +4202,7 @@ typed or seen); requests and answers are deleted once the tool reads them.
 | Method | Path | Body | Answer |
 | --- | --- | --- | --- |
 | GET | `/api/plugins/conduit_push/pc/next?computer=&name=&platform=&wait=&profile=` | | `{ok, requests: [{id, computer, session, chat, action, args, at, needs_ok, takes_over?}]}`: the actions waiting for this computer, held open up to `wait` seconds (25 at most) until one arrives; each call marks the computer online under `name` for 45 seconds |
-| POST | `/api/plugins/conduit_push/pc/result?profile=` | `{computer, id, result}` | `{ok, taken}`: `result` is `{ok, grant?: allowed\|denied, code?: denied\|stopped\|off\|..., message?, image?, mime?, width?, height?, window_title?, elements?: [{index, role, label, bounds}], apps?, windows?}`; at most 12 MB |
+| POST | `/api/plugins/conduit_push/pc/result?profile=` | `{computer, id, result}` | `{ok, taken}`: `result` is `{ok, grant?: allowed\|denied, code?: denied\|stopped\|off\|..., message?, image?, mime?, width?, height?, window_title?, elements?: [{index, role, label, bounds}], apps?, windows?, effect?, route?, delivery?, escalation?: {target, reason}, hint?}`; at most 12 MB |
 | POST | `/api/plugins/conduit_push/pc/stop?profile=` | `{computer}` | `{ok, stopped}`: the user pressed Stop for that computer, there or on the phone; an open `/pc/next` then answers `stopped: true` |
 | DELETE | `/api/plugins/conduit_push/pc/computer?computer=&profile=` | | `{ok}`: control turned off there |
 | GET | `/api/plugins/conduit_push/pc/ask?computer=&id=&profile=` | | `{ok, status}`: the phone's copy of a request's ask (its `ask`): `waiting`, `allowed`, `denied`, `closed` or `gone` |

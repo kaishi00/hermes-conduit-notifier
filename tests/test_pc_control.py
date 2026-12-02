@@ -347,6 +347,25 @@ def test_screenshot_comes_back_as_an_image_with_elements(store):
     assert "#1 Button 'Close' @ (10, 0, 40, 30)" in result["text_summary"]
 
 
+def test_delivery_mode_reaches_the_computer_and_its_verdict_reaches_the_bot(store):
+    # Desktop issue 1092: the bot picks how keys arrive and reads whether they landed.
+    store.note_computer(PC, "Mac", "mac")
+    store.record_grant(PC, SESSION, "allowed", "A")
+    verdict = {"ok": True, "message": "Sent, effect not verified: typed 2 characters", "effect": "unverifiable",
+               "route": "synthetic_events", "delivery": "background",
+               "escalation": {"target": "foreground", "reason": "effect_unconfirmed"}, "hint": "Capture to check."}
+    result, desktop = run_tool(store, {"action": "type", "text": "hi", "delivery_mode": "background"},
+                               answer=lambda r: verdict)
+    assert desktop.seen[0]["args"] == {"text": "hi", "delivery_mode": "background"}
+    answer = json.loads(result)
+    assert answer["effect"] == "unverifiable" and answer["delivery"] == "background"
+    assert answer["escalation"] == {"target": "foreground", "reason": "effect_unconfirmed"}
+    assert answer["hint"] == "Capture to check."
+    _, desktop = run_tool(store, {"action": "focus_app", "app": "Excel", "raise_window": True},
+                          answer=lambda r: {"ok": True})
+    assert desktop.seen[0]["args"] == {"app": "Excel", "raise_window": True}
+
+
 @pytest.mark.parametrize("args, fragment", [
     ({"action": "click"}, "needs element"),
     ({"action": "type", "text": ""}, "needs text"),
@@ -355,6 +374,7 @@ def test_screenshot_comes_back_as_an_image_with_elements(store):
     ({"action": "wait", "seconds": "about 5"}, "seconds is a number"),
     ({"action": "wait", "seconds": -1}, "seconds is a number"),
     ({"action": "explode"}, "action must be"),
+    ({"action": "type", "text": "hi", "delivery_mode": "sideways"}, "delivery_mode is background or foreground"),
 ])
 def test_bad_args_never_reach_the_computer(store, args, fragment):
     store.note_computer(PC, "Asuka", "windows")
