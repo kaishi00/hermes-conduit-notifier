@@ -153,11 +153,25 @@ _gpt_live_api_daily = core._MintLimiter(GPT_LIVE_API_DAILY_CALLS, GPT_LIVE_DAY_S
                                            "(voice.gpt_live.conduit_api_daily_calls). Nothing was billed.")
 
 
-def _upstream_voice_live() -> Any:
-    """Hermes' tools.voice_live when it carries the subscription exchange, else None."""
+def _hermes_voice_live() -> Any:
+    """Hermes' voice-live module (speech/voice/live.py since Hermes 0.23.6,
+    tools/voice_live.py before), else None."""
+    try:
+        from speech.voice import live
+        return live
+    except ImportError:
+        pass
     try:
         from tools import voice_live
     except ImportError:
+        return None
+    return voice_live
+
+
+def _upstream_voice_live() -> Any:
+    """Hermes' voice-live module when it carries the subscription exchange, else None."""
+    voice_live = _hermes_voice_live()
+    if voice_live is None:
         return None
     exchange = getattr(voice_live, "_create_subscription_session", None)
     build = getattr(voice_live, "build_session_config", None)
@@ -196,10 +210,13 @@ def _gpt_live_model_voice(live: Dict[str, Any]) -> tuple:
 
 
 def _gpt_live_instructions(live: Dict[str, Any]) -> str:
-    try:
-        from tools.voice_live import LIVE_PERSONA as persona
+    try:  # speech/voice/live.py since Hermes 0.23.6, tools/voice_live.py before
+        from speech.voice.live import LIVE_PERSONA as persona
     except ImportError:
-        persona = GPT_LIVE_PERSONA
+        try:
+            from tools.voice_live import LIVE_PERSONA as persona
+        except ImportError:
+            persona = GPT_LIVE_PERSONA
     extra = str(live.get("instructions") or "").strip()
     return f"{persona}\n\n{extra}" if extra else persona
 

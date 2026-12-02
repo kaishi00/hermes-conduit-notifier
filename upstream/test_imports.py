@@ -3,7 +3,8 @@
 Run in a child process with a scratch HERMES_HOME, so importing Hermes
 touches no real profile. An optional import is one the plugin guards with a
 try; it still fails here, because a missing one quietly turns a feature off.
-A name tried from several modules of one package (where Hermes moved it) needs only one.
+A name tried from several modules of one package (where Hermes moved it), or
+from both homes of a module contract.yml's ``moved_modules`` lists, needs only one.
 """
 
 from __future__ import annotations
@@ -34,6 +35,19 @@ def has(module, name):
     except Exception:
         return False
 
+moved = json.loads(sys.argv[2])
+
+# Where a name lives now: a moved module's old home names its new one.
+def home(module, name):
+    full = module if name == "*" else f"{module}.{name}"
+    for old, new in moved.items():
+        if full == old or full.startswith(old + "."):
+            return new + full[len(old):]
+    for new in moved.values():
+        if full == new or full.startswith(new + "."):
+            return full
+    return None
+
 missing, alternatives = [], {}
 for module, kinds in json.loads(sys.argv[1]).items():
     for name in kinds.get("required", []):
@@ -42,22 +56,26 @@ for module, kinds in json.loads(sys.argv[1]).items():
     for name in kinds.get("optional", []):
         # Alternatives share a name and a top-level package (tools.approval and
         # tools.approval_context), so unrelated same-named imports stay apart.
-        key = f"{name} {module.split('.')[0]}" if name != "*" else f"* {module}"
-        alternatives.setdefault(key, []).append(module)
+        # A moved module's two homes (moved_modules) are alternatives too.
+        moved_to = home(module, name)
+        key = (f"moved {moved_to}" if moved_to else f"{name} {module.split('.')[0]}" if name != "*"
+               else f"* {module}")
+        alternatives.setdefault(key, []).append((module, name))
 # An optional name the plugin tries from several modules (an old and a new
 # home) is there when any of them has it.
-for key, modules in alternatives.items():
-    name = key.split(" ")[0]
-    if not any(has(m, name) for m in modules):
-        missing.append(" or ".join(f"{m}.{name}" if name != "*" else m for m in modules) + " (optional)")
+for key, pairs in alternatives.items():
+    if not any(has(m, n) for m, n in pairs):
+        missing.append(" or ".join(f"{m}.{n}" if n != "*" else m for m, n in pairs) + " (optional)")
 print(json.dumps(sorted(missing)))
 """
 
 
 def _missing(tmp_path: Path) -> list:
-    imports = (yaml.safe_load(CONTRACT.read_text()) or {}).get("imports") or {}
+    contract = yaml.safe_load(CONTRACT.read_text()) or {}
+    imports, moved = contract.get("imports") or {}, contract.get("moved_modules") or {}
     env = {"HERMES_HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "NO_COLOR": "1"}
-    out = subprocess.run([sys.executable, "-c", PROBE, json.dumps(imports)], env=env, capture_output=True,
+    out = subprocess.run([sys.executable, "-c", PROBE, json.dumps(imports), json.dumps(moved)], env=env,
+                         capture_output=True,
                          text=True, timeout=300, cwd=tmp_path)
     assert out.returncode == 0, out.stderr[-4000:]
     return json.loads(out.stdout.strip().splitlines()[-1])

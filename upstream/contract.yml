@@ -279,7 +279,8 @@ notes:
     (feature map: "Predictions"). Without that helper it records usage and calls
     release_clients directly; it must never close the shared chat's session resources.
   stopping a waiting workstream's agents: >-
-    work_tool._stop_agents calls tools.delegate_tool_registry.interrupt_subagent with the
+    work_tool._stop_agents calls agent.subagents.registry.interrupt_subagent (tools.delegate_tool_registry
+    before v0.23.6) with the
     child_subagent_id subagent_start reported (feature map: "Delegate agents a chat started"). Hermes
     stops a chat's delegate agents only with its running turn, so a workstream stopped while it waits
     for them stops them itself. Without it they run on, and the turns their results start are
@@ -394,7 +395,8 @@ notes:
     it on fails quietly (Hermes keeps asking); turning it off stops the send and is retried, except
     on a Hermes without config.set, where nothing was ever turned on.
     A coding workstream's worktree (work_start worktree=true, M4) is Hermes' own subagent
-    worktree: tools.subagent_worktree's resolve_repo_root, local_backend_active,
+    worktree: agent.subagents.worktree's (tools.subagent_worktree before v0.23.6) resolve_repo_root,
+    local_backend_active,
     create_subagent_worktree and finalize_subagent_worktree (prune=False to look, prune=True only
     for an empty one). Without them work_start refuses worktree=true and starts nothing.
   bot screen hold: >-
@@ -561,6 +563,17 @@ notes:
     without one the claim stays and the takeover answers same_host as before.
     _session_has_active_delegations and _session_holds_transcript_claim keep a busy runtime's claim
     when Hermes has them. upstream/test_detached_claim_takeover.py holds it.
+# Hermes modules that moved: old home -> new home, with the release that moved
+# them. The plugin tries the new home first and the old one after, so an
+# optional import counts as there when either home has it
+# (upstream/test_imports.py), and older Hermes releases keep working.
+moved_modules:
+  tools.subagent_worktree: agent.subagents.worktree  # v0.23.6
+  tools.delegate_tool_registry: agent.subagents.registry  # v0.23.6
+  tools.voice_live: speech.voice.live  # v0.23.6
+  tools.xai_http: hermes_cli.auth_xai  # v0.23.6
+  tools.interrupt: tools.context  # v0.23.6
+
 # Upstream behaviors we know are broken, keyed by test and failure signature.
 # A listed test xfails while it fails with this signature, and fails when it
 # passes (upstream fixed it: review the workaround) or fails differently.
@@ -658,6 +671,10 @@ imports:
     optional: ["session_source_for"]
   agent.side_question:
     optional: ["_FORK_PROMPT", "answer_side_question", "trim_snapshot_for_fork"]
+  agent.subagents:
+    optional: ["worktree"]
+  agent.subagents.registry:
+    optional: ["interrupt_subagent"]
   agent.web_search_registry:
     optional: ["get_active_search_provider"]
   cron:
@@ -696,6 +713,8 @@ imports:
     optional: ["resolve_codex_runtime_credentials"]
   hermes_cli.auth_constants:
     optional: ["AuthError", "_decode_jwt_claims"]
+  hermes_cli.auth_xai:
+    optional: ["resolve_xai_http_credentials"]
   hermes_cli.config:
     required: ["load_config"]
     optional: ["get_env_value", "get_project_root"]
@@ -754,6 +773,10 @@ imports:
     optional: ["*"]
   plugins.memory:
     required: ["load_memory_provider"]
+  speech.voice:
+    optional: ["live"]
+  speech.voice.live:
+    optional: ["LIVE_PERSONA", "VOICE_LIVE_TURN_NOTE"]
   tools:
     required: ["vision_tools"]
     optional: ["drive_preview_tool", "subagent_worktree", "voice_live"]
@@ -771,6 +794,8 @@ imports:
   tools.clarify_tool:
     required: ["strip_recommended"]
     optional: ["_normalize_questions", "_result"]
+  tools.context:
+    optional: ["is_interrupted"]
   tools.cronjob_tools:
     optional: ["cronjob"]
   tools.delegate_tool_registry:
@@ -809,6 +834,8 @@ module_paths:
   - agent/redact
   - agent/session_source
   - agent/side_question
+  - agent/subagents
+  - agent/subagents/registry
   - agent/web_search_registry
   - cron
   - cron/jobs
@@ -828,6 +855,7 @@ module_paths:
   - hermes_cli/anon_auth
   - hermes_cli/auth_codex
   - hermes_cli/auth_constants
+  - hermes_cli/auth_xai
   - hermes_cli/config
   - hermes_cli/config_effective
   - hermes_cli/dashboard_auth
@@ -855,6 +883,8 @@ module_paths:
   - hermes_time
   - hermes_yaml
   - plugins/memory
+  - speech/voice
+  - speech/voice/live
   - tools
   - tools/approval
   - tools/approval_context
@@ -862,6 +892,7 @@ module_paths:
   - tools/bot_live_delivery
   - tools/clarify_gateway
   - tools/clarify_tool
+  - tools/context
   - tools/cronjob_tools
   - tools/delegate_tool_registry
   - tools/interrupt

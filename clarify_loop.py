@@ -700,10 +700,13 @@ def _session_source(session_id: str) -> str:
 def _interrupted() -> bool:
     """Whether the agent's turn was interrupted (/stop). The middleware runs
     on the agent's thread, which is the one Hermes marks."""
-    try:
-        from tools.interrupt import is_interrupted
+    try:  # tools/context.py since Hermes 0.23.6, tools/interrupt.py before
+        from tools.context import is_interrupted
     except Exception:
-        return False
+        try:
+            from tools.interrupt import is_interrupted
+        except Exception:
+            return False
     try:
         return bool(is_interrupted())
     except Exception:

@@ -561,6 +561,20 @@ def test_a_differently_shaped_hermes_exchange_is_not_used(client, openai, monkey
     assert len(openai.calls) == 1
 
 
+@pytest.mark.parametrize("module", ["speech.voice.live", "tools.voice_live"])  # Hermes 0.23.6 on, and before
+def test_hermes_own_persona_is_read_where_hermes_keeps_it(monkeypatch, module):
+    voice_live = types.ModuleType(module)
+    voice_live.LIVE_PERSONA = "Hermes persona."
+    for name in ("speech", "speech.voice", "tools"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.delitem(sys.modules, "speech.voice.live", raising=False)
+    monkeypatch.delitem(sys.modules, "tools.voice_live", raising=False)
+    monkeypatch.setitem(sys.modules, module, voice_live)
+    package, _, leaf = module.rpartition(".")
+    setattr(sys.modules[package], leaf, voice_live)
+    assert api.gpt_live._gpt_live_instructions({}) == "Hermes persona."
+
+
 def test_persona_matches_hermes(monkeypatch):
     # Kept in step with tools/voice_live.py so the plugin path sounds like Hermes' own.
     assert api.gpt_live.GPT_LIVE_PERSONA.startswith("You are Hermes, a calm and friendly voice assistant.")

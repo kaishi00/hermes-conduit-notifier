@@ -123,6 +123,30 @@ GROK_LIVE_SIGN_IN_FAILED = ("The Hermes host couldn't read its xAI sign-in; try 
                             "again with `hermes auth add xai-oauth`.")
 
 
+def _absent(exc: ImportError, *names: str) -> None:
+    """Only a Hermes without the module falls back; a broken import inside
+    it is a failed sign-in, not an absent one."""
+    if exc.name not in names:
+        logger.warning("Grok Live could not load the xAI sign-in: %s", type(exc).__name__)
+        raise core.TokenError(503, GROK_LIVE_SIGN_IN_FAILED)
+
+
+def _xai_resolver() -> Optional[Callable[[], Any]]:
+    """Hermes' xAI sign-in resolver (hermes_cli/auth_xai.py since Hermes
+    0.23.6, tools/xai_http.py before), else None."""
+    try:
+        from hermes_cli.auth_xai import resolve_xai_http_credentials
+        return resolve_xai_http_credentials
+    except ImportError as exc:
+        _absent(exc, "hermes_cli", "hermes_cli.auth_xai")
+    try:
+        from tools.xai_http import resolve_xai_http_credentials
+        return resolve_xai_http_credentials
+    except ImportError as exc:
+        _absent(exc, "tools", "tools.xai_http")
+    return None
+
+
 def grok_live_credentials() -> Tuple[str, str]:
     """(bearer, "subscription" | "api_key") for the realtime socket; TokenError(503) when there is none.
 
@@ -133,15 +157,7 @@ def grok_live_credentials() -> Tuple[str, str]:
     per-token billing.
     """
     token, auth = "", ""
-    try:
-        from tools.xai_http import resolve_xai_http_credentials
-    except ImportError as exc:
-        # Only a Hermes without the module falls back; a broken import
-        # inside it is a failed sign-in, not an absent one.
-        if exc.name not in ("tools", "tools.xai_http"):
-            logger.warning("Grok Live could not load the xAI sign-in: %s", type(exc).__name__)
-            raise core.TokenError(503, GROK_LIVE_SIGN_IN_FAILED)
-        resolve_xai_http_credentials = None
+    resolve_xai_http_credentials = _xai_resolver()
     if resolve_xai_http_credentials is None:
         token, auth = str(gemini_qwen_live._env_value("XAI_API_KEY") or "").strip(), "api_key"
     else:

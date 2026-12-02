@@ -5181,11 +5181,14 @@ def _stop_agents(children: set[str]) -> int:
         ids = [_agent_ids[child] for child in children if child in _agent_ids]
     if not ids:
         return 0
-    try:
-        from tools.delegate_tool_registry import interrupt_subagent
-    except Exception:  # noqa: BLE001 — a Hermes without it: they finish, and their turns are stopped
-        logger.debug("conduit_push: Hermes can't stop delegate agents here", exc_info=True)
-        return 0
+    try:  # agent/subagents/registry.py since Hermes 0.23.6, tools/delegate_tool_registry.py before
+        from agent.subagents.registry import interrupt_subagent
+    except Exception:  # noqa: BLE001 — an older Hermes
+        try:
+            from tools.delegate_tool_registry import interrupt_subagent
+        except Exception:  # noqa: BLE001 — a Hermes without it: they finish, and their turns are stopped
+            logger.debug("conduit_push: Hermes can't stop delegate agents here", exc_info=True)
+            return 0
     stopped = 0
     for subagent_id in ids:
         try:
