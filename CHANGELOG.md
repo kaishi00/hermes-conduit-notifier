@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.222.2 (2026-12-02)
+
+### Fixes
+
+- A phone catching up on a lot of health data no longer gets its largest uploads turned away as too large, which stopped health sharing until it was set up again. The plugin's log now says how big a refused upload was.
+
 ## 0.222.1 (2026-12-02)
 
 ### Fixes

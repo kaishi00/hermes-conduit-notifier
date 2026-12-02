@@ -3861,8 +3861,10 @@ the rest of Apple Health's types), with how far back to start.
   no longer that profile's own data, so it reads the shared store too. Voice reads stay with the sharing profile, whose key
   they're sealed with.
 
-Limits: 4 devices per profile, 6,000 items and 4 MiB per batch, 120 uploads
-a minute per profile.
+Limits: 4 devices per profile, 6,000 items and 3 MiB of data per batch
+(about 4 MiB sealed; Conduit sends at most 2 MiB and halves a batch the host
+or a proxy in front of it turns away as too large), 120 uploads a minute per
+profile.
 
 ### Voice reads (plugin 0.25+)
 
