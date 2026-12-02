@@ -112,6 +112,11 @@ keywords: [websocket, profile, plugin_api, isolation, consent, refused, ticket, 
 # What each integration point feeds in Conduit, for whoever reads an alert.
 # Feature map entries are in hermes-conduit docs/FEATURE_MAP.md.
 notes:
+  hand-off titles: >-
+    work_tool._model_title names a workstream the plugin starts for a Bot Chat turn's rest with
+    agent.title_generator.generate_title(text, timeout=8), the ask and the steps taken, before it starts
+    (desktop issue 1071). A change to that function or its timeout keyword titles hand-offs from the ask's
+    first words again, never a hand-off refused.
   context baseline: >-
     context_baseline.py measures a new chat's context before its first message (the composer's context
     ring, feature map: "Context ring before the first message"): `hermes prompt-size --json` run for the
@@ -679,6 +684,8 @@ imports:
     optional: ["worktree"]
   agent.subagents.registry:
     optional: ["interrupt_subagent"]
+  agent.title_generator:
+    optional: ["generate_title"]
   agent.web_search_registry:
     optional: ["get_active_search_provider"]
   cron:
@@ -840,6 +847,7 @@ module_paths:
   - agent/side_question
   - agent/subagents
   - agent/subagents/registry
+  - agent/title_generator
   - agent/web_search_registry
   - cron
   - cron/jobs

@@ -1759,8 +1759,12 @@ question or a small task doesn't start a workstream. Change it in Conduit
   the workstreams and why (`similar_work`), so the Bot Chat sends the work
   there with `work_send`; `new: true` starts it anyway.
 - A workstream the plugin starts when a Bot Chat turn runs out of quick
-  steps is titled from your message's first words. When those don't say
-  what the task is, the bot is told to send it the task in its own words
+  steps is named by Hermes' title model (`auxiliary.title_generation`)
+  from your whole message and the steps taken, before it starts, so its
+  card never renames itself; with no title model, or one that fails or
+  takes over 8 seconds, it's titled from your message's first words. When
+  your message doesn't say what the task is (it answers something earlier
+  in the chat), the bot is told to send it the task in its own words
   with `work_send` and a `title`, which renames it (plugin 0.208.3+). A
   work link the bot copied with a wrong id, under a label naming one of its
   workstreams ("Open W32"), is put back with that workstream's own link

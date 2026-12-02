@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.222.5 (2026-12-02)
+
+### New and improved
+
+- A workstream the bot hands longer work to is named by Hermes' title model from your whole message, instead of its first few words, so a spoken ask no longer leaves a half-sentence on its card. The name is set before it starts and doesn't change while it runs.
+
 ## 0.222.4 (2026-12-02)
 
 ### Fixes
