@@ -149,6 +149,8 @@ async def get_pulse_feed(response: Response, proposals: bool = False, looks: boo
     """The Pulse screen: cards newest first, how many are unseen, each kind's loudness and the Pulse chat's id.
     ``proposals``: the app shows suggestion cards (kind "proposal", each with its "proposal"); without it,
     they're left out and not counted. A card from a Kanban task's worker has "kanban_task", the task's id.
+    A card whose chat Do it goes past by default has "do_it_elsewhere": "gateway" (a messaging
+    platform's chat) or "idle" (quiet three days); the app opens a new chat or its picked bot's.
     ``looks``: the app draws cards from their picks; each card then has "look", "card_ref", "subject" and
     "updated_at" (an app that doesn't ask gets the cards as before). A calendar entry's card that names
     no step has "reminder" true in its look, and a meeting link adds a Join action that opens it."""

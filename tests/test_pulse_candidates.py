@@ -921,6 +921,21 @@ def test_a_card_brought_up_from_a_kanban_worker_names_its_task_as_the_feed_does(
     assert listed["kanban_task"] == "t_c64b17a2"
 
 
+def test_a_card_brought_up_from_a_messaging_chat_says_do_it_goes_past_it_as_the_feed_does(live):
+    """Issue 3827: the brought-up card comes back as the feed lists it, so
+    its Do it opens a new chat rather than the iMessage chat."""
+    now = time.time()
+    live.db.session(sid="imsg", title="iMessage", pinned=0, source="bluebubbles", started=now - 3600)
+    live.db.message("user", "I need to renew the passport", sid="imsg", at=now - 3000)
+    [left] = journal(live, "r1", [
+        {"text": "Renew the passport by Friday", "kind": "watch", "decision": candidates.NOT_PICKED,
+         "chat_id": "imsg", "place": prefs.place("", "imsg"), "band": prefs.UNDATED}], now - 600)
+    card = control.bring_up(live.store, left, live.home, now=now)
+    assert (card["chat_id"], card["do_it_elsewhere"]) == ("imsg", "gateway")
+    [listed] = [entry for entry in control.feed(live.store, live.home)["cards"] if entry["id"] == card["id"]]
+    assert listed["do_it_elsewhere"] == "gateway"
+
+
 def test_bringing_up_what_pulse_left_out_makes_a_card_once(live):
     """A card on the Pulse screen, as a report's: its reason, the part
     learning played and the chat it came from, and its thumbs teach about
