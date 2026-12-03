@@ -2945,3 +2945,21 @@ def test_on_a_read_back_server_a_reply_that_broke_off_says_its_sentences_and_fai
     assert not any(frame["type"] == "conduit.turn" for frame in seen)
     # The finished sentence is said; the fragment after it isn't.
     assert upstream.spoken() == ["It's noon."]
+
+
+def test_on_a_read_back_server_a_reply_that_goes_quiet_says_its_sentences_and_fails(client, hermes, server, front,
+                                                                                   monkeypatch):
+    async def goes_quiet(*_):
+        yield "text", "It's noon. Of"
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(api.local_live_agent, "_local_live_front_stream", goes_quiet)
+    monkeypatch.setattr(api.local_live, "LOCAL_LIVE_TURN_IDLE_S", 0.5)
+    server.upstream = upstream = ReadBackUpstream()
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        _agent_on_read_back(ws, upstream)
+        _heard(upstream, "What time is it?")
+        done, _ = _next(ws, "response.done")
+        _finish(ws)
+    assert done["response"]["status"] == "failed"
+    assert upstream.spoken() == ["It's noon."]

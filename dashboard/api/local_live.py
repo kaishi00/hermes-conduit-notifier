@@ -976,7 +976,7 @@ async def post_local_live_chat_completions(request: Request) -> Any:
             reply = "".join([delta async for delta in words()])
         except local_live_agent._LocalLiveReplyFailed:
             # An unfinished reply is a failure, never a finished short one.
-            raise HTTPException(status_code=502, detail=LOCAL_LIVE_REPLY_FAILED)
+            raise HTTPException(status_code=502, detail=LOCAL_LIVE_REPLY_FAILED, headers={"Cache-Control": "no-store"})
         return JSONResponse({
             "id": completion_id, "object": "chat.completion", "created": created, "model": LOCAL_LIVE_MODEL_ID,
             "choices": [{"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}],

@@ -846,6 +846,9 @@ class _LocalLiveReadBack:
         while True:
             now = self.clock()
             if now >= deadline or now - heard >= local_live.LOCAL_LIVE_TURN_IDLE_S:
+                # A turn that went quiet or ran out of time never finished,
+                # as on the model address.
+                failed = True
                 break
             try:
                 kind, delta = await asyncio.wait_for(turn.frames.get(), LOCAL_LIVE_READ_BACK_TICK_S)

@@ -1466,8 +1466,8 @@ How a call runs:
 - The readiness check is still answered by Conduit. With no fast model set,
   or with one that fails before saying or doing anything, the utterance goes
   to Hermes as a turn instead.
-- A reply is finished only by `[DONE]` or a finish reason of `stop` or
-  `tool_calls`, never by the connection closing. One that breaks off after
+- A reply is finished only by `[DONE]` or a finish reason of `stop`,
+  `tool_calls` or `function_call`, never by the connection closing. One that breaks off after
   the model said something or ran a tool is a failure, and never goes to
   Hermes, which could do the tool's work again: the model address ends its
   stream with an error (`local_live_reply_failed`, or a 502 for a reply that
