@@ -7,6 +7,8 @@ import types
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -116,6 +118,22 @@ def test_the_wrapper_goes_on_the_server_once(server):
     assert _enabled(rows) == ["web", "terminal", "connections"] and pinned == {"hermes-cli", "connections"}
     toolsets.uninstall()
     assert server._describe_toolsets is _hermes_rows
+
+
+def test_a_reload_is_wrapped_again(server):
+    assert toolsets.ensure_installed()
+    # A reload puts Hermes' own back: the next request wraps it again.
+    server._describe_toolsets = _hermes_rows
+    assert toolsets.ensure_installed()
+    assert server._describe_toolsets is not _hermes_rows
+
+
+def test_a_conduit_request_installs_it(server, tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    app = FastAPI()
+    app.include_router(api.router, prefix="/api/plugins/conduit_push")
+    TestClient(app).get("/api/plugins/conduit_push/link-status")
+    assert getattr(server._describe_toolsets, toolsets._GUARD_FLAG, False)
 
 
 def test_a_failure_keeps_hermes_answer(server, monkeypatch):
