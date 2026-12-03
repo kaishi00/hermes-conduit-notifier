@@ -193,7 +193,9 @@ ROUTE_CAPABILITIES = (
     # steps, drawn, plain, and number, waiting, found once every Conduit
     # says "pulse-more-shapes"), "card_ref" ("pc_<id>"), "subject" and
     # "updated_at"; an action that "ask"s leaves its "say" in the chat's
-    # composer. The morning brief's parts come in its "look" (shape "brief").
+    # composer. A calendar entry's card whose pick names no step has
+    # "reminder": true in its look (no Do it, plugin 0.226.0+), and a
+    # meeting link adds a "Join" action that "open"s its "url". The morning brief's parts come in its "look" (shape "brief").
     "pulse_looks",
     # Walking past (pulse_spots): a /location/ingest batch carrying
     # "spot_entries" (the watched shops the user came near, maybe none) and

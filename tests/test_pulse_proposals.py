@@ -535,3 +535,31 @@ def test_memory_suggests_nothing_the_phone_already_has_or_too_soon_or_old(live, 
     assert proposals.from_memory(live.store, live.home, datetime.now(timezone.utc).timestamp(), LONDON) == []
     assert proposals.memory_title("The user needs to renew the passport.") == "Renew the passport"
     assert proposals.memory_title("Hermes will look into it.") == ""
+
+
+def test_memory_suggests_a_date_due_today_and_not_what_the_user_will_calendar(live, handset):
+    today = datetime.now(LONDON).strftime("%Y-%m-%d")
+    later = TOMORROW.astimezone(LONDON).strftime("%Y-%m-%dT10:00")
+    remembered(live, "The user will put the review in their calendar by Friday.", later)
+    remembered(live, "The user will book the vet.", later, evidence="I'll add it to my calendar later")
+    remembered(live, "The user will renew the parking permit.", today, evidence="I need to renew the parking permit today")
+    now = datetime.now(timezone.utc).timestamp()
+    [card_id] = proposals.from_memory(live.store, live.home, now, LONDON)
+    assert "Renew the parking permit" in live.store.card(card_id)["title"]
+
+
+def test_memory_asks_a_refusing_phone_again_only_after_a_while(live, handset, monkeypatch):
+    remembered(live, "The user will renew the passport.", TOMORROW.astimezone(LONDON).strftime("%Y-%m-%dT10:00"))
+    calls = []
+
+    def refuse(args, store):
+        calls.append(args)
+        raise proposals.PhoneError("nothing_shared", "No phone shares reminders")
+
+    monkeypatch.setattr(proposals.phone_tool, "proposed_add", refuse)
+    now = datetime.now(timezone.utc).timestamp()
+    assert proposals.from_memory(live.store, live.home, now, LONDON) == []
+    assert proposals.from_memory(live.store, live.home, now + 30, LONDON) == []
+    assert len(calls) == 1
+    assert proposals.from_memory(live.store, live.home, now + proposals.MEMORY_RETRY_S + 1, LONDON) == []
+    assert len(calls) == 2
