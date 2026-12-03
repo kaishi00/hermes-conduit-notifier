@@ -218,11 +218,19 @@ _DOER = re.compile(r"^(?:the user|user)\s+(?:will|needs to|has to|must|wants to|
 # of Hermes, whose own tool adds it.
 _ALREADY = re.compile(r"\b(?:reminder|calendar|event|alarm)s?\b.*\b(?:set|added|created|scheduled)\b|"
                       r"\b(?:set|added|created|scheduled)\b.*\b(?:reminder|calendar|event|alarm)s?\b|"
+                      # The user said they'd put it in themselves: "I'll add it to my calendar".
+                      r"\b(?:add|adds|adding|put|puts|putting|schedule|schedules|scheduling|set|sets|setting)\b"
+                      r".*\b(?:reminder|calendar|alarm)s?\b|\b(?:in|on|to|into) (?:my|their|his|her|the user's) "
+                      r"(?:calendar|reminders)\b|"
                       r"\breminded\b|\bremind (?:me|them|the user)\b|\bwants a reminder\b|\basked for a reminder\b",
                       re.IGNORECASE)
 _WORD = re.compile(r"[a-z0-9][a-z0-9'-]{3,}")
 _STOP = frozenset({"will", "with", "that", "this", "their", "they", "from", "about", "after", "before", "today",
                    "tomorrow", "tonight", "week", "weekend", "user", "into", "have", "when", "what", "then"})
+# A phone that refused one (it shares no reminders, say) is asked again
+# after this, not every tick.
+MEMORY_RETRY_S = 3600.0
+_REFUSED: dict[str, float] = {}
 MEMORY_WHY = "You said it in a chat, and nothing on your phone has it yet."
 
 
@@ -278,7 +286,12 @@ def from_memory(pulse_store: store.PulseStore, home: Path, now: float, zone: Any
         if len(made) >= MEMORY_PER_PASS:
             break
         due_at = item.get("due_at")
-        if (not item.get("explicit") or due_at is None or float(due_at) < now + MEMORY_LEAD_S
+        due = str(item.get("due") or "")
+        # A date is due through the end of its day.
+        ends_at = None if due_at is None else float(due_at) + (0 if "T" in due else 86400)
+        refused = f"{home}:{item.get('id')}"
+        if (not item.get("explicit") or ends_at is None or ends_at < now + MEMORY_LEAD_S
+                or _REFUSED.get(refused, 0) > now
                 or float(item.get("mentioned_at") or 0) < now - MEMORY_FRESH_S
                 or _ALREADY.search(str(item.get("text") or "")) or _ALREADY.search(str(item.get("evidence") or ""))):
             continue
@@ -287,7 +300,6 @@ def from_memory(pulse_store: store.PulseStore, home: Path, now: float, zone: Any
         if turn or day >= DAILY:
             continue
         title = memory_title(item.get("text"))
-        due = str(item.get("due") or "")
         if not title or not due:
             continue
         try:
@@ -301,6 +313,7 @@ def from_memory(pulse_store: store.PulseStore, home: Path, now: float, zone: Any
                 args["due_all_day"] = True
             checked = phone_tool.proposed_add(args, store=phone)
         except PhoneError:
+            _REFUSED[refused] = now + MEMORY_RETRY_S
             continue
         expires = expires_at(checked, now)
         if expires <= now:
