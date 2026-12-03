@@ -719,7 +719,7 @@ class _WatchJobs:
         if kind == "error":
             message = payload.get("message")
             job.status = "failed"
-            job.error = (message if isinstance(message, str) else "").strip()[:300] or "Hermes reported an error"
+            job.error = (message if isinstance(message, str) else "").strip()[:300] or "the turn ended with an error"
             return
         text = payload.get("text")
         if not isinstance(text, str) or not text.strip():
@@ -729,7 +729,7 @@ class _WatchJobs:
             job.status = "cancelled"
         elif status == "error":
             detail = payload.get("error") if isinstance(payload.get("error"), str) else text
-            job.status, job.error = "failed", (detail or "").strip()[:300] or "Hermes reported an error"
+            job.status, job.error = "failed", (detail or "").strip()[:300] or "the turn ended with an error"
         else:
             # News clips it; one more character marks the cut.
             job.status, job.result = "finished", text.strip()[:WATCH_JOB_RESULT_CHARS + 1]
@@ -829,7 +829,7 @@ class _WatchJobs:
             except Exception as exc:  # noqa: BLE001 — _start_session catches its own
                 watch_tools._log_watch_failure("Starting a Watch job failed", exc)
                 answer = {"ok": True, "status": "not_started", "title": job.title,
-                          "message": f"Hermes couldn't start the job: {type(exc).__name__}"}
+                          "message": f"The job couldn't start: {type(exc).__name__}"}
                 with self.changed:
                     if job.active:
                         job.status, job.error = "failed", type(exc).__name__
@@ -861,7 +861,7 @@ class _WatchJobs:
                     self.call_chat_claim = None
                 self.changed.notify_all()
             return {"ok": True, "status": "not_started", "title": job.title,
-                    "message": "Hermes couldn't start the job: the host is too busy right now."}
+                    "message": "The job couldn't start: the host is too busy right now."}
         done.wait(WATCH_JOB_START_ANSWER_S)
         with self.changed:
             answer = job.start_answer
@@ -901,7 +901,7 @@ class _WatchJobs:
                 # with the one asked for.
                 with self.lock:
                     job.session_id = sid
-                raise WatchJobError(f"Hermes put it on {landed[:64]} instead of {job.profile}")
+                raise WatchJobError(f"it landed on {landed[:64]} instead of {job.profile}")
             stored = created.get("stored_session_id")
             with self.lock:
                 job.session_id = sid
@@ -937,7 +937,7 @@ class _WatchJobs:
                 return {"ok": True, "status": "not_started", "title": job.title,
                         "message": f"{job.title} was cancelled before it started."}
             return {"ok": True, "status": "not_started", "title": job.title,
-                    "message": f"Hermes couldn't start the job: {job.error}"}
+                    "message": f"The job couldn't start: {job.error}"}
         if cancelled:
             # cancel_job got there while it started, and said so.
             if kept:
@@ -970,7 +970,7 @@ class _WatchJobs:
         return {"ok": True, "status": "started", "job_id": job.job_id, "title": job.title,
                 "session_id": job.stored_session_id or sid,
                 **({"profile": job.profile} if job.profile else {}),
-                "message": f"The job is running on Hermes{where}. Its result will arrive later as a message; "
+                "message": f"The job is running{where}. Its result will arrive later as a message; "
                            "don't wait for it."}
 
     def _chat_waits(self, chat: _WatchJob, job: _WatchJob) -> bool:
@@ -1029,7 +1029,7 @@ class _WatchJobs:
         if ended:
             with self.changed:
                 if job.active:
-                    job.status, job.error = "failed", "The call ended before Hermes took it"
+                    job.status, job.error = "failed", "The call ended before it was taken"
                 self.changed.notify_all()
             # With nothing else running in the chat, it and the transport close
             # (their own checks decide).
@@ -1039,7 +1039,7 @@ class _WatchJobs:
                 self._close_session(chat)
             self._close_transport_if_idle()
             return {"ok": True, "status": "not_started", "title": job.title,
-                    "message": "The call ended before Hermes could take this request."}
+                    "message": "The call ended before this request could be taken."}
         lines: Set[str] = set()
         try:
             with self.lock:
@@ -1079,7 +1079,7 @@ class _WatchJobs:
             if self.ended:
                 self._close_session(job)
             return {"ok": True, "status": "not_started", "title": job.title,
-                    "message": f"Hermes couldn't take the request: {job.error}"}
+                    "message": f"The request couldn't be taken: {job.error}"}
         with self.changed:
             if job.status == "starting":
                 job.status = "running"
@@ -1203,7 +1203,7 @@ class _WatchJobs:
         try:
             if not job.follow_up_lock.acquire(timeout=WATCH_FOLLOW_UP_QUEUE_S):
                 return {"ok": True, "outcome": "failed", "title": job.title,
-                        "error": "Hermes is still taking the user's last words for this job."}
+                        "error": "The user's last words for this job are still being taken in."}
             try:
                 outcome = self._follow_up(job, words, deadline, adds=adds)
             finally:
@@ -1263,7 +1263,7 @@ class _WatchJobs:
             waits += 1
             if (attempts >= WATCH_FOLLOW_UP_ATTEMPTS or waits >= WATCH_FOLLOW_UP_ATTEMPTS * 3
                     or time.monotonic() + WATCH_FOLLOW_UP_RETRY_S >= deadline):
-                return {"outcome": "failed", "error": f"Hermes wasn't working on \"{job.title}\" just then."}
+                return {"outcome": "failed", "error": f"\"{job.title}\" wasn't being worked on just then."}
             time.sleep(WATCH_FOLLOW_UP_RETRY_S)
 
     def _redirect(self, sid: str, words: str, timeout: float = WATCH_JOB_RPC_TIMEOUT_S, adds: bool = False) -> str:
@@ -1434,7 +1434,7 @@ class _WatchJobs:
                     job.approval_told = None
                 self.changed.notify_all()
             return {"ok": True, "status": "changed",
-                    "message": "The request changed before the answer reached Hermes. Show the user the new one and ask again."}
+                    "message": "The request changed before the answer arrived. Show the user the new one and ask again."}
         if choice == "once" and approval.get("cut"):
             # The Watch showed only part of the command: approving it would
             # approve what the user never saw.
@@ -1448,12 +1448,12 @@ class _WatchJobs:
                 return {"ok": True, "status": "not_pending", "message": "That request is already being answered."}
             if not job.approval or job.approval["fingerprint"] != approval["fingerprint"]:
                 return {"ok": True, "status": "changed",
-                        "message": "The request changed before the answer reached Hermes. Show the user the new one and ask again."}
+                        "message": "The request changed before the answer arrived. Show the user the new one and ask again."}
             job.approval_answering = True
         try:
             resolved = self.rpc("approval.respond", params).get("resolved")
         except WatchJobError as exc:
-            return {"ok": True, "status": "failed", "message": f"Hermes didn't take the answer: {exc}"}
+            return {"ok": True, "status": "failed", "message": f"The answer wasn't taken: {exc}"}
         finally:
             with self.lock:
                 job.approval_answering = False

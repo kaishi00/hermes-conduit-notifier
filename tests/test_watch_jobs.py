@@ -237,7 +237,7 @@ def test_a_job_is_an_ordinary_hermes_chat_on_the_grants_profile_filed_as_a_voice
     answer = start(grant, "Quick: summarise   today's\nbuild failures")
     assert answer == {"ok": True, "status": "started", "job_id": "watch-1", "title": "summarise today's build failures",
                       "session_id": "st-1",
-                      "message": "The job is running on Hermes. Its result will arrive later as a message; don't wait for it."}
+                      "message": "The job is running. Its result will arrive later as a message; don't wait for it."}
     [create] = server.methods("session.create")
     assert create == {"cols": 96, "source": "desktop", "title": "summarise today's build failures", "model": "gpt-5.5",
                       "profile": "coder"}
@@ -339,7 +339,7 @@ def test_a_job_for_a_listed_profile_runs_there_on_its_own_model(tags, monkeypatc
     server = grant.jobs.server
     answer = api.watch_jobs.run_watch_job_call(grant, "start_job", {"instructions": "check the router", "profile": "fam"})
     assert answer["status"] == "started" and answer["profile"] == "Fam"
-    assert answer["message"].startswith("The job is running on Hermes on Fam.")
+    assert answer["message"].startswith("The job is running on Fam.")
     [create] = server.methods("session.create")
     assert create == {"cols": 96, "source": "desktop", "title": "check the router", "profile": "Fam"}
     assert scoped == ["Fam"]
@@ -384,7 +384,7 @@ def test_a_job_hermes_lands_on_another_profile_is_refused_and_closed():
     grant.jobs.profiles = ("Fam",)
     answer = api.watch_jobs.run_watch_job_call(grant, "start_job", {"instructions": "do it", "profile": "Fam"})
     assert answer["status"] == "not_started"
-    assert answer["message"] == "Hermes couldn't start the job: Hermes put it on default instead of Fam"
+    assert answer["message"] == "The job couldn't start: it landed on default instead of Fam"
     assert server.methods("prompt.submit") == []
     assert server.methods("session.close") == [{"session_id": "rt-1"}]
 
@@ -676,7 +676,7 @@ def test_a_job_hermes_refuses_to_start_is_reported_and_its_session_closed():
     server.fail["prompt.submit"] = "model not configured"
     answer = start(grant)
     assert answer == {"ok": True, "status": "not_started", "title": "Check the build logs",
-                      "message": "Hermes couldn't start the job: model not configured"}
+                      "message": "The job couldn't start: model not configured"}
     assert server.methods("session.close") == [{"session_id": "rt-1"}]
     # Told in the answer: no news later.
     assert news(grant)["news"] == []
@@ -901,7 +901,7 @@ def test_a_start_that_breaks_unexpectedly_says_why(monkeypatch):
 
     monkeypatch.setattr(grant.jobs, "_start_session", broken)
     answer = start(grant)
-    assert (answer["status"], answer["message"]) == ("not_started", "Hermes couldn't start the job: RuntimeError")
+    assert (answer["status"], answer["message"]) == ("not_started", "The job couldn't start: RuntimeError")
 
 
 # --- Approvals -------------------------------------------------------------------
@@ -1415,7 +1415,7 @@ def test_a_start_with_no_thread_to_spare_never_was(monkeypatch):
 
     monkeypatch.setattr(api.watch_jobs.threading, "Thread", NoThreads)
     answer = start(grant)
-    assert (answer["status"], answer["message"]) == ("not_started", "Hermes couldn't start the job: the host is "
+    assert (answer["status"], answer["message"]) == ("not_started", "The job couldn't start: the host is "
                                                                       "too busy right now.")
     assert (grant.jobs.jobs, grant.jobs.started) == ({}, 0)
     assert news(grant)["running"] == 0
@@ -1538,7 +1538,7 @@ def test_words_for_a_job_hermes_isnt_working_on_are_tried_a_few_times(no_retry_w
     grant, server = running_job()
     server.results["session.redirect"] = {"status": "idle"}
     assert follow_up(grant) == {"ok": True, "title": "Check the build logs", "outcome": "failed",
-                                "error": "Hermes wasn't working on \"Check the build logs\" just then."}
+                                "error": "\"Check the build logs\" wasn't being worked on just then."}
     assert len(server.methods("session.redirect")) == api.watch_jobs.WATCH_FOLLOW_UP_ATTEMPTS
     assert grant.jobs.jobs["watch-1"].follow_up is None
 
@@ -1893,6 +1893,44 @@ def test_a_blank_line_inside_a_speakers_words_does_not_end_the_block():
     assert again == "and rebuild\n\nand rebuild it after", "every line sent: the block goes, the follow-up stays"
     spaced, _ = trim("and rebuild" + WATCH_CONTEXT + "User: understood, clear the cache first  \n", lines)
     assert spaced == "and rebuild", "a line's key ends at its words"
+
+
+def test_no_answer_the_call_model_reads_names_hermes():
+    # Issue 1248: the call's voice speaks as the bot's persona, so a job answer that says "Hermes is working on
+    # this" gives one call two names. Every answer string of the job path is neutral; Hermes' own error
+    # texts (WatchJobError) are the software's and aren't answers. The answers are the answer dicts' texts,
+    # what a job's error or result is set to (a news item's error), and list()'s status lines (its summary).
+    import ast
+    import pathlib
+    tree = ast.parse(pathlib.Path(api.watch_jobs.__file__).read_text(encoding="utf-8"))
+    said, set_on_job, status_lines = [], [], []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values):
+                if isinstance(key, ast.Constant) and key.value in ("message", "error", "summary", "detail"):
+                    said.append(ast.unparse(value))
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if isinstance(target, ast.Tuple) and isinstance(node.value, ast.Tuple):
+                    pairs = list(zip(target.elts, node.value.elts))
+                else:
+                    pairs = [(target, node.value)]
+                for name, value in pairs:
+                    if isinstance(name, ast.Attribute) and name.attr in ("error", "result"):
+                        set_on_job.append(ast.unparse(value))
+                    elif isinstance(name, ast.Name) and name.id == "lines" and isinstance(value, ast.Dict):
+                        status_lines.extend(ast.unparse(line) for line in value.values)
+    assert said, "the answers were found"
+    assert any("The call ended before it was taken" in text for text in set_on_job), "job.error was read"
+    assert any("is still running" in text for text in status_lines), "list()'s status lines were read"
+    assert [text for text in said + set_on_job + status_lines if "Hermes" in text] == []
+
+
+def test_a_turn_that_ends_in_an_error_with_no_words_says_so_without_a_name():
+    for kind, payload in (("error", {"message": ""}), ("message.complete", {"status": "error", "error": "", "text": ""})):
+        job = api.watch_jobs._WatchJob("watch-9", "Check the build logs")
+        api.watch_jobs._WatchJobs._settle(job, kind, payload)
+        assert (job.status, job.error) == ("failed", "the turn ended with an error")
 
 
 def test_a_calls_later_ordinary_requests_run_in_the_chat_its_first_one_made():

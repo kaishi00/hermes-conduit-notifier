@@ -19,6 +19,12 @@ checks it). The format is fixed, because Conduit reads it:
 
 - A call started from a long chat can run its requests in a side chat, so the chat summarising itself no longer pauses the call. When the call ends, the chat gets a short recap of what was said on it. Needs an updated Conduit.
 
+## 0.222.11 (2026-12-03)
+
+### Fixes
+
+- On an Apple Watch call whose jobs run on your host, what the call's voice is told about a job that can't start, fails or misses the call no longer names Hermes (such as "Hermes couldn't start the job"), so a call that speaks as your bot's persona doesn't switch to another name halfway through.
+
 ## 0.222.10 (2026-12-03)
 
 ### Fixes
