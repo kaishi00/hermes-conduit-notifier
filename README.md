@@ -2935,7 +2935,8 @@ It's kept as one of Pulse's reminders, said outright: at the time you gave,
 Pulse reads the chat you asked in and brings it up (a turn in the Pulse chat,
 its push and its card) unless that chat shows it done or called off. It never
 waits for one of the day's reminder slots, and goes at the time you gave
-whatever the hours say. It needs Pulse with its memory and follow-ups on.
+whatever the night and busy hours say (a quiet day or vacation still holds
+its push for the brief, as for every reminder). It needs Pulse with its memory and follow-ups on.
 Settings > Pulse > What Pulse remembers lists it, and Forget takes it back. A
 chat in another profile adds it to the one Pulse on the host.
 
