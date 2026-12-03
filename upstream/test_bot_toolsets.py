@@ -26,6 +26,8 @@ import importlib.util, json, sys
 from tui_gateway import server
 from tools.toolsets import _get_platform_tools
 from hermes_cli.config import load_config
+from hermes_cli import tools_config
+from hermes_cli.tools_config import _get_effective_configurable_toolsets, _toolset_allowed_for_platform
 
 if sys.argv[1] == "plugin":
     spec = importlib.util.spec_from_file_location("conduit_plugin_api_toolsets", sys.argv[3])
@@ -37,9 +39,12 @@ else:
 answer = server._methods["profiles.describe"]("1", {"name": "default"})
 rows = answer["result"]["toolsets"]
 runtime = sorted(_get_platform_tools(load_config(), "cli", include_default_mcp_servers=False))
+configurable = sorted(name for name, _, _ in _get_effective_configurable_toolsets()
+                      if _toolset_allowed_for_platform(name, "cli"))
 open(sys.argv[2], "w").write(json.dumps({
     "installed": installed, "pinned": answer["result"].get("toolsets_pinned"),
-    "on": sorted(r["name"] for r in rows if r.get("enabled")), "names": [r["name"] for r in rows], "runtime": runtime}))
+    "on": sorted(r["name"] for r in rows if r.get("enabled")), "names": [r["name"] for r in rows], "runtime": runtime,
+    "configurable": configurable, "config_only": sorted(getattr(tools_config, "_CONFIG_ONLY_TOOLSETS", ()) or ())}))
 """
 
 
@@ -72,5 +77,8 @@ def test_the_plugin_describes_what_the_runtime_gives(tmp_path: Any) -> None:
     assert found["installed"] is True
     assert "connections" in found["on"] and len(found["on"]) > 1
     assert found["on"] == _shown_runtime(found)
+    # Every configurable toolset the runtime gives is listed and on, one Hermes hid included.
+    expected = sorted(set(found["runtime"]) & set(found["configurable"]) - set(found["config_only"]))
+    assert set(expected) <= set(found["on"]), sorted(set(expected) - set(found["on"]))
     # Each toolset once.
     assert len(found["names"]) == len(set(found["names"]))

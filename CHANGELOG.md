@@ -19,6 +19,12 @@ checks it). The format is fixed, because Conduit reads it:
 
 - A call started from a long chat can run its requests in a side chat, so the chat summarising itself no longer pauses the call. When the call ends, the chat gets a short recap of what was said on it. Needs an updated Conduit.
 
+## 0.222.10 (2026-12-03)
+
+### Fixes
+
+- Turning the plugin off and on, or Hermes reloading its plugins, no longer leaves the old copy in memory each time. A Hermes that reloaded plugins often grew by gigabytes over a few days and could stall for minutes.
+
 ## 0.222.9 (2026-12-02)
 
 ### Fixes

@@ -7246,6 +7246,12 @@ def stop() -> None:
     """The plugin unloads: batched wakes are dropped with their timers
     rather than sent through a plugin on its way out. The Bot Chat's next
     turn still hears of the work, from the digest."""
+    # An unloaded copy isn't the bot's any more (copy_for), and its entry
+    # would keep this load's modules alive after Hermes drops them (#1262).
+    if _pinned_home is not None:
+        copies = _copies()
+        if getattr(copies.get(str(_pinned_home)), "__dict__", None) is globals():
+            del copies[str(_pinned_home)]
     with _wait_lock:
         _wait_unpushed.clear()
         _wait_tokens.clear()
