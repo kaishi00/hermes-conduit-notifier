@@ -194,6 +194,10 @@ ON_SCREEN_WINDOW_S = 60.0
 ON_SCREEN_MAX_BODY_BYTES = 4096
 _on_screen_limiter = core._MintLimiter(ON_SCREEN_LIMIT, ON_SCREEN_WINDOW_S,
                                   message="Too many on-screen reports; try again shortly")
+# Conduit for desktop's in-use reports, in a bucket of their own so a
+# throttled one is told about its own reports.
+_in_use_limiter = core._MintLimiter(ON_SCREEN_LIMIT, ON_SCREEN_WINDOW_S,
+                                    message="Too many computer-in-use reports; try again shortly")
 _chat_on_screen_module: Any = None
 _chat_on_screen_lock = threading.Lock()
 
@@ -220,6 +224,34 @@ def set_chat_on_screen(body: Any) -> Dict[str, Any]:
     except ValueError as exc:
         raise core.TokenError(400, str(exc))
     return {"on_screen": module.hold(_cron_home(), device, session_ids, hold_s)}
+
+
+def set_computer_in_use(body: Any) -> Dict[str, Any]:
+    module = _chat_on_screen()
+    try:
+        device, hold_s = module.parse_in_use(body)
+    except ValueError as exc:
+        raise core.TokenError(400, str(exc))
+    return {"in_use": module.mark_in_use(_cron_home(), device, hold_s)}
+
+
+@router.put("/notifications/computer-in-use")
+async def put_computer_in_use(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
+    """Conduit for desktop is in use on this computer: no reply push goes to
+    the phone meanwhile, as the computer notifies (hermes-conduit#3607)."""
+    response.headers["Cache-Control"] = "no-store"
+    no_store = {"Cache-Control": "no-store"}
+    try:
+        body = await core._read_json_body(request, ON_SCREEN_MAX_BODY_BYTES)
+        return {"ok": True, **(await core._run_scoped(
+            profile, core._limited(_in_use_limiter, profile, lambda: set_computer_in_use(body))))}
+    except core.TokenError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc), headers=no_store)
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **no_store}
+        raise
+    except Exception as exc:
+        raise core._unexpected("computer-in-use", exc, feature="Reply notifications")
 
 
 @router.put("/notifications/on-screen")

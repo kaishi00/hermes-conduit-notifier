@@ -13,11 +13,17 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.223.0 (2026-12-03)
+## 0.224.0 (2026-12-03)
 
 ### New and improved
 
 - A call started from a long chat can run its requests in a side chat, so the chat summarising itself no longer pauses the call. When the call ends, the chat gets a short recap of what was said on it. Needs an updated Conduit.
+
+## 0.223.0 (2026-12-03)
+
+### New and improved
+
+- While you're using Conduit on your computer, your iPhone and Apple Watch no longer buzz for replies too: the computer shows them. Approvals, questions, failed turns, Pulse and scheduled jobs still reach the phone. Needs the next Conduit for desktop.
 
 ## 0.222.11 (2026-12-03)
 
