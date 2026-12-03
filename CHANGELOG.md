@@ -13,11 +13,23 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.222.8 (2026-12-02)
+## 0.222.10 (2026-12-02)
 
 ### Fixes
 
 - On an Apple Watch call whose jobs run on your host, what the call's voice is told about a job that can't start, fails or misses the call no longer names Hermes (such as "Hermes couldn't start the job"), so a call that speaks as your bot's persona doesn't switch to another name halfway through.
+
+## 0.222.9 (2026-12-02)
+
+### Fixes
+
+- A bot's Tools page showed only the toolsets its profile names, so one set to the standard bundle plus one more read as one tool on, and saving there could drop the rest. It now shows every toolset the bot really has.
+
+## 0.222.8 (2026-12-02)
+
+### New and improved
+
+- A bot controlling your computer types and presses keys without bringing its window to the front, so you can keep working in another window. Each step now tells the bot whether it landed, and the bot brings the window forward only when it has to.
 
 ## 0.222.7 (2026-12-02)
 
