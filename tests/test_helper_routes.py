@@ -98,3 +98,29 @@ def test_a_hermes_that_knows_grok_47_is_left_alone(routes):
     before = routes.metadata._GROK_EFFORT_CAPABLE_PREFIXES
     routes.install()
     assert routes.metadata._GROK_EFFORT_CAPABLE_PREFIXES == before
+
+
+def test_a_route_that_cant_be_read_leaves_hermes_call_alone(routes):
+    assert routes.install()
+
+    def unreadable():
+        raise OSError("config.yaml unreadable")
+
+    routes.client._read_main_base_url = unreadable
+    routes.client._try_main_agent_model_fallback("xai", task="compression")
+    assert routes.asked[-1]["explicit_base_url"] is None and routes.asked[-1]["main_runtime"] is None
+
+
+def test_grok_47_stays_until_the_last_load_that_wants_it_unloads(routes):
+    """Each profile's load has its own module state: the first to unload
+    doesn't take grok-4.7 away from the others."""
+    spec = importlib.util.spec_from_file_location("conduit_push_helper_routes_test_b", ROOT / "helper_routes.py")
+    other = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(other)
+    own = routes.metadata._GROK_EFFORT_CAPABLE_PREFIXES
+    assert routes.install() and other.install()
+    routes.uninstall()
+    assert "grok-4.7" in routes.metadata._GROK_EFFORT_CAPABLE_PREFIXES
+    other.uninstall()
+    assert routes.metadata._GROK_EFFORT_CAPABLE_PREFIXES == own
+    assert other.GROK_HOLDER not in sys.modules

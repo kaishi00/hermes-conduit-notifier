@@ -27,7 +27,9 @@ import contextvars
 import functools
 import importlib
 import logging
+import sys
 import threading
+import types
 from typing import Any, Callable
 
 try:
@@ -51,22 +53,30 @@ GROK_47 = "grok-4.7"
 _GUARD_FLAG = "__conduit_helper_routes__"
 # Every load's guard on duty (on_duty, notifier#1196).
 ON_DUTY = "conduit_push_helper_routes_guards"
+# Which loads still want grok-4.7 on Hermes' list, shared by every load in the
+# process (each profile's load has its own module state): the list goes back
+# as Hermes had it only when the last of them unloads.
+GROK_HOLDER = "conduit_push_helper_routes_grok"
 
 _in_fallback: contextvars.ContextVar[bool] = contextvars.ContextVar("conduit_main_fallback", default=False)
 _lock = threading.Lock()
 _installed: list[tuple[Any, str, Any, Any]] = []
-_grok: list[tuple[Any, Any]] = []
+_grok: list[Any] = []
 
 
 def _main_route(client: Any) -> dict[str, Any]:
     """What a bare "custom" call needs to reach the chat's own endpoint:
     the live runtime when it names a base URL, else config.yaml's."""
-    runtime = getattr(client, "_RUNTIME_MAIN_CONTEXT", None)
-    runtime = runtime.get() if runtime is not None else None
-    if isinstance(runtime, dict) and str(runtime.get("base_url") or "").strip():
-        return {"main_runtime": runtime}
-    read = getattr(client, "_read_main_base_url", None)
-    base_url = read() if callable(read) else ""
+    try:
+        runtime = getattr(client, "_RUNTIME_MAIN_CONTEXT", None)
+        runtime = runtime.get(None) if runtime is not None else None
+        if isinstance(runtime, dict) and str(runtime.get("base_url") or "").strip():
+            return {"main_runtime": runtime}
+        read = getattr(client, "_read_main_base_url", None)
+        base_url = read() if callable(read) else ""
+    except Exception:  # noqa: BLE001 - an unreadable route leaves Hermes' own call alone
+        logger.debug("conduit_push: couldn't read the chat's own route", exc_info=True)
+        return {}
     return {"explicit_base_url": base_url} if str(base_url or "").strip() else {}
 
 
@@ -114,13 +124,21 @@ def _add_grok_47() -> bool:
         metadata = importlib.import_module(METADATA)
     except Exception:  # noqa: BLE001 - not in Hermes' process
         return False
+    holder = sys.modules.get(GROK_HOLDER)
+    if holder is not None and getattr(holder, "metadata", None) is metadata and holder.loads:
+        holder.loads.add(id(_grok))  # another load put it on: this one wants it too
+        _grok.append(holder)
+        return True
     prefixes = getattr(metadata, GROK_PREFIXES, None)
     if not isinstance(prefixes, tuple):
         return False
     if any(GROK_47.startswith(prefix) for prefix in prefixes):
         return False  # this Hermes knows it already
+    holder = types.ModuleType(GROK_HOLDER)
+    holder.metadata, holder.before, holder.loads = metadata, prefixes, {id(_grok)}
+    sys.modules[GROK_HOLDER] = holder
     setattr(metadata, GROK_PREFIXES, prefixes + (GROK_47,))
-    _grok.append((metadata, prefixes))
+    _grok.append(holder)
     return True
 
 
@@ -138,18 +156,23 @@ def install() -> bool:
             return grok
         if not callable(getattr(client, FALLBACK, None)):
             return grok
-        routed = _wrap(client, FALLBACK, _fallback_guard) and _wrap(
-            client, RESOLVE, lambda own: _resolve_guard(client, own))
-        return routed or grok
+        if _wrap(client, FALLBACK, _fallback_guard):
+            _wrap(client, RESOLVE, lambda own: _resolve_guard(client, own))
+        return bool(_installed or _grok)
 
 
 def uninstall() -> None:
     """Takes this load's guards off duty (the plugin unloads): another load's
-    take over, else Hermes' own go back (on_duty); Grok's list as it was."""
+    take over, else Hermes' own go back (on_duty); Grok's list as it was
+    once no load wants grok-4.7 on it."""
     with _lock:
         while _installed:
             module, name, own, guard = _installed.pop()
             on_duty.hand_back(ON_DUTY, module, name, own, guard)
         while _grok:
-            metadata, prefixes = _grok.pop()
-            setattr(metadata, GROK_PREFIXES, prefixes)
+            holder = _grok.pop()
+            holder.loads.discard(id(_grok))
+            if not holder.loads:
+                setattr(holder.metadata, GROK_PREFIXES, holder.before)
+                if sys.modules.get(GROK_HOLDER) is holder:
+                    del sys.modules[GROK_HOLDER]
