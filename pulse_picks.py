@@ -319,6 +319,53 @@ def off_calendar(actions: Any) -> list:
         if isinstance(actions, list) else []
 
 
+# A meeting's join link in a calendar entry's link, place or notes: Teams,
+# Zoom, Google Meet, Webex (Eric, 2026-12-03: a meeting card's Do it had
+# nothing to do; Join does).
+_MEETING_LINK = re.compile(
+    r"https://(?:[\w-]+\.)?(?:teams\.microsoft\.com/l/meetup-join/|teams\.live\.com/meet/|zoom\.us/[jw]/|"
+    r"meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}|[\w-]+\.webex\.com/(?:meet|join|[\w.-]+/j\.php))[^\s\"'<>]*",
+    re.IGNORECASE)
+JOIN = "Join"
+
+
+def calendar_event_id(subject: Any) -> str:
+    """The entry id in a card's "event:<id>:<day>" subject, "" for another."""
+    text = str(subject or "")
+    if not text.startswith(CALENDAR_CARD_SUBJECT):
+        return ""
+    rest = text[len(CALENDAR_CARD_SUBJECT):]
+    head, _, day = rest.rpartition(":")
+    return head if head and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) else rest
+
+
+def meeting_link(event: Optional[Mapping[str, Any]]) -> str:
+    """The first join link in a calendar entry, "" when it has none."""
+    if not event:
+        return ""
+    for key in ("url", "location", "notes"):
+        found = _MEETING_LINK.search(str(event.get(key) or ""))
+        if found:
+            return _url(found.group(0).rstrip(".,;)>]"))
+    return ""
+
+
+def calendar_look(shown: dict, event: Optional[Mapping[str, Any]]) -> dict:
+    """A calendar entry's card as the feed shows it (Eric, 2026-12-03:
+    calendar cards are reminders). With no named step (an ask), it's
+    "reminder": the apps offer no Do it, only Done and Not now, since
+    there's nothing to do but go; with a join link and room for a button,
+    Join opens it."""
+    actions = list(shown.get("actions") or [])
+    if not any(action.get("does") == ASK for action in actions if isinstance(action, Mapping)):
+        shown = {**shown, "reminder": True}
+    link = meeting_link(event)
+    if (link and len(actions) < MAX_ACTIONS
+            and not any(isinstance(action, Mapping) and action.get("does") == OPEN for action in actions)):
+        shown = {**shown, "actions": actions + [{"label": JOIN, "does": OPEN, "url": link}]}
+    return shown
+
+
 JOB_SUBJECT = "job:"
 FAILING_STATES = ("warn", "fail")
 

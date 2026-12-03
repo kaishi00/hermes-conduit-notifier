@@ -4399,6 +4399,15 @@ Limits: 4 devices per profile, 5,000 items and 4 MiB per batch, 50 alarms,
 50 Shortcuts and 200 contacts per device, 120 uploads and 60 exchanges a minute per profile,
 64 KiB per exchange.
 
+## Calendar cards are reminders (plugin 0.226.0+)
+
+A Pulse card about a calendar entry (its `subject` is `event:<id>:<day>`) is
+a reminder: unless its pick names a step (an `ask` button such as "Check
+statement"), its `look` on `GET /pulse/feed?looks=1` has `"reminder": true`
+and Conduit offers Done and Not now but no Do it. When the entry's link,
+place or notes hold a Teams, Zoom, Google Meet or Webex join link, the look
+gets an `open` button labelled Join with that link.
+
 ## Pulse says when its turns fail (plugin 0.225.0+)
 
 Pulse's reports, briefs, follow-ups and delivery checks are turns in its
