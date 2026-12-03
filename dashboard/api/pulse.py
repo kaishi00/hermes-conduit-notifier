@@ -134,6 +134,19 @@ async def get_pulse_followups(response: Response) -> Dict[str, Any]:
                               reads_only=True)
 
 
+@router.post("/pulse/asks")
+async def post_pulse_ask(request: Request, response: Response) -> Dict[str, Any]:
+    """{"what": text, "when": "YYYY-MM-DD" | "YYYY-MM-DDTHH:MM" in Pulse's zone, or "at": epoch seconds,
+    or neither for tomorrow morning}: something the user asks Pulse to bring up later (Conduit's + on the Pulse screen; the
+    conduit_pulse_add tool does the same from a chat). Answers {"item": {"id", "text", "due", "due_at",
+    "at"}}, ``at`` when it comes up; 409 ``past``, ``too_far``, ``pulse_off`` or ``reminders_off``."""
+    response.headers["Cache-Control"] = "no-store"
+    body = await core._read_json_body(request, PULSE_MAX_BODY_BYTES)
+    body = body if isinstance(body, dict) else {}
+    return await _pulse_route("ask", lambda control, store, home: {"item": control.ask(
+        store, home, body.get("what"), body.get("when"), body.get("at"))}, reads_only=True)
+
+
 @router.post("/pulse/memory/forget")
 async def post_pulse_forget(request: Request, response: Response) -> Dict[str, Any]:
     """{"id": n}: closes one remembered item; {"forgotten": false} if it wasn't open."""

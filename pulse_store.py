@@ -575,7 +575,10 @@ _ADDED_COLUMNS = (("cards", "topic", "TEXT NOT NULL DEFAULT ''"), ("cards", "bri
                   ("card_acts", "chat_profile", "TEXT"), ("card_acts", "chat_id", "TEXT NOT NULL DEFAULT ''"),
                   # Do it opened a new chat in place of the card's own (issue 3827): the act
                   # check finds it by its subject and reads the card's chat with the others.
-                  ("card_acts", "new_chat", "INTEGER NOT NULL DEFAULT 0"))
+                  ("card_acts", "new_chat", "INTEGER NOT NULL DEFAULT 0"),
+                  # Something the user asked Pulse to bring up (pulse_asks): where they
+                  # asked, "chat" or "screen"; "" for what memory found.
+                  ("items", "asked", "TEXT NOT NULL DEFAULT ''"))
 # What report cards said for Why? before a candidate's reason did (an item's card,
 # never shown; a whole report's card), and the setting that says a store has
 # cleared them.
@@ -1444,6 +1447,27 @@ class PulseStore:
 
     # Follow-ups -------------------------------------------------------------
 
+    def add_asked_item(self, item: dict[str, Any], *, next_check_at: float, now: float) -> int:
+        """Something the user asked Pulse to bring up (pulse_asks): an open
+        commitment, said outright, with its check at ``next_check_at``, in
+        one transaction so no schedule run sees it without one. Its id."""
+        row = {"every_year": "", "occasion": "", "from_inbox": "", "sender": "", "place_words": "", "place_on": "",
+               "explicit": 1, "recorded_at": now, "valid_from": item["mentioned_at"], **item}
+        columns = ITEM_COLUMNS + ("asked",)
+        with _lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                item_id = int(conn.execute(
+                    f"INSERT INTO items({', '.join(columns)}) VALUES({','.join('?' * len(columns))})",
+                    tuple(row[column] for column in columns)).lastrowid)
+                conn.execute("INSERT INTO followups(item_id, next_check_at, decision, created_at, updated_at) "
+                             "VALUES(?,?,'',?,?)", (item_id, next_check_at, now, now))
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+        return item_id
+
     def add_followup(self, item_id: int, *, next_check_at: float, now: float, decision: str = "") -> None:
         """A check schedule for an item that has none yet."""
         with _lock, self._connect() as conn:
@@ -1476,10 +1500,12 @@ class PulseStore:
                                  "WHERE item_id=?", (now, row["item_id"]))
 
     def sooner_followups(self, factor: float, now: float) -> None:
-        """Brings every waiting check closer by ``factor`` (never before now)."""
+        """Brings every waiting check closer by ``factor`` (never before now).
+        One the user asked Pulse to bring up (pulse_asks) keeps its time."""
         with _lock, self._connect() as conn:
             conn.execute("UPDATE followups SET next_check_at = ? + (next_check_at - ?) * ?, updated_at=? "
-                         "WHERE next_check_at > ? AND decision IN ('', 'wait', 'check failed')",
+                         "WHERE next_check_at > ? AND decision IN ('', 'wait', 'check failed') "
+                         "AND item_id NOT IN (SELECT id FROM items WHERE asked != '')",
                          (now, now, factor, now, now))
 
     def followup(self, item_id: int) -> Optional[dict]:

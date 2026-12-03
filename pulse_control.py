@@ -435,12 +435,27 @@ def items(pulse_store: Any, kind: str = "", home: Any = None) -> list[dict[str, 
              "explicit": bool(item["explicit"]), "due": item["due"], "due_at": item["due_at"],
              "mentioned_at": item["mentioned_at"], "profile": item["profile"], "chat_id": item["chat_id"],
              "every_year": item["every_year"], "occasion": item["occasion"],
-             "from_inbox": bool(item["from_inbox"]), "sender": item["sender"],
+             "from_inbox": bool(item["from_inbox"]), "sender": item["sender"], "asked": item.get("asked") or "",
              "logged_at": item["valid_from"] if item["from_inbox"] else None,
              "place": {"words": item["place_words"], "on": item["place_on"] or "arrive",
                        "saved": pulse_places.place_for(item["place_words"], saved)}
              if pulse_followup.waits_for_place(item) else None}
             for item in found]
+
+
+def ask(pulse_store: Any, home: Any, what: Any, when: Any = None, at: Any = None) -> dict[str, Any]:
+    """Something the user asks Pulse to bring up later, from the Pulse
+    screen (pulse_asks.add): {"id", "text", "due", "due_at", "at"}. ``when``
+    is in Pulse's zone; ``at`` (epoch seconds) is a moment, over ``when``; Refused ``invalid`` (``field``), ``past``,
+    ``too_far``, ``pulse_off`` or ``reminders_off``."""
+    from . import pulse_asks
+
+    try:
+        item = pulse_asks.add(pulse_store, Path(home), what=what, when=when if at is None else at,
+                              source=pulse_asks.SCREEN)
+    except pulse_asks.Refused as refused:
+        raise Refused(refused.code, **refused.data) from None
+    return {key: item[key] for key in ("id", "text", "due", "due_at", "at")}
 
 
 def followups(pulse_store: Any, limit: int = ITEMS) -> list[dict[str, Any]]:
