@@ -1754,10 +1754,12 @@ def _probe_due(pulse_store: store.PulseStore, now: float) -> bool:
     return last is None or now - last >= max(interval, 600.0)
 
 
-# Turns in a row that failed or were refused, with none delivered since, before
+# Turns in a row that failed, were refused or never admitted, with none delivered after, before
 # Pulse says it isn't getting through (``turn_trouble``). One report and its two
 # retries make three.
 TROUBLE_AFTER = 3
+# The most counted: past it the line says "100 or more".
+TROUBLE_COUNTED = 100
 
 
 def turn_trouble(pulse_store: store.PulseStore, zone: Any) -> Optional[dict[str, Any]]:
@@ -1766,15 +1768,16 @@ def turn_trouble(pulse_store: store.PulseStore, zone: Any) -> Optional[dict[str,
     for Settings > Pulse, the Pulse screen and `pulse status`; None while
     they get through. On Eric's host every turn failed for three days and
     nothing said so: no reports, no briefs, no warning (2026-12-03)."""
-    streak = pulse_store.failing_streak()
+    streak = pulse_store.failing_streak(TROUBLE_COUNTED)
     if len(streak) < TROUBLE_AFTER:
         return None
-    since = float(streak[-1]["created_at"])
+    since = min(float(row["created_at"]) for row in streak)
     detail = " ".join(str(streak[0].get("detail") or "").split())[:160]
     when = datetime.fromtimestamp(since, zone).strftime("%a %d %b %H:%M")
-    line = (f"Pulse's last {len(streak)} turns didn't get through, since {when}"
+    count = f"{len(streak)} or more" if len(streak) >= TROUBLE_COUNTED else str(len(streak))
+    line = (f"Pulse's last {count} turns didn't get through, since {when}"
             + (f" ({detail.rstrip('.')})" if detail else "")
-            + ". Reports and briefs aren't arriving; Hermes' log says why, often its compression or Pulse's model.")
+            + ". Pulse's messages aren't arriving; Hermes' log says why, often its compression or Pulse's model.")
     return {"failed": len(streak), "since": since, "detail": detail, "line": line}
 
 

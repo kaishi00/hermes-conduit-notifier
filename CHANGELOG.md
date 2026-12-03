@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.225.1 (2026-12-03)
+
+### Fixes
+
+- Pulse's failing-turns warning clears as soon as any turn is delivered after the failures, even one that was queued before them, says "Pulse's messages aren't arriving" whatever kind of turn failed, and counts at most 100.
+
 ## 0.225.0 (2026-12-03)
 
 ### New and improved

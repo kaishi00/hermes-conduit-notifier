@@ -212,7 +212,7 @@ def _finish(pulse_store, n, kind, state, detail="", at=None):
     pulse_store.update_attempt(f"{kind}{n}:1", state=state, detail=detail)
     if at is not None:
         with pulse_store._connect() as conn:
-            conn.execute("UPDATE attempts SET created_at=? WHERE attempt_id=?", (at, f"{kind}{n}:1"))
+            conn.execute("UPDATE attempts SET created_at=?, updated_at=? WHERE attempt_id=?", (at, at, f"{kind}{n}:1"))
 
 
 def test_turns_failing_in_a_row_are_said(pulse_store, tmp_path):
@@ -228,7 +228,7 @@ def test_turns_failing_in_a_row_are_said(pulse_store, tmp_path):
     trouble = pulse.turn_trouble(pulse_store, zone)
     assert trouble["failed"] == 3 and trouble["since"] == base
     assert trouble["line"].startswith("Pulse's last 3 turns didn't get through, since Sun 29 Nov 20:23 "
-                                      "(Hermes marked the turn failed). Reports and briefs aren't arriving;")
+                                      "(Hermes marked the turn failed). Pulse's messages aren't arriving;")
     # In flight doesn't break or extend it.
     pulse_store.add_attempt(attempt_id="r9:1", item_id="r9", attempt=1, kind="report", tag="pr9-1", text="t",
                             session_key=SID)
@@ -251,6 +251,27 @@ def test_turns_failing_in_a_row_are_said(pulse_store, tmp_path):
     pulse_store.set("enabled", False)
     assert control.feed(pulse_store, tmp_path)["trouble"] == ""
     assert control.state(pulse_store, tmp_path)["turn_trouble"] is None
+
+
+def test_a_turn_delivered_after_the_failures_clears_them(pulse_store, monkeypatch):
+    """A report that sat queued and was delivered after three failed turns
+    clears them, though it was made before them; past the count it says so."""
+    zone = timezone.utc
+    base = datetime(2026, 11, 29, 20, 0, tzinfo=timezone.utc).timestamp()
+    pulse_store.add_attempt(attempt_id="r1:1", item_id="r1", attempt=1, kind="report", tag="pr1-1", text="t",
+                            session_key=SID)
+    for n in (2, 3, 4):
+        _finish(pulse_store, n, "probe", store.FAILED, at=base + n * 60)
+    assert pulse.turn_trouble(pulse_store, zone)["failed"] == 3
+    pulse_store.update_attempt("r1:1", state=store.DELIVERED)
+    with pulse_store._connect() as conn:
+        conn.execute("UPDATE attempts SET created_at=? WHERE attempt_id='r1:1'", (base,))
+    assert pulse.turn_trouble(pulse_store, zone) is None
+    assert pulse_store.last_delivered_at() > base + 240
+    monkeypatch.setattr(pulse, "TROUBLE_COUNTED", 4)
+    for n in range(5, 10):
+        _finish(pulse_store, n, "probe", store.FAILED, at=time.time() + n)
+    assert pulse.turn_trouble(pulse_store, zone)["line"].startswith("Pulse's last 4 or more turns")
 
 
 def test_a_delivered_turn_puts_the_delivery_check_off(pulse_store):

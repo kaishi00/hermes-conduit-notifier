@@ -4402,11 +4402,11 @@ Limits: 4 devices per profile, 5,000 items and 4 MiB per batch, 50 alarms,
 ## Pulse says when its turns fail (plugin 0.225.0+)
 
 Pulse's reports, briefs, follow-ups and delivery checks are turns in its
-hidden chat. When three or more in a row fail or are refused, with none
-delivered since, Settings > Pulse, the Pulse screen (`trouble` on
+hidden chat. When three or more in a row fail, are refused or are never
+admitted, with none delivered after them, Settings > Pulse, the Pulse screen (`trouble` on
 `GET /pulse/feed`; `turn_trouble` and `home_problem` on `GET /pulse`) and
 `hermes conduit-push pulse status` say how many failed and since when, with
-Hermes' last reason. One delivered turn clears it. Hermes' log has the cause:
+Hermes' last reason (past 100, "100 or more"). One delivered turn clears it. Hermes' log has the cause:
 often the chat's compaction (its `auxiliary.compression` model) or Pulse's
 model.
 

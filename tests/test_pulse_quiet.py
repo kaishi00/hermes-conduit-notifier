@@ -195,3 +195,14 @@ def test_quiet_command(live, capsys, monkeypatch):
     assert "Quiet days: none" in out and "quiet now" not in out.splitlines()[-1]
     cli._pulse(types.SimpleNamespace(pulse_action="status", value="", extra=""))
     assert "Quiet" not in capsys.readouterr().out  # nothing set: status says nothing of it
+
+
+def test_status_warns_when_pulses_turns_keep_failing(live, capsys, monkeypatch):
+    monkeypatch.setitem(sys.modules, "hermes_constants", types.SimpleNamespace(get_hermes_home=lambda: live.home))
+    live.store.set("enabled", True)
+    for n in range(3):
+        live.store.add_attempt(attempt_id=f"f{n}:1", item_id=f"f{n}", attempt=1, kind="report", tag=f"pf{n}-1",
+                               text="t", session_key="s")
+        live.store.update_attempt(f"f{n}:1", state="failed", detail="Hermes marked the turn failed")
+    cli._pulse(types.SimpleNamespace(pulse_action="status", value="", extra=""))
+    assert "Warning: Pulse's last 3 turns didn't get through" in capsys.readouterr().out
