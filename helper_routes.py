@@ -126,11 +126,14 @@ def _grok_holder() -> Any:
     fresh = types.ModuleType(GROK_HOLDER)
     fresh.lock, fresh.loads, fresh.metadata, fresh.before = threading.Lock(), set(), None, None
     held = sys.modules.setdefault(GROK_HOLDER, fresh)
-    if held is not fresh and not (isinstance(getattr(held, "loads", None), set)
-                                  and getattr(held, "lock", None) is not None):
-        with on_duty._arming_lock():  # a holder of another shape: start it over, under the process's lock
-            if not isinstance(getattr(held, "loads", None), set) or getattr(held, "lock", None) is None:
-                held.lock, held.loads, held.metadata, held.before = fresh.lock, set(), None, None
+    if held is not fresh and (getattr(held, "lock", None) is None or not isinstance(getattr(held, "loads", None), set)):
+        # An older load's record (0.226.4's has no lock): keep who's counted and
+        # Hermes' list as it was, add what's missing, under the process's lock.
+        with on_duty._arming_lock():
+            if not isinstance(getattr(held, "loads", None), set):
+                held.loads, held.metadata, held.before = set(), None, None
+            if getattr(held, "lock", None) is None:
+                held.lock = fresh.lock
     return held
 
 
@@ -155,8 +158,9 @@ def _add_grok_47() -> bool:
 
 
 def install() -> bool:
-    """Puts both on, once per process. False when this Hermes needs neither
-    (or isn't here: the relay, tests, the CLI)."""
+    """Puts on what this Hermes needs, once per load (the grok-4.7 record is
+    one for the process). False when it needs neither (or isn't here: the
+    relay, tests, the CLI)."""
     with _lock:
         if _installed or _grok:
             return True

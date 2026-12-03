@@ -139,3 +139,18 @@ def test_a_record_of_another_shape_is_started_over(routes, monkeypatch):
     assert "grok-4.7" in routes.metadata._GROK_EFFORT_CAPABLE_PREFIXES
     routes.uninstall()
     assert "grok-4.7" not in routes.metadata._GROK_EFFORT_CAPABLE_PREFIXES
+
+
+def test_an_older_loads_record_keeps_who_it_counted(routes, monkeypatch):
+    """0.226.4's record has the loads and Hermes' list but no lock: a newer
+    load joins it rather than wiping it."""
+    own = routes.metadata._GROK_EFFORT_CAPABLE_PREFIXES
+    older = types.ModuleType(routes.GROK_HOLDER)
+    older.loads, older.metadata, older.before = {12345}, routes.metadata, own
+    routes.metadata._GROK_EFFORT_CAPABLE_PREFIXES = own + ("grok-4.7",)
+    monkeypatch.setitem(sys.modules, routes.GROK_HOLDER, older)
+    assert routes.install()
+    routes.uninstall()
+    assert "grok-4.7" in routes.metadata._GROK_EFFORT_CAPABLE_PREFIXES  # the older load still wants it
+    older.loads.discard(12345)
+    assert older.before == own
