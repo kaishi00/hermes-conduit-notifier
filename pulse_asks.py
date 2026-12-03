@@ -152,7 +152,7 @@ def add(pulse_store: Any, home: Path, *, what: Any, when: Any = None, source: st
     now = time.time() if now is None else now
     zone = pulse.report_zone(pulse_store, home, now) if zone is None else zone
     due, due_at, at = due_for(when, now=now, zone=zone)
-    said = re.sub(r"\s+", " ", evidence).strip()[:EVIDENCE_LIMIT] if evidence else ""
+    said = followup._clip(evidence, EVIDENCE_LIMIT) if evidence else ""
     item_id = pulse_store.add_asked_item({
         "profile": profile, "chat_id": chat_id, "message_id": int(message_id or 0), "kind": followup.COMMITMENT,
         "text": text, "evidence": said or text, "due": due, "due_at": due_at, "mentioned_at": now,

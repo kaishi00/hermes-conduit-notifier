@@ -1453,11 +1453,16 @@ class PulseStore:
         columns = ITEM_COLUMNS + ("asked",)
         with _lock, self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            item_id = int(conn.execute(f"INSERT INTO items({', '.join(columns)}) VALUES({','.join('?' * len(columns))})",
-                                       tuple(row[column] for column in columns)).lastrowid)
-            conn.execute("INSERT INTO followups(item_id, next_check_at, decision, created_at, updated_at) "
-                         "VALUES(?,?,'',?,?)", (item_id, next_check_at, now, now))
-            conn.execute("COMMIT")
+            try:
+                item_id = int(conn.execute(
+                    f"INSERT INTO items({', '.join(columns)}) VALUES({','.join('?' * len(columns))})",
+                    tuple(row[column] for column in columns)).lastrowid)
+                conn.execute("INSERT INTO followups(item_id, next_check_at, decision, created_at, updated_at) "
+                             "VALUES(?,?,'',?,?)", (item_id, next_check_at, now, now))
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
         return item_id
 
     def add_followup(self, item_id: int, *, next_check_at: float, now: float, decision: str = "") -> None:
@@ -1492,10 +1497,12 @@ class PulseStore:
                                  "WHERE item_id=?", (now, row["item_id"]))
 
     def sooner_followups(self, factor: float, now: float) -> None:
-        """Brings every waiting check closer by ``factor`` (never before now)."""
+        """Brings every waiting check closer by ``factor`` (never before now).
+        One the user asked Pulse to bring up (pulse_asks) keeps its time."""
         with _lock, self._connect() as conn:
             conn.execute("UPDATE followups SET next_check_at = ? + (next_check_at - ?) * ?, updated_at=? "
-                         "WHERE next_check_at > ? AND decision IN ('', 'wait', 'check failed')",
+                         "WHERE next_check_at > ? AND decision IN ('', 'wait', 'check failed') "
+                         "AND item_id NOT IN (SELECT id FROM items WHERE asked != '')",
                          (now, now, factor, now, now))
 
     def followup(self, item_id: int) -> Optional[dict]:

@@ -153,3 +153,22 @@ def test_it_never_waits_for_one_of_the_days_slots(live):
     live.store.set(followup.REMINDERS_TOLD, [at("2026-12-04T17:00")] * 10)
     check_now(live, llm_saying(decision="tell", news="Call Sam.", why="its time"), now=at("2026-12-04T17:30"))
     assert live.store.followup(item_id)["decision"] == "tell"
+
+
+def test_a_check_moved_sooner_doesnt_bring_it_up_early(live):
+    item_id = asked_item(live)
+    # "Too late" ratings bring waiting checks closer: an asked one keeps its time.
+    live.store.sooner_followups(0.5, at("2026-12-03T15:00"))
+    assert live.store.followup(item_id)["next_check_at"] == at("2026-12-04T17:30")
+    # A check run early anyway (pulse followups now) is an ordinary one: a wait waits.
+    live.store.decide_followup(item_id, decision="", news="", why="", checks=0,
+                               next_check_at=at("2026-12-03T16:00"), now=at("2026-12-03T15:00"))
+    seen = []
+
+    def llm(instructions, text, schema=None):
+        seen.append(instructions)
+        return {"decision": "wait", "why": "not yet", "check_again_hours": 2}, 10
+
+    check_now(live, llm, now=at("2026-12-03T16:00"))
+    assert followup.ASKED_INSTRUCTION not in seen[0]
+    assert live.store.followup(item_id)["decision"] == "wait"

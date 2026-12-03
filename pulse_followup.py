@@ -1285,12 +1285,16 @@ def run(pulse_store: store.PulseStore, home: Path, llm: Llm, *, zone: tzinfo, no
                 pulse_store.decide_followup(item["id"], decision="wait", news="", why=row["why"],
                                             checks=int(row["checks"]), next_check_at=last + STALE_EVERY_S, now=now)
                 continue
+        # One the user asked Pulse to bring up (pulse_asks), checked at its
+        # time or after: told then. A check moved sooner (a "pulse followups
+        # now") is an ordinary one, so it can't bring it up early.
+        its_time = bool(item.get("asked")) and item["kind"] == COMMITMENT and now >= first_check(item) - 60.0
         text = ""
         try:
             text = material(pulse_store, home, item, zone=zone, now=now, moment=moment)
             outcome, tokens = check(llm, text, skip_seen=skip_seen, kind=item["kind"], note=report.note(pulse_store),
                                     place=moment is not None, drawn=pulse_picks.drawn_types(home),
-                                    asked=bool(item.get("asked")))
+                                    asked=its_time)
         except Exception as error:  # noqa: BLE001 — a failed check waits for the next
             logger.warning("conduit_push: Pulse follow-up check failed", exc_info=True)
             # A call that failed may still have been billed: count its input
@@ -1331,7 +1335,7 @@ def run(pulse_store: store.PulseStore, home: Path, llm: Llm, *, zone: tzinfo, no
         kept = followup_timing(row) if held else {}
         timing = {**kept, "when": kept.get("when") or outcome["when"],
                   "urgent": kept.get("urgent") is True or outcome["urgent"], **({"moment": moment} if moment else {})}
-        if decision == "wait" and item.get("asked") and item["kind"] == COMMITMENT:
+        if decision == "wait" and its_time:
             # The user asked for it at this time: it's told, in their words
             # when the check gave none.
             decision = "tell"
