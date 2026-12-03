@@ -2963,3 +2963,21 @@ def test_on_a_read_back_server_a_reply_that_goes_quiet_says_its_sentences_and_fa
         _finish(ws)
     assert done["response"]["status"] == "failed"
     assert upstream.spoken() == ["It's noon."]
+
+
+def test_on_a_read_back_server_a_sentence_finished_by_the_last_words_is_said(client, hermes, server, front,
+                                                                            monkeypatch):
+    async def breaks_on_a_period(*_):
+        yield "text", "It's noon. Anything else"
+        yield "text", " today?"
+        raise api.local_live_agent._LocalLiveFrontUnavailable("dropped")
+
+    monkeypatch.setattr(api.local_live_agent, "_local_live_front_stream", breaks_on_a_period)
+    server.upstream = upstream = ReadBackUpstream()
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        _agent_on_read_back(ws, upstream)
+        _heard(upstream, "What time is it?")
+        done, _ = _next(ws, "response.done")
+        _finish(ws)
+    assert done["response"]["status"] == "failed"
+    assert upstream.spoken() == ["It's noon.", "Anything else today?"]

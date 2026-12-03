@@ -103,6 +103,10 @@ _LOCAL_LIVE_READ_BACK_MARK = {"conduit": "say"}
 _LOCAL_LIVE_READ_BACK_WORD = re.compile(r"[\w']+")
 
 
+# Text that ends on a sentence's end, as watch_local_live's boundary reads one.
+_LOCAL_LIVE_READ_BACK_ENDS_A_SENTENCE = re.compile(r"(?<!\d)[.!?…]+[\"')\]]*\s*$")
+
+
 class _ReadBackSentences:
     """A reply's spoken text, as it streams, in sentences for a read-back
     server: the first as soon as it ends, the rest at least
@@ -866,7 +870,10 @@ class _LocalLiveReadBack:
         if failed:
             # The sentences already out are said; the fragment after them
             # isn't, and the reply ends failed, not completed (notifier 1291).
-            sentences.raw = ""
+            # A sentence whose end came with the last words (no space after
+            # it yet) is finished, so it's said too.
+            if not _LOCAL_LIVE_READ_BACK_ENDS_A_SENTENCE.search(sentences.raw):
+                sentences.raw = ""
         await self._queue(sentences.finish())
         if self.turn is turn:
             self.turn = None
