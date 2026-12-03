@@ -4399,6 +4399,21 @@ Limits: 4 devices per profile, 5,000 items and 4 MiB per batch, 50 alarms,
 50 Shortcuts and 200 contacts per device, 120 uploads and 60 exchanges a minute per profile,
 64 KiB per exchange.
 
+## Pulse says when its turns fail (plugin 0.225.0+)
+
+Pulse's reports, briefs, follow-ups and delivery checks are turns in its
+hidden chat. When three or more in a row fail or are refused, with none
+delivered since, Settings > Pulse, the Pulse screen (`trouble` on
+`GET /pulse/feed`; `turn_trouble` and `home_problem` on `GET /pulse`) and
+`hermes conduit-push pulse status` say how many failed and since when, with
+Hermes' last reason. One delivered turn clears it. Hermes' log has the cause:
+often the chat's compaction (its `auxiliary.compression` model) or Pulse's
+model.
+
+The delivery check runs once its interval has passed since the last check
+and since the last turn Hermes delivered, so a delivered report or brief puts
+it off.
+
 ## Pulse looks things up first (plugin 0.96+)
 
 Pulse's report, morning brief and follow-up turns can look things up before

@@ -13,6 +13,13 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.225.0 (2026-12-03)
+
+### New and improved
+
+- When Pulse's turns keep failing, Settings > Pulse and the Pulse screen say so, with when it started, instead of reports and morning briefs just stopping. The Pulse screen's warning needs an updated Conduit.
+- Pulse skips its delivery check when a report or brief got through recently, since that already shows delivery works.
+
 ## 0.224.0 (2026-12-03)
 
 ### New and improved

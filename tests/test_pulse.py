@@ -206,6 +206,69 @@ def test_probe_request_is_taken_once(pulse_store):
     assert pulse_store.take_probe_request() is False
 
 
+def _finish(pulse_store, n, kind, state, detail="", at=None):
+    pulse_store.add_attempt(attempt_id=f"{kind}{n}:1", item_id=f"{kind}{n}", attempt=1, kind=kind,
+                            tag=f"p{kind}{n}-1", text="t", session_key=SID)
+    pulse_store.update_attempt(f"{kind}{n}:1", state=state, detail=detail)
+    if at is not None:
+        with pulse_store._connect() as conn:
+            conn.execute("UPDATE attempts SET created_at=? WHERE attempt_id=?", (at, f"{kind}{n}:1"))
+
+
+def test_turns_failing_in_a_row_are_said(pulse_store, tmp_path):
+    """Eric's host, 2026-11-29 to 12-03: every Pulse turn failed for three days
+    and nothing said so (notifier issue: Pulse review)."""
+    zone = timezone.utc
+    base = datetime(2026, 11, 29, 20, 23, tzinfo=timezone.utc).timestamp()
+    _finish(pulse_store, 1, "report", store.DELIVERED, at=base - 3600)
+    _finish(pulse_store, 2, "report", store.FAILED, "Hermes marked the turn failed", at=base)
+    _finish(pulse_store, 3, "probe", store.FAILED, "Hermes marked the turn failed", at=base + 60)
+    assert pulse.turn_trouble(pulse_store, zone) is None  # two aren't a streak
+    _finish(pulse_store, 4, "brief", store.REFUSED, "Hermes marked the turn failed.", at=base + 120)
+    trouble = pulse.turn_trouble(pulse_store, zone)
+    assert trouble["failed"] == 3 and trouble["since"] == base
+    assert trouble["line"].startswith("Pulse's last 3 turns didn't get through, since Sun 29 Nov 20:23 "
+                                      "(Hermes marked the turn failed). Reports and briefs aren't arriving;")
+    # In flight doesn't break or extend it.
+    pulse_store.add_attempt(attempt_id="r9:1", item_id="r9", attempt=1, kind="report", tag="pr9-1", text="t",
+                            session_key=SID)
+    assert pulse.turn_trouble(pulse_store, zone)["failed"] == 3
+    # Settings > Pulse and the Pulse screen say it while Pulse is on.
+    pulse_store.set("enabled", True)
+    state = control.state(pulse_store, tmp_path)
+    assert trouble["line"] in state["home_problem"] and state["turn_trouble"]["failed"] == 3
+    assert control.feed(pulse_store, tmp_path)["trouble"] == pulse.turn_trouble(
+        pulse_store, pulse.report_zone(pulse_store, tmp_path))["line"]
+    # One delivered turn ends it.
+    pulse_store.update_attempt("r9:1", state=store.DELIVERED)
+    assert pulse.turn_trouble(pulse_store, zone) is None
+    assert control.feed(pulse_store, tmp_path)["trouble"] == ""
+    assert control.state(pulse_store, tmp_path)["turn_trouble"] is None
+    # Off, nothing is said.
+    _finish(pulse_store, 5, "report", store.FAILED, at=time.time() + 1)
+    _finish(pulse_store, 6, "report", store.FAILED, at=time.time() + 2)
+    _finish(pulse_store, 7, "report", store.FAILED, at=time.time() + 3)
+    pulse_store.set("enabled", False)
+    assert control.feed(pulse_store, tmp_path)["trouble"] == ""
+    assert control.state(pulse_store, tmp_path)["turn_trouble"] is None
+
+
+def test_a_delivered_turn_puts_the_delivery_check_off(pulse_store):
+    """A report Hermes delivered shows delivery works as well as a check
+    would: on Eric's host four checks a day ran beside four reports."""
+    now = time.time()
+    pulse_store.set("probe_interval_hours", 6.0)
+    assert pulse._probe_due(pulse_store, now)
+    _finish(pulse_store, 1, "probe", store.DELIVERED, at=now - 7 * 3600)
+    assert pulse._probe_due(pulse_store, now)
+    _finish(pulse_store, 2, "report", store.DELIVERED, at=now - 3600)
+    assert not pulse._probe_due(pulse_store, now)
+    assert pulse._probe_due(pulse_store, now + 5 * 3600 + 1)
+    # A failed report shows nothing: the check stays due.
+    _finish(pulse_store, 3, "report", store.FAILED, at=now + 6 * 3600)
+    assert pulse._probe_due(pulse_store, now + 6 * 3600)
+
+
 def test_attempts_in_flight_until_final(pulse_store):
     pulse_store.add_attempt(attempt_id="i:1", item_id="i", attempt=1, kind="probe", tag="pi-1", text="t",
                             session_key=SID)

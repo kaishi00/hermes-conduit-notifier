@@ -503,6 +503,9 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
             # The screen says when Pulse is quiet (pulse_quiet) and until when.
             "quiet_now": pulse_quiet.why(pulse_store, zone, now),
             "quiet_ends_at": pulse_quiet.ends_at(pulse_store, zone, now),
+            # Its turns failing in a row (pulse.turn_trouble), for a banner
+            # on the Pulse screen: the line, or "" while they get through.
+            "trouble": ((pulse.turn_trouble(pulse_store, zone) or {}).get("line", "") if on else ""),
             # The night (pulse_hours): Not now's "later today" ends when it starts,
             # and at night it's just before the morning brief.
             "night": pulse_hours.night_text(pulse_store),
@@ -791,6 +794,7 @@ def state(pulse_store: Any, home: Path, now: Optional[float] = None) -> dict[str
     running = _number(ticked) and now - ticked <= pulse.STALE_TICK_S
     lease = pulse_store.get(pulse_delivery.store.LEADER)
     zone = pulse.report_zone(pulse_store, Path(home), now)
+    trouble = pulse.turn_trouble(pulse_store, zone) if pulse_store.get("enabled") else None
     usage = pulse_store.get("memory_usage")
     usage = usage if isinstance(usage, dict) else {}
     day = datetime.fromtimestamp(now, zone).strftime("%Y-%m-%d")
@@ -808,7 +812,10 @@ def state(pulse_store: Any, home: Path, now: Optional[float] = None) -> dict[str
         # Why this dashboard can't run it, as Settings says it (notifier#513).
         "host_problem": "" if running else pulse.host_problem(),
         "home_chat": {"id": chat.chat_id, "title": chat.title, "pinned": bool(chat.pinned)} if chat else None,
-        "home_problem": problem,
+        # Its turns failing in a row (pulse.turn_trouble) is said here too, so
+        # every Settings > Pulse that shows the chat's problem shows it.
+        "home_problem": "\n".join(part for part in (problem, (trouble or {}).get("line", "")) if part),
+        "turn_trouble": trouble,
         "home_title": pulse_store.get("home_title") or "Pulse",
         # The profile Pulse runs in: Set up Pulse makes the chat there (issue 1681).
         "profile": pulse_proposals.profile_name(Path(home)),
