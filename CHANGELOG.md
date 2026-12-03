@@ -19,6 +19,12 @@ checks it). The format is fixed, because Conduit reads it:
 
 - Add things to Pulse yourself: say "@pulse bring this up Friday" (or "Pulse, remind me tomorrow to call Sam") in any chat, or tap + on the Pulse screen, and Pulse brings it up as a reminder at that time, unless it's done by then.
 
+## 0.226.6 (2026-12-03)
+
+### Fixes
+
+- On Hermes v0.23.5 and earlier, a bot's Tools switches show every toolset it has, not only the ones its saved list names.
+
 ## 0.226.5 (2026-12-03)
 
 ### New and improved

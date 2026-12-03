@@ -24,7 +24,10 @@ from conftest import ROOT
 PROBE = r"""
 import importlib.util, json, sys
 from tui_gateway import server
-from tools.toolsets import _get_platform_tools
+try:  # v0.23.6 moved it into tools/toolsets.py
+    from tools.toolsets import _get_platform_tools
+except ImportError:
+    from hermes_cli.tools_config import _get_platform_tools
 from hermes_cli.config import load_config
 from hermes_cli import tools_config
 from hermes_cli.tools_config import _get_effective_configurable_toolsets, _toolset_allowed_for_platform
