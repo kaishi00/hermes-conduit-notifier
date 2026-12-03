@@ -524,6 +524,15 @@ notes:
     _emit_feasibility_notice's no-provider warning names the helpers on hold instead (it reads
     _aux_unhealthy_until and hermes_constants.hermes_home_key). upstream/test_helper_holds.py
     checks Hermes' own hold (a known failure) and both guards on the real modules.
+  helper routes: >-
+    When a compaction summary's own helper fails, agent.auxiliary_client._try_main_agent_model_fallback
+    tries the chat's own model through resolve_provider_client(provider=..., model=...) with no base URL,
+    so a chat on a custom endpoint is sent to whichever provider has a key (Eric's server, 2026-12-03:
+    StepFun's model to Gemini). helper_routes wraps both by name through the module and passes the
+    runtime main (set_runtime_main) or _read_main_base_url during that fallback only. It also adds
+    grok-4.7 to agent.model_metadata._GROK_EFFORT_CAPABLE_PREFIXES, which grok_supports_reasoning_effort
+    reads per call. upstream/test_helper_routes.py checks Hermes' own behavior (two known failures) and
+    the guards on the real modules.
   cron recovery scope: >-
     A cron run whose process ended before it booked the run is picked up on every scheduler tick
     by cron.scheduler_authority.reconcile_pending, which saves and delivers its result with no
@@ -660,6 +669,18 @@ known_failures:
     upstream: agent/auxiliary_client.py _quarantine_fallback_candidate holds a fallback that failed at the host compression deadline for the long TTL ("request timed out" isn't a short hold in agent/auxiliary_health.py)
     since: v0.23.3
     workaround: helper_holds.py leaves such a fallback off hold and words the warning for helpers on hold
+  - test: test_hermes_falls_back_to_the_chats_own_custom_endpoint
+    signature: main fallback loses custom endpoint
+    issue: kaishi00/hermes-conduit-notifier (helper_routes, 2026-12-03)
+    upstream: agent/auxiliary_client.py _try_main_agent_model_fallback resolves the chat's own model as provider custom with no base URL or runtime, so _resolve_custom_branch sends it to the first keyed provider (a StepFun model to Gemini, 404)
+    since: v0.23.6
+    workaround: helper_routes.py hands that call the chat's own endpoint (the runtime main, else model.base_url)
+  - test: test_hermes_lets_grok_47_take_a_reasoning_setting
+    signature: grok-4.7 has no effort dial
+    issue: kaishi00/hermes-conduit-notifier (helper_routes, 2026-12-03)
+    upstream: agent/model_metadata.py _GROK_EFFORT_CAPABLE_PREFIXES stops at grok-4.6, so a reasoning_effort set for grok-4.7 is dropped
+    since: v0.23.6
+    workaround: helper_routes.py adds grok-4.7 to the list while no prefix covers it
   - test: test_hermes_keeps_a_notes_type_through_a_compaction
     signature: folded note untyped
     issue: kaishi00/hermes-conduit (cron report drawn as the user's bubble, 2026-11-15)

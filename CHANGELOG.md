@@ -13,6 +13,13 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.226.3 (2026-12-03)
+
+### Fixes
+
+- When a long chat's summary model fails, Hermes tries the chat's own model again at the chat's own address, instead of sending it to another provider that doesn't have it.
+- Chats on grok-4.7 now keep the reasoning level you set.
+
 ## 0.226.2 (2026-12-03)
 
 ### Fixes
