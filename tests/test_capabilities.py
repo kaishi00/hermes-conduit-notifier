@@ -99,6 +99,7 @@ def test_every_capability_names_a_served_route_family():
         "pulse_done": "/pulse/done",
         "pulse_acted": "/pulse/acted",
         "pulse_acted_chat": "/pulse/acted",
+        "pulse_do_it_elsewhere": "/pulse/acted",
         "pulse_dismiss": "/pulse/dismiss",
         "pulse_daily_brief": "/pulse",
         "pulse_found_actions": "/pulse/done",

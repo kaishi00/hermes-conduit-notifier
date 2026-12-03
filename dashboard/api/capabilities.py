@@ -121,6 +121,10 @@ ROUTE_CAPABILITIES = (
     # /pulse/acted takes "chat": the chat Do it used for a card from no chat
     # (a bot's Bot Chat), which the Do it check reads.
     "pulse_acted_chat",
+    # /pulse/acted's "chat" counts for a card from a chat too (a Bot Chat Do
+    # it opened in its place), it takes "new_chat", and the feed's cards carry
+    # "do_it_elsewhere" for a chat Do it goes past by default (issue 3827).
+    "pulse_do_it_elsewhere",
     # POST /pulse/dismiss, cards' "brief" and "dismissed_at", Pulse push labels with a count.
     "pulse_dismiss",
     # The morning brief at PUT /pulse's brief_time comes every day with what's still open.

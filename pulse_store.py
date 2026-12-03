@@ -572,7 +572,10 @@ _ADDED_COLUMNS = (("cards", "topic", "TEXT NOT NULL DEFAULT ''"), ("cards", "bri
                   ("candidates", "subject", "TEXT NOT NULL DEFAULT ''"), ("followups", "pick", "TEXT NOT NULL DEFAULT ''"),
                   # The chat Do it used for a card from no chat, when the app named one
                   # (a bot's Bot Chat, in the bot's profile): the act check reads it.
-                  ("card_acts", "chat_profile", "TEXT"), ("card_acts", "chat_id", "TEXT NOT NULL DEFAULT ''"))
+                  ("card_acts", "chat_profile", "TEXT"), ("card_acts", "chat_id", "TEXT NOT NULL DEFAULT ''"),
+                  # Do it opened a new chat in place of the card's own (issue 3827): the act
+                  # check finds it by its subject and reads the card's chat with the others.
+                  ("card_acts", "new_chat", "INTEGER NOT NULL DEFAULT 0"))
 # What report cards said for Why? before a candidate's reason did (an item's card,
 # never shown; a whole report's card), and the setting that says a store has
 # cleared them.
@@ -1923,22 +1926,25 @@ class PulseStore:
         return {int(row["card_id"]): float(row["acted_at"]) for row in rows}
 
     def act_on_card(self, card_id: int, *, now: float, check_at: float,
-                    chat: Optional[tuple[str, str]] = None) -> None:
+                    chat: Optional[tuple[str, str]] = None, new_chat: bool = False) -> None:
         """Do it on a card: a check of its chat at ``check_at`` (a second Do it
         starts over), and its signal, opened (one that got further keeps
         how far it got). ``chat``: (profile, chat id) of the chat Do it used
-        for a card from no chat, when the app named one; a second Do it
-        without one goes back to the search by subject."""
+        in place of the card's own, when the app named one; ``new_chat``: Do
+        it opened a new chat in place of the card's own chat, found by its
+        subject. A second Do it without them goes back to the card's chat,
+        or the search by subject."""
         with _lock, self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 profile, chat_id = chat if chat else (None, "")
-                conn.execute("INSERT INTO card_acts(card_id, acted_at, check_at, chat_profile, chat_id) "
-                             "VALUES(?,?,?,?,?) "
+                conn.execute("INSERT INTO card_acts(card_id, acted_at, check_at, chat_profile, chat_id, new_chat) "
+                             "VALUES(?,?,?,?,?,?) "
                              "ON CONFLICT(card_id) DO UPDATE SET acted_at=excluded.acted_at, "
                              "check_at=excluded.check_at, checks=0, outcome='', why='', "
-                             "chat_profile=excluded.chat_profile, chat_id=excluded.chat_id",
-                             (card_id, now, check_at, profile, chat_id))
+                             "chat_profile=excluded.chat_profile, chat_id=excluded.chat_id, "
+                             "new_chat=excluded.new_chat",
+                             (card_id, now, check_at, profile, chat_id, int(bool(new_chat and not chat))))
                 _put_signal(conn, card_id, prefs.ACT, at=now, useful=1.0, weight=prefs.ACT_OPENED)
                 conn.execute("COMMIT")
             except BaseException:

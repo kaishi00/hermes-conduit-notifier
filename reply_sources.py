@@ -307,6 +307,12 @@ def current_platform() -> str | None:
         return None
 
 
+def is_messaging(name: str) -> bool:
+    """Whether ``name`` is one of Hermes' messaging platforms (Pulse's Do it
+    reads it for a card's chat, issue 3827)."""
+    return _is_messaging(name)
+
+
 def _is_messaging(name: str) -> bool:
     if name in _NOT_MESSAGING:
         return False
