@@ -36,12 +36,12 @@ def test_manifest_mounts_the_api_under_the_plugin_name():
 
 
 def test_status_reports_missing_key_without_calling_google():
-    assert api.gemini_qwen_live.gemini_live_status(env()) == {"available": False, "reason": "no_api_key", "model": "gemini-3.8-live"}
+    assert api.gemini_qwen_live.gemini_live_status(env()) == {"available": False, "reason": "no_api_key", "model": "gemini-4-live"}
 
 
 def test_status_accepts_google_api_key_and_model_override():
-    status = api.gemini_qwen_live.gemini_live_status(env(GOOGLE_API_KEY="g-key", CONDUIT_GEMINI_LIVE_MODEL="models/gemini-4-live"))
-    assert status == {"available": True, "model": "gemini-4-live"}
+    status = api.gemini_qwen_live.gemini_live_status(env(GOOGLE_API_KEY="g-key", CONDUIT_GEMINI_LIVE_MODEL="models/gemini-3.8-live"))
+    assert status == {"available": True, "model": "gemini-3.8-live"}
 
 
 def test_gemini_key_wins_over_google_key():
@@ -64,14 +64,14 @@ def test_token_is_single_use_model_locked_and_short_lived():
         "uses": 1,
         "expireTime": "2026-09-27T12:30:00Z",
         "newSessionExpireTime": "2026-09-27T12:01:00Z",
-        "bidiGenerateContentSetup": {"model": "models/gemini-3.8-live"},
+        "bidiGenerateContentSetup": {"model": "models/gemini-4-live"},
         "fieldMask": "model",
     }
     assert result == {
         "token": "auth_tokens/abc123",
         "expires_at": "2026-09-27T12:30:00Z",
         "new_session_expires_at": "2026-09-27T12:01:00Z",
-        "model": "gemini-3.8-live",
+        "model": "gemini-4-live",
         "websocket_url": "wss://generativelanguage.googleapis.com/ws/"
         "google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained",
     }
@@ -102,7 +102,7 @@ def client(monkeypatch):
 
 def test_routes_return_status_and_token(client):
     status = client.get("/api/plugins/conduit_push/gemini-live/status").json()
-    assert status == {"ok": True, "available": True, "model": "gemini-3.8-live"}
+    assert status == {"ok": True, "available": True, "model": "gemini-4-live"}
 
     token = client.post("/api/plugins/conduit_push/gemini-live/token").json()
     assert token["ok"] is True

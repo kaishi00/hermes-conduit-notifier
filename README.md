@@ -791,7 +791,7 @@ Set the key in the profile's `.env` (the same key Hermes' Gemini TTS uses):
 
 ```bash
 GEMINI_API_KEY=...        # or GOOGLE_API_KEY
-CONDUIT_GEMINI_LIVE_MODEL=gemini-3.8-live   # optional override
+CONDUIT_GEMINI_LIVE_MODEL=gemini-4-live     # optional override
 CONDUIT_GEMINI_LIVE_API_VERSION=v1alpha      # optional; ephemeral tokens are v1alpha today
 ```
 
@@ -1473,7 +1473,7 @@ How a call runs:
   stream with an error (`local_live_reply_failed`, or a 502 for a reply that
   doesn't stream), a read-back server says the finished sentences and drops
   the rest, and the model's conversation marks the reply cut off. A tool
-  call cut off mid-arguments never runs (plugin 0.226.5).
+  call cut off mid-arguments never runs (plugin 0.226.6).
 - On a read-back speech server (above), which never asks for replies
   itself, the plugin asks the fast model for each transcription on the
   relay, with the same tools, history and fallback (plugin 0.151.0).

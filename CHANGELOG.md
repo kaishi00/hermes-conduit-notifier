@@ -13,11 +13,17 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.226.5 (2026-12-03)
+## 0.226.6 (2026-12-03)
 
 ### Fixes
 
 - In a Local Live call with a fast model, a reply that breaks off halfway is no longer passed off as finished, a job the model already started is never started again by Hermes, and a tool call cut off mid-way never runs.
+
+## 0.226.5 (2026-12-03)
+
+### New and improved
+
+- Gemini Live calls use Gemini 4 Live, Google's newer voice model: it starts answering about three times sooner than Gemini 3.8 Live, at the same price. A host that set CONDUIT_GEMINI_LIVE_MODEL keeps its own model.
 
 ## 0.226.4 (2026-12-03)
 

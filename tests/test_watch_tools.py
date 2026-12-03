@@ -679,7 +679,7 @@ TOKEN = {
     "token": "auth_tokens/secret-token",
     "expires_at": "2026-10-07T23:00:00Z",
     "new_session_expires_at": "2026-10-07T22:31:00Z",
-    "model": "gemini-3.8-live",
+    "model": "gemini-4-live",
     "websocket_url": "wss://generativelanguage.googleapis.com/ws/x",
 }
 
