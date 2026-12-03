@@ -1062,6 +1062,33 @@ def test_an_invite_whose_sender_wasnt_answered_takes_the_sender_back(home, monke
     assert eric.mailbox().senders() == []
 
 
+def test_a_loop_drops_expired_cleanup_when_the_mailbox_is_unreachable(tmp_path, monkeypatch):
+    now = int(time.time())
+    store = links_module.Links(tmp_path)._store
+    with store.update() as state:
+        state["mailbox"]["url"] = "http://127.0.0.1:9"
+        state["cleanup"] = [{"sender": "i-old", "until": now - 6 * DAY}, {"sender": "i-due", "until": now + 60}]
+
+    def unreachable(*args, **kwargs):
+        raise mailbox_module.MailboxError("unreachable", "Couldn't reach the mailbox")
+
+    monkeypatch.setattr(mailbox_module.Mailbox, "fetch", unreachable)
+    monkeypatch.setattr(mailbox_module.Mailbox, "delete_sender", unreachable)
+    monkeypatch.setattr(mailbox_module.Mailbox, "put_sender", unreachable)
+    loop = links_module.LinkLoop(tmp_path)
+    try:
+        with pytest.raises(mailbox_module.MailboxError):
+            loop.poll_once(wait=0)
+        assert [item["sender"] for item in store.read()["cleanup"]] == ["i-due"]
+        with store.update() as state:
+            state["cleanup"][0]["until"] = now - 1
+        loop.poll_once(wait=0)  # nothing is left to read: no call to the mailbox
+    finally:
+        loop.stop()
+    assert store.read()["cleanup"] == []
+    assert links_module._has_work(store.read()) is False
+
+
 @needs_node
 def test_an_invite_the_mailbox_refused_removes_the_senders_still_to_go(home, monkeypatch):
     # An inbox with as many senders as the mailbox keeps takes the next one

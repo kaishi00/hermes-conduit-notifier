@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.226.7 (2026-12-03)
+
+### Fixes
+
+- Linked Rooms no longer keeps retrying a mailbox that has stopped answering just to delete senders it was already past the hold for. The expired ones are dropped, so the repeating "couldn't finish reading the mailbox" warning ends.
+
 ## 0.226.5 (2026-12-03)
 
 ### New and improved

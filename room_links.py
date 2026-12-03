@@ -541,6 +541,15 @@ class Links:
                 if item["mailbox"] not in down:
                     self._deliver(identity, item, down, mailbox.url)
 
+    def _drop_expired_cleanup(self) -> None:
+        """Forgets the senders to delete whose hold has passed, with no call
+        to the mailbox: it has dropped them itself, and a mailbox that can't be
+        reached would keep them (and its URL) for ever."""
+        now = int(self.clock())
+        if any(item["until"] <= now for item in self._store.read()["cleanup"]):
+            with self._store.update() as current:
+                current["cleanup"] = [item for item in current["cleanup"] if item["until"] > now]
+
     @contextmanager
     def _sending(self) -> Iterator[None]:
         """Held while what the store has waiting is sent, and while senders
@@ -847,6 +856,7 @@ class LinkLoop:
         if not self.lease():
             return False
         links = self.links
+        links._drop_expired_cleanup()
         state = links._store.read()
         if not _has_work(state):
             return True
