@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.226.5 (2026-12-03)
+
+### New and improved
+
+- Gemini Live calls use Gemini 4 Live, Google's newer voice model: it starts answering about three times sooner than Gemini 3.8 Live, at the same price. A host that set CONDUIT_GEMINI_LIVE_MODEL keeps its own model.
+
 ## 0.226.4 (2026-12-03)
 
 ### Fixes
