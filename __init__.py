@@ -17,7 +17,7 @@ from typing import Any, Iterator
 from hermes_constants import get_hermes_home
 
 from . import (bot_chat_adopt, bot_chat_desktop, browser_look, call_tool, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, cron_bot_chat, cron_recovery_scope, cron_runs,
-               desktop_selected, forks, health_tool, helper_holds, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
+               desktop_selected, forks, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notify_tool, pc_control_tool, phone_tool, present_tool, profile_copies, pulse,
                quiet_turns, reactions, reply_sources, reply_speed, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
@@ -152,6 +152,10 @@ def register(ctx: Any) -> None:
     # chat's helper models on hold for ten minutes, and a helper on hold
     # isn't called missing (helper_holds).
     helper_holds.install()
+    # The compaction helper's last fallback reaches the chat's own custom
+    # endpoint instead of the first provider with a key, and grok-4.7 takes
+    # its reasoning setting (helper_routes).
+    helper_routes.install()
     # A cron run Hermes recovers after its process ended is delivered inside
     # its profile's secrets, as an ordinary run is, instead of failing on
     # every tick for good (cron_recovery_scope).
@@ -1019,6 +1023,7 @@ def _unload() -> None:
     compaction_skip.uninstall()
     hidden_silence.uninstall()
     helper_holds.uninstall()
+    helper_routes.uninstall()
     cron_recovery_scope.uninstall()
     room_rules.forget()
     review_notices.uninstall()
