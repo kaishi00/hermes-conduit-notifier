@@ -58,7 +58,7 @@ def _runtime() -> tuple:
         try:
             import toolsets  # before v0.23.6
         except ImportError:
-            raise LookupError("this Hermes has no toolsets module") from None
+            raise ModuleNotFoundError("this Hermes has no toolsets module") from None
 
     # Before v0.23.6 the platform resolver lived in tools_config, which still
     # imports it from tools.toolsets after the move.

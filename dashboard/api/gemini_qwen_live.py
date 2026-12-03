@@ -38,7 +38,10 @@ logger = core.logger
 router = core.router
 
 
-DEFAULT_MODEL = "gemini-3.8-live"
+# Gemini 4 Live replaced 3.8 Live and 3.8 Live Extended Thinking (2026-12-02),
+# at the same price; without a thinking level it keeps 3.8's turnComplete
+# lifecycle and BLOCKING calls, so Conduit's sessions need no change.
+DEFAULT_MODEL = "gemini-4-live"
 # Ephemeral tokens are served on v1alpha only (google-genai 2.25 pins it and
 # warns on anything else); the env override covers a later v1beta rollout.
 DEFAULT_API_VERSION = "v1alpha"
