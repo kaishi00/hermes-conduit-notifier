@@ -538,12 +538,15 @@ def test_memory_suggests_nothing_the_phone_already_has_or_too_soon_or_old(live, 
 
 
 def test_memory_suggests_a_date_due_today_and_not_what_the_user_will_calendar(live, handset):
-    today = datetime.now(LONDON).strftime("%Y-%m-%d")
-    later = TOMORROW.astimezone(LONDON).strftime("%Y-%m-%dT10:00")
+    # Noon in London, so the date is well inside its day whenever this runs.
+    noon = datetime.now(LONDON).replace(hour=12, minute=0, second=0, microsecond=0)
+    today = noon.strftime("%Y-%m-%d")
+    later = (noon + timedelta(days=1)).strftime("%Y-%m-%dT10:00")
     remembered(live, "The user will put the review in their calendar by Friday.", later)
     remembered(live, "The user will book the vet.", later, evidence="I'll add it to my calendar later")
+    remembered(live, "The user will plan the trip.", later, evidence="I'll add an event for it")
     remembered(live, "The user will renew the parking permit.", today, evidence="I need to renew the parking permit today")
-    now = datetime.now(timezone.utc).timestamp()
+    now = noon.timestamp()
     [card_id] = proposals.from_memory(live.store, live.home, now, LONDON)
     assert "Renew the parking permit" in live.store.card(card_id)["title"]
 
@@ -563,3 +566,4 @@ def test_memory_asks_a_refusing_phone_again_only_after_a_while(live, handset, mo
     assert len(calls) == 1
     assert proposals.from_memory(live.store, live.home, now + proposals.MEMORY_RETRY_S + 1, LONDON) == []
     assert len(calls) == 2
+    assert all(until > now for until in proposals._REFUSED.values())  # spent refusals are dropped

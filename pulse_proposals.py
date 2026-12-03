@@ -220,8 +220,8 @@ _ALREADY = re.compile(r"\b(?:reminder|calendar|event|alarm)s?\b.*\b(?:set|added|
                       r"\b(?:set|added|created|scheduled)\b.*\b(?:reminder|calendar|event|alarm)s?\b|"
                       # The user said they'd put it in themselves: "I'll add it to my calendar".
                       r"\b(?:add|adds|adding|put|puts|putting|schedule|schedules|scheduling|set|sets|setting)\b"
-                      r".*\b(?:reminder|calendar|alarm)s?\b|\b(?:in|on|to|into) (?:my|their|his|her|the user's) "
-                      r"(?:calendar|reminders)\b|"
+                      r".*\b(?:reminder|calendar|event|alarm)s?\b|\b(?:in|on|to|into) (?:my|their|his|her|the user's) "
+                      r"(?:calendar|reminders|events)\b|"
                       r"\breminded\b|\bremind (?:me|them|the user)\b|\bwants a reminder\b|\basked for a reminder\b",
                       re.IGNORECASE)
 _WORD = re.compile(r"[a-z0-9][a-z0-9'-]{3,}")
@@ -282,6 +282,8 @@ def from_memory(pulse_store: store.PulseStore, home: Path, now: float, zone: Any
     if phone is None:
         return []
     made: list[int] = []
+    for key in [key for key, until in _REFUSED.items() if until <= now]:
+        del _REFUSED[key]
     for item in pulse_store.open_items("commitment", 50):
         if len(made) >= MEMORY_PER_PASS:
             break
