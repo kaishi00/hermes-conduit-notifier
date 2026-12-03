@@ -723,8 +723,8 @@ def _placed_call(raw: Any) -> bool:
 # a hidden queued turn through the same sender a placed call's words use.
 CALL_RECAP_HEAD = (
     "[Conduit: a voice call the user started from this chat ran its requests in a side chat (Hermes session "
-    "{side_chat}), so this chat's compression wouldn't pause the call. Here is what was said on the call, for "
-    "your record: what the user said is their own words; your lines are what the voice on the call told them, "
+    "{side_chat}), so this chat's compression wouldn't pause the call. Here is what was said on the call, its "
+    "newest lines if it ran long, for your record: what the user said is their own words; your lines are what the voice on the call told them, "
     "including what the side chat did.]\n")
 CALL_RECAP_TAIL = (
     "\n[Nothing needs doing now: the call already handled its requests. Keep this in mind for what comes next "

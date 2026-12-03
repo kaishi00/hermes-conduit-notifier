@@ -1588,8 +1588,9 @@ def test_a_side_chat_calls_words_recap_to_its_chat_once_per_save(client, hermes,
             ("assistant", "Asked Hermes: book the table. [Open chat](conduit://session/side-1)"),
             ("assistant", "Done, it's booked for eight.")]
     save(client, chat_id="chat-1", side_chat_id="side-1", turns=turns(*said))
-    body = save(client, chat_id="chat-1", turns=turns(*said, ("user", "Thanks, and remind me at seven"))).json()
-    assert "_hand_off" not in body
+    save(client, chat_id="chat-1", turns=turns(*said, ("user", "Thanks, and remind me at seven")))
+    # A retry of the same turns hands nothing again.
+    save(client, chat_id="chat-1", turns=turns(*said, ("user", "Thanks, and remind me at seven")))
     assert handed == [("chat-1", [(role, text) for role, text in said], "side-1"),
                       ("chat-1", [("user", "Thanks, and remind me at seven")], "side-1")]
     assert _stored_call(hermes.stores["default"])["side_chat"] == "side-1"
