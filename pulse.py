@@ -799,6 +799,13 @@ def tick(now: Optional[float] = None) -> None:
     brief.settle(pulse_store, now)
     # Suggestions whose turn's message is in get their cards, after the turn's own.
     proposals.settle(pulse_store, home, now)
+    # And what the user said they'd do by a time, with nothing on the phone
+    # for it: the model never suggested those on its own (2026-12-03).
+    if looks_first(pulse_store):
+        try:
+            proposals.from_memory(pulse_store, home, now, report_zone(pulse_store, home, now))
+        except Exception:  # noqa: BLE001 — a suggestion is never worth a tick
+            logger.exception("Pulse couldn't make suggestions from memory")
     # A look ahead's card held for a brief that didn't take it that day (it
     # failed, or Pulse went quiet) goes to the screen at midnight, so a later
     # brief doesn't say "tomorrow" about today.

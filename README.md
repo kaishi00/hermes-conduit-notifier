@@ -4472,6 +4472,16 @@ list, and limits, without writing), keeps it as a suggestion, and tells the
 model it suggested it. A change that fails the checks gets the tool's own
 error, so the model can fix it.
 
+From plugin 0.226.0, Pulse also suggests reminders itself, without the
+model: when memory keeps something the user said outright they'd do by a
+time ("I'll check the launch post tomorrow morning", a commitment said in
+the last two days and due at least half an hour off), its words read as
+"the user will ...", nothing says a reminder or event was already set, and
+the phone's open reminders and nearby calendar entries have nothing with
+its words, Pulse makes a reminder suggestion and its card at once, its Why?
+quoting what was said. At most 2 a pass, within the same 5 a day; with
+looking up first off (`pulse look off`), it makes none.
+
 - At most 2 suggestions a turn and 5 a day (UTC). A suggestion lasts until
   its event starts or its reminder is due (a date's at the end of that day,
   in the phone's time zone), or 7 days. It's kept 30 days, or longer while

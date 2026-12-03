@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import re
 from datetime import date, datetime, time as clock, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -192,6 +193,133 @@ def phone_home(home: Path, profile: str) -> Optional[Path]:
     if profile in ("", profile_name(home)):
         return home
     return next((path for name, path in report.profile_homes(home) if name == profile), None)
+
+
+# From memory ------------------------------------------------------------------
+#
+# A turn's add_event or add_reminder was the only way a suggestion was made,
+# and on Eric's host none ever was in six weeks: the model never called the
+# tool (2026-12-03). Code makes them now from what memory kept: a dated thing
+# the user said they'd do, with nothing on the phone for it yet.
+
+MEMORY_PREFIX = "memory:"
+# At most this many from one pass, within the day's DAILY.
+MEMORY_PER_PASS = 2
+# Said lately: an old one was either handled or let go.
+MEMORY_FRESH_S = 2 * 86400.0
+# Not for something about to happen.
+MEMORY_LEAD_S = 1800.0
+# What the user said they'd do, as a reminder's title: "The user will check
+# the post by tomorrow" is "Check the post by tomorrow". Anything else is left
+# out rather than titled badly.
+_DOER = re.compile(r"^(?:the user|user)\s+(?:will|needs to|has to|must|wants to|plans to|is going to|intends to)\s+"
+                   r"(?P<rest>.+)$", re.IGNORECASE)
+# Already on the phone or asked for: Hermes set it, or a reminder was asked
+# of Hermes, whose own tool adds it.
+_ALREADY = re.compile(r"\b(?:reminder|calendar|event|alarm)s?\b.*\b(?:set|added|created|scheduled)\b|"
+                      r"\b(?:set|added|created|scheduled)\b.*\b(?:reminder|calendar|event|alarm)s?\b|"
+                      r"\breminded\b|\bremind (?:me|them|the user)\b|\bwants a reminder\b|\basked for a reminder\b",
+                      re.IGNORECASE)
+_WORD = re.compile(r"[a-z0-9][a-z0-9'-]{3,}")
+_STOP = frozenset({"will", "with", "that", "this", "their", "they", "from", "about", "after", "before", "today",
+                   "tomorrow", "tonight", "week", "weekend", "user", "into", "have", "when", "what", "then"})
+MEMORY_WHY = "You said it in a chat, and nothing on your phone has it yet."
+
+
+def memory_title(text: Any) -> str:
+    """A reminder's title from a memory item's words, "" when they aren't
+    "the user will ..."."""
+    found = _DOER.match(" ".join(str(text or "").split()))
+    if not found:
+        return ""
+    rest = found.group("rest").rstrip(" .")
+    return (rest[:1].upper() + rest[1:])[:120] if rest else ""
+
+
+def _words(text: Any) -> set[str]:
+    return {word for word in _WORD.findall(str(text or "").lower()) if word not in _STOP}
+
+
+def _on_phone(phone: PhoneStore, title: str, due_at: float) -> bool:
+    """Whether an open reminder or an entry near ``due_at`` shares the
+    title's words: the user has it already."""
+    wanted = _words(title)
+    if not wanted:
+        return True
+    near = lambda words: len(wanted & words) >= min(2, len(wanted))
+    with phone.reader("reminders") as opened:
+        if opened is not None:
+            db, device = opened
+            found, _ = phone.reminders(db, device["id"], limit=200)
+            if any(near(_words(item.get("title"))) for item in found):
+                return True
+    with phone.reader("events") as opened:
+        if opened is not None:
+            db, device = opened
+            found, _ = phone.events(db, device["id"], int(due_at - 86400 * 1.5), int(due_at + 86400 * 1.5), limit=200)
+            if any(near(_words(event.get("title"))) for event in found):
+                return True
+    return False
+
+
+def from_memory(pulse_store: store.PulseStore, home: Path, now: float, zone: Any = timezone.utc) -> list[int]:
+    """Suggests a reminder for what the user said they'd do by a time, as
+    memory kept it (an explicit commitment, said in the last two days, due
+    at least half an hour off), when the phone shares reminders and has
+    nothing like it; each a card with Add and Not now at once, saying what
+    was said. ``zone`` is the one memory dated it in (Pulse's). The ids of
+    the cards made."""
+    profile = profile_name(Path(home))
+    phone = _phone(profile, Path(home))
+    if phone is None:
+        return []
+    made: list[int] = []
+    for item in pulse_store.open_items("commitment", 50):
+        if len(made) >= MEMORY_PER_PASS:
+            break
+        due_at = item.get("due_at")
+        if (not item.get("explicit") or due_at is None or float(due_at) < now + MEMORY_LEAD_S
+                or float(item.get("mentioned_at") or 0) < now - MEMORY_FRESH_S
+                or _ALREADY.search(str(item.get("text") or "")) or _ALREADY.search(str(item.get("evidence") or ""))):
+            continue
+        attempt_id = f"{MEMORY_PREFIX}{item['id']}"
+        turn, day = pulse_store.proposal_counts(attempt_id, day_from(now))
+        if turn or day >= DAILY:
+            continue
+        title = memory_title(item.get("text"))
+        due = str(item.get("due") or "")
+        if not title or not due:
+            continue
+        try:
+            if _on_phone(phone, title, float(due_at)):
+                continue
+            # Memory's due is local to ``zone``: the phone takes it with its offset.
+            args = {"action": "add_reminder", "title": title,
+                    "due": datetime.fromtimestamp(float(due_at), zone).isoformat(timespec="minutes")
+                    if "T" in due else due[:10]}
+            if "T" not in due:
+                args["due_all_day"] = True
+            checked = phone_tool.proposed_add(args, store=phone)
+        except PhoneError:
+            continue
+        expires = expires_at(checked, now)
+        if expires <= now:
+            continue
+        proposal_id = pulse_store.add_proposal({
+            "attempt_id": attempt_id, "kind": checked["kind"], "fields": checked["fields"],
+            "device": checked["device_id"], "profile": profile, "line": line(checked), "created_at": now,
+            "expires_at": expires}, per_turn=1, per_day=DAILY, day_from=day_from(now))
+        if proposal_id is None:
+            continue
+        evidence = " ".join(str(item.get("evidence") or "").split())[:200]
+        why = MEMORY_WHY + (f' You said: "{evidence}"' if evidence else "")
+        card = pulse_store.add_proposal_card(proposal_id, {
+            "kind": PROPOSAL, "level": "screen", "title": line(checked), "why": why,
+            "profile": str(item.get("profile") or ""), "chat_id": str(item.get("chat_id") or ""),
+            "created_at": now, "proposal": proposal_id})
+        if card:
+            made.append(int(card))
+    return made
 
 
 # Cards ------------------------------------------------------------------------
