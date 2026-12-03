@@ -119,27 +119,39 @@ def _wrap(module: Any, name: str, make: Callable[[Callable[..., Any]], Callable[
     return True
 
 
+def _grok_holder() -> Any:
+    """The process's one record of which loads want grok-4.7 on Hermes'
+    list, put up in one step (sys.modules.setdefault) so two loads arming at
+    once share it, as on_duty's holders are."""
+    fresh = types.ModuleType(GROK_HOLDER)
+    fresh.lock, fresh.loads, fresh.metadata, fresh.before = threading.Lock(), set(), None, None
+    held = sys.modules.setdefault(GROK_HOLDER, fresh)
+    if held is not fresh and not (isinstance(getattr(held, "loads", None), set)
+                                  and getattr(held, "lock", None) is not None):
+        with on_duty._arming_lock():  # a holder of another shape: start it over, under the process's lock
+            if not isinstance(getattr(held, "loads", None), set) or getattr(held, "lock", None) is None:
+                held.lock, held.loads, held.metadata, held.before = fresh.lock, set(), None, None
+    return held
+
+
 def _add_grok_47() -> bool:
     try:
         metadata = importlib.import_module(METADATA)
     except Exception:  # noqa: BLE001 - not in Hermes' process
         return False
-    holder = sys.modules.get(GROK_HOLDER)
-    if holder is not None and getattr(holder, "metadata", None) is metadata and holder.loads:
-        holder.loads.add(id(_grok))  # another load put it on: this one wants it too
+    holder = _grok_holder()
+    with holder.lock:
+        if holder.loads and holder.metadata is metadata:
+            holder.loads.add(id(_grok))  # another load put it on: this one wants it too
+            _grok.append(holder)
+            return True
+        prefixes = getattr(metadata, GROK_PREFIXES, None)
+        if not isinstance(prefixes, tuple) or any(GROK_47.startswith(prefix) for prefix in prefixes):
+            return False  # not this Hermes' shape, or it knows grok-4.7 already
+        holder.metadata, holder.before, holder.loads = metadata, prefixes, {id(_grok)}
+        setattr(metadata, GROK_PREFIXES, prefixes + (GROK_47,))
         _grok.append(holder)
         return True
-    prefixes = getattr(metadata, GROK_PREFIXES, None)
-    if not isinstance(prefixes, tuple):
-        return False
-    if any(GROK_47.startswith(prefix) for prefix in prefixes):
-        return False  # this Hermes knows it already
-    holder = types.ModuleType(GROK_HOLDER)
-    holder.metadata, holder.before, holder.loads = metadata, prefixes, {id(_grok)}
-    sys.modules[GROK_HOLDER] = holder
-    setattr(metadata, GROK_PREFIXES, prefixes + (GROK_47,))
-    _grok.append(holder)
-    return True
 
 
 def install() -> bool:
@@ -171,8 +183,8 @@ def uninstall() -> None:
             on_duty.hand_back(ON_DUTY, module, name, own, guard)
         while _grok:
             holder = _grok.pop()
-            holder.loads.discard(id(_grok))
-            if not holder.loads:
-                setattr(holder.metadata, GROK_PREFIXES, holder.before)
-                if sys.modules.get(GROK_HOLDER) is holder:
-                    del sys.modules[GROK_HOLDER]
+            with holder.lock:
+                holder.loads.discard(id(_grok))
+                if not holder.loads and holder.metadata is not None:
+                    setattr(holder.metadata, GROK_PREFIXES, holder.before)
+                    holder.metadata = holder.before = None

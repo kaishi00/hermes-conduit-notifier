@@ -43,6 +43,7 @@ def routes(monkeypatch):
     monkeypatch.setitem(sys.modules, "agent", agent)
     monkeypatch.setitem(sys.modules, "agent.auxiliary_client", client)
     monkeypatch.setitem(sys.modules, "agent.model_metadata", metadata)
+    monkeypatch.delitem(sys.modules, "conduit_push_helper_routes_grok", raising=False)
     spec = importlib.util.spec_from_file_location("conduit_push_helper_routes_test", ROOT / "helper_routes.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -123,4 +124,18 @@ def test_grok_47_stays_until_the_last_load_that_wants_it_unloads(routes):
     assert "grok-4.7" in routes.metadata._GROK_EFFORT_CAPABLE_PREFIXES
     other.uninstall()
     assert routes.metadata._GROK_EFFORT_CAPABLE_PREFIXES == own
-    assert other.GROK_HOLDER not in sys.modules
+    assert sys.modules[other.GROK_HOLDER].loads == set()
+
+
+def test_grok_alone_counts_as_installed(routes, monkeypatch):
+    monkeypatch.setitem(sys.modules, "agent.auxiliary_client", None)  # no auxiliary client to route
+    assert routes.install()
+    assert "grok-4.7" in routes.metadata._GROK_EFFORT_CAPABLE_PREFIXES
+
+
+def test_a_record_of_another_shape_is_started_over(routes, monkeypatch):
+    monkeypatch.setitem(sys.modules, routes.GROK_HOLDER, types.ModuleType(routes.GROK_HOLDER))
+    assert routes.install()
+    assert "grok-4.7" in routes.metadata._GROK_EFFORT_CAPABLE_PREFIXES
+    routes.uninstall()
+    assert "grok-4.7" not in routes.metadata._GROK_EFFORT_CAPABLE_PREFIXES
