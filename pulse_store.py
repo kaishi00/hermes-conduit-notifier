@@ -1002,6 +1002,23 @@ class PulseStore:
                                 (limit,)).fetchall()
         return [dict(row) for row in rows]
 
+    def failing_streak(self) -> list[dict]:
+        """The finished attempts since the last delivered one, newest first
+        (``pulse.turn_trouble``): every one of them failed or was refused."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT MAX(created_at) AS at FROM attempts WHERE state=?", (DELIVERED,)).fetchone()
+            after = row["at"] if row and row["at"] is not None else -math.inf
+            rows = conn.execute(
+                f"SELECT * FROM attempts WHERE created_at>? AND state IN ({','.join('?' * len(FINAL))}) "
+                "ORDER BY created_at DESC", (after, *FINAL)).fetchall()
+        return [dict(row) for row in rows]
+
+    def last_delivered_at(self) -> Optional[float]:
+        """When the newest attempt Hermes delivered, of any kind, was made."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT MAX(created_at) AS at FROM attempts WHERE state=?", (DELIVERED,)).fetchone()
+        return row["at"] if row and row["at"] is not None else None
+
     def last_attempt_at(self, kind: str) -> Optional[float]:
         with self._connect() as conn:
             row = conn.execute("SELECT MAX(created_at) AS at FROM attempts WHERE kind=?", (kind,)).fetchone()

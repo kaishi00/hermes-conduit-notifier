@@ -642,6 +642,9 @@ def _pulse(args: argparse.Namespace) -> int:
         print(_printable(_pulse_model_line(pulse, pulse_store, home, chat.chat_id)))
     if problem:
         print(f"Warning: {_printable(problem)}")
+    trouble = pulse.turn_trouble(pulse_store, pulse.report_zone(pulse_store, home)) if pulse_store.get("enabled") else None
+    if trouble:
+        print(f"Warning: {_printable(trouble['line'])}")
     print(f"Delivery check every {pulse_store.get('probe_interval_hours')} hours")
     if pulse_store.get("enabled"):
         ticked, now = pulse_store.get("last_tick_at"), time.time()

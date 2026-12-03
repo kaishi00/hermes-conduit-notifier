@@ -1741,12 +1741,41 @@ def _log_problem(problem: str) -> None:
 
 
 def _probe_due(pulse_store: store.PulseStore, now: float) -> bool:
-    last = pulse_store.last_attempt_at(PROBE)
+    """Whether a delivery check is due: one interval after the last check,
+    and after the last turn of any kind Hermes delivered, which shows as
+    much (on Eric's host four checks a day ran beside four delivered
+    reports, 2026-12-03)."""
+    last = max((at for at in (pulse_store.last_attempt_at(PROBE), pulse_store.last_delivered_at())
+                if at is not None), default=None)
     try:
         interval = float(pulse_store.get("probe_interval_hours")) * 3600.0
     except (TypeError, ValueError):
         interval = store.DEFAULTS["probe_interval_hours"] * 3600.0
     return last is None or now - last >= max(interval, 600.0)
+
+
+# Turns in a row that failed or were refused, with none delivered since, before
+# Pulse says it isn't getting through (``turn_trouble``). One report and its two
+# retries make three.
+TROUBLE_AFTER = 3
+
+
+def turn_trouble(pulse_store: store.PulseStore, zone: Any) -> Optional[dict[str, Any]]:
+    """When Pulse's turns keep failing: how many in a row since the last one
+    Hermes delivered, when the first of them was made, and a line saying so
+    for Settings > Pulse, the Pulse screen and `pulse status`; None while
+    they get through. On Eric's host every turn failed for three days and
+    nothing said so: no reports, no briefs, no warning (2026-12-03)."""
+    streak = pulse_store.failing_streak()
+    if len(streak) < TROUBLE_AFTER:
+        return None
+    since = float(streak[-1]["created_at"])
+    detail = " ".join(str(streak[0].get("detail") or "").split())[:160]
+    when = datetime.fromtimestamp(since, zone).strftime("%a %d %b %H:%M")
+    line = (f"Pulse's last {len(streak)} turns didn't get through, since {when}"
+            + (f" ({detail.rstrip('.')})" if detail else "")
+            + ". Reports and briefs aren't arriving; Hermes' log says why, often its compression or Pulse's model.")
+    return {"failed": len(streak), "since": since, "detail": detail, "line": line}
 
 
 def home_chat(pulse_store: store.PulseStore, home: Path,
