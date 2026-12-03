@@ -542,13 +542,20 @@ class Links:
                     self._deliver(identity, item, down, mailbox.url)
 
     def _drop_expired_cleanup(self) -> None:
-        """Forgets the senders to delete whose hold has passed, with no call
-        to the mailbox: it has dropped them itself, and a mailbox that can't be
-        reached would keep them (and its URL) for ever."""
+        """Forgets the senders to delete whose hold has passed, for a pass
+        that couldn't reach the mailbox: `flush` makes its one attempt when
+        the mailbox answers, and the mailbox doesn't expire a sender on its
+        own, so only a mailbox that stays out of reach keeps them (and its
+        URL) for ever."""
         now = int(self.clock())
-        if any(item["until"] <= now for item in self._store.read()["cleanup"]):
-            with self._store.update() as current:
-                current["cleanup"] = [item for item in current["cleanup"] if item["until"] > now]
+        if not any(item["until"] <= now for item in self._store.read()["cleanup"]):
+            return
+        with self._store.update() as current:
+            for item in current["cleanup"]:
+                if item["until"] <= now:
+                    logger.info("Linked Rooms gave up removing sender %s from an unreachable mailbox: %d s past its hold",
+                                item["sender"], now - item["until"])
+            current["cleanup"] = [item for item in current["cleanup"] if item["until"] > now]
 
     @contextmanager
     def _sending(self) -> Iterator[None]:
@@ -856,15 +863,19 @@ class LinkLoop:
         if not self.lease():
             return False
         links = self.links
-        links._drop_expired_cleanup()
         state = links._store.read()
         if not _has_work(state):
             return True
         identity = links._identity()
         mailbox = links._mailbox(identity, links._mailbox_url(state))
-        links._registered(mailbox)
         read_at = int(self.clock())
-        drained = self._read(identity, mailbox, wait)
+        try:
+            links._registered(mailbox)
+            drained = self._read(identity, mailbox, wait)
+        except room_mailbox.MailboxError as exc:
+            if exc.code == "unreachable":
+                links._drop_expired_cleanup()
+            raise
         links._say_hello()
         links.flush()
         if drained and self._run_out(read_at):

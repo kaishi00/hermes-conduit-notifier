@@ -17,7 +17,7 @@ checks it). The format is fixed, because Conduit reads it:
 
 ### Fixes
 
-- Linked Rooms no longer keeps retrying a mailbox that has stopped answering just to delete senders it was already past the hold for. The expired ones are dropped, so the repeating "couldn't finish reading the mailbox" warning ends.
+- Linked Rooms no longer keeps retrying a mailbox that has stopped answering just to delete senders it was already past the hold for. When a pass can't reach the mailbox, the expired ones are dropped and logged, so the repeating "couldn't finish reading the mailbox" warning ends. A mailbox that answers still gets its delete.
 
 ## 0.226.5 (2026-12-03)
 

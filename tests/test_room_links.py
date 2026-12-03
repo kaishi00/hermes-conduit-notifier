@@ -1062,31 +1062,61 @@ def test_an_invite_whose_sender_wasnt_answered_takes_the_sender_back(home, monke
     assert eric.mailbox().senders() == []
 
 
-def test_a_loop_drops_expired_cleanup_when_the_mailbox_is_unreachable(tmp_path, monkeypatch):
-    now = int(time.time())
+def _cleanup_loop(tmp_path, monkeypatch, *, reachable, entries):
     store = links_module.Links(tmp_path)._store
     with store.update() as state:
         state["mailbox"]["url"] = "http://127.0.0.1:9"
-        state["cleanup"] = [{"sender": "i-old", "until": now - 6 * DAY}, {"sender": "i-due", "until": now + 60}]
+        state["cleanup"] = entries
+    calls = []
 
-    def unreachable(*args, **kwargs):
-        raise mailbox_module.MailboxError("unreachable", "Couldn't reach the mailbox")
+    def answer(name):
+        def call(self, *args, **kwargs):
+            calls.append((name, *args))
+            if not reachable:
+                raise mailbox_module.MailboxError("unreachable", "Couldn't reach the mailbox")
+            return ([], None) if name == "fetch" else None
+        return call
 
-    monkeypatch.setattr(mailbox_module.Mailbox, "fetch", unreachable)
-    monkeypatch.setattr(mailbox_module.Mailbox, "delete_sender", unreachable)
-    monkeypatch.setattr(mailbox_module.Mailbox, "put_sender", unreachable)
+    for name in ("register", "fetch", "delete_sender", "put_sender"):
+        monkeypatch.setattr(mailbox_module.Mailbox, name, answer(name))
+    return store, calls
+
+
+def test_a_loop_drops_expired_cleanup_when_the_mailbox_is_unreachable(tmp_path, monkeypatch, caplog):
+    now = int(time.time())
+    store, calls = _cleanup_loop(tmp_path, monkeypatch, reachable=False, entries=[
+        {"sender": "i-old", "until": now - 6 * DAY}, {"sender": "i-edge", "until": now},
+        {"sender": "i-due", "until": now + 60}])
     loop = links_module.LinkLoop(tmp_path)
+    loop.links.clock = lambda: now
     try:
-        with pytest.raises(mailbox_module.MailboxError):
+        with caplog.at_level("INFO", logger=links_module.logger.name), pytest.raises(mailbox_module.MailboxError):
             loop.poll_once(wait=0)
         assert [item["sender"] for item in store.read()["cleanup"]] == ["i-due"]
-        with store.update() as state:
-            state["cleanup"][0]["until"] = now - 1
-        loop.poll_once(wait=0)  # nothing is left to read: no call to the mailbox
+        logged = [r.getMessage() for r in caplog.records if "gave up removing" in r.getMessage()]
+        assert len(logged) == 2
+        assert "i-old" in logged[0] and str(6 * DAY) in logged[0]
+        assert "i-edge" in logged[1] and " 0 s past" in logged[1]
+        loop.links.clock = lambda: now + 61
+        with pytest.raises(mailbox_module.MailboxError):
+            loop.poll_once(wait=0)
     finally:
         loop.stop()
     assert store.read()["cleanup"] == []
     assert links_module._has_work(store.read()) is False
+
+
+def test_a_loop_still_asks_the_mailbox_to_delete_an_expired_sender_when_it_answers(tmp_path, monkeypatch):
+    now = int(time.time())
+    store, calls = _cleanup_loop(tmp_path, monkeypatch, reachable=True, entries=[
+        {"sender": "i-old", "until": now - 60}])
+    loop = links_module.LinkLoop(tmp_path)
+    try:
+        loop.poll_once(wait=0)
+    finally:
+        loop.stop()
+    assert ("delete_sender", "i-old") in calls
+    assert store.read()["cleanup"] == []
 
 
 @needs_node
