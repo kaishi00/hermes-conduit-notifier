@@ -65,6 +65,8 @@ they run:
                           dashboard has open
     session_route         Session route: a chat's model pick keeps the route
                           Hermes rebuilds it on (gateway_runtime)
+    bot_toolsets          A bot's Tools switches: the toolsets its runtime
+                          gives it, a bundle like hermes-cli expanded
     rooms                 Room files, room pictures and the room planner
     workspace             Artifacts and workspace files
     source_control        Source control: Git in a chat's folder, for the
