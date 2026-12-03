@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.226.5 (2026-12-03)
+
+### Fixes
+
+- On Hermes v0.23.5 and earlier, a bot's Tools switches show every toolset it has, not only the ones its saved list names.
+
 ## 0.226.4 (2026-12-03)
 
 ### Fixes

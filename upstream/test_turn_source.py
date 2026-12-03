@@ -16,6 +16,8 @@ attach, and checks the plugin's reading of what Hermes binds.
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
 import sys
 
@@ -80,6 +82,9 @@ spec = importlib.util.spec_from_file_location("conduit_reply_sources", sys.argv[
 sources = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sources)
 found = {"outside": sources.turn_client_source()}
+if "client" not in admit_surface({"client": {"name": "probe", "kind": "desktop"}}).get("surface_v1", {}):
+    open(sys.argv[2], "w").write(json.dumps({"unstamped": True}))  # before v0.23.4
+    sys.exit(0)
 for kind in ("desktop", "webapp", "tui"):
     committed = admit_surface({"client": {"name": "probe", "kind": kind}})["surface_v1"]
     with surface_turn_scope(committed):
@@ -98,5 +103,13 @@ def test_a_turn_on_the_authority_names_the_client_that_sent_it(tmp_path):
     out = subprocess.run([sys.executable, "-c", CLIENT_PROBE, str(ROOT / "reply_sources.py"), str(answer)],
                          env=env, capture_output=True, text=True, timeout=300, cwd=home)
     assert out.returncode == 0, out.stderr[-4000:]
-    assert json.loads(answer.read_text()) == {
+    found = json.loads(answer.read_text())
+    if found.get("unstamped"):
+        ref = os.environ.get("HERMES_REF", "")
+        # Only a release tag or a local run may predate the stamp (v0.23.4): a canary,
+        # or a commit given by hand, is newer, so a missing stamp is the break.
+        if ref and not re.fullmatch(r"v\d+\.\d+\.\d+", ref):
+            pytest.fail(f"Hermes {ref} admits no client on a turn: Desktop's mute (notifier#1254) needs a look")
+        pytest.skip("this Hermes stamps no client on a turn (before v0.23.4)")
+    assert found == {
         "outside": None, "desktop": "desktop", "webapp": "desktop", "tui": "terminal", "unlabelled": None}

@@ -6,7 +6,8 @@ from Hermes' ``profiles.describe`` (tui_gateway/methods_profiles.py), whose
 ``_describe_toolsets`` marks a toolset on only if the profile's saved list
 names it: ``platform_toolsets.cli: [hermes-cli, connections]`` showed
 Connections on and every toolset ``hermes-cli`` brings off, although the
-runtime (``tools.toolsets._get_platform_tools``, which ``hermes tools`` and
+runtime (``tools.toolsets._get_platform_tools``, before v0.23.6
+``hermes_cli.tools_config._get_platform_tools``, which ``hermes tools`` and
 the dashboard's ``/api/tools/toolsets`` also read) expands the bundle and
 gives the bot 17 of them. A save from that editor then wrote the one toolset
 it showed on, and the bot lost the rest.
@@ -48,9 +49,21 @@ def _runtime() -> tuple:
     toolsets in the editor's order, which ones a platform allows, a toolset's
     tools, and the config-only toolsets."""
     from hermes_cli import tools_config
-    from tools import toolsets
+    toolsets: Any = None
+    try:
+        from tools import toolsets  # v0.23.6 moved toolsets.py into tools/
+    except ImportError:
+        pass
+    if toolsets is None:
+        try:
+            import toolsets  # before v0.23.6
+        except ImportError:
+            raise LookupError("this Hermes has no toolsets module") from None
 
-    return (toolsets._get_platform_tools, tools_config._get_effective_configurable_toolsets,
+    # Before v0.23.6 the platform resolver lived in tools_config, which still
+    # imports it from tools.toolsets after the move.
+    platform_tools = getattr(toolsets, "_get_platform_tools", None) or tools_config._get_platform_tools
+    return (platform_tools, tools_config._get_effective_configurable_toolsets,
             tools_config._toolset_allowed_for_platform, toolsets.resolve_toolset,
             set(getattr(tools_config, "_CONFIG_ONLY_TOOLSETS", ()) or ()))
 
