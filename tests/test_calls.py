@@ -1168,6 +1168,32 @@ def test_a_voice_turn_after_a_missed_call_gets_both_notes(home, clock, monkeypat
     assert second == plugin.PERSONA_VOICE_NOTE
 
 
+def test_a_slow_step_skips_the_steps_after_it_and_the_hook_still_returns_what_came_before(home, clock, monkeypatch, caplog):
+    # Hermes drops a pre_llm_call that runs 30 s, and the turn waited for all
+    # of it (notifier#1280): past the hook's budget no step starts, and what
+    # a skipped step tells once is still there for the next turn.
+    monkeypatch.setattr(plugin, "HOOK_BUDGET_S", 0.05)
+    calls._store(home).record_outcome(CALL_ID, ["rt-1"], "missed", age_s=0)
+    monkeypatch.setattr(plugin, "_voice_persona_note", lambda history: time.sleep(0.1))
+    asked = []
+    monkeypatch.setattr(plugin, "_computer_note", lambda: asked.append("computer") or "computer line")
+    monkeypatch.setattr(plugin.reactions, "note", lambda session_id: asked.append("reactions") or "reactions line")
+
+    with caplog.at_level("WARNING"):
+        context = plugin._pre_llm_call(session_id="rt-1", turn_id="t1")["context"]
+
+    assert context.startswith("[Conduit: the phone call you placed just now went unanswered.")
+    assert "computer line" not in context and "reactions line" not in context
+    assert asked == []
+    assert "context step(s) skipped" in caplog.text
+
+
+def test_every_step_runs_inside_the_hooks_budget(home, clock, monkeypatch):
+    monkeypatch.setattr(plugin, "_computer_note", lambda: "computer line")
+    monkeypatch.setattr(plugin.reactions, "note", lambda session_id: "reactions line")
+    assert plugin._pre_llm_call(session_id="rt-1", turn_id="t1")["context"].endswith("computer line\n\nreactions line")
+
+
 def test_a_subagent_turn_does_not_take_the_note(home, clock):
     calls._store(home).record_outcome(CALL_ID, ["child-1"], "missed", age_s=0)
     plugin._subagent_start(child_session_id="child-1")

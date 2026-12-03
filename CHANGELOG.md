@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.226.8 (2026-12-03)
+
+### Fixes
+
+- A reply no longer waits half a minute before Hermes starts on it when reading Conduit's notes for the turn is slow. The notes still to read after the first ten seconds are left for the next turn.
+
 ## 0.226.5 (2026-12-03)
 
 ### New and improved
