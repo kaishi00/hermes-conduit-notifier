@@ -257,6 +257,9 @@ ROUTE_CAPABILITIES = (
     "cron-bot-chat-reports",
     "reply-sources",
     "chat-on-screen",
+    # PUT /notifications/computer-in-use: Conduit for desktop in use, so the
+    # phone gets no reply push meanwhile (chat_on_screen.py).
+    "computer-in-use",
     # GET/PUT /notifications/muted-chats: a chat muted for a while or until
     # unmuted sends no reply or failure push (chat_mute.py).
     "chat-mute",

@@ -160,6 +160,7 @@ def test_every_capability_names_a_served_route_family():
         "cron-bot-chat-reports": "/cron/notifications",
         "reply-sources": "/notifications/reply-sources",
         "chat-on-screen": "/notifications/on-screen",
+        "computer-in-use": "/notifications/computer-in-use",
         "chat-mute": "/notifications/muted-chats",
         "quiet-turns": "/notifications/quiet-turns",
         "predict": "/predict",

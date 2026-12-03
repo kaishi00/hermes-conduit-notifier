@@ -2428,6 +2428,21 @@ questions, failed turns and calls. There is nothing to set up.
   file that can't be read, or a turn whose hooks don't share the profile's
   home with the dashboard pushes as before. Capability `chat-on-screen`.
 
+While you're using Conduit for desktop (plugin 0.223+), the phone gets no
+reply pushes at all: the computer notifies you itself, so a reply doesn't
+buzz both. "Using" means a Conduit window in front that someone typed, clicked
+or scrolled in during the last 2 minutes, with the computer's notifications
+on in Conduit's Settings. Approvals, questions, failed turns, calls and Pulse
+still reach the phone.
+
+- Conduit for desktop sends
+  `PUT /api/plugins/conduit_push/notifications/computer-in-use?profile=…`
+  with `{"device": "mac", "hold_s": 90}` (or `windows`, `linux`) to each of
+  the host's profiles every 30 seconds while it's in use, and
+  `"hold_s": 0` once it isn't. The report runs out on its own after
+  `hold_s` (at most 10 minutes), in `<hermes home>/conduit-on-screen/in-use-<device>.json`.
+  Capability `computer-in-use`.
+
 ## Muted chats (plugin 0.193+)
 
 Mute one chat's notifications from its menu in Conduit (or in Conduit for

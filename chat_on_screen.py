@@ -36,6 +36,14 @@ The hold is Conduit's word, so the host bounds it too: a turn that ran longer
 than MAX_TURN_S pushes whatever the holds say (``attended``), so a Conduit
 that keeps renewing by mistake can't quiet a long job.
 
+Conduit for desktop also says when someone is using it at all
+(``PUT /notifications/computer-in-use``, ``mark_in_use``): a window in front,
+used in the last 2 minutes, with its notifications on. The computer then shows
+each finished turn's notification itself, so no chat's reply-ready push goes to
+the phone while that holds (Eric, hermes-conduit#3607): the user is at the
+computer, and the phone buzzing too only doubles it. Its file is
+``in-use-<device>.json`` beside the chats' holds, under the same bounds.
+
 Only the reply-ready push follows this. Approvals, questions, failures,
 background tasks, cron runs and calls don't.
 
@@ -58,6 +66,8 @@ DIRECTORY = "conduit-on-screen"
 # `linux`: Conduit for desktop on a Windows or Linux PC, as for its turn
 # surface).
 DEVICES = ("iphone", "ipad", "mac", "windows", "linux", "vision", "watch")
+# Conduit for desktop's device kinds, the only ones that report a computer in use.
+COMPUTERS = ("mac", "windows", "linux")
 MAX_HOLD_S = 600
 # A turn longer than this pushes even while held (see attended).
 MAX_TURN_S = 1800.0
@@ -107,25 +117,52 @@ def hold(home: Any, device: str, session_ids: Iterable[str], hold_s: float, *, n
             pass
         return False
     now = time.time() if now is None else now
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    # A fresh, private (0600) temp file of its own, never one already there.
-    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{device}.", suffix=".tmp")
-    try:
-        try:
-            handle = os.fdopen(descriptor, "w", encoding="utf-8")
-        except BaseException:
-            os.close(descriptor)
-            raise
-        with handle:
-            json.dump({"ids": ids, "until": now + float(min(hold_s, MAX_HOLD_S))}, handle, separators=(",", ":"))
-        os.replace(temporary, path)
-    except BaseException:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
-        raise
+    _write(path, {"ids": ids, "until": now + float(min(hold_s, MAX_HOLD_S))})
     return True
+
+
+def parse_in_use(body: Any) -> tuple[str, float]:
+    """(computer, hold seconds) from a request body; ValueError for one that isn't."""
+    if not isinstance(body, dict):
+        raise ValueError("Expected a JSON object with device and hold_s")
+    device = body.get("device")
+    if device not in COMPUTERS:
+        raise ValueError(f"device must be one of {', '.join(COMPUTERS)}")
+    hold = body.get("hold_s")
+    if not isinstance(hold, (int, float)) or isinstance(hold, bool) or not 0 <= hold <= MAX_HOLD_S:
+        raise ValueError(f"hold_s must be a number of seconds from 0 to {MAX_HOLD_S}")
+    return device, float(hold)
+
+
+def mark_in_use(home: Any, device: str, hold_s: float, *, now: float | None = None) -> bool:
+    """Records that Conduit for desktop on ``device`` is in use for ``hold_s``
+    more seconds, or no longer (0, which removes its file). True while it is."""
+    if device not in COMPUTERS:
+        raise ValueError(f"device must be one of {', '.join(COMPUTERS)}")
+    path = Path(home) / DIRECTORY / f"in-use-{device}.json"
+    if not isinstance(hold_s, (int, float)) or isinstance(hold_s, bool) or not hold_s > 0:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        return False
+    now = time.time() if now is None else now
+    _write(path, {"until": now + float(min(hold_s, MAX_HOLD_S))})
+    return True
+
+
+def computer_in_use(home: Any, *, now: float | None = None) -> bool:
+    """True while Conduit for desktop on any computer says it's in use."""
+    now = time.time() if now is None else now
+    directory = Path(home) / DIRECTORY
+    for device in COMPUTERS:
+        try:
+            raw = json.loads((directory / f"in-use-{device}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            continue
+        if isinstance(raw, dict) and _until_live(raw.get("until"), now):
+            return True
+    return False
 
 
 def attended(started_at: Any, *, now: float | None = None) -> bool:
@@ -157,7 +194,15 @@ def on_screen(home: Any, session_id: Any, *, now: float | None = None) -> bool:
 def _holds(raw: Any, session_id: str, now: float) -> bool:
     if not isinstance(raw, dict):
         return False
-    until, ids = raw.get("until"), raw.get("ids")
+    ids = raw.get("ids")
+    # Only what hold writes: a longer list, or a hold further out than one
+    # request can ask (an edited file, a clock step), counts as nothing.
+    if not isinstance(ids, list) or len(ids) > MAX_IDS:
+        return False
+    return _until_live(raw.get("until"), now) and session_id in ids
+
+
+def _until_live(until: Any, now: float) -> bool:
     if not isinstance(until, (int, float)) or isinstance(until, bool):
         return False
     try:
@@ -165,11 +210,29 @@ def _holds(raw: Any, session_id: str, now: float) -> bool:
             return False
     except OverflowError:  # an integer too large for a float
         return False
-    # Only what hold writes: a longer list, or a hold further out than one
-    # request can ask (an edited file, a clock step), counts as nothing.
-    if not isinstance(ids, list) or len(ids) > MAX_IDS:
-        return False
-    return now < until <= now + MAX_HOLD_S and session_id in ids
+    return now < until <= now + MAX_HOLD_S
+
+
+def _write(path: Path, payload: dict) -> None:
+    """Writes ``payload`` to ``path`` whole, through a fresh private temp file."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # A fresh, private (0600) temp file of its own, never one already there.
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}.", suffix=".tmp")
+    try:
+        try:
+            handle = os.fdopen(descriptor, "w", encoding="utf-8")
+        except BaseException:
+            os.close(descriptor)
+            raise
+        with handle:
+            json.dump(payload, handle, separators=(",", ":"))
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
 
 
 def _ids(values: Iterable[Any]) -> list[str]:

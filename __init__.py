@@ -785,8 +785,11 @@ def _post_llm_call(**kwargs: Any) -> None:
     # on screen, on any device (chat_on_screen.py). A reply to a message sent
     # from a source the user turned off (Desktop, a messaging app…) arrives
     # there (#115). A chat the user muted in Conduit stays quiet until the
-    # mute ends (chat_mute.py).
+    # mute ends (chat_mute.py). While Conduit for desktop is in use, the
+    # computer notifies instead (chat_on_screen.computer_in_use; Pulse's
+    # pushes are the phone's own feed, so they still go).
     send = (ready is not None and not _desktop_watched(session_id, started) and not _conduit_watched(session_id, started)
+            and not (not pulse_turn and _computer_in_use())
             and _source_notifies(kwargs.get("platform"), session_id) and not _chat_muted(session_id))
     # Hermes also runs this hook for a turn that failed with text (its error
     # explanation): on_session_end, right after, says which it was, so the
@@ -1064,6 +1067,14 @@ def _conduit_watched(session_id: str, started: float | None) -> bool:
         return chat_on_screen.attended(started) and chat_on_screen.on_screen(get_hermes_home(), session_id)
     except Exception:  # noqa: BLE001 — can't tell, so the push goes out
         logger.debug("conduit_push: Conduit's on-screen chats unreadable", exc_info=True)
+        return False
+
+
+def _computer_in_use() -> bool:
+    try:
+        return chat_on_screen.computer_in_use(get_hermes_home())
+    except Exception:  # noqa: BLE001 — can't tell, so the push goes out
+        logger.debug("conduit_push: Conduit for desktop's in-use report unreadable", exc_info=True)
         return False
 
 

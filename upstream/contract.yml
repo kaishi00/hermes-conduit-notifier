@@ -1026,6 +1026,7 @@ routes:
   - PUT /media-models/{kind}
   - GET /memory/context
   - POST /memory/recall
+  - PUT /notifications/computer-in-use
   - GET /notifications/muted-chats
   - PUT /notifications/muted-chats
   - PUT /notifications/on-screen
