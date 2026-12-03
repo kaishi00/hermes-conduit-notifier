@@ -865,6 +865,40 @@ counted as hung: the call starts with the built-in notes, and a recall waits for
 that read to finish. `?profile=<name>`
 reads that profile's memory, as the other routes do.
 
+A client may opt into a short, whole-result read on the same recall route:
+
+```json
+{"query":"What did I say about peanuts?","max_utf8_bytes":400,"timeout_ms":750}
+```
+
+`max_utf8_bytes` is an integer from 1 to 4,000; `timeout_ms` is an integer
+from 100 to 1,000. Booleans, nulls and numeric strings are not accepted.
+Supplying either option enables this bounded mode; an omitted byte limit is
+4,000 and an omitted timeout is 750 ms. Requests with neither option keep
+the existing 4,000-character, 10-second recall contract.
+
+A provider may implement the optional synchronous
+`voice_recall_block(query, *, session_id, max_utf8_bytes, timeout_seconds)`
+method to choose complete evidence within those budgets. This is an optional
+Conduit capability, not a new requirement of Hermes' provider interface. A
+provider without it still uses `prefetch()`, but bounded mode returns its
+**entire** result only when it fits: it never slices a line, a multiline fact
+or a UTF-8 prefix. An oversized result is
+`{ok:true, available:false, results:"", reason:"utf8_budget_exceeded"}`;
+an empty one has reason `"empty"`. The byte limit includes the result's
+formatting. A client must leave space for any framing it adds itself—for
+example, GPT-Live's 500-byte append limit applies to the whole appended text.
+
+The short deadline starts before the executor/profile queue and includes
+provider initialization and waiting for its call lock. A timeout returns 504
+(the HTTP backstop allows 50 ms for delivery). It stops waiting, not the
+underlying provider thread: that thread keeps the shared provider lock until
+it finishes. A short budget expiring does not label a healthy slow provider
+as hung. Bounded and ordinary reads use the same per-profile cache, 30/minute
+recall quota, in-flight cap, private-error handling and read-only route.
+These options do not by themselves trigger automatic recall in an existing
+client or confirm that a voice model applied the result.
+
 ## Personality for voice
 
 Conduit's voice modes can keep the agent's personality without reading stage
