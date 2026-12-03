@@ -220,8 +220,8 @@ _ALREADY = re.compile(r"\b(?:reminder|calendar|event|alarm)s?\b.*\b(?:set|added|
                       r"\b(?:set|added|created|scheduled)\b.*\b(?:reminder|calendar|event|alarm)s?\b|"
                       # The user said they'd put it in themselves: "I'll add it to my calendar".
                       r"\b(?:add|adds|adding|put|puts|putting|schedule|schedules|scheduling|set|sets|setting)\b"
-                      r".*\b(?:reminder|calendar|event|alarm)s?\b|\b(?:in|on|to|into) (?:my|their|his|her|the user's) "
-                      r"(?:calendar|reminders|events)\b|"
+                      r".*\b(?:reminder|calendar|alarm)s?\b|\badd(?:s|ing)? an? event\b|"
+                      r"\b(?:in|on|to|into) (?:my|their|his|her|the user's) (?:calendar|reminders|events)\b|"
                       r"\breminded\b|\bremind (?:me|them|the user)\b|\bwants a reminder\b|\basked for a reminder\b",
                       re.IGNORECASE)
 _WORD = re.compile(r"[a-z0-9][a-z0-9'-]{3,}")
