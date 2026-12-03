@@ -741,16 +741,20 @@ def _side_chat_id(raw: Any) -> Optional[str]:
     return None
 
 
-def _said_lines(messages: list) -> list:
+def _said_lines(messages: list, spoke: bool = False) -> list:
     """A side chat call's turns for its chat's recap: every line with words,
-    when the user said anything in them; none otherwise. None of them reached
-    the chat (its requests went to the side chat), so none is cut off."""
+    once the user said anything on the call (``spoke``: an earlier recap had
+    their words), or in these turns; none otherwise. None of them reached the
+    chat (its requests went to the side chat), so none is cut off, and a
+    reply that comes in a later save than its request is recapped too."""
     rest = [m for m in messages if m.get("role") in ("user", "assistant") and str(m.get("content") or "").strip()]
+    if spoke:
+        return rest
     return rest if any(m["role"] == "user" and re.search(r"\w", str(m["content"])) for m in rest) else []
 
 
-def _lines_to_hand(messages: list, side_chat: Optional[str]) -> list:
-    return _said_lines(messages) if side_chat else _unhanded_lines(messages)
+def _lines_to_hand(messages: list, side_chat: Optional[str], handed: int = 0) -> list:
+    return _said_lines(messages, spoke=handed > 0) if side_chat else _unhanded_lines(messages)
 
 
 def _unhanded_lines(messages: list) -> list:
@@ -860,7 +864,7 @@ def _next_call_hand_off(call_id: str, by: str) -> Optional[tuple]:
             upto = min(upto, len(turns)) if isinstance(upto, int) and not isinstance(upto, bool) else len(turns)
             handed = min(_handed_count(call), upto)
             side_chat = _call_side_chat(call)
-            lines = _lines_to_hand(turns[handed:upto], side_chat)
+            lines = _lines_to_hand(turns[handed:upto], side_chat, handed)
             if not lines:
                 # Only what the voice passed on itself counts as heard: the
                 # call's own lines wait for the user's next words. A side
@@ -935,6 +939,7 @@ def _queue_call_hand_off(profile: Optional[str], hand_off: Dict[str, Any]) -> No
 
     def run() -> None:
         waits = list(CALL_HAND_OFF_RETRY_S)
+        side_chat = None
         while True:
             try:
                 with core._profile_scope(profile):
@@ -944,8 +949,8 @@ def _queue_call_hand_off(profile: Optional[str], hand_off: Dict[str, Any]) -> No
                     upto, lines, side_chat = step
                     took = _hand_off_call(chat_id, lines, side_chat) if side_chat else _hand_off_call(chat_id, lines)
             except Exception:  # noqa: BLE001 — the call is saved; the chat hears it on a later try
-                logger.warning("Conduit voice: couldn't hand chat %s the words of the call it placed", chat_id,
-                               exc_info=True)
+                logger.warning("Conduit voice: couldn't hand chat %s %s", chat_id,
+                               "its side chat call's recap" if side_chat else "the words of the call it placed", exc_info=True)
                 took = False
             if took:
                 if not mark(upto):
@@ -1023,7 +1028,7 @@ def _save_chat_call_turns(chat_id: str, call_id: str, engine: str, turns: list,
             hand_off = None
             if live:
                 handing = {**live, "upto": max(live["upto"], total)}
-            elif recaps and _lines_to_hand((stored + messages)[handed:], side_chat):
+            elif recaps and _lines_to_hand((stored + messages)[handed:], side_chat, handed):
                 hand_off = {"chat_id": chat_id, "call_id": call_id, "by": uuid.uuid4().hex}
                 handing = {"upto": total, "at": time.time(), "by": hand_off["by"]}
             else:

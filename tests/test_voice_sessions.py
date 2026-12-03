@@ -1643,6 +1643,27 @@ def test_the_hand_off_wakes_the_chat_through_the_broker(hermes, monkeypatch):
     assert woke and woke[0][0] == "chat-1" and "User: yes go ahead" in woke[0][1]
 
 
+def test_a_side_chat_calls_reply_in_a_later_save_is_recapped_too(client, hermes, handed):
+    # notifier#1275 review: the user's words recapped, the side chat's reply comes in the next save alone.
+    chat(hermes)
+    asked = [("user", "Book the table for eight")]
+    save(client, chat_id="chat-1", side_chat_id="side-1", turns=turns(*asked))
+    save(client, chat_id="chat-1", turns=turns(*asked, ("assistant", "Booked it for eight.")))
+    assert handed == [("chat-1", [("user", "Book the table for eight")], "side-1"),
+                      ("chat-1", [("assistant", "Booked it for eight.")], "side-1")]
+
+
+def test_a_side_chat_recap_the_chat_didnt_take_goes_with_the_next_save(client, hermes, handed):
+    chat(hermes)
+    handed.taken["ok"] = False
+    asked = [("user", "Book the table"), ("assistant", "Asking Hermes.")]
+    save(client, chat_id="chat-1", side_chat_id="side-1", turns=turns(*asked))
+    handed.taken["ok"] = True
+    save(client, chat_id="chat-1", turns=turns(*asked, ("assistant", "Booked.")))
+    assert handed == [("chat-1", [("user", "Book the table"), ("assistant", "Asking Hermes.")], "side-1"),
+                      ("chat-1", [("user", "Book the table"), ("assistant", "Asking Hermes."), ("assistant", "Booked.")], "side-1")]
+
+
 def test_a_hand_off_the_chat_didnt_take_goes_with_the_next_save(client, hermes, handed):
     # notifier#1209: what the chat didn't hear is handed again, with what came after.
     chat(hermes)
