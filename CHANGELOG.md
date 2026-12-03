@@ -19,6 +19,12 @@ checks it). The format is fixed, because Conduit reads it:
 
 - Pulse's Do it no longer drops you into a messaging chat (iMessage, Telegram and the like) or a chat that's been quiet for three days: it opens a new chat for the card instead, and a long press on Do it can still pick the chat it came from. Pulse still marks the card done when it gets done, in the new chat or the old one.
 
+## 0.226.6 (2026-12-03)
+
+### Fixes
+
+- On Hermes v0.23.5 and earlier, a bot's Tools switches show every toolset it has, not only the ones its saved list names.
+
 ## 0.226.5 (2026-12-03)
 
 ### New and improved

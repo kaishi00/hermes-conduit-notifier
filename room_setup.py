@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import copy
 import importlib
+import importlib.util
 import inspect
 import logging
 import os
@@ -158,7 +159,11 @@ class Hermes:
             "hermes_cli.tools_config", "_get_effective_configurable_toolsets", "_get_plugin_toolset_keys",
             "_configurable_keys", "gui_toolset_label")
         allowed_for, = need("hermes_cli.toolset_scope", "toolset_allowed_for_platform")
-        resolve_toolset, = need("toolsets", "resolve_toolset")
+        try:  # v0.23.6 moved toolsets.py into tools/; the old name is a shim there
+            toolsets_module = "tools.toolsets" if importlib.util.find_spec("tools.toolsets") else "toolsets"
+        except ImportError:
+            toolsets_module = "toolsets"
+        resolve_toolset, = need(toolsets_module, "resolve_toolset")
         standalone, parked = need("hermes_cli.profiles", "profile_is_standalone", "profile_is_parked")
         effective_config, = need("hermes_cli.config_effective", "load_user_config_effective")
         policy_mapping, = need("gateway.hosted_room_execution_policy", "execution_policy_mapping")
