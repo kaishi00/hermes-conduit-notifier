@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.226.4 (2026-12-03)
+
+### Fixes
+
+- On a server with several profiles, turning one profile's plugin off no longer takes grok-4.7's reasoning setting away from the others.
+
 ## 0.226.3 (2026-12-03)
 
 ### Fixes

@@ -74,7 +74,7 @@ def test_the_guards_are_on_hermes(custom_chat: Any) -> None:
     own_resolve = custom_chat.resolve_provider_client
     own_prefixes = model_metadata._GROK_EFFORT_CAPABLE_PREFIXES
     try:
-        module.install()
+        assert module.install()
         assert _fallback_endpoint(custom_chat).rstrip("/").startswith(ENDPOINT)
         assert model_metadata.grok_supports_reasoning_effort("grok-4.7")
     finally:
