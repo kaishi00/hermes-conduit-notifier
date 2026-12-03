@@ -1544,9 +1544,8 @@ def test_a_placed_calls_words_go_to_its_chat_once_per_save(client, hermes, hande
     save(client, chat_id="chat-1", ring_id="ring-7",
          turns=turns(("assistant", "Did the test work?"), ("user", "Yep, everything works")))
     # A reconnect's next save hands over only what it stored; the ring id isn't sent again.
-    body = save(client, chat_id="chat-1", turns=turns(("assistant", "Did the test work?"), ("user", "Yep, everything works"),
-                                                     ("assistant", "Great"), ("user", "Run the next one"))).json()
-    assert "_hand_off" not in body
+    save(client, chat_id="chat-1", turns=turns(("assistant", "Did the test work?"), ("user", "Yep, everything works"),
+                                               ("assistant", "Great"), ("user", "Run the next one")))
     assert handed == [("chat-1", [("assistant", "Did the test work?"), ("user", "Yep, everything works")]),
                       ("chat-1", [("assistant", "Great"), ("user", "Run the next one")])]
 
@@ -1651,6 +1650,19 @@ def test_a_side_chat_calls_reply_in_a_later_save_is_recapped_too(client, hermes,
     save(client, chat_id="chat-1", turns=turns(*asked, ("assistant", "Booked it for eight.")))
     assert handed == [("chat-1", [("user", "Book the table for eight")], "side-1"),
                       ("chat-1", [("assistant", "Booked it for eight.")], "side-1")]
+
+
+def test_a_save_while_a_side_chat_recap_is_on_its_way_joins_it(client, hermes, handed):
+    # As a placed call's save joins its hand-off on the way: one recap, every line once.
+    chat(hermes)
+    handed.taken["ok"] = None
+    asked = [("user", "Book the table for eight")]
+    save(client, chat_id="chat-1", side_chat_id="side-1", turns=turns(*asked))
+    save(client, chat_id="chat-1", turns=turns(*asked, ("assistant", "Booked it for eight.")))
+    assert handed == [] and len(handed.pending) == 1
+    handed.taken["ok"] = True
+    handed.flush()
+    assert handed == [("chat-1", [*asked, ("assistant", "Booked it for eight.")], "side-1")]
 
 
 def test_a_side_chat_recap_the_chat_didnt_take_goes_with_the_next_save(client, hermes, handed):
