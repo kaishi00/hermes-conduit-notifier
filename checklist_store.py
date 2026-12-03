@@ -50,6 +50,9 @@ KEEP_S = 90 * 24 * 3600
 DEFAULT_KEY = "checklist"
 
 _lock = threading.Lock()
+# How long a turn's note waits for this store's lock: a holder is a save of a
+# few milliseconds, so a longer wait is a stuck one, and the hook mustn't wait on it (#1280).
+LOCK_WAIT_S = 2.0
 
 
 class ChecklistError(ValueError):
@@ -115,13 +118,14 @@ class ChecklistStore:
         return {"lists": lists}
 
     @contextmanager
-    def _locked(self) -> Iterator[dict[str, Any]]:
+    def _locked(self, wait: float | None = None) -> Iterator[dict[str, Any]]:
         """Load, let the caller change, then save, under a lock file: the
         dashboard saves ticks while the agent marks them heard, in another
-        process."""
+        process. ``wait`` gives up with TimeoutError after that many seconds
+        (None waits as long as it takes)."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         lock_path = self.path.with_name(f".{self.path.name}.lock")
-        with _lock, open(lock_path, "a+b") as handle, _exclusive(handle):
+        with _held(_lock, wait), open(lock_path, "a+b") as handle, _exclusive(handle, wait):
             try:
                 os.chmod(lock_path, 0o600)
             except OSError:
@@ -217,7 +221,7 @@ class ChecklistStore:
         # Always under the lock, so a first save still writing is waited for.
         if not session:
             return None
-        with self._locked() as state:
+        with self._locked(wait=LOCK_WAIT_S) as state:
             changed = [entry for entry in state["lists"] if entry["session"] == session and not entry["heard"]]
             # One write is kept under each of the chat's ids: heard under
             # one, it's heard under them all.
@@ -263,11 +267,32 @@ def _sync_directory(path: Path) -> None:
 
 
 @contextmanager
-def _exclusive(handle: Any) -> Iterator[None]:
+def _held(lock: threading.Lock, wait: float | None) -> Iterator[None]:
+    if not lock.acquire(timeout=-1 if wait is None else wait):
+        raise TimeoutError("lock busy")
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+@contextmanager
+def _exclusive(handle: Any, wait: float | None = None) -> Iterator[None]:
     # The same locking as present_store: flock where there is one, a
-    # first-byte lock on Windows.
+    # first-byte lock on Windows. ``wait`` bounds the wait for the flock.
     if fcntl is not None:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        if wait is None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        else:
+            deadline = time.monotonic() + wait
+            while True:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("lock busy") from None
+                    time.sleep(0.02)
         try:
             yield
         finally:

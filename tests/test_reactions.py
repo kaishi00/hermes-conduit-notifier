@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import sys
+import time
 import types
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -71,6 +72,31 @@ def test_the_next_turn_hears_each_reaction_once(monkeypatch):
     assert store.asked == [("s1", "user")]
     # Stamped seen as read: the turn after hears nothing again.
     assert reactions.note("s1", opener=_opener(store)) is None
+
+
+def test_a_store_that_is_slow_to_answer_does_not_hold_the_note_and_its_reactions_come_next_turn(monkeypatch):
+    import threading
+
+    release = threading.Event()
+    store = _Store([{"row_id": 4, "role": "assistant", "emoji": "❤️", "text": "Done."}])
+
+    @contextlib.contextmanager
+    def held(_home):
+        release.wait(10)  # Hermes' write waits for the store's write lock
+        yield store
+
+    monkeypatch.setattr(reactions.hermes_store, "can", lambda method: True)
+    started = time.monotonic()
+    assert reactions.note("slow", opener=held, wait=0.05) is None
+    assert time.monotonic() - started < 1
+    release.set()
+    for _ in range(100):
+        if reactions._late.get("slow"):
+            break
+        time.sleep(0.02)
+    second = reactions.note("slow", opener=_opener(_Store([])), wait=1)
+    assert second.startswith(reactions.NOTE_HEAD) and "Done." in second
+    assert reactions.note("slow", opener=_opener(_Store([])), wait=1) is None
 
 
 def test_a_long_message_is_quoted_short_and_many_reactions_counted():
