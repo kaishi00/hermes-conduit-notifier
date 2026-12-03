@@ -131,6 +131,10 @@ ROUTE_CAPABILITIES = (
     # PUT /pulse takes "note", the user's note to Pulse, which its reports,
     # brief and checks read.
     "pulse_note",
+    # POST /pulse/asks {"what", "when"}: something the user asks Pulse to
+    # bring up later (Conduit's + on the Pulse screen); GET /pulse/memory's
+    # items say "asked" ("chat", "screen" or "").
+    "pulse_asks",
     # /pulse/dismiss takes "until" (later today, tomorrow, next week): the
     # card comes back as new then.
     "pulse_rest",

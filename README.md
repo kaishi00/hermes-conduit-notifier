@@ -2921,6 +2921,31 @@ turns and may write `MEMORY.md`, `USER.md` or a skill) doesn't run on its own
 in a guarded room either (plugin 0.214.0+, hermes-conduit#3515); a review you
 ask for there yourself still runs.
 
+## Adding to Pulse yourself (plugin 0.227.0+)
+
+Pulse finds what you forgot to follow up on; when you already know what's
+worth coming back to, tell it. In any chat, typed or spoken, say "@pulse
+bring this up Friday" or "Pulse, remind me tomorrow to call Sam", and Hermes
+adds it with the `conduit_pulse_add` tool (`what`, in your words, and `when`:
+`YYYY-MM-DD` for that morning, `YYYY-MM-DDTHH:MM` for a time, in Pulse's time
+zone; none for tomorrow morning). Conduit's + on the Pulse screen does the
+same.
+
+It's kept as one of Pulse's reminders, said outright: at the time you gave,
+Pulse reads the chat you asked in and brings it up (a turn in the Pulse chat,
+its push and its card) unless that chat shows it done or called off. It never
+waits for one of the day's reminder slots, and goes at the time you gave
+whatever the hours say. It needs Pulse with its memory and follow-ups on.
+Settings > Pulse > What Pulse remembers lists it, and Forget takes it back. A
+chat in another profile adds it to the one Pulse on the host.
+
+| Method | Route | Body | Returns |
+| --- | --- | --- | --- |
+| POST | `/api/plugins/conduit_push/pulse/asks` | `{"what": text, "when": date or date and time, or "at": epoch seconds, or neither}` | `{"item": {"id", "text", "due", "due_at", "at"}}`; 409 `past`, `too_far`, `pulse_off` or `reminders_off` |
+
+`GET /pulse/memory`'s items say `asked` (`chat`, `screen`, or `""` for what
+memory found), and capabilities list `pulse_asks`.
+
 ## Pulse and memory providers (plugin 0.147.1+)
 
 Pulse's reports, morning briefs, follow-ups and delivery checks are hidden

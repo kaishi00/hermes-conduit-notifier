@@ -207,6 +207,10 @@ Return a JSON object {"decision": ..., "news": ..., "why": ..., "check_again_hou
 - "why": one short sentence saying what in the material led to the decision.
 - "check_again_hours": for "wait", when checking again could find something new (a number from 0.5 to 72), else null.""" + WHEN_FIELDS + JOBS_RULE + UNSET_RULE
 
+# Added to the check of something the user asked Pulse to bring up (pulse_asks).
+ASKED_INSTRUCTION = ("\n\nThe user asked Pulse to bring this up at this time themselves, so its time has come: "
+                     "answer \"tell\" unless the material shows it done or called off, never \"wait\". Start "
+                     "\"news\" with what it is, in their words.")
 # Added to every check: news it tells is a pick too (pulse_picks).
 PICK_INSTRUCTION = ("\n\nFor \"tell\", the news is also a pick: add \"line\" (its headline, one sentence), "
                     "\"detail\", \"shape\", \"facts\" and \"actions\" as below; \"news\" stays the "
@@ -222,6 +226,13 @@ In the chat "{title}" ({said}), you told the user: "{evidence}"
 {news}"""
 COMMITMENT_TEXT = """Pulse reminder {tag}.
 In the chat "{title}" ({said}), the user said: "{evidence}"
+{news}"""
+# Something the user asked Pulse to bring up (pulse_asks), in a chat or on the Pulse screen.
+ASKED_TEXT = """Pulse reminder {tag}.
+In the chat "{title}" ({said}), the user asked Pulse to bring this up now: "{text}"
+{news}"""
+ASKED_SCREEN_TEXT = """Pulse reminder {tag}.
+On the Pulse screen ({said}), the user asked Pulse to bring this up now: "{text}"
 {news}"""
 WATCH_TEXT = """Pulse watch {tag}.
 In the chat "{title}" ({said}), the user asked to be told: "{evidence}"
@@ -261,7 +272,10 @@ def first_check(item: dict, pace: float = 1.0) -> float:
         if isinstance(due, (int, float)) and not isinstance(due, bool):
             # Tied to the day said, so ratings' pace doesn't move it.
             # "T" in the date as said: a time was given.
-            remind = due - REMIND_BEFORE_S if "T" in str(item.get("due") or "") else due + REMIND_HOUR * 3600.0
+            # One the user asked Pulse to bring up (pulse_asks) comes at the
+            # time they gave, not an hour before.
+            timed = "T" in str(item.get("due") or "")
+            remind = (due - (0.0 if item.get("asked") else REMIND_BEFORE_S)) if timed else due + REMIND_HOUR * 3600.0
             return max(start, remind)
         return max(start + FIRST_CHECK_S * pace, float(item["valid_from"]) + COMMITMENT_FIRST_S * pace)
     if isinstance(due, (int, float)) and not isinstance(due, bool) and due > start:
@@ -546,7 +560,8 @@ def material(pulse_store: store.PulseStore, home: Path, item: dict, *, zone: tzi
 
 
 def check(llm: Llm, text: str, *, skip_seen: bool = False, kind: str = PROMISE,
-          note: str = "", place: bool = False, drawn: Sequence[str] = ()) -> tuple[dict[str, Any], int]:
+          note: str = "", place: bool = False, drawn: Sequence[str] = (),
+          asked: bool = False) -> tuple[dict[str, Any], int]:
     """One check: the decision, news, why, wait hint, when the news is
     useful (pulse_hours.WHEN) and whether it's urgent, or a ``wait`` with
     the reason when the reply is unusable. ``place``: made as the user got
@@ -559,7 +574,8 @@ def check(llm: Llm, text: str, *, skip_seen: bool = False, kind: str = PROMISE,
     instructions = {COMMITMENT: COMMITMENT_INSTRUCTIONS, WATCH: WATCH_INSTRUCTIONS}.get(kind, INSTRUCTIONS)
     # "Already knew" is about news: a reminder is meant to repeat.
     parsed, tokens = llm(instructions + (SEEN_INSTRUCTION if skip_seen and kind != COMMITMENT else "")
-                         + (PLACE_INSTRUCTION if place else "") + PICK_INSTRUCTION + pulse_picks.rules(drawn)
+                         + (PLACE_INSTRUCTION if place else "") + (ASKED_INSTRUCTION if asked else "")
+                         + PICK_INSTRUCTION + pulse_picks.rules(drawn)
                          + report.note_block(note),
                          f"<<<check {mark}\n{text}\ncheck {mark}>>>", schema=CHECK_SCHEMA)
     if not isinstance(parsed, dict) or parsed.get("decision") not in DECISIONS:
@@ -1273,7 +1289,8 @@ def run(pulse_store: store.PulseStore, home: Path, llm: Llm, *, zone: tzinfo, no
         try:
             text = material(pulse_store, home, item, zone=zone, now=now, moment=moment)
             outcome, tokens = check(llm, text, skip_seen=skip_seen, kind=item["kind"], note=report.note(pulse_store),
-                                    place=moment is not None, drawn=pulse_picks.drawn_types(home))
+                                    place=moment is not None, drawn=pulse_picks.drawn_types(home),
+                                    asked=bool(item.get("asked")))
         except Exception as error:  # noqa: BLE001 — a failed check waits for the next
             logger.warning("conduit_push: Pulse follow-up check failed", exc_info=True)
             # A call that failed may still have been billed: count its input
@@ -1314,6 +1331,15 @@ def run(pulse_store: store.PulseStore, home: Path, llm: Llm, *, zone: tzinfo, no
         kept = followup_timing(row) if held else {}
         timing = {**kept, "when": kept.get("when") or outcome["when"],
                   "urgent": kept.get("urgent") is True or outcome["urgent"], **({"moment": moment} if moment else {})}
+        if decision == "wait" and item.get("asked") and item["kind"] == COMMITMENT:
+            # The user asked for it at this time: it's told, in their words
+            # when the check gave none.
+            decision = "tell"
+            outcome = {**outcome, "news": outcome["news"] or _clip(item["text"], NEWS_LIMIT),
+                       "why": outcome["why"] or "you asked Pulse to bring it up now"}
+        if item.get("asked") and "T" in str(item.get("due") or ""):
+            # At the time the user gave, whatever the hours say.
+            timing["urgent"] = True
         if stale and decision == "wait":
             # A week with nothing showing it happened, even in other chats
             # or the background: ask if it's still wanted.
@@ -1360,6 +1386,11 @@ def _tell(pulse_store: store.PulseStore, item: dict, row: dict, *, news: str, wh
     was held for its time; one for a place the user just got to is never
     held for a slot, as its time is now."""
     if item["kind"] == COMMITMENT and timing.get("moment"):
+        _count_reminder(pulse_store, now)
+        pulse_store.decide_followup(item["id"], decision="tell", news=news, why=why, checks=checks,
+                                    next_check_at=None, now=now, timing=timing)
+    elif item["kind"] == COMMITMENT and item.get("asked") and row["decision"] != TIMED:
+        # The user asked for it: never held for one of the day's slots, though it counts.
         _count_reminder(pulse_store, now)
         pulse_store.decide_followup(item["id"], decision="tell", news=news, why=why, checks=checks,
                                     next_check_at=None, now=now, timing=timing)
@@ -1417,7 +1448,9 @@ def mute(pulse_store: store.PulseStore, item: dict, row: dict, now: float) -> bo
 def text_for(item: dict, followup: dict, *, title: str, zone: tzinfo) -> Callable[[str], str]:
     said = _local(float(item["valid_from"]), zone)
     text = {COMMITMENT: COMMITMENT_TEXT, WATCH: WATCH_TEXT}.get(item["kind"], TEXT)
-    return lambda tag: text.format(tag=tag, title=_clip(title, 80), said=said,
+    if item.get("asked") and item["kind"] == COMMITMENT:
+        text = ASKED_TEXT if item["chat_id"] else ASKED_SCREEN_TEXT
+    return lambda tag: text.format(tag=tag, title=_clip(title, 80), said=said, text=_clip(item["text"], 300),
                                    evidence=_clip(item["evidence"], 300), news=followup["news"])
 
 
