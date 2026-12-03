@@ -4399,14 +4399,23 @@ Limits: 4 devices per profile, 5,000 items and 4 MiB per batch, 50 alarms,
 50 Shortcuts and 200 contacts per device, 120 uploads and 60 exchanges a minute per profile,
 64 KiB per exchange.
 
+## Calendar cards are reminders (plugin 0.226.0+)
+
+A Pulse card about a calendar entry (its `subject` is `event:<id>:<day>`) is
+a reminder: unless its pick names a step (an `ask` button such as "Check
+statement"), its `look` on `GET /pulse/feed?looks=1` has `"reminder": true`
+and Conduit offers Done and Not now but no Do it. When the entry's link,
+place or notes hold a Teams, Zoom, Google Meet or Webex join link, the look
+gets an `open` button labelled Join with that link.
+
 ## Pulse says when its turns fail (plugin 0.225.0+)
 
 Pulse's reports, briefs, follow-ups and delivery checks are turns in its
-hidden chat. When three or more in a row fail or are refused, with none
-delivered since, Settings > Pulse, the Pulse screen (`trouble` on
+hidden chat. When three or more in a row fail, are refused or are never
+admitted, with none delivered after them, Settings > Pulse, the Pulse screen (`trouble` on
 `GET /pulse/feed`; `turn_trouble` and `home_problem` on `GET /pulse`) and
 `hermes conduit-push pulse status` say how many failed and since when, with
-Hermes' last reason. One delivered turn clears it. Hermes' log has the cause:
+Hermes' last reason (past 100, "100 or more"). One delivered turn clears it. Hermes' log has the cause:
 often the chat's compaction (its `auxiliary.compression` model) or Pulse's
 model.
 
@@ -4462,6 +4471,16 @@ plugin checks the change as the write would (the same fields, calendar or
 list, and limits, without writing), keeps it as a suggestion, and tells the
 model it suggested it. A change that fails the checks gets the tool's own
 error, so the model can fix it.
+
+From plugin 0.226.0, Pulse also suggests reminders itself, without the
+model: when memory keeps something the user said outright they'd do by a
+time ("I'll check the launch post tomorrow morning", a commitment said in
+the last two days and due at least half an hour off), its words read as
+"the user will ...", nothing says a reminder or event was already set, and
+the phone's open reminders and nearby calendar entries have nothing with
+its words, Pulse makes a reminder suggestion and its card at once, its Why?
+quoting what was said. At most 2 a pass, within the same 5 a day; with
+looking up first off (`pulse look off`), it makes none.
 
 - At most 2 suggestions a turn and 5 a day (UTC). A suggestion lasts until
   its event starts or its reminder is due (a date's at the end of that day,

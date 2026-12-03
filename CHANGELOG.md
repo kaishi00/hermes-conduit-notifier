@@ -13,6 +13,17 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.226.0 (2026-12-03)
+
+### Fixes
+
+- Pulse's failing-turns warning clears as soon as any turn is delivered after the failures, even one that was queued before them, says "Pulse's messages aren't arriving" whatever kind of turn failed, and counts at most 100.
+
+### New and improved
+
+- A Pulse card about a calendar entry is a reminder: with no named step it offers Done and Not now but no Do it, and a meeting with a Teams, Zoom, Google Meet or Webex link offers Join (Conduit with this change).
+- Pulse suggests a reminder on its own for what you said you'd do by a time, when your phone has nothing for it yet: a suggestion card with Add, its Why? quoting what you said. Before, suggestions came only when Pulse's model thought to call the calendar tool, which it rarely did.
+
 ## 0.225.0 (2026-12-03)
 
 ### New and improved

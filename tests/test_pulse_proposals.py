@@ -485,3 +485,53 @@ def test_pulse_look_lists_the_suggestions(live, handset, capsys):
     assert cli._pulse_look(live.store, live.home, "") == 0
     out = capsys.readouterr().out
     assert "Suggestions: 1 of 5 today (UTC)" in out and f"{LINE}: waiting" in out
+
+
+# From memory ---------------------------------------------------------------------------
+
+def remembered(live, text, due, evidence="I'll check the launch post numbers tomorrow morning", explicit=1):
+    """A commitment as memory keeps it, said just now; its id."""
+    mark = live.store.watermark("", CHAT)
+    after = mark["message_id"] if mark else 0
+    now = datetime.now(timezone.utc).timestamp()
+    due_at = datetime.fromisoformat(due).replace(tzinfo=LONDON).timestamp() if "T" in due else \
+        datetime.fromisoformat(due + "T00:00").replace(tzinfo=LONDON).timestamp()
+    [item_id] = live.store.advance("", CHAT, message_id=after + 1, at=now, after_id=after, items=[{
+        "kind": "commitment", "text": text, "evidence": evidence, "explicit": explicit, "due": due,
+        "due_at": due_at, "message_id": after + 1, "mentioned_at": now}])
+    return item_id
+
+
+def test_memory_suggests_a_reminder_for_what_the_user_said_theyd_do(live, handset):
+    """Eric's host: no suggestion in six weeks, the model never called the
+    tool (2026-12-03). Code makes them from memory now."""
+    due = (TOMORROW.astimezone(LONDON)).strftime("%Y-%m-%dT10:00")
+    remembered(live, "The user will check how the Reddit launch post performed.", due)
+    remembered(live, "The user will pack the battery, with a reminder set for Saturday.", due)  # Hermes did
+    remembered(live, "The user likes quiet mornings.", due)  # not something to do
+    remembered(live, "The user will water the garden.", due, explicit=0)  # not said outright
+    now = datetime.now(timezone.utc).timestamp()
+    [card_id] = proposals.from_memory(live.store, live.home, now, LONDON)
+    card = live.store.card(card_id)
+    assert card["kind"] == proposals.PROPOSAL and card["level"] == "screen"
+    assert card["title"].endswith(f"Check how the Reddit launch post performed, due "
+                                  f"{TOMORROW.astimezone(LONDON):%a %d %b}, 10:00")
+    assert card["why"].startswith(proposals.MEMORY_WHY) and "launch post numbers" in card["why"]
+    proposal = live.store.proposal(card["proposal"])
+    assert proposal["kind"] == "add_reminder" and handset.waiting() == []  # suggested, never made
+    assert proposals.from_memory(live.store, live.home, now, LONDON) == []  # once per item
+    # Add asks the phone, as for a turn's suggestion.
+    proposals.add(live.store, proposal["id"], live.home, now)
+    assert [change["kind"] for change in handset.waiting()] == ["add_reminder"]
+
+
+def test_memory_suggests_nothing_the_phone_already_has_or_too_soon_or_old(live, handset):
+    soon = (datetime.now(LONDON) + timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M")
+    remembered(live, "The user will call the dentist.", soon)
+    later = TOMORROW.astimezone(LONDON).strftime("%Y-%m-%dT10:00")
+    # The phone has a reminder with these words.
+    title = next(item["title"] for item in _batch()["reminders"]["upsert"])
+    remembered(live, f"The user will {title.lower()}.", later)
+    assert proposals.from_memory(live.store, live.home, datetime.now(timezone.utc).timestamp(), LONDON) == []
+    assert proposals.memory_title("The user needs to renew the passport.") == "Renew the passport"
+    assert proposals.memory_title("Hermes will look into it.") == ""

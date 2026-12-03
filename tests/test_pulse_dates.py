@@ -461,3 +461,40 @@ def test_the_commands_list_the_dates_and_run_the_look_ahead(live, capsys, monkey
     assert run("ahead", "soon") == 2
     run("status")
     assert "Look ahead: on; last ran " in capsys.readouterr().out
+
+
+def test_a_calendar_card_is_a_reminder_and_a_meeting_offers_join(tmp_path):
+    """Eric, 2026-12-03: a meeting card's Do it had nothing to do, while a
+    named step ("Check statement") on a date card is a real one."""
+    teams = "https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc%40thread.v2/0?context=x"
+    home = picked(tmp_path / "home", events=[
+        _event("e_nal", title="NAL Combined Working Group", url="", location="Microsoft Teams Meeting",
+               notes=f"Join the meeting now\n<{teams}>\nMeeting ID: 1"),
+        _event("e_plain", title="Statement issued", url="", location="", notes="")])
+    pulse_store = store.open_store(home)
+    now = time.time()
+    look = lambda actions: ('{"shape": "date", "facts": {"day": "2026-10-16"}, "line": "x", "actions": '
+                            + actions + '}')
+    meeting = pulse_store.add_card({"kind": "noticed", "level": "screen", "news": "NAL meeting is tomorrow.",
+                                    "created_at": now, "subject": "event:e_nal:2026-10-16", "look": look("[]")})
+    step = pulse_store.add_card({"kind": "noticed", "level": "screen", "news": "Statement is ready.",
+                                 "created_at": now + 1, "subject": "event:e_plain:2026-10-16",
+                                 "look": look('[{"label": "Check statement", "does": "ask", "say": "Check it"}]')})
+    other = pulse_store.add_card({"kind": "noticed", "level": "screen", "news": "Something else.",
+                                  "created_at": now + 2, "look": look("[]")})
+    cards = {card["id"]: card for card in control.feed(pulse_store, home, looks=True)["cards"]}
+    assert cards[meeting]["look"]["reminder"] is True
+    assert cards[meeting]["look"]["actions"] == [{"label": "Join", "does": "open", "url": teams}]
+    assert "reminder" not in cards[step]["look"]  # a named step stays
+    assert [action["label"] for action in cards[step]["look"]["actions"]] == ["Check statement"]
+    assert "reminder" not in cards[other]["look"]  # not from the calendar
+
+
+def test_meeting_links_are_found_in_a_calendar_entry():
+    picks = _load("conduit_push.pulse_picks", ROOT / "pulse_picks.py")
+    assert picks.calendar_event_id("event:abc:def:2026-12-03") == "abc:def"
+    assert picks.calendar_event_id("item:4") == ""
+    assert picks.meeting_link({"location": "https://zoom.us/j/123456?pwd=x."}) == "https://zoom.us/j/123456?pwd=x"
+    assert picks.meeting_link({"notes": "dial in: meet.google.com/abc-defg-hij or https://meet.google.com/abc-defg-hij"}) \
+        == "https://meet.google.com/abc-defg-hij"
+    assert picks.meeting_link({"url": "https://example.com/booking", "notes": "Room 4"}) == ""
