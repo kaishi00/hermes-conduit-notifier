@@ -228,6 +228,80 @@ def test_an_unreadable_hold_lets_the_push_through(turn, monkeypatch):
     assert turn() == ["response.ready"]
 
 
+def test_no_reply_pushes_while_conduit_for_desktop_is_in_use(turn):
+    on_screen.mark_in_use(turn.home, "windows", 90)
+    assert turn() == []
+    on_screen.mark_in_use(turn.home, "windows", 0)
+    assert turn() == ["response.ready"]
+
+
+def test_a_failed_turn_still_pushes_while_the_computer_is_in_use(turn):
+    on_screen.mark_in_use(turn.home, "mac", 90)
+    assert turn(failed=True) == ["turn.failed"]
+
+
+def test_a_reply_quieted_for_the_computer_isnt_a_quiet_turn_for_its_notification(turn):
+    # The desktop reads quiet_turns before it notifies: it must still show this one.
+    on_screen.mark_in_use(turn.home, "mac", 90)
+    assert turn() == []
+    store = plugin.quiet_turns.QuietTurnStore(turn.home)
+    assert store.newest(["s-1"])["quiet"] is False
+
+
+def test_pulse_still_pushes_while_the_computer_is_in_use(turn, monkeypatch):
+    # Pulse's pushes are the phone's own feed: the in-use report doesn't quiet them.
+    monkeypatch.setattr(plugin.pulse, "is_pulse_turn", lambda session_id, turn_id: True)
+    monkeypatch.setattr(plugin.pulse, "pushes", lambda *args: True)
+    monkeypatch.setattr(plugin.pulse, "push_copy", lambda *args: {"title": "Pulse", "title_label": "pulse", "body": "1 item."})
+    on_screen.mark_in_use(turn.home, "mac", 90)
+    assert turn() == ["response.ready"]
+
+
+def test_a_scheduled_jobs_run_still_pushes_while_the_computer_is_in_use(turn, monkeypatch):
+    monkeypatch.setattr(plugin.cron_runs, "job_id", lambda session_id, task_id: "job-1")
+    on_screen.mark_in_use(turn.home, "mac", 90)
+    assert turn() == ["response.ready"]
+
+
+def test_an_unreadable_in_use_report_lets_the_push_through(turn, monkeypatch):
+    def broken(*args, **kwargs):
+        raise OSError("disk")
+
+    monkeypatch.setattr(plugin.chat_on_screen, "computer_in_use", broken)
+    assert turn() == ["response.ready"]
+
+
+def test_an_in_use_report_runs_out_and_holds_no_longer_than_the_cap(tmp_path):
+    now = 1_000.0
+    assert on_screen.mark_in_use(tmp_path, "linux", 90, now=now)
+    assert on_screen.computer_in_use(tmp_path, now=now + 89)
+    assert not on_screen.computer_in_use(tmp_path, now=now + 91)
+    on_screen.mark_in_use(tmp_path, "linux", 10_000, now=now)
+    assert not on_screen.computer_in_use(tmp_path, now=now + on_screen.MAX_HOLD_S + 1)
+
+
+@pytest.mark.parametrize("raw", ["", "[]", '{"until": "soon"}', '{"until": 1e400}', '{"until": 99999999999}'])
+def test_an_in_use_file_hold_didnt_write_counts_as_not_in_use(tmp_path, raw):
+    (tmp_path / on_screen.DIRECTORY).mkdir()
+    (tmp_path / on_screen.DIRECTORY / "in-use-mac.json").write_text(raw)
+    assert not on_screen.computer_in_use(tmp_path)
+
+
+@pytest.mark.parametrize("body", [[], {"device": "iphone", "hold_s": 90}, {"device": "mac"},
+                                  {"device": "mac", "hold_s": True}, {"device": "mac", "hold_s": 601}])
+def test_bad_in_use_bodies_are_refused(body):
+    with pytest.raises(ValueError):
+        on_screen.parse_in_use(body)
+
+
+def test_a_chat_hold_isnt_a_computer_in_use(tmp_path):
+    on_screen.hold(tmp_path, "mac", ["s-1"], 90)
+    assert not on_screen.computer_in_use(tmp_path)
+    on_screen.mark_in_use(tmp_path, "mac", 90)
+    on_screen.hold(tmp_path, "mac", [], 0)
+    assert on_screen.computer_in_use(tmp_path)
+
+
 # --- Route -------------------------------------------------------------------
 
 
@@ -235,6 +309,7 @@ def test_an_unreadable_hold_lets_the_push_through(turn, monkeypatch):
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(api.notifications, "_cron_home", lambda: tmp_path)
     monkeypatch.setattr(api.notifications, "_on_screen_limiter", api.core._MintLimiter(api.notifications.ON_SCREEN_LIMIT, api.notifications.ON_SCREEN_WINDOW_S))
+    monkeypatch.setattr(api.notifications, "_in_use_limiter", api.core._MintLimiter(api.notifications.ON_SCREEN_LIMIT, api.notifications.ON_SCREEN_WINDOW_S))
     app = FastAPI()
     app.include_router(api.router, prefix=BASE)
     test_client = TestClient(app)
@@ -261,5 +336,19 @@ def test_a_bad_body_is_a_400(client):
     assert client.put(f"{BASE}/notifications/on-screen", json=["iphone"]).status_code == 400
     response = client.put(f"{BASE}/notifications/on-screen", content=b"{not json",
                           headers={"Content-Type": "application/json"})
+    assert response.status_code == 400
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_the_route_marks_the_computer_in_use_and_not(client):
+    response = client.put(f"{BASE}/notifications/computer-in-use", json={"device": "mac", "hold_s": 90})
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {"ok": True, "in_use": True}
+    assert on_screen.computer_in_use(client.home)
+    response = client.put(f"{BASE}/notifications/computer-in-use", json={"device": "mac", "hold_s": 0})
+    assert response.json() == {"ok": True, "in_use": False}
+    assert not on_screen.computer_in_use(client.home)
+    response = client.put(f"{BASE}/notifications/computer-in-use", json={"device": "iphone", "hold_s": 90})
     assert response.status_code == 400
     assert response.headers["cache-control"] == "no-store"

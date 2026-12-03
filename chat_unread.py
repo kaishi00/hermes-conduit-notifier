@@ -14,6 +14,7 @@ then keeps the chat read when that time is no newer than when it was seen.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
@@ -41,23 +42,83 @@ def last_visible(home: Path, ids: Iterable[Any]) -> dict[str, Optional[float]]:
     all silence markers, and one whose newest shown row's time isn't a number.
     Ids that aren't text are left out. Raises pulse_hermes.HermesUnreadable
     when state.db can't be read."""
-    wanted = list(dict.fromkeys(i.strip() for i in ids if isinstance(i, str) and i.strip()))[:MAX_IDS]
     found: dict[str, Optional[float]] = {}
+    for chat_id, row in _newest_shown(home, ids, text_only=False).items():
+        if row is None:
+            found[chat_id] = None
+        else:
+            at = _seconds(row["timestamp"])
+            if at is not None:
+                found[chat_id] = at
+    return found
+
+
+# The most characters of a chat's newest message the chat list's preview line
+# gets: more than a row shows on a wide window, so the client does the cut.
+PREVIEW_CHARS = 300
+# Hermes' footer under a prompt holding an @file:/@url: reference, for the
+# model only (Conduit's bubble drops it, MessageNormalizer.removingContextFooter).
+_CONTEXT_FOOTER = re.compile(r"(?:^|\n)--- (?:Context Warnings|Attached Context) ---[ \t]*(?:\r?\n|$)")
+_PICTURE_ONLY = re.compile(r"(?:[ \t]*\[screenshot(?: detail=(?:low|high|auto))?\][ \t]*\n?)+")
+
+
+def preview_text(role: str, content: Any) -> str:
+    """A shown row as the chat list's preview line: a prompt as typed (no
+    turn context, no reference footer, no picture markers), whitespace
+    folded, cut at PREVIEW_CHARS. Empty when nothing a person typed or read
+    is left."""
+    text = content if isinstance(content, str) else ""
+    if role == "user":
+        text = hermes.typed(text)
+        footer = _CONTEXT_FOOTER.search(text)
+        if footer:
+            text = text[:footer.start()]
+        text = _PICTURE_ONLY.sub("\n", text)
+    text = " ".join(text.split())
+    return text[:PREVIEW_CHARS].rstrip()
+
+
+def latest_preview(home: Path, ids: Iterable[Any]) -> dict[str, Optional[dict[str, Any]]]:
+    """Per chat id, its newest message the chat shows, for the chat list's
+    preview line (hermes-conduit#3717): ``{"role": "user"|"assistant",
+    "text": ..., "at": seconds or None}``, or None when the chat has none.
+    Rows ``last_visible`` passes over are passed over here too, and so is a
+    prompt that was only pictures (its text is empty). A chat this can't tell
+    for is left out, as ``last_visible`` leaves it out. Raises
+    pulse_hermes.HermesUnreadable when state.db can't be read."""
+    found: dict[str, Optional[dict[str, Any]]] = {}
+    for chat_id, row in _newest_shown(home, ids, text_only=True).items():
+        found[chat_id] = None if row is None else {
+            "role": row["role"], "text": preview_text(row["role"], row["shown"]), "at": _seconds(row["timestamp"])}
+    return found
+
+
+def _newest_shown(home: Path, ids: Iterable[Any], *, text_only: bool) -> dict[str, Any]:
+    """Per chat id (the first MAX_IDS text ids), its newest shown row that
+    isn't only a silence marker (and, with ``text_only``, still has words
+    once ``preview_text`` cleans it), or None when it has none in all its
+    rows. A chat whose newest NEWEST_ROWS shown rows don't hold one is left
+    out."""
+    wanted = list(dict.fromkeys(i.strip() for i in ids if isinstance(i, str) and i.strip()))[:MAX_IDS]
+    found: dict[str, Any] = {}
     if not wanted:
         return found
     conn = hermes._connect(home)
     try:
-        query = (f"SELECT content, timestamp FROM messages WHERE session_id = ? AND {_visible_rows()} "
-                 "ORDER BY id DESC LIMIT ?")
+        # ``shown``: the row's own words, without a summary a compaction
+        # folded into it (pulse_hermes._shown), which the preview reads.
+        query = (f"SELECT role, content, {hermes._shown()} AS shown, timestamp FROM messages "
+                 f"WHERE session_id = ? AND {_visible_rows()} ORDER BY id DESC LIMIT ?")
         for chat_id in wanted:
             rows = 0
             for row in conn.execute(query, (chat_id, NEWEST_ROWS)):
                 rows += 1
-                if not events.is_silent_response(row["content"]):
-                    at = _seconds(row["timestamp"])
-                    if at is not None:
-                        found[chat_id] = at
-                    break
+                if events.is_silent_response(row["content"]):
+                    continue
+                if text_only and not preview_text(row["role"], row["shown"]):
+                    continue
+                found[chat_id] = row
+                break
             else:
                 if rows < NEWEST_ROWS:
                     found[chat_id] = None

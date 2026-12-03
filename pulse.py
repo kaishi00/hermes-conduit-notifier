@@ -799,6 +799,13 @@ def tick(now: Optional[float] = None) -> None:
     brief.settle(pulse_store, now)
     # Suggestions whose turn's message is in get their cards, after the turn's own.
     proposals.settle(pulse_store, home, now)
+    # And what the user said they'd do by a time, with nothing on the phone
+    # for it: the model never suggested those on its own (2026-12-03).
+    if looks_first(pulse_store):
+        try:
+            proposals.from_memory(pulse_store, home, now, report_zone(pulse_store, home, now))
+        except Exception:  # noqa: BLE001 — a suggestion is never worth a tick
+            logger.exception("Pulse couldn't make suggestions from memory")
     # A look ahead's card held for a brief that didn't take it that day (it
     # failed, or Pulse went quiet) goes to the screen at midnight, so a later
     # brief doesn't say "tomorrow" about today.
@@ -1741,12 +1748,44 @@ def _log_problem(problem: str) -> None:
 
 
 def _probe_due(pulse_store: store.PulseStore, now: float) -> bool:
-    last = pulse_store.last_attempt_at(PROBE)
+    """Whether a delivery check is due: one interval after the last check,
+    and after the last turn of any kind Hermes delivered, which shows as
+    much (on Eric's host four checks a day ran beside four delivered
+    reports, 2026-12-03)."""
+    last = max((at for at in (pulse_store.last_attempt_at(PROBE), pulse_store.last_delivered_at())
+                if at is not None), default=None)
     try:
         interval = float(pulse_store.get("probe_interval_hours")) * 3600.0
     except (TypeError, ValueError):
         interval = store.DEFAULTS["probe_interval_hours"] * 3600.0
     return last is None or now - last >= max(interval, 600.0)
+
+
+# Turns in a row that failed, were refused or never admitted, with none delivered after, before
+# Pulse says it isn't getting through (``turn_trouble``). One report and its two
+# retries make three.
+TROUBLE_AFTER = 3
+# The most counted: past it the line says "100 or more".
+TROUBLE_COUNTED = 100
+
+
+def turn_trouble(pulse_store: store.PulseStore, zone: Any) -> Optional[dict[str, Any]]:
+    """When Pulse's turns keep failing: how many in a row since the last one
+    Hermes delivered, when the first of them was made, and a line saying so
+    for Settings > Pulse, the Pulse screen and `pulse status`; None while
+    they get through. On Eric's host every turn failed for three days and
+    nothing said so: no reports, no briefs, no warning (2026-12-03)."""
+    streak = pulse_store.failing_streak(TROUBLE_COUNTED)
+    if len(streak) < TROUBLE_AFTER:
+        return None
+    since = min(float(row["created_at"]) for row in streak)
+    detail = " ".join(str(streak[0].get("detail") or "").split())[:160]
+    when = datetime.fromtimestamp(since, zone).strftime("%a %d %b %H:%M")
+    count = f"{len(streak)} or more" if len(streak) >= TROUBLE_COUNTED else str(len(streak))
+    line = (f"Pulse's last {count} turns didn't get through, since {when}"
+            + (f" ({detail.rstrip('.')})" if detail else "")
+            + ". Pulse's messages aren't arriving; Hermes' log says why, often its compression or Pulse's model.")
+    return {"failed": len(streak), "since": since, "detail": detail, "line": line}
 
 
 def home_chat(pulse_store: store.PulseStore, home: Path,

@@ -2,6 +2,7 @@
 as they work and tells the Bot Chat when one may affect another. It only
 points: the Bot Chat decides, and no workstream hears from the watch."""
 import json
+import logging
 import threading
 import time
 
@@ -319,6 +320,136 @@ def test_a_read_that_failed_after_the_helper_answered_is_read_again_from_the_sam
     helper = Helper(FLAG)
     assert watch.check(home, ask=helper)["ref"] == "W1"
     assert "410 Gone" in helper.read[0]
+
+
+def test_a_flag_told_before_the_cursor_moved_is_not_told_again(on, hermes, home, told, monkeypatch):
+    two(on)
+    call("work_progress", {"found": "GET /v1/users now returns 410 Gone"}, session_id=WORKER)
+    batched()
+    real, failed = work.work_store.Store.set_meta, []
+
+    def set_meta(self, key, value):
+        if key == watch._CURSOR and not failed:
+            failed.append(key)
+            raise RuntimeError("database is locked")
+        return real(self, key, value)
+
+    monkeypatch.setattr(work.work_store.Store, "set_meta", set_meta)
+    with pytest.raises(RuntimeError):
+        watch.check(home, ask=Helper(FLAG))
+    assert len([line for line in batched() if "may affect each other" in line]) == 1  # told before the cursor
+    # The retry reads from the same cursor, with one that came since: no second flag or turn, and no
+    # second answer paid for (notifier issue 1238).
+    call("work_progress", {"changed": "the client now calls v2"}, session_id=WORKER)
+    helper = Helper(FLAG)
+    assert watch.check(home, ask=helper) is None
+    assert helper.read == []
+    assert len([line for line in batched() if "may affect each other" in line]) == 1
+    assert len(on.ledger(since=0, kinds=("flag",), limit=10)) == 1
+    # The cursor moved only as far as the flagged read went: the line that came since gets a read of its own.
+    later = Helper()
+    assert watch.check(home, ask=later) is None
+    page, = later.read
+    assert "the client now calls v2" in page and "410 Gone" not in page.split("The open workstreams:")[0]
+    assert watch.check(home, ask=later) is None and len(later.read) == 1
+
+
+def test_a_retry_whose_first_line_aged_out_keeps_no_second_flag(on, hermes, home, told, monkeypatch):
+    """Notifier issue 1238: the flag is keyed by the cursor, which a
+    failing cursor write leaves where it was, not by the read's first line,
+    which can age out of the read before the retry."""
+    two(on)
+    call("work_progress", {"found": "GET /v1/users now returns 410 Gone"}, session_id=WORKER)
+    batched()
+    real, failed = work.work_store.Store.set_meta, []
+
+    def set_meta(self, key, value):
+        if key == watch._CURSOR and not failed:
+            failed.append(key)
+            raise RuntimeError("database is locked")
+        return real(self, key, value)
+
+    monkeypatch.setattr(work.work_store.Store, "set_meta", set_meta)
+    with pytest.raises(RuntimeError):
+        watch.check(home, ask=Helper(FLAG))
+    call("work_progress", {"changed": "the client now calls v2"}, session_id=WORKER)
+    store = work.work_store.Store(home)
+    with store._db() as con:  # the first line is past NEW_AGE_S by the retry
+        con.execute("UPDATE events SET at = ? WHERE kind = 'found'", (time.time() - watch.NEW_AGE_S - 60,))
+    helper = Helper(FLAG)
+    assert watch.check(home, ask=helper) is None
+    assert helper.read == []
+    assert len(on.ledger(since=0, kinds=("flag",), limit=10)) == 1
+    assert len([line for line in batched() if "may affect each other" in line]) == 1
+    # The line that came after the flagged read isn't skipped: it's read next, as a read of its own.
+    later = Helper()
+    assert watch.check(home, ask=later) is None
+    page, = later.read
+    assert "the client now calls v2" in page
+
+
+def test_a_skipped_retry_leaves_a_log_line_with_the_key_and_the_cursor_move(on, hermes, home, told, monkeypatch, caplog):
+    """Notifier issue 1238: a retry whose flag was kept moves the cursor
+    without asking; that skip leaves a trace, so a report that seems missed
+    can be followed later."""
+    two(on)
+    call("work_progress", {"found": "GET /v1/users now returns 410 Gone"}, session_id=WORKER)
+    batched()
+    real, failed = work.work_store.Store.set_meta, []
+
+    def set_meta(self, key, value):
+        if key == watch._CURSOR and not failed:
+            failed.append(key)
+            raise RuntimeError("database is locked")
+        return real(self, key, value)
+
+    monkeypatch.setattr(work.work_store.Store, "set_meta", set_meta)
+    with pytest.raises(RuntimeError):
+        watch.check(home, ask=Helper(FLAG))
+    cursor = int(on.get_meta(watch._CURSOR) or 0)
+    flagged = max(event["id"] for event in on.ledger(since=0, kinds=watch.KINDS, limit=10))
+    call("work_progress", {"changed": "the client now calls v2"}, session_id=WORKER)
+    caplog.set_level(logging.INFO)
+    assert watch.check(home, ask=Helper(FLAG)) is None
+    skips = [record.getMessage() for record in caplog.records if "skipped a retried read" in record.getMessage()]
+    assert len(skips) == 1
+    assert f"flag:after:{cursor}" in skips[0] and f"moving the cursor {cursor} -> {flagged} of " in skips[0]
+    # A read that asks leaves no such line.
+    caplog.clear()
+    call("work_progress", {"changed": "the v2 client ships"}, session_id=WORKER)
+    later = Helper()
+    assert watch.check(home, ask=later) is None
+    assert len(later.read) == 1  # this read asked
+    assert not [record for record in caplog.records if "skipped a retried read" in record.getMessage()]
+
+
+def test_a_line_during_a_retry_wait_restarts_the_retries(on, hermes, home, monkeypatch):
+    ran = []
+
+    class Ctx:
+        llm = object()
+
+    def check(where, words=()):
+        ran.append(1)
+        raise RuntimeError("Error code: 429")
+
+    monkeypatch.setattr(watch, "_ctx", Ctx())
+    monkeypatch.setattr(watch, "_tell", lambda *args: None)
+    monkeypatch.setattr(watch, "BATCH_S", 0.01)
+    monkeypatch.setattr(watch, "RETRY_S", (0.3,))
+    monkeypatch.setattr(watch, "check", check)
+    watch.noticed(home, "W1")
+    deadline = time.time() + 5
+    while len(ran) < 1 and time.time() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.05)
+    watch.noticed(home, "W2")  # while the retry waits, its budget spent once it fails
+    deadline = time.time() + 5
+    while len(ran) < 3 and time.time() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.5)
+    watch.stop()
+    assert len(ran) == 3  # the waiting retry, then one of its own for the new line
 
 
 def test_the_work_panel_lists_what_coordination_did_and_why(on, hermes, home, told):

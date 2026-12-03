@@ -50,6 +50,7 @@ def test_every_capability_names_a_served_route_family():
         "personality": "/personality", "gpt-live": "/gpt-live/", "grok-live": "/grok-live/",
         "voice-sessions": "/voice/sessions", "voice-tags": "/voice/tags", "voice-summary": "/voice/summary",
         "voice-chat-calls": "/voice/chat-calls",
+        "voice-side-chat-recap": "/voice/sessions",
         "session-takeover": "/sessions/takeover", "e2e-notifications": "/e2e", "e2e-inline-rotation": "/e2e/rotate",
         "watch-tools": "/watch-tools/",
         # Jobs, their follow-ups and Gemini Live tokens ride the watch-tools grant route.
@@ -65,6 +66,7 @@ def test_every_capability_names_a_served_route_family():
         "local-live-read-back": "/local-live/socket",
         "desktop-views": "/sessions/desktop-views",
         "last-visible": "/sessions/last-visible",
+        "latest-preview": "/sessions/latest-preview",
         "turn-surface": "/turn-surface",
         "turn-surface-discard": "/turn-surface/discard",
         "turn-surface-windows": "/turn-surface",
@@ -159,6 +161,7 @@ def test_every_capability_names_a_served_route_family():
         "cron-bot-chat-reports": "/cron/notifications",
         "reply-sources": "/notifications/reply-sources",
         "chat-on-screen": "/notifications/on-screen",
+        "computer-in-use": "/notifications/computer-in-use",
         "chat-mute": "/notifications/muted-chats",
         "quiet-turns": "/notifications/quiet-turns",
         "predict": "/predict",

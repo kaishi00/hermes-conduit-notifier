@@ -43,7 +43,7 @@ class AuthError(RuntimeError):
 
 @pytest.fixture
 def hermes(monkeypatch):
-    """Stub Hermes: config, Codex sign-in, profile scope; no tools.voice_live (pre-#108940)."""
+    """Stub Hermes: config, Codex sign-in, profile scope; no speech.voice.live or tools.voice_live (pre-#108940)."""
     state = types.SimpleNamespace(config={}, token=GOOD_TOKEN, auth_error=False, refresh=[], read_only=[], entered=[])
 
     def resolve(*, refresh_if_expiring=True, read_only=False, **_):
@@ -449,8 +449,8 @@ def test_session_rate_limit(client, openai):
 # --- Stepping aside once Hermes ships hermes-agent#108940 ---------------------
 
 
-def _upstream(monkeypatch, calls, error=None, built=None):
-    voice_live = types.ModuleType("tools.voice_live")
+def _upstream(monkeypatch, calls, error=None, built=None, module="tools.voice_live"):
+    voice_live = types.ModuleType(module)
     voice_live.LIVE_PERSONA = "Hermes persona."
 
     def build_session_config(history=None, *, live=None):
@@ -465,9 +465,22 @@ def _upstream(monkeypatch, calls, error=None, built=None):
 
     voice_live.build_session_config = build_session_config
     voice_live._create_subscription_session = _create_subscription_session
-    monkeypatch.setitem(sys.modules, "tools.voice_live", voice_live)
-    sys.modules["tools"].voice_live = voice_live
+    package, _, leaf = module.rpartition(".")
+    if module.startswith("speech."):
+        for name in ("speech", "speech.voice"):
+            monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, module, voice_live)
+    setattr(sys.modules[package], leaf, voice_live)
     return voice_live
+
+
+def test_hands_off_to_hermes_0_23_6s_speech_voice_live(client, hermes, openai, monkeypatch):
+    # Hermes 0.23.6 moved tools/voice_live.py to speech/voice/live.py; it's read first.
+    calls = []
+    _upstream(monkeypatch, calls, module="speech.voice.live")
+    body = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER}).json()
+    assert body["source"] == "hermes" and [call[0] for call in calls] == ["build", "exchange"]
+    assert openai.calls == []
 
 
 def test_hands_off_to_hermes_when_it_ships_the_exchange(client, hermes, openai, monkeypatch):
@@ -561,8 +574,22 @@ def test_a_differently_shaped_hermes_exchange_is_not_used(client, openai, monkey
     assert len(openai.calls) == 1
 
 
+@pytest.mark.parametrize("module", ["speech.voice.live", "tools.voice_live"])  # Hermes 0.23.6 on, and before
+def test_hermes_own_persona_is_read_where_hermes_keeps_it(monkeypatch, module):
+    voice_live = types.ModuleType(module)
+    voice_live.LIVE_PERSONA = "Hermes persona."
+    for name in ("speech", "speech.voice", "tools"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.delitem(sys.modules, "speech.voice.live", raising=False)
+    monkeypatch.delitem(sys.modules, "tools.voice_live", raising=False)
+    monkeypatch.setitem(sys.modules, module, voice_live)
+    package, _, leaf = module.rpartition(".")
+    setattr(sys.modules[package], leaf, voice_live)
+    assert api.gpt_live._gpt_live_instructions({}) == "Hermes persona."
+
+
 def test_persona_matches_hermes(monkeypatch):
-    # Kept in step with tools/voice_live.py so the plugin path sounds like Hermes' own.
+    # Kept in step with speech/voice/live.py (tools/voice_live.py before Hermes 0.23.6) so the plugin path sounds like Hermes' own.
     assert api.gpt_live.GPT_LIVE_PERSONA.startswith("You are Hermes, a calm and friendly voice assistant.")
     assert "Delegation policy:" in api.gpt_live.GPT_LIVE_PERSONA
 

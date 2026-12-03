@@ -1652,6 +1652,24 @@ def test_a_hermes_that_cant_stop_agents_still_stops_the_workstream(on, hermes, m
     assert on.get("W1").status == "stopped" and (str(on.home), "W1") in work._stopped_agents
 
 
+def test_a_stop_reaches_hermes_0_23_6s_subagent_registry(on, hermes, monkeypatch):
+    """Hermes 0.23.6 moved the registry to agent/subagents/registry.py; it's tried first."""
+    start()
+    hermes.live(BOT_CHAT, transport=object())
+    work.agent_started("child-1", "20261031_work_1", "sa-1")
+    work.turn_ended("20261031_work_1", "An agent is on it.")
+    work.turn_finished("20261031_work_1", failed=False, interrupted=False)
+    interrupted, older = [], []
+    registry = types.ModuleType("agent.subagents.registry")
+    registry.interrupt_subagent = lambda subagent_id: interrupted.append(subagent_id) or True
+    old = types.ModuleType("tools.delegate_tool_registry")
+    old.interrupt_subagent = lambda subagent_id: older.append(subagent_id) or True
+    monkeypatch.setitem(sys.modules, "agent.subagents.registry", registry)
+    monkeypatch.setitem(sys.modules, "tools.delegate_tool_registry", old)
+    assert call("work_stop", {"ref": "W1"})["ok"]
+    assert (interrupted, older) == (["sa-1"], [])
+
+
 def fake_registry(monkeypatch) -> list:
     interrupted: list = []
     registry = types.ModuleType("tools.delegate_tool_registry")
@@ -8582,6 +8600,49 @@ def test_a_hand_off_from_a_scheduled_job_is_titled_by_the_job_and_its_output():
     assert work._hand_off_title(quoted) == 'Feed "Rex" at noon: Rex ate'
     # Only Hermes' wrapper at the start: the user's own brackets stay.
     assert work._hand_off_title("[Draft] reply to Bob") == "[Draft] reply to Bob"
+
+
+def test_a_hand_off_is_named_by_hermes_title_model_before_it_starts(on, hermes, monkeypatch):
+    # Desktop issue 1071: a spoken ask rarely opens with the point, so its first words made a title
+    # that said nothing. Hermes' title model reads the whole ask and the steps, before the start,
+    # so the card never renames itself; the first words stay the fallback.
+    monkeypatch.setattr(plugin, "_room_tool_block", lambda kwargs: None)
+    on.set_policy("lookups")
+    asked = []
+
+    def generate_title(text, timeout=None, **kwargs):
+        asked.append((text, timeout))
+        return "  Check RAM and the model server  "
+
+    monkeypatch.setitem(sys.modules, "agent.title_generator", types.SimpleNamespace(generate_title=generate_title))
+    plugin._pre_llm_call(session_id=BOT_CHAT, user_message="Okay so um, before bed, could you look at the RAM",
+                         platform="tui")
+    for n in range(work.QUICK_STEPS):
+        plugin._pre_tool_call(session_id=BOT_CHAT, tool_name="terminal", args={"command": f"free -m {n}"},
+                              tool_call_id=f"c{n}")
+    told = work.tool_block(BOT_CHAT, "terminal", {})["message"]
+    assert on.get("W1").title == "Check RAM and the model server" and "(Check RAM and the model server)" in told
+    text, timeout = asked[0]
+    assert text.startswith("Okay so um, before bed") and "free -m 0" in text
+    assert timeout == work.HANDOFF_TITLE_SECONDS
+    # No title model (an older Hermes, or turned off): the ask's first words.
+    monkeypatch.setitem(sys.modules, "agent.title_generator", types.SimpleNamespace(generate_title=lambda *a, **k: None))
+    plugin._pre_llm_call(session_id=BOT_CHAT, user_message="Water the plants on the balcony please", platform="tui")
+    for n in range(work.QUICK_STEPS):
+        work.tool_block(BOT_CHAT, "terminal", {"command": f"look {n}"})
+    work.tool_block(BOT_CHAT, "terminal", {})
+    assert on.get("W2").title == "Water the plants on the balcony"
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("no provider")
+
+    monkeypatch.setitem(sys.modules, "agent.title_generator", types.SimpleNamespace(generate_title=broken))
+    assert work._model_title("Book a dentist visit", "") == ""
+    # A scheduled job's output keeps its job-named title, unasked.
+    monkeypatch.setitem(sys.modules, "agent.title_generator", types.SimpleNamespace(generate_title=generate_title))
+    asked.clear()
+    assert work._model_title('[Cronjob "Morning mail" output — scheduled job, not the user.]\n\nHi', "") == ""
+    assert asked == []
 
 
 def test_a_hand_offs_secret_names_are_read_by_their_words():

@@ -16,8 +16,8 @@ from typing import Any, Iterator
 
 from hermes_constants import get_hermes_home
 
-from . import (bot_chat_adopt, bot_chat_desktop, call_tool, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, cron_bot_chat, cron_recovery_scope, cron_runs,
-               desktop_selected, forks, health_tool, helper_holds, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
+from . import (bot_chat_adopt, bot_chat_desktop, browser_look, call_tool, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, cron_bot_chat, cron_recovery_scope, cron_runs,
+               desktop_selected, forks, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notify_tool, pc_control_tool, phone_tool, present_tool, profile_copies, pulse,
                quiet_turns, reactions, reply_sources, reply_speed, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
@@ -94,6 +94,15 @@ def _current_profile() -> str:
         return _profile or "default"
 
 
+def _tool_execution(**kwargs: Any) -> Any:
+    """The plugin's ``tool_execution`` middleware (the manifest declares one): a look at the shared
+    browser's page has its picture handed to Hermes' vision (browser_look), and a clarify gets a card a
+    backgrounded device can answer (clarify_loop)."""
+    if browser_look.is_look(kwargs.get("tool_name"), kwargs.get("args")):
+        return browser_look.middleware(**kwargs)
+    return clarify_loop.middleware(is_child_session=_is_child, **kwargs)
+
+
 def register(ctx: Any) -> None:
     global _profile
     _profile = ctx.profile_name
@@ -143,6 +152,10 @@ def register(ctx: Any) -> None:
     # chat's helper models on hold for ten minutes, and a helper on hold
     # isn't called missing (helper_holds).
     helper_holds.install()
+    # The compaction helper's last fallback reaches the chat's own custom
+    # endpoint instead of the first provider with a key, and grok-4.7 takes
+    # its reasoning setting (helper_routes).
+    helper_routes.install()
     # A cron run Hermes recovers after its process ended is delivered inside
     # its profile's secrets, as an ordinary run is, instead of failing on
     # every tick for good (cron_recovery_scope).
@@ -283,13 +296,14 @@ def register(ctx: Any) -> None:
     # (plugin-minted id, answered through the relay). Older gateways without
     # middleware support simply keep the original clarify path.
     if hasattr(ctx, "register_middleware"):
-        ctx.register_middleware(
-            "tool_execution",
-            functools.partial(clarify_loop.middleware, is_child_session=_is_child),
-        )
+        ctx.register_middleware("tool_execution", _tool_execution)
         clarify_loop.set_profile(_profile)
         global _clarify_loop_active
         _clarify_loop_active = True
+        # A look at the shared browser's page is offered only with the middleware that hands its picture
+        # over: without it, the picture's letters would reach the model as text (browser_look).
+        browser_look.install()
+        turn_surface.looks_installed = browser_look.installed
     from .cli import dispatch, register_cli
     ctx.register_cli_command(
         name="conduit-push",
@@ -775,8 +789,11 @@ def _post_llm_call(**kwargs: Any) -> None:
     # on screen, on any device (chat_on_screen.py). A reply to a message sent
     # from a source the user turned off (Desktop, a messaging app…) arrives
     # there (#115). A chat the user muted in Conduit stays quiet until the
-    # mute ends (chat_mute.py).
+    # mute ends (chat_mute.py). While Conduit for desktop is in use, a chat's
+    # reply notifies there instead (chat_on_screen.computer_in_use); Pulse's
+    # pushes and a scheduled job's run are the phone's own, so they still go.
     send = (ready is not None and not _desktop_watched(session_id, started) and not _conduit_watched(session_id, started)
+            and not (not pulse_turn and not _cron_run(session_id, kwargs.get("task_id")) and _computer_in_use())
             and _source_notifies(kwargs.get("platform"), session_id) and not _chat_muted(session_id))
     # Hermes also runs this hook for a turn that failed with text (its error
     # explanation): on_session_end, right after, says which it was, so the
@@ -1006,11 +1023,13 @@ def _unload() -> None:
     compaction_skip.uninstall()
     hidden_silence.uninstall()
     helper_holds.uninstall()
+    helper_routes.uninstall()
     cron_recovery_scope.uninstall()
     room_rules.forget()
     review_notices.uninstall()
     forks.uninstall()
     bot_chat_desktop.uninstall()
+    browser_look.uninstall()
     memory_scan.uninstall()
     deadline = time.monotonic() + 1.0
     live_activity.reporter.stop(timeout=max(0.0, deadline - time.monotonic()))
@@ -1053,6 +1072,22 @@ def _conduit_watched(session_id: str, started: float | None) -> bool:
         return chat_on_screen.attended(started) and chat_on_screen.on_screen(get_hermes_home(), session_id)
     except Exception:  # noqa: BLE001 — can't tell, so the push goes out
         logger.debug("conduit_push: Conduit's on-screen chats unreadable", exc_info=True)
+        return False
+
+
+def _cron_run(session_id: str, task_id: Any) -> bool:
+    try:
+        return cron_runs.job_id(session_id, task_id) is not None
+    except Exception:  # noqa: BLE001 — can't tell, so it counts as a run and pushes
+        logger.debug("conduit_push: couldn't tell whether this is a cron run", exc_info=True)
+        return True
+
+
+def _computer_in_use() -> bool:
+    try:
+        return chat_on_screen.computer_in_use(get_hermes_home())
+    except Exception:  # noqa: BLE001 — can't tell, so the push goes out
+        logger.debug("conduit_push: Conduit for desktop's in-use report unreadable", exc_info=True)
         return False
 
 
@@ -1155,6 +1190,11 @@ def _turn_source(platform: Any, session_id: str = "") -> str | None:
         # The gateway's session authority binds no client to a turn; the
         # report Conduit sent ahead of it is what says it came from Conduit.
         return "conduit"
+    if source is None and transport is None:
+        # Any other client typing into a chat the authority runs says which
+        # it is when it connects: Hermes Desktop, the web dashboard, the TUI
+        # (notifier#1254).
+        source = reply_sources.turn_client_source()
     if source is None and reply_sources.conduit_among(transport):
         try:
             if chat_on_screen.on_screen(get_hermes_home(), session_id):
@@ -1590,7 +1630,7 @@ def _notify_background_task(parent: str, child: str, kwargs: dict[str, Any]) -> 
 
 
 # Hermes' voice-live delegation note starts with this; used when the running
-# Hermes has no tools.voice_live to import it from.
+# Hermes has no voice-live module to import it from.
 _VOICE_LIVE_NOTE_PREFIX = "[Note: this message is a delegation from a live spoken conversation"
 _voice_live_prefix: str | None = None
 
@@ -1611,8 +1651,11 @@ SHOW_VOICE_NOTE = (
 def _voice_note_prefix() -> str:
     global _voice_live_prefix
     if _voice_live_prefix is None:
-        try:
-            from tools.voice_live import VOICE_LIVE_TURN_NOTE
+        try:  # speech/voice/live.py since Hermes 0.23.6, tools/voice_live.py before
+            try:
+                from speech.voice.live import VOICE_LIVE_TURN_NOTE
+            except ImportError:
+                from tools.voice_live import VOICE_LIVE_TURN_NOTE
 
             prefix = VOICE_LIVE_TURN_NOTE if isinstance(VOICE_LIVE_TURN_NOTE, str) and VOICE_LIVE_TURN_NOTE else ""
         except Exception:  # noqa: BLE001 — an older Hermes, or none (tests)

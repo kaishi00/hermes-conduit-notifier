@@ -11,18 +11,26 @@ needed a reply." in place of the silence.
 
 ``test_hermes_lets_a_hidden_turn_stay_silent`` asks Hermes' own rule, without
 the plugin: a known failure until Hermes allows it, when the guard gets
-another look. The other test puts the guard on and asks the gateway's own
-check, the one that wrote the warning in the issue.
+another look. ``test_the_guard_is_on_hermes_rule`` puts the guard on and asks
+the gateway's own check, the one that wrote the warning in the issue, with
+``reply_expected`` passed by hand. The last test drives the real thing: a
+chat on the gateway's session authority, with the plugin loaded, a hidden
+``prompt.submit`` the fake model answers with ``[SILENT]``, and no warning row
+after it, which pins that a client's hidden turn reaches the rule with
+``reply_expected`` unset (notifier#1231).
 """
 
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from types import SimpleNamespace
 from typing import Any
 
 from conftest import ROOT
+from test_gateway_listener import SILENT_ASK, _create, _FakeModel, _resume, _submit
+from test_gateway_listener import listener  # noqa: F401 (the gateway, with the plugin, as a fixture)
 
 
 def _decides(display_kind: Any, reply_expected: Any = None) -> bool:
@@ -64,3 +72,31 @@ def test_the_guard_is_on_hermes_rule() -> None:
     finally:
         module.uninstall()
     assert response_filters.silence_allowed is own
+
+
+def test_a_hidden_turn_answered_silent_on_the_gateway_writes_no_warning(listener: Any) -> None:  # noqa: F811
+    from gateway.run_turn import _unexpected_silence_reply
+
+    warning = _unexpected_silence_reply()
+    ask = f"{SILENT_ASK}: a work update. Answer exactly [SILENT] if there's nothing to say."
+
+    async def script(sock: Any) -> Any:
+        sid = (await sock.result("session.create", _create()))["session_id"]
+        # As Conduit sends a work update or a nudge: hidden, no reply_expected.
+        await sock.result("prompt.submit", {**_submit(sid, ask), "display_kind": "hidden"})
+        await sock.event(sid, "message.complete", timeout=120)
+        full = await sock.result("session.resume", _resume(sid, omit_messages=False))
+        events = [event for event in sock.events if event.get("session_id") == sid]
+        return full["messages"], events
+
+    before = len(_FakeModel.seen)
+    messages, events = listener.run(script)
+    # This turn asked the model (not another test's request in the shared log).
+    assert any(SILENT_ASK in json.dumps(seen["messages"]) for seen in _FakeModel.seen[before:]), "the model was never asked"
+    # And the turn ended on the bare marker: had the ask missed the fake
+    # model's silent branch, it would answer "ok" and write no warning either.
+    replies = [(m.get("text") or m.get("content") or "").strip() for m in messages if m.get("role") == "assistant"]
+    assert "[SILENT]" in replies and all(reply in ("", "[SILENT]") for reply in replies), replies
+    # The finished turn's text and the stored rows, as Conduit reads them.
+    shown = json.dumps([messages, events], ensure_ascii=False)
+    assert warning not in shown, [m for m in messages if m.get("role") == "assistant"]

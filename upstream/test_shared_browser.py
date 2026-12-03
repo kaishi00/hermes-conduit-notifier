@@ -93,6 +93,37 @@ def test_conduit_answers_a_click_and_the_bot_gets_the_outcome(listener):
     assert any("conduit-act-marker" in text for text in results), results
 
 
+# A JPEG of one white pixel: the picture Conduit for desktop answers a look with.
+TINY_JPEG = ("data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJ"
+             "DRENDg8QEBEQCgwSExIQEw8QEBD/yQALCAABAAEBAREA/8wABgAQEAX/2gAIAQEAAD8A0s8g/9k=")
+
+
+def test_the_bot_asks_to_look_and_never_gets_the_pictures_letters(listener):
+    """drive_preview action look (browser_look): Hermes takes the plugin's look as one of its actions, sends
+    it to Conduit with what to look for, and Conduit's picture is handed to Hermes' vision. The model gets
+    the picture as an image, or the words of Hermes' vision model, or is told it can't see pictures here;
+    never the picture's letters as text (Eric, 2026-12-01: "the agent should be able to see if asked")."""
+    async def script(sock: ConduitSocket) -> Dict[str, Any]:
+        sid = (await sock.result("session.create", _create()))["session_id"]
+        await sock.result("prompt.submit", _submit(
+            sid, 'CALL drive_preview {"action": "look", "text": "look-question-marker"}'))
+        asked = await sock.request("preview.act")
+        await sock.answer(asked, {"value": json.dumps({"success": True, "url": "https://example.com/mug",
+                                                       "title": "Blue mug", "screenshot": TINY_JPEG})})
+        await sock.event(sid, "message.complete", timeout=120)
+        return asked
+
+    asked = listener.run(script)
+    params = asked["params"]
+    assert params.get("action") == "look" and params.get("text") == "look-question-marker", asked
+    results = _tool_results('"action": "look"')
+    assert results, results
+    told = results[-1]
+    # The test gateway's fake model is its vision model too, so it describes the picture.
+    assert "/9j/4AAQ" not in told, told
+    assert "Blue mug (https://example.com/mug)" in told and '"analysis"' in told, told
+
+
 def test_conduit_answers_a_highlight_as_a_pin_on_the_same_request(listener):
     async def script(sock: ConduitSocket) -> Dict[str, Any]:
         sid = (await sock.result("session.create", _create()))["session_id"]

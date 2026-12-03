@@ -4,6 +4,7 @@ import os
 import importlib.util
 import json
 import pathlib
+import subprocess
 import sys
 import threading
 import time
@@ -321,6 +322,59 @@ def test_a_hermes_without_on_unload_still_loads_the_plugin(monkeypatch, tmp_path
         # What it put on Hermes comes off, so no later test finds it on: inside a
         # real Hermes install that's Hermes' own modules (notifier #322).
         plugin._unload()
+
+
+# Loads the plugin as Hermes does, unloads it and drops it from sys.modules,
+# as a forced rediscovery does, then counts the modules of that load still
+# alive. In a fresh interpreter, so no other test's stub keeps one.
+_RELOADED = """
+import gc, importlib.util, pathlib, sys, threading, types, weakref
+root, home = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+constants = types.ModuleType("hermes_constants")
+constants.get_hermes_home = lambda: home
+sys.modules["hermes_constants"] = constants
+namespace = types.ModuleType("hermes_plugins")
+namespace.__path__ = []
+sys.modules["hermes_plugins"] = namespace
+name = "hermes_plugins.conduit_push"
+
+
+def load_and_unload():
+    spec = importlib.util.spec_from_file_location(name, root / "__init__.py", submodule_search_locations=[str(root)])
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    # Its start-up pass sleeps 30 seconds before it ends on its own: not one to wait for here.
+    sys.modules[name + ".location_tool"]._cleanup_started = threading.Thread()
+    unloads = []
+    module.register(types.SimpleNamespace(
+        profile_name="default", register_hook=lambda *a: None, register_cli_command=lambda **k: None,
+        register_tool=lambda **k: None, register_skill=lambda *a: None, on_unload=unloads.append))
+    [unload] = unloads
+    unload()
+    loaded = [weakref.ref(m) for n, m in list(sys.modules.items()) if n == name or n.startswith(name + ".")]
+    for n in [n for n in sys.modules if n == name or n.startswith(name + ".")]:
+        del sys.modules[n]
+    return loaded
+
+
+loaded = load_and_unload()
+gc.collect()
+print(len(loaded), sorted(m.__name__ for m in (ref() for ref in loaded) if m is not None))
+"""
+
+
+def test_an_unloaded_plugin_leaves_no_module_behind(tmp_path):
+    script = tmp_path / "reload.py"
+    script.write_text(_RELOADED)
+    home = tmp_path / "home"
+    home.mkdir()
+    done = subprocess.run([sys.executable, "-I", str(script), str(ROOT), str(home)],
+                          capture_output=True, text=True, check=True, timeout=60)
+    loaded, alive = done.stdout.strip().split(" ", 1)
+
+    assert int(loaded) > 100
+    assert alive == "[]", "a reload kept the last load's modules alive (notifier #1262)"
 
 
 @pytest.fixture

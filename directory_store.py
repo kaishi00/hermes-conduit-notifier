@@ -685,9 +685,10 @@ class Directory:
         return [entry for _, entry in found[:limit]], withheld
 
     def conflicts(self, entry: dict[str, Any], live: Optional[list[dict[str, Any]]] = None, *,
-                  viewer: Optional[str] = None) -> list[dict[str, Any]]:
+                  viewer: Optional[str] = None, roster: Optional[Iterable[str]] = None) -> list[dict[str, Any]]:
         """Other bots' live "maintains" entries for what looks like the same thing: only those ``viewer`` may
-        discover, so a conflict never tells a bot of an entry it couldn't find (None is the user, who sees all)."""
+        discover, so a conflict never tells a bot of an entry it couldn't find (None is the user, who sees all),
+        and, given a ``roster``, only of bots still on it, as ``search`` finds them (notifier#1226)."""
         if entry.get("relation") != "maintains":
             return []
         mine = set(words(" ".join([entry["title"], " ".join(entry.get("aliases") or [])])))
@@ -695,8 +696,11 @@ class Directory:
             return []
         out = []
         policy = self.policy() if viewer is not None else None
+        on_roster = set(roster) if roster is not None else None
         for other in live if live is not None else self.live():
             if other["owner"] == entry["owner"] or other["relation"] != "maintains" or other["id"] == entry["id"]:
+                continue
+            if on_roster is not None and other["owner"] not in on_roster:
                 continue
             if viewer is not None and other["owner"] != viewer and not self.can_discover(other, viewer, policy):
                 continue

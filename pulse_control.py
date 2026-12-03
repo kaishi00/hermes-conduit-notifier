@@ -456,6 +456,26 @@ def followups(pulse_store: Any, limit: int = ITEMS) -> list[dict[str, Any]]:
     return out
 
 
+def _card_events(home: Path, cards: list[dict]) -> dict[str, dict]:
+    """The phone's calendar entries the cards are about, by id, for their
+    Join links; {} when the phone shares no calendar."""
+    ids = [event_id for event_id in (pulse_picks.calendar_event_id(card.get("subject")) for card in cards) if event_id]
+    if not ids:
+        return {}
+    try:
+        from .phone_store import store_for as phone_store_for
+        phone = phone_store_for(home)[0]
+        if not phone.exists():
+            return {}
+        with phone.reader("events") as opened:
+            if opened is None:
+                return {}
+            db, device = opened
+            return phone.events_by_id(db, device["id"], ids)
+    except Exception:  # noqa: BLE001 — the screen goes without Join
+        return {}
+
+
 def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learning.CARDS,
          proposals: bool = False, looks: bool = False) -> dict[str, Any]:
     """The Pulse screen: what Pulse brought the user, newest first, how many
@@ -475,13 +495,15 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
     without = () if proposals else (pulse_proposals.PROPOSAL,)
     cards = pulse_store.cards(limit, without=without)
     marks = pulse_store.done_marks([card["id"] for card in cards])
+    acts = pulse_store.acted_at([card["id"] for card in cards])
     now = time.time()
     zone = pulse.report_zone(pulse_store, Path(home) if home is not None else Path("."), now)
     # A card from a Kanban task's worker names the task (pulse_followup.worker_tasks).
     workers = pulse_followup.worker_tasks(Path(home), cards) if home is not None else {}
+    events = _card_events(Path(home), cards) if looks and home is not None else {}
     entries = []
     for card in cards:
-        entry = pulse_learning.card_entry(card, marks.get(card["id"]))
+        entry = pulse_learning.card_entry(card, marks.get(card["id"]), acts.get(card["id"]))
         entry["news"] = pulse_learning.shown_news(pulse_store, card)  # a week-old ask names what it's about
         task = workers.get((card.get("profile") or "", card.get("chat_id") or ""))
         if task is not None:
@@ -490,7 +512,11 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
         if proposal is not None:
             entry["proposal"] = pulse_proposals.entry(proposal, Path(home) if home is not None else Path("."), now)
         if looks:
-            entry.update(look=pulse_picks.look(card), card_ref=pulse_picks.card_id_text(card["id"]),
+            shown = pulse_picks.look(card)
+            event_id = pulse_picks.calendar_event_id(card.get("subject"))
+            if event_id:
+                shown = pulse_picks.calendar_look(shown, events.get(event_id))
+            entry.update(look=shown, card_ref=pulse_picks.card_id_text(card["id"]),
                          subject=card.get("subject") or "", updated_at=card.get("updated_at"))
         entries.append(entry)
     return {"cards": entries,
@@ -502,6 +528,9 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
             # The screen says when Pulse is quiet (pulse_quiet) and until when.
             "quiet_now": pulse_quiet.why(pulse_store, zone, now),
             "quiet_ends_at": pulse_quiet.ends_at(pulse_store, zone, now),
+            # Its turns failing in a row (pulse.turn_trouble), for a banner
+            # on the Pulse screen: the line, or "" while they get through.
+            "trouble": ((pulse.turn_trouble(pulse_store, zone) or {}).get("line", "") if on else ""),
             # The night (pulse_hours): Not now's "later today" ends when it starts,
             # and at night it's just before the morning brief.
             "night": pulse_hours.night_text(pulse_store),
@@ -760,7 +789,8 @@ def bring_up(pulse_store: Any, candidate_id: Any, home: Optional[Path] = None,
     card = pulse_store.card(card_id) if card_id is not None else None
     if card is None:
         raise Refused("invalid", field="id")
-    entry = pulse_learning.card_entry(card, pulse_store.done_marks([card["id"]]).get(card["id"]))
+    entry = pulse_learning.card_entry(card, pulse_store.done_marks([card["id"]]).get(card["id"]),
+                                      pulse_store.acted_at([card["id"]]).get(card["id"]))
     # As the feed lists it: a card from a Kanban task's worker names the task.
     task = (pulse_followup.worker_tasks(Path(home), [card]) if home is not None else {}).get(
         (card.get("profile") or "", card.get("chat_id") or ""))
@@ -789,6 +819,7 @@ def state(pulse_store: Any, home: Path, now: Optional[float] = None) -> dict[str
     running = _number(ticked) and now - ticked <= pulse.STALE_TICK_S
     lease = pulse_store.get(pulse_delivery.store.LEADER)
     zone = pulse.report_zone(pulse_store, Path(home), now)
+    trouble = pulse.turn_trouble(pulse_store, zone) if pulse_store.get("enabled") else None
     usage = pulse_store.get("memory_usage")
     usage = usage if isinstance(usage, dict) else {}
     day = datetime.fromtimestamp(now, zone).strftime("%Y-%m-%d")
@@ -806,7 +837,10 @@ def state(pulse_store: Any, home: Path, now: Optional[float] = None) -> dict[str
         # Why this dashboard can't run it, as Settings says it (notifier#513).
         "host_problem": "" if running else pulse.host_problem(),
         "home_chat": {"id": chat.chat_id, "title": chat.title, "pinned": bool(chat.pinned)} if chat else None,
-        "home_problem": problem,
+        # Its turns failing in a row (pulse.turn_trouble) is said here too, so
+        # every Settings > Pulse that shows the chat's problem shows it.
+        "home_problem": "\n".join(part for part in (problem, (trouble or {}).get("line", "")) if part),
+        "turn_trouble": trouble,
         "home_title": pulse_store.get("home_title") or "Pulse",
         # The profile Pulse runs in: Set up Pulse makes the chat there (issue 1681).
         "profile": pulse_proposals.profile_name(Path(home)),

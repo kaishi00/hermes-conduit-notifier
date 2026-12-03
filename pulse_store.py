@@ -1002,6 +1002,26 @@ class PulseStore:
                                 (limit,)).fetchall()
         return [dict(row) for row in rows]
 
+    def failing_streak(self, limit: int = 100) -> list[dict]:
+        """The attempts that finished since the last one Hermes delivered
+        finished, newest first, at most ``limit`` (``pulse.turn_trouble``):
+        every one of them failed, was refused or was never admitted. Counted
+        from when each finished, so a report that sat queued and was
+        delivered after them still clears them."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT MAX(updated_at) AS at FROM attempts WHERE state=?", (DELIVERED,)).fetchone()
+            after = row["at"] if row and row["at"] is not None else -math.inf
+            rows = conn.execute(
+                f"SELECT * FROM attempts WHERE updated_at>? AND state IN ({','.join('?' * len(FINAL))}) "
+                "ORDER BY updated_at DESC LIMIT ?", (after, *FINAL, limit)).fetchall()
+        return [dict(row) for row in rows]
+
+    def last_delivered_at(self) -> Optional[float]:
+        """When the newest attempt Hermes delivered, of any kind, was delivered."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT MAX(updated_at) AS at FROM attempts WHERE state=?", (DELIVERED,)).fetchone()
+        return row["at"] if row and row["at"] is not None else None
+
     def last_attempt_at(self, kind: str) -> Optional[float]:
         with self._connect() as conn:
             row = conn.execute("SELECT MAX(created_at) AS at FROM attempts WHERE kind=?", (kind,)).fetchone()
@@ -1885,6 +1905,22 @@ class PulseStore:
             rows = conn.execute("SELECT card_id, done_at, done_by FROM card_done "
                                 f"WHERE card_id IN ({','.join('?' * len(ids))})", tuple(ids)).fetchall()
         return {int(row["card_id"]): {"done_at": float(row["done_at"]), "done_by": row["done_by"]} for row in rows}
+
+    def acted_at(self, ids: list[int]) -> dict[int, float]:
+        """When Do it was last tapped on each of these cards, for the ones
+        whose Do it is still being followed (notifier issue 1234: the card
+        stays up, in progress). One whose checks ended (done, not done,
+        given up, or its item closed) isn't in progress any more: a done
+        mark or a come-back says what happened, and otherwise the card shows
+        as before. Nor is one put away, or one back from a rest since the
+        tap: it came back as new."""
+        if not ids:
+            return {}
+        with self._connect() as conn:
+            rows = conn.execute("SELECT a.card_id, a.acted_at FROM card_acts a JOIN cards c ON c.id = a.card_id "
+                                "WHERE a.check_at IS NOT NULL AND c.dismissed_at IS NULL AND a.acted_at >= c.created_at "
+                                f"AND a.card_id IN ({','.join('?' * len(ids))})", tuple(ids)).fetchall()
+        return {int(row["card_id"]): float(row["acted_at"]) for row in rows}
 
     def act_on_card(self, card_id: int, *, now: float, check_at: float,
                     chat: Optional[tuple[str, str]] = None) -> None:

@@ -1289,6 +1289,16 @@ class PhoneStore:
         found = [_event_view(row, titles) for row in db.execute(sql, args)]
         return found[:limit], len(found) > limit
 
+    def events_by_id(self, db: sqlite3.Connection, device: str, ids: list[str]) -> dict[str, dict[str, Any]]:
+        """The entries with these ids, by id (a Pulse card's calendar entry)."""
+        ids = list(dict.fromkeys(str(i) for i in ids))[:200]
+        if not ids:
+            return {}
+        titles = {row[0]: row[1] for row in db.execute("SELECT id, title FROM calendars WHERE device=?", (device,))}
+        rows = db.execute(f"SELECT {_EVENT_COLUMNS} FROM events WHERE device=? AND id IN ({','.join('?' * len(ids))})",
+                          (device, *ids))
+        return {row[0]: _event_view(row, titles) for row in rows}
+
     def next_events(self, db: sqlite3.Connection, device: str, now: int, count: int) -> list[dict[str, Any]]:
         titles = {row[0]: row[1] for row in db.execute("SELECT id, title FROM calendars WHERE device=?", (device,))}
         return [_event_view(row, titles) for row in db.execute(

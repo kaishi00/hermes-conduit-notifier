@@ -274,6 +274,28 @@ def current_transport() -> Any:
         return None
 
 
+# The client kinds Hermes stamps on a turn (``hermes_cli.plugin_session.turn_client``), as sources.
+_CLIENT_KINDS = {"desktop": "desktop", "webapp": "desktop", "tui": "terminal"}
+
+
+def turn_client_source() -> str | None:
+    """The source of the client that submitted the running turn, as its
+    connection announced itself to the gateway (Hermes' ``turn_client()``:
+    Hermes Desktop says ``desktop``, the web dashboard ``webapp``, the TUI
+    ``tui``). The session authority binds no client to a turn, so this is
+    what tells them apart there (notifier#1254). None outside the gateway
+    process, for automation, and for a client that announced nothing (as
+    Conduit doesn't: its report says it sent the message). Never imports
+    the gateway, as above."""
+    getter = getattr(sys.modules.get("hermes_cli.plugin_session"), "turn_client", None)
+    try:
+        client = getter() if callable(getter) else None
+    except Exception:  # noqa: BLE001 — unknown: the push goes out
+        return None
+    kind = client.get("kind") if isinstance(client, dict) else None
+    return _CLIENT_KINDS.get(kind) if isinstance(kind, str) else None
+
+
 def current_platform() -> str | None:
     """The platform Hermes' messaging gateway bound to this turn (telegram,
     discord…), if its session context is loaded in this process. Tools get no

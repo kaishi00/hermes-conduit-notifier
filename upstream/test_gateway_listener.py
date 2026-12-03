@@ -54,6 +54,10 @@ DRIVER = "conduit_listener_driver"
 SIBLING = "second"
 
 
+# A user message with this in it is answered with only "[SILENT]".
+SILENT_ASK = "SILENT-ASK"
+
+
 class _FakeModel(BaseHTTPRequestHandler):
     """An OpenAI-compatible model that streams WORDS words, one every WORD_DELAY_S.
 
@@ -89,7 +93,15 @@ class _FakeModel(BaseHTTPRequestHandler):
                                           for tool in request.get("tools") or []]})
         # A prediction's side question gets the JSON it asks for (predict.py).
         asked = json.dumps(request.get("messages") or [])
-        reply = '{"replies":[{"text":"sounds good","p":0.9}]}' if "Predict what the user" in asked else "ok"
+        newest = (request.get("messages") or [{}])[-1]
+        newest_text = newest.get("content") if isinstance(newest.get("content"), str) else ""
+        if "Predict what the user" in asked:
+            reply = '{"replies":[{"text":"sounds good","p":0.9}]}'
+        elif newest.get("role") == "user" and SILENT_ASK in newest_text:
+            # A turn that tells the model to stay silent gets the bare marker (test_hidden_silence).
+            reply = "[SILENT]"
+        else:
+            reply = "ok"
         if not request.get("stream") or reply != "ok":
             if request.get("stream"):
                 self.send_response(200)
@@ -916,6 +928,13 @@ def _reload_names(catalog: Dict[str, Any]) -> set:
     return {pair[0] for pair in pairs if pair}
 
 
+def _lists_the_reloads(names: set) -> bool:
+    """The catalog offers both reloads: `/reload-mcp` and `/reload-skills`, or since Hermes
+    0.23.6, which retired those two names, `/reload` (`/reload mcp`, `/reload skills`), which
+    Conduit runs through the same calls."""
+    return {"/reload-mcp", "/reload-skills"} <= names or "/reload" in names
+
+
 def test_reload_mcp_and_skills_run_in_conduits_shapes_on_the_listener(listener):
     """hermes-conduit#1576: Conduit runs /reload-mcp and /reload-skills itself (slash.exec refuses
     both): ``reload.mcp`` asks first and reloads with ``confirm``, ``skills.reload`` rescans and says
@@ -923,7 +942,7 @@ def test_reload_mcp_and_skills_run_in_conduits_shapes_on_the_listener(listener):
     async def script(sock: ConduitSocket) -> None:
         sid = (await sock.result("session.create", _create()))["session_id"]
         names = _reload_names(await sock.result("commands.catalog", {"session_id": sid}))
-        assert {"/reload-mcp", "/reload-skills"} <= names, sorted(names)
+        assert _lists_the_reloads(names), sorted(names)
 
         asked = await sock.result("reload.mcp", {"session_id": sid})
         assert asked["status"] == "confirm_required" and asked.get("message"), asked
@@ -976,9 +995,11 @@ def test_reload_mcp_and_skills_run_in_conduits_shapes_on_the_dashboard(dashboard
             try:
                 sid = (await result("session.create", {"cols": 96, "source": "desktop"}))["session_id"]
                 names = _reload_names(await result("commands.catalog", {"session_id": sid}))
-                assert {"/reload-mcp", "/reload-skills"} <= names, sorted(names)
+                assert _lists_the_reloads(names), sorted(names)
                 asked = await result("reload.mcp", {"session_id": sid})
-                assert asked["status"] == "confirm_required" and "/reload-mcp now" in asked["message"], asked
+                # Its words say how to go ahead, in either spelling (Conduit runs both).
+                assert asked["status"] == "confirm_required" and any(
+                    words in asked["message"] for words in ("/reload-mcp now", "/reload mcp now")), asked
                 assert (await result("reload.mcp", {"session_id": sid, "confirm": True}))["status"] == "reloaded"
                 rescanned = await result("skills.reload", {"session_id": sid})
                 assert "skill(s) available" in rescanned["output"], rescanned

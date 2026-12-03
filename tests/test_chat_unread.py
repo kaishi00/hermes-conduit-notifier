@@ -113,3 +113,75 @@ def test_the_route_refuses_bad_requests_and_says_when_hermes_cant_be_read(route_
     assert http.post(f"{BASE}/sessions/last-visible", json={"ids": "bot"}).status_code == 400
     assert http.post(f"{BASE}/sessions/last-visible", json=[1]).status_code == 400
     assert http.post(f"{BASE}/sessions/last-visible", json={"ids": ["bot"]}).status_code == 503
+
+
+# --- Chat list previews (dashboard/api/chat_previews.py), hermes-conduit#3717 ---
+
+
+def test_the_preview_is_the_newest_message_the_chat_shows(tmp_path):
+    home = _state(tmp_path, [
+        ("bot", "user", "plan the week", None, 100.0),
+        ("bot", "assistant", "Here's   the\n\nplan.", None, 110.0),
+        ("bot", "user", "Work update from your workstreams.", "hidden", 200.0),
+        ("bot", "assistant", "", None, 201.0),
+        ("bot", "assistant", "[SILENT]", None, 203.0),
+        ("mine", "assistant", "Done.", None, 10.0),
+        ("mine", "user", "what about Friday?", None, 20.0),
+        ("quiet", "user", "Work update.", "hidden", 50.0),
+    ])
+    assert unread.latest_preview(home, ["bot", "mine", "quiet", "missing", 7]) == {
+        "bot": {"role": "assistant", "text": "Here's the plan.", "at": 110.0},
+        "mine": {"role": "user", "text": "what about Friday?", "at": 20.0},
+        "quiet": None,
+        "missing": None,
+    }
+
+
+def test_a_prompt_previews_as_typed(tmp_path):
+    home = _state(tmp_path, [
+        ("pic", "assistant", "Earlier reply.", None, 1.0),
+        ("pic", "user", "[screenshot]\n[screenshot detail=high]", None, 2.0),  # only pictures: passed over
+        ("ctx", "user", "look at this\n[screenshot]\n<memory-context>recalled</memory-context>", None, 3.0),
+        ("ref", "user", "summarize @file:notes.md\n--- Attached Context ---\nthe file's text", None, 4.0),
+        ("long", "assistant", "word " * 200, None, 5.0),
+    ])
+    found = unread.latest_preview(home, ["pic", "ctx", "ref", "long"])
+    assert found["pic"] == {"role": "assistant", "text": "Earlier reply.", "at": 1.0}
+    assert found["ctx"]["text"] == "look at this"
+    assert found["ref"]["text"] == "summarize @file:notes.md"
+    assert len(found["long"]["text"]) <= unread.PREVIEW_CHARS and found["long"]["text"].startswith("word word")
+
+
+def test_an_odd_time_still_previews(tmp_path):
+    home = _state(tmp_path, [("odd", "assistant", "A reply.", None, "2026-11-03 15:43:11")])
+    assert unread.latest_preview(home, ["odd"]) == {"odd": {"role": "assistant", "text": "A reply.", "at": None}}
+
+
+def test_the_preview_route_answers_per_chat(route_home):
+    api.chat_previews._chat_previews_limiter._mints.clear()
+    _state(route_home, [("bot", "assistant", "Hi.", None, 10.0), ("bot", "user", "wake", "hidden", 20.0)])
+    http = _http()
+    response = http.post(f"{BASE}/sessions/latest-preview?profile=work", json={"ids": ["bot", "gone"]})
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    assert response.json() == {"ok": True, "sessions": {
+        "bot": {"role": "assistant", "text": "Hi.", "at": 10.0}, "gone": None}}
+    assert http.post(f"{BASE}/sessions/latest-preview", json={"ids": "bot"}).status_code == 400
+
+
+def test_the_preview_route_says_when_hermes_cant_be_read(route_home):
+    api.chat_previews._chat_previews_limiter._mints.clear()
+    assert _http().post(f"{BASE}/sessions/latest-preview", json={"ids": ["bot"]}).status_code == 503
+
+
+def test_a_summary_folded_into_the_newest_row_is_not_its_preview(tmp_path):
+    home = _state(tmp_path, [
+        ("prior", "user", "lets wire those up", None, 1.0),
+        ("prior", "assistant", "[PRIOR CONTEXT — for reference only; not a new message]\nWiring all three now.\n\n"
+         "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]\n\n[CONTEXT COMPACTION — REFERENCE ONLY] "
+         "Earlier turns were compacted.", None, 2.0),
+        ("ended", "user", "[CONTEXT SUMMARY]: Earlier.\n\n--- END OF CONTEXT SUMMARY — respond to the message below, "
+         "not the summary above ---\n\nWhat about j3?", None, 3.0),
+    ])
+    found = unread.latest_preview(home, ["prior", "ended"])
+    assert found["prior"]["text"] == "Wiring all three now."
+    assert found["ended"] == {"role": "user", "text": "What about j3?", "at": 3.0}

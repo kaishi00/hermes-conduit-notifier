@@ -195,6 +195,17 @@ def test_status_has_its_own_workers():
     assert api.grok_live._grok_live_status_executor is not api.grok_live._grok_live_executor
 
 
+def test_hermes_0_23_6s_resolver_in_hermes_cli_auth_xai_is_read(client, hermes, monkeypatch):
+    # Hermes 0.23.6 moved the resolver to hermes_cli/auth_xai.py and dropped tools/xai_http.py.
+    auth_xai = types.ModuleType("hermes_cli.auth_xai")
+    auth_xai.resolve_xai_http_credentials = lambda: {"provider": "xai-oauth", "api_key": "oauth-token"}
+    monkeypatch.setitem(sys.modules, "hermes_cli.auth_xai", auth_xai)
+    monkeypatch.setitem(sys.modules, "tools.xai_http", None)
+    hermes.env["XAI_API_KEY"] = "env-key"
+    body = client.get(f"{BASE}/grok-live/status").json()
+    assert body["available"] is True and body["auth"] != "api_key", body
+
+
 def test_status_without_hermes_resolver_uses_env_key(client, hermes, monkeypatch):
     monkeypatch.setitem(sys.modules, "tools.xai_http", None)
     assert client.get(f"{BASE}/grok-live/status").json()["available"] is False

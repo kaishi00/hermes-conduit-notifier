@@ -8,6 +8,8 @@ import threading
 import time
 import types
 
+import pytest
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 # client.py imports the Hermes runtime for the state path; tests only exercise
@@ -1381,12 +1383,15 @@ def test_the_unattended_cap_is_thirty_minutes():
     assert loop.MAX_UNATTENDED_WAIT_SECONDS == 30 * 60
 
 
-def test_an_interrupt_ends_the_wait_after_an_undelivered_original(monkeypatch):
+@pytest.mark.parametrize("module", ["tools.context", "tools.interrupt"])  # Hermes 0.23.6 on, and before
+def test_an_interrupt_ends_the_wait_after_an_undelivered_original(monkeypatch, module):
     fake = _FakeState([])
     _install(fake)
     monkeypatch.setattr(loop, "_clarify_poll_budget", lambda: 60.0)
     interrupted = threading.Event()
-    monkeypatch.setitem(sys.modules, "tools.interrupt", types.SimpleNamespace(is_interrupted=interrupted.is_set))
+    monkeypatch.delitem(sys.modules, "tools.context", raising=False)
+    monkeypatch.delitem(sys.modules, "tools.interrupt", raising=False)
+    monkeypatch.setitem(sys.modules, module, types.SimpleNamespace(is_interrupted=interrupted.is_set))
     threading.Timer(0.2, interrupted.set).start()
     started = time.monotonic()
     result = loop.middleware(**_kwargs(_undelivered_original(), _batch_args()))
@@ -1398,6 +1403,7 @@ def test_an_interrupt_ends_the_wait_after_an_undelivered_original(monkeypatch):
 def test_a_hermes_without_interrupts_still_waits_for_the_device(monkeypatch):
     fake = _FakeState([{"status": "pending"}, {"status": "answered", "answer": "Blue"}])
     _install(fake)
+    monkeypatch.delitem(sys.modules, "tools.context", raising=False)
     monkeypatch.delitem(sys.modules, "tools.interrupt", raising=False)
     result = loop.middleware(**_kwargs(_undelivered_original(), {"question": "Q?", "choices": ["Red", "Blue"]}))
     assert json.loads(result)["user_response"] == "Blue"

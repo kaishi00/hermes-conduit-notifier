@@ -34,6 +34,9 @@ ROUTE_CAPABILITIES = (
     "voice-tags",
     "voice-summary",
     "voice-chat-calls",
+    # POST /voice/sessions takes `side_chat_id`: a call that ran its requests
+    # in a side chat recaps them to its chat at hang-up (notifier#1247).
+    "voice-side-chat-recap",
     "session-takeover",
     "e2e-notifications",
     # POST /e2e/rotate: keys rotate inline through a key exchange.
@@ -51,6 +54,9 @@ ROUTE_CAPABILITIES = (
     # POST /sessions/last-visible: when each chat last got a row it shows, so
     # hidden rows don't make a chat unread (hermes-conduit#3594).
     "last-visible",
+    # POST /sessions/latest-preview: each chat's newest shown message, for
+    # the chat list's preview line (hermes-conduit#3717).
+    "latest-preview",
     "turn-surface",
     # POST /turn-surface/discard: forgets a report whose send failed.
     "turn-surface-discard",
@@ -187,7 +193,9 @@ ROUTE_CAPABILITIES = (
     # steps, drawn, plain, and number, waiting, found once every Conduit
     # says "pulse-more-shapes"), "card_ref" ("pc_<id>"), "subject" and
     # "updated_at"; an action that "ask"s leaves its "say" in the chat's
-    # composer. The morning brief's parts come in its "look" (shape "brief").
+    # composer. A calendar entry's card whose pick names no step has
+    # "reminder": true in its look (no Do it, plugin 0.226.0+), and a
+    # meeting link adds a "Join" action that "open"s its "url". The morning brief's parts come in its "look" (shape "brief").
     "pulse_looks",
     # Walking past (pulse_spots): a /location/ingest batch carrying
     # "spot_entries" (the watched shops the user came near, maybe none) and
@@ -254,6 +262,9 @@ ROUTE_CAPABILITIES = (
     "cron-bot-chat-reports",
     "reply-sources",
     "chat-on-screen",
+    # PUT /notifications/computer-in-use: Conduit for desktop in use, so the
+    # phone gets no reply push meanwhile (chat_on_screen.py).
+    "computer-in-use",
     # GET/PUT /notifications/muted-chats: a chat muted for a while or until
     # unmuted sends no reply or failure push (chat_mute.py).
     "chat-mute",

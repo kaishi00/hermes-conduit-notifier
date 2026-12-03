@@ -250,8 +250,8 @@ STEP_BLOCK = ("This is turning into longer work than the Bot Chat should hold up
 # retrying and told the user "the runtime is blocking" instead).
 HANDED_OFF = ("This is turning into longer work than the Bot Chat should hold up, so {tool} didn't run, and the "
               "plugin started workstream {ref} ({title}) for the rest, with the user's ask, the steps this turn "
-              "took and what they returned. It's titled from the ask's first words: if they don't say what the task "
-              "is (the ask answers something earlier in this chat), send {ref} the task in your own words with "
+              "took and what they returned. It's titled from the ask alone: if the ask doesn't say what the task "
+              "is (it answers something earlier in this chat), send {ref} the task in your own words with "
               "work_send, with a title of a few words for it, as your one more call. Don't run any other tools for "
               "it here. Tell the user in a line that {ref} is on it in the background and its result comes back "
               "here{link}.")
@@ -1231,6 +1231,21 @@ def _watched(work: work_store.Work) -> bool:
     """A workstream the Bot Chat coordinates: not a call's job, nor work a
     group room started, which report elsewhere."""
     return work.kind == "workstream" and bool(work.coordinator) and not _in_room(work) and not _from_call(work)
+
+
+def _other_work(store: work_store.Store, work: work_store.Work) -> list[work_store.Work]:
+    """The Bot Chat's other work a turn's report may touch, as the watch
+    reads it: still at it, or settled lately and not closed. Newest first,
+    work still at it before the rest."""
+    now = time.time()
+    try:
+        works = store.list(limit=-1, calls=False)
+    except Exception:  # noqa: BLE001 — the update goes out without it
+        logger.debug("conduit_push: couldn't list the other work for an update", exc_info=True)
+        return []
+    others = [other for other in works if other.ref != work.ref and _watched(other) and not other.closed_at
+              and (other.active or other.updated_at >= now - work_watch.SETTLED_AGE_S)]
+    return sorted(others, key=lambda other: (not other.active, -other.updated_at))
 
 
 def _watch_tell(home: Path, ref: str, line: str) -> None:
@@ -3967,6 +3982,34 @@ def note_turn_ask(session_id: Any, turn_id: Any, user_message: Any) -> None:
 _CRON_WRAPPER = re.compile(r'\A\s*\[Cronjob "(?P<job>[^\n]*?)" output\b[^\]]*\]\s*')
 
 
+# How long a hand-off waits for Hermes' title model before it takes the
+# ask's first words (issue desktop#1071).
+HANDOFF_TITLE_SECONDS = 8.0
+
+
+def _model_title(ask: str, steps: str) -> str:
+    """A hand-off's title from Hermes' title model (auxiliary.title_generation),
+    read from the whole ask and the steps taken, since people rarely open
+    with the point, a spoken ask least of all (desktop#1071). Asked before
+    the workstream starts, so its card never renames itself; "" when Hermes
+    has no title model, it's turned off, or it fails or is slow. A
+    scheduled job's output keeps its job-named title."""
+    if _CRON_WRAPPER.match(ask):
+        return ""
+    try:
+        from agent.title_generator import generate_title
+    except Exception:  # noqa: BLE001 — an older Hermes: the first words
+        return ""
+    text = ask.strip() + (f"\n\nSteps taken so far:\n{steps}" if steps else "")
+    try:
+        title = generate_title(text, timeout=HANDOFF_TITLE_SECONDS)
+    except Exception:  # noqa: BLE001 — the first words
+        logger.debug("conduit_push: no model title for a hand-off", exc_info=True)
+        return ""
+    title = " ".join(title.split()) if isinstance(title, str) else ""
+    return _cut(title, 60) if title else ""
+
+
 def _hand_off_title(ask: str) -> str:
     """A hand-off's title: the ask's first words. A scheduled job's output
     leaves out Hermes' wrapper, the same on every delivery, and names the job
@@ -3995,7 +4038,6 @@ def _hand_off(session_id: Any, turn_id: Any, tool: str) -> str:
         return _handed_off(tool, *handed)
     if not ask:
         return STEP_BLOCK.format(tool=tool)
-    title = _hand_off_title(ask)
     # Whole steps only, and a tool_call batch's together, so every result
     # below has its steps above it. The "(and N more)" line has its room.
     lines, size, shown = [], 0, 0
@@ -4012,6 +4054,7 @@ def _hand_off(session_id: Any, turn_id: Any, tool: str) -> str:
     if shown < len(did):
         lines.append(HANDOFF_MORE.format(count=len(did) - shown))
     steps = "\n".join(lines)
+    title = _model_title(ask, steps) or _hand_off_title(ask)
     instructions = HANDOFF_INSTRUCTIONS.format(
         ask=_cut_keeping_lines(ask, HANDOFF_ASK_CHARS), did=steps or "- nothing",
         results=HANDOFF_RESULTS if returned else HANDOFF_NO_RESULTS,
@@ -5027,6 +5070,9 @@ def _settle(home: Path, store: work_store.Store, work: work_store.Work, text: st
     shown, shown_turn = _shown_line(store, work)  # a failed turn's cards too: they're in its chat
     line += shown
     line += _ledger_turn_end(home, store, work, text, failed=failed, began=began)
+    if _watched(work):
+        # What it reported for other work, with that work named, in the update itself (work_coord).
+        line += work_coord.turn_for_others(store, work, began, _other_work(store, work))
     # Only while it's still active: a stop that came meanwhile wins, and an
     # end reported twice settles (and tells the coordinator) once.
     if store.update(work.ref, only_if=_SETTLES, **fields) is None:
@@ -5163,11 +5209,14 @@ def _stop_agents(children: set[str]) -> int:
         ids = [_agent_ids[child] for child in children if child in _agent_ids]
     if not ids:
         return 0
-    try:
-        from tools.delegate_tool_registry import interrupt_subagent
-    except Exception:  # noqa: BLE001 — a Hermes without it: they finish, and their turns are stopped
-        logger.debug("conduit_push: Hermes can't stop delegate agents here", exc_info=True)
-        return 0
+    try:  # agent/subagents/registry.py since Hermes 0.23.6, tools/delegate_tool_registry.py before
+        from agent.subagents.registry import interrupt_subagent
+    except Exception:  # noqa: BLE001 — an older Hermes
+        try:
+            from tools.delegate_tool_registry import interrupt_subagent
+        except Exception:  # noqa: BLE001 — a Hermes without it: they finish, and their turns are stopped
+            logger.debug("conduit_push: Hermes can't stop delegate agents here", exc_info=True)
+            return 0
     stopped = 0
     for subagent_id in ids:
         try:
@@ -7197,6 +7246,12 @@ def stop() -> None:
     """The plugin unloads: batched wakes are dropped with their timers
     rather than sent through a plugin on its way out. The Bot Chat's next
     turn still hears of the work, from the digest."""
+    # An unloaded copy isn't the bot's any more (copy_for), and its entry
+    # would keep this load's modules alive after Hermes drops them (#1262).
+    if _pinned_home is not None:
+        copies = _copies()
+        if getattr(copies.get(str(_pinned_home)), "__dict__", None) is globals():
+            del copies[str(_pinned_home)]
     with _wait_lock:
         _wait_unpushed.clear()
         _wait_tokens.clear()

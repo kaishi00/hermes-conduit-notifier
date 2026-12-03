@@ -791,7 +791,7 @@ Set the key in the profile's `.env` (the same key Hermes' Gemini TTS uses):
 
 ```bash
 GEMINI_API_KEY=...        # or GOOGLE_API_KEY
-CONDUIT_GEMINI_LIVE_MODEL=gemini-3.8-live   # optional override
+CONDUIT_GEMINI_LIVE_MODEL=gemini-4-live     # optional override
 CONDUIT_GEMINI_LIVE_API_VERSION=v1alpha      # optional; ephemeral tokens are v1alpha today
 ```
 
@@ -1576,7 +1576,7 @@ start the agent or call a model. A resumed call appends to the same session.
 
 | Method | Route | Returns |
 | --- | --- | --- |
-| POST | `/api/plugins/conduit_push/voice/sessions` with `{call_id, engine, session_id?, chat_id?, ring_id?, title?, turns: [{index, role, text, at?}]}` | `{ok, session_id, chat_id?, written, appended, created}` |
+| POST | `/api/plugins/conduit_push/voice/sessions` with `{call_id, engine, session_id?, chat_id?, ring_id?, side_chat_id?, title?, turns: [{index, role, text, at?}]}` | `{ok, session_id, chat_id?, written, appended, created}` |
 | GET | `/api/plugins/conduit_push/voice/chat-calls?chat_id=[&call_id=]` | `{ok, chat_id, calls: [{call_id, engine, turns?: [{role, text, at}]}]}` |
 | GET | `/api/plugins/conduit_push/voice/tags` | `{ok, tags: {session_id: {kind, engine?, archived?, parent_id?, parent_title?}}, chat_calls: [{call_id, chat_id, engine?, started_at?, ended_at?}]}` |
 | POST | `/api/plugins/conduit_push/voice/tags` with `{session_id, kind: classic or job, parent_id?, parent_title?}` | `{ok, session_id, kind, ...}` |
@@ -1630,6 +1630,15 @@ start the agent or call a model. A resumed call appends to the same session.
   user words after them wait for the user's next words. Without this, what the user said after
   the last hand-off (or on a voice mode that hands nothing off) never reached
   the chat that placed the call.
+- A chat call that ran its requests in a side chat (one started from a long
+  chat, notifier issue 1247) also sends `side_chat_id`, the side chat's
+  session id, and the host advertises `voice-side-chat-recap`. Each save
+  hands the chat the call's lines it hasn't heard, all of them, in the same
+  hidden queued turn as a placed call's hand-off, under the same rules (newest
+  kept within 6,000 characters, only once a user line has words, `[SILENT]`
+  when nothing needs doing). The chat never sent the call's requests, so
+  without it the chat would never hear what the call did. A call placed by
+  Hermes keeps its own hand-off.
 - A call saved as its own session (one not kept with a chat) is archived
   when its first save lands, with Hermes' auto-archive stamp
   (`auto_archived`), so Hermes Desktop's chat list doesn't fill up with
@@ -1793,8 +1802,12 @@ question or a small task doesn't start a workstream. Change it in Conduit
   the workstreams and why (`similar_work`), so the Bot Chat sends the work
   there with `work_send`; `new: true` starts it anyway.
 - A workstream the plugin starts when a Bot Chat turn runs out of quick
-  steps is titled from your message's first words. When those don't say
-  what the task is, the bot is told to send it the task in its own words
+  steps is named by Hermes' title model (`auxiliary.title_generation`)
+  from your whole message and the steps taken, before it starts, so its
+  card never renames itself; with no title model, or one that fails or
+  takes over 8 seconds, it's titled from your message's first words. When
+  your message doesn't say what the task is (it answers something earlier
+  in the chat), the bot is told to send it the task in its own words
   with `work_send` and a `title`, which renames it (plugin 0.208.3+). A
   work link the bot copied with a wrong id, under a label naming one of its
   workstreams ("Open W32"), is put back with that workstream's own link
@@ -2458,6 +2471,21 @@ questions, failed turns and calls. There is nothing to set up.
   file that can't be read, or a turn whose hooks don't share the profile's
   home with the dashboard pushes as before. Capability `chat-on-screen`.
 
+While you're using Conduit for desktop (plugin 0.223+), the phone gets no
+reply pushes at all: the computer notifies you itself, so a reply doesn't
+buzz both. "Using" means a Conduit window in front that someone typed, clicked
+or scrolled in during the last 2 minutes, with the computer's notifications
+on in Conduit's Settings. Approvals, questions, failed turns, calls, Pulse
+and your scheduled jobs' runs still reach the phone.
+
+- Conduit for desktop sends
+  `PUT /api/plugins/conduit_push/notifications/computer-in-use?profile=…`
+  with `{"device": "mac", "hold_s": 90}` (or `windows`, `linux`) to each of
+  the host's profiles every 30 seconds while it's in use, and
+  `"hold_s": 0` once it isn't. The report runs out on its own after
+  `hold_s` (at most 10 minutes), in `<hermes home>/conduit-on-screen/in-use-<device>.json`.
+  Capability `computer-in-use`.
+
 ## Muted chats (plugin 0.193+)
 
 Mute one chat's notifications from its menu in Conduit (or in Conduit for
@@ -2603,9 +2631,15 @@ about sound files, since the answer is heard as well as read (0.156.0+).
   and `drive_preview` open and use a page themselves, through Hermes' tool
   search when it deferred them, with no page open first, and to use it
   itself, in that chat, never through a workstream (0.212.1+), and that a
-  page it opens comes up beside the chat by itself (0.213.4+). Without it a bot
-  asked to use the browser found no such tool in its list and said a page
-  had to be open before it could.
+  page it opens comes up beside the chat by itself (0.213.4+). Without that
+  line a bot asked to use the browser found no such tool in its list and said
+  a page had to be open before it could. Both lines also say `drive_preview`
+  action `look` shows the bot the page as a picture, only when its words
+  aren't enough or the user asks (0.222.0+, with a Conduit for desktop that
+  answers it, and only where the plugin could add `look` to Hermes' tool; a
+  Hermes laid out differently hears nothing of it): the plugin adds `look` to Hermes' tool and hands the picture to
+  Hermes' vision, the picture itself for a model that sees images, Hermes'
+  vision model's words (`auxiliary.vision`) for one that doesn't.
 - Conduit for desktop answers those tools only for the chat a window of its
   shows. For any other chat Hermes hears that no window answered and tells
   the bot to open the page again or update its own desktop app; the plugin
@@ -3889,8 +3923,10 @@ the rest of Apple Health's types), with how far back to start.
   no longer that profile's own data, so it reads the shared store too. Voice reads stay with the sharing profile, whose key
   they're sealed with.
 
-Limits: 4 devices per profile, 6,000 items and 4 MiB per batch, 120 uploads
-a minute per profile.
+Limits: 4 devices per profile, 6,000 items and 3 MiB of data per batch
+(about 4 MiB sealed; Conduit sends at most 2 MiB and halves a batch the host
+or a proxy in front of it turns away as too large), 120 uploads a minute per
+profile.
 
 ### Voice reads (plugin 0.25+)
 
@@ -4185,6 +4221,18 @@ click and type there. Its actions are `computer_use`'s (`capture` with `som`,
 `list_windows`, `focus_app`, plus `launch_app`), and Conduit runs each with
 trycua's cua-driver, which it downloads when the user turns the feature on.
 
+`type` and `key` go to the window the bot captured without bringing it to
+the front, on a Mac and on Windows, so the user can keep working in another
+window (plugin 0.222.8+, Conduit for desktop 1.1.8+). The bot can ask for
+`delivery_mode: foreground`, which raises the window for that one action, when
+the verdict recommends it or a capture shows the keys didn't land (an app with
+tabs, like Notepad, can take them in a tab the user isn't on). `focus_app`
+only aims the next actions at a window unless it passes `raise_window`.
+Each input action's answer carries the driver's verdict:
+`effect` (`confirmed`, `unverifiable`, `suspected_noop`, `partial` or
+`refused`), `route`, `delivery`, and when it has one, `escalation`
+(`{target: pixel|foreground|..., reason}`) and a `hint` on what to try next.
+
 The user is in charge on that computer:
 
 - Off until they turn on Control from Hermes in Conduit's Settings there, and
@@ -4212,7 +4260,7 @@ typed or seen); requests and answers are deleted once the tool reads them.
 | Method | Path | Body | Answer |
 | --- | --- | --- | --- |
 | GET | `/api/plugins/conduit_push/pc/next?computer=&name=&platform=&wait=&profile=` | | `{ok, requests: [{id, computer, session, chat, action, args, at, needs_ok, takes_over?}]}`: the actions waiting for this computer, held open up to `wait` seconds (25 at most) until one arrives; each call marks the computer online under `name` for 45 seconds |
-| POST | `/api/plugins/conduit_push/pc/result?profile=` | `{computer, id, result}` | `{ok, taken}`: `result` is `{ok, grant?: allowed\|denied, code?: denied\|stopped\|off\|..., message?, image?, mime?, width?, height?, window_title?, elements?: [{index, role, label, bounds}], apps?, windows?}`; at most 12 MB |
+| POST | `/api/plugins/conduit_push/pc/result?profile=` | `{computer, id, result}` | `{ok, taken}`: `result` is `{ok, grant?: allowed\|denied, code?: denied\|stopped\|off\|..., message?, image?, mime?, width?, height?, window_title?, elements?: [{index, role, label, bounds}], apps?, windows?, effect?, route?, delivery?, escalation?: {target, reason}, hint?}`; at most 12 MB |
 | POST | `/api/plugins/conduit_push/pc/stop?profile=` | `{computer}` | `{ok, stopped}`: the user pressed Stop for that computer, there or on the phone; an open `/pc/next` then answers `stopped: true` |
 | DELETE | `/api/plugins/conduit_push/pc/computer?computer=&profile=` | | `{ok}`: control turned off there |
 | GET | `/api/plugins/conduit_push/pc/ask?computer=&id=&profile=` | | `{ok, status}`: the phone's copy of a request's ask (its `ask`): `waiting`, `allowed`, `denied`, `closed` or `gone` |
@@ -4385,6 +4433,30 @@ Limits: 4 devices per profile, 5,000 items and 4 MiB per batch, 50 alarms,
 50 Shortcuts and 200 contacts per device, 120 uploads and 60 exchanges a minute per profile,
 64 KiB per exchange.
 
+## Calendar cards are reminders (plugin 0.226.0+)
+
+A Pulse card about a calendar entry (its `subject` is `event:<id>:<day>`) is
+a reminder: unless its pick names a step (an `ask` button such as "Check
+statement"), its `look` on `GET /pulse/feed?looks=1` has `"reminder": true`
+and Conduit offers Done and Not now but no Do it. When the entry's link,
+place or notes hold a Teams, Zoom, Google Meet or Webex join link, the look
+gets an `open` button labelled Join with that link.
+
+## Pulse says when its turns fail (plugin 0.225.0+)
+
+Pulse's reports, briefs, follow-ups and delivery checks are turns in its
+hidden chat. When three or more in a row fail, are refused or are never
+admitted, with none delivered after them, Settings > Pulse, the Pulse screen (`trouble` on
+`GET /pulse/feed`; `turn_trouble` and `home_problem` on `GET /pulse`) and
+`hermes conduit-push pulse status` say how many failed and since when, with
+Hermes' last reason (past 100, "100 or more"). One delivered turn clears it. Hermes' log has the cause:
+often the chat's compaction (its `auxiliary.compression` model) or Pulse's
+model.
+
+The delivery check runs once its interval has passed since the last check
+and since the last turn Hermes delivered, so a delivered report or brief puts
+it off.
+
 ## Pulse looks things up first (plugin 0.96+)
 
 Pulse's report, morning brief and follow-up turns can look things up before
@@ -4433,6 +4505,16 @@ plugin checks the change as the write would (the same fields, calendar or
 list, and limits, without writing), keeps it as a suggestion, and tells the
 model it suggested it. A change that fails the checks gets the tool's own
 error, so the model can fix it.
+
+From plugin 0.226.0, Pulse also suggests reminders itself, without the
+model: when memory keeps something the user said outright they'd do by a
+time ("I'll check the launch post tomorrow morning", a commitment said in
+the last two days and due at least half an hour off), its words read as
+"the user will ...", nothing says a reminder or event was already set, and
+the phone's open reminders and nearby calendar entries have nothing with
+its words, Pulse makes a reminder suggestion and its card at once, its Why?
+quoting what was said. At most 2 a pass, within the same 5 a day; with
+looking up first off (`pulse look off`), it makes none.
 
 - At most 2 suggestions a turn and 5 a day (UTC). A suggestion lasts until
   its event starts or its reminder is due (a date's at the end of that day,
@@ -4712,6 +4794,11 @@ keeps it.
   comes back again. Feed cards carry `back` (`unsent` or `not_done`, empty
   for a card never back) and `back_acted_at`, and `hermes conduit-push
   pulse cards` marks them.
+- **In progress after Do it** (plugin 0.222.6+). A card you tapped Do it
+  on stays on the Pulse screen, dimmed and marked In progress, until it's
+  done, put away or back, or Pulse stops following it. Feed cards carry
+  `acted_at`, when Do it was last tapped, while the card is still up and Pulse checks on it
+  (null otherwise).
 - **Do it in a bot's chat** (plugin 0.164+). A card from no chat opens a
   new chat on Do it, or the Bot Chat of the bot picked in Conduit's
   Settings > Pulse, or for one card from a long press on Do it. Conduit

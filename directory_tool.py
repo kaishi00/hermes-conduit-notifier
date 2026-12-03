@@ -189,7 +189,7 @@ def add(here: Here, args: dict, *, source: str, masked: Callable[[str], str] = l
         return {"ok": False, "error": "refused", "note": f"{error} Nothing was registered."}
     directory.count("registered")
     note = f"Registered. {_who_sees(here, entry, directory)}"
-    clash = directory.conflicts(entry, viewer=here.me)
+    clash = directory.conflicts(entry, viewer=here.me, roster=here.roster())
     if clash:
         other = clash[0]
         note += (f" {here.name_of(other['owner'])} already maintains «{other['title']}». If you only hold a copy or "
@@ -247,7 +247,8 @@ def find(here: Here, query: Any) -> dict:
     if not phrasings:
         return {"ok": False, "error": "query", "note": "Give 1 to 3 phrasings of what you need, as query."}
     directory = here.directory
-    entries, withheld = directory.search(phrasings, here.me, here.roster())
+    roster = here.roster()
+    entries, withheld = directory.search(phrasings, here.me, roster)
     directory.count("finds")
     if withheld:
         directory.count("withheld", withheld)
@@ -268,7 +269,7 @@ def find(here: Here, query: Any) -> dict:
             row["summary"] = entry["summary"]
         if entry["owner"] == here.me:
             row["yours"] = True
-        if directory.conflicts(entry, live, viewer=here.me):
+        if directory.conflicts(entry, live, viewer=here.me, roster=roster):
             row["conflict"] = "another bot also says it maintains this"
         owner_home = here.home_of(entry["owner"])
         if entry["owner"] != here.me and owner_home is not None and here.off(owner_home):
@@ -411,6 +412,7 @@ def board_lines(here: Here) -> list[str]:
         return []
     now = time.time()
     live = directory.live()
+    roster = here.roster()
     lines: list[tuple[int, float, str]] = []
     for entry in mine:
         title = entry["title"]
@@ -423,7 +425,7 @@ def board_lines(here: Here) -> list[str]:
             lines.append((1, 0.0, f"- Directory: {entry.get('via') or 'the file'} for «{title}» ({entry['id']}) "
                                   "is missing: update or remove the entry."))
         else:
-            clash = directory.conflicts(entry, live, viewer=here.me)
+            clash = directory.conflicts(entry, live, viewer=here.me, roster=roster)
             if clash:
                 lines.append((2, 0.0, f"- Directory: {here.name_of(clash[0]['owner'])} also says it maintains "
                                       f"«{clash[0]['title']}», like your «{title}» ({entry['id']}): one of you "

@@ -13,6 +13,170 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.226.5 (2026-12-03)
+
+### New and improved
+
+- Gemini Live calls use Gemini 4 Live, Google's newer voice model: it starts answering about three times sooner than Gemini 3.8 Live, at the same price. A host that set CONDUIT_GEMINI_LIVE_MODEL keeps its own model.
+
+## 0.226.4 (2026-12-03)
+
+### Fixes
+
+- On a server with several profiles, turning one profile's plugin off no longer takes grok-4.7's reasoning setting away from the others.
+
+## 0.226.3 (2026-12-03)
+
+### Fixes
+
+- When a long chat's summary model fails, Hermes tries the chat's own model again at the chat's own address, instead of sending it to another provider that doesn't have it.
+- Chats on grok-4.7 now keep the reasoning level you set.
+
+## 0.226.2 (2026-12-03)
+
+### Fixes
+
+- Pulse no longer suggests a reminder for something you said you'd add as an event yourself.
+
+## 0.226.1 (2026-12-03)
+
+### Fixes
+
+- Pulse suggests a reminder for something you said you'd do today with no time, which it skipped all day, and no longer suggests one for something you said you'd put in your calendar yourself.
+
+## 0.226.0 (2026-12-03)
+
+### Fixes
+
+- Pulse's failing-turns warning clears as soon as any turn is delivered after the failures, even one that was queued before them, says "Pulse's messages aren't arriving" whatever kind of turn failed, and counts at most 100.
+
+### New and improved
+
+- A Pulse card about a calendar entry is a reminder: with no named step it offers Done and Not now but no Do it, and a meeting with a Teams, Zoom, Google Meet or Webex link offers Join (Conduit with this change).
+- Pulse suggests a reminder on its own for what you said you'd do by a time, when your phone has nothing for it yet: a suggestion card with Add, its Why? quoting what you said. Before, suggestions came only when Pulse's model thought to call the calendar tool, which it rarely did.
+
+## 0.225.0 (2026-12-03)
+
+### New and improved
+
+- When Pulse's turns keep failing, Settings > Pulse and the Pulse screen say so, with when it started, instead of reports and morning briefs just stopping. The Pulse screen's warning needs an updated Conduit.
+- Pulse skips its delivery check when a report or brief got through recently, since that already shows delivery works.
+
+## 0.224.0 (2026-12-03)
+
+### New and improved
+
+- A call started from a long chat can run its requests in a side chat, so the chat summarising itself no longer pauses the call. When the call ends, the chat gets a short recap of what was said on it. Needs an updated Conduit.
+
+## 0.223.0 (2026-12-03)
+
+### New and improved
+
+- While you're using Conduit on your computer, your iPhone and Apple Watch no longer buzz for replies too: the computer shows them. Approvals, questions, failed turns, Pulse and scheduled jobs still reach the phone. Needs the next Conduit for desktop.
+
+## 0.222.11 (2026-12-03)
+
+### Fixes
+
+- On an Apple Watch call whose jobs run on your host, what the call's voice is told about a job that can't start, fails or misses the call no longer names Hermes (such as "Hermes couldn't start the job"), so a call that speaks as your bot's persona doesn't switch to another name halfway through.
+
+## 0.222.10 (2026-12-03)
+
+### Fixes
+
+- Turning the plugin off and on, or Hermes reloading its plugins, no longer leaves the old copy in memory each time. A Hermes that reloaded plugins often grew by gigabytes over a few days and could stall for minutes.
+
+## 0.222.9 (2026-12-02)
+
+### Fixes
+
+- A bot's Tools page showed only the toolsets its profile names, so one set to the standard bundle plus one more read as one tool on, and saving there could drop the rest. It now shows every toolset the bot really has.
+
+## 0.222.8 (2026-12-02)
+
+### New and improved
+
+- A bot controlling your computer types and presses keys without bringing its window to the front, so you can keep working in another window. Each step now tells the bot whether it landed, and the bot brings the window forward only when it has to.
+
+## 0.222.7 (2026-12-02)
+
+### Fixes
+
+- A Pulse card you put away with Not now after tapping Do it no longer comes back marked In progress when its rest ends; it comes back as new.
+
+## 0.222.6 (2026-12-02)
+
+### New and improved
+
+- A Pulse card you tapped Do it on stays on the Pulse screen, dimmed and marked In progress, until it's done, instead of looking like Pulse dropped it. Needs the Conduit update that draws it.
+
+## 0.222.5 (2026-12-02)
+
+### New and improved
+
+- A workstream the bot hands longer work to is named by Hermes' title model from your whole message, instead of its first few words, so a spoken ask no longer leaves a half-sentence on its card. The name is set before it starts and doesn't change while it runs.
+
+## 0.222.4 (2026-12-02)
+
+### Fixes
+
+- A reply to a message you typed into Hermes Desktop or the web dashboard no longer sends a push to your phone when you turned those off in Settings > Notifications. On the new web app gateway every such reply used to notify.
+- A call no longer says "Hermes is working on this" when a request waits behind earlier ones, so a call with its own persona keeps one name.
+
+## 0.222.3 (2026-12-02)
+
+### Fixes
+
+- On Hermes 0.23.6, which moved several of its parts, workstreams can work in their own git worktree again, stopping a waiting workstream stops its background agents again, /stop ends the wait for a question nobody saw again (instead of at the 30-minute cap), and Grok Live finds your xAI sign-in again. Older Hermes versions keep working as before.
+
+## 0.222.2 (2026-12-02)
+
+### Fixes
+
+- A phone catching up on a lot of health data no longer gets its largest uploads turned away as too large, which stopped health sharing until it was set up again. The plugin's log now says how big a refused upload was.
+
+## 0.222.1 (2026-12-02)
+
+### Fixes
+
+- When the work watch skips a retried read because its alert was already kept, it now writes a line to the log saying so, so a report that seems missed can be traced.
+
+## 0.222.0 (2026-12-02)
+
+### New and improved
+
+- In Conduit for desktop's shared browser your bot can now look at the page as you see it, its pictures and layout included, when it needs to or you ask it to look. A bot whose model can't see images gets a description from Hermes' vision model instead.
+
+## 0.221.2 (2026-12-02)
+
+### Fixes
+
+- When the helper that keeps your workstreams in step hit a hiccup right after warning the Bot Chat, its retry could still warn a second time if the report it started from was over an hour old by then, and it asked the helper model again for an answer it then threw away. A retry now picks up where the warned read left off without asking again.
+
+## 0.221.1 (2026-12-02)
+
+### Fixes
+
+- A bot whose profile was removed from your Hermes no longer shows up as a second keeper of something in the bot directory. Before, your other bots were told to change their own entry because of it, and the Bot Chat note spent one of its two directory lines on it for good.
+
+## 0.221.0 (2026-12-02)
+
+### New and improved
+
+- Your chat list can show each chat's latest message under its title, the bot's last reply or what you last sent, instead of the first prompt, so you can tell at a glance which chats are waiting on you.
+
+## 0.220.3 (2026-12-01)
+
+### Fixes
+
+- A bot's Bot Chat could pass on a workstream's finding without saying what it meant for its other work, such as a failed test that pulls a feature another workstream already announced, and once you decided what to do, it didn't take your decision back to that work. A work update now quotes what the workstream reported for other work and names the work it may touch, finished work waiting for your review included. When the bot asks you to decide, it says which other work your answer changes, and once you decide, it takes your decision to each of them.
+
+## 0.220.2 (2026-12-01)
+
+### Fixes
+
+- When the helper that keeps your workstreams in step hits a hiccup right after spotting a conflict, the Bot Chat still hears about it once, not twice or never, and a report that comes in while the helper waits to try again gets its own retries.
+
 ## 0.220.1 (2026-12-01)
 
 ### Fixes

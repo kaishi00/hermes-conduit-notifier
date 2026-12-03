@@ -2,8 +2,9 @@
 
 Hermes stops a chat's delegate agents only with its running turn, and a
 workstream that waits for its agents has no running turn. So the plugin stops
-them itself: work_tool._stop_agents calls
-``tools.delegate_tool_registry.interrupt_subagent`` with the
+them itself: work_tool._stop_agents calls ``interrupt_subagent`` from
+``agent.subagents.registry`` (``tools.delegate_tool_registry`` before
+Hermes 0.23.6) with the
 ``child_subagent_id`` that subagent_start reported. This checks both halves
 against the real Hermes: the id subagent_start passes is the one the child
 is stamped with, delegate_task's registration files the child under it, and
@@ -22,12 +23,17 @@ from pathlib import Path
 
 PROBE = r"""
 import ast, inspect, json
-from tools import delegate_tool, delegate_tool_registry as registry
+try:  # Hermes 0.23.6 moved delegation into agent/subagents
+    from agent.subagents import child_run, registry, spawn
+    build_child_agent, register_child = spawn._build_child_agent, child_run._register_child
+except ImportError:
+    from tools import delegate_tool, delegate_tool_registry as registry
+    build_child_agent, register_child = delegate_tool._build_child_agent, delegate_tool._register_child
 
 # The id subagent_start hands the plugin: in _build_child_agent, the
 # expression passed as child_subagent_id must be the one stamped on
 # child._subagent_id (compared as code), or child._subagent_id itself.
-tree = ast.parse(inspect.getsource(delegate_tool._build_child_agent))
+tree = ast.parse(inspect.getsource(build_child_agent))
 hook_names = set()
 for node in ast.walk(tree):
     if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant) \
@@ -62,7 +68,7 @@ class Parent:
 # that id, as the plugin does with the hook's child_subagent_id.
 ours, theirs = Agent("sa-0-ours"), Agent("sa-1-theirs")
 for child in (ours, theirs):
-    delegate_tool._register_child(child, Parent(), "goal", owner_session_id="s",
+    register_child(child, Parent(), "goal", owner_session_id="s",
                                   owner_transport=object(), owner_session_record=object())
 stopped = registry.interrupt_subagent("sa-0-ours")
 unknown = registry.interrupt_subagent("sa-gone")

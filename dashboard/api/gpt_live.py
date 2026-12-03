@@ -39,8 +39,8 @@ router = core.router
 # fallback: a sign-in, entitlement or transport failure is an error, never an
 # API-billed session.
 #
-# Once Hermes ships the same exchange (tools.voice_live grows
-# _create_subscription_session), this route hands the request to Hermes and
+# Once Hermes ships the same exchange (speech.voice.live, tools.voice_live
+# before Hermes 0.23.6, grows _create_subscription_session), this route hands the request to Hermes and
 # keeps only its URL, so Conduit needs no change when upstream lands.
 #
 # GPT-Live on an API key is a separate path Conduit must ask for by name
@@ -95,8 +95,9 @@ _GPT_LIVE_CALL_ID = re.compile(r"rtc_[A-Za-z0-9_-]+|[0-9a-fA-F-]{36}")
 # The two ways a GPT-Live call is paid for. A request names one; a request
 # that names none is a subscription request.
 GPT_LIVE_BILLINGS = ("subscription", "api")
-# The public GPT-Live API, on this host's OpenAI key (Hermes' tools.voice_live
-# defaults, read from voice.gpt_live's model / voice / api_key / base_url).
+# The public GPT-Live API, on this host's OpenAI key (the defaults of Hermes'
+# speech.voice.live, tools.voice_live before v0.23.6, read from
+# voice.gpt_live's model / voice / api_key / base_url).
 GPT_LIVE_API_BASE_URL = "https://api.openai.com/v1"
 GPT_LIVE_API_DEFAULT_MODEL = "gpt-live-1"
 GPT_LIVE_API_DEFAULT_VOICE = "marin"
@@ -114,8 +115,8 @@ GPT_LIVE_NO_SUBSCRIPTION = "The ChatGPT subscription was not used."
 # echoed back to Conduit, never put in a URL or header.
 GPT_LIVE_API_SESSION_ID_MAX = 256
 
-# Hermes' own voice-layer persona (tools/voice_live.py), for a Hermes that
-# predates that module. Short on purpose: the live model delegates real work.
+# Hermes' own voice-layer persona (speech/voice/live.py, tools/voice_live.py
+# before v0.23.6), for a Hermes that has neither. Short on purpose: the live model delegates real work.
 GPT_LIVE_PERSONA = (
     "You are Hermes, a calm and friendly voice assistant. Speak naturally at an unhurried pace. "
     "Be clear and direct, not overly cheerful. If the user is frustrated, acknowledge it briefly "
@@ -153,11 +154,25 @@ _gpt_live_api_daily = core._MintLimiter(GPT_LIVE_API_DAILY_CALLS, GPT_LIVE_DAY_S
                                            "(voice.gpt_live.conduit_api_daily_calls). Nothing was billed.")
 
 
-def _upstream_voice_live() -> Any:
-    """Hermes' tools.voice_live when it carries the subscription exchange, else None."""
+def _hermes_voice_live() -> Any:
+    """Hermes' voice-live module (speech/voice/live.py since Hermes 0.23.6,
+    tools/voice_live.py before), else None."""
+    try:
+        from speech.voice import live
+        return live
+    except ImportError:
+        pass
     try:
         from tools import voice_live
     except ImportError:
+        return None
+    return voice_live
+
+
+def _upstream_voice_live() -> Any:
+    """Hermes' voice-live module when it carries the subscription exchange, else None."""
+    voice_live = _hermes_voice_live()
+    if voice_live is None:
         return None
     exchange = getattr(voice_live, "_create_subscription_session", None)
     build = getattr(voice_live, "build_session_config", None)
@@ -196,10 +211,13 @@ def _gpt_live_model_voice(live: Dict[str, Any]) -> tuple:
 
 
 def _gpt_live_instructions(live: Dict[str, Any]) -> str:
-    try:
-        from tools.voice_live import LIVE_PERSONA as persona
+    try:  # speech/voice/live.py since Hermes 0.23.6, tools/voice_live.py before
+        from speech.voice.live import LIVE_PERSONA as persona
     except ImportError:
-        persona = GPT_LIVE_PERSONA
+        try:
+            from tools.voice_live import LIVE_PERSONA as persona
+        except ImportError:
+            persona = GPT_LIVE_PERSONA
     extra = str(live.get("instructions") or "").strip()
     return f"{persona}\n\n{extra}" if extra else persona
 

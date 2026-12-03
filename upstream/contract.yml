@@ -31,6 +31,8 @@ watch_paths:
   # hidden_silence.py wraps the gateway's silence rule (silence_allowed) for hidden turns.
   - gateway/response_filters.py
   - gateway/run_config_loaders.py
+  # upstream/test_hidden_silence.py reads the warning's text from gateway.run_turn._unexpected_silence_reply.
+  - gateway/run_turn.py
   - hermes_cli/dashboard_auth/
   # capabilities.sign_in_ends_on_restart mirrors the basic provider's signing-secret rule.
   - plugins/dashboard_auth/basic/
@@ -59,6 +61,15 @@ watch_paths:
   - tui_gateway/transport.py
   - tui_gateway/methods_session*.py
   - tui_gateway/methods_prompt.py
+  # bot_toolsets.py wraps tui_gateway.server._describe_toolsets, which methods_profiles.py
+  # defines and publishes there, and unpacks its (rows, pinned) answer; it marks the rows from
+  # tools/toolsets.py's _get_platform_tools and resolve_toolset, which the scanner can't see.
+  - tui_gateway/methods_profiles.py
+  - tools/toolsets.py
+  # reply_sources.turn_client_source reads hermes_cli.plugin_session.turn_client through sys.modules
+  # (which client typed a message into a chat the authority runs: Desktop's mute, notifier#1254).
+  - hermes_cli/plugin_session.py
+  - gateway/session_surface.py
   # bot_chat_adopt.py's child (imports inside a string, which the scanner can't see).
   - hermes_cli/gateway_client.py
   - hermes_cli/gateway_runtime*.py
@@ -108,6 +119,11 @@ keywords: [websocket, profile, plugin_api, isolation, consent, refused, ticket, 
 # What each integration point feeds in Conduit, for whoever reads an alert.
 # Feature map entries are in hermes-conduit docs/FEATURE_MAP.md.
 notes:
+  hand-off titles: >-
+    work_tool._model_title names a workstream the plugin starts for a Bot Chat turn's rest with
+    agent.title_generator.generate_title(text, timeout=8), the ask and the steps taken, before it starts
+    (desktop issue 1071). A change to that function or its timeout keyword titles hand-offs from the ask's
+    first words again, never a hand-off refused.
   context baseline: >-
     context_baseline.py measures a new chat's context before its first message (the composer's context
     ring, feature map: "Context ring before the first message"): `hermes prompt-size --json` run for the
@@ -133,6 +149,15 @@ notes:
     change to the tools' parameters, the wire verbs (annotate add is "pin") or the request shapes breaks
     the desktop's shared browser (feature map: "Shared browser"); upstream/test_shared_browser.py checks
     each against a real gateway.
+  a look at the shared browser's page: >-
+    browser_look.py adds "look" to tools.drive_preview_tool.ACTIONS (a tuple the tool checks each call) and,
+    in place, to the schema tools.registry.registry.get_schema("drive_preview") serves (parameters.properties
+    .action.enum, description, text.description). Hermes sends it to Conduit as preview.act {action: "look",
+    text}, and a tool_execution middleware hands Conduit's picture (a data URL under "screenshot") to
+    tools.vision_tools._handle_vision_analyze, after check_vision_requirements, run with model_tools._run_async:
+    a _multimodal result for a main model that sees images, the auxiliary vision model's words otherwise. A
+    drive_preview laid out differently is left alone (no look); a rename of those vision functions makes every
+    look tell the bot it couldn't be seen. upstream/test_shared_browser.py checks the look end to end.
   old bot chat on the desktop surface: >-
     bot_chat_desktop.py wraps gateway.session_local_migration.follow_bot_chat, which
     gateway.session_policy_refresh._prepare takes off the module at each session.resume of a local chat: for
@@ -270,14 +295,15 @@ notes:
     (feature map: "Predictions"). Without that helper it records usage and calls
     release_clients directly; it must never close the shared chat's session resources.
   stopping a waiting workstream's agents: >-
-    work_tool._stop_agents calls tools.delegate_tool_registry.interrupt_subagent with the
+    work_tool._stop_agents calls agent.subagents.registry.interrupt_subagent (tools.delegate_tool_registry
+    before v0.23.6) with the
     child_subagent_id subagent_start reported (feature map: "Delegate agents a chat started"). Hermes
     stops a chat's delegate agents only with its running turn, so a workstream stopped while it waits
     for them stops them itself. Without it they run on, and the turns their results start are
     stopped instead.
   stopping a clarify the host couldn't show: >-
-    clarify_loop._interrupted calls tools.interrupt.is_interrupted on the agent's thread while the
-    device card waits for a question Hermes answered "undelivered" (a Bot Chat turn with nobody
+    clarify_loop._interrupted calls tools.context.is_interrupted (tools.interrupt before v0.23.6)
+    on the agent's thread while the device card waits for a question Hermes answered "undelivered" (a Bot Chat turn with nobody
     looking). Without it /stop doesn't end that wait, which still ends at the 30-minute cap.
   old Bot Chat move: >-
     bot_chat_adopt.py moves a pre-gateway Bot Chat under its profile's gateway (feature map: "Bot
@@ -385,7 +411,8 @@ notes:
     it on fails quietly (Hermes keeps asking); turning it off stops the send and is retried, except
     on a Hermes without config.set, where nothing was ever turned on.
     A coding workstream's worktree (work_start worktree=true, M4) is Hermes' own subagent
-    worktree: tools.subagent_worktree's resolve_repo_root, local_backend_active,
+    worktree: agent.subagents.worktree's (tools.subagent_worktree before v0.23.6) resolve_repo_root,
+    local_backend_active,
     create_subagent_worktree and finalize_subagent_worktree (prune=False to look, prune=True only
     for an empty one). Without them work_start refuses worktree=true and starts nothing.
   bot screen hold: >-
@@ -484,7 +511,9 @@ notes:
     (hermes-conduit#3697). hidden_silence wraps that rule, reached by name through the module (each
     caller imports it at call time), so a hidden turn's silence counts as its internal turns' does.
     upstream/test_hidden_silence.py checks Hermes' own rule (a known failure until Hermes allows it)
-    and the gateway's check (GatewayConfigLoadersMixin._silence_allowed_for_source) with the guard on.
+    and the gateway's check (GatewayConfigLoadersMixin._silence_allowed_for_source) with the guard on,
+    and drives a hidden turn the model answers [SILENT] through the gateway's session authority with
+    the plugin loaded, checking no warning row (gateway.run_turn._unexpected_silence_reply) is stored.
   helper models on hold: >-
     When a compaction summary runs into its host deadline, Hermes walks its fallbacks, each fails at
     once ("timed out at the host compression deadline after 0s") and agent.auxiliary_client.
@@ -495,6 +524,15 @@ notes:
     _emit_feasibility_notice's no-provider warning names the helpers on hold instead (it reads
     _aux_unhealthy_until and hermes_constants.hermes_home_key). upstream/test_helper_holds.py
     checks Hermes' own hold (a known failure) and both guards on the real modules.
+  helper routes: >-
+    When a compaction summary's own helper fails, agent.auxiliary_client._try_main_agent_model_fallback
+    tries the chat's own model through resolve_provider_client(provider=..., model=...) with no base URL,
+    so a chat on a custom endpoint is sent to whichever provider has a key (Eric's server, 2026-12-03:
+    StepFun's model to Gemini). helper_routes wraps both by name through the module and passes the
+    runtime main (set_runtime_main) or _read_main_base_url during that fallback only. It also adds
+    grok-4.7 to agent.model_metadata._GROK_EFFORT_CAPABLE_PREFIXES, which grok_supports_reasoning_effort
+    reads per call. upstream/test_helper_routes.py checks Hermes' own behavior (two known failures) and
+    the guards on the real modules.
   cron recovery scope: >-
     A cron run whose process ended before it booked the run is picked up on every scheduler tick
     by cron.scheduler_authority.reconcile_pending, which saves and delivers its result with no
@@ -552,10 +590,34 @@ notes:
     without one the claim stays and the takeover answers same_host as before.
     _session_has_active_delegations and _session_holds_transcript_claim keep a busy runtime's claim
     when Hermes has them. upstream/test_detached_claim_takeover.py holds it.
+  bot toolsets: >-
+    bot_toolsets.ensure_installed wraps tui_gateway.server's _describe_toolsets (profiles.describe's
+    toolsets, which the bot editors in Conduit and Conduit for desktop read) so each row is on when
+    tools.toolsets._get_platform_tools gives the profile that toolset, a bundle like hermes-cli on
+    the saved list expanded (desktop issue 1110). Rows come from
+    hermes_cli.tools_config._get_effective_configurable_toolsets and _toolset_allowed_for_platform;
+    _CONFIG_ONLY_TOOLSETS keep Hermes' answer. upstream/test_bot_toolsets.py holds it.
+# Hermes modules that moved: old home -> new home, with the release that moved
+# them. The plugin tries the new home first and the old one after, so an
+# optional import counts as there when either home has it
+# (upstream/test_imports.py), and older Hermes releases keep working.
+moved_modules:
+  tools.subagent_worktree: agent.subagents.worktree  # v0.23.6
+  tools.delegate_tool_registry: agent.subagents.registry  # v0.23.6
+  tools.voice_live: speech.voice.live  # v0.23.6
+  tools.xai_http: hermes_cli.auth_xai  # v0.23.6
+  tools.interrupt: tools.context  # v0.23.6
+
 # Upstream behaviors we know are broken, keyed by test and failure signature.
 # A listed test xfails while it fails with this signature, and fails when it
 # passes (upstream fixed it: review the workaround) or fails differently.
 known_failures:
+  - test: test_hermes_describes_a_bundle_as_its_toolsets
+    signature: only the named toolsets on
+    issue: kaishi00/hermes-conduit-desktop#1110
+    upstream: tui_gateway/methods_profiles.py _describe_toolsets marks a toolset on only when platform_toolsets.cli names it, never expanding a bundle like hermes-cli
+    since: v0.23.6
+    workaround: dashboard/api/bot_toolsets.py marks each row from tools.toolsets._get_platform_tools
   - test: test_hermes_opens_an_old_bot_chat_with_the_desktops_tools
     signature: old Bot Chat kept as a terminal chat
     issue: kaishi00/hermes-conduit-notifier (bot_chat_desktop, 2026-11-29)
@@ -607,6 +669,18 @@ known_failures:
     upstream: agent/auxiliary_client.py _quarantine_fallback_candidate holds a fallback that failed at the host compression deadline for the long TTL ("request timed out" isn't a short hold in agent/auxiliary_health.py)
     since: v0.23.3
     workaround: helper_holds.py leaves such a fallback off hold and words the warning for helpers on hold
+  - test: test_hermes_falls_back_to_the_chats_own_custom_endpoint
+    signature: main fallback loses custom endpoint
+    issue: kaishi00/hermes-conduit-notifier (helper_routes, 2026-12-03)
+    upstream: agent/auxiliary_client.py _try_main_agent_model_fallback resolves the chat's own model as provider custom with no base URL or runtime, so _resolve_custom_branch sends it to the first keyed provider (a StepFun model to Gemini, 404)
+    since: v0.23.6
+    workaround: helper_routes.py hands that call the chat's own endpoint (the runtime main, else model.base_url)
+  - test: test_hermes_lets_grok_47_take_a_reasoning_setting
+    signature: grok-4.7 has no effort dial
+    issue: kaishi00/hermes-conduit-notifier (helper_routes, 2026-12-03)
+    upstream: agent/model_metadata.py _GROK_EFFORT_CAPABLE_PREFIXES stops at grok-4.6, so a reasoning_effort set for grok-4.7 is dropped
+    since: v0.23.6
+    workaround: helper_routes.py adds grok-4.7 to the list while no prefix covers it
   - test: test_hermes_keeps_a_notes_type_through_a_compaction
     signature: folded note untyped
     issue: kaishi00/hermes-conduit (cron report drawn as the user's bubble, 2026-11-15)
@@ -649,6 +723,12 @@ imports:
     optional: ["session_source_for"]
   agent.side_question:
     optional: ["_FORK_PROMPT", "answer_side_question", "trim_snapshot_for_fork"]
+  agent.subagents:
+    optional: ["worktree"]
+  agent.subagents.registry:
+    optional: ["interrupt_subagent"]
+  agent.title_generator:
+    optional: ["generate_title"]
   agent.web_search_registry:
     optional: ["get_active_search_provider"]
   cron:
@@ -676,6 +756,7 @@ imports:
   gateway.warning_notifications:
     required: ["warning_notifications_enabled"]
   hermes_cli:
+    required: ["tools_config"]
     optional: ["__version__", "_launchers", "active_sessions", "config", "kanban_db", "lifecycle", "plugin_catalog", "projects_db", "providers", "web_server_config"]
   hermes_cli._launchers:
     optional: ["runtime_command"]
@@ -687,6 +768,8 @@ imports:
     optional: ["resolve_codex_runtime_credentials"]
   hermes_cli.auth_constants:
     optional: ["AuthError", "_decode_jwt_claims"]
+  hermes_cli.auth_xai:
+    optional: ["resolve_xai_http_credentials"]
   hermes_cli.config:
     required: ["load_config"]
     optional: ["get_env_value", "get_project_root"]
@@ -745,8 +828,13 @@ imports:
     optional: ["*"]
   plugins.memory:
     required: ["load_memory_provider"]
+  speech.voice:
+    optional: ["live"]
+  speech.voice.live:
+    optional: ["LIVE_PERSONA", "VOICE_LIVE_TURN_NOTE"]
   tools:
-    optional: ["subagent_worktree", "voice_live"]
+    required: ["toolsets", "vision_tools"]
+    optional: ["drive_preview_tool", "subagent_worktree", "voice_live"]
   tools.approval:
     required: ["list_gateway_approvals", "resolve_gateway_approval"]
     optional: ["_get_approval_timeout"]
@@ -761,6 +849,8 @@ imports:
   tools.clarify_tool:
     required: ["strip_recommended"]
     optional: ["_normalize_questions", "_result"]
+  tools.context:
+    optional: ["is_interrupted"]
   tools.cronjob_tools:
     optional: ["cronjob"]
   tools.delegate_tool_registry:
@@ -769,6 +859,8 @@ imports:
     optional: ["is_interrupted"]
   tools.memory_tool:
     required: ["MemoryStore", "get_builtin_memory_config", "get_builtin_memory_store_flags", "get_memory_dir"]
+  tools.registry:
+    optional: ["registry"]
   tools.tool_backend_helpers:
     optional: ["*"]
   tools.voice_live:
@@ -797,6 +889,9 @@ module_paths:
   - agent/redact
   - agent/session_source
   - agent/side_question
+  - agent/subagents
+  - agent/subagents/registry
+  - agent/title_generator
   - agent/web_search_registry
   - cron
   - cron/jobs
@@ -816,6 +911,7 @@ module_paths:
   - hermes_cli/anon_auth
   - hermes_cli/auth_codex
   - hermes_cli/auth_constants
+  - hermes_cli/auth_xai
   - hermes_cli/config
   - hermes_cli/config_effective
   - hermes_cli/dashboard_auth
@@ -843,6 +939,8 @@ module_paths:
   - hermes_time
   - hermes_yaml
   - plugins/memory
+  - speech/voice
+  - speech/voice/live
   - tools
   - tools/approval
   - tools/approval_context
@@ -850,10 +948,12 @@ module_paths:
   - tools/bot_live_delivery
   - tools/clarify_gateway
   - tools/clarify_tool
+  - tools/context
   - tools/cronjob_tools
   - tools/delegate_tool_registry
   - tools/interrupt
   - tools/memory_tool
+  - tools/registry
   - tools/tool_backend_helpers
   - tools/voice_live
   - tools/web_tools
@@ -947,6 +1047,7 @@ routes:
   - PUT /media-models/{kind}
   - GET /memory/context
   - POST /memory/recall
+  - PUT /notifications/computer-in-use
   - GET /notifications/muted-chats
   - PUT /notifications/muted-chats
   - PUT /notifications/on-screen
@@ -1051,6 +1152,7 @@ routes:
   - POST /sessions/history-page
   - GET /sessions/kanban-tasks
   - POST /sessions/last-visible
+  - POST /sessions/latest-preview
   - GET /sessions/live-work
   - GET /sessions/reply-speeds
   - POST /sessions/takeover
