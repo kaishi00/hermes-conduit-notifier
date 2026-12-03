@@ -399,7 +399,8 @@ def save_voice_turns(body: Dict[str, Any],
     # only set when a row is created).
     if body.get("chat_id") is not None and not session_id:
         return _save_chat_call_turns(_voice_id(body.get("chat_id"), "chat_id"), call_id, engine, turns, on_end,
-                                     placed=_placed_call(body.get("ring_id")))
+                                     placed=_placed_call(body.get("ring_id")),
+                                     side_chat=_side_chat_id(body.get("side_chat_id")))
     with _voice_lock():
         db = _open_voice_db(_VOICE_SAVE, appends=True)
         try:
@@ -713,6 +714,45 @@ def _placed_call(raw: Any) -> bool:
     return False
 
 
+# --- A call that ran its requests in a side chat recaps them to its chat --------
+#
+# Notifier issue 1247: a call started from a long chat (one that has
+# compressed, or is well on its way) runs its requests in a side chat of its
+# own, so the chat's compression can't pause the call. The call stays the
+# chat's: it's saved with it, and at hang-up the chat hears what was said, as
+# a hidden queued turn through the same sender a placed call's words use.
+CALL_RECAP_HEAD = (
+    "[Conduit: a voice call the user started from this chat ran its requests in a side chat (Hermes session "
+    "{side_chat}), so this chat's compression wouldn't pause the call. Here is what was said on the call, for "
+    "your record: what the user said is their own words; your lines are what the voice on the call told them, "
+    "including what the side chat did.]\n")
+CALL_RECAP_TAIL = (
+    "\n[Nothing needs doing now: the call already handled its requests. Keep this in mind for what comes next "
+    "in this chat, and answer with exactly [SILENT] and nothing else.]")
+
+
+def _side_chat_id(raw: Any) -> Optional[str]:
+    """The side chat a save names, None when it names none."""
+    if isinstance(raw, str) and _RING_ID.match(raw):
+        return raw
+    if raw not in (None, ""):
+        # A client bug would otherwise stop the recap without a trace.
+        logger.warning("Conduit voice: a save named a side chat id that isn't one; not recapping its call")
+    return None
+
+
+def _said_lines(messages: list) -> list:
+    """A side chat call's turns for its chat's recap: every line with words,
+    when the user said anything in them; none otherwise. None of them reached
+    the chat (its requests went to the side chat), so none is cut off."""
+    rest = [m for m in messages if m.get("role") in ("user", "assistant") and str(m.get("content") or "").strip()]
+    return rest if any(m["role"] == "user" and re.search(r"\w", str(m["content"])) for m in rest) else []
+
+
+def _lines_to_hand(messages: list, side_chat: Optional[str]) -> list:
+    return _said_lines(messages) if side_chat else _unhanded_lines(messages)
+
+
 def _unhanded_lines(messages: list) -> list:
     """The turns after the last one that passed words to a chat, when the
     user said anything in them; none otherwise."""
@@ -737,6 +777,13 @@ def _handed_count(call: Optional[Dict[str, Any]]) -> int:
     return handed if isinstance(handed, int) and not isinstance(handed, bool) and handed > 0 else 0
 
 
+def _call_side_chat(call: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The side chat a stored call ran its requests in; None for a call that
+    ran them in its chat, or one Hermes placed (which hands its words)."""
+    side_chat = (call or {}).get("side_chat")
+    return side_chat if isinstance(side_chat, str) and _RING_ID.match(side_chat) and not (call or {}).get("placed") else None
+
+
 def _live_hand_off(call: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """The call's hand-off still on its way, None when there's none. Its
     sender renews it on every try, so one left by a sender that died with
@@ -751,8 +798,9 @@ def _live_hand_off(call: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     return handing
 
 
-def call_hand_off_text(lines: list) -> str:
-    """The hidden turn: the call's lines, the newest kept when they're long."""
+def call_hand_off_text(lines: list, side_chat: Optional[str] = None) -> str:
+    """The hidden turn: the call's lines, the newest kept when they're long.
+    ``side_chat``: the call ran its requests there, so the turn is a recap."""
     said = []
     for message in lines:
         who = "User" if message["role"] == "user" else "You (on the call)"
@@ -765,6 +813,8 @@ def call_hand_off_text(lines: list) -> str:
             break
         body.append(line)
         room -= len(line) + 1
+    if side_chat:
+        return CALL_RECAP_HEAD.format(side_chat=side_chat) + "\n".join(reversed(body)) + CALL_RECAP_TAIL
     return CALL_HAND_OFF_HEAD + "\n".join(reversed(body)) + CALL_HAND_OFF_TAIL
 
 
@@ -780,11 +830,12 @@ CALL_HAND_OFF_IN_FLIGHT_S = 120.0
 _sleep = time.sleep
 
 
-def _hand_off_call(chat_id: str, lines: list) -> bool:
+def _hand_off_call(chat_id: str, lines: list, side_chat: Optional[str] = None) -> bool:
     broker = core._plugin_package_module("work_broker")
-    status = broker.Broker(core._calls_home()).wake(chat_id, call_hand_off_text(lines))
+    status = broker.Broker(core._calls_home()).wake(chat_id, call_hand_off_text(lines, side_chat))
     if status not in broker.WAKE_SENT:
-        logger.warning("Conduit voice: chat %s refused the words of the call it placed (%s)", chat_id, status)
+        logger.warning("Conduit voice: chat %s refused the words of %s (%s)", chat_id,
+                       "its side chat call's recap" if side_chat else "the call it placed", status)
         return False
     return True
 
@@ -795,8 +846,8 @@ def _write_chat_call(db: Any, call_id: str, call: Dict[str, Any]) -> None:
 
 def _next_call_hand_off(call_id: str, by: str) -> Optional[tuple]:
     """What sender ``by`` hands next: the turns up to the hand-off's end the
-    chat hasn't taken, as (upto, lines). None once nothing is left, which
-    ends the hand-off, or when another sender took it over."""
+    chat hasn't taken, as (upto, lines, side_chat). None once nothing is
+    left, which ends the hand-off, or when another sender took it over."""
     with _voice_lock():
         db = _open_voice_db(_VOICE_WRITE)
         try:
@@ -808,15 +859,19 @@ def _next_call_hand_off(call_id: str, by: str) -> Optional[tuple]:
             upto = handing.get("upto")
             upto = min(upto, len(turns)) if isinstance(upto, int) and not isinstance(upto, bool) else len(turns)
             handed = min(_handed_count(call), upto)
-            lines = _unhanded_lines(turns[handed:upto])
+            side_chat = _call_side_chat(call)
+            lines = _lines_to_hand(turns[handed:upto], side_chat)
             if not lines:
                 # Only what the voice passed on itself counts as heard: the
-                # call's own lines wait for the user's next words.
+                # call's own lines wait for the user's next words. A side
+                # chat call passed nothing to its chat, so all of it waits.
                 rest = {k: v for k, v in call.items() if k != "handing"}
-                _write_chat_call(db, call_id, {**rest, "handed": handed + _past_last_hand_off(turns[handed:upto])})
+                if not side_chat:
+                    rest["handed"] = handed + _past_last_hand_off(turns[handed:upto])
+                _write_chat_call(db, call_id, rest)
                 return None
             _write_chat_call(db, call_id, {**call, "handing": {**handing, "at": time.time()}})
-            return upto, lines
+            return upto, lines, side_chat
         finally:
             db.close()
 
@@ -886,8 +941,8 @@ def _queue_call_hand_off(profile: Optional[str], hand_off: Dict[str, Any]) -> No
                     step = _next_call_hand_off(call_id, by)
                     if step is None:
                         return
-                    upto, lines = step
-                    took = _hand_off_call(chat_id, lines)
+                    upto, lines, side_chat = step
+                    took = _hand_off_call(chat_id, lines, side_chat) if side_chat else _hand_off_call(chat_id, lines)
             except Exception:  # noqa: BLE001 — the call is saved; the chat hears it on a later try
                 logger.warning("Conduit voice: couldn't hand chat %s the words of the call it placed", chat_id,
                                exc_info=True)
@@ -912,13 +967,16 @@ def _queue_call_hand_off(profile: Optional[str], hand_off: Dict[str, Any]) -> No
 
 
 def _save_chat_call_turns(chat_id: str, call_id: str, engine: str, turns: list,
-                          on_end: Optional[Callable[..., None]], placed: bool = False) -> Dict[str, Any]:
+                          on_end: Optional[Callable[..., None]], placed: bool = False,
+                          side_chat: Optional[str] = None) -> Dict[str, Any]:
     """Store an attached call's turns with its chat; same index rules as a row.
 
     No session is made and nothing is added to the chat's messages. The call
     keeps the chat it was first saved to. A call Hermes placed (the app sent
     the ring's id, on any of its saves) also hands its new lines to the chat:
-    ``_hand_off`` in the result holds them, for the route to send."""
+    ``_hand_off`` in the result holds them, for the route to send. So does a
+    call that ran its requests in a side chat (the app sent its id, on any of
+    its saves), as a recap of the call (notifier issue 1247)."""
     with _voice_lock():
         db = _open_voice_db(_VOICE_WRITE)
         try:
@@ -936,6 +994,9 @@ def _save_chat_call_turns(chat_id: str, call_id: str, engine: str, turns: list,
                 raise core.TokenError(400, "That call belongs to another chat")
             stored = call["turns"] if call else []
             placed = placed or bool((call or {}).get("placed"))
+            # A placed call hands its words; it never ran in a side chat.
+            side_chat = None if placed else (_call_side_chat(call) or side_chat)
+            recaps = placed or bool(side_chat)
             # How many of its turns already reached the chat (notifier#1209).
             handed = min(_handed_count(call), len(stored))
             # The call keeps the engine it was first saved with, as a row does.
@@ -958,11 +1019,11 @@ def _save_chat_call_turns(chat_id: str, call_id: str, engine: str, turns: list,
             # itself counts as heard: the call's own lines and a user turn
             # without words wait for the user's next words.
             total = len(stored) + len(messages)
-            live = _live_hand_off(call) if placed else None
+            live = _live_hand_off(call) if recaps else None
             hand_off = None
             if live:
                 handing = {**live, "upto": max(live["upto"], total)}
-            elif placed and _unhanded_lines((stored + messages)[handed:]):
+            elif recaps and _lines_to_hand((stored + messages)[handed:], side_chat):
                 hand_off = {"chat_id": chat_id, "call_id": call_id, "by": uuid.uuid4().hex}
                 handing = {"upto": total, "at": time.time(), "by": hand_off["by"]}
             else:
@@ -985,11 +1046,12 @@ def _save_chat_call_turns(chat_id: str, call_id: str, engine: str, turns: list,
                         db.set_meta(VOICE_CHAT_CALL_KEY.format(call_id=old), "")
                     if evicted:
                         _unindex_chat_calls(db, lambda entry: entry["call_id"] in evicted)
-            if messages or (call is not None and hand_off):
+            if messages or (call is not None and hand_off) or (side_chat and call is not None and not call.get("side_chat")):
                 db.set_meta(VOICE_CHAT_CALL_KEY.format(call_id=call_id), json.dumps(
                     {"chat_id": chat_id, "engine": engine, "turns": stored + messages,
                      **({"placed": True, "handed": handed} if placed else {}),
-                     **({"handing": handing} if placed and handing else {})},
+                     **({"side_chat": side_chat, "handed": handed} if side_chat else {}),
+                     **({"handing": handing} if recaps and handing else {})},
                     separators=(",", ":")))
             if messages:
                 _index_chat_call(db, call_id, chat_id, engine, stored + messages)

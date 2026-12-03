@@ -34,6 +34,9 @@ ROUTE_CAPABILITIES = (
     "voice-tags",
     "voice-summary",
     "voice-chat-calls",
+    # POST /voice/sessions takes `side_chat_id`: a call that ran its requests
+    # in a side chat recaps them to its chat at hang-up (notifier#1247).
+    "voice-side-chat-recap",
     "session-takeover",
     "e2e-notifications",
     # POST /e2e/rotate: keys rotate inline through a key exchange.
