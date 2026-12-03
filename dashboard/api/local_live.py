@@ -84,6 +84,7 @@ LOCAL_LIVE_MAX_REPLY_CHARS = 32_000
 # How long the auth seam waits for the dashboard to start serving.
 LOCAL_LIVE_AUTH_WAIT_S = 600.0
 LOCAL_LIVE_NO_CALL_REPLY = "Conduit isn't in a Local Live call right now."
+LOCAL_LIVE_REPLY_FAILED = "The reply broke off before it finished."
 LOCAL_LIVE_UNAVAILABLE = ("This Hermes can't take the voice server's key (no dashboard token routes). "
                           "Update Hermes to use Local Live.")
 _LOCAL_LIVE_PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
@@ -924,11 +925,12 @@ async def post_local_live_chat_completions(request: Request) -> Any:
         while True:
             remaining = min(LOCAL_LIVE_TURN_IDLE_S, deadline - time.monotonic())
             if remaining <= 0:
-                return
+                raise local_live_agent._LocalLiveReplyFailed("The turn ran out of time")
             try:
                 kind, delta = await asyncio.wait_for(turn.frames.get(), timeout=remaining)
-            except asyncio.TimeoutError:
-                return
+            except asyncio.TimeoutError as exc:
+                # A turn that went quiet never finished: not a short reply.
+                raise local_live_agent._LocalLiveReplyFailed("The turn went quiet") from exc
             if kind == "done":
                 return
             # A keepalive (the call waits on the user) says nothing.
@@ -970,7 +972,11 @@ async def post_local_live_chat_completions(request: Request) -> Any:
                 _local_live_spawn(call.cancel_turn(turn))
 
     if not stream:
-        reply = "".join([delta async for delta in words()])
+        try:
+            reply = "".join([delta async for delta in words()])
+        except local_live_agent._LocalLiveReplyFailed:
+            # An unfinished reply is a failure, never a finished short one.
+            raise HTTPException(status_code=502, detail=LOCAL_LIVE_REPLY_FAILED)
         return JSONResponse({
             "id": completion_id, "object": "chat.completion", "created": created, "model": LOCAL_LIVE_MODEL_ID,
             "choices": [{"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}],
@@ -984,6 +990,12 @@ async def post_local_live_chat_completions(request: Request) -> Any:
                     # An SSE comment keeps a stream that's waiting on the user open.
                     yield _local_live_chunk(completion_id, created, {"content": delta}) if delta else ": keepalive\n\n"
             yield _local_live_chunk(completion_id, created, {}, finish="stop")
+            yield "data: [DONE]\n\n"
+        except local_live_agent._LocalLiveReplyFailed:
+            # The words so far are out already: the stream ends in an error,
+            # never a "stop" that says the reply finished (notifier 1291).
+            yield "data: " + json.dumps({"error": {
+                "type": "server_error", "code": "local_live_reply_failed", "message": LOCAL_LIVE_REPLY_FAILED}}) + "\n\n"
             yield "data: [DONE]\n\n"
         finally:
             # A dropped stream ends the phone's turn now, not when words() is

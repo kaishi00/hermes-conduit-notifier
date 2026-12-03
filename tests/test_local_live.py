@@ -2709,3 +2709,239 @@ def test_a_speak_sockets_item_too_deep_to_parse_notes_no_words_and_goes_on():
             "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Read  this"}]}}
     assert asyncio.run(call.intercept(json.dumps(item))) is False
     assert list(call.to_read) == ["Read this"]
+
+
+# An unfinished fast-model reply is a failure, never a finished short one,
+# and never handed to Hermes once something was said or done (notifier 1291).
+
+def _front_line(delta=None, reason=None):
+    return b"data: " + json.dumps({"choices": [{"delta": delta or {}, "finish_reason": reason}]}).encode() + b"\n\n"
+
+
+class _FrontResponse:
+    headers = {"Content-Type": "text/event-stream"}
+
+    def __init__(self, lines, body=b""):
+        self.lines = iter(lines)
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    def read(self, _limit):
+        return self.body
+
+    def readline(self, _limit):
+        value = next(self.lines, b"")
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+
+def _front_items(monkeypatch, response):
+    monkeypatch.setattr(api.local_live_agent, "_local_live_front_direct_opener",
+                        types.SimpleNamespace(open=lambda *_a, **_k: response))
+
+    async def run():
+        return [item async for item in api.local_live_agent._local_live_front_stream(
+            ("http://front.invalid/v1/chat/completions", "fast-1", ""), [], [])]
+
+    return asyncio.run(run())
+
+
+def test_a_fast_model_stream_that_closes_mid_reply_is_broken(monkeypatch):
+    with pytest.raises(api.local_live_agent._LocalLiveFrontUnavailable):
+        _front_items(monkeypatch, _FrontResponse([_front_line({"content": "Of"})]))
+
+
+@pytest.mark.parametrize("ending", [
+    [_front_line(reason="stop")],
+    [b"data: [DONE]\n\n"],
+    [_front_line(reason="stop"), b'data: {"choices":[],"usage":{"completion_tokens":1}}\n\n'],
+    [_front_line(reason="stop"), TimeoutError("after the reply's end")],
+    [b"data: not json\n\n", b"data: [DONE]\n\n"],
+])
+def test_a_one_word_reply_that_finished_is_a_reply(monkeypatch, ending):
+    assert _front_items(monkeypatch, _FrontResponse([_front_line({"content": "Yes"}), *ending])) == [("text", "Yes")]
+
+
+@pytest.mark.parametrize("ending", [
+    [_front_line(reason="length"), b"data: [DONE]\n\n"],
+    [_front_line(reason="content_filter"), b"data: [DONE]\n\n"],
+    [b'data: {"error":{"code":"server_error"}}\n\n'],
+])
+def test_a_reply_the_server_cut_off_is_broken(monkeypatch, ending):
+    with pytest.raises(api.local_live_agent._LocalLiveFrontUnavailable):
+        _front_items(monkeypatch, _FrontResponse([_front_line({"content": "Of"}), *ending]))
+
+
+@pytest.mark.parametrize("reason", ["tool_calls", "function_call"])
+def test_a_tool_call_that_finished_without_done_is_used(monkeypatch, reason):
+    call = {"index": 0, "id": "c1", "function": {"name": "start_job", "arguments": "{}"}}
+    assert _front_items(monkeypatch, _FrontResponse([_front_line({"tool_calls": [call]}), _front_line(reason=reason)])) \
+        == [("tool_call", {"index": 0, "id": "c1", "name": "start_job", "arguments": "{}"})]
+
+
+@pytest.mark.parametrize("reason,broken", [("stop", False), (None, False), ("length", True)])
+def test_a_whole_answer_keeps_its_finish_reason(monkeypatch, reason, broken):
+    response = _FrontResponse([], json.dumps({"choices": [{"message": {"content": "Yes"},
+                                                           "finish_reason": reason}]}).encode())
+    response.headers = {"Content-Type": "application/json"}
+    if broken:
+        with pytest.raises(api.local_live_agent._LocalLiveFrontUnavailable):
+            _front_items(monkeypatch, response)
+    else:
+        assert _front_items(monkeypatch, response) == [("text", "Yes")]
+
+
+def test_a_tool_call_cut_off_mid_arguments_never_runs(monkeypatch):
+    lines = [_front_line({"tool_calls": [{"index": 0, "id": "c1",
+                                          "function": {"name": "start_job", "arguments": '{"instructions": "Book'}}]})]
+    monkeypatch.setattr(api.local_live_agent, "_local_live_front_direct_opener",
+                        types.SimpleNamespace(open=lambda *_a, **_k: _FrontResponse(lines)))
+    agent = api.local_live_agent._LocalLiveAgent("Be helpful.", [])
+    ran = []
+
+    async def tool(*args):
+        ran.append(args)
+        return "{}"
+
+    monkeypatch.setattr(agent, "run_tool", tool)
+
+    async def run():
+        return [text async for text in agent.reply(None, "Book it.", ("http://front.invalid/v1/chat/completions", "fast-1", ""))]
+
+    # Nothing said or done: Hermes may take the words, as before.
+    with pytest.raises(api.local_live_agent._LocalLiveFrontUnavailable):
+        asyncio.run(run())
+    assert ran == []
+    assert agent.history == []
+
+
+async def _breaks_after_a_word(*_):
+    yield "text", "It's noon. Of"
+    raise api.local_live_agent._LocalLiveFrontUnavailable("dropped")
+
+
+def test_a_reply_that_broke_off_is_failed_and_marked_in_the_conversation(monkeypatch):
+    monkeypatch.setattr(api.local_live_agent, "_local_live_front_stream", _breaks_after_a_word)
+    agent = api.local_live_agent._LocalLiveAgent("Be helpful.", [])
+    said = []
+
+    async def run():
+        with pytest.raises(api.local_live_agent._LocalLiveReplyFailed):
+            async for text in agent.reply(None, "What time is it?", ("", "", "")):
+                said.append(text)
+
+    asyncio.run(run())
+    assert said == ["It's noon. Of"]
+    assert agent.history[-1] == {"role": "assistant",
+                                 "content": "It's noon. Of" + api.local_live_agent.LOCAL_LIVE_AGENT_CUT_OFF}
+    # The system message never changes, so a local server's prompt cache holds.
+    assert agent.messages()[0]["content"] == api.local_live_agent._LocalLiveAgent("Be helpful.", []).messages()[0]["content"]
+
+
+def test_a_reply_talked_over_is_not_marked_cut_off(monkeypatch):
+    async def stream(*_):
+        yield "text", "A beginning"
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(api.local_live_agent, "_local_live_front_stream", stream)
+    agent = api.local_live_agent._LocalLiveAgent("Be helpful.", [])
+
+    async def run():
+        reply = agent.reply(None, "Tell me a story.", ("", "", ""))
+        assert await reply.__anext__() == "A beginning"
+        await reply.aclose()
+
+    asyncio.run(run())
+    assert agent.history[-1] == {"role": "assistant", "content": "A beginning"}
+
+
+def test_a_failure_after_a_tool_ran_is_never_handed_to_hermes(monkeypatch):
+    rounds, ran = [], []
+
+    async def stream(*_):
+        rounds.append(True)
+        if len(rounds) == 1:
+            yield "tool_call", {"index": 0, "id": "c1", "name": "start_job", "arguments": "{}"}
+        else:
+            raise api.local_live_agent._LocalLiveFrontUnavailable("dropped")
+
+    async def tool(*args):
+        ran.append(args)
+        return '{"status":"started"}'
+
+    monkeypatch.setattr(api.local_live_agent, "_local_live_front_stream", stream)
+    agent = api.local_live_agent._LocalLiveAgent("Be helpful.", [])
+    monkeypatch.setattr(agent, "run_tool", tool)
+
+    async def run():
+        return [text async for text in agent.reply(None, "Start the job.", ("", "", ""))]
+
+    with pytest.raises(api.local_live_agent._LocalLiveReplyFailed):
+        asyncio.run(run())
+    assert len(ran) == 1 and len(rounds) == 2
+
+
+def test_a_streamed_reply_that_broke_off_ends_in_an_error_not_stop(client, hermes, server, front, monkeypatch):
+    monkeypatch.setattr(api.local_live_agent, "_local_live_front_stream", _breaks_after_a_word)
+    headers = {"Authorization": f"Bearer {_key(hermes)}"}
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        _agent(ws)
+        response = client.post(f"{BASE}/local-live/v1/chat/completions",
+                               json=_completion("What time is it?", stream=True), headers=headers)
+        ws.send_text("finish")
+        # No Hermes turn: the phone hears nothing before the socket closes.
+        from starlette.websockets import WebSocketDisconnect
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_text()
+    chunks = [json.loads(line[6:]) for line in response.text.splitlines()
+              if line.startswith("data: ") and line != "data: [DONE]"]
+    assert "".join(choice["delta"].get("content", "") for chunk in chunks
+                   for choice in chunk.get("choices", [])) == "It's noon. Of"
+    assert chunks[-1]["error"]["code"] == "local_live_reply_failed"
+    assert not any(choice.get("finish_reason") == "stop" for chunk in chunks for choice in chunk.get("choices", []))
+    assert response.text.rstrip().endswith("data: [DONE]")
+
+
+def test_a_whole_reply_that_broke_off_is_a_502(client, hermes, server, front, monkeypatch):
+    monkeypatch.setattr(api.local_live_agent, "_local_live_front_stream", _breaks_after_a_word)
+    headers = {"Authorization": f"Bearer {_key(hermes)}"}
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        _agent(ws)
+        response = client.post(f"{BASE}/local-live/v1/chat/completions",
+                               json=_completion("What time is it?"), headers=headers)
+        ws.send_text("finish")
+    assert response.status_code == 502
+    assert response.json()["detail"] == api.local_live.LOCAL_LIVE_REPLY_FAILED
+
+
+def test_a_hermes_turn_that_goes_quiet_is_not_a_finished_reply(client, hermes, server, monkeypatch):
+    monkeypatch.setattr(api.local_live, "LOCAL_LIVE_TURN_IDLE_S", 0.5)
+    headers = {"Authorization": f"Bearer {_key(hermes)}"}
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        thread, result = _ask_in_background(client, headers, _completion())
+        turn_id = json.loads(ws.receive_text())["turn_id"]
+        ws.send_text(json.dumps({"type": "conduit.turn.delta", "turn_id": turn_id, "text": "It's"}))
+        thread.join(10)
+        ws.send_text("finish")
+    assert result["response"].status_code == 502
+
+
+def test_on_a_read_back_server_a_reply_that_broke_off_says_its_sentences_and_fails(client, hermes, server, front,
+                                                                                  monkeypatch):
+    monkeypatch.setattr(api.local_live_agent, "_local_live_front_stream", _breaks_after_a_word)
+    server.upstream = upstream = ReadBackUpstream()
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        _agent_on_read_back(ws, upstream)
+        _heard(upstream, "What time is it?")
+        done, seen = _next(ws, "response.done")
+        _finish(ws)
+    assert done["response"]["status"] == "failed"
+    assert not any(frame["type"] == "conduit.turn" for frame in seen)
+    # The finished sentence is said; the fragment after it isn't.
+    assert upstream.spoken() == ["It's noon."]

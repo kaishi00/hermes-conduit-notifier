@@ -269,6 +269,11 @@ class _ReadBackFrontTurn:
                     async for delta in replies:
                         self.frames.put_nowait(("delta", delta))
                 return
+            except local_live_agent._LocalLiveReplyFailed:
+                # Broke off after saying or doing something: unfinished, and
+                # never handed to Hermes, which could do a tool's work again.
+                self.frames.put_nowait(("error", ""))
+                return
             except local_live_agent._LocalLiveFrontUnavailable:
                 # The fast model is down: this utterance goes to Hermes.
                 self.frames.put_nowait(("delta", local_live_agent.LOCAL_LIVE_FRONT_UNREACHABLE_REPLY + " "))
@@ -293,6 +298,7 @@ class _ReadBackFrontTurn:
             raise
         except Exception:  # noqa: BLE001 — a broken reply ends the turn, not the call
             logger.warning("Local Live: the fast model's reply failed", exc_info=True)
+            self.frames.put_nowait(("error", ""))
         finally:
             self.frames.put_nowait(("done", ""))
 
@@ -347,8 +353,10 @@ class _LocalLiveReadBack:
         # The call's open turn, and the task speaking its reply.
         self.turn: Any = None
         self.follower: Optional["asyncio.Task[None]"] = None
-        # The open turn's reply is all queued (or there's no turn).
+        # The open turn's reply is all queued (or there's no turn), and
+        # whether it broke off unfinished.
         self.turn_over = True
+        self.turn_failed = False
         self.sentences: deque = deque()
         # The sentence of the server's response in progress, and whether the
         # server has started it.
@@ -750,6 +758,7 @@ class _LocalLiveReadBack:
             return
         self.reply_open = True
         self.turn_over = False
+        self.turn_failed = False
         turn = await self._open_turn(words) if words else None
         if self.closed or generation != self.generation:
             if turn is not None:
@@ -833,6 +842,7 @@ class _LocalLiveReadBack:
         sentences = _ReadBackSentences(self.clock)
         deadline = self.clock() + local_live.LOCAL_LIVE_TURN_MAX_S
         heard = self.clock()
+        failed = False
         while True:
             now = self.clock()
             if now >= deadline or now - heard >= local_live.LOCAL_LIVE_TURN_IDLE_S:
@@ -845,12 +855,20 @@ class _LocalLiveReadBack:
                 continue
             if kind == "done":
                 break
+            if kind == "error":
+                failed = True
+                break
             heard = self.clock()
             await self._queue(sentences.feed(delta))
+        if failed:
+            # The sentences already out are said; the fragment after them
+            # isn't, and the reply ends failed, not completed (notifier 1291).
+            sentences.raw = ""
         await self._queue(sentences.finish())
         if self.turn is turn:
             self.turn = None
             self.follower = None
+            self.turn_failed = failed
             self.turn_over = True
             # A turn that timed out is let go; a finished one is gone already.
             await self._let_go(turn)
@@ -886,7 +904,7 @@ class _LocalLiveReadBack:
             await self._send_server(json.dumps(create))
             return
         if self.turn_over:
-            await self._end_reply("completed")
+            await self._end_reply("failed" if self.turn_failed else "completed")
 
     async def _end_reply(self, status: str) -> None:
         if not self.reply_open:
