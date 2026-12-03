@@ -248,6 +248,29 @@ def test_a_reply_quieted_for_the_computer_isnt_a_quiet_turn_for_its_notification
     assert store.newest(["s-1"])["quiet"] is False
 
 
+def test_pulse_still_pushes_while_the_computer_is_in_use(turn, monkeypatch):
+    # Pulse's pushes are the phone's own feed: the in-use report doesn't quiet them.
+    monkeypatch.setattr(plugin.pulse, "is_pulse_turn", lambda session_id, turn_id: True)
+    monkeypatch.setattr(plugin.pulse, "pushes", lambda *args: True)
+    monkeypatch.setattr(plugin.pulse, "push_copy", lambda *args: {"title": "Pulse", "title_label": "pulse", "body": "1 item."})
+    on_screen.mark_in_use(turn.home, "mac", 90)
+    assert turn() == ["response.ready"]
+
+
+def test_a_scheduled_jobs_run_still_pushes_while_the_computer_is_in_use(turn, monkeypatch):
+    monkeypatch.setattr(plugin.cron_runs, "job_id", lambda session_id, task_id: "job-1")
+    on_screen.mark_in_use(turn.home, "mac", 90)
+    assert turn() == ["response.ready"]
+
+
+def test_an_unreadable_in_use_report_lets_the_push_through(turn, monkeypatch):
+    def broken(*args, **kwargs):
+        raise OSError("disk")
+
+    monkeypatch.setattr(plugin.chat_on_screen, "computer_in_use", broken)
+    assert turn() == ["response.ready"]
+
+
 def test_an_in_use_report_runs_out_and_holds_no_longer_than_the_cap(tmp_path):
     now = 1_000.0
     assert on_screen.mark_in_use(tmp_path, "linux", 90, now=now)
@@ -286,6 +309,7 @@ def test_a_chat_hold_isnt_a_computer_in_use(tmp_path):
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(api.notifications, "_cron_home", lambda: tmp_path)
     monkeypatch.setattr(api.notifications, "_on_screen_limiter", api.core._MintLimiter(api.notifications.ON_SCREEN_LIMIT, api.notifications.ON_SCREEN_WINDOW_S))
+    monkeypatch.setattr(api.notifications, "_in_use_limiter", api.core._MintLimiter(api.notifications.ON_SCREEN_LIMIT, api.notifications.ON_SCREEN_WINDOW_S))
     app = FastAPI()
     app.include_router(api.router, prefix=BASE)
     test_client = TestClient(app)

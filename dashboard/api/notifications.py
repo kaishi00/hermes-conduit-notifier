@@ -194,6 +194,10 @@ ON_SCREEN_WINDOW_S = 60.0
 ON_SCREEN_MAX_BODY_BYTES = 4096
 _on_screen_limiter = core._MintLimiter(ON_SCREEN_LIMIT, ON_SCREEN_WINDOW_S,
                                   message="Too many on-screen reports; try again shortly")
+# Conduit for desktop's in-use reports, in a bucket of their own so a
+# throttled one is told about its own reports.
+_in_use_limiter = core._MintLimiter(ON_SCREEN_LIMIT, ON_SCREEN_WINDOW_S,
+                                    message="Too many computer-in-use reports; try again shortly")
 _chat_on_screen_module: Any = None
 _chat_on_screen_lock = threading.Lock()
 
@@ -240,7 +244,7 @@ async def put_computer_in_use(request: Request, response: Response, profile: Opt
     try:
         body = await core._read_json_body(request, ON_SCREEN_MAX_BODY_BYTES)
         return {"ok": True, **(await core._run_scoped(
-            profile, core._limited(_on_screen_limiter, profile, lambda: set_computer_in_use(body))))}
+            profile, core._limited(_in_use_limiter, profile, lambda: set_computer_in_use(body))))}
     except core.TokenError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc), headers=no_store)
     except HTTPException as exc:

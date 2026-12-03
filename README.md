@@ -2432,8 +2432,8 @@ While you're using Conduit for desktop (plugin 0.223+), the phone gets no
 reply pushes at all: the computer notifies you itself, so a reply doesn't
 buzz both. "Using" means a Conduit window in front that someone typed, clicked
 or scrolled in during the last 2 minutes, with the computer's notifications
-on in Conduit's Settings. Approvals, questions, failed turns, calls and Pulse
-still reach the phone.
+on in Conduit's Settings. Approvals, questions, failed turns, calls, Pulse
+and your scheduled jobs' runs still reach the phone.
 
 - Conduit for desktop sends
   `PUT /api/plugins/conduit_push/notifications/computer-in-use?profile=…`

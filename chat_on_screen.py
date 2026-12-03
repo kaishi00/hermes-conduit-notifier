@@ -41,7 +41,8 @@ Conduit for desktop also says when someone is using it at all
 used in the last 2 minutes, with its notifications on. The computer then shows
 each finished turn's notification itself, so no chat's reply-ready push goes to
 the phone while that holds (Eric, hermes-conduit#3607): the user is at the
-computer, and the phone buzzing too only doubles it. Its file is
+computer, and the phone buzzing too only doubles it. Pulse's pushes and a
+scheduled job's run still go to the phone. Its file is
 ``in-use-<device>.json`` beside the chats' holds, under the same bounds.
 
 Only the reply-ready push follows this. Approvals, questions, failures,
