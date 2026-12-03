@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.227.0 (2026-12-03)
+
+### New and improved
+
+- Add things to Pulse yourself: say "@pulse bring this up Friday" (or "Pulse, remind me tomorrow to call Sam") in any chat, or tap + on the Pulse screen, and Pulse brings it up as a reminder at that time, unless it's done by then.
+
 ## 0.226.6 (2026-12-03)
 
 ### Fixes

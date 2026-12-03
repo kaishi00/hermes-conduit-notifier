@@ -1084,6 +1084,7 @@ routes:
   - GET /pulse
   - PUT /pulse
   - POST /pulse/acted
+  - POST /pulse/asks
   - POST /pulse/backfill
   - POST /pulse/dismiss
   - POST /pulse/done
