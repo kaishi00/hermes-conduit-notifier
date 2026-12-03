@@ -1495,8 +1495,9 @@ def handed(monkeypatch):
     sent.on_wait = []  # type: ignore[attr-defined]
     sent.on_send = []  # type: ignore[attr-defined]
 
-    def hand(chat_id, lines):
-        sent.append((chat_id, [(m["role"], m["content"]) for m in lines]))
+    def hand(chat_id, lines, side_chat=None):
+        said = [(m["role"], m["content"]) for m in lines]
+        sent.append((chat_id, said, side_chat) if side_chat else (chat_id, said))
         if sent.on_send:
             sent.on_send.pop(0)()
         return bool(sent.taken["ok"])
@@ -1579,6 +1580,51 @@ def test_the_hand_off_reads_as_the_calls_lines_newest_kept():
     assert "User: the newest line" in long and len(long) < api.voice_calls.CALL_HAND_OFF_MAX_CHARS + 1000
 
 
+def test_a_side_chat_calls_words_recap_to_its_chat_once_per_save(client, hermes, handed):
+    # Notifier issue 1247: the call's requests ran in a side chat, so its chat
+    # hears all of it, its request notes included, and a reconnect's save only what's new.
+    chat(hermes)
+    said = [("user", "Book the table for eight"),
+            ("assistant", "Asked Hermes: book the table. [Open chat](conduit://session/side-1)"),
+            ("assistant", "Done, it's booked for eight.")]
+    save(client, chat_id="chat-1", side_chat_id="side-1", turns=turns(*said))
+    save(client, chat_id="chat-1", turns=turns(*said, ("user", "Thanks, and remind me at seven")))
+    # A retry of the same turns hands nothing again.
+    save(client, chat_id="chat-1", turns=turns(*said, ("user", "Thanks, and remind me at seven")))
+    assert handed == [("chat-1", [(role, text) for role, text in said], "side-1"),
+                      ("chat-1", [("user", "Thanks, and remind me at seven")], "side-1")]
+    assert _stored_call(hermes.stores["default"])["side_chat"] == "side-1"
+
+
+def test_a_side_chat_call_recaps_nothing_until_the_user_said_something(client, hermes, handed):
+    chat(hermes)
+    save(client, chat_id="chat-1", side_chat_id="side-1", turns=turns(("assistant", "Hi, what can I do?")))
+    assert handed == []
+    save(client, chat_id="chat-1", turns=turns(("assistant", "Hi, what can I do?"), ("user", "Nothing, bye")))
+    assert handed == [("chat-1", [("assistant", "Hi, what can I do?"), ("user", "Nothing, bye")], "side-1")]
+
+
+def test_a_placed_call_hands_its_words_even_naming_a_side_chat(client, hermes, handed):
+    chat(hermes)
+    save(client, chat_id="chat-1", ring_id="ring-7", side_chat_id="side-1", turns=turns(("user", "Yes, go ahead")))
+    assert handed == [("chat-1", [("user", "Yes, go ahead")])]
+    assert "side_chat" not in _stored_call(hermes.stores["default"])
+
+
+def test_a_bad_side_chat_id_recaps_nothing(client, hermes, handed):
+    chat(hermes)
+    save(client, chat_id="chat-1", side_chat_id="not a chat id!", turns=turns(("user", "hello")))
+    assert handed == []
+
+
+def test_the_recap_reads_as_the_calls_lines_and_names_the_side_chat():
+    text = api.voice_calls.call_hand_off_text([{"role": "user", "content": "Book it"},
+                                               {"role": "assistant", "content": "Booked."}], "side-9")
+    assert "side chat (Hermes session side-9)" in text
+    assert "User: Book it\nYou (on the call): Booked." in text
+    assert text.endswith("answer with exactly [SILENT] and nothing else.]")
+
+
 def test_the_hand_off_wakes_the_chat_through_the_broker(hermes, monkeypatch):
     woke = []
 
@@ -1595,6 +1641,27 @@ def test_the_hand_off_wakes_the_chat_through_the_broker(hermes, monkeypatch):
     monkeypatch.setattr(api.core, "_plugin_package_module", lambda name: module if name == "work_broker" else real(name))
     api.voice_calls._hand_off_call("chat-1", [{"role": "user", "content": "yes go ahead"}])
     assert woke and woke[0][0] == "chat-1" and "User: yes go ahead" in woke[0][1]
+
+
+def test_a_side_chat_calls_reply_in_a_later_save_is_recapped_too(client, hermes, handed):
+    # notifier#1275 review: the user's words recapped, the side chat's reply comes in the next save alone.
+    chat(hermes)
+    asked = [("user", "Book the table for eight")]
+    save(client, chat_id="chat-1", side_chat_id="side-1", turns=turns(*asked))
+    save(client, chat_id="chat-1", turns=turns(*asked, ("assistant", "Booked it for eight.")))
+    assert handed == [("chat-1", [("user", "Book the table for eight")], "side-1"),
+                      ("chat-1", [("assistant", "Booked it for eight.")], "side-1")]
+
+
+def test_a_side_chat_recap_the_chat_didnt_take_goes_with_the_next_save(client, hermes, handed):
+    chat(hermes)
+    handed.taken["ok"] = False
+    asked = [("user", "Book the table"), ("assistant", "Asking Hermes.")]
+    save(client, chat_id="chat-1", side_chat_id="side-1", turns=turns(*asked))
+    handed.taken["ok"] = True
+    save(client, chat_id="chat-1", turns=turns(*asked, ("assistant", "Booked.")))
+    assert handed == [("chat-1", [("user", "Book the table"), ("assistant", "Asking Hermes.")], "side-1"),
+                      ("chat-1", [("user", "Book the table"), ("assistant", "Asking Hermes."), ("assistant", "Booked.")], "side-1")]
 
 
 def test_a_hand_off_the_chat_didnt_take_goes_with_the_next_save(client, hermes, handed):

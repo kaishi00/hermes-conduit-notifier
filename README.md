@@ -1542,7 +1542,7 @@ start the agent or call a model. A resumed call appends to the same session.
 
 | Method | Route | Returns |
 | --- | --- | --- |
-| POST | `/api/plugins/conduit_push/voice/sessions` with `{call_id, engine, session_id?, chat_id?, ring_id?, title?, turns: [{index, role, text, at?}]}` | `{ok, session_id, chat_id?, written, appended, created}` |
+| POST | `/api/plugins/conduit_push/voice/sessions` with `{call_id, engine, session_id?, chat_id?, ring_id?, side_chat_id?, title?, turns: [{index, role, text, at?}]}` | `{ok, session_id, chat_id?, written, appended, created}` |
 | GET | `/api/plugins/conduit_push/voice/chat-calls?chat_id=[&call_id=]` | `{ok, chat_id, calls: [{call_id, engine, turns?: [{role, text, at}]}]}` |
 | GET | `/api/plugins/conduit_push/voice/tags` | `{ok, tags: {session_id: {kind, engine?, archived?, parent_id?, parent_title?}}, chat_calls: [{call_id, chat_id, engine?, started_at?, ended_at?}]}` |
 | POST | `/api/plugins/conduit_push/voice/tags` with `{session_id, kind: classic or job, parent_id?, parent_title?}` | `{ok, session_id, kind, ...}` |
@@ -1596,6 +1596,15 @@ start the agent or call a model. A resumed call appends to the same session.
   user words after them wait for the user's next words. Without this, what the user said after
   the last hand-off (or on a voice mode that hands nothing off) never reached
   the chat that placed the call.
+- A chat call that ran its requests in a side chat (one started from a long
+  chat, notifier issue 1247) also sends `side_chat_id`, the side chat's
+  session id, and the host advertises `voice-side-chat-recap`. Each save
+  hands the chat the call's lines it hasn't heard, all of them, in the same
+  hidden queued turn as a placed call's hand-off, under the same rules (newest
+  kept within 6,000 characters, only once a user line has words, `[SILENT]`
+  when nothing needs doing). The chat never sent the call's requests, so
+  without it the chat would never hear what the call did. A call placed by
+  Hermes keeps its own hand-off.
 - A call saved as its own session (one not kept with a chat) is archived
   when its first save lands, with Hermes' auto-archive stamp
   (`auto_archived`), so Hermes Desktop's chat list doesn't fill up with
