@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.223.0 (2026-12-03)
+
+### New and improved
+
+- While you're using Conduit on your computer, your iPhone and Apple Watch no longer buzz for replies too: the computer shows them. Approvals, questions, failed turns, Pulse and scheduled jobs still reach the phone. Needs the next Conduit for desktop.
+
 ## 0.222.11 (2026-12-03)
 
 ### Fixes
