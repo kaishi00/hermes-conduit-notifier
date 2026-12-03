@@ -13,6 +13,11 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.226.6 (2026-12-03)
+
+### New and improved
+- Voice memory clients can ask for a short lookup deadline and a complete UTF-8 byte budget. Providers with bounded voice recall can return whole source facts that fit; larger legacy answers are omitted whole rather than cut before a condition or negation. Existing memory calls keep their earlier behavior.
+
 ## 0.226.5 (2026-12-03)
 
 ### New and improved
