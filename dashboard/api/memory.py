@@ -498,10 +498,12 @@ def run_memory_recall(query: Any, key: str = "", limiter_key: Optional[str] = No
         raise core.TokenError(400, "query is required")
     if len(query) > MEMORY_MAX_QUERY_CHARS:
         raise core.TokenError(400, f"query is longer than {MEMORY_MAX_QUERY_CHARS} characters")
-    if limiter_key is not None:
-        _memory_limiter.acquire(limiter_key)
+    # A request whose deadline already lapsed (its job sat behind others in
+    # the executor) is never answered, so it takes no quota slot.
     if options and time.monotonic() >= deadline:
         raise core.TokenError(504, "Memory recall timed out")
+    if limiter_key is not None:
+        _memory_limiter.acquire(limiter_key)
     try:
         name = _configured_memory_provider(_hermes_memory_config())
     except ImportError as exc:
@@ -535,12 +537,13 @@ def run_memory_recall(query: Any, key: str = "", limiter_key: Optional[str] = No
             # descheduled beyond its deadline. Late facts are not delivered.
             if time.monotonic() >= deadline:
                 raise core.TokenError(504, "Memory recall timed out")
+            # Nothing came back, however many spaces it took: not oversized.
+            if not text.strip():
+                return {"available": False, "results": "", "reason": "empty"}
             # Every code point costs at least one UTF-8 byte; this also
             # avoids encoding an unbounded legacy provider response.
             if len(text) > options[0] or len(text.encode("utf-8")) > options[0]:
                 return {"available": False, "results": "", "reason": "utf8_budget_exceeded"}
-            if not text.strip():
-                return {"available": False, "results": "", "reason": "empty"}
             return {"available": True, "results": text}
         else:
             text = entry.call(lambda: provider.prefetch(query, session_id=MEMORY_SESSION_ID), deadline, "recall")

@@ -252,3 +252,22 @@ def test_route_deadline_includes_time_waiting_in_the_shared_executor(client, her
             release.set()
         future.result(timeout=1)
     assert not hermes.loads and not provider.voice_calls
+
+
+@pytest.mark.parametrize("text", ["", "   \n\t "])
+@pytest.mark.parametrize("capability", [True, False])
+def test_an_empty_bounded_result_says_empty_even_past_a_tiny_budget(hermes, text, capability):
+    configured(hermes, BoundedProvider(text) if capability else FakeProvider(recall=text))
+    for cap in (1, 500):
+        assert api.memory.run_memory_recall("q", max_utf8_bytes=cap) == {
+            "available": False, "results": "", "reason": "empty"}
+
+
+def test_a_lapsed_deadline_takes_no_quota_slot(hermes, monkeypatch):
+    configured(hermes, BoundedProvider())
+    monkeypatch.setattr(api.memory, "_memory_limiter", api.core._MintLimiter(1, 60.0, message="slow down"))
+    with pytest.raises(api.core.TokenError) as error:
+        api.memory.run_memory_recall("q", limiter_key="A", max_utf8_bytes=500,
+                                     _deadline=time.monotonic() - 1)
+    assert error.value.status == 504
+    assert api.memory.run_memory_recall("q", limiter_key="A", max_utf8_bytes=500)["available"]

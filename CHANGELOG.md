@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.232.1 (2026-12-04)
+
+### Fixes
+
+- A voice memory lookup that ran out of time before it started no longer counts against the recall limit, and an empty voice lookup says nothing was found rather than that the answer was too long.
+
 ## 0.232.0 (2026-12-04)
 
 ### New and improved
