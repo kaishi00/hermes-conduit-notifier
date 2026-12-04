@@ -16,7 +16,7 @@ from typing import Any, Iterator
 
 from hermes_constants import get_hermes_home
 
-from . import (bot_chat_adopt, bot_chat_desktop, browser_look, call_tool, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, cron_bot_chat, cron_recovery_scope, cron_runs,
+from . import (pulse_asks, bot_chat_adopt, bot_chat_desktop, browser_look, call_tool, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, cron_bot_chat, cron_recovery_scope, cron_runs,
                desktop_selected, forks, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notify_tool, pc_control_tool, phone_tool, present_tool, profile_copies, pulse,
                quiet_turns, reactions, reply_sources, reply_speed, review_notices,
@@ -227,6 +227,7 @@ def register(ctx: Any) -> None:
     # The agent marks its chat done in Conduit's Sessions list, when the user
     # or their own instructions ask (hermes-conduit: Done chats).
     chat_done_tool.register(ctx, is_child=_is_child)
+    pulse_asks.register(ctx, is_child=_is_child)
     reactions.register(ctx, is_child=_is_child)
     # Where the user is, as Conduit shares it, with place rules and its skill.
     location_tool.register(ctx, is_child=_is_child, profile=_current_profile,

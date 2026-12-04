@@ -99,12 +99,15 @@ def test_every_capability_names_a_served_route_family():
         "pulse_done": "/pulse/done",
         "pulse_acted": "/pulse/acted",
         "pulse_acted_chat": "/pulse/acted",
+        "pulse_do_it_elsewhere": "/pulse/acted",
         "pulse_dismiss": "/pulse/dismiss",
         "pulse_daily_brief": "/pulse",
         "pulse_found_actions": "/pulse/done",
         # The note to Pulse is a setting on the /pulse control route.
         "pulse_note": "/pulse",
         "pulse_rest": "/pulse/dismiss",
+        # Something the user asks Pulse to bring up later, from the Pulse screen.
+        "pulse_asks": "/pulse/asks",
         "pulse_card_why": "/pulse/feed",
         "pulse_quiet": "/pulse",
         # What Pulse learned shows at /pulse/learned; the levels it caps at /pulse/levels.
