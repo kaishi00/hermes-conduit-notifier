@@ -541,20 +541,21 @@ class Links:
                 if item["mailbox"] not in down:
                     self._deliver(identity, item, down, mailbox.url)
 
-    def _drop_expired_cleanup(self) -> None:
+    def _drop_expired_cleanup(self, code: str) -> None:
         """Forgets the senders to delete whose hold has passed, for a pass
-        that couldn't reach the mailbox: `flush` makes its one attempt when
-        the mailbox answers, and the mailbox doesn't expire a sender on its
-        own, so only a mailbox that stays out of reach keeps them (and its
-        URL) for ever."""
+        that the mailbox's refusal ``code`` (unreachable, rate_limited, a
+        server error...) kept from finishing: `flush` makes its one attempt
+        when the mailbox answers normally, and the mailbox doesn't expire a
+        sender on its own, so only a mailbox that keeps refusing keeps them
+        (and its URL) for ever."""
         now = int(self.clock())
         if not any(item["until"] <= now for item in self._store.read()["cleanup"]):
             return
         with self._store.update() as current:
             for item in current["cleanup"]:
                 if item["until"] <= now:
-                    logger.info("Linked Rooms gave up removing sender %s from an unreachable mailbox: %d s past its hold",
-                                item["sender"], now - item["until"])
+                    logger.info("Linked Rooms gave up removing sender %s from a mailbox that keeps refusing (%s): %d s past its hold",
+                                item["sender"], code, now - item["until"])
             current["cleanup"] = [item for item in current["cleanup"] if item["until"] > now]
 
     @contextmanager
@@ -873,8 +874,10 @@ class LinkLoop:
             links._registered(mailbox)
             drained = self._read(identity, mailbox, wait)
         except room_mailbox.MailboxError as exc:
-            if exc.code == "unreachable":
-                links._drop_expired_cleanup()
+            # A refusal flush would keep retrying leaves the pass unable to finish for
+            # as long as it lasts, as an unreachable mailbox does.
+            if _goes_later(exc):
+                links._drop_expired_cleanup(exc.code)
             raise
         links._say_hello()
         links.flush()

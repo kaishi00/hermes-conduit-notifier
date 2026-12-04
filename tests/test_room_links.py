@@ -1062,7 +1062,7 @@ def test_an_invite_whose_sender_wasnt_answered_takes_the_sender_back(home, monke
     assert eric.mailbox().senders() == []
 
 
-def _cleanup_loop(tmp_path, monkeypatch, *, reachable, entries):
+def _cleanup_loop(tmp_path, monkeypatch, *, reachable, entries, refuse="unreachable", on=("register", "fetch")):
     store = links_module.Links(tmp_path)._store
     with store.update() as state:
         state["mailbox"]["url"] = "http://127.0.0.1:9"
@@ -1072,8 +1072,8 @@ def _cleanup_loop(tmp_path, monkeypatch, *, reachable, entries):
     def answer(name):
         def call(self, *args, **kwargs):
             calls.append((name, *args))
-            if not reachable:
-                raise mailbox_module.MailboxError("unreachable", "Couldn't reach the mailbox")
+            if not reachable and name in on:
+                raise mailbox_module.MailboxError(refuse, "The mailbox refused", 0 if refuse == "unreachable" else 500)
             return ([], None) if name == "fetch" else None
         return call
 
@@ -1104,6 +1104,37 @@ def test_a_loop_drops_expired_cleanup_when_the_mailbox_is_unreachable(tmp_path, 
         loop.stop()
     assert store.read()["cleanup"] == []
     assert links_module._has_work(store.read()) is False
+
+
+@pytest.mark.parametrize("fails", ["register", "fetch"])
+@pytest.mark.parametrize("code", ["rate_limited", "internal_error", "bad_answer", "too_many_waiters", "clock_off"])
+def test_a_loop_drops_expired_cleanup_when_the_mailbox_keeps_refusing(tmp_path, monkeypatch, caplog, code, fails):
+    now = int(time.time())
+    store, calls = _cleanup_loop(tmp_path, monkeypatch, reachable=False, refuse=code, on=(fails,), entries=[
+        {"sender": "i-old", "until": now - DAY}, {"sender": "i-due", "until": now + 60}])
+    loop = links_module.LinkLoop(tmp_path)
+    loop.links.clock = lambda: now
+    try:
+        with caplog.at_level("INFO", logger=links_module.logger.name), pytest.raises(mailbox_module.MailboxError):
+            loop.poll_once(wait=0)
+    finally:
+        loop.stop()
+    assert [item["sender"] for item in store.read()["cleanup"]] == ["i-due"]
+    logged = [r.getMessage() for r in caplog.records if "gave up removing" in r.getMessage()]
+    assert len(logged) == 1 and "i-old" in logged[0] and code in logged[0]
+
+
+def test_a_loop_keeps_cleanup_the_mailbox_refuses_for_good_and_asks_nothing_more(tmp_path, monkeypatch):
+    now = int(time.time())
+    store, calls = _cleanup_loop(tmp_path, monkeypatch, reachable=False, refuse="unauthorized", entries=[
+        {"sender": "i-old", "until": now - DAY}])
+    loop = links_module.LinkLoop(tmp_path)
+    try:
+        with pytest.raises(mailbox_module.MailboxError):
+            loop.poll_once(wait=0)
+    finally:
+        loop.stop()
+    assert [item["sender"] for item in store.read()["cleanup"]] == ["i-old"]
 
 
 def test_a_loop_still_asks_the_mailbox_to_delete_an_expired_sender_when_it_answers(tmp_path, monkeypatch):
