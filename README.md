@@ -1473,7 +1473,7 @@ How a call runs:
   stream with an error (`local_live_reply_failed`, or a 502 for a reply that
   doesn't stream), a read-back server says the finished sentences and drops
   the rest, and the model's conversation marks the reply cut off. A tool
-  call cut off mid-arguments never runs (plugin 0.228.1).
+  call cut off mid-arguments never runs (plugin 0.228.2).
 - On a read-back speech server (above), which never asks for replies
   itself, the plugin asks the fast model for each transcription on the
   relay, with the same tools, history and fallback (plugin 0.151.0).

@@ -13,11 +13,17 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.228.1 (2026-12-04)
+## 0.228.2 (2026-12-04)
 
 ### Fixes
 
 - In a Local Live call with a fast model, a reply that breaks off halfway is no longer passed off as finished, a job the model already started is never started again by Hermes, and a tool call cut off mid-way never runs.
+
+## 0.228.1 (2026-12-03)
+
+### Fixes
+
+- Linked Rooms no longer keeps retrying a mailbox that has stopped answering just to delete senders it was already past the hold for. When a pass can't finish because the mailbox is out of reach or keeps refusing (too busy, an error on its side, a clock that is off), the expired ones are dropped and logged, so the repeating "couldn't finish reading the mailbox" warning ends. A mailbox that answers still gets its delete.
 
 ## 0.228.0 (2026-12-03)
 

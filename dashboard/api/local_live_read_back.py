@@ -104,7 +104,7 @@ _LOCAL_LIVE_READ_BACK_WORD = re.compile(r"[\w']+")
 
 
 # Text that ends on a sentence's end, as watch_local_live's boundary reads one.
-_LOCAL_LIVE_READ_BACK_ENDS_A_SENTENCE = re.compile(r"(?<!\d)[.!?…]+[\"')\]]*\s*$")
+_LOCAL_LIVE_READ_BACK_ENDS_A_SENTENCE = re.compile(r"(?<!\d)[.!?…]+[\"'”’»)\]]*\s*$")
 
 
 class _ReadBackSentences:

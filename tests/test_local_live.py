@@ -2969,7 +2969,7 @@ def test_on_a_read_back_server_a_sentence_finished_by_the_last_words_is_said(cli
                                                                             monkeypatch):
     async def breaks_on_a_period(*_):
         yield "text", "It's noon. Anything else"
-        yield "text", " today?"
+        yield "text", " today? She said “noon.”"
         raise api.local_live_agent._LocalLiveFrontUnavailable("dropped")
 
     monkeypatch.setattr(api.local_live_agent, "_local_live_front_stream", breaks_on_a_period)
@@ -2980,4 +2980,5 @@ def test_on_a_read_back_server_a_sentence_finished_by_the_last_words_is_said(cli
         done, _ = _next(ws, "response.done")
         _finish(ws)
     assert done["response"]["status"] == "failed"
-    assert upstream.spoken() == ["It's noon.", "Anything else today?"]
+    # Short sentences join the next one, as always; the quoted one is said too.
+    assert " ".join(upstream.spoken()) == "It's noon. Anything else today? She said “noon.”"
