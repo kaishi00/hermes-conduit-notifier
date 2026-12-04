@@ -50,6 +50,14 @@ MEMORY_CONTEXT_WINDOW_S = 60.0
 # Budget for one request, provider start included. Each provider call runs on
 # its own thread, so a hung call is abandoned rather than holding a worker.
 MEMORY_TIMEOUT_S = 10.0
+# Optional voice reads share the same provider/limits, but stop waiting much
+# sooner. Byte limits apply to the entire returned block, never its prefix.
+MEMORY_VOICE_RECALL_MAX_UTF8_BYTES = 4000
+MEMORY_VOICE_RECALL_TIMEOUT_MS = 750
+MEMORY_VOICE_RECALL_MIN_TIMEOUT_MS = 100
+MEMORY_VOICE_RECALL_MAX_TIMEOUT_MS = 1000
+MEMORY_VOICE_HTTP_GRACE_S = 0.05
+_RECALL_OPTION_MISSING = object()
 # A call waits on its context; a provider's voice facts get a share of it,
 # then the built-in notes go alone.
 MEMORY_VOICE_CONTEXT_TIMEOUT_S = 3.0
@@ -356,7 +364,7 @@ class _MemoryProviders:
         threading.Thread(target=_stop_memory_provider, args=(entry,), name="conduit-memory-stop", daemon=True).start()
 
     def get(self, key: str, name: Optional[str], deadline: Optional[float] = None,
-            start: Optional[Callable[[str], Any]] = None) -> Optional[_ProviderEntry]:
+            start: Optional[Callable[[str], Any]] = None, *, mark_stuck: bool = True) -> Optional[_ProviderEntry]:
         """The started entry for ``key``, or None when no provider is usable."""
         deadline = time.monotonic() + MEMORY_TIMEOUT_S if deadline is None else deadline
         with self._lock:
@@ -374,11 +382,13 @@ class _MemoryProviders:
         if not entry.started:
             def begin() -> None:
                 if not entry.started:  # another request may have started it meanwhile
+                    if not mark_stuck and time.monotonic() >= deadline:
+                        raise core.TokenError(504, "Memory start timed out")
                     entry.provider = (start or _start_memory_provider)(name)
                     entry.started_at = self.clock()
                     entry.started = True
 
-            entry.call(begin, deadline, "start")
+            entry.call(begin, deadline, "start", mark_stuck=mark_stuck)
         return entry if entry.provider is not None else None
 
     def enter(self, key: str) -> None:
@@ -442,9 +452,43 @@ def memory_context(key: str = "", limiter_key: Optional[str] = None) -> Dict[str
     return result
 
 
-def run_memory_recall(query: Any, key: str = "", limiter_key: Optional[str] = None) -> Dict[str, Any]:
+def _voice_recall_options(max_utf8_bytes: Any = _RECALL_OPTION_MISSING,
+                         timeout_ms: Any = _RECALL_OPTION_MISSING) -> Optional[tuple[int, int]]:
+    """Explicit options opt in; old readers retain their original contract."""
+    if max_utf8_bytes is _RECALL_OPTION_MISSING and timeout_ms is _RECALL_OPTION_MISSING:
+        return None
+    if max_utf8_bytes is _RECALL_OPTION_MISSING:
+        max_utf8_bytes = MEMORY_VOICE_RECALL_MAX_UTF8_BYTES
+    if timeout_ms is _RECALL_OPTION_MISSING:
+        timeout_ms = MEMORY_VOICE_RECALL_TIMEOUT_MS
+    if type(max_utf8_bytes) is not int or not 1 <= max_utf8_bytes <= MEMORY_VOICE_RECALL_MAX_UTF8_BYTES:
+        raise core.TokenError(400, f"max_utf8_bytes must be an integer from 1 to {MEMORY_VOICE_RECALL_MAX_UTF8_BYTES}")
+    if type(timeout_ms) is not int or not MEMORY_VOICE_RECALL_MIN_TIMEOUT_MS <= timeout_ms <= MEMORY_VOICE_RECALL_MAX_TIMEOUT_MS:
+        raise core.TokenError(400, f"timeout_ms must be an integer from {MEMORY_VOICE_RECALL_MIN_TIMEOUT_MS} to {MEMORY_VOICE_RECALL_MAX_TIMEOUT_MS}")
+    return max_utf8_bytes, timeout_ms
+
+
+def _voice_recall_method(provider: Any) -> Optional[Callable[..., str]]:
+    """Only normal methods opt in; never evaluate a legacy property/descriptor."""
+    capability = inspect.getattr_static(provider, "voice_recall_block", None)
+    if not (inspect.isfunction(capability) or inspect.ismethod(capability)
+            or inspect.isbuiltin(capability) or type(capability) in (staticmethod, classmethod)):
+        return None
+    method = getattr(provider, "voice_recall_block")
+    return (method if callable(method) and not inspect.iscoroutinefunction(method)
+            and not inspect.isasyncgenfunction(method) else None)
+
+
+def run_memory_recall(query: Any, key: str = "", limiter_key: Optional[str] = None, *,
+                      max_utf8_bytes: Any = _RECALL_OPTION_MISSING,
+                      timeout_ms: Any = _RECALL_OPTION_MISSING,
+                      _deadline: Optional[float] = None) -> Dict[str, Any]:
     """The external provider's recall for ``query``; built-in memory is already in the context."""
-    deadline = time.monotonic() + MEMORY_TIMEOUT_S
+    options = _voice_recall_options(max_utf8_bytes, timeout_ms)
+    if options:
+        deadline = _deadline if _deadline is not None else time.monotonic() + options[1] / 1000.0
+    else:
+        deadline = time.monotonic() + MEMORY_TIMEOUT_S
     raw_query = str(query or "")
     # Bounded before normalizing, so a huge body isn't tokenized first.
     if len(raw_query) > MEMORY_MAX_QUERY_CHARS * 4:
@@ -456,20 +500,57 @@ def run_memory_recall(query: Any, key: str = "", limiter_key: Optional[str] = No
         raise core.TokenError(400, f"query is longer than {MEMORY_MAX_QUERY_CHARS} characters")
     if limiter_key is not None:
         _memory_limiter.acquire(limiter_key)
+    if options and time.monotonic() >= deadline:
+        raise core.TokenError(504, "Memory recall timed out")
     try:
         name = _configured_memory_provider(_hermes_memory_config())
     except ImportError as exc:
         if not _is_missing_memory_modules(exc):
             raise
         name = None
-    entry = _memory_providers.get(key, name, deadline)
+    if options and time.monotonic() >= deadline:
+        raise core.TokenError(504, "Memory recall timed out")
+    entry = (_memory_providers.get(key, name, deadline, mark_stuck=False) if options
+             else _memory_providers.get(key, name, deadline))
     if entry is None:
         return {"available": False, "results": ""}
     provider = entry.provider
     try:
-        text = entry.call(lambda: provider.prefetch(query, session_id=MEMORY_SESSION_ID), deadline, "recall")
+        if options:
+            def read() -> str:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise core.TokenError(504, "Memory recall timed out")
+                method = _voice_recall_method(provider)
+                result = (method(query, session_id=MEMORY_SESSION_ID, max_utf8_bytes=options[0],
+                                 timeout_seconds=remaining) if method is not None
+                          else provider.prefetch(query, session_id=MEMORY_SESSION_ID))
+                if not isinstance(result, str):
+                    if inspect.iscoroutine(result):
+                        result.close()
+                    raise TypeError("voice recall must return text")
+                return result
+            text = entry.call(read, deadline, "recall", mark_stuck=False)
+            # A completed worker can be observed after the caller was
+            # descheduled beyond its deadline. Late facts are not delivered.
+            if time.monotonic() >= deadline:
+                raise core.TokenError(504, "Memory recall timed out")
+            # Every code point costs at least one UTF-8 byte; this also
+            # avoids encoding an unbounded legacy provider response.
+            if len(text) > options[0] or len(text.encode("utf-8")) > options[0]:
+                return {"available": False, "results": "", "reason": "utf8_budget_exceeded"}
+            if not text.strip():
+                return {"available": False, "results": "", "reason": "empty"}
+            return {"available": True, "results": text}
+        else:
+            text = entry.call(lambda: provider.prefetch(query, session_id=MEMORY_SESSION_ID), deadline, "recall")
     except core.TokenError:
         raise
+    except TimeoutError:
+        if options:
+            raise core.TokenError(504, "Memory recall timed out")
+        logger.warning("Memory provider %r recall for Conduit failed", name, exc_info=True)
+        raise core.TokenError(502, _MEMORY_FAILURE)
     except Exception:  # noqa: BLE001 — its text can carry hosts or keys
         logger.warning("Memory provider %r recall for Conduit failed", name, exc_info=True)
         raise core.TokenError(502, _MEMORY_FAILURE)
@@ -489,12 +570,14 @@ def _memory_job(profile: Optional[str], job: Callable[[str, str], Dict[str, Any]
     return run
 
 
-async def _run_memory(profile: Optional[str], fn: Callable[[], Dict[str, Any]], what: str) -> Dict[str, Any]:
+async def _run_memory(profile: Optional[str], fn: Callable[[], Dict[str, Any]], what: str, *,
+                      timeout_seconds: Optional[float] = None) -> Dict[str, Any]:
+    wait = MEMORY_TIMEOUT_S + 2.0 if timeout_seconds is None else max(0.0, timeout_seconds)
     try:
         # A backstop: the provider calls enforce MEMORY_TIMEOUT_S themselves.
-        return await asyncio.wait_for(core._run_scoped(profile, fn, _memory_executor), timeout=MEMORY_TIMEOUT_S + 2.0)
+        return await asyncio.wait_for(core._run_scoped(profile, fn, _memory_executor), timeout=wait)
     except asyncio.TimeoutError:
-        logger.warning("Memory %s for Conduit timed out after %ss", what, MEMORY_TIMEOUT_S)
+        logger.warning("Memory %s for Conduit timed out after %ss", what, wait)
         raise HTTPException(status_code=504, detail=f"Memory {what} timed out", headers={"Cache-Control": "no-store"})
     except core.TokenError as exc:
         logger.warning("Memory %s for Conduit failed: %s", what, exc)
@@ -518,6 +601,19 @@ async def post_memory_recall(request: Request, response: Response, profile: Opti
     response.headers["Cache-Control"] = "no-store"
     body = await core._read_json_body(request, MEMORY_MAX_BODY_BYTES)
     query = body.get("query") if isinstance(body, dict) else None
+    try:
+        options = _voice_recall_options(
+            body.get("max_utf8_bytes", _RECALL_OPTION_MISSING) if isinstance(body, dict) else _RECALL_OPTION_MISSING,
+            body.get("timeout_ms", _RECALL_OPTION_MISSING) if isinstance(body, dict) else _RECALL_OPTION_MISSING)
+    except core.TokenError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc), headers={"Cache-Control": "no-store"})
+    if options:
+        # Begin the budget before queuing in the shared executor/profile scope.
+        deadline = time.monotonic() + options[1] / 1000.0
+        job = _memory_job(profile, lambda key, limiter_key: run_memory_recall(
+            query, key, limiter_key=limiter_key, max_utf8_bytes=options[0], timeout_ms=options[1], _deadline=deadline))
+        return {"ok": True, **(await _run_memory(profile, job, "recall",
+                timeout_seconds=max(0.0, deadline - time.monotonic()) + MEMORY_VOICE_HTTP_GRACE_S))}
     job = _memory_job(profile, lambda key, limiter_key: run_memory_recall(query, key, limiter_key=limiter_key))
     return {"ok": True, **(await _run_memory(profile, job, "recall"))}
 
