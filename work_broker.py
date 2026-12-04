@@ -374,7 +374,8 @@ class Broker:
         own approval bypass, set before its first turn (None leaves it).
         ``model``: the session's own model (``model``, ``provider``,
         ``reasoning_effort``, as Hermes' per-session override keeps them, so
-        a resume keeps it too); None or {} for the profile's.
+        a resume keeps it too; ``reasoning_effort`` alone for the profile's
+        model at that level); None or {} for the profile's.
         Anything that fails once the session exists ends it again (its turn
         interrupted, the session closed), so no session runs outside the
         registry."""
@@ -384,7 +385,8 @@ class Broker:
                                   "idempotency_key": idempotency_key, **self._profile_params()}
         if cwd:
             params["cwd"] = cwd
-        if model and model.get("model"):
+        # A level alone keeps the profile's model at that level (Hermes' create_overrides).
+        if model and (model.get("model") or model.get("reasoning_effort")):
             params.update({key: value for key, value in model.items()
                            if key in ("model", "provider", "reasoning_effort") and value})
         made = self._dispatch("session.create", params)

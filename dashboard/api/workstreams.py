@@ -120,7 +120,8 @@ async def get_workstreams_settings(request: Request, response: Response, profile
     ``after_restart`` (continue or ask), ``workstream_approvals`` (chats,
     ask or off), ``chat_approvals`` (the bot's approval mode in Hermes),
     ``workstream_model`` (the model new workstreams start on, {"model",
-    "provider"?, "reasoning_effort"?}, or null for the bot's own) and
+    "provider"?, "reasoning_effort"?}, {"reasoning_effort"} for the Bot
+    Chat's model at that level, or null for the bot's own) and
     ``unavailable`` (why workstreams can't run on this Hermes, or '')."""
     response.headers["Cache-Control"] = "no-store"
     profile = await core._conduit_route_profile_no_store(request, profile)

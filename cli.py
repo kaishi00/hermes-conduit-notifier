@@ -475,6 +475,12 @@ def _work(args: argparse.Namespace) -> int:
 
 
 OWN_MODEL = "the bot's own"
+
+
+def _workstream_model_line(picked: dict) -> str:
+    """The Workstream Model as `work` says it: the model, or the bot's own, with its reasoning level."""
+    effort = picked.get("reasoning_effort")
+    return (picked.get("model") or OWN_MODEL) + (f" at {effort} reasoning" if effort else "")
 # What each setting has the coordinator do itself, as `work` says it.
 _POLICY_LINES = {"lookups": "does quick things itself and hands longer work on",
                  "open": "does everything itself and starts work only when it's long"}
@@ -519,7 +525,7 @@ def _work_on_registry(store: Any, args: argparse.Namespace, action: str) -> int:
              f"up to {store.max_running()} running at once; after a restart, safe work is "
              f"{'continued' if store.after_restart() == 'continue' else 'left to ask about'}; workstream "
              f"approvals: {store.workstream_approvals()}; workstream model: "
-             f"{store.workstream_model().get('model') or OWN_MODEL}; coordination: {store.coordination()})"
+             f"{_workstream_model_line(store.workstream_model())}; coordination: {store.coordination()})"
              if mode != "off" else ""))
     if action == "status" and mode != "off" and store.coordination() != "off":
         from . import work_watch
