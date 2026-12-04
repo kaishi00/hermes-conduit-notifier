@@ -118,18 +118,15 @@ def test_a_wait_in_a_room_this_hermes_hosts_names_the_room(tmp_path):
     assert "room" not in listed["s2"] and "room" not in listed["s3"]
 
 
-def test_the_needs_you_list_drops_waits_hermes_gave_up_on_and_workstreams(store):
+def test_the_needs_you_list_drops_waits_hermes_gave_up_on(store):
     store.note_waiting("s1", "approval", description="Run it?", command="make")
     store.note_waiting("w1", "approval", description="Push it?", command="git push")
     store.clock_state["now"] = 1400.0
     store.note_waiting("s2", "question", request_id="conduit-push-a", questions=BATCH)
-    listed = store.waiting_list(max_age={"approval": 330.0}, leave_out=["w1"])
+    listed = store.waiting_list(max_age={"approval": 330.0})
     assert [item["session_ids"] for item in listed] == [["s2"]]
-    assert [item["session_ids"] for item in store.waiting_list(leave_out=["w1"])] == [["s2"], ["s1"]]
-    # A workstream's question is listed: only its chat's card answers it
-    # (hermes-conduit#2556).
-    store.note_waiting("w1", "question", request_id="conduit-push-w", questions=BATCH)
-    assert [item["session_ids"] for item in store.waiting_list(leave_out=["w1"])] == [["s2"], ["w1"], ["s1"]]
+    # A workstream's waits are listed too (Eric, 2026-12-04).
+    assert sorted(item["session_ids"][0] for item in store.waiting_list()) == ["s1", "s2", "w1"]
     # With alert calls on they stay a call's to read too.
     assert store.waiting_for("s1")["kind"] == "approval"
 
