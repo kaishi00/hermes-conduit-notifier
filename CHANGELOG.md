@@ -18,6 +18,7 @@ checks it). The format is fixed, because Conduit reads it:
 ### Fixes
 
 - Local Live on a speech server that only reads text aloud: when the fast model's reply breaks off, a finished sentence ending in a curly quote is still said instead of being dropped with the words after it.
+- A call's ordinary push, sent when the call itself couldn't go out, could be lost if the plugin's process was exiting while it was on its way.
 
 ## 0.229.0 (2026-12-04)
 

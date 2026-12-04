@@ -270,7 +270,7 @@ class _SpokenText:
             text = _LOCAL_LIVE_WATCH_SPACE_BEFORE_MARK.sub(r"\1", " ".join(text.split())).lstrip(".,;:!? ")
             if not text:
                 continue
-            if complete and text[-1] not in ".!?…:;,\"')]":
+            if complete and text[-1] not in ".!?…:;,\"')]”’»":
                 # A heading or a bullet ends where its line does.
                 text += "."
             parts.append(text)

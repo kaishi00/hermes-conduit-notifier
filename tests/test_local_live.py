@@ -2983,6 +2983,7 @@ def test_on_a_read_back_server_a_sentence_finished_by_the_last_words_is_said(cli
     # Short sentences join the next one, as always; the quoted one is said too.
     assert upstream.spoken() == ["It's noon.", "Anything else today? She said “noon.”"]
 
+
 def test_on_a_read_back_server_a_curly_quoted_sentence_before_a_fragment_is_said(client, hermes, server, front,
                                                                                  monkeypatch):
     async def breaks_after_a_quote(*_):
