@@ -686,6 +686,8 @@ def test_numbers_dont_end_sentences_and_a_long_run_is_cut_on_a_space():
 
 def test_a_curly_quoted_sentence_ends_there_with_no_point_added():
     assert _spoken("He said “hi.” ", "Then") == "He said “hi.”|Then."
+    # A whole line that ends on a closing quote gets no point added either.
+    assert _spoken("He said “hi”\n") == "He said “hi”|"
 
 
 # --- A read-back speech server ----------------------------------------------------
