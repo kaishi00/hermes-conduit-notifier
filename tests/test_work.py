@@ -1208,6 +1208,19 @@ def test_a_workstream_model_of_only_a_level_keeps_the_bot_chats_model(on, home, 
         refused = work.app_set_settings(home, {"workstream_model": bad})
         assert refused["ok"] is False and refused["error"] == "invalid"
     assert work.app_settings(home)["workstream_model"] == {"reasoning_effort": "high"}
+    # A level is kept as Hermes spells it, and the plugin's two copies of the levels agree.
+    assert work.app_set_settings(home, {"workstream_model": {"reasoning_effort": "High"}})["workstream_model"] == {
+        "reasoning_effort": "high"}
+    assert store_mod.REASONING == work.work_models.REASONING
+    # A start Hermes refuses names the level the user picked and where.
+
+    def refuse(self, **kwargs):
+        raise broker_mod.BrokerError("unknown reasoning")
+
+    monkeypatch.setattr(server, "_stored_session_runtime_overrides", lambda row: {}, raising=False)
+    monkeypatch.setattr(broker_mod.Broker, "start", refuse)
+    refused = start("Three", "Tidy the garden shed photos.")
+    assert refused["ok"] is False and "high reasoning" in refused["note"] and "Edit Bot > Work" in refused["note"]
 
 
 def test_a_workstream_runs_on_the_model_the_users_words_named(on, home, hermes, monkeypatch):

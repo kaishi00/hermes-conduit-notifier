@@ -35,8 +35,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
-from . import work_models
-
 DIRECTORY = "conduit"
 FILE_NAME = "workstreams.db"
 SCHEMA_VERSION = 1
@@ -80,6 +78,9 @@ DEFAULT_WORKSTREAM_APPROVALS = "chats"
 # What Edit Bot > Work's Workstream Model keeps; Hermes' session.create takes the same names.
 WORKSTREAM_MODEL_KEYS = ("model", "provider", "reasoning_effort")
 WORKSTREAM_MODEL_MAX_CHARS = 200
+# Hermes' levels and "none" for off, as work_models.REASONING has them (work_store
+# loads on its own too, outside the package, so it keeps its own copy).
+REASONING = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 
 
 def model_pick_ok(picked: Any) -> bool:
@@ -92,7 +93,7 @@ def model_pick_ok(picked: Any) -> bool:
     if not _filled(picked.get("model")) and (_filled(picked.get("provider")) or not _filled(picked.get("reasoning_effort"))):
         return False
     effort = picked.get("reasoning_effort")
-    if _filled(effort) and effort.strip().lower() not in work_models.REASONING:
+    if _filled(effort) and effort.strip().lower() not in REASONING:
         return False
     return all(value is None or (isinstance(value, str) and len(value) <= WORKSTREAM_MODEL_MAX_CHARS
                                  and value.isprintable())
@@ -430,6 +431,9 @@ class Store:
             raise ValueError("workstream_model needs a model or a reasoning level, each value one short line")
         kept = {key: str(value[key]).strip() for key in WORKSTREAM_MODEL_KEYS
                 if isinstance(value, dict) and isinstance(value.get(key), str) and value[key].strip()}
+        if kept.get("reasoning_effort"):
+            # Kept as Hermes spells its levels, whatever case it came in.
+            kept["reasoning_effort"] = kept["reasoning_effort"].lower()
         self.set_meta("workstream_model", json.dumps(kept if _model_kept(kept) else {}))
 
     # Work

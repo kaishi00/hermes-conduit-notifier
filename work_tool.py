@@ -1581,6 +1581,9 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
         elif chat_model:
             note += (f" It was to run on {chat_model['model']}, the model the Bot Chat is on (Workstream Model: "
                      "Same as bot chat); the user can pick another in Edit Bot > Work.")
+        elif default.get("reasoning_effort"):
+            note += (f" New workstreams are set to {default['reasoning_effort']} reasoning, which the user picked in "
+                     "Edit Bot > Work; if this model can't take that level, they can change it there.")
         return {"ok": False, "ref": work.ref, "error": "hermes", "note": note}
     # The session runs from here on, so a write that fails now never marks it
     # failed: its row already has the id (`created` stored it inside the
