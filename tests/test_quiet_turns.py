@@ -142,3 +142,28 @@ def test_the_route_finds_a_compacted_chats_decision_under_its_older_id(client, t
     api.notifications._quiet_turns().QuietTurnStore(tmp_path).note("tip", True)
     turn = client.get(f"{BASE}/notifications/quiet-turns", params={"session_id": "root"}).json()["turn"]
     assert turn["session_id"] == "tip" and turn["quiet"] is True
+
+
+@pytest.mark.parametrize('mode,expected', [('progress', True), ('dispatch', False), ('passive', False)])
+def test_candidate_hook_decision_roundtrips_through_actual_route(client, tmp_path, pushed, monkeypatch, mode, expected):
+    from test_explicit_progress_only import mark, dispatch_background, finish
+    # Pairing is a synthetic local state, never real credentials.
+    monkeypatch.setattr(plugin.notify_tool.client, 'load_state', lambda: {'paired':True})
+    plugin.explicit_progress.readiness.clear()
+    plugin._pre_llm_call(session_id='explicit-parent', turn_id='explicit-turn')
+    if mode == 'progress':
+        mark()
+    elif mode == 'dispatch':
+        dispatch_background()
+        plugin._pre_tool_call(session_id='explicit-parent', turn_id='explicit-turn', tool_name='terminal', args={})
+    else:
+        plugin.notify_tool.handle({'title':'Update', 'body':'Answer.', 'quiet':True}, session_id='explicit-parent')
+    finish()
+    reply = client.get(f'{BASE}/notifications/quiet-turns', params={'session_id':'explicit-parent'})
+    assert reply.status_code == 200
+    assert reply.json()['turn']['quiet'] is expected
+    assert reply.json()['turn']['session_id'] == 'explicit-parent'
+    assert [e['type'] for e in pushed] == ([] if expected else ['response.ready'])
+    if mode == 'passive':
+        assert pushed[0]['level'] == 'passive'
+    plugin.explicit_progress.readiness.clear()

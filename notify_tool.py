@@ -42,6 +42,25 @@ _KEY_JUNK = re.compile(r"[^\w.:/-]+")
 KEEP_S = 2 * 60 * 60
 MAX_KEPT = 256
 
+REACTION_GUIDANCE = (
+    "This includes routine, non-final acknowledgements of question or approval/blocker reactions: "
+    "dismissals, approvals, declines, choices or written answers. Keep the same acknowledgement in chat. "
+)
+
+PROGRESS_NOTE = (
+    "Conduit notifications: use native visible commentary for updates while this turn continues. "
+    "Only when ending a turn with a routine progress-only update while work will continue, call "
+    "conduit_notify with progress_only=true and a brief title/body as your last tool action. "
+    f"{REACTION_GUIDANCE}"
+    "Any further tool work restores normal notifications. A supported matching native tool lifecycle applies "
+    "this request; without it, normal notifications remain enabled. It suppresses only that turn's "
+    "automatic ready alert; the reply stays in chat. Never mark a completed or substantive answer, "
+    "a question, approval request or user-action blocker as progress. When uncertain, omit the flag "
+    "and let the reply notify. Normal completed replies notify without calling any tool. "
+    "A new turn starts with normal notifications; quiet=true merely silences a notification, "
+    "whereas progress_only=true sends no automatic ready notification."
+)
+
 SCHEMA: dict[str, Any] = {
     "name": TOOL_NAME,
     "description": (
@@ -55,6 +74,12 @@ SCHEMA: dict[str, Any] = {
         "conduit_call_user. To update a notification you sent earlier instead of adding another (\"Report in "
         "progress\", later \"Report ready\"), give both the same key; a key is shared by this profile's chats and "
         "scheduled jobs. Set quiet for an update that shouldn't make a sound or show a banner."
+        " For a routine progress-only turn while work will continue, set progress_only=true instead: "
+        "request no automatic ready alert while keeping the reply in chat. Only a matching native "
+        "tool lifecycle applies the request; unsupported runtimes still notify. "
+        f"{REACTION_GUIDANCE}"
+        "Never do this for a completed or substantive answer, a new question, approval request or user-action "
+        "blocker. When uncertain, let the reply notify. Normal completed replies notify without this tool."
     ),
     "parameters": {
         "type": "object",
@@ -73,6 +98,13 @@ SCHEMA: dict[str, Any] = {
             "quiet": {"type": "boolean",
                       "description": ("Optional. True: no sound or banner, the notification only appears (or "
                                       "updates) in Notification Center.")},
+            "progress_only": {"type": "boolean",
+                              "description": (
+                                  "Optional. True only for a routine progress-only turn while work will continue: "
+                                  "keep its reply in chat but send no automatic ready notification. "
+                                  f"{REACTION_GUIDANCE}"
+                                  "Never for a completed or substantive answer, a new question, approval request "
+                                  "or user-action blocker, or when uncertain. Default false.")},
         },
         "required": ["title", "body"],
     },
@@ -124,7 +156,12 @@ def available() -> bool:
         return False
 
 
-def handle(args: Any, *, session_id: Any = None, is_child: Callable[[Any], bool] = lambda _: False) -> str:
+def progress_note() -> str | None:
+    return PROGRESS_NOTE if available() else None
+
+
+def handle(args: Any, *, session_id: Any = None,
+           is_child: Callable[[Any], bool] = lambda _: False) -> str:
     try:
         return json.dumps(_handle(args, session_id, is_child), ensure_ascii=False)
     except Exception:  # noqa: BLE001 — a tool must never raise
@@ -135,12 +172,16 @@ def handle(args: Any, *, session_id: Any = None, is_child: Callable[[Any], bool]
 
 def _handle(args: Any, session_id: Any, is_child: Callable[[Any], bool]) -> dict[str, Any]:
     args = args if isinstance(args, dict) else {}
+    session = session_id.strip() if isinstance(session_id, str) else ""
+    child = is_child(session)
+    if "progress_only" in args and not isinstance(args["progress_only"], bool):
+        return {"ok": False, "error": "invalid_progress_only",
+                "note": "progress_only must be true or false. No progress-only suppression was applied."}
     title, title_cut = _line(args.get("title"), MAX_TITLE_CHARS)
     body, body_cut = _line(args.get("body"), MAX_BODY_CHARS)
     if not title or not body:
         return {"ok": False, "error": "missing_text", "note": "Give both a title and a body."}
-    session = session_id.strip() if isinstance(session_id, str) else ""
-    if is_child(session):
+    if child:
         # A subagent's turn sends no push of its own; its parent's reply does.
         return {"ok": False, "error": "subagent",
                 "note": "Only the main conversation's reply notifies. Report back; the main agent can write it."}
@@ -149,6 +190,9 @@ def _handle(args: Any, session_id: Any, is_child: Callable[[Any], bool]) -> dict
     if client.load_state() is None:
         return {"ok": False, "error": "not_paired",
                 "note": "This Hermes profile isn't paired with the Conduit app, so nothing reaches the phone."}
+    if args.get("progress_only") is True:
+        return {"ok": True, "progress_requested": True,
+                "note": "Progress-only intent validated, not yet applied. A supported runtime applies it only at the matching native post-tool callback for this current parent turn. Missing lifecycle identity or unsupported runtimes leave normal notifications enabled. The reply stays in chat; questions, approvals and failures remain actionable. The next turn notifies normally."}
     key = slot_key(args.get("key"))
     if args.get("key") not in (None, "") and not key:
         return {"ok": False, "error": "invalid_key",
