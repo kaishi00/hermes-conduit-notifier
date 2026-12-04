@@ -104,7 +104,8 @@ SCHEMA: dict[str, Any] = {
                                   "keep its reply in chat but send no automatic ready notification. "
                                   f"{REACTION_GUIDANCE}"
                                   "Never for a completed or substantive answer, a new question, approval request "
-                                  "or user-action blocker, or when uncertain. Default false.")},
+                                  "or user-action blocker, or when uncertain. With it no notification is sent, so a key "
+                                  "replaces nothing. Default false.")},
         },
         "required": ["title", "body"],
     },
@@ -174,7 +175,8 @@ def _handle(args: Any, session_id: Any, is_child: Callable[[Any], bool]) -> dict
     args = args if isinstance(args, dict) else {}
     session = session_id.strip() if isinstance(session_id, str) else ""
     child = is_child(session)
-    if "progress_only" in args and not isinstance(args["progress_only"], bool):
+    # null is the flag left out, as quiet reads it: the title and text still go.
+    if args.get("progress_only") is not None and not isinstance(args["progress_only"], bool):
         return {"ok": False, "error": "invalid_progress_only",
                 "note": "progress_only must be true or false. No progress-only suppression was applied."}
     title, title_cut = _line(args.get("title"), MAX_TITLE_CHARS)

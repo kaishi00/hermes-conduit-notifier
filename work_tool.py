@@ -5743,6 +5743,40 @@ def app_set_settings(home: Path, body: Optional[dict]) -> dict:
     return app_settings(home)
 
 
+def waits_on_user(work: work_store.Work) -> str:
+    """Why an open workstream waits on the user, else '': ``needs_you`` (an
+    approval or a question in its chat), ``interrupted`` (a restart or a stop
+    cut its turn off, for the user to continue or resolve) or ``screen`` (it
+    asked the user to do something on the bot's screen). The Work strip's
+    "needs you" count and the Needs you list's workstream rows both read it,
+    so they never disagree (hermes-conduit, Eric 2026-12-04)."""
+    if work.kind != "workstream" or work.closed_at:
+        return ""
+    if work.status in ("needs_you", "interrupted"):
+        return work.status
+    return "screen" if _row_screen_ask(work) else ""
+
+
+def needs_you_rows(home: Path) -> list[dict]:
+    """Every open workstream that waits on the user, for the Needs you list:
+    its ref, why (``waits_on_user``), its title, its chat and when it last
+    changed, with a line saying what it waits on when there is one (the
+    screen ask, or what cut it off). Never answers anything."""
+    home = Path(home)
+    if not work_store.exists(home):
+        return []
+    rows = []
+    for work in work_store.Store(home).list(limit=-1, by_change=True):
+        why = waits_on_user(work)
+        if not why:
+            continue
+        detail = _row_screen_ask(work) if why == "screen" else work.error if why == "interrupted" else ""
+        rows.append({"ref": work.ref, "reason": why, "title": work.title or work.goal or work.ref,
+                     "session_ids": [work.session_id] if work.session_id else [],
+                     "summary": " ".join(str(detail or "").split())[:200], "at": work.updated_at})
+    return rows
+
+
 def _model_pick_ok(picked: Any) -> bool:
     return work_store.model_pick_ok(picked)
 
@@ -5790,7 +5824,7 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
     for work in open_rows:
         if work.kind == "workstream" and work.status in ("starting", "running"):
             counts["working"] += 1
-        elif work.kind == "workstream" and (work.status in ("needs_you", "interrupted") or _row_screen_ask(work)):
+        elif waits_on_user(work):
             counts["needs_you"] += 1
         elif work.kind == "workstream" and work.status == "ready":
             counts["ready"] += 1

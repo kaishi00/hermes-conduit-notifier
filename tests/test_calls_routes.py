@@ -356,22 +356,20 @@ def test_a_malformed_call_answer_is_refused(paired, body):
     assert response.status_code == 400
 
 
-def test_the_waiting_list_names_every_chat_hermes_waits_on_but_workstreams(paired, monkeypatch):
+def test_the_waiting_list_names_every_chat_hermes_waits_on(paired, monkeypatch):
     http = _http()
     store = api.hermes_calls._calls_store().CallStore(paired)
     # Alert calls off: still listed, for the Needs you list.
     store.note_waiting(["rt-1", "st-1"], "approval", description="Run the migration?",
                        command="rm -rf build", title="Release prep")
-    store.note_waiting("w-1", "approval", description="Push it?", command="git push", title="W3")
-    monkeypatch.setattr(api.waiting, "_workstream_sessions", lambda home: ["w-1"])
     response = http.get(f"{BASE}/waiting")
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
     listed = response.json()["waiting"]
     assert [(item["title"], item["summary"], item["kind"]) for item in listed] == [
         ("Release prep", "Run the migration?", "approval")]
-    assert "command" not in listed[0]
-    # A workstream's question is listed, with its card (hermes-conduit#2556).
+    assert "command" not in listed[0] and "work" not in listed[0]
+    # A question's row carries its card (hermes-conduit#2556).
     card = {"kind": "clarify", "request_id": "conduit-push-w", "question": "Which?", "choices": ["a", "b"]}
     store.note_waiting("w-1", "question", request_id="conduit-push-w", decision=card, questions=[
         {"qid": "q0", "question": "Which?", "choices": ["a", "b"], "multi_select": False}])
@@ -381,6 +379,41 @@ def test_the_waiting_list_names_every_chat_hermes_waits_on_but_workstreams(paire
     # Hermes gave up on it: gone from the list.
     monkeypatch.setattr(api.watch_local_live, "_hermes_approval_timeout", lambda: -1000.0)
     assert http.get(f"{BASE}/waiting").json() == {"ok": True, "waiting": [], "card_answers": True, "gateway_id": "g"}
+
+
+def test_the_waiting_list_names_every_workstream_its_work_strip_counts(paired):
+    """A bot's "needs you" count and Needs you read one list (Eric,
+    2026-12-04): a workstream's approval names its work, so its row opens
+    the Work panel's card, and one cut off or asking for the screen, with no
+    wait in its chat, is a row of its own."""
+    work_store = api.core._plugin_package_module("work_store")
+    work_tool = api.core._plugin_package_module("work_tool")
+    registry = work_store.Store(paired)
+    asks = registry.add("workstream", title="Ship the build", session_id="w-1", status="needs_you").ref
+    cut = registry.add("workstream", title="Tidy the docs", session_id="w-2", status="interrupted").ref
+    registry.update(cut, error="Hermes restarted mid-turn")
+    registry.add("workstream", title="Still going", session_id="w-3", status="running")
+    done = registry.add("workstream", title="Was cut off", session_id="w-4", status="interrupted").ref
+    registry.update(done, closed_at=5.0)
+    # One at rest that asked, in its last turn, for something on the bot's screen.
+    looks = registry.add("workstream", title="Sign in", session_id="w-5", status="done").ref
+    registry.update(looks, turn_at=100.0, progress={"screen": "Sign in to the bank", "screen_at": 101.0})
+    calls = api.hermes_calls._calls_store().CallStore(paired)
+    calls.note_waiting("w-1", "approval", description="Push it?", command="git push", title="W1")
+    calls.note_waiting("rt-1", "approval", description="Run it?", command="make", title="Chat")
+    listed = _http().get(f"{BASE}/waiting").json()
+    assert "waiting-workstreams" in api.capabilities.ROUTE_CAPABILITIES
+    rows = {row["id"]: row for row in listed["waiting"]}
+    by_work = {row.get("work"): row for row in listed["waiting"]}
+    assert by_work[asks]["kind"] == "approval" and by_work[asks]["summary"] == "Push it?"
+    assert by_work[cut] == {"id": f"work-{cut}", "kind": "workstream", "reason": "interrupted", "work": cut,
+                            "session_ids": ["w-2"], "title": "Tidy the docs", "summary": "Hermes restarted mid-turn",
+                            "questions": 0, "at": by_work[cut]["at"]}
+    assert (by_work[looks]["kind"], by_work[looks]["reason"], by_work[looks]["summary"]) == (
+        "workstream", "screen", "Sign in to the bank")
+    assert len(rows) == 4, "the running and the resolved ones aren't waits"
+    # The Work strip counts exactly the workstreams listed.
+    assert work_tool.app_list(paired)["counts"]["needs_you"] == 3
 
 
 def test_a_card_drawn_from_a_row_answers_its_questions_one_at_a_time(paired):
@@ -521,7 +554,7 @@ def test_the_waiting_list_names_no_gateway_for_an_unpaired_profile(home):
 
 def test_the_waiting_list_reads_an_unreadable_registry_as_no_workstreams(paired, monkeypatch):
     monkeypatch.setattr(api.core, "_plugin_package_module", lambda name: (_ for _ in ()).throw(RuntimeError(name)))
-    assert api.waiting._workstream_sessions(paired) == []
+    assert api.waiting._workstream_waits(paired) == []
 
 
 def test_the_waiting_list_names_the_questions_that_wait_past_their_turn(paired, monkeypatch):

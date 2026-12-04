@@ -4,7 +4,8 @@ on its profile strip and its in-app banner (hermes-conduit issue 1705).
 
 The waits are the ones the hooks keep in the profile's conduit-calls.json
 (calls_store.note_waiting), for every chat now, whether or not alert calls
-are on. The list only reads: an approval is answered on its chat's own card
+are on, and the bot's workstreams that wait on the user, each once: the ones
+its Work strip counts as "needs you" (Eric, 2026-12-04). The list only reads: an approval is answered on its chat's own card
 (or from its notification, POST /waiting/approval below, hermes-conduit
 issue 3548), and a question on the card Conduit draws from the row's ``decision`` when
 Hermes drew none in the chat (hermes-conduit issue 2556), through the relay on
@@ -53,13 +54,36 @@ def _clarify_timeout() -> Optional[float]:
     return value if value > 0 else None
 
 
-def _workstream_sessions(home: Any) -> list:
-    """A bot's workstreams, whose Work panel answers their approvals; none
-    when the registry can't be read."""
+def _workstream_waits(home: Any) -> list:
+    """The bot's workstreams that wait on the user (``work_tool.needs_you_rows``,
+    what its Work strip counts as "needs you"); none when the registry can't
+    be read."""
     try:
-        return core._plugin_package_module("work_store").Store(Path(home)).session_ids()
-    except Exception:  # noqa: BLE001 — an unreadable registry leaves nothing out
+        return core._plugin_package_module("work_tool").needs_you_rows(Path(home))
+    except Exception:  # noqa: BLE001 — an unreadable registry lists the chats' waits alone
         return []
+
+
+def _with_workstreams(waiting: list, works: list) -> list:
+    """The chats' waits with the workstreams' (Eric, 2026-12-04: the list and
+    a bot's "needs you" count read one list). A wait in a workstream's chat
+    names it (``work``), so its row opens the Work panel's card; a workstream
+    that waits on the user with no wait listed for its chat (cut off by a
+    restart, a screen ask, an approval the hooks didn't keep) is a row of its
+    own, ``kind`` "workstream" with its ``reason``, which an older Conduit
+    skips."""
+    by_session = {session: work for work in works for session in work["session_ids"]}
+    listed = set()
+    for row in waiting:
+        work = next((by_session[session] for session in row["session_ids"] if session in by_session), None)
+        if work is not None:
+            row["work"] = work["ref"]
+            listed.add(work["ref"])
+    rows = waiting + [{"id": f"work-{work['ref']}", "kind": "workstream", "reason": work["reason"],
+                       "work": work["ref"], "session_ids": work["session_ids"], "title": work["title"],
+                       "summary": work["summary"], "questions": 0, "at": work["at"]}
+                      for work in works if work["ref"] not in listed]
+    return sorted(rows, key=lambda entry: entry["at"], reverse=True)
 
 
 def _open_questions(home: Any) -> list:
@@ -106,7 +130,7 @@ def waiting_list() -> Dict[str, Any]:
     if clarify is not None:
         ages["question"] = clarify + WAITING_GRACE_S
     store = hermes_calls._calls_store().CallStore(home)
-    listed: Dict[str, Any] = {"waiting": store.waiting_list(max_age=ages, leave_out=_workstream_sessions(home)),
+    listed: Dict[str, Any] = {"waiting": _with_workstreams(store.waiting_list(max_age=ages), _workstream_waits(home)),
                               # A card drawn from a row's ``decision`` may answer through /waiting/answer.
                               "card_answers": True}
     questions = _open_questions(home)

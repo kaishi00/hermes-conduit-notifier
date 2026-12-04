@@ -213,6 +213,7 @@ def test_every_capability_names_a_served_route_family():
         "link-asks": "/links/rules",
         "bot-workstreams": "/workstreams",
         "waiting-list": "/waiting",
+        "waiting-workstreams": "/waiting",
         "approval-push-answers": "/waiting/approval",
         "bot-work-settings": "/workstreams/settings",
         "work-adopt": "/workstreams/adopt",

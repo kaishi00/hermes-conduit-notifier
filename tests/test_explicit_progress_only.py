@@ -189,3 +189,11 @@ def test_sessionless_call_takes_back_only_its_own_chats_mark(tmp_path):
     # an owner nobody knows still clears every mark.
     state.tool_attempt(tmp_path, None, None, 'code-task', 'inner', 'terminal')
     assert not state._sessions
+
+
+@pytest.mark.parametrize('flag', [None, False])
+def test_unset_progress_flag_keeps_the_headline(paired, flag):
+    result = plugin.notify_tool.handle({'title': 'Answer ready', 'body': 'Please review.', 'progress_only': flag},
+                                       session_id='explicit-parent', is_child=plugin._is_child)
+    result = json.loads(result)
+    assert result.get('ok') is True and 'progress_requested' not in result

@@ -68,7 +68,9 @@ class ProgressIntent:
                         call: Any, tool: Any, args: Any, result: Any, status: Any) -> bool:
         if not all(map(_identified, (session, turn, task, call, tool))):
             return False
-        if isinstance(result, str):
+        asked = tool == "conduit_notify" and isinstance(args, dict) and args.get("progress_only") is True
+        # Only a progress-only conduit_notify's result is read: any other tool's output is never parsed here.
+        if asked and isinstance(result, str):
             try:
                 result = json.loads(result) if len(result) <= 1_000_000 else None
             except (ValueError, TypeError):
@@ -78,8 +80,7 @@ class ProgressIntent:
             current = self._sessions.get(key)
             if current is None or current.turn != turn or current.call != (task, call, tool):
                 return False
-            marked = (tool == "conduit_notify" and status == "ok"
-                      and isinstance(args, dict) and args.get("progress_only") is True
+            marked = (asked and status == "ok"
                       and isinstance(result, dict) and result.get("ok") is True
                       and result.get("progress_requested") is True)
             self._put(key, _Intent(turn, marked=marked))  # consume once, even failure
