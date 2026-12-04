@@ -435,12 +435,27 @@ def items(pulse_store: Any, kind: str = "", home: Any = None) -> list[dict[str, 
              "explicit": bool(item["explicit"]), "due": item["due"], "due_at": item["due_at"],
              "mentioned_at": item["mentioned_at"], "profile": item["profile"], "chat_id": item["chat_id"],
              "every_year": item["every_year"], "occasion": item["occasion"],
-             "from_inbox": bool(item["from_inbox"]), "sender": item["sender"],
+             "from_inbox": bool(item["from_inbox"]), "sender": item["sender"], "asked": item.get("asked") or "",
              "logged_at": item["valid_from"] if item["from_inbox"] else None,
              "place": {"words": item["place_words"], "on": item["place_on"] or "arrive",
                        "saved": pulse_places.place_for(item["place_words"], saved)}
              if pulse_followup.waits_for_place(item) else None}
             for item in found]
+
+
+def ask(pulse_store: Any, home: Any, what: Any, when: Any = None, at: Any = None) -> dict[str, Any]:
+    """Something the user asks Pulse to bring up later, from the Pulse
+    screen (pulse_asks.add): {"id", "text", "due", "due_at", "at"}. ``when``
+    is in Pulse's zone; ``at`` (epoch seconds) is a moment, over ``when``; Refused ``invalid`` (``field``), ``past``,
+    ``too_far``, ``pulse_off`` or ``reminders_off``."""
+    from . import pulse_asks
+
+    try:
+        item = pulse_asks.add(pulse_store, Path(home), what=what, when=when if at is None else at,
+                              source=pulse_asks.SCREEN)
+    except pulse_asks.Refused as refused:
+        raise Refused(refused.code, **refused.data) from None
+    return {key: item[key] for key in ("id", "text", "due", "due_at", "at")}
 
 
 def followups(pulse_store: Any, limit: int = ITEMS) -> list[dict[str, Any]]:
@@ -476,6 +491,16 @@ def _card_events(home: Path, cards: list[dict]) -> dict[str, dict]:
         return {}
 
 
+def _do_it_elsewhere(home: Optional[Path], cards: list[dict], chat: Any, workers: dict,
+                     now: float) -> dict[tuple[str, str], str]:
+    """The cards' chats Do it goes past by default (pulse_followup.do_it_elsewhere),
+    never Pulse's own chat (in the main profile) or a Kanban task's worker."""
+    if home is None:
+        return {}
+    skip = list(workers) + ([("", chat.chat_id)] if chat else [])
+    return pulse_followup.do_it_elsewhere(Path(home), cards, now=now, skip=skip)
+
+
 def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learning.CARDS,
          proposals: bool = False, looks: bool = False) -> dict[str, Any]:
     """The Pulse screen: what Pulse brought the user, newest first, how many
@@ -484,7 +509,11 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
     the app shows suggestion cards (pulse_proposals), each with its
     "proposal"; an app that doesn't ask gets none, nor counts them. A card
     from a Kanban task's worker has "kanban_task", the task's id ("" when
-    unknown): the app shows the task, and Do it starts a new chat.
+    unknown): the app shows the task, and Do it starts a new chat. A card
+    whose chat Do it goes past by default has "do_it_elsewhere" ("gateway"
+    for a messaging platform's chat, "idle" for one quiet for three days):
+    the app opens a new chat, or Settings > Pulse's Bot Chat, in its place,
+    and a long press can still pick the card's own chat (issue 3827).
     ``looks``: the app draws each card from its pick (pulse_picks): every
     card gets "look" (shape, facts, actions, line and detail; "plain" for
     one from before picks), "card_ref" (its permanent "pc_<id>") and
@@ -501,6 +530,9 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
     # A card from a Kanban task's worker names the task (pulse_followup.worker_tasks).
     workers = pulse_followup.worker_tasks(Path(home), cards) if home is not None else {}
     events = _card_events(Path(home), cards) if looks and home is not None else {}
+    # A card whose chat is a messaging platform's or has gone quiet: Do it
+    # opens a new chat by default (issue 3827), the chat itself one pick away.
+    elsewhere = _do_it_elsewhere(home, cards, chat, workers, now)
     entries = []
     for card in cards:
         entry = pulse_learning.card_entry(card, marks.get(card["id"]), acts.get(card["id"]))
@@ -508,6 +540,9 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
         task = workers.get((card.get("profile") or "", card.get("chat_id") or ""))
         if task is not None:
             entry["kanban_task"] = task
+        reason = elsewhere.get((card.get("profile") or "", card.get("chat_id") or ""))
+        if reason:
+            entry["do_it_elsewhere"] = reason
         proposal = pulse_store.proposal(card.get("proposal")) if card["kind"] == pulse_proposals.PROPOSAL else None
         if proposal is not None:
             entry["proposal"] = pulse_proposals.entry(proposal, Path(home) if home is not None else Path("."), now)
@@ -633,13 +668,16 @@ def dismiss(pulse_store: Any, card_id: Any, dismissed: Any = True, now: Optional
     return _learning(lambda: pulse_learning.dismiss(pulse_store, card_id, dismissed, now=now, rest_until=rest_until))
 
 
-def acted(pulse_store: Any, card_id: Any, now: Optional[float] = None, chat: Any = None) -> bool:
+def acted(pulse_store: Any, card_id: Any, now: Optional[float] = None, chat: Any = None,
+          new_chat: Any = False) -> bool:
     """Do it on a follow-up or report item card: Pulse reads the chat Do it
     opened once it has answered and marks the card done if it got done;
     whether a check was booked. ``chat``: {"profile", "id"} of the chat Do
-    it used for a card from no chat (a bot's Bot Chat), when the app names one."""
+    it used when it isn't the card's own (a bot's Bot Chat), when the app
+    names one. ``new_chat``: true when Do it opened a new chat in place of
+    the card's own chat (issue 3827), which the check finds by its subject."""
     return _learning(lambda: pulse_followup.act(pulse_store, card_id, now=time.time() if now is None else now,
-                                                chat=pulse_followup.act_chat(chat)))
+                                                chat=pulse_followup.act_chat(chat), new_chat=new_chat is True))
 
 
 def learned(pulse_store: Any, home: Optional[Path] = None, now: Optional[float] = None) -> dict[str, Any]:
@@ -791,11 +829,17 @@ def bring_up(pulse_store: Any, candidate_id: Any, home: Optional[Path] = None,
         raise Refused("invalid", field="id")
     entry = pulse_learning.card_entry(card, pulse_store.done_marks([card["id"]]).get(card["id"]),
                                       pulse_store.acted_at([card["id"]]).get(card["id"]))
-    # As the feed lists it: a card from a Kanban task's worker names the task.
-    task = (pulse_followup.worker_tasks(Path(home), [card]) if home is not None else {}).get(
-        (card.get("profile") or "", card.get("chat_id") or ""))
+    # As the feed lists it: a card from a Kanban task's worker names the task,
+    # and one whose chat Do it goes past says so (issue 3827).
+    key = (card.get("profile") or "", card.get("chat_id") or "")
+    workers = pulse_followup.worker_tasks(Path(home), [card]) if home is not None else {}
+    task = workers.get(key)
     if task is not None:
         entry["kanban_task"] = task
+    chat = pulse.home_chat(pulse_store, Path(home))[0] if home is not None else None
+    reason = _do_it_elsewhere(home, [card], chat, workers, now).get(key)
+    if reason:
+        entry["do_it_elsewhere"] = reason
     return entry
 
 

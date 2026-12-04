@@ -1434,6 +1434,87 @@ def test_do_it_names_only_a_chat_it_can_read(live):
     assert "Do it opened a new one" in text and "Set a reminder for the dentist" in text
 
 
+def test_feed_says_when_do_it_goes_past_a_cards_chat(live):
+    """Issue 3827: a messaging platform's chat, or one quiet for three
+    days, is a poor place to act; the app opens a new chat in its place."""
+    now = time.time()
+    live.db.session(sid="imsg", title="iMessage", pinned=0, source="bluebubbles", started=now - 60)
+    live.db.session(sid="api", title="API", pinned=0, source="api_server", started=now - 60)
+    live.db.session(sid="stale", title="Old plans", pinned=0, started=now - 10 * 86400)
+    live.db.message("user", "Book the flights", sid="stale", at=now - 5 * 86400)
+    live.db.session(sid="fresh", title="Trip", pinned=0, started=now - 10 * 86400)
+    live.db.message("user", "Book the flights", sid="fresh", at=now - 3600)
+    # A chat that went on in a compression child moved when the child did.
+    live.db.session(sid="parent", title="Long chat", pinned=0, started=now - 10 * 86400)
+    live.db.session(sid="child", title="Long chat", pinned=0, started=now - 600, parent="parent")
+    ids = {chat: found_card(live, chat_id=chat, news=f"{chat}: book the flights", topic="follow-up")
+           for chat in ("imsg", "api", "stale", "fresh", "parent")}
+    pulses = found_card(live)  # from no chat: Pulse's own, which Do it never opens
+    entries = {card["id"]: card for card in control.feed(live.store, live.home)["cards"]}
+    assert {chat: entries[card].get("do_it_elsewhere") for chat, card in ids.items()} == {
+        "imsg": "gateway", "api": None, "stale": "idle", "fresh": None, "parent": None}
+    assert "do_it_elsewhere" not in entries[pulses]
+
+
+def test_do_it_on_a_card_from_a_chat_finds_the_new_chat_and_reads_the_source_with_the_rest(live):
+    now = time.time()
+    live.db.session(sid="imsg", title="iMessage", pinned=0, source="bluebubbles", started=now - 3600)
+    live.db.message("user", "I need to renew the passport", sid="imsg", at=now - 3000)
+    card_id = found_card(live, chat_id="imsg", news="Renew the passport", topic="intention")
+    live.db.session(sid="new", title="New conversation", pinned=0, started=now)
+    acted_at = now
+    assert control.acted(live.store, card_id, now=acted_at, new_chat=True) is True
+    assert live.store.act(card_id)["new_chat"] == 1
+    # A second Do it into the card's own chat reads it as its chat again; a third goes to the new chat.
+    assert control.acted(live.store, card_id, now=acted_at) is True and live.store.act(card_id)["new_chat"] == 0
+    assert control.acted(live.store, card_id, now=acted_at, new_chat=True) is True
+    live.db.message("user", "Pulse reminded me: Renew the passport. Let's take care of it now.", sid="new",
+                    at=acted_at + 5)
+    live.db.message("assistant", "Filled in the passport renewal form.", sid="new", at=acted_at + 30)
+    live.db.message("assistant", "Renew the passport: the photo is attached, renew passport online.", sid="imsg", at=acted_at + 40)
+    said = llm_saying(done=True, why="renewed")
+    run_acts(live, said, acted_at + followup.ACT_FIRST_S)
+    [text] = said.calls
+    said_there = text.split("## Said in that chat since Do it")[1].split("\n## ")[0]
+    assert "came from another chat" in said_there and "opened a new one" in said_there
+    later = text.split("## Later in other chats")[1]
+    assert "Pulse reminded me: Renew the passport" in later and "the photo is attached" in later
+    assert live.store.done_marks([card_id])[card_id]["done_by"] == "pulse"
+
+
+def test_do_it_on_a_card_from_a_chat_reads_the_bot_chat_the_app_names(live):
+    now = time.time()
+    live.db.session(sid="trip", title="Trip", pinned=0, started=now - 10 * 86400)
+    live.db.message("assistant", "Renew the passport before the trip.", sid="trip", at=now - 5 * 86400)
+    card_id = found_card(live, chat_id="trip", news="Renew the passport", topic="intention")
+    bot_home = live.home / "profiles" / "nahida"
+    bot_home.mkdir(parents=True)
+    bot = StateDB(bot_home, FIXTURE_SCHEMA)
+    bot.session("bot-chat", title="Bot Chat", pinned=0)
+    assert control.acted(live.store, card_id, now=now, chat={"profile": "nahida", "id": "bot-chat"}) is True
+    bot.message("user", "Pulse reminded me: Renew the passport.", sid="bot-chat", at=now + 5)
+    bot.message("assistant", "Started the passport renewal.", sid="bot-chat", at=now + 30)
+    said = llm_saying(done=True, why="started")
+    run_acts(live, said, now + followup.ACT_FIRST_S)
+    [text] = said.calls
+    said_there = text.split("## Said in that chat since Do it")[1].split("\n## ")[0]
+    assert "Started the passport renewal." in said_there and "came from another chat" in said_there
+    assert "before the trip" not in said_there
+
+
+def test_do_it_naming_the_cards_own_chat_reads_it_as_before(live):
+    now = time.time()
+    live.db.session(sid="trip", title="Trip", pinned=0, started=now - 600)
+    card_id = found_card(live, chat_id="trip", news="Book the flights", topic="intention")
+    assert control.acted(live.store, card_id, now=now, chat={"profile": "", "id": "trip"}) is True
+    live.db.message("assistant", "Booked the flights.", sid="trip", at=now + 30)
+    said = llm_saying(done=True, why="booked")
+    run_acts(live, said, now + followup.ACT_FIRST_S)
+    [text] = said.calls
+    said_there = text.split("## Said in that chat since Do it")[1].split("\n## ")[0]
+    assert "Booked the flights." in said_there and "another chat" not in said_there
+
+
 def test_do_it_on_a_report_item_from_no_chat_leaves_pulses_chat_out_after_pulse_moves(live):
     card_id = found_card(live)
     live.store.set("home_session_key", "another")  # Pulse reports in another chat now
