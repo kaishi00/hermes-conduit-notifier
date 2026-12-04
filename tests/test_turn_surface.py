@@ -309,6 +309,19 @@ def test_the_line_sits_with_the_turns_other_context(gateway, client):
     assert plugin.PERSONA_VOICE_NOTE in context
 
 
+def test_a_hook_past_its_budget_still_tells_the_surface_and_the_voice_hint(gateway, client, monkeypatch):
+    # The report is taken by the hash of this turn's message, and the voice hint is read from this turn's own
+    # history row: a step skipped for the budget is never told on a later turn. A repeatable step is skipped.
+    client.post(f"{BASE}/turn-surface", json=_report("iphone", "hi", "typed"))
+    monkeypatch.setattr(plugin, "HOOK_BUDGET_S", -1)
+    monkeypatch.setattr(plugin, "_computer_note", lambda: "computer line")
+    voice = plugin._voice_note_prefix() + " hi"
+    context = gateway.turn(CONDUIT, "hi", conversation_history=[{"role": "user", "content": voice}])
+    assert context.split("\n\n")[0] == surfaces.line("iphone", "typed")
+    assert plugin.PERSONA_VOICE_NOTE in context
+    assert "computer line" not in context
+
+
 def test_a_subagent_turn_leaves_the_report_alone(gateway, client):
     client.post(f"{BASE}/turn-surface", json=_report("ipad", "hi", "typed"))
     with plugin._children_lock:

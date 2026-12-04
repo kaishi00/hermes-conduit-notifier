@@ -1,5 +1,6 @@
 """Checklist cards' ticks, kept on the host (checklist_store, dashboard/api/boards.py)."""
 
+import errno
 import os
 import contextlib
 import importlib.util
@@ -197,7 +198,7 @@ def _fake_msvcrt(monkeypatch, busy_until):
         if mode == "LK_LOCK":
             raise AssertionError("LK_LOCK would block for 10 s")
         if mode == "LK_NBLCK" and _time.monotonic() < busy_until:
-            raise OSError("locked")
+            raise OSError(errno.EACCES, "locked")
 
     fake = types.SimpleNamespace(LK_LOCK="LK_LOCK", LK_NBLCK="LK_NBLCK", LK_UNLCK="LK_UNLCK", locking=locking)
     monkeypatch.setattr(checklist_store, "fcntl", None)
@@ -216,6 +217,40 @@ def test_a_windows_lock_gives_up_within_the_wait_and_never_blocks_in_lk_lock(tmp
                 pass
     assert 0.15 <= _time.monotonic() - started < 1.5
     assert set(calls) == {"LK_NBLCK"}
+
+
+def test_a_windows_lock_error_that_is_not_a_held_lock_goes_up_at_once(tmp_path, monkeypatch):
+    import time as _time
+
+    # EDEADLOCK is what LK_LOCK gives after its tries; EACCES is a held region: both are contention. Others are not.
+    for code in (errno.ENOLCK, errno.EINVAL, errno.EBADF):
+        fake = types.SimpleNamespace(LK_LOCK="LK_LOCK", LK_NBLCK="LK_NBLCK", LK_UNLCK="LK_UNLCK",
+                                     locking=lambda _fd, _mode, _size, code=code: (_ for _ in ()).throw(OSError(code, "no")))
+        monkeypatch.setattr(checklist_store, "fcntl", None)
+        monkeypatch.setattr(checklist_store, "msvcrt", fake)
+        with open(tmp_path / "x.lock", "a+b") as handle:
+            started = _time.monotonic()
+            with pytest.raises(OSError) as raised:
+                with checklist_store._exclusive(handle, 2):
+                    pass
+        assert raised.value.errno == code and not isinstance(raised.value, TimeoutError)
+        assert _time.monotonic() - started < 0.5
+
+
+def test_a_windows_lock_deadlock_error_is_retried_like_a_held_lock(tmp_path, monkeypatch):
+    import time as _time
+
+    code = getattr(errno, "EDEADLOCK", errno.EDEADLK)
+    fake = types.SimpleNamespace(LK_LOCK="LK_LOCK", LK_NBLCK="LK_NBLCK", LK_UNLCK="LK_UNLCK",
+                                 locking=lambda _fd, _mode, _size: (_ for _ in ()).throw(OSError(code, "busy")))
+    monkeypatch.setattr(checklist_store, "fcntl", None)
+    monkeypatch.setattr(checklist_store, "msvcrt", fake)
+    with open(tmp_path / "x.lock", "a+b") as handle:
+        started = _time.monotonic()
+        with pytest.raises(TimeoutError):
+            with checklist_store._exclusive(handle, 0.2):
+                pass
+    assert _time.monotonic() - started >= 0.15
 
 
 def test_a_windows_lock_freed_within_the_wait_is_taken_and_released(tmp_path, monkeypatch):
