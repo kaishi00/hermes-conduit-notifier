@@ -1182,6 +1182,34 @@ def test_same_as_bot_chat_starts_workstreams_on_the_bot_chats_own_pick(on, home,
     assert "can't read the Bot Chat's model" in caplog.text
 
 
+def test_a_workstream_model_of_only_a_level_keeps_the_bot_chats_model(on, home, hermes, monkeypatch):
+    # Eric 2026-12-04: Same as Bot Chat with a thinking level of its own. Hermes' session.create takes
+    # the level alone and keeps the profile's model; a Bot Chat on a model of its own lends it.
+    server = sys.modules["tui_gateway.server"]
+    on.set_max_running(5)
+    assert work.app_set_settings(home, {"workstream_model": {"reasoning_effort": "high"}})["workstream_model"] == {
+        "reasoning_effort": "high"}
+    assert start()["ok"]
+    params = hermes.named("session.create")[-1][1]
+    assert params["reasoning_effort"] == "high" and "model" not in params and "provider" not in params
+    assert "this bot's own model at high reasoning" in work.digest(BOT_CHAT)
+
+    monkeypatch.setattr(server, "_stored_session_runtime_overrides", lambda row: {
+        "model_override": {"model": row["model"], "provider": "claude-subscription"}}, raising=False)
+    monkeypatch.setattr(server, "_config_model_target", lambda: ("gpt-6.1-sol", "openai-codex"), raising=False)
+    _bot_chat_on(home, "claude-opus-5-5[1m]", "claude-subscription")
+    assert start("Two", "Count the invoices sent in March.")["ok"]
+    params = hermes.named("session.create")[-1][1]
+    assert (params["model"], params["provider"], params["reasoning_effort"]) == (
+        "claude-opus-5-5[1m]", "claude-subscription", "high")
+    # A level Hermes doesn't have, or a provider with no model, is refused and changes nothing.
+    for bad in ({"reasoning_effort": "hgih"}, {"provider": "anthropic", "reasoning_effort": "low"},
+                {"reasoning_effort": ""}):
+        refused = work.app_set_settings(home, {"workstream_model": bad})
+        assert refused["ok"] is False and refused["error"] == "invalid"
+    assert work.app_settings(home)["workstream_model"] == {"reasoning_effort": "high"}
+
+
 def test_a_workstream_runs_on_the_model_the_users_words_named(on, home, hermes, monkeypatch):
     # Issue 2788: the bot names a model for one workstream, checked as Hermes' /model checks it; the
     # Workstream Model stays the default for every other.

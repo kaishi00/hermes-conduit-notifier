@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.229.0 (2026-12-04)
+
+### New and improved
+
+- Edit Bot > Work's Workstream Model can keep "Same as Bot Chat" and still set a reasoning level of its own: new workstreams run on the Bot Chat's model at that level.
+
 ## 0.228.3 (2026-12-04)
 
 ### Fixes
