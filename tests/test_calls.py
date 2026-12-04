@@ -1194,7 +1194,7 @@ def test_a_slow_step_skips_the_steps_after_it_and_the_hook_still_returns_what_ca
     monkeypatch.setattr(plugin, "HOOK_BUDGET_S", 0.05)
     calls._store(home).record_outcome(CALL_ID, ["rt-1"], "missed", age_s=0)
     slow = [True]
-    monkeypatch.setattr(plugin, "_voice_persona_note", lambda history: time.sleep(0.1) if slow[0] else None)
+    monkeypatch.setattr(plugin.conduit_first, "note", lambda: time.sleep(0.1) if slow[0] else None)
     asked = []
     monkeypatch.setattr(plugin, "_computer_note", lambda: asked.append("computer") or "computer line")
     monkeypatch.setattr(plugin.reactions, "note", lambda session_id: asked.append("reactions") or "reactions line")
@@ -1205,12 +1205,27 @@ def test_a_slow_step_skips_the_steps_after_it_and_the_hook_still_returns_what_ca
     assert context.startswith("[Conduit: the phone call you placed just now went unanswered.")
     assert "computer line" not in context and "reactions line" not in context
     assert asked == []
-    assert "over 0.05 s; skipped conduit_first, computer," in caplog.text and "reactions" in caplog.text
+    assert "over 0.05 s; skipped computer," in caplog.text and "reactions" in caplog.text
 
     slow[0] = False  # the next turn is not slow: what was left out comes now
     second = plugin._pre_llm_call(session_id="rt-1", turn_id="t2")["context"]
     assert second.endswith("computer line\n\nreactions line")
     assert asked == ["computer", "reactions"]
+
+
+def test_the_notes_tied_to_this_turn_run_when_the_budget_is_spent(monkeypatch):
+    # The surface line is taken by the hash of this turn's message and the voice hint comes from this turn's own
+    # history row, so neither is there next turn (notifier#1299): they run past the budget, a repeatable step doesn't.
+    now = [1000.0]
+    monkeypatch.setattr(plugin, "_monotonic", lambda: now[0])
+    ran = []
+    steps = [("computer", lambda: ran.append("computer") or "c"),
+             ("turn_surface", lambda: ran.append("turn_surface") or "s"),
+             ("voice", lambda: ran.append("voice") or "v"),
+             ("reactions", lambda: ran.append("reactions") or "r")]
+    now[0] = 1000.0 + plugin.HOOK_BUDGET_S + 1
+    assert plugin._run_notes(steps, 1000.0) == [None, "s", "v", None]
+    assert ran == ["turn_surface", "voice"]
 
 
 def test_a_tap_note_is_never_lost_to_a_slow_turn(home, clock, monkeypatch):

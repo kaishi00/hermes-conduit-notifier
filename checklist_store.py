@@ -18,6 +18,7 @@ plugin package.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import tempfile
@@ -220,7 +221,9 @@ class ChecklistStore:
         """The chat's checklists the user changed since Hermes last heard,
         once, for this turn's context."""
         session = _clean(session_id, MAX_SESSION_CHARS)
-        # Always under the lock, so a first save still writing is waited for.
+        # Always under the lock, so a first save still writing is waited for
+        # (for at most LOCK_WAIT_S: a save still holding the lock after that
+        # is not waited for, and its ticks come on a later turn).
         if not session:
             return None
         with self._locked(wait=LOCK_WAIT_S) as state:
@@ -283,6 +286,11 @@ def _left(wait: float | None, started: float) -> float | None:
     return None if wait is None else max(0.0, wait - (time.monotonic() - started))
 
 
+# What msvcrt.locking raises for a lock another process holds (the _locking
+# docs: EACCES for a locked region, EDEADLOCK after LK_LOCK's retries).
+_LOCK_BUSY = frozenset({errno.EACCES, getattr(errno, "EDEADLOCK", errno.EDEADLK)})
+
+
 @contextmanager
 def _exclusive(handle: Any, wait: float | None = None) -> Iterator[None]:
     # The same locking as present_store: flock where there is one, a
@@ -316,13 +324,18 @@ def _exclusive(handle: Any, wait: float | None = None) -> Iterator[None]:
                         raise
         else:
             # LK_LOCK itself waits up to 10 s a try; LK_NBLCK fails at once, so
-            # the bound is ours.
+            # the bound is ours. Only a held lock is waited for: _locking sets
+            # EACCES for a region another process holds (EDEADLOCK is what
+            # LK_LOCK gives after its 10 tries); EBADF, EINVAL and the rest
+            # are not contention and go up at once.
             deadline = time.monotonic() + wait
             while True:
                 try:
                     msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
                     break
-                except OSError:
+                except OSError as error:
+                    if error.errno not in _LOCK_BUSY:
+                        raise
                     if time.monotonic() >= deadline:
                         raise TimeoutError("lock busy") from None
                     time.sleep(0.02)

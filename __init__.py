@@ -1774,26 +1774,34 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
 # Notes that are only told on the turn they belong to, run before every step
 # that can wait on a store: a slow turn must not be the one to drop them (a
 # tap's note is heard only on the turn of its message, a call watch's run has
-# no later turn). They still sit where they did in the context.
-UNREPEATABLE_STEPS = ("tap", "watch_run")
+# no later turn, the surface line is taken by the hash of this turn's message
+# and the voice hint is read from this turn's own history row). They still sit
+# where they did in the context. They read memory and small files; the surface
+# line's phone state is one read of the phone store (as it was before, it waits
+# on that store's own busy timeout at most).
+UNREPEATABLE_STEPS = ("turn_surface", "voice", "tap", "watch_run")
+
+
+_monotonic = time.monotonic  # the clock _run_notes reads; tests patch this, not the process-wide time module
 
 
 def _run_notes(steps: list[Any], started: float) -> list[str | None]:
     """The notes of the steps, in their order. Those of UNREPEATABLE_STEPS run
     first and always; the others start only while the hook is inside
     HOOK_BUDGET_S from ``started``, since Hermes drops a hook that runs to 30 s.
-    A step left out ran nothing, so what it tells once is still there next turn."""
+    A step left out ran nothing, and what it tells is still there next turn,
+    because none of them is tied to this turn's message."""
     live = [step for step in steps if step[1] is not None]
     notes: dict[str, str | None] = {}
     skipped: list[str] = []
     for name, step in sorted(live, key=lambda named: named[0] not in UNREPEATABLE_STEPS):
-        if name not in UNREPEATABLE_STEPS and time.monotonic() - started > HOOK_BUDGET_S:
+        if name not in UNREPEATABLE_STEPS and _monotonic() - started > HOOK_BUDGET_S:
             skipped.append(name)
             continue
         notes[name] = step()
     if skipped:
         logger.warning("conduit_push: pre_llm_call took %.1f s, over %g s; skipped %s this turn",
-                       time.monotonic() - started, HOOK_BUDGET_S, ", ".join(skipped))
+                       _monotonic() - started, HOOK_BUDGET_S, ", ".join(skipped))
     return [notes.get(name) for name, _ in live]
 
 

@@ -13,6 +13,13 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.229.2 (2026-12-04)
+
+### Fixes
+
+- A slow earlier step in the hook no longer drops this turn's surface line or voice hint; both are told on the turn they belong to, which is the only turn that has them.
+- On Windows, a checklist lock that fails for any reason other than being held by another process now reports that error at once, instead of waiting out the lock timeout and blaming a busy lock.
+
 ## 0.229.1 (2026-12-04)
 
 ### Fixes
