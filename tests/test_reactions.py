@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import sys
+import time
 import types
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -71,6 +72,31 @@ def test_the_next_turn_hears_each_reaction_once(monkeypatch):
     assert store.asked == [("s1", "user")]
     # Stamped seen as read: the turn after hears nothing again.
     assert reactions.note("s1", opener=_opener(store)) is None
+
+
+def test_a_store_that_is_slow_to_answer_does_not_hold_the_note_and_its_reactions_come_next_turn(monkeypatch):
+    import threading
+
+    release = threading.Event()
+    store = _Store([{"row_id": 4, "role": "assistant", "emoji": "❤️", "text": "Done."}])
+
+    @contextlib.contextmanager
+    def held(_home):
+        release.wait(10)  # Hermes' write waits for the store's write lock
+        yield store
+
+    monkeypatch.setattr(reactions.hermes_store, "can", lambda method: True)
+    started = time.monotonic()
+    assert reactions.note("slow", opener=held, wait=0.05) is None
+    assert time.monotonic() - started < 1
+    release.set()
+    for _ in range(100):
+        if reactions._late.get("slow"):
+            break
+        time.sleep(0.02)
+    second = reactions.note("slow", opener=_opener(_Store([])), wait=1)
+    assert second.startswith(reactions.NOTE_HEAD) and "Done." in second
+    assert reactions.note("slow", opener=_opener(_Store([])), wait=1) is None
 
 
 def test_a_long_message_is_quoted_short_and_many_reactions_counted():
@@ -161,9 +187,39 @@ def test_every_chat_turn_gets_the_note_but_never_a_room_or_a_subagent():
     hook = hook[:hook.index("\ndef ", 1)]
     # After the room's own framing returns, among the owner's notes, and only for the chat itself.
     assert hook.index("room_framing = _room_framing(") < hook.index("reactions.note(session_id)")
-    assert "None if child else reactions.note(session_id)" in hook
+    assert "None if child else (lambda: reactions.note(session_id))" in hook
 
 
 def test_an_entry_of_no_known_role_is_named_by_no_one():
     assert reactions.format_note([{"emoji": "❤️", "text": "hi"}]).endswith('- ❤️ on a message: "hi"')
     assert reactions.format_note([{"emoji": "❤️"}]).endswith("- ❤️ on an earlier message")
+
+
+def test_a_thread_that_cannot_start_does_not_stop_the_chats_reactions(monkeypatch):
+    import threading
+
+    monkeypatch.setattr(reactions.hermes_store, "can", lambda method: True)
+    real = threading.Thread
+
+    class Broken(real):
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(reactions.threading, "Thread", Broken)
+    assert reactions.note("nostart", opener=_opener(_Store([])), wait=0.05) is None
+    assert "nostart" not in reactions._taking
+    monkeypatch.setattr(reactions.threading, "Thread", real)
+    store = _Store([{"row_id": 4, "role": "assistant", "emoji": "❤️", "text": "Done."}])
+    note = reactions.note("nostart", opener=_opener(store), wait=2)
+    assert note and note.startswith(reactions.NOTE_HEAD)
+
+
+def test_late_reactions_are_kept_for_a_bounded_number_of_chats(monkeypatch):
+    monkeypatch.setattr(reactions.hermes_store, "can", lambda method: True)
+    monkeypatch.setattr(reactions, "MAX_LATE_CHATS", 3)
+    monkeypatch.setattr(reactions, "_late", {})
+    for number in range(5):
+        store = _Store([{"row_id": number, "role": "assistant", "emoji": "❤️", "text": f"m{number}"}])
+        done = reactions.threading.Event()
+        reactions._take_in_background(f"chat{number}", _opener(store), None, done)
+    assert list(reactions._late) == ["chat2", "chat3", "chat4"]

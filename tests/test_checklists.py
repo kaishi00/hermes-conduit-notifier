@@ -184,3 +184,80 @@ def test_the_routes_refuse_bad_requests(route_home):
 
 def test_checklist_ticks_are_a_capability():
     assert "board-checklists" in api.capabilities.ROUTE_CAPABILITIES
+
+
+def _fake_msvcrt(monkeypatch, busy_until):
+    """A msvcrt whose LK_NBLCK fails until ``busy_until`` and whose LK_LOCK must not be used."""
+    import time as _time
+
+    calls = []
+
+    def locking(_fd, mode, _size):
+        calls.append(mode)
+        if mode == "LK_LOCK":
+            raise AssertionError("LK_LOCK would block for 10 s")
+        if mode == "LK_NBLCK" and _time.monotonic() < busy_until:
+            raise OSError("locked")
+
+    fake = types.SimpleNamespace(LK_LOCK="LK_LOCK", LK_NBLCK="LK_NBLCK", LK_UNLCK="LK_UNLCK", locking=locking)
+    monkeypatch.setattr(checklist_store, "fcntl", None)
+    monkeypatch.setattr(checklist_store, "msvcrt", fake)
+    return calls
+
+
+def test_a_windows_lock_gives_up_within_the_wait_and_never_blocks_in_lk_lock(tmp_path, monkeypatch):
+    import time as _time
+
+    calls = _fake_msvcrt(monkeypatch, _time.monotonic() + 60)
+    with open(tmp_path / "x.lock", "a+b") as handle:
+        started = _time.monotonic()
+        with pytest.raises(TimeoutError):
+            with checklist_store._exclusive(handle, 0.2):
+                pass
+    assert 0.15 <= _time.monotonic() - started < 1.5
+    assert set(calls) == {"LK_NBLCK"}
+
+
+def test_a_windows_lock_freed_within_the_wait_is_taken_and_released(tmp_path, monkeypatch):
+    import time as _time
+
+    calls = _fake_msvcrt(monkeypatch, _time.monotonic() + 0.1)
+    with open(tmp_path / "x.lock", "a+b") as handle:
+        with checklist_store._exclusive(handle, 2):
+            pass
+    assert calls[-1] == "LK_UNLCK" and "LK_LOCK" not in calls
+
+
+def test_a_windows_lock_with_no_wait_keeps_waiting_in_lk_lock(tmp_path, monkeypatch):
+    calls = []
+    fake = types.SimpleNamespace(LK_LOCK="LK_LOCK", LK_NBLCK="LK_NBLCK", LK_UNLCK="LK_UNLCK",
+                                 locking=lambda _fd, mode, _size: calls.append(mode))
+    monkeypatch.setattr(checklist_store, "fcntl", None)
+    monkeypatch.setattr(checklist_store, "msvcrt", fake)
+    with open(tmp_path / "x.lock", "a+b") as handle:
+        with checklist_store._exclusive(handle):
+            pass
+    assert calls == ["LK_LOCK", "LK_UNLCK"]
+
+
+def test_the_thread_lock_and_the_file_lock_share_one_wait(tmp_path, monkeypatch):
+    seen = []
+    real = checklist_store._exclusive
+
+    @contextlib.contextmanager
+    def watching(handle, wait=None):
+        seen.append(wait)
+        with real(handle, wait):
+            yield
+
+    monkeypatch.setattr(checklist_store, "_exclusive", watching)
+    store = ChecklistStore(tmp_path, clock=Clock())
+    holder = checklist_store._lock
+    import threading
+    import time as _time
+
+    threading.Timer(0.3, holder.release).start()
+    holder.acquire()
+    with store._locked(wait=1.0):
+        pass
+    assert seen and seen[0] is not None and seen[0] <= 0.75

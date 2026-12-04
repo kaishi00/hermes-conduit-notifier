@@ -1674,12 +1674,19 @@ def _text_parts(content: Any) -> list[str]:
     return []
 
 
+# How long _pre_llm_call goes on starting context steps. The session store's
+# reads can each wait on a busy writer (room_rules.READ_TIMEOUT), and Hermes
+# skips the whole hook at 30 s.
+HOOK_BUDGET_S = 10.0
+
+
 def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
     """Context for this turn: calls from Hermes the user declined or missed
     since the last turn of this chat (#449), where in Conduit the message
     was sent from (with the phone's state, when the user lets it go with
     each message), the voice persona hint, and which of the user's data
     Conduit shares here, to use before other routes."""
+    started = time.monotonic()
     session_id = _text(kwargs.get("session_id"))
     child = _is_child(session_id)
     if not forks.inside():
@@ -1729,39 +1736,65 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
     room_framing = _room_framing(session_id, kwargs.get("platform"), kwargs.get("user_message"))
     if room_framing:
         return {"context": room_framing}
-    notes = [
-        None if child else calls.outcome_note(session_id),
-        None if child else _turn_surface_note(kwargs.get("platform"), kwargs.get("user_message"), session_id),
-        _voice_persona_note(kwargs.get("conversation_history")),
+    steps = [
+        ("outcome", None if child else (lambda: calls.outcome_note(session_id))),
+        ("turn_surface", None if child else (lambda: _turn_surface_note(kwargs.get("platform"), kwargs.get("user_message"), session_id))),
+        ("voice", lambda: _voice_persona_note(kwargs.get("conversation_history"))),
         # Subagents can't use the shared data (each tool refuses them).
-        None if child else conduit_first.note(),
+        ("conduit_first", None if child else (lambda: conduit_first.note())),
         # The user's computers this profile may drive (pc_control_tool), while one is on.
-        None if child else _computer_note(),
+        ("computer", None if child else (lambda: _computer_note())),
         # A room's private chat is told which room it's about (room_chats).
-        None if child else _room_chat_note(session_id),
+        ("room_chat", None if child else (lambda: _room_chat_note(session_id))),
         # A room of only the owner's own Hermes runs as at home, which its turn is told (room_rules.OWN_FRAMING).
-        _own_room_note(session_id, kwargs.get("user_message")),
+        ("own_room", lambda: _own_room_note(session_id, kwargs.get("user_message"))),
         # What linked people answered this chat's asks since (link_ask_tool), once.
-        None if child else _link_answers_note(session_id),
+        ("link_answers", None if child else (lambda: _link_answers_note(session_id))),
         # A coordinator Bot Chat's open work (work_tool).
-        None if child else _work_digest(session_id),
+        ("work_digest", None if child else (lambda: _work_digest(session_id))),
         # Another chat's own questions that still wait on the user (work_tool).
-        None if child else _asked_note(session_id, turn_surface.turn_entry(session_id) == "spoken"),
+        ("asked", None if child else (lambda: _asked_note(session_id, turn_surface.turn_entry(session_id) == "spoken"))),
         # Reactions the user added to messages since (reactions), once.
-        None if child else reactions.note(session_id),
+        ("reactions", None if child else (lambda: reactions.note(session_id))),
         # Checklist cards the user ticked in Conduit since (checklist_store), once.
-        None if child else _checklist_note(session_id),
+        ("checklist", None if child else (lambda: _checklist_note(session_id))),
         # A card's tap button the user tapped, with their message about it (card_actions), once.
-        None if child else _tap_note(session_id, kwargs.get("user_message")),
+        ("tap", None if child else (lambda: _tap_note(session_id, kwargs.get("user_message")))),
         # Reviews this chat showed that still wait on a round or the user's marks (show_tool), by id.
-        None if child else _review_note(session_id),
+        ("review", None if child else (lambda: _review_note(session_id))),
         # When to draw a board instead of writing it out (show_tool).
-        None if child else _board_rule(kwargs.get("platform"), session_id),
+        ("board", None if child else (lambda: _board_rule(kwargs.get("platform"), session_id))),
         # A call watch's run on an older prompt: how to reach the report (call_watches).
-        None if child else _watch_run_note(session_id, kwargs.get("task_id")),
+        ("watch_run", None if child else (lambda: _watch_run_note(session_id, kwargs.get("task_id")))),
     ]
-    context = "\n\n".join(note for note in notes if note)
+    context = "\n\n".join(note for note in _run_notes(steps, started) if note)
     return {"context": context} if context else None
+
+
+# Notes that are only told on the turn they belong to, run before every step
+# that can wait on a store: a slow turn must not be the one to drop them (a
+# tap's note is heard only on the turn of its message, a call watch's run has
+# no later turn). They still sit where they did in the context.
+UNREPEATABLE_STEPS = ("tap", "watch_run")
+
+
+def _run_notes(steps: list[Any], started: float) -> list[str | None]:
+    """The notes of the steps, in their order. Those of UNREPEATABLE_STEPS run
+    first and always; the others start only while the hook is inside
+    HOOK_BUDGET_S from ``started``, since Hermes drops a hook that runs to 30 s.
+    A step left out ran nothing, so what it tells once is still there next turn."""
+    live = [step for step in steps if step[1] is not None]
+    notes: dict[str, str | None] = {}
+    skipped: list[str] = []
+    for name, step in sorted(live, key=lambda named: named[0] not in UNREPEATABLE_STEPS):
+        if name not in UNREPEATABLE_STEPS and time.monotonic() - started > HOOK_BUDGET_S:
+            skipped.append(name)
+            continue
+        notes[name] = step()
+    if skipped:
+        logger.warning("conduit_push: pre_llm_call took %.1f s, over %g s; skipped %s this turn",
+                       time.monotonic() - started, HOOK_BUDGET_S, ", ".join(skipped))
+    return [notes.get(name) for name, _ in live]
 
 
 def _computer_note() -> str | None:

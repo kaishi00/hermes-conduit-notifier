@@ -1168,6 +1168,125 @@ def test_a_voice_turn_after_a_missed_call_gets_both_notes(home, clock, monkeypat
     assert second == plugin.PERSONA_VOICE_NOTE
 
 
+def test_a_slow_step_skips_the_steps_after_it_and_the_hook_still_returns_what_came_before(home, clock, monkeypatch, caplog):
+    # Hermes drops a pre_llm_call that runs 30 s, and the turn waited for all
+    # of it (notifier#1280): past the hook's budget no step starts, the
+    # warning names what was left out, and a note told once that was left out
+    # is still there on the next turn.
+    monkeypatch.setattr(plugin, "HOOK_BUDGET_S", 0.05)
+    calls._store(home).record_outcome(CALL_ID, ["rt-1"], "missed", age_s=0)
+    slow = [True]
+    monkeypatch.setattr(plugin, "_voice_persona_note", lambda history: time.sleep(0.1) if slow[0] else None)
+    asked = []
+    monkeypatch.setattr(plugin, "_computer_note", lambda: asked.append("computer") or "computer line")
+    monkeypatch.setattr(plugin.reactions, "note", lambda session_id: asked.append("reactions") or "reactions line")
+
+    with caplog.at_level("WARNING"):
+        context = plugin._pre_llm_call(session_id="rt-1", turn_id="t1")["context"]
+
+    assert context.startswith("[Conduit: the phone call you placed just now went unanswered.")
+    assert "computer line" not in context and "reactions line" not in context
+    assert asked == []
+    assert "over 0.05 s; skipped conduit_first, computer," in caplog.text and "reactions" in caplog.text
+
+    slow[0] = False  # the next turn is not slow: what was left out comes now
+    second = plugin._pre_llm_call(session_id="rt-1", turn_id="t2")["context"]
+    assert second.endswith("computer line\n\nreactions line")
+    assert asked == ["computer", "reactions"]
+
+
+def test_a_tap_note_is_never_lost_to_a_slow_turn(home, clock, monkeypatch):
+    # A tap is heard only on the turn of its message, so a slow turn must not
+    # be the one that drops it (it ran after the reactions step, which can
+    # wait 20 s on Hermes' store).
+    import test_composed_cards as cards
+
+    monkeypatch.setattr(plugin, "get_hermes_home", lambda: home)
+    cards.card_actions.TapStore(home).save(
+        {"sessions": ["rt-1"], "card": cards.EMAIL, "action": "send",
+         "values": {"to": "mei@example.com", "subject": "Friday!", "body": "See you"}})
+    monkeypatch.setattr(plugin, "HOOK_BUDGET_S", 0.05)
+    monkeypatch.setattr(plugin, "_voice_persona_note", lambda history: time.sleep(0.1))
+    message = "Send · Email to Mei"
+
+    first = plugin._pre_llm_call(session_id="rt-1", turn_id="t1", user_message=message)["context"]
+    assert "tap send" in first
+    # Told once: the turn after hears nothing of it.
+    monkeypatch.setattr(plugin, "_voice_persona_note", lambda history: None)
+    assert plugin._pre_llm_call(session_id="rt-1", turn_id="t2", user_message=message) is None
+
+
+def test_a_held_hermes_write_lock_does_not_hold_the_hook_and_the_reactions_come_next_turn(home, clock, monkeypatch):
+    # Hermes' reaction stamp waits up to 20 s for the store's write lock and
+    # takes no shorter patience (notifier#1280). Held here until the test
+    # lets go: the hook returns without waiting, and the reactions it takes
+    # after that are in the next turn's note, not lost.
+    release = threading.Event()
+    reaction = [{"row_id": 1, "role": "assistant", "emoji": "❤️", "text": "Done."}]
+    reaction_left = list(reaction)
+
+    def held_take(session_id, **kwargs):
+        release.wait(10)
+        taken, reaction_left[:] = list(reaction_left), []  # Hermes stamps each one seen as it hands it over
+        return taken
+
+    monkeypatch.setattr(plugin.reactions, "take", held_take)
+    monkeypatch.setattr(plugin.reactions, "TAKE_WAIT_S", 0.05)
+    monkeypatch.setattr(plugin, "_computer_note", lambda: "computer line")
+    started = time.monotonic()
+    first = plugin._pre_llm_call(session_id="rt-1", turn_id="t1")["context"]
+    assert time.monotonic() - started < 1
+    assert first == "computer line"
+
+    release.set()
+    for _ in range(100):
+        if plugin.reactions._late.get("rt-1"):
+            break
+        time.sleep(0.02)
+    second = plugin._pre_llm_call(session_id="rt-1", turn_id="t2")["context"]
+    assert second == "computer line\n\n" + plugin.reactions.format_note(reaction)
+    assert plugin._pre_llm_call(session_id="rt-1", turn_id="t3")["context"] == "computer line"
+
+
+def test_a_checklist_lock_held_elsewhere_costs_the_hook_a_moment_and_the_tick_comes_next_turn(home, monkeypatch):
+    from conduit_push import checklist_store
+
+    monkeypatch.setattr(plugin, "get_hermes_home", lambda: home)
+    monkeypatch.setattr(checklist_store, "LOCK_WAIT_S", 0.1)
+    store = checklist_store.ChecklistStore(home)
+    store.save({"sessions": ["rt-1"], "key": "packing", "title": "Packing", "items": ["Hat", "Socks"], "ticked": ["Hat"]})
+    lock_path = store.path.with_name(f".{store.path.name}.lock")
+    with open(lock_path, "a+b") as other, checklist_store._exclusive(other):  # another process, as far as flock can tell
+        started = time.monotonic()
+        assert plugin._pre_llm_call(session_id="rt-1", conversation_history=[]) is None
+        assert time.monotonic() - started < 2
+    assert "Packing" in plugin._pre_llm_call(session_id="rt-1", conversation_history=[])["context"]
+    assert plugin._pre_llm_call(session_id="rt-1", conversation_history=[]) is None
+
+
+def test_a_tap_lock_held_elsewhere_gives_up_without_hearing_the_tap_and_the_next_try_hears_it(home, monkeypatch):
+    import test_composed_cards as cards
+    from conduit_push import checklist_store
+
+    monkeypatch.setattr(checklist_store, "LOCK_WAIT_S", 0.1)
+    monkeypatch.setattr(cards.card_actions, "LOCK_WAIT_S", 0.1)
+    store = cards.card_actions.TapStore(home)
+    store.save({"sessions": ["rt-1"], "card": cards.EMAIL, "action": "send",
+                "values": {"to": "mei@example.com", "subject": "Friday!", "body": "See you"}})
+    with open(store.path.with_name(f".{store.path.name}.lock"), "a+b") as other, checklist_store._exclusive(other):
+        started = time.monotonic()
+        with pytest.raises(TimeoutError):
+            store.note("rt-1", "Send · Email to Mei")
+        assert time.monotonic() - started < 2
+    assert "tap send" in store.note("rt-1", "Send · Email to Mei")  # not stamped heard by the failed try
+
+
+def test_every_step_runs_inside_the_hooks_budget(home, clock, monkeypatch):
+    monkeypatch.setattr(plugin, "_computer_note", lambda: "computer line")
+    monkeypatch.setattr(plugin.reactions, "note", lambda session_id: "reactions line")
+    assert plugin._pre_llm_call(session_id="rt-1", turn_id="t1")["context"].endswith("computer line\n\nreactions line")
+
+
 def test_a_subagent_turn_does_not_take_the_note(home, clock):
     calls._store(home).record_outcome(CALL_ID, ["child-1"], "missed", age_s=0)
     plugin._subagent_start(child_session_id="child-1")
