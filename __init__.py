@@ -16,7 +16,7 @@ from typing import Any, Iterator
 
 from hermes_constants import get_hermes_home
 
-from . import (pulse_asks, bot_chat_adopt, bot_chat_desktop, browser_look, call_tool, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, cron_bot_chat, cron_recovery_scope, cron_runs,
+from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, call_tool, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, cron_bot_chat, cron_recovery_scope, cron_runs,
                desktop_selected, forks, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notify_tool, pc_control_tool, phone_tool, present_tool, profile_copies, pulse,
                quiet_turns, reactions, reply_sources, reply_speed, review_notices,
@@ -334,6 +334,11 @@ def _point_profiles_here() -> None:
 
 
 def _pre_tool_call(**kwargs: Any) -> dict[str, str] | None:
+    # Fence native parent attempts before any guard can return. Never use the
+    # execute_code fallback below as authority for progress suppression.
+    if not _is_child(kwargs.get("session_id")):
+        _quietly_progress(lambda: explicit_progress.readiness.tool_attempt(get_hermes_home(), kwargs.get("session_id"),
+                 kwargs.get("turn_id"), kwargs.get("task_id"), kwargs.get("tool_call_id"), kwargs.get("tool_name")))
     # A tool an execute_code script calls comes with no session id, only the
     # execute_code call's task: every rule below reads it as that call's chat
     # and turn (notifier#784).
@@ -463,6 +468,10 @@ def _work_tool_block(kwargs: dict[str, Any]) -> dict[str, str] | None:
 
 
 def _post_tool_call(**kwargs: Any) -> None:
+    if not _is_child(kwargs.get("session_id")):
+        _quietly_progress(lambda: explicit_progress.readiness.progress_result(get_hermes_home(), kwargs.get("session_id"),
+                  kwargs.get("turn_id"), kwargs.get("task_id"), kwargs.get("tool_call_id"), kwargs.get("tool_name"),
+                  kwargs.get("args"), kwargs.get("result"), kwargs.get("status")))
     session_id, turn_id = work_tool.code_chat(kwargs.get("session_id"), kwargs.get("turn_id"), kwargs.get("task_id"))
     if session_id != kwargs.get("session_id") or turn_id != kwargs.get("turn_id"):
         kwargs = {**kwargs, "session_id": session_id, "turn_id": turn_id}  # as _pre_tool_call reads it
@@ -742,7 +751,8 @@ def _post_llm_call(**kwargs: Any) -> None:
              or (pulse_turn and not pulse.pushes(session_id, kwargs.get("turn_id"), response))
              or _member_room_turn(session_id) or _lead_routing(kwargs.get("turn_id"))
              or _waits_only_turn(kwargs.get("turn_id"))
-             or (automation and not headline))
+             or (automation and not headline)
+             or (not headline and _progress_quiet(session_id, kwargs.get("turn_id"))))
     # Conduit for desktop notifies from the gateway's own events: it reads
     # this decision, so a reply the phone hears nothing about stays quiet
     # there too (quiet_turns.py).
@@ -827,6 +837,16 @@ def _post_llm_call(**kwargs: Any) -> None:
         _cancel(old_timer)
         with _in_home(old_home):
             _finish_ready(old_session, old_ready, old_send)
+
+
+def _progress_quiet(session_id: str, turn_id: Any) -> bool:
+    try:
+        home = get_hermes_home()
+        return explicit_progress.readiness.quiet(home, session_id, turn_id)
+    except Exception:  # unknown eligibility metadata keeps normal notifications
+        explicit_progress.readiness.clear()
+        logger.debug("conduit_push: readiness lookup failed", exc_info=True)
+        return False
 
 
 def _work_turn_ended(session_id: str, response: Any) -> bool:
@@ -1011,6 +1031,7 @@ def _unload() -> None:
         _cancel(timer)
     for _token, timer, _home in unnamed:
         _cancel(timer)
+    explicit_progress.readiness.clear()
     calls.stop()
     pulse.stop()
     work_tool.stop()
@@ -1257,6 +1278,7 @@ def _on_session_end(**kwargs: Any) -> None:
     # that doesn't say counts it failed, as before.
     answered = (not kwargs.get("interrupted") and kwargs.get("failed") is not True
                 and (kwargs.get("completed") or kwargs.get("failed") is False))
+    _quietly_progress(lambda: explicit_progress.readiness.ended(get_hermes_home(), session_id, kwargs.get("turn_id")))
     # A room turn's owner's answers are heard when it answered; a failed or stopped one, or one Hermes doesn't say
     # (its held reply is dropped too), is framed with them again.
     _quietly(room_asks.ended, lambda: PresentStore(get_hermes_home()), session_id, answered)
@@ -1536,6 +1558,15 @@ def _work_place(session_id: Any, turn_id: Any) -> str:
         return ""
 
 
+def _quietly_progress(function: Any) -> None:
+    """Optional metadata must not break hooks or leave stale model opt-outs."""
+    try:
+        function()
+    except Exception:
+        explicit_progress.readiness.clear()
+        logger.debug("conduit_push: readiness bookkeeping failed open", exc_info=True)
+
+
 def _quietly(function: Any, *args: Any) -> None:
     """Lock Screen progress is an extra: it must never break a hook."""
     try:
@@ -1699,6 +1730,7 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         _quietly(pulse.note_started, session_id, kwargs.get("turn_id"))
     pulse_note = None if child else _pulse_note(session_id, kwargs.get("turn_id"), kwargs.get("user_message"))
     if not child and not forks.inside():
+        _quietly_progress(lambda: explicit_progress.readiness.started(get_hermes_home(), session_id, kwargs.get("turn_id")))
         _note_turn_starting(session_id)
     if pulse_note:
         # Pulse's own turn: no Lock Screen progress, and only its note.
@@ -1766,6 +1798,7 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         ("board", None if child else (lambda: _board_rule(kwargs.get("platform"), session_id))),
         # A call watch's run on an older prompt: how to reach the report (call_watches).
         ("watch_run", None if child else (lambda: _watch_run_note(session_id, kwargs.get("task_id")))),
+        ("progress", None if child or forks.inside() else (lambda: notify_tool.progress_note())),
     ]
     context = "\n\n".join(note for note in _run_notes(steps, started) if note)
     return {"context": context} if context else None

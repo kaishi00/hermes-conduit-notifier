@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.229.0 (2026-12-04)
+
+### New and improved
+
+- Fewer "Response ready" notifications for in-between updates: when Hermes ends a turn with only a routine progress update while it keeps working, it can mark that turn progress-only and no notification is sent. The update still shows in the chat. Answers, questions, approvals and failures notify as before, and when Hermes doesn't mark a turn, it notifies as it does today.
+
 ## 0.228.3 (2026-12-04)
 
 ### Fixes
