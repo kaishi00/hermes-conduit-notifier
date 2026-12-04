@@ -50,6 +50,9 @@ KEEP_S = 90 * 24 * 3600
 DEFAULT_KEY = "checklist"
 
 _lock = threading.Lock()
+# How long a turn's note waits for this store's lock: a holder is a save of a
+# few milliseconds, so a longer wait is a stuck one, and the hook mustn't wait on it (#1280).
+LOCK_WAIT_S = 2.0
 
 
 class ChecklistError(ValueError):
@@ -115,13 +118,16 @@ class ChecklistStore:
         return {"lists": lists}
 
     @contextmanager
-    def _locked(self) -> Iterator[dict[str, Any]]:
+    def _locked(self, wait: float | None = None) -> Iterator[dict[str, Any]]:
         """Load, let the caller change, then save, under a lock file: the
         dashboard saves ticks while the agent marks them heard, in another
-        process."""
+        process. ``wait`` gives up with TimeoutError after that many seconds
+        (None waits as long as it takes)."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         lock_path = self.path.with_name(f".{self.path.name}.lock")
-        with _lock, open(lock_path, "a+b") as handle, _exclusive(handle):
+        started = time.monotonic()
+        # One bound for both locks: the second gets what the first left.
+        with _held(_lock, wait), open(lock_path, "a+b") as handle, _exclusive(handle, _left(wait, started)):
             try:
                 os.chmod(lock_path, 0o600)
             except OSError:
@@ -217,7 +223,7 @@ class ChecklistStore:
         # Always under the lock, so a first save still writing is waited for.
         if not session:
             return None
-        with self._locked() as state:
+        with self._locked(wait=LOCK_WAIT_S) as state:
             changed = [entry for entry in state["lists"] if entry["session"] == session and not entry["heard"]]
             # One write is kept under each of the chat's ids: heard under
             # one, it's heard under them all.
@@ -263,24 +269,63 @@ def _sync_directory(path: Path) -> None:
 
 
 @contextmanager
-def _exclusive(handle: Any) -> Iterator[None]:
+def _held(lock: threading.Lock, wait: float | None) -> Iterator[None]:
+    if not lock.acquire(timeout=-1 if wait is None else wait):
+        raise TimeoutError("lock busy")
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def _left(wait: float | None, started: float) -> float | None:
+    """What is left of ``wait`` seconds since ``started`` (None stays None)."""
+    return None if wait is None else max(0.0, wait - (time.monotonic() - started))
+
+
+@contextmanager
+def _exclusive(handle: Any, wait: float | None = None) -> Iterator[None]:
     # The same locking as present_store: flock where there is one, a
-    # first-byte lock on Windows.
+    # first-byte lock on Windows. ``wait`` bounds the wait for either.
     if fcntl is not None:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        if wait is None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        else:
+            deadline = time.monotonic() + wait
+            while True:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("lock busy") from None
+                    time.sleep(0.02)
         try:
             yield
         finally:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
     elif msvcrt is not None:
         handle.seek(0)
-        for attempt in range(6):
-            try:
-                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-                break
-            except OSError:
-                if attempt == 5:
-                    raise
+        if wait is None:
+            for attempt in range(6):
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError:
+                    if attempt == 5:
+                        raise
+        else:
+            # LK_LOCK itself waits up to 10 s a try; LK_NBLCK fails at once, so
+            # the bound is ours.
+            deadline = time.monotonic() + wait
+            while True:
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("lock busy") from None
+                    time.sleep(0.02)
         try:
             yield
         finally:

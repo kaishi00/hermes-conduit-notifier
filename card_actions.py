@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from . import card_schema, review_store
-from .checklist_store import _exclusive, _sync_directory
+from .checklist_store import LOCK_WAIT_S, _exclusive, _held, _left, _sync_directory
 
 logger = logging.getLogger("hermes.plugins.conduit_push")
 
@@ -236,12 +236,14 @@ class TapStore:
         return {"taps": kept}
 
     @contextmanager
-    def _locked(self) -> Iterator[dict[str, Any]]:
+    def _locked(self, wait: float | None = None) -> Iterator[dict[str, Any]]:
         """Load, let the caller change, then save, under a lock file: the
-        dashboard saves taps while the agent hears them, in another process."""
+        dashboard saves taps while the agent hears them, in another process.
+        ``wait`` gives up with TimeoutError after that many seconds."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         lock_path = self.path.with_name(f".{self.path.name}.lock")
-        with _lock, open(lock_path, "a+b") as handle, _exclusive(handle):
+        started = time.monotonic()
+        with _held(_lock, wait), open(lock_path, "a+b") as handle, _exclusive(handle, _left(wait, started)):
             try:
                 os.chmod(lock_path, 0o600)
             except OSError:
@@ -402,7 +404,7 @@ class TapStore:
             # A turn with no message of the user's (a cron or workstream turn)
             # leaves the taps for the message about them.
             return None
-        with self._locked() as state:
+        with self._locked(wait=LOCK_WAIT_S) as state:
             taps = [tap for tap in state["taps"] if tap["session"] == session and not tap["heard"]
                     and said.startswith(tap["label"])]
             if taps:

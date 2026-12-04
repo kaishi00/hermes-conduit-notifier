@@ -78,19 +78,36 @@ DEFAULT_WORKSTREAM_APPROVALS = "chats"
 # What Edit Bot > Work's Workstream Model keeps; Hermes' session.create takes the same names.
 WORKSTREAM_MODEL_KEYS = ("model", "provider", "reasoning_effort")
 WORKSTREAM_MODEL_MAX_CHARS = 200
+# Hermes' levels and "none" for off, as work_models.REASONING has them (work_store
+# loads on its own too, outside the package, so it keeps its own copy).
+REASONING = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 
 
 def model_pick_ok(picked: Any) -> bool:
     """A Workstream Model pick both the settings route and the CLI keep: a
-    dict of WORKSTREAM_MODEL_KEYS with a model, each value one short line."""
+    dict of WORKSTREAM_MODEL_KEYS with a model, or with only a reasoning
+    level (the Bot Chat's model at a level of its own; Hermes' session.create
+    takes the level alone), each value one short line."""
     if not isinstance(picked, dict) or set(picked) - set(WORKSTREAM_MODEL_KEYS):
         return False
-    if not isinstance(picked.get("model"), str) or not picked["model"].strip():
+    if not _filled(picked.get("model")) and (_filled(picked.get("provider")) or not _filled(picked.get("reasoning_effort"))):
+        return False
+    effort = picked.get("reasoning_effort")
+    if _filled(effort) and effort.strip().lower() not in REASONING:
         return False
     return all(value is None or (isinstance(value, str) and len(value) <= WORKSTREAM_MODEL_MAX_CHARS
                                  and value.isprintable())
                for value in picked.values())
 MAX_RUNNING_LIMIT = 6
+
+
+def _filled(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _model_kept(value: Any) -> bool:
+    """A kept Workstream Model: a model, or a reasoning level on the Bot Chat's."""
+    return isinstance(value, dict) and (_filled(value.get("model")) or _filled(value.get("reasoning_effort")))
 
 KINDS = ("workstream", "ask_out", "ask_in")
 # "needs_you": waiting on an approval or a question from the user;
@@ -395,24 +412,29 @@ class Store:
 
     def workstream_model(self) -> dict:
         """The model new workstreams start on (``model``, and ``provider``
-        and ``reasoning_effort`` when picked), or {} for the bot's own, the
-        one its Bot Chat uses."""
+        and ``reasoning_effort`` when picked), ``reasoning_effort`` alone for
+        the Bot Chat's model at that level, or {} for the bot's own, the one
+        its Bot Chat uses."""
         try:
             value = json.loads(self.get_meta("workstream_model", "") or "{}")
         except ValueError:
             return {}
-        if not isinstance(value, dict) or not isinstance(value.get("model"), str) or not value["model"].strip():
+        if not _model_kept(value):
             return {}
         return {key: value[key].strip() for key in WORKSTREAM_MODEL_KEYS
                 if isinstance(value.get(key), str) and value[key].strip()}
 
     def set_workstream_model(self, value: Optional[dict]) -> None:
-        """``value`` with a ``model`` (model_pick_ok), or None for the bot's own."""
+        """``value`` with a ``model`` or a ``reasoning_effort`` (model_pick_ok),
+        or None for the bot's own."""
         if value is not None and not model_pick_ok(value):
-            raise ValueError("workstream_model needs a model, each value one short line")
+            raise ValueError("workstream_model needs a model or a reasoning level, each value one short line")
         kept = {key: str(value[key]).strip() for key in WORKSTREAM_MODEL_KEYS
                 if isinstance(value, dict) and isinstance(value.get(key), str) and value[key].strip()}
-        self.set_meta("workstream_model", json.dumps(kept if kept.get("model") else {}))
+        if kept.get("reasoning_effort"):
+            # Kept as Hermes spells its levels, whatever case it came in.
+            kept["reasoning_effort"] = kept["reasoning_effort"].lower()
+        self.set_meta("workstream_model", json.dumps(kept if _model_kept(kept) else {}))
 
     # Work
 

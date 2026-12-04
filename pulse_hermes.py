@@ -428,6 +428,25 @@ def chain_ids(home: Path, chat_id: str) -> set[str]:
     return {row["id"] for row in rows} | {chat_id}
 
 
+def chat_places(home: Path, ids: Iterable[str]) -> dict[str, tuple[str, float]]:
+    """Where each chat in ``ids`` runs and when it last moved: its source
+    (Hermes' platform name, "" for the app's own) and the latest activity
+    through its compression chain, for Do it to tell a messaging chat or a
+    stale one from a good place to act (issue 3827)."""
+    wanted = sorted({chat for chat in ids if chat})
+    if not wanted:
+        return {}
+    rows = _run(home, (
+        "WITH RECURSIVE chain(start, id) AS (SELECT id, id FROM sessions WHERE id IN (SELECT value FROM json_each(?)) "
+        "UNION SELECT c.start, s.id FROM sessions s JOIN chain c ON s.parent_session_id = c.id "
+        "WHERE COALESCE(s.source, '') != 'tool') "
+        "SELECT c.start, (SELECT COALESCE(source, '') FROM sessions WHERE id = c.start) AS source, "
+        "MAX(MAX(COALESCE(s.last_activity_at, 0), COALESCE(s.started_at, 0), "
+        "COALESCE((SELECT MAX(m.timestamp) FROM messages m WHERE m.session_id = s.id), 0))) AS moved "
+        "FROM chain c JOIN sessions s ON s.id = c.id GROUP BY c.start"), (json.dumps(wanted),))
+    return {row["start"]: ((row["source"] or "").lower(), float(row["moved"] or 0)) for row in rows}
+
+
 def chat_titles(home: Path, ids: Iterable[str]) -> dict[str, str]:
     """Titles of the chats in ``ids``."""
     wanted = sorted({chat for chat in ids if chat})

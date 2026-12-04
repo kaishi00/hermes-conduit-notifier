@@ -22,6 +22,7 @@ from __future__ import annotations
 import importlib
 import json
 import logging
+import threading
 from typing import Any, Callable, Optional
 
 from hermes_constants import get_hermes_home
@@ -96,18 +97,72 @@ def format_note(pending: Any) -> Optional[str]:
     return "\n".join([NOTE_HEAD, *lines])
 
 
-def take(session_id: str, *, opener: Callable[..., Any] = hermes_store.open_store) -> list:
+def take(session_id: str, *, opener: Callable[..., Any] = hermes_store.open_store, home: Any = None) -> list:
     """The user's reactions in ``session_id`` not announced yet, now stamped seen."""
     if not session_id or not hermes_store.can("take_unseen_reactions"):
         return []
-    with opener(get_hermes_home()) as db:
+    with opener(home if home is not None else get_hermes_home()) as db:
         return list(db.take_unseen_reactions(session_id, author="user") or ())
 
 
-def note(session_id: str, *, opener: Callable[..., Any] = hermes_store.open_store) -> Optional[str]:
-    """This turn's reactions note, or None. Never raises: a hook never breaks the turn."""
+# Hermes stamps a reaction seen in a write that waits up to 20 s for the store's
+# write lock (its _WRITE_PATIENCE_S), and takes no shorter patience from a
+# caller. The hook can't wait that long (Hermes drops its result at 30 s), so
+# the write runs on its own thread, the hook waits TAKE_WAIT_S for it, and what
+# it takes after that is kept here for the chat's next turn.
+TAKE_WAIT_S = 2.0
+
+_guard = threading.Lock()
+_taking: dict[str, threading.Event] = {}
+_late: dict[str, list] = {}
+# Late reactions of chats that never turn again are dropped, oldest chat first,
+# past this many chats.
+MAX_LATE_CHATS = 256
+
+
+def _take_in_background(session_id: str, opener: Callable[..., Any], home: Any, done: threading.Event) -> None:
     try:
-        return format_note(take(session_id, opener=opener))
+        taken = take(session_id, opener=opener, home=home)
+    except Exception:  # noqa: BLE001 — the reactions wait for the next turn
+        logger.debug("conduit_push: couldn't read the chat's reactions", exc_info=True)
+        taken = []
+    with _guard:
+        _taking.pop(session_id, None)
+        if taken:
+            _late[session_id] = _late.pop(session_id, []) + taken
+            while len(_late) > MAX_LATE_CHATS:
+                lost = _late.pop(next(iter(_late)))
+                logger.info("conduit_push: dropped %d late reaction(s) of the chat that has gone longest without a turn (%d chats kept)",
+                            len(lost), MAX_LATE_CHATS)
+        done.set()
+
+
+def note(session_id: str, *, opener: Callable[..., Any] = hermes_store.open_store,
+         wait: float | None = None) -> Optional[str]:
+    """This turn's reactions note, or None. Never raises: a hook never breaks the
+    turn. A write that takes longer than ``wait`` seconds is not waited for; the
+    reactions it stamps seen come with the next turn's note."""
+    try:
+        if not session_id:
+            return None
+        with _guard:
+            done = _taking.get(session_id)
+            if done is None:
+                done = _taking[session_id] = threading.Event()
+                try:
+                    threading.Thread(target=_take_in_background, args=(session_id, opener, get_hermes_home(), done),
+                                     name="conduit-reactions", daemon=True).start()
+                except BaseException:
+                    # No thread will ever set this event: a stale one would stop the chat's
+                    # reactions for good.
+                    _taking.pop(session_id, None)
+                    raise
+        wait = TAKE_WAIT_S if wait is None else wait
+        if not done.wait(wait):
+            logger.warning("conduit_push: Hermes' store didn't answer for %.0f s; this chat's reactions come with its next turn", wait)
+        with _guard:
+            pending = _late.pop(session_id, [])
+        return format_note(pending)
     except Exception:  # noqa: BLE001 — the reactions wait for the next turn
         logger.debug("conduit_push: couldn't read the chat's reactions", exc_info=True)
         return None

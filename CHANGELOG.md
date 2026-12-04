@@ -13,10 +13,52 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.226.6 (2026-12-03)
+## 0.229.1 (2026-12-04)
 
 ### New and improved
 - Voice memory clients can ask for a short lookup deadline and a complete UTF-8 byte budget. Providers with bounded voice recall can return whole source facts that fit; larger legacy answers are omitted whole rather than cut before a condition or negation. Existing memory calls keep their earlier behavior.
+
+## 0.229.0 (2026-12-04)
+
+### New and improved
+
+- Edit Bot > Work's Workstream Model can keep "Same as Bot Chat" and still set a reasoning level of its own: new workstreams run on the Bot Chat's model at that level.
+
+## 0.228.3 (2026-12-04)
+
+### Fixes
+
+- A reply no longer waits up to half a minute on Conduit's notes for the turn when Hermes' store is busy. Reactions are read in the background and come with the next turn if they are slow, checklist and card tap notes give up after 2 seconds (on Windows hosts too, where a busy checklist or tap file used to hold a reply for up to a minute), and after 10 seconds the remaining notes are left for the next turn. Card taps and call watch notes are read first, so a slow turn doesn't lose them.
+
+## 0.228.2 (2026-12-04)
+
+### Fixes
+
+- In a Local Live call with a fast model, a reply that breaks off halfway is no longer passed off as finished, a job the model already started is never started again by Hermes, and a tool call cut off mid-way never runs.
+
+## 0.228.1 (2026-12-03)
+
+### Fixes
+
+- Linked Rooms no longer keeps retrying a mailbox that has stopped answering just to delete senders it was already past the hold for. When a pass can't finish because the mailbox is out of reach or keeps refusing (too busy, an error on its side, a clock that is off), the expired ones are dropped and logged, so the repeating "couldn't finish reading the mailbox" warning ends. A mailbox that answers still gets its delete.
+
+## 0.228.0 (2026-12-03)
+
+### New and improved
+
+- Pulse's Do it no longer drops you into a messaging chat (iMessage, Telegram and the like) or a chat that's been quiet for three days: it opens a new chat for the card instead, and a long press on Do it can still pick the chat it came from. Pulse still marks the card done when it gets done, in the new chat or the old one.
+
+## 0.227.0 (2026-12-03)
+
+### New and improved
+
+- Add things to Pulse yourself: say "@pulse bring this up Friday" (or "Pulse, remind me tomorrow to call Sam") in any chat, or tap + on the Pulse screen, and Pulse brings it up as a reminder at that time, unless it's done by then.
+
+## 0.226.6 (2026-12-03)
+
+### Fixes
+
+- On Hermes v0.23.5 and earlier, a bot's Tools switches show every toolset it has, not only the ones its saved list names.
 
 ## 0.226.5 (2026-12-03)
 

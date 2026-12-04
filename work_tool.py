@@ -1542,7 +1542,9 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
     item = None
     # "Same as bot chat" (no Workstream Model): the Bot Chat's own pick when it has one; without it,
     # session.create alone starts the workstream on the profile's model.default instead.
-    chat_model = {} if picked or store.workstream_model() else work_models.bot_chat(
+    # A Workstream Model of only a reasoning level runs the Bot Chat's model at that level.
+    default = store.workstream_model()
+    chat_model = {} if picked or default.get("model") else work_models.bot_chat(
         home, work_broker.profile_of(home), coordinator)
 
     def created(session_id: str) -> None:
@@ -1556,7 +1558,7 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
         store.update(work.ref, host=_host_stamp())
         started = broker.start(title=work.title, prompt=prompt, idempotency_key=work.idempotency_key, cwd=cwd,
                                created=created, yolo=_yolo(home, store, work.ref),
-                               model=picked or store.workstream_model() or chat_model)
+                               model=picked or {**chat_model, **default})
     except Exception as error:  # noqa: BLE001 — the row never holds a slot it isn't using
         if item is not None:
             store.outbox_done(item, "refused")
@@ -1569,17 +1571,19 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
         if not isinstance(error, work_broker.BrokerError):
             logger.warning("conduit_push: starting a workstream failed", exc_info=True)
         note = f"Hermes couldn't start it: {reason}"
-        default = store.workstream_model()
         if picked:
             note += (f" It was to run on {work_models.label(picked)}, the model you named for it; start it "
                      "without model to run it on the Workstream Model.")
-        elif default:
+        elif default.get("model"):
             # The user's pick may be the cause: say where it's changed.
             note += (f" New workstreams are set to run on {default['model']}, which the user picked in Edit "
                      "Bot > Work; if Hermes can't run that model, they can change it there.")
         elif chat_model:
             note += (f" It was to run on {chat_model['model']}, the model the Bot Chat is on (Workstream Model: "
                      "Same as bot chat); the user can pick another in Edit Bot > Work.")
+        elif default.get("reasoning_effort"):
+            note += (f" New workstreams are set to {default['reasoning_effort']} reasoning, which the user picked in "
+                     "Edit Bot > Work; if this model can't take that level, they can change it there.")
         return {"ok": False, "ref": work.ref, "error": "hermes", "note": note}
     # The session runs from here on, so a write that fails now never marks it
     # failed: its row already has the id (`created` stored it inside the
@@ -5668,7 +5672,8 @@ def app_settings(home: Path) -> dict:
     ``after_restart`` (continue or ask), ``workstream_approvals`` (chats,
     ask or off), the bot's own approval mode in Hermes (``chat_approvals``),
     ``workstream_model``, the model new workstreams start on (None: the
-    bot's own), and ``unavailable``, why workstreams can't run on this
+    bot's own; only ``reasoning_effort``: the bot's model at that level),
+    and ``unavailable``, why workstreams can't run on this
     Hermes, or ''."""
     home = Path(home)
     store = work_store.Store(home)
@@ -5712,8 +5717,9 @@ def app_set_settings(home: Path, body: Optional[dict]) -> dict:
     picked = body.get("workstream_model")
     if "workstream_model" in body and picked is not None and not _model_pick_ok(picked):
         return {"ok": False, "error": "invalid",
-                "note": ("workstream_model is null (the bot's own) or {\"model\", \"provider\"?, "
-                         "\"reasoning_effort\"?}, each a line of up to "
+                "note": ("workstream_model is null (the bot's own), {\"model\", \"provider\"?, "
+                         "\"reasoning_effort\"?} or {\"reasoning_effort\"} (the bot's model at that level; "
+                         "one of " + ", ".join(work_models.REASONING) + "), each a line of up to "
                          f"{work_store.WORKSTREAM_MODEL_MAX_CHARS} characters.")}
     store = work_store.Store(home)
     if "policy" in body:
@@ -6491,8 +6497,10 @@ def _settings_line(home: Path, store: work_store.Store) -> str:
     restart = ("continue" if store.after_restart() == "continue"
                else "wait for the user")
     picked = store.workstream_model()
-    model = (f"new workstreams run on {picked['model']}" if picked
+    model = (f"new workstreams run on {picked['model']}" if picked.get("model")
              else "workstreams run on this bot's own model")
+    if picked.get("reasoning_effort"):
+        model += f" at {picked['reasoning_effort']} reasoning"
     model += " (work_start's model takes another for one workstream only when their own words name it)"
     together = {"ask": "you ask them before you start, stop or redirect work on your own",
                 "auto": "you keep the workstreams in step on your own",
