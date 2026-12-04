@@ -173,3 +173,19 @@ def test_one_bounded_entry_per_home_session_and_atomic_consume(tmp_path):
         assert not state.quiet(tmp_path, 'current', 'turn')
     state.clear()
     assert not state._sessions
+
+
+def test_sessionless_call_takes_back_only_its_own_chats_mark(tmp_path):
+    state = plugin.explicit_progress.ProgressIntent(limit=4)
+    args = {'progress_only':True}
+    result = {'ok':True, 'progress_requested':True}
+    for session in ('a', 'b'):
+        state.tool_attempt(tmp_path, session, 'turn', 'task', 'call', 'conduit_notify')
+        assert state.progress_result(tmp_path, session, 'turn', 'task', 'call', 'conduit_notify', args, result, 'ok')
+    # chat b's execute_code script calls a tool: only b's mark goes.
+    state.tool_attempt(tmp_path, None, None, 'code-task', 'inner', 'terminal', 'b')
+    assert state.quiet(tmp_path, 'a', 'turn')
+    assert not state.quiet(tmp_path, 'b', 'turn')
+    # an owner nobody knows still clears every mark.
+    state.tool_attempt(tmp_path, None, None, 'code-task', 'inner', 'terminal')
+    assert not state._sessions

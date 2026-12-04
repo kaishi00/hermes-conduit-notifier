@@ -46,9 +46,16 @@ class ProgressIntent:
                 self._put(key, _Intent(turn))
 
     def tool_attempt(self, home: Any, session: Any, turn: Any, task: Any,
-                     call: Any, tool: Any) -> None:
+                     call: Any, tool: Any, owner: Any = None) -> None:
         if not _identified(session):
-            self.clear()
+            # A call with no session id (a tool an execute_code script runs)
+            # takes back only the chat it's known to be from; other chats keep
+            # their marks. An owner nobody knows clears them all.
+            if _identified(owner):
+                with self._lock:
+                    self._sessions.pop((str(home), owner), None)
+            else:
+                self.clear()
             return
         key = (str(home), session)
         with self._lock:

@@ -337,8 +337,11 @@ def _pre_tool_call(**kwargs: Any) -> dict[str, str] | None:
     # Fence native parent attempts before any guard can return. Never use the
     # execute_code fallback below as authority for progress suppression.
     if not _is_child(kwargs.get("session_id")):
+        # The chat an execute_code script's call is from, which it can only
+        # take a mark back from (never set one).
+        owner = work_tool.code_chat(kwargs.get("session_id"), kwargs.get("turn_id"), kwargs.get("task_id"))[0]
         _quietly_progress(lambda: explicit_progress.readiness.tool_attempt(get_hermes_home(), kwargs.get("session_id"),
-                 kwargs.get("turn_id"), kwargs.get("task_id"), kwargs.get("tool_call_id"), kwargs.get("tool_name")))
+                 kwargs.get("turn_id"), kwargs.get("task_id"), kwargs.get("tool_call_id"), kwargs.get("tool_name"), owner))
     # A tool an execute_code script calls comes with no session id, only the
     # execute_code call's task: every rule below reads it as that call's chat
     # and turn (notifier#784).
