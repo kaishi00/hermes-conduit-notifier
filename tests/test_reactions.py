@@ -193,3 +193,33 @@ def test_every_chat_turn_gets_the_note_but_never_a_room_or_a_subagent():
 def test_an_entry_of_no_known_role_is_named_by_no_one():
     assert reactions.format_note([{"emoji": "❤️", "text": "hi"}]).endswith('- ❤️ on a message: "hi"')
     assert reactions.format_note([{"emoji": "❤️"}]).endswith("- ❤️ on an earlier message")
+
+
+def test_a_thread_that_cannot_start_does_not_stop_the_chats_reactions(monkeypatch):
+    import threading
+
+    monkeypatch.setattr(reactions.hermes_store, "can", lambda method: True)
+    real = threading.Thread
+
+    class Broken(real):
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(reactions.threading, "Thread", Broken)
+    assert reactions.note("nostart", opener=_opener(_Store([])), wait=0.05) is None
+    assert "nostart" not in reactions._taking
+    monkeypatch.setattr(reactions.threading, "Thread", real)
+    store = _Store([{"row_id": 4, "role": "assistant", "emoji": "❤️", "text": "Done."}])
+    note = reactions.note("nostart", opener=_opener(store), wait=2)
+    assert note and note.startswith(reactions.NOTE_HEAD)
+
+
+def test_late_reactions_are_kept_for_a_bounded_number_of_chats(monkeypatch):
+    monkeypatch.setattr(reactions.hermes_store, "can", lambda method: True)
+    monkeypatch.setattr(reactions, "MAX_LATE_CHATS", 3)
+    monkeypatch.setattr(reactions, "_late", {})
+    for number in range(5):
+        store = _Store([{"row_id": number, "role": "assistant", "emoji": "❤️", "text": f"m{number}"}])
+        done = reactions.threading.Event()
+        reactions._take_in_background(f"chat{number}", _opener(store), None, done)
+    assert list(reactions._late) == ["chat2", "chat3", "chat4"]

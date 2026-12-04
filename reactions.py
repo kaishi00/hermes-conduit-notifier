@@ -115,6 +115,9 @@ TAKE_WAIT_S = 2.0
 _guard = threading.Lock()
 _taking: dict[str, threading.Event] = {}
 _late: dict[str, list] = {}
+# Late reactions of chats that never turn again are dropped, oldest chat first,
+# past this many chats.
+MAX_LATE_CHATS = 256
 
 
 def _take_in_background(session_id: str, opener: Callable[..., Any], home: Any, done: threading.Event) -> None:
@@ -126,7 +129,11 @@ def _take_in_background(session_id: str, opener: Callable[..., Any], home: Any, 
     with _guard:
         _taking.pop(session_id, None)
         if taken:
-            _late.setdefault(session_id, []).extend(taken)
+            _late[session_id] = _late.pop(session_id, []) + taken
+            while len(_late) > MAX_LATE_CHATS:
+                lost = _late.pop(next(iter(_late)))
+                logger.info("conduit_push: dropped %d late reaction(s) of the chat that has gone longest without a turn (%d chats kept)",
+                            len(lost), MAX_LATE_CHATS)
         done.set()
 
 
@@ -142,8 +149,14 @@ def note(session_id: str, *, opener: Callable[..., Any] = hermes_store.open_stor
             done = _taking.get(session_id)
             if done is None:
                 done = _taking[session_id] = threading.Event()
-                threading.Thread(target=_take_in_background, args=(session_id, opener, get_hermes_home(), done),
-                                 name="conduit-reactions", daemon=True).start()
+                try:
+                    threading.Thread(target=_take_in_background, args=(session_id, opener, get_hermes_home(), done),
+                                     name="conduit-reactions", daemon=True).start()
+                except BaseException:
+                    # No thread will ever set this event: a stale one would stop the chat's
+                    # reactions for good.
+                    _taking.pop(session_id, None)
+                    raise
         wait = TAKE_WAIT_S if wait is None else wait
         if not done.wait(wait):
             logger.warning("conduit_push: Hermes' store didn't answer for %.0f s; this chat's reactions come with its next turn", wait)

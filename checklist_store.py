@@ -125,7 +125,9 @@ class ChecklistStore:
         (None waits as long as it takes)."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         lock_path = self.path.with_name(f".{self.path.name}.lock")
-        with _held(_lock, wait), open(lock_path, "a+b") as handle, _exclusive(handle, wait):
+        started = time.monotonic()
+        # One bound for both locks: the second gets what the first left.
+        with _held(_lock, wait), open(lock_path, "a+b") as handle, _exclusive(handle, _left(wait, started)):
             try:
                 os.chmod(lock_path, 0o600)
             except OSError:
@@ -276,10 +278,15 @@ def _held(lock: threading.Lock, wait: float | None) -> Iterator[None]:
         lock.release()
 
 
+def _left(wait: float | None, started: float) -> float | None:
+    """What is left of ``wait`` seconds since ``started`` (None stays None)."""
+    return None if wait is None else max(0.0, wait - (time.monotonic() - started))
+
+
 @contextmanager
 def _exclusive(handle: Any, wait: float | None = None) -> Iterator[None]:
     # The same locking as present_store: flock where there is one, a
-    # first-byte lock on Windows. ``wait`` bounds the wait for the flock.
+    # first-byte lock on Windows. ``wait`` bounds the wait for either.
     if fcntl is not None:
         if wait is None:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
@@ -299,13 +306,26 @@ def _exclusive(handle: Any, wait: float | None = None) -> Iterator[None]:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
     elif msvcrt is not None:
         handle.seek(0)
-        for attempt in range(6):
-            try:
-                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-                break
-            except OSError:
-                if attempt == 5:
-                    raise
+        if wait is None:
+            for attempt in range(6):
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError:
+                    if attempt == 5:
+                        raise
+        else:
+            # LK_LOCK itself waits up to 10 s a try; LK_NBLCK fails at once, so
+            # the bound is ours.
+            deadline = time.monotonic() + wait
+            while True:
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("lock busy") from None
+                    time.sleep(0.02)
         try:
             yield
         finally:

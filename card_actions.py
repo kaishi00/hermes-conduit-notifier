@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from . import card_schema, review_store
-from .checklist_store import LOCK_WAIT_S, _exclusive, _held, _sync_directory
+from .checklist_store import LOCK_WAIT_S, _exclusive, _held, _left, _sync_directory
 
 logger = logging.getLogger("hermes.plugins.conduit_push")
 
@@ -242,7 +242,8 @@ class TapStore:
         ``wait`` gives up with TimeoutError after that many seconds."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         lock_path = self.path.with_name(f".{self.path.name}.lock")
-        with _held(_lock, wait), open(lock_path, "a+b") as handle, _exclusive(handle, wait):
+        started = time.monotonic()
+        with _held(_lock, wait), open(lock_path, "a+b") as handle, _exclusive(handle, _left(wait, started)):
             try:
                 os.chmod(lock_path, 0o600)
             except OSError:

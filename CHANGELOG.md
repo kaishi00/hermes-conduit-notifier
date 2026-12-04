@@ -17,7 +17,7 @@ checks it). The format is fixed, because Conduit reads it:
 
 ### Fixes
 
-- A reply no longer waits up to half a minute on Conduit's notes for the turn when Hermes' store is busy. Reactions are read in the background and come with the next turn if they are slow, checklist and card tap notes give up after 2 seconds, and after 10 seconds the remaining notes are left for the next turn. Card taps and call watch notes are read first, so a slow turn doesn't lose them.
+- A reply no longer waits up to half a minute on Conduit's notes for the turn when Hermes' store is busy. Reactions are read in the background and come with the next turn if they are slow, checklist and card tap notes give up after 2 seconds (on Windows hosts too, where a busy checklist or tap file used to hold a reply for up to a minute), and after 10 seconds the remaining notes are left for the next turn. Card taps and call watch notes are read first, so a slow turn doesn't lose them.
 
 ## 0.228.0 (2026-12-03)
 
