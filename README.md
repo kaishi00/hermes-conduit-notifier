@@ -885,7 +885,8 @@ provider without it still uses `prefetch()`, but bounded mode returns its
 **entire** result only when it fits: it never slices a line, a multiline fact
 or a UTF-8 prefix. An oversized result is
 `{ok:true, available:false, results:"", reason:"utf8_budget_exceeded"}`;
-an empty one has reason `"empty"`. The byte limit includes the result's
+an empty or whitespace-only one has reason `"empty"`, whatever the budget. A
+request whose deadline lapsed before it started is a 504 and uses no quota. The byte limit includes the result's
 formatting. A client must leave space for any framing it adds itself—for
 example, GPT-Live's 500-byte append limit applies to the whole appended text.
 
