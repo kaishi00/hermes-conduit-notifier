@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.228.2 (2026-12-04)
+
+### Fixes
+
+- In a Local Live call with a fast model, a reply that breaks off halfway is no longer passed off as finished, a job the model already started is never started again by Hermes, and a tool call cut off mid-way never runs.
+
 ## 0.228.1 (2026-12-03)
 
 ### Fixes
