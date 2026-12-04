@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.228.0 (2026-12-03)
+
+### New and improved
+
+- Pulse's Do it no longer drops you into a messaging chat (iMessage, Telegram and the like) or a chat that's been quiet for three days: it opens a new chat for the card instead, and a long press on Do it can still pick the chat it came from. Pulse still marks the card done when it gets done, in the new chat or the old one.
+
 ## 0.227.0 (2026-12-03)
 
 ### New and improved

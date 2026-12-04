@@ -162,6 +162,8 @@ async def get_pulse_feed(response: Response, proposals: bool = False, looks: boo
     """The Pulse screen: cards newest first, how many are unseen, each kind's loudness and the Pulse chat's id.
     ``proposals``: the app shows suggestion cards (kind "proposal", each with its "proposal"); without it,
     they're left out and not counted. A card from a Kanban task's worker has "kanban_task", the task's id.
+    A card whose chat Do it goes past by default has "do_it_elsewhere": "gateway" (a messaging
+    platform's chat) or "idle" (quiet three days); the app opens a new chat or its picked bot's.
     ``looks``: the app draws cards from their picks; each card then has "look", "card_ref", "subject" and
     "updated_at" (an app that doesn't ask gets the cards as before). A calendar entry's card that names
     no step has "reminder" true in its look, and a meeting link adds a Join action that opens it."""
@@ -272,17 +274,19 @@ async def post_pulse_dismiss(request: Request, response: Response) -> Dict[str, 
 
 @router.post("/pulse/acted")
 async def post_pulse_acted(request: Request, response: Response) -> Dict[str, Any]:
-    """{"card": n, "chat"?: {"profile": p, "id": s}}: Do it on a follow-up
-    or report item card. Pulse reads the chat Do it opened once it has
-    answered (for a report item from no chat or a card from a Kanban task's
-    worker, the chat the app names, such as a bot's Bot Chat, and the other
-    chats on its subject) and marks the card done if it got
-    done: {"booked": bool}."""
+    """{"card": n, "chat"?: {"profile": p, "id": s}, "new_chat"?: bool}: Do
+    it on a follow-up or report item card. Pulse reads the chat Do it opened
+    once it has answered (for a report item from no chat or a card from a
+    Kanban task's worker, the chat the app names, such as a bot's Bot Chat,
+    and the other chats on its subject; for a card whose own chat Do it went
+    past, the chat it names or, with "new_chat", the new one found by its
+    subject, the card's own chat read with the others) and marks the card
+    done if it got done: {"booked": bool}."""
     response.headers["Cache-Control"] = "no-store"
     body = await core._read_json_body(request, PULSE_MAX_BODY_BYTES)
     body = body if isinstance(body, dict) else {}
     return await _pulse_route("acted", lambda control, store, home: {"booked": control.acted(
-        store, body.get("card"), chat=body.get("chat"))}, reads_only=True)
+        store, body.get("card"), chat=body.get("chat"), new_chat=body.get("new_chat"))}, reads_only=True)
 
 
 @router.get("/pulse/learned")

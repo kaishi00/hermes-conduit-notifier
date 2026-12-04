@@ -4797,6 +4797,15 @@ keeps it.
   names that chat in `POST /pulse/acted` (`"chat": {"profile": ..., "id":
   ...}`, capability `pulse_acted_chat`), and Pulse's check after Do it
   reads it there, in the bot's profile.
+- **Do it past a poor chat** (plugin 0.228+). A card from a messaging
+  platform's chat (iMessage, Telegram and the like) or a chat quiet for
+  three days carries `do_it_elsewhere` (`"gateway"` or `"idle"`) in the
+  feed, and Conduit's Do it opens a new chat, or Settings > Pulse's bot,
+  with a line naming the source chat; a long press still picks the card's
+  own chat. `POST /pulse/acted` takes `"new_chat": true` for a new chat,
+  and a named `chat` for a card from a chat too; Pulse's check reads that
+  chat, and the source chat with the rest (capability
+  `pulse_do_it_elsewhere`).
 - **Cards as picks** (plugin 0.150+). Every report, look ahead and
   follow-up card is a checked pick: a headline, at most one more sentence,
   a shape with its facts (`date`, `due`, `runs`, `promise`, `status`,
