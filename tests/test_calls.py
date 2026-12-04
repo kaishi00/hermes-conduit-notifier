@@ -670,6 +670,24 @@ def test_the_exit_waits_for_a_call_still_on_its_way_and_its_fallback(home, monke
     assert calls._in_flight == set()
 
 
+def test_the_exit_drain_runs_the_calls_wait_first_whichever_started_last(monkeypatch):
+    # atexit runs last in, first out, so two entries would hang the order on
+    # which module started last (notifier 1272). The drain runs the wait.
+    real_client = sys.modules["conduit_push.client"]
+    calls.stop()
+    assert calls._wait_at_exit not in real_client._before_exit_drain
+    calls.start()
+    calls.start()
+    assert real_client._before_exit_drain.count(calls._wait_at_exit) == 1
+    order = []
+    monkeypatch.setattr(real_client, "_before_exit_drain", [lambda: order.append("wait")])
+    monkeypatch.setattr(real_client, "_events", type("Queue", (), {
+        "all_tasks_done": threading.Condition(), "unfinished_tasks": 0})())
+    monkeypatch.setattr(real_client, "_worker_started", True)
+    real_client._drain_at_exit()
+    assert order == ["wait"]
+
+
 def test_held_calls_swept_at_a_turn_end_share_one_wait(home, monkeypatch):
     slow = SlowClient(None)
     monkeypatch.setattr(calls, "client", slow)

@@ -684,6 +684,10 @@ def test_numbers_dont_end_sentences_and_a_long_run_is_cut_on_a_space():
     assert out and len(out) <= api.watch_local_live.LOCAL_LIVE_WATCH_MAX_SENTENCE_CHARS
 
 
+def test_a_curly_quoted_sentence_ends_there_with_no_point_added():
+    assert _spoken("He said “hi.” ", "Then") == "He said “hi.”|Then."
+
+
 # --- A read-back speech server ----------------------------------------------------
 
 

@@ -177,7 +177,7 @@ class _ReadBackSentences:
             return
         self.held = f"{self.held} {text}" if self.held else text
         wanted = 1 if self.emitted == 0 else LOCAL_LIVE_READ_BACK_SENTENCE_CHARS
-        ends = whole or self.held[-1] in ".!?…:;\"')]"
+        ends = whole or self.held[-1] in ".!?…:;\"'”’»)]"
         if (len(self.held) >= wanted and ends) or len(self.held) >= LOCAL_LIVE_READ_BACK_MAX_SENTENCE_CHARS:
             self._release(out)
 
