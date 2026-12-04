@@ -395,6 +395,9 @@ def test_the_waiting_list_names_every_workstream_its_work_strip_counts(paired):
     registry.add("workstream", title="Still going", session_id="w-3", status="running")
     done = registry.add("workstream", title="Was cut off", session_id="w-4", status="interrupted").ref
     registry.update(done, closed_at=5.0)
+    # One at rest that asked, in its last turn, for something on the bot's screen.
+    looks = registry.add("workstream", title="Sign in", session_id="w-5", status="done").ref
+    registry.update(looks, turn_at=100.0, progress={"screen": "Sign in to the bank", "screen_at": 101.0})
     calls = api.hermes_calls._calls_store().CallStore(paired)
     calls.note_waiting("w-1", "approval", description="Push it?", command="git push", title="W1")
     calls.note_waiting("rt-1", "approval", description="Run it?", command="make", title="Chat")
@@ -406,9 +409,11 @@ def test_the_waiting_list_names_every_workstream_its_work_strip_counts(paired):
     assert by_work[cut] == {"id": f"work-{cut}", "kind": "workstream", "reason": "interrupted", "work": cut,
                             "session_ids": ["w-2"], "title": "Tidy the docs", "summary": "Hermes restarted mid-turn",
                             "questions": 0, "at": by_work[cut]["at"]}
-    assert len(rows) == 3, "the running and the resolved ones aren't waits"
+    assert (by_work[looks]["kind"], by_work[looks]["reason"], by_work[looks]["summary"]) == (
+        "workstream", "screen", "Sign in to the bank")
+    assert len(rows) == 4, "the running and the resolved ones aren't waits"
     # The Work strip counts exactly the workstreams listed.
-    assert work_tool.app_list(paired)["counts"]["needs_you"] == 2
+    assert work_tool.app_list(paired)["counts"]["needs_you"] == 3
 
 
 def test_a_card_drawn_from_a_row_answers_its_questions_one_at_a_time(paired):

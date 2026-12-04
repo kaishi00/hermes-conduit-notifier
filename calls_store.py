@@ -668,8 +668,8 @@ class CallStore:
         Conduit's "Needs you" list: each wait's kind, the ids its chat goes
         by, the chat's title, a line saying what it waits on and when it
         began. A wait older than ``max_age`` for its kind (Hermes gives up
-        on it then) is left out; a workstream's waits are listed too (Eric,
-        2026-12-04). Never answers anything."""
+        on it then) is left out, a workstream's chat's included. Never
+        answers anything."""
         if not self.path.exists():
             return []
         now = self.clock()
