@@ -414,6 +414,11 @@ ROUTE_CAPABILITIES = (
     # user, for the Needs you list, the profile strip's counts and the
     # in-app banner (Hermes is waiting on you, issue 1705).
     "waiting-list",
+    # GET /waiting lists the bot's workstreams that wait on the user too (a
+    # wait in one names its `work`; one cut off, or asking for the screen, is
+    # a "workstream" row), the ones its Work strip counts: Conduit counts a
+    # bot's "needs you" from the list (Eric, 2026-12-04).
+    "waiting-workstreams",
     # GET/POST /workstreams/settings: the bot's work settings, which Edit Bot
     # > Work shows and changes (on or off, what the Bot Chat does itself, which
     # settings this plugin takes (`policies`), running at once, after a

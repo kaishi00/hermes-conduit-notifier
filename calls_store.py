@@ -663,27 +663,21 @@ class CallStore:
         found = [item for item in self._load()["waiting"] if _calls_wait(item, now) and session_id in item["session_ids"]]
         return _public_waiting(max(found, key=lambda item: item["at"])) if found else None
 
-    def waiting_list(self, *, max_age: dict[str, float] | None = None,
-                     leave_out: Any = ()) -> list[dict[str, Any]]:
+    def waiting_list(self, *, max_age: dict[str, float] | None = None) -> list[dict[str, Any]]:
         """Every chat Hermes waits on the user in, newest first, for
         Conduit's "Needs you" list: each wait's kind, the ids its chat goes
         by, the chat's title, a line saying what it waits on and when it
         began. A wait older than ``max_age`` for its kind (Hermes gives up
-        on it then) and an approval in a chat in ``leave_out`` (a bot's
-        workstreams, whose Work panel answers it) are left out; a
-        workstream's question is listed, since only its chat's card answers
-        it (Eric, 2026-11-15, hermes-conduit#2556). Never answers anything."""
+        on it then) is left out, a workstream's chat's included. Never
+        answers anything."""
         if not self.path.exists():
             return []
         now = self.clock()
         ages = max_age or {}
-        hidden = {value for value in leave_out if isinstance(value, str)}
         out = []
         for item in self._load()["waiting"]:
             limit = ages.get(item["kind"])
             if limit is not None and now - item["at"] >= limit:
-                continue
-            if item["kind"] == "approval" and hidden & set(item["session_ids"]):
                 continue
             out.append(_listed_waiting(item))
         return sorted(out, key=lambda entry: entry["at"], reverse=True)

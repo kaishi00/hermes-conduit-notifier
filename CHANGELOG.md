@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.230.0 (2026-12-04)
+
+### New and improved
+
+- Needs you lists every workstream waiting on you, the same ones a bot's "needs you" count shows: one cut off by a restart, one asking for the bot's screen, and a workstream's approval, each opening that workstream's chat.
+
 ## 0.229.2 (2026-12-04)
 
 ### Fixes

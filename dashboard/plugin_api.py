@@ -79,8 +79,9 @@ they run:
                           Continue and Check first on a workstream, and
                           the bot's work settings (Edit Bot > Work)
     waiting               Hermes is waiting on you: every chat with an
-                          approval or a question waiting, for the Needs you
-                          list
+                          approval or a question waiting, and the bot's
+                          workstreams that wait on the user, for the Needs
+                          you list
     live_steps            Live steps: what each running chat is doing now,
                           for the bots lists
     live_work             A chat's turn running in the gateway: its step, its
