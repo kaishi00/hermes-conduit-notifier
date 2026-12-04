@@ -99,7 +99,7 @@ _LOCAL_LIVE_WATCH_WRITING = ("message.start", "reasoning.delta", "message.reason
                              "tool.start", "tool.complete")
 _LOCAL_LIVE_WATCH_INTERRUPTED = ("message.interrupted", "session.interrupted")
 # Sentences, for keeping what's written to be seen out of what's spoken.
-_LOCAL_LIVE_WATCH_BOUNDARY = re.compile(r"(?<!\d)[.!?…]+[\"')\]]*(?=\s)|\n")
+_LOCAL_LIVE_WATCH_BOUNDARY = re.compile(r"(?<!\d)[.!?…]+[\"'”’»)\]]*(?=\s)|\n")
 _LOCAL_LIVE_WATCH_LINK = re.compile(r"(!?)\[([^\]\n]*)\]\([^)\n]*\)")
 _LOCAL_LIVE_WATCH_URL = re.compile(r"(?:https?://|www\.)[^\s]*[^\s.,;:!?)\]'\"]")
 _LOCAL_LIVE_WATCH_SPACE_BEFORE_MARK = re.compile(r"\s+([.,;:!?])")

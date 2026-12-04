@@ -1240,8 +1240,8 @@ def start() -> None:
     _clear_refusal()
     _stopped.clear()
     # Back on the exit list stop() took it off, once (unregister drops every
-    # copy). register() starts client before calls, so calls' wait still
-    # runs first.
+    # copy). Calls' wait runs inside the drain (_before_exit_drain), so the
+    # order of start() calls doesn't matter.
     atexit.unregister(_drain_at_exit)
     atexit.register(_drain_at_exit)
 
@@ -1403,9 +1403,33 @@ def _delivery_worker(generation: int = 0) -> None:
 EXIT_DRAIN_S = 3.0
 
 
+# Waits that run at exit before the drain, so what they queue still goes out
+# (calls' wait queues a call's fallback push, #388). Kept here rather than as
+# atexit entries of their own, so the order doesn't hang on which module
+# registered last (notifier 1272).
+_before_exit_drain: list[Callable[[], None]] = []
+
+
+def run_before_exit_drain(wait: Callable[[], None]) -> None:
+    """Runs ``wait`` at exit before the drain, once however often it's asked."""
+    if wait not in _before_exit_drain:
+        _before_exit_drain.append(wait)
+
+
+def stop_running_before_exit_drain(wait: Callable[[], None]) -> None:
+    if wait in _before_exit_drain:
+        _before_exit_drain.remove(wait)
+
+
 def _drain_at_exit() -> None:
-    """At interpreter exit: waits up to EXIT_DRAIN_S for the queue to empty and
-    the send in progress to end. Daemon threads still run while atexit does."""
+    """At interpreter exit: runs the waits that go first, then waits up to
+    EXIT_DRAIN_S for the queue to empty and the send in progress to end.
+    Daemon threads still run while atexit does."""
+    for wait in list(_before_exit_drain):
+        try:
+            wait()
+        except Exception:  # noqa: BLE001 - one wait failing leaves the drain to run
+            logger.exception("Conduit's wait before the exit drain failed")
     with _worker_lock:
         if _stopped.is_set() or not _worker_started:
             return
@@ -1419,8 +1443,6 @@ def _drain_at_exit() -> None:
             _events.all_tasks_done.wait(left)
 
 
-# At import, so it runs after calls' wait at exit (atexit runs last in, first
-# out) and sends a fallback push that wait queued.
 atexit.register(_drain_at_exit)
 
 

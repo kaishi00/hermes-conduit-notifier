@@ -29,7 +29,6 @@ dashboard's outcome route), and the next turn of its chat tells Hermes so
 
 from __future__ import annotations
 
-import atexit
 import contextvars
 import logging
 import threading
@@ -39,6 +38,9 @@ from typing import Any, Callable
 from hermes_constants import get_hermes_home
 
 from . import chat_on_screen, client, location_profiles, reply_sources, session_titles, turn_surface
+# Bound at import, so a test that stands in for client still leaves the exit
+# order on the real one.
+from .client import run_before_exit_drain, stop_running_before_exit_drain
 from .calls_store import ALERT_DELAY_S, MAX_HOLD_S, CallStore, _settled_signature
 from .location_store import LocationStore
 from .events import push_event
@@ -145,8 +147,9 @@ def _deliver_waited(event: dict[str, Any], fallback: dict[str, Any] | None, dead
 
 def _wait_at_exit() -> None:
     """At interpreter exit: waits up to EXIT_WAIT_S for deliveries still on
-    their way. Daemon threads still run while atexit does. Registered after
-    client's drain, so it runs first and a fallback it queues still goes."""
+    their way. Daemon threads still run while atexit does. Client's drain runs
+    it first (client.run_before_exit_drain), so a fallback it queues still
+    goes, whichever module started last (notifier 1272)."""
     if _stopped.is_set():
         return
     deadline = time.monotonic() + EXIT_WAIT_S
@@ -159,7 +162,7 @@ def _wait_at_exit() -> None:
         logger.info("Conduit left %d call request(s) unsent at exit", left)
 
 
-atexit.register(_wait_at_exit)
+run_before_exit_drain(_wait_at_exit)
 
 
 # Homes with a waiter thread running, so a burst of held turn ends starts one,
@@ -176,17 +179,16 @@ _generation = 0
 
 def start() -> None:
     _stopped.clear()
-    # Back on the exit list stop() took it off, once (see client.start).
-    atexit.unregister(_wait_at_exit)
-    atexit.register(_wait_at_exit)
+    # Back before client's drain, where stop() took it off.
+    run_before_exit_drain(_wait_at_exit)
 
 
 def stop() -> None:
     """The plugin is being unloaded: held calls stay in the store (the next
     load's resume() waits on them again) but nothing here sends them."""
     global _generation
-    # Off the exit list, so it doesn't hold this load's modules (#1262).
-    atexit.unregister(_wait_at_exit)
+    # Off client's exit list, so it doesn't hold this load's modules (#1262).
+    stop_running_before_exit_drain(_wait_at_exit)
     with _waiting_lock:
         _stopped.set()
         _generation += 1

@@ -2981,4 +2981,41 @@ def test_on_a_read_back_server_a_sentence_finished_by_the_last_words_is_said(cli
         _finish(ws)
     assert done["response"]["status"] == "failed"
     # Short sentences join the next one, as always; the quoted one is said too.
-    assert " ".join(upstream.spoken()) == "It's noon. Anything else today? She said “noon.”"
+    assert upstream.spoken() == ["It's noon.", "Anything else today? She said “noon.”"]
+
+def test_on_a_read_back_server_a_curly_quoted_sentence_before_a_fragment_is_said(client, hermes, server, front,
+                                                                                 monkeypatch):
+    async def breaks_after_a_quote(*_):
+        yield "text", "It's noon. He said “hi.” Then"
+        raise api.local_live_agent._LocalLiveFrontUnavailable("dropped")
+
+    monkeypatch.setattr(api.local_live_agent, "_local_live_front_stream", breaks_after_a_quote)
+    server.upstream = upstream = ReadBackUpstream()
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        _agent_on_read_back(ws, upstream)
+        _heard(upstream, "What time is it?")
+        done, _ = _next(ws, "response.done")
+        _finish(ws)
+    assert done["response"]["status"] == "failed"
+    # The curly closer ends the sentence (notifier 1301); the fragment isn't said.
+    assert upstream.spoken() == ["It's noon.", "He said “hi.”"]
+
+
+def test_on_a_read_back_server_a_reply_past_the_turn_limit_says_its_sentences_and_fails(client, hermes, server, front,
+                                                                                       monkeypatch):
+    async def never_ends(*_):
+        yield "text", "It's noon. Of"
+        while True:
+            await asyncio.sleep(0.05)
+            yield "text", " and"
+
+    monkeypatch.setattr(api.local_live_agent, "_local_live_front_stream", never_ends)
+    monkeypatch.setattr(api.local_live, "LOCAL_LIVE_TURN_MAX_S", 0.5)
+    server.upstream = upstream = ReadBackUpstream()
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        _agent_on_read_back(ws, upstream)
+        _heard(upstream, "What time is it?")
+        done, _ = _next(ws, "response.done")
+        _finish(ws)
+    assert done["response"]["status"] == "failed"
+    assert upstream.spoken() == ["It's noon."]
