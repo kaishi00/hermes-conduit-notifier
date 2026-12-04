@@ -69,6 +69,9 @@ LOCAL_LIVE_FRONT_UNREACHABLE_REPLY = "My quick model isn't answering right now, 
 LOCAL_LIVE_AGENT_SPEECH_HINT = (
     "\nEverything you write is spoken aloud by a speech server as it streams: plain spoken sentences only, "
     "no markdown, lists, code, emoji or links. Keep replies short unless the user asks for more.")
+# Ends a reply that broke off, in the fast model's conversation, so its next
+# answer neither copies the fragment nor takes it for finished (notifier 1291).
+LOCAL_LIVE_AGENT_CUT_OFF = " [cut off: this reply didn't finish]"
 _LOCAL_LIVE_TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _local_live_front_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="conduit-local-live-front")
 _local_live_front_opener = urllib.request.build_opener(gemini_qwen_live._NoRedirect)
@@ -310,16 +313,21 @@ class _LocalLiveAgent:
 
     async def reply(self, call: Any, text: str, target: Tuple[str, str, str]) -> Any:
         """The front model's spoken answer to ``text``, as it streams. Raises
-        _LocalLiveFrontUnavailable when the model failed before saying anything."""
+        _LocalLiveFrontUnavailable when the model failed before saying or
+        doing anything (Hermes may take the words), and _LocalLiveReplyFailed
+        when it failed after that: the reply is unfinished, and handing the
+        words on could do again what a tool already did (notifier 1291)."""
         self.generation += 1
         generation = self.generation
         self._append({"role": "user", "content": text})
         said_anything = False
+        ran_a_tool = False
         budget = local_live.LOCAL_LIVE_MAX_REPLY_CHARS
         for round_number in range(LOCAL_LIVE_AGENT_MAX_ROUNDS):
             spoken: List[str] = []
             tool_calls: Dict[int, Dict[str, Any]] = {}
             completed = False
+            failed = False
             try:
                 async with contextlib.aclosing(_local_live_front_stream(target, self.messages(), self.tools)) as stream:
                     async for kind, value in stream:
@@ -347,16 +355,23 @@ class _LocalLiveAgent:
                 completed = True
                 for index, slot in tool_calls.items():
                     slot["id"] = slot["id"] or f"call_{generation}_{index}"
-            except _LocalLiveFrontUnavailable:
-                if said_anything:
-                    return
+            except _LocalLiveFrontUnavailable as exc:
+                if said_anything or ran_a_tool:
+                    failed = True
+                    raise _LocalLiveReplyFailed(str(exc)) from exc
                 self._drop_unanswered(text)
                 raise
             finally:
                 # What was said stays in the conversation, even when the user
                 # talked over it and the stream was dropped.
                 if spoken or (completed and tool_calls):
-                    message: Dict[str, Any] = {"role": "assistant", "content": "".join(spoken)}
+                    content = "".join(spoken)
+                    if failed and content:
+                        # The next answer shouldn't take the fragment for a
+                        # finished reply. A fixed suffix, so the conversation
+                        # before it stays byte for byte for the prompt cache.
+                        content += LOCAL_LIVE_AGENT_CUT_OFF
+                    message: Dict[str, Any] = {"role": "assistant", "content": content}
                     if completed and tool_calls:
                         message["tool_calls"] = [
                             {"id": slot["id"], "type": "function",
@@ -376,6 +391,7 @@ class _LocalLiveAgent:
             for slot in calls:
                 if generation != self.generation:
                     return
+                ran_a_tool = True
                 output = await self.run_tool(call, slot["name"], slot["arguments"])
                 self._append({"role": "tool", "tool_call_id": slot["id"], "content": output})
             if generation != self.generation:
@@ -384,6 +400,15 @@ class _LocalLiveAgent:
 
 class _LocalLiveFrontUnavailable(Exception):
     """The front model couldn't be asked (unreachable, refused, broken stream)."""
+
+
+class _LocalLiveReplyFailed(Exception):
+    """The front model's reply broke off unfinished: never a finished reply,
+    and never handed to Hermes, which could repeat a tool's work."""
+
+
+# The finish reasons of a reply the model meant to end there.
+LOCAL_LIVE_FRONT_FINISHED = ("stop", "tool_calls", "function_call")
 
 
 class _ThinkFilter:
@@ -468,6 +493,7 @@ async def _local_live_front_stream(target: Tuple[str, str, str], messages: List[
                     continue
                 data = text[5:].strip()
                 if data == "[DONE]":
+                    put(("finished", None))
                     break
                 put(("data", data))
         return None
@@ -486,10 +512,23 @@ async def _local_live_front_stream(target: Tuple[str, str, str], messages: List[
 
     _local_live_front_executor.submit(run)
     think = _ThinkFilter()
+    # A stream is finished by [DONE] or a finish reason, never by its
+    # connection closing: one that drops mid-reply is broken, its last tool
+    # call perhaps cut off mid-arguments (notifier 1291).
+    finished = False
     try:
         while True:
             kind, value = await queue.get()
+            if kind == "finished":
+                finished = True
+                continue
+            if kind == "error" and finished:
+                # A connection that broke after the reply's end lost nothing.
+                kind = "end"
             if kind == "end":
+                if not finished:
+                    logger.warning("Local Live's fast model stream ended before its reply did")
+                    raise _LocalLiveFrontUnavailable("The stream ended before the reply did")
                 rest = think.flush()
                 if rest:
                     yield "text", rest
@@ -502,11 +541,16 @@ async def _local_live_front_stream(target: Tuple[str, str, str], messages: List[
                 raise _LocalLiveFrontUnavailable(value)
             if kind == "whole":
                 try:
-                    choice = json.loads(value)["choices"][0]["message"]
+                    whole = json.loads(value)["choices"][0]
+                    choice = whole["message"]
                 except (ValueError, KeyError, IndexError, TypeError):
                     raise _LocalLiveFrontUnavailable("unreadable answer")
                 if not isinstance(choice, dict):
                     raise _LocalLiveFrontUnavailable("unreadable answer")
+                reason = whole.get("finish_reason")
+                if reason is not None and reason not in LOCAL_LIVE_FRONT_FINISHED:
+                    raise _LocalLiveFrontUnavailable(f"The answer stopped: {reason}")
+                finished = True
                 content = choice.get("content")
                 words = think.feed(content if isinstance(content, str) else "") + think.flush()
                 if words:
@@ -521,11 +565,25 @@ async def _local_live_front_stream(target: Tuple[str, str, str], messages: List[
                 continue
             try:
                 chunk = json.loads(value)
-                delta = chunk["choices"][0].get("delta") or {}
-            except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            except ValueError:
+                continue
+            if isinstance(chunk, dict) and chunk.get("error") is not None:
+                logger.warning("Local Live's fast model reported an error mid-reply")
+                raise _LocalLiveFrontUnavailable("The model reported an error")
+            try:
+                choice = chunk["choices"][0]
+                delta = choice.get("delta") or {}
+            except (KeyError, IndexError, TypeError, AttributeError):
+                # A usage chunk after the last choice, say.
                 continue
             if not isinstance(delta, dict):
                 continue
+            reason = choice.get("finish_reason")
+            if reason is not None:
+                if reason not in LOCAL_LIVE_FRONT_FINISHED:
+                    # Cut off by the server's own length limit or filter.
+                    raise _LocalLiveFrontUnavailable(f"The reply stopped: {reason}")
+                finished = True
             content = delta.get("content")
             if isinstance(content, str) and content:
                 words = think.feed(content)

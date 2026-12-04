@@ -13,11 +13,23 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.228.2 (2026-12-03)
+## 0.228.3 (2026-12-03)
 
 ### Fixes
 
 - A reply no longer waits up to half a minute on Conduit's notes for the turn when Hermes' store is busy. Reactions are read in the background and come with the next turn if they are slow, checklist and card tap notes give up after 2 seconds (on Windows hosts too, where a busy checklist or tap file used to hold a reply for up to a minute), and after 10 seconds the remaining notes are left for the next turn. Card taps and call watch notes are read first, so a slow turn doesn't lose them.
+
+## 0.228.2 (2026-12-04)
+
+### Fixes
+
+- In a Local Live call with a fast model, a reply that breaks off halfway is no longer passed off as finished, a job the model already started is never started again by Hermes, and a tool call cut off mid-way never runs.
+
+## 0.228.1 (2026-12-03)
+
+### Fixes
+
+- Linked Rooms no longer keeps retrying a mailbox that has stopped answering just to delete senders it was already past the hold for. When a pass can't finish because the mailbox is out of reach or keeps refusing (too busy, an error on its side, a clock that is off), the expired ones are dropped and logged, so the repeating "couldn't finish reading the mailbox" warning ends. A mailbox that answers still gets its delete.
 
 ## 0.228.0 (2026-12-03)
 

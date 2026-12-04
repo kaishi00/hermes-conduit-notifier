@@ -1464,8 +1464,16 @@ How a call runs:
 - `{"type": "conduit.agent.note", "text"}` adds context the model keeps
   without answering (a message typed in the call's chat).
 - The readiness check is still answered by Conduit. With no fast model set,
-  or with one that fails before saying anything, the utterance goes to
-  Hermes as a turn instead.
+  or with one that fails before saying or doing anything, the utterance goes
+  to Hermes as a turn instead.
+- A reply is finished only by `[DONE]` or a finish reason of `stop`,
+  `tool_calls` or `function_call`, never by the connection closing. One that breaks off after
+  the model said something or ran a tool is a failure, and never goes to
+  Hermes, which could do the tool's work again: the model address ends its
+  stream with an error (`local_live_reply_failed`, or a 502 for a reply that
+  doesn't stream), a read-back server says the finished sentences and drops
+  the rest, and the model's conversation marks the reply cut off. A tool
+  call cut off mid-arguments never runs (plugin 0.228.2).
 - On a read-back speech server (above), which never asks for replies
   itself, the plugin asks the fast model for each transcription on the
   relay, with the same tools, history and fallback (plugin 0.151.0).
