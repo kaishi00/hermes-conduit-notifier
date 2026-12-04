@@ -137,7 +137,12 @@ ANSWER_HEAD = ("Work update from Conduit: the user answered what you asked them,
                "or in another of your chats (a call's, said aloud). "
                "This is their own answer, already recorded (no work_propose call is needed):\n{lines}\n")
 ANSWER_TAIL = ("Act on it now: do what they said yes to or picked, and undo what you went ahead with that they "
-               "didn't pick or said no to. Then tell them in a line what you did, with its link when it has one.")
+               "didn't pick or said no to. Then tell them in a line what you did, with its link when it has one. "
+               "Keep this acknowledgement in chat. If your reply is only a routine acknowledgement or status "
+               "update and work will continue, finish any bookkeeping first, then call conduit_notify with "
+               "progress_only=true and a brief title/body as your last tool action. Do not mark a completed or "
+               "substantive result, a new question, approval request or user-action blocker as progress. "
+               "When uncertain, let the reply notify normally.")
 ANSWER_LINE = "- {id}{about}, approved by the user just now: «{text}»"
 ANSWER_PICKED = "- {id}{about}: the user picked «{choice}» just now. You asked: «{text}»"
 ANSWER_SAID = "- {id}{about}: the user answered «{choice}» just now. You asked: «{text}»"
