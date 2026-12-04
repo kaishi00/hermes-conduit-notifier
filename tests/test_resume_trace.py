@@ -1,0 +1,150 @@
+"""A slow session.resume says in the log where its time went (resume_trace)."""
+import asyncio
+import importlib.util
+import logging
+import sys
+import threading
+import time
+import types
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture
+def trace(monkeypatch):
+    """resume_trace, loaded fresh, beside a stand-in for Hermes' session
+    controls whose resume runs the steps a test gives it."""
+    controls = types.ModuleType("gateway.session_controls")
+
+    class AuthorityConnection:
+        async def resume(self, ref, params):
+            return await params["steps"](ref)
+
+    controls.AuthorityConnection = AuthorityConnection
+    gateway = types.ModuleType("gateway")
+    gateway.session_controls = controls
+    monkeypatch.setitem(sys.modules, "gateway", gateway)
+    monkeypatch.setitem(sys.modules, "gateway.session_controls", controls)
+    spec = importlib.util.spec_from_file_location("conduit_push_resume_trace_test", ROOT / "resume_trace.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "SLOW_S", 0.25)
+    monkeypatch.setattr(module, "SAMPLE_AFTER_S", 0.05)
+    monkeypatch.setattr(module, "INTERVAL_S", 0.02)
+    module.connection, module.own = AuthorityConnection, AuthorityConnection.__dict__["resume"]
+    yield module
+    module.uninstall()
+
+
+def _lines(caplog):
+    return [record.getMessage() for record in caplog.records if "session.resume" in record.getMessage()]
+
+
+def slow_probe():
+    time.sleep(0.4)
+    return "probed"
+
+
+async def inventory_step(ref):
+    return await asyncio.to_thread(slow_probe)
+
+
+def test_a_slow_resume_names_where_it_waited_and_what_the_pool_ran(trace, caplog):
+    assert trace.install()
+    caplog.set_level(logging.INFO)
+
+    assert asyncio.run(trace.connection().resume("ref", {"steps": inventory_step})) == "probed"
+
+    (line,) = _lines(caplog)
+    assert line.startswith("conduit_push: session.resume took 0.")
+    waiting, rest = line.split(" Waiting at: ")[1].split(" Loop: ")
+    # Where the resume's own coroutine was suspended: the step that awaited the pool.
+    assert "inventory_step" in waiting or "to_thread" in waiting
+    loop, pool = rest.split(" Pool: ")
+    assert loop
+    # What the pool's thread was doing meanwhile, and how much of the pool was busy.
+    assert "slow_probe" in pool and "1 of 1 busy" in pool
+
+
+def test_a_quick_resume_writes_nothing(trace, caplog):
+    assert trace.install()
+    caplog.set_level(logging.INFO)
+
+    async def quick(ref):
+        return ref
+
+    assert asyncio.run(trace.connection().resume("ref", {"steps": quick})) == "ref"
+    assert _lines(caplog) == []
+    assert trace._running == {}
+
+
+def test_a_resume_that_blocks_the_loop_says_running_and_where(trace, caplog):
+    assert trace.install()
+    caplog.set_level(logging.INFO)
+
+    async def blocks_the_loop(ref):
+        time.sleep(0.4)
+        return ref
+
+    asyncio.run(trace.connection().resume("ref", {"steps": blocks_the_loop}))
+    (line,) = _lines(caplog)
+    assert "s running" in line.split(" Loop: ")[0]
+    assert "blocks_the_loop" in line.split(" Loop: ")[1].split(" Pool: ")[0]
+
+
+def test_a_failed_slow_resume_is_reported_and_its_error_kept(trace, caplog):
+    assert trace.install()
+    caplog.set_level(logging.INFO)
+
+    async def fails(ref):
+        await asyncio.sleep(0.3)
+        raise LookupError("no such chat")
+
+    with pytest.raises(LookupError, match="no such chat"):
+        asyncio.run(trace.connection().resume("ref", {"steps": fails}))
+    (line,) = _lines(caplog)
+    assert line.startswith("conduit_push: session.resume failed after 0.")
+    assert trace._running == {}
+
+
+def test_the_sampler_stops_when_no_resume_is_running(trace):
+    assert trace.install()
+    asyncio.run(trace.connection().resume("ref", {"steps": inventory_step}))
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline and any(t.name == "conduit-resume-trace" for t in threading.enumerate()):
+        time.sleep(0.02)
+    assert not any(t.name == "conduit-resume-trace" for t in threading.enumerate())
+    assert trace._sampler is None
+
+
+def test_install_is_once_and_uninstall_puts_hermes_resume_back(trace):
+    assert trace.install() and trace.install()
+    wrapper = trace.connection.__dict__["resume"]
+    assert wrapper is not trace.own and wrapper.__wrapped__ is trace.own
+    trace.uninstall()
+    assert trace.connection.__dict__["resume"] is trace.own
+
+
+def test_a_second_load_wraps_hermes_own_resume_not_the_first_trace(trace):
+    assert trace.install()
+    spec = importlib.util.spec_from_file_location("conduit_push_resume_trace_test_2", ROOT / "resume_trace.py")
+    second = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(second)
+    try:
+        assert second.install()
+        assert trace.connection.__dict__["resume"].__wrapped__ is trace.own
+        # The first load unloads: the second's trace stays on duty.
+        trace.uninstall()
+        assert trace.connection.__dict__["resume"].__wrapped__ is trace.own
+        assert trace.connection.__dict__["resume"] is not trace.own
+    finally:
+        second.uninstall()
+    assert trace.connection.__dict__["resume"] is trace.own
+
+
+def test_without_hermes_session_controls_nothing_is_installed(trace, monkeypatch):
+    monkeypatch.setitem(sys.modules, "gateway.session_controls", types.ModuleType("gateway.session_controls"))
+    assert trace.install() is False

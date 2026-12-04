@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.232.2 (2026-12-04)
+
+### New and improved
+
+- When Hermes takes half a second or longer to open a chat for Conduit, the log now says where the time went, so a slow return to the app can be traced on your host.
+
 ## 0.232.1 (2026-12-04)
 
 ### Fixes

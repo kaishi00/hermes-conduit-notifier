@@ -19,7 +19,7 @@ from hermes_constants import get_hermes_home
 from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, call_tool, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, cron_bot_chat, cron_recovery_scope, cron_runs,
                desktop_selected, forks, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notify_tool, pc_control_tool, phone_tool, present_tool, profile_copies, pulse,
-               quiet_turns, reactions, reply_sources, reply_speed, review_notices,
+               quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
                room_memory, room_planner, room_posts, room_rules, room_tool,
                push_place, room_wakeups, screen_lock, session_titles, settings_tool, show_tool, turn_surface, voice_archive,
@@ -144,6 +144,8 @@ def register(ctx: Any) -> None:
     # still goes on to the model, rather than ending on Hermes' status line
     # (compaction_skip).
     compaction_skip.install()
+    # A slow session.resume says in the log where its time went (resume_trace).
+    resume_trace.install()
     # A hidden turn (a bot's work update, a predictive nudge) answered with
     # only [SILENT] stays silent on Hermes' gateway, rather than becoming its
     # "needed a reply" warning (hidden_silence).
@@ -1045,6 +1047,7 @@ def _unload() -> None:
     room_cleanup.uninstall()
     cron_bot_chat.uninstall()
     compaction_skip.uninstall()
+    resume_trace.uninstall()
     hidden_silence.uninstall()
     helper_holds.uninstall()
     helper_routes.uninstall()
