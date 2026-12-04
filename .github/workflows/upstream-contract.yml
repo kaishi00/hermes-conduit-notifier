@@ -53,7 +53,11 @@ jobs:
           tags=$(git ls-remote --tags --refs "$HERMES_REPO" | sed 's#.*refs/tags/##')
           # Releases are v0.MINOR.PATCH; the older calendar tags (v2026.9.24) would sort above them.
           release=$(printf '%s\n' "$tags" | grep -E '^v[0-9]{1,3}\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
-          canary=$(printf '%s\n' "$tags" | grep -E '\+canary\.[0-9]{8}T[0-9]{6}Z$' | sort -t. -k4 | tail -1)
+          # Canaries were v0.23.3+canary.20261120T064609Z until 2026-11-20, and are
+          # canary.20261203T070141Z-v0.23.6 since: the old pattern alone kept picking
+          # 2026-11-20's for two weeks (notifier#1285-#1288). Either spelling, newest stamp wins.
+          canary=$(printf '%s\n' "$tags" | grep -E '(^|\+)canary\.[0-9]{8}T[0-9]{6}Z(-v[0-9][^ ]*)?$' \
+            | sed -E 's/.*canary\.([0-9]{8}T[0-9]{6}Z).*/\1 &/' | sort | tail -1 | cut -d' ' -f2)
           if [ -z "$release" ] || [ -z "$canary" ]; then
             # Not a contract failure, so no issue: the red run is the alert.
             echo "::error::Couldn't find Hermes' release and canary tags (release='$release' canary='$canary')"

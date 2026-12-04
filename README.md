@@ -1473,7 +1473,7 @@ How a call runs:
   stream with an error (`local_live_reply_failed`, or a 502 for a reply that
   doesn't stream), a read-back server says the finished sentences and drops
   the rest, and the model's conversation marks the reply cut off. A tool
-  call cut off mid-arguments never runs (plugin 0.226.6).
+  call cut off mid-arguments never runs (plugin 0.228.1).
 - On a read-back speech server (above), which never asks for replies
   itself, the plugin asks the fast model for each transcription on the
   relay, with the same tools, history and fallback (plugin 0.151.0).
@@ -2928,6 +2928,32 @@ Hermes' own background memory and skill review (the one that runs every few
 turns and may write `MEMORY.md`, `USER.md` or a skill) doesn't run on its own
 in a guarded room either (plugin 0.214.0+, hermes-conduit#3515); a review you
 ask for there yourself still runs.
+
+## Adding to Pulse yourself (plugin 0.227.0+)
+
+Pulse finds what you forgot to follow up on; when you already know what's
+worth coming back to, tell it. In any chat, typed or spoken, say "@pulse
+bring this up Friday" or "Pulse, remind me tomorrow to call Sam", and Hermes
+adds it with the `conduit_pulse_add` tool (`what`, in your words, and `when`:
+`YYYY-MM-DD` for that morning, `YYYY-MM-DDTHH:MM` for a time, in Pulse's time
+zone; none for tomorrow morning). Conduit's + on the Pulse screen does the
+same.
+
+It's kept as one of Pulse's reminders, said outright: at the time you gave,
+Pulse reads the chat you asked in and brings it up (a turn in the Pulse chat,
+its push and its card) unless that chat shows it done or called off. It never
+waits for one of the day's reminder slots, and goes at the time you gave
+whatever the night and busy hours say (a quiet day or vacation still holds
+its push for the brief, as for every reminder). It needs Pulse with its memory and follow-ups on.
+Settings > Pulse > What Pulse remembers lists it, and Forget takes it back. A
+chat in another profile adds it to the one Pulse on the host.
+
+| Method | Route | Body | Returns |
+| --- | --- | --- | --- |
+| POST | `/api/plugins/conduit_push/pulse/asks` | `{"what": text, "when": date or date and time, or "at": epoch seconds, or neither}` | `{"item": {"id", "text", "due", "due_at", "at"}}`; 409 `past`, `too_far`, `pulse_off` or `reminders_off` |
+
+`GET /pulse/memory`'s items say `asked` (`chat`, `screen`, or `""` for what
+memory found), and capabilities list `pulse_asks`.
 
 ## Pulse and memory providers (plugin 0.147.1+)
 
@@ -4779,6 +4805,15 @@ keeps it.
   names that chat in `POST /pulse/acted` (`"chat": {"profile": ..., "id":
   ...}`, capability `pulse_acted_chat`), and Pulse's check after Do it
   reads it there, in the bot's profile.
+- **Do it past a poor chat** (plugin 0.228+). A card from a messaging
+  platform's chat (iMessage, Telegram and the like) or a chat quiet for
+  three days carries `do_it_elsewhere` (`"gateway"` or `"idle"`) in the
+  feed, and Conduit's Do it opens a new chat, or Settings > Pulse's bot,
+  with a line naming the source chat; a long press still picks the card's
+  own chat. `POST /pulse/acted` takes `"new_chat": true` for a new chat,
+  and a named `chat` for a card from a chat too; Pulse's check reads that
+  chat, and the source chat with the rest (capability
+  `pulse_do_it_elsewhere`).
 - **Cards as picks** (plugin 0.150+). Every report, look ahead and
   follow-up card is a checked pick: a headline, at most one more sentence,
   a shape with its facts (`date`, `due`, `runs`, `promise`, `status`,
