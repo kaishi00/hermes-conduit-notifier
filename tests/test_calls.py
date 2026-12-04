@@ -1217,7 +1217,7 @@ def test_the_notes_tied_to_this_turn_run_when_the_budget_is_spent(monkeypatch):
     # The surface line is taken by the hash of this turn's message and the voice hint comes from this turn's own
     # history row, so neither is there next turn (notifier#1299): they run past the budget, a repeatable step doesn't.
     now = [1000.0]
-    monkeypatch.setattr(plugin.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(plugin, "_monotonic", lambda: now[0])
     ran = []
     steps = [("computer", lambda: ran.append("computer") or "c"),
              ("turn_surface", lambda: ran.append("turn_surface") or "s"),

@@ -1782,6 +1782,9 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
 UNREPEATABLE_STEPS = ("turn_surface", "voice", "tap", "watch_run")
 
 
+_monotonic = time.monotonic  # the clock _run_notes reads; tests patch this, not the process-wide time module
+
+
 def _run_notes(steps: list[Any], started: float) -> list[str | None]:
     """The notes of the steps, in their order. Those of UNREPEATABLE_STEPS run
     first and always; the others start only while the hook is inside
@@ -1792,13 +1795,13 @@ def _run_notes(steps: list[Any], started: float) -> list[str | None]:
     notes: dict[str, str | None] = {}
     skipped: list[str] = []
     for name, step in sorted(live, key=lambda named: named[0] not in UNREPEATABLE_STEPS):
-        if name not in UNREPEATABLE_STEPS and time.monotonic() - started > HOOK_BUDGET_S:
+        if name not in UNREPEATABLE_STEPS and _monotonic() - started > HOOK_BUDGET_S:
             skipped.append(name)
             continue
         notes[name] = step()
     if skipped:
         logger.warning("conduit_push: pre_llm_call took %.1f s, over %g s; skipped %s this turn",
-                       time.monotonic() - started, HOOK_BUDGET_S, ", ".join(skipped))
+                       _monotonic() - started, HOOK_BUDGET_S, ", ".join(skipped))
     return [notes.get(name) for name, _ in live]
 
 
