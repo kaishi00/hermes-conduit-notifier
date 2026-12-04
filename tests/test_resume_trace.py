@@ -148,3 +148,49 @@ def test_a_second_load_wraps_hermes_own_resume_not_the_first_trace(trace):
 def test_without_hermes_session_controls_nothing_is_installed(trace, monkeypatch):
     monkeypatch.setitem(sys.modules, "gateway.session_controls", types.ModuleType("gateway.session_controls"))
     assert trace.install() is False
+
+
+def test_a_cancelled_slow_resume_says_cancelled_not_failed(trace, caplog):
+    assert trace.install()
+    caplog.set_level(logging.INFO)
+
+    async def hangs(ref):
+        await asyncio.sleep(30)
+
+    async def dropped():
+        task = asyncio.ensure_future(trace.connection().resume("ref", {"steps": hangs}))
+        await asyncio.sleep(0.3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(dropped())
+    (line,) = _lines(caplog)
+    assert line.startswith("conduit_push: session.resume was cancelled after 0.")
+    assert trace._running == {}
+
+
+def test_a_trace_that_cannot_be_written_leaves_the_resumes_answer(trace, monkeypatch):
+    assert trace.install()
+    monkeypatch.setattr(trace, "report", lambda *args: 1 / 0)
+    assert asyncio.run(trace.connection().resume("ref", {"steps": inventory_step})) == "probed"
+    assert trace._running == {}
+
+
+def test_no_thread_for_the_sampler_leaves_the_resume_unwatched_and_the_next_one_tries_again(trace, monkeypatch):
+    assert trace.install()
+    real_thread = threading.Thread
+
+    class NoThread(real_thread):
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(trace.threading, "Thread", NoThread)
+
+    async def quick(ref):
+        return ref
+
+    assert asyncio.run(trace.connection().resume("ref", {"steps": quick})) == "ref"
+    assert trace._running == {} and trace._sampler is None
+    monkeypatch.setattr(trace.threading, "Thread", real_thread)
+    assert asyncio.run(trace.connection().resume("ref", {"steps": inventory_step})) == "probed"

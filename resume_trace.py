@@ -22,6 +22,7 @@ Frames are a file, a line and a function's name, never a value.
 
 from __future__ import annotations
 
+import asyncio
 import collections
 import functools
 import importlib
@@ -79,6 +80,8 @@ class _Resume:
         self.loop_thread = loop_thread
         self.started = time.monotonic()
         self.samples = 0
+        # The sampler adds to the counts while the resume's own task may be reading them.
+        self.lock = threading.Lock()
         self.waiting: collections.Counter = collections.Counter()
         self.loop: collections.Counter = collections.Counter()
         self.pool: collections.Counter = collections.Counter()
@@ -122,19 +125,18 @@ def _idle(frame: Any) -> bool:
 
 
 def _sample(resume: _Resume, frames: dict[int, Any], pool: list[int]) -> None:
-    resume.samples += 1
-    resume.waiting[_awaited(resume.coroutine)] += 1
+    waiting = _awaited(resume.coroutine)
     loop_frame = frames.get(resume.loop_thread)
-    if loop_frame is not None:
-        resume.loop[_thread_place(loop_frame)] += 1
-    busy = 0
-    for ident in pool:
-        frame = frames.get(ident)
-        if frame is None or _idle(frame):
-            continue
-        busy += 1
-        resume.pool[_thread_place(frame)] += 1
-    resume.pool[f"{busy} of {len(pool)} busy"] += 1
+    loop = _thread_place(loop_frame) if loop_frame is not None else ""
+    working = [_thread_place(frame) for frame in (frames.get(ident) for ident in pool)
+               if frame is not None and not _idle(frame)]
+    with resume.lock:
+        resume.samples += 1
+        resume.waiting[waiting] += 1
+        if loop:
+            resume.loop[loop] += 1
+        resume.pool.update(working)
+        resume.pool[f"{len(working)} of {len(pool)} busy"] += 1
 
 
 def _sample_running() -> bool:
@@ -174,29 +176,43 @@ def _begin(resume: _Resume) -> None:
     with _lock:
         _running[id(resume)] = resume
         if _sampler is None:
-            _sampler = threading.Thread(target=_sampler_loop, name="conduit-resume-trace", daemon=True)
-            _sampler.start()
+            sampler = threading.Thread(target=_sampler_loop, name="conduit-resume-trace", daemon=True)
+            try:
+                sampler.start()
+            except Exception:  # no thread to be had: this resume goes unwatched, the next one tries again
+                _running.pop(id(resume), None)
+                raise
+            _sampler = sampler
 
 
 def _listed(counts: collections.Counter) -> str:
     return "; ".join(f"{count * INTERVAL_S:.1f} s {place}" for place, count in counts.most_common(TOP))
 
 
-def report(resume: _Resume, took: float, failed: bool = False) -> str:
+TOOK, FAILED, CANCELLED = "took", "failed after", "was cancelled after"
+
+
+def report(resume: _Resume, took: float, outcome: str = TOOK) -> str:
     """The log line for a resume that took *took* seconds."""
-    line = f"conduit_push: session.resume {'failed after' if failed else 'took'} {took:.2f} s."
-    if not resume.samples:
-        return line + " Not sampled."
-    return (f"{line} Waiting at: {_listed(resume.waiting)}. Loop: {_listed(resume.loop)}. "
-            f"Pool: {_listed(resume.pool)}.")
+    line = f"conduit_push: session.resume {outcome} {took:.2f} s."
+    with resume.lock:
+        if not resume.samples:
+            return line + " Not sampled."
+        return (f"{line} Waiting at: {_listed(resume.waiting)}. Loop: {_listed(resume.loop)}. "
+                f"Pool: {_listed(resume.pool)}.")
 
 
-def _end(resume: _Resume, failed: bool) -> None:
-    with _lock:
-        _running.pop(id(resume), None)
-    took = time.monotonic() - resume.started
-    if took >= SLOW_S:
-        logger.info("%s", report(resume, took, failed))
+def _end(resume: _Resume, outcome: str) -> None:
+    """The resume is answered: off the sampler's list, and into the log when
+    it was slow. Never raises, so the resume's own answer or error stands."""
+    try:
+        with _lock:
+            _running.pop(id(resume), None)
+        took = time.monotonic() - resume.started
+        if took >= SLOW_S:
+            logger.info("%s", report(resume, took, outcome))
+    except Exception:  # noqa: BLE001 - the trace only watches
+        logger.debug("conduit_push: a resume's trace wasn't written", exc_info=True)
 
 
 def _traced(own: Callable[..., Any]) -> Callable[..., Any]:
@@ -208,13 +224,17 @@ def _traced(own: Callable[..., Any]) -> Callable[..., Any]:
         except Exception:  # noqa: BLE001 - the resume is answered whether or not it is watched
             logger.debug("conduit_push: a resume went unwatched", exc_info=True)
             return await coroutine
-        failed = True
+        outcome = FAILED
         try:
             result = await coroutine
-            failed = False
+            outcome = TOOK
             return result
+        except asyncio.CancelledError:
+            # The phone dropped the socket, or the gateway is stopping: nothing failed.
+            outcome = CANCELLED
+            raise
         finally:
-            _end(watched, failed)
+            _end(watched, outcome)
 
     functools.update_wrapper(resume, own)
     setattr(resume, _TRACE_FLAG, True)
