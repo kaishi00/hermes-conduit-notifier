@@ -48,8 +48,12 @@ def slow_probe():
     return "probed"
 
 
+def a_request_handler():
+    return slow_probe()
+
+
 async def inventory_step(ref):
-    return await asyncio.to_thread(slow_probe)
+    return await asyncio.to_thread(a_request_handler)
 
 
 def test_a_slow_resume_names_where_it_waited_and_what_the_pool_ran(trace, caplog):
@@ -62,11 +66,13 @@ def test_a_slow_resume_names_where_it_waited_and_what_the_pool_ran(trace, caplog
     assert line.startswith("conduit_push: session.resume took 0.")
     waiting, rest = line.split(" Waiting at: ")[1].split(" Loop: ")
     # Where the resume's own coroutine was suspended: the step that awaited the pool.
-    assert "inventory_step" in waiting or "to_thread" in waiting
+    assert " to_thread < test_resume_trace.py:" in waiting and " inventory_step" in waiting
     loop, pool = rest.split(" Pool: ")
     assert loop
     # What the pool's thread was doing meanwhile, and how much of the pool was busy.
-    assert "slow_probe" in pool and "1 of 1 busy" in pool
+    assert "1 of 1 busy" in pool
+    # The thread's place names what it is doing and who asked: the caller's frame follows it.
+    assert " slow_probe < test_resume_trace.py:" in pool and " a_request_handler" in pool
 
 
 def test_a_quick_resume_writes_nothing(trace, caplog):
