@@ -181,23 +181,6 @@ def test_an_open_card_keeps_the_same_words_out_without_a_date(live):
     assert decide(live, SEABAG, kind="fact", now=now) == ["raised"]
 
 
-def test_an_open_card_whose_do_it_is_still_followed_keeps_its_words_out_as_underway(live):
-    now = time.time()
-    card_id = card(live, SEABAG, created_at=now - 3600, topic="fact")
-    live.store.act_on_card(card_id, now=now - 600, check_at=now + 3600)
-    assert decide(live, SEABAG, kind="fact", now=now) == [candidates.UNDERWAY]
-    # Once its checks end, the card only says it still.
-    with sqlite3.connect(live.store.path) as conn:
-        conn.execute("UPDATE card_acts SET check_at=NULL WHERE card_id=?", (card_id,))
-    assert decide(live, SEABAG, kind="fact", now=now) == ["raised"]
-
-
-def test_the_model_saying_underway_keeps_a_candidate_out():
-    assert candidates._skip("Underway.") == candidates.UNDERWAY
-    assert '"underway" (someone is already on it' in candidates.INSTRUCTIONS
-    assert "anything someone is already on" in report.REPORT_TEXT
-
-
 def test_a_report_without_a_list_gets_no_card_for_a_line_already_carded(live):
     now = time.time()
     done = card(live, AUDIT, created_at=now - 86400)

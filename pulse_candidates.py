@@ -67,11 +67,7 @@ KIND_LIMITS = {report.NEXT: MAX_NEXT}
 TEXT_LIMIT = 600
 # A candidate's reason (why now, where it came from), the card's Why?.
 WHY_LIMIT = 300
-SKIPS = ("done", "covered", "underway", "raised", "rated", "minor")
-# A row left out as already being done (the model's "underway", or an open
-# card whose Do it is still being followed): what it's about is in hand, so
-# a card would only say back what the user is doing.
-UNDERWAY = "underway"
+SKIPS = ("done", "covered", "raised", "rated", "minor")
 # Left out by ``decide``, not the model: its pick fits no card type.
 SHAPELESS = "shapeless"
 # The remembered kind the user asked Pulse for (tell me when...): it comes up
@@ -144,7 +140,7 @@ Return a JSON object {{"remembered": [...], "found": [...]}}.
 
 - "bring_up": true when it belongs in this report. {bar} At most {limit} in all, and none is fine. When unsure, leave it out. One that fits no shape but "plain" comes up only when the user asked to be reminded of it, or when it updates or closes a card: give it the shape its facts support, never one they don't.
 - "value": how useful hearing it now would be, from 1 (not at all) to 5 (they'd want it now).
-- "skip": when it should stay out, why, in one word: "done" (already done, in any chat or cron run, marked (done) in what Pulse brought up lately, or later work moved past it), "covered" (their calendar, reminders or Hermes's scheduled jobs cover it; a job marked failing covers nothing), "underway" (someone is already on it: something running in the background is doing it, or a chat from the last few hours shows the user doing it or asking Hermes to, and nothing there says it stalled), "raised" (Pulse brought it up lately and nothing about it changed), "rated" (the user rated it "no" before) or "minor"; otherwise "".
+- "skip": when it should stay out, why, in one word: "done" (already done, in any chat or cron run, marked (done) in what Pulse brought up lately, or later work moved past it), "covered" (their calendar, reminders, Hermes's scheduled jobs or something running in the background cover it; a job marked failing covers nothing), "raised" (Pulse brought it up lately and nothing about it changed), "rated" (the user rated it "no" before) or "minor"; otherwise "".
 - "actionable": whether the user could do something about it.
 - "line": what to tell the user, one line written to them that makes sense on its own. Every found entry needs one, and so does every remembered item you'd bring up. Say only what the context shows: never a cause, a history or a pattern it doesn't state, and never that something hasn't happened, started or been done because nothing in the context shows it. Chats Pulse already read show only as what it kept from them, so the context never holds everything that happened.
 - "why": why now, and where it came from, in one line written to the user: what makes it worth their attention now, and the chat, calendar entry, reminder, note, job or tool call it rests on. Every entry with a "line" has one, under the same rule: only what the context shows.
@@ -689,14 +685,9 @@ def decide(pulse_store: store.PulseStore, rows: list[dict], *, now: float, limit
             failed = str((pick or {}).get("dropped") or "")
             pulse_picks.count(pulse_store, now, ["left_out:plain"] + ([f"left_out:plain:{failed}"] if failed else []))
     once_each(rows)
-    open_cards: dict[int, list[int]] = {}
-    held = still_open(pulse_store, [row for row in rows if id(row) not in deliberate], now, closing, open_cards)
-    acting = pulse_store.acted_at(sorted({card for cards in open_cards.values() for card in cards}))
-    for row in held:
+    for row in still_open(pulse_store, [row for row in rows if id(row) not in deliberate], now, closing):
         if not row.get("skip"):
-            # Its card says it still; one whose Do it is still being followed
-            # is in hand (pulse_store.acted_at), not only said.
-            row["skip"] = UNDERWAY if any(card in acting for card in open_cards.get(id(row), ())) else "raised"
+            row["skip"] = "raised"  # its card says it still
     if learned is None:
         learned = pulse_store.learned(now)
     muted = {(rule["profile"], rule["chat_id"]) for rule in learning.chat_rules(pulse_store) if rule["chat_id"]}
@@ -719,7 +710,7 @@ def _due_today(pulse_store: store.PulseStore, row: dict, card_id: int, now: floa
 
 
 def still_open(pulse_store: store.PulseStore, rows: Sequence[dict], now: float,
-               closing: Collection[int] = (), found_cards: Optional[dict[int, list[int]]] = None) -> list[dict]:
+               closing: Collection[int] = ()) -> list[dict]:
     """The rows about something whose card is still open (a remembered item
     by its id, a phone reminder or calendar entry by its ref): on the Pulse
     screen, held for the brief or a place, or resting with Not now, not
@@ -731,8 +722,7 @@ def still_open(pulse_store: store.PulseStore, rows: Sequence[dict], now: float,
     an open card of the same kind from the last 30 days that names the same
     person or thing on the same day (same_subject). ``closing``: cards a
     pick in the same report closes (pulse_picks.closed_in), which say
-    nothing still. ``found_cards``, when given, is filled with each row
-    returned (by ``id``) -> the ids of the open cards that say it."""
+    nothing still."""
     about = lambda row: (row["item_id"] if row["origin"] == MEMORY and row.get("item_id") is not None else None,
                          str(row.get("ref") or "") if str(row.get("ref") or "").startswith((REMINDER, EVENT)) else "")
     keys = [about(row) for row in rows]
@@ -782,8 +772,6 @@ def still_open(pulse_store: store.PulseStore, rows: Sequence[dict], now: float,
         if due_again(row, max(card["created_at"] for card in found), now, due=_due_point(pulse_store, row)):
             continue  # its day: once more
         out.append(row)
-        if found_cards is not None:
-            found_cards[id(row)] = [int(card["id"]) for card in found]
     return out
 
 
