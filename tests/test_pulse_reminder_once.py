@@ -143,6 +143,14 @@ def test_a_reminder_whose_card_is_still_open_doesnt_come_up_again(live):
     assert decided(live, now)[0] == (candidates.SKIPPED, "raised")
 
 
+def test_a_reminder_raised_lately_whose_open_card_has_do_it_followed_is_underway(live):
+    now = time.time()
+    card_id = card_for(live, "reminder:r_lock", created_at=now - 2 * 86400)
+    assert decided(live, now)[0] == (candidates.SKIPPED, "raised")
+    live.store.act_on_card(card_id, now=now - 3600, check_at=now + 3600)
+    assert decided(live, now)[0] == (candidates.SKIPPED, candidates.UNDERWAY)
+
+
 @pytest.mark.parametrize("more", [{"rating": "down"}, {"dismissed_at": 1.0}])
 def test_a_reminder_whose_card_was_put_away_or_not_useful_stays_away(live, more):
     now = time.time()

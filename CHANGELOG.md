@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.234.1 (2026-12-05)
+
+### Fixes
+
+- A phone reminder or calendar entry Pulse raised lately, whose card's Do it is still running, is listed in What Pulse left out as already being handled, not as brought up lately.
+
 ## 0.234.0 (2026-12-05)
 
 ### Fixes
