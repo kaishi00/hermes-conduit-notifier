@@ -37,7 +37,7 @@ def native(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture
-def tmp_path(native):
+def tmp_path(native):  # depending on `native` is deliberate: it arms the trap before `live` patches get_default_hermes_root
     """The test's tmp dir, inside the native home, as with --basetemp=~/.hermes/cache/scratch."""
     path = native / "cache" / "scratch" / "test"
     path.mkdir(parents=True)
