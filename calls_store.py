@@ -1882,7 +1882,9 @@ def _picked_choices(text: str, choices: list[str], multi_select: bool) -> list[i
     # ("Recommended settings, please"): Conduit's HermesCallWaiting.pickedChoices.
     def recommend_word(word: str) -> bool:
         return word.startswith("recommend") or word == "suggested"
-    says_a_recommend_label = any(any(map(recommend_word, label)) and _contains(said, label) for label in labels)
+    # A label that is only the word ("Recommended") is taken by name only when said whole, above.
+    says_a_recommend_label = any(any(map(recommend_word, label)) and not all(map(recommend_word, label))
+                                 and _contains(said, label) for label in labels)
     if not says_a_recommend_label and any(map(recommend_word, said)):
         marked = [index for index, choice in enumerate(choices) if choice.strip().lower().endswith(RECOMMENDED_LABEL.lower())]
         if len(marked) == 1:
@@ -1923,13 +1925,14 @@ def _contains(words: list[str], part: list[str]) -> bool:
 
 
 def _masked(words: list[str], parts: list[list[str]]) -> list[str]:
-    """The words with every occurrence of each part blanked out."""
-    out = list(words)
+    """The words with every occurrence of each part blanked out, the
+    occurrences all found in the words as said, so overlapping ones count."""
+    blank: set[int] = set()
     for part in parts:
-        for start in range(len(out) - len(part) + 1):
-            if out[start:start + len(part)] == part:
-                out[start:start + len(part)] = [""] * len(part)
-    return out
+        for start in range(len(words) - len(part) + 1):
+            if part and words[start:start + len(part)] == part:
+                blank.update(range(start, start + len(part)))
+    return ["" if index in blank else word for index, word in enumerate(words)]
 
 def _session_ids(value: Any) -> list[str]:
     if not isinstance(value, list):
