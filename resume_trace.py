@@ -1,0 +1,277 @@
+"""A slow ``session.resume`` says in the log where its time went.
+
+The phone resumes its chat on every return that needs a new socket, and the
+chat isn't current until Hermes answers. On Eric's host the answer took 0.5 to
+3.3 s inside the live gateway, where the same steps run alone take a tenth of
+a second, and Hermes logs nothing per step (2026-12-04). Which step waits, and
+on what (a lock, the thread pool, a probe, the loop itself), can only be seen
+from inside the gateway while it happens.
+
+So while a resume is running, a sampler thread notes ten times a second where
+the resume is waiting (the innermost frame its coroutine is suspended in),
+what the loop's thread is doing, and what the default thread pool's threads
+are doing, where the resume's own steps run next to every other request's.
+Sampling starts once a resume has run ``SAMPLE_AFTER_S``, so a quick one costs
+a dictionary entry; one that took ``SLOW_S`` or more writes one line:
+
+    conduit_push: session.resume took 2.4 s. Waiting at: 1.6 s
+    session_local_inventory.py:199 snapshot_info; ... Loop: ... Pool: ...
+
+Frames are a file, a line and a function's name, never a value.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import collections
+import functools
+import importlib
+import logging
+import os
+import sys
+import threading
+import time
+from typing import Any, Callable, Optional
+
+try:
+    from . import on_duty
+except ImportError:  # this file loaded on its own, by path (tests, the upstream contract)
+    import importlib.util as _util
+    import pathlib as _pathlib
+
+    _spec = _util.spec_from_file_location("conduit_push_on_duty", _pathlib.Path(__file__).with_name("on_duty.py"))
+    on_duty = _util.module_from_spec(_spec)
+    _spec.loader.exec_module(on_duty)
+
+logger = logging.getLogger(__name__)
+
+CONTROLS = "gateway.session_controls"
+CONNECTION = "AuthorityConnection"
+METHOD = "resume"
+_TRACE_FLAG = "__conduit_resume_trace__"
+# Every load's wrapper on duty (on_duty, notifier#1196).
+ON_DUTY = "conduit_push_resume_trace_wrappers"
+
+# A resume this long is written to the log.
+SLOW_S = 0.5
+# Sampling starts once a resume has run this long, then every INTERVAL_S.
+SAMPLE_AFTER_S = 0.2
+INTERVAL_S = 0.1
+# No resume is sampled longer than this (the app's own timeout is far past it).
+MAX_SAMPLES = 150
+# The places a line names in each of its three lists.
+TOP = 4
+# asyncio's default pool, where ``asyncio.to_thread`` runs a step.
+POOL_PREFIX = "asyncio_"
+_STDLIB = os.path.dirname(os.__file__)
+
+_lock = threading.Lock()
+# Hermes' class, its own resume, and this load's wrapper.
+_installed: Optional[tuple[Any, Callable[..., Any], Callable[..., Any]]] = None
+_running: dict[int, "_Resume"] = {}
+_sampler: Optional[threading.Thread] = None
+
+
+class _Resume:
+    """One resume being answered: its coroutine and what the sampler saw."""
+
+    def __init__(self, coroutine: Any, loop_thread: int) -> None:
+        self.coroutine = coroutine
+        self.loop_thread = loop_thread
+        self.started = time.monotonic()
+        self.samples = 0
+        # The sampler adds to the counts while the resume's own task may be reading them.
+        self.lock = threading.Lock()
+        self.waiting: collections.Counter = collections.Counter()
+        self.loop: collections.Counter = collections.Counter()
+        self.pool: collections.Counter = collections.Counter()
+
+
+def _place(frame: Any) -> str:
+    code = frame.f_code
+    return f"{os.path.basename(code.co_filename)}:{frame.f_lineno} {code.co_name}"
+
+
+def _awaited(coroutine: Any) -> str:
+    """Where *coroutine* is suspended: the innermost coroutine's frame under
+    it, or "running" while the loop is inside it."""
+    if getattr(coroutine, "cr_running", False):
+        return "running"
+    place, seen = "", 0
+    while coroutine is not None and seen < 64:
+        seen += 1
+        frame = getattr(coroutine, "cr_frame", None) or getattr(coroutine, "gi_frame", None)
+        if frame is not None:
+            place = _place(frame)
+        coroutine = getattr(coroutine, "cr_await", None) or getattr(coroutine, "gi_yieldfrom", None)
+    return place or "between steps"
+
+
+def _thread_place(frame: Any) -> str:
+    """A thread's innermost frame, and under it the nearest one outside
+    Python's own library (what asked for that lock, read or process)."""
+    inner = _place(frame)
+    caller = frame
+    while caller is not None and caller.f_code.co_filename.startswith(_STDLIB):
+        caller = caller.f_back
+    if caller is None or caller is frame:
+        return inner
+    return f"{inner} < {_place(caller)}"
+
+
+def _idle(frame: Any) -> bool:
+    """A pool thread waiting for work (``concurrent.futures.thread._worker``)."""
+    return frame.f_code.co_name == "_worker" and frame.f_code.co_filename.endswith("thread.py")
+
+
+def _sample(resume: _Resume, frames: dict[int, Any], pool: list[int]) -> None:
+    waiting = _awaited(resume.coroutine)
+    loop_frame = frames.get(resume.loop_thread)
+    loop = _thread_place(loop_frame) if loop_frame is not None else ""
+    working = [_thread_place(frame) for frame in (frames.get(ident) for ident in pool)
+               if frame is not None and not _idle(frame)]
+    with resume.lock:
+        resume.samples += 1
+        resume.waiting[waiting] += 1
+        if loop:
+            resume.loop[loop] += 1
+        resume.pool.update(working)
+        resume.pool[f"{len(working)} of {len(pool)} busy"] += 1
+
+
+def _sample_running() -> bool:
+    """One pass over the resumes that have run long enough. False when none
+    is running, and the sampler stops."""
+    now = time.monotonic()
+    with _lock:
+        if not _running:
+            return False
+        due = [resume for resume in _running.values()
+               if now - resume.started >= SAMPLE_AFTER_S and resume.samples < MAX_SAMPLES]
+    if due:
+        frames = sys._current_frames()
+        pool = [thread.ident for thread in threading.enumerate()
+                if thread.ident is not None and thread.name.startswith(POOL_PREFIX)]
+        for resume in due:
+            try:
+                _sample(resume, frames, pool)
+            except Exception:  # noqa: BLE001 - a frame gone mid-read; the next pass reads again
+                logger.debug("conduit_push: a resume sample failed", exc_info=True)
+    return True
+
+
+def _sampler_loop() -> None:
+    global _sampler
+    while True:
+        time.sleep(INTERVAL_S)
+        if not _sample_running():
+            with _lock:
+                if not _running:
+                    _sampler = None
+                    return
+
+
+def _begin(resume: _Resume) -> None:
+    global _sampler
+    with _lock:
+        _running[id(resume)] = resume
+        if _sampler is None:
+            sampler = threading.Thread(target=_sampler_loop, name="conduit-resume-trace", daemon=True)
+            try:
+                sampler.start()
+            except Exception:  # no thread to be had: this resume goes unwatched, the next one tries again
+                _running.pop(id(resume), None)
+                raise
+            _sampler = sampler
+
+
+def _listed(counts: collections.Counter) -> str:
+    return "; ".join(f"{count * INTERVAL_S:.1f} s {place}" for place, count in counts.most_common(TOP))
+
+
+TOOK, FAILED, CANCELLED = "took", "failed after", "was cancelled after"
+
+
+def report(resume: _Resume, took: float, outcome: str = TOOK) -> str:
+    """The log line for a resume that took *took* seconds."""
+    line = f"conduit_push: session.resume {outcome} {took:.2f} s."
+    with resume.lock:
+        if not resume.samples:
+            return line + " Not sampled."
+        return (f"{line} Waiting at: {_listed(resume.waiting)}. Loop: {_listed(resume.loop)}. "
+                f"Pool: {_listed(resume.pool)}.")
+
+
+def _end(resume: _Resume, outcome: str) -> None:
+    """The resume is answered: off the sampler's list, and into the log when
+    it was slow. Never raises, so the resume's own answer or error stands."""
+    try:
+        with _lock:
+            _running.pop(id(resume), None)
+        took = time.monotonic() - resume.started
+        if took >= SLOW_S:
+            logger.info("%s", report(resume, took, outcome))
+    except Exception:  # noqa: BLE001 - the trace only watches
+        logger.debug("conduit_push: a resume's trace wasn't written", exc_info=True)
+
+
+def _traced(own: Callable[..., Any]) -> Callable[..., Any]:
+    async def resume(self: Any, *args: Any, **kwargs: Any) -> Any:
+        coroutine = own(self, *args, **kwargs)
+        try:
+            watched = _Resume(coroutine, threading.get_ident())
+            _begin(watched)
+        except Exception:  # noqa: BLE001 - the resume is answered whether or not it is watched
+            logger.debug("conduit_push: a resume went unwatched", exc_info=True)
+            return await coroutine
+        outcome = FAILED
+        try:
+            result = await coroutine
+            outcome = TOOK
+            return result
+        except asyncio.CancelledError:
+            # The phone dropped the socket, or the gateway is stopping: nothing failed.
+            outcome = CANCELLED
+            raise
+        finally:
+            _end(watched, outcome)
+
+    functools.update_wrapper(resume, own)
+    setattr(resume, _TRACE_FLAG, True)
+    return resume
+
+
+def install() -> bool:
+    """Puts the trace on Hermes' resume, once per process. False when this
+    Hermes has no session authority, whose resumes then go unwatched."""
+    global _installed
+    with _lock:
+        if _installed is not None:
+            return True
+        try:
+            connection = getattr(importlib.import_module(CONTROLS), CONNECTION, None)
+        except Exception:  # noqa: BLE001 - not in Hermes' process (tests, the CLI), or an older Hermes
+            logger.debug("conduit_push: no Hermes session controls to trace", exc_info=True)
+            return False
+        own = vars(connection).get(METHOD) if isinstance(connection, type) else None
+        # A trace an earlier load of the plugin left behind wraps Hermes' own.
+        while callable(own) and getattr(own, _TRACE_FLAG, False):
+            own = getattr(own, "__wrapped__", None)
+        if not callable(own):
+            logger.info("conduit_push: this Hermes has no %s.%s, so a slow resume isn't traced", CONNECTION, METHOD)
+            return False
+        wrapper = _traced(own)
+        on_duty.put_on(ON_DUTY, connection, METHOD, wrapper)
+        _installed = (connection, own, wrapper)
+        return True
+
+
+def uninstall() -> None:
+    """Takes this load's trace off duty (the plugin unloads): another load's
+    takes over, else Hermes' own resume goes back (on_duty)."""
+    global _installed
+    with _lock:
+        installed, _installed = _installed, None
+    if installed is not None:
+        connection, own, wrapper = installed
+        on_duty.hand_back(ON_DUTY, connection, METHOD, own, wrapper)

@@ -504,6 +504,15 @@ notes:
     responses so neither becomes a card or a push. upstream/test_compaction_skip.py checks
     Hermes' own verdict (a known failure until Hermes counts the ask) and runs a hidden turn that
     has to compact first on the canary.
+  a slow resume's trace: >-
+    resume_trace wraps gateway.session_controls.AuthorityConnection.resume (the canonical
+    session.resume, which the phone sends on every return that needs a new socket; feature map
+    "Reconnecting to Hermes"), reached by name on the class, to sample where a resume that runs
+    long is suspended, what the loop's thread is doing and what the default thread pool
+    (asyncio.to_thread, thread names asyncio_N) is running, and writes one log line for a resume
+    of half a second or more. It changes nothing the resume returns. upstream/test_resume_trace.py
+    checks the method is there, a coroutine function taking (self, ref, params), and that the
+    trace goes on and comes off it.
   hidden turns ending silent: >-
     A bot's work update and the predictive nudge are hidden turns that tell the model to answer
     exactly [SILENT] when the user has nothing to hear (feature map "Bot workstreams"). The gateway
