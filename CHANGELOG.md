@@ -20,6 +20,12 @@ checks it). The format is fixed, because Conduit reads it:
 - Pulse learns from the notifications you leave alone. A push you don't act on within two days counts a little against that kind of card, and enough of them stop that kind pushing; it still shows on the Pulse screen. What Pulse learned lists it as quieter, and Reset takes it back.
 - Marking several cards Done in a row now reads as clearing the screen, not as saying each one was useful, so Pulse doesn't get louder from it.
 
+## 0.232.4 (2026-12-04)
+
+### New and improved
+
+- The log line for a slow chat open now names which request or step each busy worker belongs to, so the cause can be read from one line.
+
 ## 0.232.3 (2026-12-05)
 
 ### Fixes
