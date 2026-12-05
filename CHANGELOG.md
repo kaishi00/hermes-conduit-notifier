@@ -13,7 +13,7 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.232.4 (2026-12-04)
+## 0.232.4 (2026-12-05)
 
 ### New and improved
 
