@@ -355,7 +355,9 @@ def test_open_work_the_bot_chat_already_heard_from_stays_on_its_board(on, hermes
     assert "W1 “Login bug”: done" in note and "«users.id is a UUID now»" in note
     assert "Ported the client." not in note  # its report was passed on already
     on.set_coordination("off")
-    assert "W1" not in work.digest(BOT_CHAT).split("Your work")[1]
+    # Without coordination it stays too, its line only: its next step goes back to it (Eric 2026-12-05).
+    off = work.digest(BOT_CHAT).split("Your work")[1]
+    assert "W1 “Login bug”: done" in off and "Ported the client." not in off
 
 
 def test_two_models_answering_each_other_are_stopped(on, hermes, home):

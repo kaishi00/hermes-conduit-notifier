@@ -3557,8 +3557,43 @@ def test_settled_work_from_a_while_ago_isnt_a_lookalike(on, hermes, monkeypatch)
     on.update("W1", status="done")
     assert start("Slow login page")["error"] == "similar_work"  # just finished: offered
     monkeypatch.setattr(work, "LOOKALIKE_RECENT_S", -60.0)
+    # Finished within the hour or two: still the next step of its job (Eric 2026-12-05).
+    follow = start("Slow login page", "Measure how long the page takes on a phone.")
+    assert follow["error"] == "similar_work" and "still holds that job's context" in follow["similar"][0]["why"]
+    monkeypatch.setattr(work, "FOLLOW_ON_S", -60.0)
     # Settled a while ago: its title alone doesn't draw a new task into it.
     assert start("Slow login page", "Measure how long the page takes on a phone.")["ok"]
+
+
+def test_the_next_step_of_finished_work_goes_back_to_it(on, hermes, monkeypatch):
+    # Eric 2026-12-05: Raiden's W58 prepared a desktop release and stopped before publishing as told; the
+    # publish went to a new W59, briefed again. "It should always try to reuse a relevant session first."
+    on.set_max_running(6)
+    start("Desktop 1.1.9 release", "Follow the release handoff doc: build the desktop app 1.1.9, draft the GitHub "
+          "release with its assets and notes, verify the draft, and stop before publishing.")
+    on.update("W1", status="done", last_result="Draft v1.1.9 verified: 6 assets, notes in release-notes.md.")
+    publish = start("Publish 1.1.9", "Run gh release edit v1.1.9 --draft=false, then confirm it's live.")
+    assert publish["error"] == "similar_work" and publish["similar"][0]["ref"] == "W1"
+    why = publish["similar"][0]["why"]
+    assert why.startswith("it finished just now and still holds that job's context; its task shares ") and "1.1.9" in why
+    assert "no new brief" in publish["note"] and "new=true only if this really is separate work" in publish["note"]
+    # Running work isn't offered on a couple of words alone, nor finished work in another version or another job.
+    assert start("Invoices", "Count the invoices for the release party.")["ok"]
+    assert start("Publish 1.2.0", "Run gh release edit v1.2.0 --draft=false, then confirm it's live.")["ok"]
+    assert on.get("W2").status == "running"
+    assert start("Party invoices", "Send the invoices for the party.")["ok"]
+    # Hours later the finished release is settled, and a new task with a couple of its words starts.
+    monkeypatch.setattr(work, "FOLLOW_ON_S", -60.0)
+    assert start("Publish 1.1.9", "Run gh release edit v1.1.9 --draft=false, then confirm it's live.")["ok"]
+
+
+def test_the_note_and_updates_send_the_next_step_to_the_same_workstream(on, hermes):
+    start()
+    note = work.digest(BOT_CHAT)
+    assert work.REUSE_RULE in note
+    assert "The next step of work a workstream did" in work.SCHEMAS["work_start"]["description"]
+    assert "running, idle or finished" in work.SCHEMAS["work_send"]["description"]
+    assert work.NEXT_STEP in work.WORK_TAIL and work.NEXT_STEP in work.WAKE
 
 
 def test_a_new_task_is_held_against_what_open_work_covers(on, hermes, monkeypatch):
