@@ -528,8 +528,8 @@ def test_memory_suggests_a_reminder_for_what_the_user_said_theyd_do(live, handse
 
 def test_memory_suggests_a_calendar_entry_for_somewhere_the_user_will_be(live, handset):
     """Stage 5 of the proactive-agents picks (2026-12-05): an appointment
-    said in a chat is Add to calendar, an hour long at the time said; one
-    given only a day stays a reminder, and one the calendar has is left out."""
+    said in a chat is Add to calendar, an hour long at the time said, and
+    one given only a day stays a reminder."""
     tomorrow = TOMORROW.astimezone(LONDON)
     remembered(live, "The user has a dentist appointment tomorrow at 15:00.", tomorrow.strftime("%Y-%m-%dT15:00"),
                evidence="I have the dentist tomorrow at 3pm", calendar="Dentist")

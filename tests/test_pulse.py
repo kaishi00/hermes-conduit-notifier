@@ -2989,7 +2989,7 @@ def test_memory_keeps_a_calendar_title_only_for_somewhere_to_be_at_a_time(rememb
 
 def test_days_and_times_that_hurry_a_read():
     for said in ("I'll renew my passport by Friday", "call mum at 6pm", "standup 09:30", "flight on 2026-12-20",
-                 "dinner 12/18", "remind me in 2 weeks", "end of the month", "this weekend", "next week",
+                 "dinner 12/18", "call at 3 p.m.", "remind me in 2 weeks", "end of the month", "this weekend", "next week",
                  "Dec 3 works", "明天下午开会", "周五交报告", "12月20日出发", "来週の月曜日"):
         assert memory.dated(said), said
     for said in ("how was the movie?", "I sat on the couch", "Mark my words", "write a function", ""):

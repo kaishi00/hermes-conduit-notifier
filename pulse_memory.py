@@ -320,7 +320,7 @@ _DATED = re.compile(
     r"|(?:next|this|coming)\s+(?:week|month|year|morning|afternoon|evening|night)"
     r"|end\s+of\s+(?:the\s+)?(?:day|week|month|year)"
     r"|in\s+(?:a|an|\d+)\s+(?:minutes?|hours?|days?|weeks?|months?)"
-    r"|\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)"
+    r"|\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m|p\.m)"
     r"|\d{1,2}:\d{2}|\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}(?:/\d{2,4})?)\b"
     r"|今天|明天|后天|後天|今晚|明晚|下周|下週|下个?月|下個月|星期|礼拜|禮拜|周[一二三四五六日天]|週[一二三四五六日天]"
     r"|\d{1,2}\s*月\s*\d{1,2}\s*[日号號]|\d{1,2}\s*[点點時时]|今日|明日|明後日|来週|来月|[月火水木金土日]曜",
