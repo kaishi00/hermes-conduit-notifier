@@ -345,6 +345,21 @@ def test_a_part_of_the_day_the_user_leaves_a_kinds_pushes_in_is_quiet_for_it():
     assert prefs.quiet_parts({"morning": (0, 6), "evening": (1, 6)}) == set()
 
 
+def test_pushes_acted_on_at_night_never_make_the_day_quiet():
+    """The night holds pushes anyway (DeepSeek on notifier #1330): with
+    the user acting only there, nothing in the day may go quiet, or every
+    push of the kind would wait for the brief."""
+    rows = []
+    for n in range(5):
+        morning, night = NOW - (10 - n) * DAY + 8 * 3600, NOW - (10 - n) * DAY + 23 * 3600
+        rows.append(signal(2 * n + 1, morning + prefs.IGNORED_S, what="ignored", weight=prefs.IGNORED_WEIGHT,
+                           kind="followup", pushed=morning))
+        rows.append(signal(2 * n + 2, night + 600, 1.0, what="act", weight=prefs.ACT_OPENED, kind="followup",
+                           pushed=night))
+    found = prefs.habits(rows, part_at, NOW)
+    assert found == {"followup": {"morning": (0, 5)}} and prefs.quiet_parts(found["followup"]) == set()
+
+
 def test_habits_count_a_quick_thumb_up_not_a_clearing_done_and_forget_on_reset():
     pushed = NOW - DAY + 19 * 3600
     rows = [signal(1, pushed + 300, 1.0, kind="followup", pushed=pushed),  # thumbs up: acted
