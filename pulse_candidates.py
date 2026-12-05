@@ -650,6 +650,7 @@ def decide(pulse_store: store.PulseStore, rows: list[dict], *, now: float, limit
     # new about it on purpose (pulse_picks): the open-card rules below don't
     # keep it out. A new one about a subject with a card open is held for it.
     deliberate = set()
+    held_for: dict[int, int] = {}  # a row held for an open card about its subject -> that card
     closing = pulse_picks.closed_in(
         pulse_store, [(pulse_picks.loads(row.get("pick")), str(row.get("subject") or "")) for row in rows], now)
     for row in rows:
@@ -665,9 +666,9 @@ def decide(pulse_store: store.PulseStore, rows: list[dict], *, now: float, limit
             # cards up to ``said``, not one carded meanwhile.
             row["pick"] = pulse_picks.dumps({**pick, pulse_picks.DUE_AGAIN: said})
         elif action == pulse_picks.DROP and not row.get("skip"):
-            # Held for an open card whose Do it is still being followed: in hand, not only said.
-            underway = why == pulse_picks.HOLD and target is not None and target in pulse_store.acted_at([target])
-            row["skip"] = UNDERWAY if underway else "raised"
+            row["skip"] = "raised"
+            if why == pulse_picks.HOLD and target is not None:
+                held_for[id(row)] = target
             pulse_picks.count(pulse_store, now, ["held_open_subject" if why == pulse_picks.HOLD else f"dropped:{why}"])
     recent, away = reminders_raised(pulse_store, [str(row.get("ref") or "") for row in rows], now)
     for row in rows:
@@ -693,12 +694,19 @@ def decide(pulse_store: store.PulseStore, rows: list[dict], *, now: float, limit
     once_each(rows)
     open_cards: dict[int, list[int]] = {}
     held = still_open(pulse_store, [row for row in rows if id(row) not in deliberate], now, closing, open_cards)
-    acting = pulse_store.acted_at(sorted({card for cards in open_cards.values() for card in cards}))
     for row in held:
-        if not row.get("skip"):
-            # Its card says it still; one whose Do it is still being followed
-            # is in hand (pulse_store.acted_at), not only said.
-            row["skip"] = UNDERWAY if any(card in acting for card in open_cards.get(id(row), ())) else "raised"
+        open_cards.setdefault(id(row), [])
+    for key, card in held_for.items():
+        open_cards.setdefault(key, []).append(card)
+    acting = pulse_store.acted_at(sorted({card for cards in open_cards.values() for card in cards}))
+    by_id = {id(row): row for row in rows}
+    for key, cards in open_cards.items():
+        row = by_id[key]
+        # Its card says it still; one whose Do it is still being followed is
+        # in hand (pulse_store.acted_at), not only said, whichever rule above
+        # first called it raised (an open subject, a reminder raised lately).
+        if not row.get("skip") or row["skip"] == "raised":
+            row["skip"] = UNDERWAY if any(card in acting for card in cards) else "raised"
     if learned is None:
         learned = pulse_store.learned(now)
     muted = {(rule["profile"], rule["chat_id"]) for rule in learning.chat_rules(pulse_store) if rule["chat_id"]}
