@@ -2616,8 +2616,12 @@ def test_a_push_left_alone_two_days_becomes_an_ignored_signal_once(live):
         card["id"], prefs.IGNORED, 0.0, prefs.IGNORED_WEIGHT, pushed)
     assert row["at"] == pushed + prefs.IGNORED_S
     assert live.store.note_ignored(pushed + prefs.IGNORED_S + 120) == 0  # kept once
-    # Too old to look back at.
-    assert live.store.note_ignored(pushed + store.IGNORED_WINDOW_S + 60) == 0
+
+
+def test_a_push_older_than_the_window_is_never_noted_ignored(live):
+    card = told_card(live)
+    assert live.store.note_ignored(card["created_at"] + store.IGNORED_WINDOW_S + 60) == 0
+    assert live.store.signals() == []
 
 
 @pytest.mark.parametrize("handled", ["thumb", "wrong time", "not now", "do it", "found done"])

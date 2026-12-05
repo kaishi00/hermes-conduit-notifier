@@ -13,6 +13,16 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.234.0 (2026-12-05)
+
+### Fixes
+
+- Resetting one kind in What Pulse learned no longer turns another kind's cleared Done into a useful vote.
+
+### New and improved
+
+- Pulse leaves out what you or Hermes are already on: something running in the background, a chat from the last few hours where you're doing it or asked Hermes to, or a card whose Do it is still being followed. What Pulse left out says "You or Hermes are already on it".
+
 ## 0.233.0 (2026-12-05)
 
 ### New and improved
