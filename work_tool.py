@@ -6392,10 +6392,11 @@ def digest(session_id: Any) -> Optional[str]:
     # Its line only; its report was passed on already.
     have = {work.ref for work in rows}
     recent = time.time() - work_coord.BOARD_AGE_S
-    # Chosen from the day's changes before the limit: active work already
-    # listed above must not take the heard lines' slots on a busy bot.
+    # Finished work only, chosen from the day's changes before the limit:
+    # active work (listed above, or past its limit) must not take the heard
+    # lines' slots on a busy bot.
     more = [work for work in store.list(limit=-1, calls=False, by_change=True, changed_since=recent)
-            if work.ref not in have and work.kind == "workstream" and work.updated_at >= recent
+            if work.ref not in have and work.kind == "workstream" and not work.active and work.updated_at >= recent
             and not work.changed_since_seen]  # one with news still to give waits its turn in the list above
     heard = {work.ref for work in more[:DIGEST_HEARD_ITEMS]}
     rows = rows + more[:DIGEST_HEARD_ITEMS]

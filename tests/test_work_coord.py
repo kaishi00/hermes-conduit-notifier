@@ -366,11 +366,13 @@ def test_a_busy_bot_still_lists_the_finished_work_it_heard_from(on, hermes):
     start()
     on.update("W1", status="done", last_result="Ported the client.")
     work.digest(BOT_CHAT)  # seen
-    for n in range(14):  # waiting for the user's review: open, not running
+    for n in range(20):  # waiting for the user's review: open, not running, and already seen
         ref = on.add("workstream", title=f"Task {n}", goal=f"Do the separate thing number {n}.",
                      coordinator=BOT_CHAT).ref
         on.update(ref, status="ready")
-    assert len(on.list(active_only=True)) == 14
+    assert len(on.list(active_only=True)) == 20
+    # Open work past the note's limit doesn't take the heard lines either (DeepSeek on #1335).
+    on.mark_seen([work.ref for work in on.list(limit=-1)])
     assert "W1 “Login bug”: done" in work.digest(BOT_CHAT)
 
 
@@ -403,6 +405,7 @@ def test_a_work_update_looks_at_other_work_first_and_may_stay_silent(on, hermes,
     assert "finished work and work waiting for the user's review included" in update
     assert "(The user wrote in its chat during this turn, so they've seen its reply there.)" in update
     assert update.endswith(work.LINK_RULE)
+    assert work.NEXT_STEP.strip() in update  # the next step goes back to it, coordination on too
     ended, = on.events("W1", kinds=("ended",))
     assert ended["text"] == "Done with the staging key."
 
