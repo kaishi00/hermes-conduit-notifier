@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.238.1 (2026-12-05)
+
+### Fixes
+
+- On a bot with many workstreams open, finished work its Bot Chat sends follow-ups to stays in its list instead of being crowded out by open work.
+
 ## 0.238.0 (2026-12-05)
 
 ### New and improved

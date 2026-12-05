@@ -1804,13 +1804,18 @@ question or a small task doesn't start a workstream. Change it in Conduit
   says so in its report.
 - The Bot Chat's note says what each open workstream covers: its task in a
   few words, the folder it works in, and the files its instructions name or
-  it reported changing. `work_start` holds a new task against that before it
-  starts anything: a title that is nearly the same (work that is
-  running, or of the last ten minutes), a file both name (not when the two
-  are known to be in different repositories or folders), or tasks that share most of their words (work
-  that is running or settled in the last six hours). A match is refused with
-  the workstreams and why (`similar_work`), so the Bot Chat sends the work
-  there with `work_send`; `new: true` starts it anyway.
+  it reported changing. Finished work it has already heard from keeps its
+  line for a day (up to six), under every coordination setting, and the note
+  says to send the next step of a job to the workstream that did the earlier
+  part, finished or idle, since it keeps the job's context. `work_start`
+  holds a new task against that before it starts anything: a title that is
+  nearly the same (work that is running, or of the last ten minutes), a file
+  both name (not when the two are known to be in different repositories or
+  folders), tasks that share most of their words (work that is running or
+  settled in the last six hours), or three shared words with work that
+  finished in the last two hours (the next step of its job). A match is
+  refused with the workstreams and why (`similar_work`), so the Bot Chat
+  sends the work there with `work_send`; `new: true` starts it anyway.
 - A workstream the plugin starts when a Bot Chat turn runs out of quick
   steps is named by Hermes' title model (`auxiliary.title_generation`)
   from your whole message and the steps taken, before it starts, so its
