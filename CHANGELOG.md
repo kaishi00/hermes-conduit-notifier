@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.235.0 (2026-12-05)
+
+### New and improved
+
+- Do it on a Pulse card goes where it last got a card of that kind done (a bot's Bot Chat, a new chat or the card's own chat), and the card says so.
+
 ## 0.234.1 (2026-12-05)
 
 ### Fixes
