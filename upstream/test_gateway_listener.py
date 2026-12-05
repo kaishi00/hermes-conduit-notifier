@@ -905,13 +905,22 @@ def test_conduits_host_verbs_answer_on_the_listener(listener):
         assert "found" in await sock.result("profiles.get_asset", {"name": "default", "asset": "avatar"})
         assert "servers" in await sock.result("mcp.servers.list", {"profile": "default"})
         catalog = await sock.result("mcp.catalog", {"profile": "default"})
-        preset = catalog["servers"][0]["name"]
-        # Bot MCP setup's writes: a catalog preset added, then its key kept.
-        await sock.result("mcp.servers.add", {"profile": "default", "name": preset, "preset": preset})
-        await sock.result("mcp.servers.set_api_key", {"profile": "default", "name": preset,
+        # Hermes after v0.23.6 dropped its MCP catalog (#148208): mcp.catalog answers an empty list
+        # and the Bot MCP page hides its catalog section. Add MCP Server's entry (an explicit url)
+        # is the add that stays, so it's checked on every Hermes; a catalog preset where one's listed.
+        assert isinstance(catalog["servers"], list), catalog
+        added = ["conduit-probe"]
+        await sock.result("mcp.servers.add", {"profile": "default", "name": "conduit-probe",
+                                              "config": {"url": "http://127.0.0.1:9/mcp"}})
+        if catalog["servers"]:
+            preset = catalog["servers"][0]["name"]
+            await sock.result("mcp.servers.add", {"profile": "default", "name": preset, "preset": preset})
+            added.append(preset)
+        # Bot MCP setup's writes: the server added, then its key kept.
+        await sock.result("mcp.servers.set_api_key", {"profile": "default", "name": added[-1],
                                                       "env_var": "CONDUIT_PROBE_KEY", "value": "probe"})
-        listed = await sock.result("mcp.servers.list", {"profile": "default"})
-        assert preset in json.dumps(listed["servers"]), listed
+        listed = json.dumps((await sock.result("mcp.servers.list", {"profile": "default"}))["servers"])
+        assert all(name in listed for name in added), listed
         assert "paused" in await sock.result("delegation.status", {})
         # The agents' hold-new-delegates toggle, there and back.
         assert (await sock.result("delegation.pause", {"paused": True}))["paused"] is True
@@ -947,7 +956,7 @@ def test_reload_mcp_and_skills_run_in_conduits_shapes_on_the_listener(listener):
         asked = await sock.result("reload.mcp", {"session_id": sid})
         assert asked["status"] == "confirm_required" and asked.get("message"), asked
         # Reloaded, or refused naming the servers that didn't connect when nothing took effect
-        # (the host-verbs test above adds a catalog preset with no real key): Conduit shows both.
+        # (the host-verbs test above adds servers that don't answer): Conduit shows both.
         reloaded = await sock.call("reload.mcp", {"session_id": sid, "confirm": True})
         if "error" in reloaded:
             assert _refusal(reloaded) == "mcp_servers_unavailable", reloaded
