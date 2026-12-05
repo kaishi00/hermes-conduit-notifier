@@ -3323,6 +3323,23 @@ def test_a_continued_chat_starts_where_its_parent_stopped(remembering, db):
     assert "first part" not in model.shown[2] and "second part" in model.shown[2]
 
 
+def test_a_dated_continued_chat_waits_for_its_unread_parent(remembering, db):
+    """dated_due defers a chat continued from one still unread, as
+    due_chats does, so an early run isn't spent on a chat it won't read."""
+    db.message("user", "unread when compressed", sid="work", at=DAY + 60)
+    db.message("assistant", "noted", sid="work", at=DAY + 70)
+    db.session("work2", title="Work", pinned=0, parent="work")
+    db.message("user", "Dentist tomorrow at 3pm", sid="work2", at=DAY + 80)
+    db.message("assistant", "ok", sid="work2", at=DAY + 90)
+    home = remembering.store.path.parent
+    sources = [("", home, SID)]
+    now = DAY + 90 + memory.DATED_IDLE_S
+    assert not memory.dated_due(remembering.store, sources, now=now)  # its parent has unread rows
+    parent = next(row for row in hermes.chat_activity(home, exclude_chat=SID, since=DAY) if row["chat_id"] == "work")
+    remembering.store.advance("", "work", message_id=parent["last_id"], at=DAY + 70, items=[])
+    assert memory.dated_due(remembering.store, sources, now=now)
+
+
 def test_a_failing_chunk_is_retried_then_skipped(remembering, db):
     db.message("user", "hello", sid="work", at=DAY + 60)
     db.message("assistant", "hi", sid="work", at=DAY + 70)
