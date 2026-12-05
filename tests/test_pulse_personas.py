@@ -619,6 +619,7 @@ def test_floors_always_surface():
 # weeks: at this run's two or three pushes a day nothing changes in the first
 # fortnight, which is the caution Pulse wants (when unsure, leave it).
 
+# The test runs the first six of those seeds (0.70 there), with room to 0.8.
 HABIT_SEEDS = 6
 EVENINGS_LATE = range(35, 42)
 

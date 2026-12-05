@@ -733,7 +733,9 @@ def learned(pulse_store: Any, home: Optional[Path] = None, now: Optional[float] 
     what learning holds about each thing it has votes for, strongest first
     (pulse_prefs' Learned.preferences), a chat's with its profile, id and
     title, as What Pulse left out names it (``_chat_title``). A reset
-    lesson about a chat carries the same."""
+    lesson about a chat carries the same. Then each kind whose habits hold
+    its pushes (``habit_entries``), with no votes or effect: its quiet parts,
+    the ones the user acts in and the counts behind them."""
     now = time.time() if now is None else now
     found = pulse_store.learned(now).preferences()
     for entry in found:

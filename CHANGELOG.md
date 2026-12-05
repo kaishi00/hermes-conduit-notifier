@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.237.1 (2026-12-05)
+
+### Fixes
+
+- A kind of card you act on only at night no longer gets its daytime notifications held for the morning brief.
+
 ## 0.237.0 (2026-12-05)
 
 ### New and improved
