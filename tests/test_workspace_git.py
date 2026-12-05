@@ -373,7 +373,7 @@ class _LocalShell:
     def __init__(self, cwd):
         self.cwd = str(cwd)
 
-    def _normalize(self, path):
+    def normalize(self, path):
         import posixpath
         return posixpath.normpath(str(path))
 

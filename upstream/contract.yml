@@ -378,7 +378,7 @@ notes:
   workspace files: >-
     The Folder tab in Conduit's Artifacts (feature map: "Workspace files"). /workspace/* reads a
     profile's SSH workspace through hermes_cli.web_routers.files._fs_backend (and the adapter's
-    _normalize and _execute), maps a Docker profile's container paths with
+    normalize, _normalize before Hermes made it public, and _execute), maps a Docker profile's container paths with
     hermes_cli.web_server_files._agent_fs_path, keeps a locked or hosted install's roots inside
     the folder _managed_files_policy names, and keeps out what _is_sensitive_path keeps out of
     Hermes' own file routes.
