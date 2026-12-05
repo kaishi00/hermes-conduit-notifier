@@ -489,7 +489,8 @@ def test_pulse_look_lists_the_suggestions(live, handset, capsys):
 
 # From memory ---------------------------------------------------------------------------
 
-def remembered(live, text, due, evidence="I'll check the launch post numbers tomorrow morning", explicit=1):
+def remembered(live, text, due, evidence="I'll check the launch post numbers tomorrow morning", explicit=1,
+               calendar=""):
     """A commitment as memory keeps it, said just now; its id."""
     mark = live.store.watermark("", CHAT)
     after = mark["message_id"] if mark else 0
@@ -498,7 +499,7 @@ def remembered(live, text, due, evidence="I'll check the launch post numbers tom
         datetime.fromisoformat(due + "T00:00").replace(tzinfo=LONDON).timestamp()
     [item_id] = live.store.advance("", CHAT, message_id=after + 1, at=now, after_id=after, items=[{
         "kind": "commitment", "text": text, "evidence": evidence, "explicit": explicit, "due": due,
-        "due_at": due_at, "message_id": after + 1, "mentioned_at": now}])
+        "due_at": due_at, "message_id": after + 1, "mentioned_at": now, "calendar": calendar}])
     return item_id
 
 
@@ -523,6 +524,30 @@ def test_memory_suggests_a_reminder_for_what_the_user_said_theyd_do(live, handse
     # Add asks the phone, as for a turn's suggestion.
     proposals.add(live.store, proposal["id"], live.home, now)
     assert [change["kind"] for change in handset.waiting()] == ["add_reminder"]
+
+
+def test_memory_suggests_a_calendar_entry_for_somewhere_the_user_will_be(live, handset):
+    """Stage 5 of the proactive-agents picks (2026-12-05): an appointment
+    said in a chat is Add to calendar, an hour long at the time said; one
+    given only a day stays a reminder, and one the calendar has is left out."""
+    tomorrow = TOMORROW.astimezone(LONDON)
+    remembered(live, "The user has a dentist appointment tomorrow at 15:00.", tomorrow.strftime("%Y-%m-%dT15:00"),
+               evidence="I have the dentist tomorrow at 3pm", calendar="Dentist")
+    now = datetime.now(timezone.utc).timestamp()
+    [card_id] = proposals.from_memory(live.store, live.home, now, LONDON)
+    card = live.store.card(card_id)
+    assert card["title"].endswith(f"Dentist, {tomorrow:%a %d %b}, 15:00 to 16:00")
+    assert "I have the dentist tomorrow at 3pm" in card["why"]
+    proposal = live.store.proposal(card["proposal"])
+    assert proposal["kind"] == "add_event" and handset.waiting() == []
+    proposals.add(live.store, proposal["id"], live.home, now)
+    [change] = handset.waiting()
+    assert change["kind"] == "add_event"
+    # A day with no time is a reminder of what they'll do, whatever memory titled.
+    remembered(live, "The user will sit the driving test.", tomorrow.strftime("%Y-%m-%d"), calendar="Driving test",
+               evidence="I'll sit the driving test tomorrow")
+    [card_id] = proposals.from_memory(live.store, live.home, now, LONDON)
+    assert live.store.proposal(live.store.card(card_id)["proposal"])["kind"] == "add_reminder"
 
 
 def test_memory_suggests_nothing_the_phone_already_has_or_too_soon_or_old(live, handset):

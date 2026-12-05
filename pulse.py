@@ -111,6 +111,10 @@ RATINGS_EVERY_S = 300.0
 RATINGS_DAYS = 3
 # Quiet chats are looked for this often (or when `pulse memory now` asks).
 MEMORY_EVERY_S = 300.0
+# Between runs, how often memory looks for a chat with a day or a time said
+# in it that went quiet (_dated_early); when it last did, in this process.
+DATED_CHECK_S = 60.0
+_dated_checked_at = 0.0
 TICK_S = 30.0
 # `pulse status` calls the loop stopped after this many missed ticks.
 STALE_TICK_S = 10 * TICK_S
@@ -1326,7 +1330,8 @@ def _maybe_memory(pulse_store: store.PulseStore, home: Path, now: float) -> None
     if not pulse_store.get("memory"):
         return  # an ask made while memory was off doesn't fire when it's turned on
     last = pulse_store.get("memory_run_at")
-    if not asked and isinstance(last, (int, float)) and now - last < MEMORY_EVERY_S:
+    early = not asked and isinstance(last, (int, float)) and now - last < MEMORY_EVERY_S
+    if early and not _dated_early(pulse_store, home, last, now):
         return
     since = pulse_store.get("memory_since")
     if not isinstance(since, (int, float)) or isinstance(since, bool):
@@ -1342,6 +1347,26 @@ def _maybe_memory(pulse_store: store.PulseStore, home: Path, now: float) -> None
     _memory_thread = threading.Thread(target=_memory_run, args=(home, chat.chat_id, now, _stop), name="conduit-pulse-memory",
                                       daemon=True)
     _memory_thread.start()
+
+
+def _dated_early(pulse_store: store.PulseStore, home: Path, last: float, now: float) -> bool:
+    """Whether memory runs before its MEMORY_EVERY_S: a chat has a line of
+    the user's naming a day or a time, unread and quiet for
+    memory.DATED_IDLE_S (pulse_memory.dated_due). Asked at most every
+    DATED_CHECK_S, and never within DATED_IDLE_S of the last run."""
+    global _dated_checked_at
+    if now - last < memory.DATED_IDLE_S or now - _dated_checked_at < DATED_CHECK_S:
+        return False
+    _dated_checked_at = now
+    try:
+        chat, _ = home_chat(pulse_store, home)
+        if chat is None:
+            return False
+        sources = memory_sources(pulse_store, home, chat.chat_id)
+        return memory.dated_due(pulse_store, sources, now=now)
+    except Exception:  # noqa: BLE001 — the run comes at its usual time
+        logger.debug("conduit_push: Pulse couldn't check chats for dates", exc_info=True)
+        return False
 
 
 def memory_sources(pulse_store: store.PulseStore, home: Path, home_chat_id: str, profiles: Optional[str] = None,

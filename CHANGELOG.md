@@ -13,6 +13,13 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.236.0 (2026-12-05)
+
+### New and improved
+
+- An appointment or meeting you mention in a chat gets an Add to calendar card at the time you said, instead of a reminder.
+- A chat where you name a day or a time is read two minutes after it goes quiet, not twenty, so its Add or Remind me card comes while you're still on it.
+
 ## 0.235.0 (2026-12-05)
 
 ### New and improved

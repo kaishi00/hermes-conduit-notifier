@@ -200,7 +200,11 @@ def phone_home(home: Path, profile: str) -> Optional[Path]:
 # A turn's add_event or add_reminder was the only way a suggestion was made,
 # and on Eric's host none ever was in six weeks: the model never called the
 # tool (2026-12-03). Code makes them now from what memory kept: a dated thing
-# the user said they'd do, with nothing on the phone for it yet.
+# the user said they'd do, with nothing on the phone for it yet, as a
+# reminder, or as a calendar entry when it's somewhere to be at a time (stage
+# 5 of the proactive-agents picks, 2026-12-05). Memory reads a chat with a
+# day or a time in it two minutes after it goes quiet, so the card comes while
+# the user is still on it (pulse_memory.DATED_IDLE_S).
 
 MEMORY_PREFIX = "memory:"
 # At most this many from one pass, within the day's DAILY.
@@ -209,6 +213,9 @@ MEMORY_PER_PASS = 2
 MEMORY_FRESH_S = 2 * 86400.0
 # Not for something about to happen.
 MEMORY_LEAD_S = 1800.0
+# An entry for somewhere to be at a time (an appointment, a meeting) lasts
+# this long: nobody said when it ends, and the card shows the span.
+MEMORY_EVENT_S = 3600.0
 # What the user said they'd do, as a reminder's title: "The user will check
 # the post by tomorrow" is "Check the post by tomorrow". Anything else is left
 # out rather than titled badly.
@@ -273,9 +280,11 @@ def _on_phone(phone: PhoneStore, title: str, due_at: float) -> bool:
 def from_memory(pulse_store: store.PulseStore, home: Path, now: float, zone: Any = timezone.utc) -> list[int]:
     """Suggests a reminder for what the user said they'd do by a time, as
     memory kept it (an explicit commitment, said in the last two days, due
-    at least half an hour off), when the phone shares reminders and has
-    nothing like it; each a card with Add and Not now at once, saying what
-    was said. ``zone`` is the one memory dated it in (Pulse's). The ids of
+    at least half an hour off), or a calendar entry for somewhere they said
+    they'd be at a time (one memory kept an entry's title for, an hour
+    long), when the phone shares reminders or its calendar and has nothing
+    like it; each a card with Add and Not now at once, saying what was
+    said. ``zone`` is the one memory dated it in (Pulse's). The ids of
     the cards made."""
     profile = profile_name(Path(home))
     phone = _phone(profile, Path(home))
@@ -301,18 +310,25 @@ def from_memory(pulse_store: store.PulseStore, home: Path, now: float, zone: Any
         turn, day = pulse_store.proposal_counts(attempt_id, day_from(now))
         if turn or day >= DAILY:
             continue
-        title = memory_title(item.get("text"))
+        # Somewhere to be at a time (memory kept its entry's title): an
+        # entry for the calendar; else a reminder of what they'll do.
+        entry_title = str(item.get("calendar") or "") if "T" in due else ""
+        title = entry_title or memory_title(item.get("text"))
         if not title or not due:
             continue
         try:
-            if _on_phone(phone, title, float(due_at)):
+            if _on_phone(phone, title if _words(title) else memory_title(item.get("text")) or title, float(due_at)):
                 continue
             # Memory's due is local to ``zone``: the phone takes it with its offset.
-            args = {"action": "add_reminder", "title": title,
-                    "due": datetime.fromtimestamp(float(due_at), zone).isoformat(timespec="minutes")
-                    if "T" in due else due[:10]}
-            if "T" not in due:
-                args["due_all_day"] = True
+            starts = datetime.fromtimestamp(float(due_at), zone)
+            if entry_title:
+                args = {"action": "add_event", "title": entry_title, "start": starts.isoformat(timespec="minutes"),
+                        "end": (starts + timedelta(seconds=MEMORY_EVENT_S)).isoformat(timespec="minutes")}
+            else:
+                args = {"action": "add_reminder", "title": title,
+                        "due": starts.isoformat(timespec="minutes") if "T" in due else due[:10]}
+                if "T" not in due:
+                    args["due_all_day"] = True
             checked = phone_tool.proposed_add(args, store=phone)
         except PhoneError:
             _REFUSED[refused] = now + MEMORY_RETRY_S

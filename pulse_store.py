@@ -205,7 +205,11 @@ CREATE TABLE IF NOT EXISTS items (
     -- the place's words as said ("Costco", "home"), and whether it's for
     -- arriving there or leaving ("arrive" or "leave"); "" for none.
     place_words TEXT NOT NULL DEFAULT '',
-    place_on TEXT NOT NULL DEFAULT ''
+    place_on TEXT NOT NULL DEFAULT '',
+    -- A commitment to be somewhere at a time (an appointment, a meeting):
+    -- its calendar entry's title, so its suggestion is Add to calendar
+    -- (pulse_proposals.from_memory); "" for none.
+    calendar TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS items_status ON items(status, kind);
 CREATE TABLE IF NOT EXISTS watermarks (
@@ -570,6 +574,7 @@ _ADDED_COLUMNS = (("cards", "topic", "TEXT NOT NULL DEFAULT ''"), ("cards", "bri
                   ("cards", "back", "TEXT NOT NULL DEFAULT ''"), ("cards", "back_acted_at", "REAL"),
                   ("moments", "reach", "TEXT NOT NULL DEFAULT ''"),
                   ("attempts", "text_sha", "TEXT NOT NULL DEFAULT ''"),
+                  ("items", "calendar", "TEXT NOT NULL DEFAULT ''"),
                   ("cards", "look", "TEXT NOT NULL DEFAULT ''"), ("cards", "subject", "TEXT NOT NULL DEFAULT ''"),
                   ("cards", "updated_at", "REAL"), ("candidates", "pick", "TEXT NOT NULL DEFAULT ''"),
                   ("candidates", "subject", "TEXT NOT NULL DEFAULT ''"), ("followups", "pick", "TEXT NOT NULL DEFAULT ''"),
@@ -1455,7 +1460,7 @@ class PulseStore:
         commitment, said outright, with its check at ``next_check_at``, in
         one transaction so no schedule run sees it without one. Its id."""
         row = {"every_year": "", "occasion": "", "from_inbox": "", "sender": "", "place_words": "", "place_on": "",
-               "explicit": 1, "recorded_at": now, "valid_from": item["mentioned_at"], **item}
+               "calendar": "", "explicit": 1, "recorded_at": now, "valid_from": item["mentioned_at"], **item}
         columns = ITEM_COLUMNS + ("asked",)
         with _lock, self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -2841,7 +2846,7 @@ def _insert_candidates(conn: sqlite3.Connection, run_id: str, rows: Sequence[dic
 
 ITEM_COLUMNS = ("profile", "chat_id", "message_id", "kind", "text", "evidence", "explicit", "due", "due_at",
                 "mentioned_at", "recorded_at", "valid_from", "every_year", "occasion", "from_inbox", "sender",
-                "place_words", "place_on")
+                "place_words", "place_on", "calendar")
 
 
 def _keep(conn: sqlite3.Connection, profile: str, chat_id: str, items: Sequence[dict[str, Any]],
@@ -2855,7 +2860,7 @@ def _keep(conn: sqlite3.Connection, profile: str, chat_id: str, items: Sequence[
     now, ids = time.time(), []
     for item in items:
         item = {"every_year": "", "occasion": "", "from_inbox": "", "sender": "", "place_words": "", "place_on": "",
-                **item}
+                "calendar": "", **item}
         if item.get("same_as"):
             # A repeat of an item replaced since it was shown repeats its successor;
             # one of an item closed since is already on record.
@@ -2876,13 +2881,14 @@ def _keep(conn: sqlite3.Connection, profile: str, chat_id: str, items: Sequence[
                     f"every_year=CASE WHEN ?!='' THEN ? ELSE every_year END, "
                     f"occasion=CASE WHEN ?!='' THEN ? ELSE occasion END, "
                     f"place_on=CASE WHEN ?!='' THEN ? ELSE place_on END, "
-                    f"place_words=CASE WHEN ?!='' THEN ? ELSE place_words END "
+                    f"place_words=CASE WHEN ?!='' THEN ? ELSE place_words END, "
+                    f"calendar=CASE WHEN ?!='' THEN ? ELSE calendar END "
                     f"WHERE id=? AND {live}",
                     (item["mentioned_at"], item["every_year"], item["due_at"], item["due_at"], item["due"],
                      item["every_year"], item["due_at"], item["due_at"], item["due_at"],
                      item["every_year"], item["every_year"], item["every_year"], item["occasion"],
                      item["place_words"], item["place_on"], item["place_words"], item["place_words"],
-                     target)).rowcount:
+                     item["calendar"], item["calendar"], target)).rowcount:
                 continue
         row = {**item, "profile": profile, "chat_id": chat_id, "recorded_at": now, "valid_from": item["mentioned_at"]}
         new_id = conn.execute(

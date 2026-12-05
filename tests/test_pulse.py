@@ -2942,6 +2942,80 @@ def test_a_quiet_chat_is_read_once_from_where_it_stopped(remembering, db):
     assert remembering.store.item_counts() == {"commitment": 1}
 
 
+def test_a_chat_where_the_user_named_a_day_or_a_time_is_read_two_minutes_after_it_goes_quiet(remembering, db):
+    """Stage 5 of Eric's proactive-agents picks (2026-12-04): Pulse wakes on
+    what's said, not only on its timers. A day or a time in the user's words
+    has memory read the chat once it's been quiet DATED_IDLE_S, not
+    IDLE_S, so its Remind me or Add to calendar card comes while they're
+    still on it; anything else waits as before."""
+    db.session("more", title="More", pinned=0)
+    db.message("user", "I have the dentist tomorrow at 3pm", sid="work", at=DAY + 60)
+    db.message("assistant", "Good luck!", sid="work", at=DAY + 70)
+    db.message("user", "What's a good pasta recipe?", sid="more", at=DAY + 60)
+    db.message("assistant", "Try cacio e pepe.", sid="more", at=DAY + 70)
+    sources = [("", remembering.store.path.parent, SID)]
+    quiet = DAY + 70 + memory.DATED_IDLE_S
+    assert not memory.dated_due(remembering.store, sources, now=quiet - 1)  # not quiet long enough yet
+    assert memory.dated_due(remembering.store, sources, now=quiet)
+    model = FakeModel()
+    assert _remember(remembering, model, quiet)["chunks"] == 1
+    assert "dentist tomorrow" in model.shown[0] and "pasta" not in model.shown[0]
+    assert not memory.dated_due(remembering.store, sources, now=quiet + 30)  # read
+    # A day in Hermes's words alone hurries nothing: memory keeps only its promises from them.
+    db.message("user", "Thanks", sid="work", at=DAY + 400)
+    db.message("assistant", "See you tomorrow", sid="work", at=DAY + 410)
+    assert not memory.dated_due(remembering.store, sources, now=DAY + 410 + memory.DATED_IDLE_S)
+    assert _remember(remembering, model, DAY + 410 + memory.DATED_IDLE_S)["chunks"] == 0
+    # The chat with no date in it is read at the usual time.
+    _remember(remembering, model, DAY + 70 + memory.IDLE_S)
+    assert any("pasta" in shown for shown in model.shown[1:])
+
+
+def test_memory_keeps_a_calendar_title_only_for_somewhere_to_be_at_a_time(remembering, db):
+    db.message("user", "I have the dentist tomorrow at 3pm, and I'll pay rent tomorrow", sid="work", at=DAY + 60)
+    db.message("assistant", "Got it.", sid="work", at=DAY + 70)
+    tomorrow = time.strftime("%Y-%m-%d", time.gmtime(DAY + 86400))
+    model = FakeModel({"items": [
+        {"kind": "commitment", "text": "The user has a dentist appointment tomorrow at 15:00.",
+         "evidence": "I have the dentist tomorrow at 3pm", "line": 1, "explicit": True,
+         "due": f"{tomorrow}T15:00", "due_words": "tomorrow at 3pm", "calendar": "Dentist"},
+        {"kind": "commitment", "text": "The user will pay rent tomorrow.", "evidence": "I'll pay rent tomorrow",
+         "line": 1, "explicit": True, "due": tomorrow, "due_words": "tomorrow", "calendar": "Rent"}]})
+    _remember(remembering, model, DAY + 70 + memory.DATED_IDLE_S)
+    titles = {item["text"]: item["calendar"] for item in remembering.store.open_items()}
+    assert titles == {"The user has a dentist appointment tomorrow at 15:00.": "Dentist",
+                      "The user will pay rent tomorrow.": ""}  # a day alone is a reminder's
+
+
+def test_days_and_times_that_hurry_a_read():
+    for said in ("I'll renew my passport by Friday", "call mum at 6pm", "standup 09:30", "flight on 2026-12-20",
+                 "dinner 12/18", "remind me in 2 weeks", "end of the month", "this weekend", "next week",
+                 "Dec 3 works", "明天下午开会", "周五交报告", "12月20日出发", "来週の月曜日"):
+        assert memory.dated(said), said
+    for said in ("how was the movie?", "I sat on the couch", "Mark my words", "write a function", ""):
+        assert not memory.dated(said), said
+
+
+def test_memory_runs_early_for_a_quiet_chat_with_a_day_in_it(remembering, db, monkeypatch):
+    remembering.store.set("memory", True)
+    started = []
+    monkeypatch.setattr(pulse, "_memory_run", lambda *args: started.append(args))
+    monkeypatch.setattr(pulse, "_dated_checked_at", 0.0)
+    monkeypatch.setattr(pulse, "_memory_thread", None)
+    db.message("user", "Lunch with Sam on Thursday at noon", sid="work", at=DAY + 60)
+    db.message("assistant", "Nice.", sid="work", at=DAY + 70)
+    remembering.store.set("memory_run_at", DAY + 60)
+    now = DAY + 70 + memory.DATED_IDLE_S
+    pulse._maybe_memory(remembering.store, remembering.store.path.parent, now - 30)  # not quiet long enough
+    assert started == [] and pulse._memory_thread is None
+    pulse._maybe_memory(remembering.store, remembering.store.path.parent, now - 1)  # checked a minute ago
+    assert started == []
+    monkeypatch.setattr(pulse, "_dated_checked_at", 0.0)
+    pulse._maybe_memory(remembering.store, remembering.store.path.parent, now)
+    pulse._memory_thread.join(1)
+    assert len(started) == 1 and remembering.store.get("memory_run_at") == now
+
+
 def test_repeats_update_one_item_and_changes_supersede_it(remembering, db):
     db.message("user", "Remind me to renew my passport", sid="work", at=DAY + 60)
     db.message("assistant", "Will do.", sid="work", at=DAY + 70)
