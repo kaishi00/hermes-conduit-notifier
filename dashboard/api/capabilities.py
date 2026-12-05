@@ -125,6 +125,8 @@ ROUTE_CAPABILITIES = (
     # it opened in its place), it takes "new_chat", and the feed's cards carry
     # "do_it_elsewhere" for a chat Do it goes past by default (issue 3827).
     "pulse_do_it_elsewhere",
+    # Feed cards carry "do_it_like": where Do it last got a card of the kind done.
+    "pulse_do_it_like",
     # POST /pulse/dismiss, cards' "brief" and "dismissed_at", Pulse push labels with a count.
     "pulse_dismiss",
     # The morning brief at PUT /pulse's brief_time comes every day with what's still open.

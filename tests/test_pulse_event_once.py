@@ -195,6 +195,14 @@ def test_an_entry_held_for_a_shop_isnt_brought_up_again_meanwhile(live):
     assert decided(live, now)[0] == (candidates.SKIPPED, "raised")
 
 
+def test_an_entry_raised_lately_whose_open_card_has_do_it_followed_is_underway(live):
+    now = time.time()
+    card_id = card_for(live, REF, created_at=now - 2 * 86400)
+    assert decided(live, now)[0] == (candidates.SKIPPED, "raised")
+    live.store.act_on_card(card_id, now=now - 3600, check_at=now + 3600)
+    assert decided(live, now)[0] == (candidates.SKIPPED, candidates.UNDERWAY)
+
+
 def test_an_entry_whose_card_is_still_open_comes_up_again_only_on_its_day(live):
     now = time.time()
     card_for(live, REF, created_at=now - 20 * 86400)

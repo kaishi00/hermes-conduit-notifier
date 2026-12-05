@@ -1456,6 +1456,78 @@ def test_feed_says_when_do_it_goes_past_a_cards_chat(live):
     assert "do_it_elsewhere" not in entries[pulses]
 
 
+def test_feed_offers_where_do_it_last_got_a_kind_done(live):
+    """The lecture's "do it the user's way": a kind Do it got done lately
+    carries that route, for the app to offer first."""
+    now = time.time()
+
+    def finished(card_id, at, outcome="done", **chat):
+        live.store.act_on_card(card_id, now=at, check_at=at + 60, **chat)
+        act = live.store.act(card_id)
+        live.store.decide_act(card_id, acted_at=act["acted_at"], check_at=None, checks=1, outcome=outcome, why="")
+
+    by_bot = found_card(live, news="Book the dentist", topic="date")
+    finished(by_bot, now - 3 * 86400, chat=("furina", "bot-chat"))
+    newer_failed = found_card(live, news="Book the vet", topic="date")
+    finished(newer_failed, now - 86400, outcome="not done", new_chat=True)
+    new_one = found_card(live, news="Pay the rent", topic="commitment")
+    finished(new_one, now - 2 * 86400)
+    old = found_card(live, news="Renew the passport", topic="promise")
+    finished(old, now - control.DO_IT_LIKE_S - 60)
+    fresh = {topic: found_card(live, news=f"Next {topic}", topic=topic) for topic in ("date", "commitment", "promise")}
+    entries = {card["id"]: card for card in control.feed(live.store, live.home)["cards"]}
+    assert entries[fresh["date"]]["do_it_like"] == {"route": "bot", "profile": "furina"}
+    assert entries[fresh["commitment"]]["do_it_like"] == {"route": "new", "profile": ""}
+    assert "do_it_like" not in entries[fresh["promise"]]  # too long ago
+    assert "do_it_like" not in entries[by_bot]  # its own Do it isn't a lesson for itself
+    # Done in the card's own chat: that chat again.
+    live.db.session(sid="trip", title="Trip", pinned=0, started=now - 60)
+    in_chat = found_card(live, chat_id="trip", news="Book the flights", topic="follow-up")
+    finished(in_chat, now - 3600)
+    later = found_card(live, chat_id="trip", news="Book the hotel", topic="follow-up")
+    entries = {card["id"]: card for card in control.feed(live.store, live.home)["cards"]}
+    assert entries[later]["do_it_like"] == {"route": "own", "profile": ""}
+
+
+def test_follow_ups_learn_where_do_it_got_one_done(live):
+    # A follow-up has no topic: its kind is "followup", as for what Pulse learned.
+    now = time.time()
+    cards = []
+    for news in ("Still waiting on the deploy.", "Still waiting on the review."):
+        item_id = promise(live)
+        cards.append(learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="screen",
+                                       news=news, why="", chat_title="Deploy", now=now))
+    live.store.act_on_card(cards[0], now=now - 600, check_at=now, new_chat=True)
+    live.store.decide_act(cards[0], acted_at=live.store.act(cards[0])["acted_at"], check_at=None, checks=1,
+                          outcome="done", why="")
+    entries = {card["id"]: card for card in control.feed(live.store, live.home)["cards"]}
+    assert entries[cards[1]]["do_it_like"] == {"route": "new", "profile": ""}
+    assert "do_it_like" not in entries[cards[0]]
+
+
+def test_a_kind_done_from_a_kanban_workers_chat_offers_a_new_chat_though_that_card_left_the_feed(live, monkeypatch):
+    # Hermes won't reopen a worker's chat: Do it there started a new chat, even past the feed's cards.
+    now = time.time()
+    live.db.session(sid="worker", title="Worker", pinned=0, started=now - 86400)
+    worked = found_card(live, chat_id="worker", news="Ship the report", topic="task")
+    live.store.act_on_card(worked, now=now - 3600, check_at=now)
+    live.store.decide_act(worked, acted_at=live.store.act(worked)["acted_at"], check_at=None, checks=1,
+                          outcome="done", why="")
+    asked = []
+
+    def worker_tasks(home, cards):
+        cards = list(cards)
+        asked.append([card.get("chat_id") for card in cards])
+        return {("", "worker"): "t1"} if any(card.get("chat_id") == "worker" for card in cards) else {}
+
+    monkeypatch.setattr(control.pulse_followup, "worker_tasks", worker_tasks)
+    fresh = found_card(live, news="Ship the next report", topic="task")
+    entries = {card["id"]: card for card in control.feed(live.store, live.home, limit=1)["cards"]}
+    assert worked not in entries
+    assert entries[fresh]["do_it_like"] == {"route": "new", "profile": ""}
+    assert ["worker"] in asked
+
+
 def test_do_it_on_a_card_from_a_chat_finds_the_new_chat_and_reads_the_source_with_the_rest(live):
     now = time.time()
     live.db.session(sid="imsg", title="iMessage", pinned=0, source="bluebubbles", started=now - 3600)

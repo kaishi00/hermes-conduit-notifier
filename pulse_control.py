@@ -501,6 +501,45 @@ def _do_it_elsewhere(home: Optional[Path], cards: list[dict], chat: Any, workers
     return pulse_followup.do_it_elsewhere(Path(home), cards, now=now, skip=skip)
 
 
+def _do_it_route(like: dict, chat: Any, workers: dict) -> dict[str, str]:
+    """Where a Do it that got its card done went (pulse_store.routes_that_worked),
+    as the feed's "do_it_like": a Bot Chat the app named ("bot", with its
+    profile), a new chat ("new": one opened in place of the card's chat, or
+    for a card from no chat, Pulse's own or a Kanban worker's), or the
+    card's own chat ("own")."""
+    if like["chat_id"]:
+        return {"route": "bot", "profile": like["chat_profile"]}
+    own = (like["own_profile"], like["own_chat"])
+    no_chat = not own[1] or (chat is not None and own == ("", chat.chat_id)) or own in workers
+    return {"route": "new" if like["new_chat"] or no_chat else "own", "profile": ""}
+
+
+def _do_it_likes(pulse_store: Any, home: Optional[Path], cards: list[dict], chat: Any, workers: dict,
+                 now: float) -> dict[int, dict[str, str]]:
+    """The cards' "do_it_like", by card id: where Do it went the last time
+    it got a card of the same kind (pulse_learning.lesson_kind) done, within
+    DO_IT_LIKE_S; a card's own Do it is no lesson for itself."""
+    worked = pulse_store.routes_that_worked([pulse_learning.lesson_kind(card) for card in cards], now - DO_IT_LIKE_S)
+    if not worked:
+        return {}
+    # A worked card can be older than the cards shown: its chat may be a worker's too.
+    more = [{"profile": like["own_profile"], "chat_id": like["own_chat"]} for like in worked.values()
+            if like["own_chat"] and (like["own_profile"], like["own_chat"]) not in workers]
+    if home is not None and more:
+        workers = {**workers, **pulse_followup.worker_tasks(Path(home), more)}
+    out: dict[int, dict[str, str]] = {}
+    for card in cards:
+        like = worked.get(pulse_learning.lesson_kind(card))
+        if like is not None and like["card_id"] != card["id"]:
+            out[card["id"]] = _do_it_route(like, chat, workers)
+    return out
+
+
+# How far back Do it's last route that got a card of a kind done is offered
+# first for that kind ("do_it_like").
+DO_IT_LIKE_S = 60 * 86400.0
+
+
 def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learning.CARDS,
          proposals: bool = False, looks: bool = False) -> dict[str, Any]:
     """The Pulse screen: what Pulse brought the user, newest first, how many
@@ -514,6 +553,10 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
     for a messaging platform's chat, "idle" for one quiet for three days):
     the app opens a new chat, or Settings > Pulse's Bot Chat, in its place,
     and a long press can still pick the card's own chat (issue 3827).
+    A card of a kind Do it got done lately has "do_it_like": {"route":
+    "bot", "new" or "own", "profile": the bot's profile for "bot"}, where
+    Do it went the last time it got one done (pulse_store.routes_that_worked,
+    within DO_IT_LIKE_S), for the app to offer first.
     ``looks``: the app draws each card from its pick (pulse_picks): every
     card gets "look" (shape, facts, actions, line and detail; "plain" for
     one from before picks), "card_ref" (its permanent "pc_<id>") and
@@ -533,6 +576,8 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
     # A card whose chat is a messaging platform's or has gone quiet: Do it
     # opens a new chat by default (issue 3827), the chat itself one pick away.
     elsewhere = _do_it_elsewhere(home, cards, chat, workers, now)
+    # Where Do it last got a card of the same kind done: the app offers it first.
+    likes = _do_it_likes(pulse_store, home, cards, chat, workers, now)
     entries = []
     for card in cards:
         entry = pulse_learning.card_entry(card, marks.get(card["id"]), acts.get(card["id"]))
@@ -543,6 +588,8 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
         reason = elsewhere.get((card.get("profile") or "", card.get("chat_id") or ""))
         if reason:
             entry["do_it_elsewhere"] = reason
+        if card["id"] in likes:
+            entry["do_it_like"] = likes[card["id"]]
         proposal = pulse_store.proposal(card.get("proposal")) if card["kind"] == pulse_proposals.PROPOSAL else None
         if proposal is not None:
             entry["proposal"] = pulse_proposals.entry(proposal, Path(home) if home is not None else Path("."), now)
@@ -830,7 +877,8 @@ def bring_up(pulse_store: Any, candidate_id: Any, home: Optional[Path] = None,
     entry = pulse_learning.card_entry(card, pulse_store.done_marks([card["id"]]).get(card["id"]),
                                       pulse_store.acted_at([card["id"]]).get(card["id"]))
     # As the feed lists it: a card from a Kanban task's worker names the task,
-    # and one whose chat Do it goes past says so (issue 3827).
+    # one whose chat Do it goes past says so (issue 3827), and one of a kind
+    # Do it got done lately says where.
     key = (card.get("profile") or "", card.get("chat_id") or "")
     workers = pulse_followup.worker_tasks(Path(home), [card]) if home is not None else {}
     task = workers.get(key)
@@ -840,6 +888,9 @@ def bring_up(pulse_store: Any, candidate_id: Any, home: Optional[Path] = None,
     reason = _do_it_elsewhere(home, [card], chat, workers, now).get(key)
     if reason:
         entry["do_it_elsewhere"] = reason
+    like = _do_it_likes(pulse_store, home, [card], chat, workers, now).get(card["id"])
+    if like is not None:
+        entry["do_it_like"] = like
     return entry
 
 
