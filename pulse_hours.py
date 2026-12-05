@@ -17,6 +17,9 @@ report's picks may come up (pulse_candidates.route):
   office hours (weekdays, 09:00 to 17:00), the morning or the evening.
 - "Wrong time" on a card that pushed closes the part of the day it came in
   for its kind (pulse_learning.closed_parts): that kind pushes no more then.
+- A part of the day the user rarely acts on a kind's pushes in, while they
+  do in another, is quiet for it (pulse_learning.quiet_parts, its habits):
+  held like a closed one, until the user resets it in What Pulse learned.
 - A push that may not go now waits for the first time it may (``timing``):
   held for the morning brief when that's the night's end and the brief comes
   soon after, else until then, and checked once more before it goes.
@@ -227,19 +230,22 @@ class Timing:
 
 
 def timing(pulse_store: Any, zone: tzinfo, now: float, *, brief_at: float, closed: Collection[str] = (),
-           when: str = ANY, due_end: Optional[float] = None, urgent: bool = False) -> Timing:
+           when: str = ANY, due_end: Optional[float] = None, urgent: bool = False,
+           quiet: Collection[str] = ()) -> Timing:
     """When a push may go (``Timing``). ``brief_at``: the next morning
-    brief; ``closed``: the parts of the day closed for its kind;
-    ``due_end``: when it stops being of use, if it's due. Something urgent,
-    or due before it would come, goes now."""
+    brief; ``closed``: the parts of the day closed for its kind; ``quiet``:
+    the ones its habits quieted (pulse_learning.quiet_parts), held the same
+    way; ``due_end``: when it stops being of use, if it's due. Something
+    urgent, or due before it would come, goes now."""
     found = night(pulse_store)
     names = found or bounds(pulse_store)
     when = when if when in WHEN else ANY
-    target = next_allowed(names, zone, now, when=when, closed=closed, night_on=found is not None)
+    target = next_allowed(names, zone, now, when=when, closed=set(closed) | set(quiet), night_on=found is not None)
     if target == now:
         return Timing(NOW)
     name = part(names, zone, now)
-    held_by = NIGHT if found is not None and name == NIGHT else f"part:{name}" if name in closed else f"when:{when}"
+    held_by = NIGHT if found is not None and name == NIGHT else f"part:{name}" if name in closed \
+        else f"habit:{name}" if name in quiet else f"when:{when}"
     # Nothing may go before a night ends: the brief brings it, if it comes soon after.
     if target is None or (found is not None and part(names, zone, target - 60) == NIGHT
                           and brief_at <= target + BRIEF_NEAR_S):
@@ -252,12 +258,12 @@ def timing(pulse_store: Any, zone: tzinfo, now: float, *, brief_at: float, close
 
 
 def push_cap(pulse_store: Any, zone: tzinfo, now: float, *, brief_at: float, closed: Collection[str] = (),
-             due_end: Optional[float] = None) -> str:
+             due_end: Optional[float] = None, quiet: Collection[str] = ()) -> str:
     """The loudest a report's pick may come up now, its time being the
     user's pick: "push" when a push may go now (or it can't wait), "brief"
     at night (held for the morning brief), else "screen" (a part of the day
     closed for its kind)."""
-    found = timing(pulse_store, zone, now, brief_at=brief_at, closed=closed, due_end=due_end)
+    found = timing(pulse_store, zone, now, brief_at=brief_at, closed=closed, due_end=due_end, quiet=quiet)
     if found.action == NOW:
         return "push"
     return "brief" if part_of(pulse_store, zone, now) == NIGHT else "screen"

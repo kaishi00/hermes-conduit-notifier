@@ -4642,7 +4642,8 @@ Capability `pulse_where`.
   day in `conduit-pulse.db` with what it did; one from a phone that keeps
   no location history keeps only its id. Nothing is made due at night, on
   a quiet day, in a part of the day you said is the wrong time for
-  follow-ups, during an event or a Focus that holds calls (driving doesn't
+  follow-ups (or one you rarely act on them in, while you do in another),
+  during an event or a Focus that holds calls (driving doesn't
   count), with follow-ups off, or with follow-ups kept for the brief (it
   would come after you've left): what waits for the place waits for the
   next time.
@@ -4701,7 +4702,8 @@ and she loved Kyoto"):
   telling is marked done.
 - **At its moment.** The first time you get to (or leave) the place in its
   window where Pulse may speak up (not at night, on a quiet day, in a part
-  of the day you said is the wrong time for its kind, or during an event or
+  of the day you said is the wrong time for its kind or you rarely act on
+  its pushes in, or during an event or
   a Focus that holds calls), Pulse brings it up in a turn of its own, one
   pick a moment. The turn may look things up first ("Bloom & Co is on the
   way and open until 7"), never the web, and pushes as "Pulse noticed

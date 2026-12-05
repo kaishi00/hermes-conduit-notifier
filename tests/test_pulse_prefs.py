@@ -310,3 +310,55 @@ def test_pushes_left_alone_make_their_kind_quieter_until_it_stops_pushing():
     # A reset of the kind's loudness forgets the ignored pushes too; the small noes stay as votes.
     reset = prefs.learn(rows, NOW, [(prefs.LOUD, "date", NOW)])
     assert reset.loudness("date") == 0 and reset.votes == len(rows)
+
+
+def evening_habit(kind="followup", start=1):
+    """A user who acts on a kind's evening pushes within the hour and leaves
+    its morning ones: five of each over the last ten days. Pushes at 08:00
+    are the morning's, at 19:00 the evening's (``part_at``)."""
+    rows = []
+    for n in range(5):
+        morning, evening = NOW - (10 - n) * DAY + 8 * 3600, NOW - (10 - n) * DAY + 19 * 3600
+        rows.append(signal(start + 2 * n, morning + prefs.IGNORED_S, what="ignored", weight=prefs.IGNORED_WEIGHT,
+                           kind=kind, pushed=morning))
+        rows.append(signal(start + 2 * n + 1, evening + 600, 1.0, what="act", weight=prefs.ACT_OPENED, kind=kind,
+                           pushed=evening))
+    return rows
+
+
+def part_at(at):
+    hour = (at % DAY) / 3600
+    return "morning" if 7 <= hour < 12 else "midday" if 12 <= hour < 17 else "evening" if 17 <= hour < 22 else "night"
+
+
+def test_a_part_of_the_day_the_user_leaves_a_kinds_pushes_in_is_quiet_for_it():
+    """Stage 7 of Eric's proactive-agents picks (2026-12-05): habits only
+    time pushes. The morning goes quiet for follow-ups when the user leaves
+    them there and acts on them in the evening; other kinds are untouched."""
+    found = prefs.habits(evening_habit(), part_at, NOW)
+    assert found == {"followup": {"morning": (0, 5), "evening": (5, 5)}}
+    assert prefs.quiet_parts(found["followup"]) == {"morning"}
+    # Under HABIT_MIN pushes in a part, nothing is learned about it.
+    few = prefs.habits(evening_habit()[:6], part_at, NOW)["followup"]
+    assert few == {"morning": (0, 3), "evening": (3, 3)} and prefs.quiet_parts(few) == set()
+    # Left everywhere, there's no better time to wait for: nothing is quiet (loudness says so instead).
+    assert prefs.quiet_parts({"morning": (0, 6), "evening": (1, 6)}) == set()
+
+
+def test_habits_count_a_quick_thumb_up_not_a_clearing_done_and_forget_on_reset():
+    pushed = NOW - DAY + 19 * 3600
+    rows = [signal(1, pushed + 300, 1.0, kind="followup", pushed=pushed),  # thumbs up: acted
+            signal(2, pushed + 300, 0.0, kind="followup", pushed=pushed),  # thumbs down: neither
+            signal(3, pushed + 600, 1.0, what="done", weight=prefs.DONE_WEIGHT, kind="followup", pushed=pushed),
+            signal(4, pushed + 605, 1.0, what="done", weight=prefs.DONE_WEIGHT, kind="followup", pushed=pushed),
+            signal(5, pushed + 2 * 3600, 1.0, what="act", weight=prefs.ACT_OPENED, kind="followup", pushed=pushed)]
+    # 3 and 4 were clearing the screen, 5 came after QUICK_S without being left: only 1 counts.
+    assert prefs.habits(rows, part_at, NOW) == {"followup": {"evening": (1, 1)}}
+    old = NOW - prefs.HABIT_S - DAY
+    assert prefs.habits([signal(9, old + 60, 1.0, kind="followup", pushed=old)], part_at, NOW) == {}
+    reset = [(prefs.HABIT, "followup", NOW - 1)]
+    assert prefs.habits(evening_habit(), part_at, NOW, reset) == {}
+    assert prefs.habits(evening_habit(kind="deadline"), part_at, NOW, reset)["deadline"]["morning"] == (0, 5)
+    assert prefs.habits(evening_habit(), part_at, NOW, [(prefs.EVERYTHING, "", NOW - 1)]) == {}
+    # A habit reset forgets no votes, and a vote reset forgets no habit.
+    assert prefs.forget(evening_habit(), reset) == evening_habit()

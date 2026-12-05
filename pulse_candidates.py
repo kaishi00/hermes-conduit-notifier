@@ -1029,11 +1029,15 @@ def reminders_raised(pulse_store: store.PulseStore, refs: Sequence[str],
 def time_cap(pulse_store: store.PulseStore, zone: tzinfo, now: float) -> Callable[[dict], str]:
     """The loudest each pick may come up now (pulse_hours.push_cap): no
     push at night (held for the morning brief) or in a part of the day
-    "wrong time" closed for its kind (the Pulse screen), unless it's due
-    before it could push."""
+    "wrong time" closed for its kind or its habits quieted (the Pulse
+    screen), unless it's due before it could push."""
     from . import pulse_brief as brief
     brief_at = report.next_time(now, zone, pulse_store.get("brief_time") or brief.DEFAULT_TIME)
     closed = functools.lru_cache(maxsize=None)(lambda kind: frozenset(learning.closed_parts(pulse_store, kind)))
+    # The user's habits (stage 7): a kind's quiet parts of the day hold its push like a closed one.
+    kinds = functools.lru_cache(maxsize=1)(lambda: learning.habits(pulse_store, zone, now))
+    quiet = functools.lru_cache(maxsize=None)(
+        lambda kind: frozenset(learning.quiet_parts(pulse_store, kind, zone, now, kinds().get(kind, {}))))
 
     def cap(row: dict) -> str:
         due = row.get("due_at")
@@ -1041,7 +1045,8 @@ def time_cap(pulse_store: store.PulseStore, zone: tzinfo, now: float) -> Callabl
             item = pulse_store.item(row["item_id"])
             # A found one's day alone is due at its end already (_due).
             due = hours.due_end(pulse_store, zone, due, timed=item is None or "T" in str(item.get("due") or ""))
-        return hours.push_cap(pulse_store, zone, now, brief_at=brief_at, closed=closed(row["kind"]), due_end=due)
+        return hours.push_cap(pulse_store, zone, now, brief_at=brief_at, closed=closed(row["kind"]), due_end=due,
+                              quiet=quiet(row["kind"]))
     return cap
 
 

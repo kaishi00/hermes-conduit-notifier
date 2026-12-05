@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.237.0 (2026-12-05)
+
+### New and improved
+
+- Pulse learns when you act on its notifications: a part of the day you keep leaving one kind of card alone in, while you act on it in another, shows that kind on the screen, or holds it for a better time, instead of notifying you then. Only the timing changes, never which cards come. What Pulse learned shows it, with Reset.
+
 ## 0.236.0 (2026-12-05)
 
 ### New and improved

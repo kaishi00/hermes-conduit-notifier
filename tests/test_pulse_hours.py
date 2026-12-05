@@ -121,6 +121,10 @@ def test_when_a_push_may_go(ps):
     # So does a push in a part of the day Wrong time closed for its kind.
     assert timing(at(27, 8), closed={"morning"}) == hours.Timing(hours.HOLD, until=at(27, 12), held_by="part:morning")
     assert timing(at(27, 18), closed={"evening"}) == hours.Timing(hours.BRIEF, held_by="part:evening")
+    # A part the kind's habits quieted holds the same way, named for the habit (Wrong time's word wins).
+    assert timing(at(27, 8), quiet={"morning"}) == hours.Timing(hours.HOLD, until=at(27, 12), held_by="habit:morning")
+    assert timing(at(27, 8), closed={"morning"}, quiet={"morning"}).held_by == "part:morning"
+    assert timing(at(27, 8), quiet={"morning"}, urgent=True).cant_wait
     # No night: any hour may push, and news for the morning waits for it, checked again then.
     ps.set("night", [])
     assert timing(at(27, 23)) == hours.Timing(hours.NOW)
@@ -140,6 +144,7 @@ def test_how_loudly_a_reports_pick_may_come_up(ps):
     assert cap(at(27, 23)) == "brief"
     assert cap(at(27, 23), due_end=at(27, 23, 45)) == "push"
     assert cap(at(27, 13), closed={"midday"}) == "screen"
+    assert cap(at(27, 13), quiet={"midday"}) == "screen"
 
 
 def test_when_the_night_starts_and_a_day_ends(ps):
@@ -388,6 +393,11 @@ def test_held_notes():
     assert note({"held": "night", "held_clock": "07:00"}, "push") == "Held until 07:00, since it came up at night."
     assert note({"held": "part:morning", "held_clock": "12:00", "busy": "focus"}, "push") == \
         "Held until 12:00, since you said the morning was the wrong time for these. Waited until your Focus ended."
+    assert note({"held": "habit:morning"}, "brief") == "Held for the morning brief: you rarely act on these in the morning."
+    assert note({"held": "habit:evening", "cant_wait": True}, "push") == \
+        "Sent in the evening, when you rarely act on these: it couldn't wait."
+    assert note({"held": "habit:morning", "held_clock": "12:00"}, "push") == \
+        "Held until 12:00, since you rarely act on these in the morning."
     assert note({"busy": "event", "busy_long": "event"}, "screen") == \
         "Shown without a notification: your calendar was busy for over three hours."
 

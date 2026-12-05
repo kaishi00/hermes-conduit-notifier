@@ -2730,3 +2730,29 @@ def test_a_quieter_kind_reads_as_one_in_pulse_learned_and_resets_its_loudness(li
     assert cli._resettable([entry, {"scope": "all", "value": "", "effect": 0.2}]) == [entry]
     lesson = learning.reset(live.store, prefs.QUIET, "date", time.time())
     assert (lesson["kind"], lesson["value"]) == (prefs.LOUD, "date")
+
+
+def test_what_pulse_learned_lists_a_kinds_habits_and_a_reset_forgets_them(live, monkeypatch):
+    """Stage 7 of Eric's proactive-agents picks (2026-12-05): a part of the
+    day the user leaves a kind's pushes in, while they act on them in
+    another, holds its pushes; What Pulse learned names it and Reset
+    forgets it. Wrong time's own word on a part is never listed twice."""
+    from test_pulse_prefs import DAY, NOW, evening_habit
+    live.store.set("time_zone", "UTC")
+    monkeypatch.setattr(live.store, "signals", lambda since=0.0: [row for row in evening_habit() if row["at"] >= since])
+    zone = pulse.report.zone_for("UTC")
+    assert learning.quiet_parts(live.store, "followup", zone, NOW) == {"morning"}
+    [habit] = [entry for entry in control.learned(live.store, now=NOW)["preferences"] if entry["scope"] == "habit"]
+    assert habit == {"scope": "habit", "value": "followup", "quiet": ["morning"], "acts_in": ["evening"],
+                     "parts": {"evening": {"acted": 5, "pushes": 5}, "morning": {"acted": 0, "pushes": 5}}}
+    assert learning.preference_words("habit", "followup").startswith("when you act on ")
+    # Wrong time closed the morning already: that's the user's word, not a habit.
+    learning._lesson(live.store, "followup", learning.PART, value="morning", cause="test", now=NOW)
+    assert learning.quiet_parts(live.store, "followup", zone, NOW) == set()
+    live.store.undo_lesson(live.store.lessons("followup", learning.PART)[0]["id"], NOW)
+    # Reset forgets the pushes counted until then.
+    learning.reset(live.store, "habit", "followup", NOW + 1)
+    assert learning.quiet_parts(live.store, "followup", zone, NOW + 2) == set()
+    assert not [entry for entry in control.learned(live.store, now=NOW + 2)["preferences"] if entry["scope"] == "habit"]
+    with pytest.raises(learning.Invalid):
+        learning.reset(live.store, "habit", "", NOW)

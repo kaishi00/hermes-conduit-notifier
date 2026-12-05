@@ -127,6 +127,10 @@ ROUTE_CAPABILITIES = (
     "pulse_do_it_elsewhere",
     # Feed cards carry "do_it_like": where Do it last got a card of the kind done.
     "pulse_do_it_like",
+    # /pulse/learned's "preferences" list a kind's habits (scope "habit":
+    # "quiet" parts of the day its pushes wait past, "acts_in", "parts"), and
+    # /pulse/learned/reset takes scope "habit" with the kind.
+    "pulse_habits",
     # POST /pulse/dismiss, cards' "brief" and "dismissed_at", Pulse push labels with a count.
     "pulse_dismiss",
     # The morning brief at PUT /pulse's brief_time comes every day with what's still open.
