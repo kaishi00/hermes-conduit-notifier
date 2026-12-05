@@ -1906,10 +1906,13 @@ def _picked_choices(text: str, choices: list[str], multi_select: bool) -> list[i
     found = [index for index, label in enumerate(labels)
              if label and len(" ".join(label)) >= 3 and len(said) <= len(label) + 4 and _contains(said, label)]
     # A label inside a longer one that was said ("Production" in "Production
-    # East, please") isn't picked too.
-    contained = [index for index in found
-                 if not any(len(labels[other]) > len(labels[index]) and _contains(labels[other], labels[index])
-                            for other in found)]
+    # East, please") isn't picked too, unless it's said again on its own
+    # ("Production East and Production").
+    def said_alone(index: int) -> bool:
+        longer = [labels[other] for other in found
+                  if len(labels[other]) > len(labels[index]) and _contains(labels[other], labels[index])]
+        return _contains(_masked(said, longer), labels[index])
+    contained = [index for index in found if said_alone(index)]
     if len(contained) == 1 or (multi_select and contained):
         return contained
     return []
@@ -1917,6 +1920,16 @@ def _picked_choices(text: str, choices: list[str], multi_select: bool) -> list[i
 
 def _contains(words: list[str], part: list[str]) -> bool:
     return any(words[start:start + len(part)] == part for start in range(len(words) - len(part) + 1))
+
+
+def _masked(words: list[str], parts: list[list[str]]) -> list[str]:
+    """The words with every occurrence of each part blanked out."""
+    out = list(words)
+    for part in parts:
+        for start in range(len(out) - len(part) + 1):
+            if out[start:start + len(part)] == part:
+                out[start:start + len(part)] = [""] * len(part)
+    return out
 
 def _session_ids(value: Any) -> list[str]:
     if not isinstance(value, list):

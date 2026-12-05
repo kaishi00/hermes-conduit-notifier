@@ -475,7 +475,7 @@ def loudness(signals: Iterable[dict], now: float,
 # left it (IGNORED). A part is quiet for the kind once HABIT_MIN of its pushes
 # there in HABIT_S were acted on at most HABIT_QUIET of the time, while
 # another part's HABIT_MIN were acted on at least HABIT_ACTS of the time: its
-# pushes then wait for a part the user acts in (pulse_learning.held_parts).
+# pushes then wait for a part the user acts in (pulse_learning.quiet_parts).
 # A habit only moves when a push goes: it never brings a card up, changes how
 # loud one is, or becomes a card.
 HABIT_S = 60 * 86400.0

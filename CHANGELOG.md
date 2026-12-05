@@ -17,7 +17,7 @@ checks it). The format is fixed, because Conduit reads it:
 
 ### Fixes
 
-- With the night turned off in Pulse, notifications you act on late in the evening count again, so the times you leave a kind of card alone can go quiet for it.
+- With the night turned off in Pulse, notifications you act on late at night count again, so the times you leave a kind of card alone can go quiet for it.
 - On a call from Hermes on the Apple Watch, saying a choice like "Production East" no longer also picks "Production", and a choice with "Recommended" in its name is picked by name.
 
 ## 0.237.1 (2026-12-05)

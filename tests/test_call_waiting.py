@@ -313,6 +313,7 @@ def test_a_longer_label_said_and_a_label_named_recommended_pick_only_themselves(
     regions = ["Production", "Production East", "Staging"]
     assert map_answer("Production East, please", regions, True) == (json.dumps(["Production East"]), ["Production East"])
     assert map_answer("production and staging", regions, True)[1] == ["Production", "Staging"]
+    assert map_answer("Production East and Production", regions, True)[1] == ["Production", "Production East"]
     presets = ["Defaults (Recommended)", "Recommended settings"]
     assert map_answer("recommended settings please", presets, False) == ("Recommended settings", ["Recommended settings"])
     assert map_answer("the recommended one", presets, False) == ("Defaults (Recommended)", ["Defaults"])
