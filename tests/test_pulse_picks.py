@@ -635,3 +635,21 @@ def test_a_pick_that_only_finds_an_open_card_by_subject_is_still_kept_out_by_it(
            "ref": subject, "subject": subject, "pick": picks.dumps(pick)}
     pulse.candidates.decide(pulse_store, [row], now=now)
     assert row["skip"] == "raised" and row["decision"] == pulse.candidates.SKIPPED
+
+
+def test_a_new_pick_held_for_an_open_card_whose_do_it_is_followed_is_underway(tmp_path):
+    pulse_store = fresh(tmp_path)
+    now = 2000.0
+    made = card(pulse_store, subject="job:default:41", created_at=1000.0)
+    pick, _ = picks.parse({"line": "Audit failed", "subject": "job:default:41"})
+    row = {"origin": "found", "item_id": None, "kind": "watch", "profile": "", "chat_id": "", "source": "jobs",
+           "area": "work", "due_at": None, "actionable": True, "value": 4, "bring_up": True, "skip": "",
+           "text": "Audit failed", "why": "", "asked": False, "ref": "", "subject": "job:default:41",
+           "pick": picks.dumps(pick)}
+    held = dict(row)
+    pulse.candidates.decide(pulse_store, [held], now=now)
+    assert held["skip"] == "raised"
+    pulse_store.act_on_card(made, now=1500.0, check_at=now + 3600)
+    acting = dict(row)
+    pulse.candidates.decide(pulse_store, [acting], now=now)
+    assert acting["skip"] == pulse.candidates.UNDERWAY and acting["decision"] == pulse.candidates.SKIPPED

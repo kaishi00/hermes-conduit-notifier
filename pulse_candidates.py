@@ -665,7 +665,9 @@ def decide(pulse_store: store.PulseStore, rows: list[dict], *, now: float, limit
             # cards up to ``said``, not one carded meanwhile.
             row["pick"] = pulse_picks.dumps({**pick, pulse_picks.DUE_AGAIN: said})
         elif action == pulse_picks.DROP and not row.get("skip"):
-            row["skip"] = "raised"
+            # Held for an open card whose Do it is still being followed: in hand, not only said.
+            underway = why == pulse_picks.HOLD and target is not None and target in pulse_store.acted_at([target])
+            row["skip"] = UNDERWAY if underway else "raised"
             pulse_picks.count(pulse_store, now, ["held_open_subject" if why == pulse_picks.HOLD else f"dropped:{why}"])
     recent, away = reminders_raised(pulse_store, [str(row.get("ref") or "") for row in rows], now)
     for row in rows:
