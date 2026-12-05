@@ -483,17 +483,22 @@ HABIT_MIN = 4
 HABIT_QUIET = 0.25
 HABIT_ACTS = 0.5
 # The parts of the day habits learn and time: never the night, which holds
-# pushes anyway, so a push acted on there can't make the day quiet.
+# pushes anyway, so a push acted on there can't make the day quiet. With
+# the night turned off its hours push like any other, so they count as a
+# part the user acts in (``with_night``), though habits never quiet them.
 HABIT_PARTS = ("morning", "midday", "evening")
+NIGHT_PART = "night"
 
 
 def habits(signals: Iterable[dict], part_of: Callable[[float], str], now: float,
-           resets: Sequence[tuple[str, str, float]] = ()) -> dict[str, dict[str, tuple[int, int]]]:
+           resets: Sequence[tuple[str, str, float]] = (), *,
+           with_night: bool = False) -> dict[str, dict[str, tuple[int, int]]]:
     """Each kind's pushes from HABIT_S ago on, by the part of the day they
     came in (``part_of``, from a push's time): (acted on within QUICK_S,
     acted on or left). A push neither acted on nor left yet counts for
-    neither, and so does one at night (HABIT_PARTS). A reset of the kind's habits ("habit") or of everything forgets
-    the pushes from at or before it."""
+    neither, and so does one at night (HABIT_PARTS) unless ``with_night``
+    (the user turned the night off). A reset of the kind's habits ("habit")
+    or of everything forgets the pushes from at or before it."""
     forgotten = [(scope, value, at) for scope, value, at in resets if scope in (HABIT, EVERYTHING)]
     cards, _ = _card_rows(signals)
     out: dict[str, dict[str, tuple[int, int]]] = {}
@@ -510,7 +515,7 @@ def habits(signals: Iterable[dict], part_of: Callable[[float], str], now: float,
         if any(pushed <= at and (scope == EVERYTHING or value == kind) for scope, value, at in forgotten):
             continue
         part = part_of(pushed)
-        if part not in HABIT_PARTS:
+        if part not in HABIT_PARTS and not (with_night and part == NIGHT_PART):
             continue
         done, total = out.setdefault(kind, {}).get(part, (0, 0))
         out[kind][part] = (done + int(acted), total + 1)

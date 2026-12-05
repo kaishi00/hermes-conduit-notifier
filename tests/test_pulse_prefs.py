@@ -358,6 +358,11 @@ def test_pushes_acted_on_at_night_never_make_the_day_quiet():
                            pushed=night))
     found = prefs.habits(rows, part_at, NOW)
     assert found == {"followup": {"morning": (0, 5)}} and prefs.quiet_parts(found["followup"]) == set()
+    # With the night turned off its hours push like the rest of the day, so
+    # acting there is acting (notifier issue 1332); the night itself is never quiet.
+    found = prefs.habits(rows, part_at, NOW, with_night=True)
+    assert found == {"followup": {"morning": (0, 5), "night": (5, 5)}}
+    assert prefs.quiet_parts(found["followup"]) == {"morning"}
 
 
 def test_habits_count_a_quick_thumb_up_not_a_clearing_done_and_forget_on_reset():

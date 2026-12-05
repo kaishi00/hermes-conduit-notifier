@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.237.2 (2026-12-05)
+
+### Fixes
+
+- With the night turned off in Pulse, notifications you act on late in the evening count again, so the times you leave a kind of card alone can go quiet for it.
+
 ## 0.237.1 (2026-12-05)
 
 ### Fixes
