@@ -248,6 +248,23 @@ def test_dones_in_a_row_are_clearing_the_screen_and_teach_nothing():
     assert learn(quick).loudness("interest") == 0
 
 
+def test_a_reset_of_one_kind_leaves_another_kinds_cleared_done_cleared():
+    run = [signal(1, NOW - 60, 1.0, what="done", weight=prefs.DONE_WEIGHT, kind="date"),
+           signal(2, NOW - 57, 1.0, what="done", weight=prefs.DONE_WEIGHT, kind="promise")]
+    assert learn(run).votes == 0
+    # Forgetting the date card's Done doesn't turn the promise card's into a vote.
+    assert prefs.learn(run, NOW, resets=[("kind", "date", NOW - 1)]).votes == 0
+
+
+def test_a_kind_whose_pushes_cancel_out_is_neither_louder_nor_quieter():
+    at = NOW - DAY
+    acted = signal(1, at, 1.0, what="act", weight=prefs.ACT_OPENED, kind="date", pushed=at - 60)
+    left = [ignored(2 + n, at - prefs.IGNORED_S, kind="date") for n in range(2)]
+    learned = learn([acted] + left)
+    assert learned.loudness("date") == 0 and "date" not in learned.pushes
+    assert not [entry for entry in learned.preferences() if entry["scope"] in (prefs.LOUD, prefs.QUIET)]
+
+
 def ignored(card, pushed, **kw):
     return signal(card, pushed + prefs.IGNORED_S, 0.0, what="ignored", weight=prefs.IGNORED_WEIGHT, pushed=pushed,
                   **kw)

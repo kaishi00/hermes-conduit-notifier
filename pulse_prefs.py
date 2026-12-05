@@ -222,11 +222,13 @@ def clearing(signals: Iterable[dict]) -> set[int]:
     return out
 
 
-def _card_rows(signals: Iterable[dict]) -> tuple[dict[int, dict[str, dict]], set[int]]:
+def _card_rows(signals: Iterable[dict], cleared: set[int] | None = None) -> tuple[dict[int, dict[str, dict]], set[int]]:
     """Each card's signals by kind, without a Done that was clearing; and
-    the cards whose Done was."""
+    the cards whose Done was (``cleared``, when the caller worked them out
+    before dropping any rows)."""
     signals = list(signals)
-    cleared = clearing(signals)
+    if cleared is None:
+        cleared = clearing(signals)
     cards: dict[int, dict[str, dict]] = {}
     for row in signals:
         if row["what"] in WHATS and row["weight"] > 0 and not (row["what"] == DONE and row["card_id"] in cleared):
@@ -234,11 +236,13 @@ def _card_rows(signals: Iterable[dict]) -> tuple[dict[int, dict[str, dict]], set
     return cards, cleared
 
 
-def votes(signals: Iterable[dict]) -> list[Vote]:
+def votes(signals: Iterable[dict], cleared: set[int] | None = None) -> list[Vote]:
     """The relevance votes in ``signals`` (pulse_store rows): per card, its
     thumb, and the stronger of Do it and Done (not a clearing Done); a
-    pushed card with none of those, ignored or only cleared, its IGNORED."""
-    cards, _ = _card_rows(signals)
+    pushed card with none of those, ignored or only cleared, its IGNORED.
+    ``cleared`` is ``clearing`` of every signal, so a reset that forgot one
+    Done of a run doesn't make its neighbor's Done count as a vote."""
+    cards, _ = _card_rows(signals, cleared)
     out = []
     for rows in cards.values():
         if THUMB in rows:
@@ -391,7 +395,7 @@ def learn(signals: Sequence[dict], now: float, resets: Sequence[tuple[str, str, 
     forgot (``forget``, ``loudness``)."""
     signals = [row for row in signals if now - row["at"] < KEEP_S]
     loud, pushes = loudness(signals, now, resets)
-    found = votes(forget(signals, resets))
+    found = votes(forget(signals, resets), clearing(signals))
     if not found:
         return Learned(EMPTY.long, EMPTY.short, {}, loud, 0, pushes) if loud else EMPTY
     prior = Fit(logit(PRIOR))
