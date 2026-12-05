@@ -6394,11 +6394,12 @@ def digest(session_id: Any) -> Optional[str]:
     recent = time.time() - work_coord.BOARD_AGE_S
     # Finished work only, chosen from the day's changes before the limit:
     # active work (listed above, or past its limit) must not take the heard
-    # lines' slots on a busy bot.
+    # lines' slots on a busy bot. One with news the board had no room for
+    # (it finished while open work filled the list) is picked here too, so
+    # it is listed once with its news and heard from then on.
     more = [work for work in store.list(limit=-1, calls=False, by_change=True, changed_since=recent)
-            if work.ref not in have and work.kind == "workstream" and not work.active and work.updated_at >= recent
-            and not work.changed_since_seen]  # one with news still to give waits its turn in the list above
-    heard = {work.ref for work in more[:DIGEST_HEARD_ITEMS]}
+            if work.ref not in have and work.kind == "workstream" and not work.active and work.updated_at >= recent]
+    heard = {work.ref for work in more[:DIGEST_HEARD_ITEMS] if not work.changed_since_seen}
     rows = rows + more[:DIGEST_HEARD_ITEMS]
     # While a call kept with this Bot Chat is on, what its workstreams
     # reported is the call's to say first: their results wait, as their updates do.

@@ -376,6 +376,28 @@ def test_a_busy_bot_still_lists_the_finished_work_it_heard_from(on, hermes):
     assert "W1 “Login bug”: done" in work.digest(BOT_CHAT)
 
 
+def test_work_that_finishes_while_the_board_is_full_is_listed_once_then_heard(on, hermes):
+    # Yelan audit, notifier #1337: the row was crowded out of the board and, never seen, out of the heard lines.
+    on.set_coordination("off")
+    start()
+    fillers = []
+    for n in range(work.DIGEST_ITEMS):  # open work that fills every slot of the board
+        ref = on.add("workstream", title=f"Task {n}", goal=f"Do the separate thing number {n}.",
+                     coordinator=BOT_CHAT).ref
+        on.update(ref, status="ready")
+        fillers.append(ref)
+    on.mark_seen(fillers)
+    on.update("W1", status="done", last_result="Ported the client.")
+    assert len(on.list(active_or_changed=True, limit=work.DIGEST_ITEMS, calls=False)) == work.DIGEST_ITEMS
+    assert "W1" not in {row.ref for row in on.list(active_or_changed=True, limit=work.DIGEST_ITEMS, calls=False)}
+    first = work.digest(BOT_CHAT)
+    assert "W1 “Login bug”: done" in first and "(new since your last turn)" in first
+    assert "Ported the client." in first  # its news, which no board listed before
+    again = work.digest(BOT_CHAT)
+    assert "W1 “Login bug”: done" in again and "(new since your last turn)" not in again
+    assert "Ported the client." not in again  # said once, then its line only
+
+
 def test_two_models_answering_each_other_are_stopped(on, hermes, home):
     on.set_coordination("auto")
     start()
