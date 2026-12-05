@@ -2014,7 +2014,8 @@ def _resettable(preferences: list) -> list:
     """The preferences `pulse learned reset <n>` takes, in the order listed:
     each but the overall lean (pulse_prefs.RESET_SCOPES)."""
     from . import pulse_prefs
-    return [preference for preference in preferences if preference["scope"] in pulse_prefs.RESET_SCOPES]
+    return [preference for preference in preferences
+            if preference["scope"] in pulse_prefs.RESET_SCOPES or preference["scope"] == pulse_prefs.QUIET]
 
 
 def _preference_text(preference: dict) -> str:
@@ -2027,6 +2028,10 @@ def _preference_text(preference: dict) -> str:
         pushes = preference.get("pushes") or 0
         return (f"{pulse_learning.KIND_NAMES.get(value, value)} come up {how} louder: {pushes} "
                 f"push{'' if pushes == 1 else 'es'} acted on within the hour")
+    if scope == pulse_prefs.QUIET:
+        pushes = preference.get("pushes") or 0
+        return (f"{pulse_learning.KIND_NAMES.get(value, value)} come up {how} quieter: {pushes} "
+                f"push{'' if pushes == 1 else 'es'} left alone")
     what = (f"things from {preference['chat_title'] or 'a chat'}" if preference.get("chat_title") is not None
             else pulse_learning.preference_words(scope, value))
     lean = "more" if preference["effect"] > 0 else "less"

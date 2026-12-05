@@ -311,9 +311,10 @@ async def post_pulse_undo(request: Request, response: Response) -> Dict[str, Any
 
 @router.post("/pulse/learned/reset")
 async def post_pulse_reset(request: Request, response: Response) -> Dict[str, Any]:
-    """{"scope": "kind"|"place"|"timely"|"loud"|"everything", "value": "..."}:
+    """{"scope": "kind"|"place"|"timely"|"loud"|"quiet"|"everything", "value": "..."}:
     forgets what learning holds about one thing ("value" as /pulse/learned's
-    preferences give it, "" for everything); answers with the lesson, which
+    preferences give it, "" for everything; "quiet" is the kind's loudness,
+    as "loud" is); answers with the lesson, which
     /pulse/learned/undo takes back, and what's learned now."""
     response.headers["Cache-Control"] = "no-store"
     body = await core._read_json_body(request, PULSE_MAX_BODY_BYTES)

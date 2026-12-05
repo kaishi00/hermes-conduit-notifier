@@ -229,3 +229,67 @@ def test_preferences_list_what_learning_holds_strongest_first():
     # Loudness last, with the pushes that earned it.
     assert found[-1] == {"scope": prefs.LOUD, "value": "date", "effect": round(learned.loudness("date"), 2),
                          "pushes": 1}
+
+
+def test_dones_in_a_row_are_clearing_the_screen_and_teach_nothing():
+    lone = [signal(1, NOW - DAY, 1.0, what="done", weight=prefs.DONE_WEIGHT)]
+    assert [(vote.useful, vote.weight) for vote in prefs.votes(lone)] == [(prefs.DONE_WEIGHT, prefs.DONE_WEIGHT)]
+    run = [signal(10 + n, NOW - 60 + 3 * n, 1.0, what="done", weight=prefs.DONE_WEIGHT) for n in range(5)]
+    assert prefs.clearing(run) == {10, 11, 12, 13, 14} and prefs.votes(run) == []
+    # A Done in a run still lets the card's thumb and Do it count, and a lone one after the run counts.
+    rows = run + [signal(10, NOW - 50, 1.0), signal(11, NOW - 40, 1.0, what="act", weight=prefs.ACT_SENT),
+                  signal(20, NOW - 60 + 3 * 4 + prefs.CLEAR_GAP_S + 1, 1.0, what="done", weight=prefs.DONE_WEIGHT)]
+    assert sorted((vote.useful, vote.weight) for vote in prefs.votes(rows)) == [
+        (prefs.DONE_WEIGHT, prefs.DONE_WEIGHT), (prefs.ACT_SENT, prefs.ACT_SENT), (1.0, 1.0)]
+    # A push cleared within the hour earns its kind nothing.
+    pushed = NOW - 3600
+    quick = [signal(30 + n, pushed + 60 + n, 1.0, what="done", weight=prefs.DONE_WEIGHT, pushed=pushed)
+             for n in range(3)]
+    assert learn(quick).loudness("interest") == 0
+
+
+def ignored(card, pushed, **kw):
+    return signal(card, pushed + prefs.IGNORED_S, 0.0, what="ignored", weight=prefs.IGNORED_WEIGHT, pushed=pushed,
+                  **kw)
+
+
+def test_a_push_left_alone_is_a_small_no_until_something_says_otherwise():
+    pushed = NOW - 3 * DAY
+    assert [(vote.useful, vote.weight) for vote in prefs.votes([ignored(1, pushed)])] == [
+        (0.0, prefs.IGNORED_WEIGHT)]
+    # A thumb, Do it or a lone Done later replaces it.
+    for later in (signal(1, NOW, 1.0), signal(1, NOW, 1.0, what="act", weight=prefs.ACT_OPENED),
+                  signal(1, NOW, 1.0, what="done", weight=prefs.DONE_WEIGHT)):
+        assert [vote.useful > 0 for vote in prefs.votes([ignored(1, pushed), later])] == [True]
+    # Cleared with the rest of the screen, it stays one.
+    run = [signal(1, NOW, 1.0, what="done", weight=prefs.DONE_WEIGHT),
+           signal(2, NOW + 2, 1.0, what="done", weight=prefs.DONE_WEIGHT)]
+    assert [(vote.useful, vote.weight) for vote in prefs.votes([ignored(1, pushed)] + run)] == [
+        (0.0, prefs.IGNORED_WEIGHT)]
+
+
+def test_pushes_left_alone_make_their_kind_quieter_until_it_stops_pushing():
+    pushed = NOW - 5 * DAY
+    rows = [ignored(n, pushed + n * 3600, kind="date") for n in range(8)]
+    learned = learn(rows)
+    assert learned.loudness("date") == -prefs.QUICK_MAX and learned.pushes == {"date": 8}
+    assert learned.loudness("interest") == 0
+    # The false alarms' cost takes a routine pick from a push to the screen; a thumbs up on one isn't one.
+    attrs = prefs.attributes("date", "source:calendar", "days")
+    score = prefs.score(learned, attrs)
+    assert prefs.level(prefs.score(prefs.EMPTY, attrs), "days") == "push"
+    assert prefs.level(score, "days", loud=learned.loudness("date")) == "screen"
+    assert learn(rows + [signal(0, NOW, 1.0, kind="date")]).pushes == {"date": 7}
+    # A kind's acted-on and ignored pushes add up: listed as quieter with the ignored ones behind it.
+    acted = [signal(100 + n, NOW - 3600 + 60, 1.0, what="act", weight=prefs.ACT_OPENED, kind="date",
+                    pushed=NOW - 3600) for n in range(2)]
+    mixed = learn(rows + acted)
+    assert mixed.loudness("date") == pytest.approx(
+        sum(-prefs.IGNORED_STEP * 0.5 ** ((NOW - row["at"]) / prefs.LONG_S) for row in rows)
+        + 2 * prefs.QUICK_STEP * 0.5 ** ((NOW - (NOW - 3600 + 60)) / prefs.LONG_S))
+    quiet = next(entry for entry in mixed.preferences() if entry["value"] == "date" and entry["scope"] in
+                 (prefs.LOUD, prefs.QUIET))
+    assert quiet == {"scope": prefs.QUIET, "value": "date", "effect": round(mixed.loudness("date"), 2), "pushes": 8}
+    # A reset of the kind's loudness forgets the ignored pushes too; the small noes stay as votes.
+    reset = prefs.learn(rows, NOW, [(prefs.LOUD, "date", NOW)])
+    assert reset.loudness("date") == 0 and reset.votes == len(rows)
