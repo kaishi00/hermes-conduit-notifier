@@ -28,6 +28,8 @@ watch_paths:
   - hermes_cli/kanban_db*.py
   # push_place.py names a chat's project on its push (hermes_cli.projects_db.connect_closing, project_for_path).
   - hermes_cli/projects_db*.py
+  # workspace_files.SshWorkspace drives an SSH profile's Folder tab through this adapter (normalize, _execute).
+  - hermes_cli/ssh_workspace_fs.py
   # hidden_silence.py wraps the gateway's silence rule (silence_allowed) for hidden turns.
   - gateway/response_filters.py
   - gateway/run_config_loaders.py
@@ -378,7 +380,7 @@ notes:
   workspace files: >-
     The Folder tab in Conduit's Artifacts (feature map: "Workspace files"). /workspace/* reads a
     profile's SSH workspace through hermes_cli.web_routers.files._fs_backend (and the adapter's
-    _normalize and _execute), maps a Docker profile's container paths with
+    normalize, _normalize before Hermes made it public, and _execute), maps a Docker profile's container paths with
     hermes_cli.web_server_files._agent_fs_path, keeps a locked or hosted install's roots inside
     the folder _managed_files_policy names, and keeps out what _is_sensitive_path keeps out of
     Hermes' own file routes.

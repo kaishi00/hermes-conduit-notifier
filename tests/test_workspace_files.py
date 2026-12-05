@@ -321,7 +321,7 @@ class _LocalShell:
     def __init__(self, cwd):
         self.cwd = str(cwd)
 
-    def _normalize(self, path):
+    def normalize(self, path):
         import posixpath
         raw = str(path).strip()
         if not raw.startswith("/"):
@@ -362,6 +362,34 @@ def test_ssh_lists_searches_and_changes_files_the_same_way(tree):
     assert (tree / "empty.bin").read_bytes() == b""
     remote.delete(root, str(tree / "drafts"))
     assert not (tree / "drafts").exists()
+
+
+class _PrivateNormalizeShell:
+    """Hermes' SSH adapter before 9d4724c (2026-11-11): normalize was _normalize."""
+
+    def __init__(self, cwd):
+        self._shell = _LocalShell(cwd)
+        self._normalize = self._shell.normalize
+        self._execute = self._shell._execute
+
+
+def test_ssh_reads_paths_through_the_adapters_normalize_old_or_new(tree):
+    # Hermes renamed SshWorkspaceFs._normalize to normalize; the Folder tab
+    # failed with "'SshWorkspaceFs' object has no attribute '_normalize'".
+    root = str(tree.resolve())
+    for shell in (_LocalShell(tree), _PrivateNormalizeShell(tree)):
+        listing = wf.SshWorkspace(shell).list_dir(root, root)
+        assert names(listing) == ["docs", "notes.txt"]
+    assert not hasattr(_LocalShell(tree), "_normalize")
+
+
+def test_an_adapter_without_normalize_is_a_refused_path_not_a_crash(tree):
+    class _NoNormalize:
+        _execute = _LocalShell(tree)._execute
+
+    with pytest.raises(wf.WorkspaceError) as exc:
+        wf.SshWorkspace(_NoNormalize()).list_dir(str(tree), str(tree))
+    assert exc.value.status == 400
 
 
 def test_ssh_refuses_paths_outside_and_stale_saves(tree):

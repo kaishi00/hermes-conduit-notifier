@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.232.3 (2026-12-05)
+
+### Fixes
+
+- The Folder tab opens on a profile that works over SSH again. Since Hermes v0.23.2 it stopped with "'SshWorkspaceFs' object has no attribute '_normalize'".
+
 ## 0.232.2 (2026-12-04)
 
 ### New and improved

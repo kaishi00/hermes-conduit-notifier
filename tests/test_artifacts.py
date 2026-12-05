@@ -1031,7 +1031,7 @@ def test_a_folder_link_resolves_from_a_path_inside_it_and_says_its_a_folder(tmp_
 class _SshShell:
     """Hermes' SSH adapter, run against this machine's shell."""
 
-    def _normalize(self, text):
+    def normalize(self, text):
         return text
 
     def _execute(self, command, *, stdin_data=None, timeout=None):

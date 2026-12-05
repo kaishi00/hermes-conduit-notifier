@@ -765,7 +765,10 @@ class SshWorkspace:
     def _norm(self, raw: Any) -> str:
         text = _path_text(raw)
         try:
-            return self._fs._normalize(text)
+            # Hermes made the adapter's normalize public (hermes-agent 9d4724c,
+            # 2026-11-11); hosts from before it only have _normalize.
+            normalize = getattr(self._fs, "normalize", None) or self._fs._normalize
+            return normalize(text)
         except Exception as exc:  # the adapter's own refusal
             raise WorkspaceError(400, str(exc) or "Invalid path")
 
