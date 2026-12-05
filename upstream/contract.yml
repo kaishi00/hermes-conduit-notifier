@@ -28,6 +28,8 @@ watch_paths:
   - hermes_cli/kanban_db*.py
   # push_place.py names a chat's project on its push (hermes_cli.projects_db.connect_closing, project_for_path).
   - hermes_cli/projects_db*.py
+  # workspace_files.SshWorkspace drives an SSH profile's Folder tab through this adapter (normalize, _execute).
+  - hermes_cli/ssh_workspace_fs.py
   # hidden_silence.py wraps the gateway's silence rule (silence_allowed) for hidden turns.
   - gateway/response_filters.py
   - gateway/run_config_loaders.py

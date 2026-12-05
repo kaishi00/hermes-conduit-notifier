@@ -383,6 +383,15 @@ def test_ssh_reads_paths_through_the_adapters_normalize_old_or_new(tree):
     assert not hasattr(_LocalShell(tree), "_normalize")
 
 
+def test_an_adapter_without_normalize_is_a_refused_path_not_a_crash(tree):
+    class _NoNormalize:
+        _execute = _LocalShell(tree)._execute
+
+    with pytest.raises(wf.WorkspaceError) as exc:
+        wf.SshWorkspace(_NoNormalize()).list_dir(str(tree), str(tree))
+    assert exc.value.status == 400
+
+
 def test_ssh_refuses_paths_outside_and_stale_saves(tree):
     remote = ssh(tree)
     root = str(tree.resolve())
