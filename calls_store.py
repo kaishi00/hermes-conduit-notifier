@@ -1878,7 +1878,12 @@ def _picked_choices(text: str, choices: list[str], multi_select: bool) -> list[i
     # Never past a negation: "not the recommended one".
     if any(word in _NEGATIONS for word in said):
         return []
-    if any(word.startswith("recommend") or word == "suggested" for word in said):
+    # "The recommended one", unless the word belongs to a label said
+    # ("Recommended settings, please"): Conduit's HermesCallWaiting.pickedChoices.
+    def recommend_word(word: str) -> bool:
+        return word.startswith("recommend") or word == "suggested"
+    says_a_recommend_label = any(any(map(recommend_word, label)) and _contains(said, label) for label in labels)
+    if not says_a_recommend_label and any(map(recommend_word, said)):
         marked = [index for index, choice in enumerate(choices) if choice.strip().lower().endswith(RECOMMENDED_LABEL.lower())]
         if len(marked) == 1:
             return marked
@@ -1898,8 +1903,13 @@ def _picked_choices(text: str, choices: list[str], multi_select: bool) -> list[i
             return []
         return [number - 1 for number in seen]
     # A label said within a few more words ("staging, please").
-    contained = [index for index, label in enumerate(labels)
-                 if label and len(" ".join(label)) >= 3 and len(said) <= len(label) + 4 and _contains(said, label)]
+    found = [index for index, label in enumerate(labels)
+             if label and len(" ".join(label)) >= 3 and len(said) <= len(label) + 4 and _contains(said, label)]
+    # A label inside a longer one that was said ("Production" in "Production
+    # East, please") isn't picked too.
+    contained = [index for index in found
+                 if not any(len(labels[other]) > len(labels[index]) and _contains(labels[other], labels[index])
+                            for other in found)]
     if len(contained) == 1 or (multi_select and contained):
         return contained
     return []
