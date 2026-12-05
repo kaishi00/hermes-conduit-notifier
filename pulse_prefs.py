@@ -246,7 +246,7 @@ def votes(signals: Iterable[dict]) -> list[Vote]:
         acted = max((rows[what] for what in (ACT, DONE) if what in rows), key=lambda row: row["weight"], default=None)
         if acted is not None:
             out.append(_vote(acted))
-        elif IGNORED in rows and THUMB not in rows:
+        elif IGNORED in rows and THUMB not in rows:  # a thumb already said
             out.append(_vote(rows[IGNORED]))
     return out
 
@@ -458,6 +458,7 @@ def loudness(signals: Iterable[dict], now: float,
         counted = up if step > 0 else down
         counted[kind] = counted.get(kind, 0) + 1
     loud = {kind: max(-QUICK_MAX, min(QUICK_MAX, value)) for kind, value in loud.items()}
+    loud = {kind: value for kind, value in loud.items() if value}
     pushes = {kind: (up if value > 0 else down).get(kind, 0) for kind, value in loud.items()}
     return loud, pushes
 
