@@ -675,6 +675,10 @@ known_failures:
     issue: kaishi00/hermes-conduit-notifier (cron_recovery_scope, 2026-11-29)
     upstream: cron/scheduler_authority.py reconcile_pending saves and delivers a recovered run's result with no profile secret scope (an ordinary run delivers inside cron/scheduler.py _fire_secret_scope), so on a multiplexing gateway a home-channel lookup raises UnscopedSecretError and the receipt is deferred on every tick for good
     since: v0.23.5
+    # Hermes 7958eb8589 ("bind the profile secret scope for receipt recovery delivery", #151918,
+    # canary 20261203); the workaround stays until a release carries it, then this entry and it get
+    # another look.
+    fixed_in: 7958eb8589
     workaround: cron_recovery_scope.py runs reconcile_pending inside _fire_secret_scope
   - test: test_hermes_leaves_a_fallback_the_deadline_stopped_off_hold
     signature: spent deadline held
