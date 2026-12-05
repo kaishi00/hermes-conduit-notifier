@@ -1497,7 +1497,8 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
             named = "; ".join(f"{work.ref} ({why})" for work, why in alike[:3])
             return {"ok": False, "error": "similar_work",
                     "similar": [{**_row(work), "why": why} for work, why in alike[:3]],
-                    "note": f"Open work looks like the same task, covers part of it or did the step before it: "
+                    "note": f"Work that's open or just finished looks like the same task, covers part of it or did "
+                            "the step before it: "
                             f"{named}. Send it there with work_send: work that finished or sits idle picks it "
                             "up where it left off, with everything it already knows and no new brief. Call "
                             "work_start again with new=true only if this really is separate work."}
@@ -6389,10 +6390,11 @@ def digest(session_id: Any) -> Optional[str]:
     # finished keeps its job's context, so its next step goes back to it
     # rather than to a new one that has to be briefed again (Eric 2026-12-05).
     # Its line only; its report was passed on already.
-    heard: set[str] = set()
     have = {work.ref for work in rows}
     recent = time.time() - work_coord.BOARD_AGE_S
-    more = [work for work in store.list(limit=DIGEST_ITEMS, calls=False, by_change=True)
+    # Chosen from the day's changes before the limit: active work already
+    # listed above must not take the heard lines' slots on a busy bot.
+    more = [work for work in store.list(limit=-1, calls=False, by_change=True, changed_since=recent)
             if work.ref not in have and work.kind == "workstream" and work.updated_at >= recent
             and not work.changed_since_seen]  # one with news still to give waits its turn in the list above
     heard = {work.ref for work in more[:DIGEST_HEARD_ITEMS]}
