@@ -13,6 +13,13 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.233.0 (2026-12-05)
+
+### New and improved
+
+- Pulse learns from the notifications you leave alone. A push you don't act on within two days counts a little against that kind of card, and enough of them stop that kind pushing; it still shows on the Pulse screen. What Pulse learned lists it as quieter, and Reset takes it back.
+- Marking several cards Done in a row now reads as clearing the screen, not as saying each one was useful, so Pulse doesn't get louder from it.
+
 ## 0.232.3 (2026-12-05)
 
 ### Fixes

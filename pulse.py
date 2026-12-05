@@ -817,6 +817,8 @@ def tick(now: Optional[float] = None) -> None:
     pulse_store.prune_cards(CARDS_KEEP, held_before=now - HELD_DAYS * 86400.0)
     pulse_store.prune_candidates(now - candidates.JOURNAL_DAYS * 86400.0)
     pulse_store.prune_signals(now - prefs.KEEP_S)
+    # A push left alone is a false alarm that what Pulse learned weighs.
+    pulse_store.note_ignored(now)
     # Claims too, with memory off: they're kept a month at most.
     pulse_store.prune_claims(now - claims.KEEP_S)
     pulse_store.prune_spot_entries(now - spots.KEEP_S)

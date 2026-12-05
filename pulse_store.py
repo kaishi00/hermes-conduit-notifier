@@ -517,6 +517,9 @@ RESET = "reset"
 # A thumbs down's reason that says only the timing was wrong
 # (pulse_learning.WRONG_TIME): its card keeps no thumb signal.
 WRONG_TIME = "wrong_time"
+# How far back note_ignored looks for pushes left alone: a month, which
+# also bounds what it reads back the first time.
+IGNORED_WINDOW_S = 30 * 86400.0
 # Why an item memory learned after its time had passed is closed (pulse_memory.LATE_S).
 LATE_BY = "expiry: learned after its time had passed"
 # Whether Pulse memory reads the Shortcuts inbox for deadlines (DEFAULTS), and
@@ -2555,6 +2558,30 @@ class PulseStore:
         fitted = prefs.learn(rows, now, resets)
         _learned[str(self.path)] = ((totals, resets), now, fitted)
         return fitted
+
+    def note_ignored(self, now: float) -> int:
+        """Keeps an IGNORED signal (pulse_prefs) for each card pushed from
+        IGNORED_WINDOW_S to IGNORED_S ago that the user gave no thumb (nor
+        Wrong time), Do it or Not now, and Pulse didn't find done elsewhere:
+        the push was a false alarm unless a Done says otherwise, which
+        pulse_prefs weighs (a Done while clearing the screen doesn't). Dated
+        when it became ignored. How many it kept."""
+        with _lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                "SELECT c.id, c.created_at FROM cards c WHERE c.kind IN ('followup', ?) AND c.level='push' "
+                "AND c.created_at <= ? AND c.created_at >= ? AND COALESCE(c.rating, '')='' "
+                "AND c.dismissed_at IS NULL AND c.rest_until IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM signals s WHERE s.card_id=c.id AND s.what IN (?, ?, ?)) "
+                "AND NOT EXISTS (SELECT 1 FROM card_acts a WHERE a.card_id=c.id) "
+                "AND NOT EXISTS (SELECT 1 FROM card_done d WHERE d.card_id=c.id AND d.done_by != ?)",
+                (NOTICED, now - prefs.IGNORED_S, now - IGNORED_WINDOW_S,
+                 prefs.THUMB, prefs.ACT, prefs.IGNORED, USER)).fetchall()
+            for row in rows:
+                _put_signal(conn, row["id"], prefs.IGNORED, at=float(row["created_at"]) + prefs.IGNORED_S,
+                            useful=0.0, weight=prefs.IGNORED_WEIGHT)
+            conn.execute("COMMIT")
+        return len(rows)
 
     def prune_signals(self, before: float) -> int:
         with _lock, self._connect() as conn:

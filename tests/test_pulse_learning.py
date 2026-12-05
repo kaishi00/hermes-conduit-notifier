@@ -2604,3 +2604,53 @@ def test_an_old_watch_ask_says_a_month_on_the_screen_and_in_the_brief(live):
     [card] = [card for card in live.store.cards() if card["id"] == card_id]
     context = pulse.brief.context(live.home, live.store, [card], home_chat_id="home", now=time.time(), zone=None)
     assert said in context and followup.STALE_NEWS not in context
+
+
+def test_a_push_left_alone_two_days_becomes_an_ignored_signal_once(live):
+    card = told_card(live)
+    pushed = card["created_at"]
+    assert live.store.note_ignored(pushed + prefs.IGNORED_S - 60) == 0  # not yet
+    assert live.store.note_ignored(pushed + prefs.IGNORED_S + 60) == 1
+    [row] = live.store.signals()
+    assert (row["card_id"], row["what"], row["useful"], row["weight"], row["pushed"]) == (
+        card["id"], prefs.IGNORED, 0.0, prefs.IGNORED_WEIGHT, pushed)
+    assert row["at"] == pushed + prefs.IGNORED_S
+    assert live.store.note_ignored(pushed + prefs.IGNORED_S + 120) == 0  # kept once
+    # Too old to look back at.
+    assert live.store.note_ignored(pushed + store.IGNORED_WINDOW_S + 60) == 0
+
+
+@pytest.mark.parametrize("handled", ["thumb", "wrong time", "not now", "do it", "found done"])
+def test_a_push_the_user_handled_is_never_ignored(live, handled):
+    card = told_card(live)
+    now = card["created_at"] + 60
+    if handled == "thumb":
+        control.rate(live.store, card["id"], "up")
+    elif handled == "wrong time":
+        control.rate(live.store, card["id"], "down", reason="wrong_time")
+    elif handled == "not now":
+        control.dismiss(live.store, card["id"])
+    elif handled == "do it":
+        live.store.act_on_card(card["id"], now=now, check_at=now + 1800)
+    else:
+        live.store.mark_done(card["id"], card["item_id"], closed_by=learning.ACT_DONE_BY, now=now, by="pulse")
+    live.store.note_ignored(card["created_at"] + prefs.IGNORED_S + 60)
+    assert prefs.IGNORED not in {row["what"] for row in live.store.signals()}
+
+
+def test_a_push_only_marked_done_still_gets_its_ignored_signal_for_learning_to_weigh(live):
+    card = told_card(live)
+    assert control.done(live.store, card["id"]) is True
+    live.store.note_ignored(card["created_at"] + prefs.IGNORED_S + 60)
+    assert {row["what"] for row in live.store.signals()} == {prefs.DONE, prefs.IGNORED}
+    [vote] = prefs.votes(live.store.signals())  # a lone Done: the card was useful
+    assert vote.useful > 0
+
+
+def test_a_quieter_kind_reads_as_one_in_pulse_learned_and_resets_its_loudness(live):
+    entry = {"scope": prefs.QUIET, "value": "date", "effect": -0.8, "pushes": 6}
+    assert cli._preference_text(entry) == (f"{learning.KIND_NAMES.get('date', 'date')} come up somewhat quieter: "
+                                           "6 pushes left alone")
+    assert cli._resettable([entry, {"scope": "all", "value": "", "effect": 0.2}]) == [entry]
+    lesson = learning.reset(live.store, prefs.QUIET, "date", time.time())
+    assert (lesson["kind"], lesson["value"]) == (prefs.LOUD, "date")

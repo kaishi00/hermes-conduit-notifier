@@ -674,8 +674,11 @@ def reset(pulse_store: store.PulseStore, scope: Any, value: Any, now: float) -> 
     """Forgets what learning holds about one thing (pulse_prefs.forget): a
     kind, a place or a timing (``scope`` "kind", "place" or "timely", with
     the attribute's value as pulse_prefs.preferences gives it), a kind's
-    loudness ("loud", with the kind), or everything ("everything", no
-    value). The lesson; undoing it counts the signals again."""
+    loudness ("loud", with the kind; "quiet", as What Pulse learned lists
+    a kind its ignored pushes made quieter, is the same reset), or
+    everything ("everything", no value). The lesson; undoing it counts the
+    signals again."""
+    scope = prefs.LOUD if scope == prefs.QUIET else scope
     if not isinstance(scope, str) or scope not in prefs.RESET_SCOPES:
         raise Invalid("scope")
     value = value if isinstance(value, str) else None
@@ -714,7 +717,7 @@ def describe(lesson: dict) -> str:
 def preference_words(scope: str, value: str, chat_title: Optional[str] = None) -> str:
     """What a preference or a reset is about, in words for `pulse learned`;
     ``chat_title``: a chat place's title, when it's known."""
-    if scope == prefs.LOUD:
+    if scope in (prefs.LOUD, prefs.QUIET):
         return f"how loudly {KIND_NAMES.get(value, value)} come up"
     if scope == "kind":
         return f"{KIND_NAMES.get(value, value)} items"

@@ -9,12 +9,22 @@ Whatever the user does with a card leaves a signal (pulse_store's
   (``ACT_DONE``); a fraction of a useful vote, so opening the prepared prompt
   out of curiosity teaches almost nothing;
 - Done on the card (``DONE``): a smaller useful vote than a done Pulse saw
-  after Do it. Of Do it and Done only the stronger counts.
+  after Do it. Of Do it and Done only the stronger counts. A Done within
+  CLEAR_GAP_S of another (``clearing``) is the user clearing the screen,
+  not saying the card was useful: it counts for nothing;
+- a pushed card left alone (``IGNORED``, which the store writes IGNORED_S
+  after the push when the card got no thumb, Do it, Done, Not now or Wrong
+  time): a small not-useful vote, which a later thumb, Do it or Done
+  replaces (Eric, 2026-12-04, from the proactive agents lecture: a push
+  nobody acts on is a false alarm, and Pulse should learn from it).
 
-A pushed card (its row's ``pushed``) acted on, by Do it or Done, within
-QUICK_S of the push is a loudness signal for its kind, not a relevance one.
+A pushed card acted on, by Do it or a Done that isn't clearing, within
+QUICK_S of the push is a loudness signal for its kind, not a relevance one;
+an ignored push is one too, the other way: the false alarm's cost, which
+makes that kind's next pushes harder to earn.
 
-Not now, and a card opened and left alone, leave none (Eric, 2026-10-24).
+Not now, Wrong time, and a card opened and left alone off a push, leave
+none (Eric, 2026-10-24).
 
 The model is a pure function of the signals, recomputed when it's needed: a
 restart, a model switch or a lost process can't change it, and taking a
@@ -49,11 +59,19 @@ from dataclasses import dataclass, field
 from typing import Iterable, Optional, Sequence
 
 # Signal kinds (pulse_store's signals.what).
-THUMB, ACT, DONE = "thumb", "act", "done"
-WHATS = (THUMB, ACT, DONE)
+THUMB, ACT, DONE, IGNORED = "thumb", "act", "done", "ignored"
+WHATS = (THUMB, ACT, DONE, IGNORED)
 # How much of a useful vote each Do it stage is, and Done on the card.
 ACT_OPENED, ACT_SENT, ACT_DONE = 0.1, 0.4, 0.75
 DONE_WEIGHT = 0.4
+# Dones this close together are the user clearing the screen: no vote.
+CLEAR_GAP_S = 10.0
+# A pushed card with nothing done with it this long after the push is
+# ignored: IGNORED_WEIGHT of a not-useful vote, and IGNORED_STEP off its
+# kind's loudness.
+IGNORED_S = 2 * 86400.0
+IGNORED_WEIGHT = 0.25
+IGNORED_STEP = 0.25
 # A pushed card acted on within this long of the push is a loudness signal.
 QUICK_S = 3600.0
 QUICK_STEP = 0.5
@@ -70,6 +88,10 @@ KEEP_S = 400 * 86400.0
 # FEATURES), a kind's loudness ("loud"), or everything ("everything").
 LOUD, EVERYTHING = "loud", "everything"
 RESET_SCOPES = ("kind", "place", "timely", LOUD, EVERYTHING)
+# What Pulse learned lists a kind whose ignored pushes outweigh the ones
+# acted on quickly under QUIET, its loudness below 0; a reset of either
+# forgets the kind's loudness (LOUD). An app from before QUIET skips it.
+QUIET = "quiet"
 # A preference is listed (``Learned.preferences``) once it moves things by
 # this much either way, in log-odds.
 SHOWN_EFFECT = 0.1
@@ -102,9 +124,16 @@ VALUE_STEP = 0.5
 PICK = 2.5
 SURFACE_AT = 1.25
 # How loudly: the score, plus URGENCY for how soon it's due, plus what
-# pushes acted on quickly earned its kind, against the nudge level's
-# PUSH_AT: at or over it, a push; under it, the Pulse screen (or, for a
-# follow-up that scores under SURFACE_AT, the morning brief). With nothing
+# its kind's pushes earned (acted on quickly, or ignored), against the
+# nudge level's PUSH_AT: at or over it, a push; under it, the Pulse screen
+# (or, for a follow-up that scores under SURFACE_AT, the morning brief).
+# It's the expected-value test of mixed-initiative systems (Horvitz; the
+# GUMBO trigger in the lecture Eric shared 2026-12-04) in log-odds: push
+# when P * B - (1 - P) * C_FP beats -P * C_FN, that is when the odds the
+# card is useful clear C_FP / (B + C_FN). The score is those odds as
+# learning and the model's value put them, URGENCY is how much a miss or a
+# hit is worth by how soon it's due, the kind's loudness is what its false
+# alarms cost lately, and the nudge level sets the cost of any push. With nothing
 # learned every pick comes up, and pushes when it clears the bar: at the
 # balanced nudge one the model values 3 or more does, as every report item
 # did before; at gentle, mostly what's due within the day.
@@ -182,13 +211,34 @@ def _vote(row: dict) -> Vote:
                 tuple((name, attrs[name]) for name in FEATURES if attrs[name]))
 
 
-def votes(signals: Iterable[dict]) -> list[Vote]:
-    """The relevance votes in ``signals`` (pulse_store rows): per card, its
-    thumb, and the stronger of Do it and Done."""
+def clearing(signals: Iterable[dict]) -> set[int]:
+    """The cards whose Done was part of the user clearing the screen: a
+    Done within CLEAR_GAP_S of another."""
+    dones = sorted((row["at"], row["card_id"]) for row in signals if row["what"] == DONE and row["weight"] > 0)
+    out: set[int] = set()
+    for (at, card), (next_at, next_card) in zip(dones, dones[1:]):
+        if next_at - at <= CLEAR_GAP_S:
+            out.update((card, next_card))
+    return out
+
+
+def _card_rows(signals: Iterable[dict]) -> tuple[dict[int, dict[str, dict]], set[int]]:
+    """Each card's signals by kind, without a Done that was clearing; and
+    the cards whose Done was."""
+    signals = list(signals)
+    cleared = clearing(signals)
     cards: dict[int, dict[str, dict]] = {}
     for row in signals:
-        if row["what"] in (THUMB, ACT, DONE) and row["weight"] > 0:
+        if row["what"] in WHATS and row["weight"] > 0 and not (row["what"] == DONE and row["card_id"] in cleared):
             cards.setdefault(row["card_id"], {})[row["what"]] = row
+    return cards, cleared
+
+
+def votes(signals: Iterable[dict]) -> list[Vote]:
+    """The relevance votes in ``signals`` (pulse_store rows): per card, its
+    thumb, and the stronger of Do it and Done (not a clearing Done); a
+    pushed card with none of those, ignored or only cleared, its IGNORED."""
+    cards, _ = _card_rows(signals)
     out = []
     for rows in cards.values():
         if THUMB in rows:
@@ -196,6 +246,8 @@ def votes(signals: Iterable[dict]) -> list[Vote]:
         acted = max((rows[what] for what in (ACT, DONE) if what in rows), key=lambda row: row["weight"], default=None)
         if acted is not None:
             out.append(_vote(acted))
+        elif IGNORED in rows and THUMB not in rows:
+            out.append(_vote(rows[IGNORED]))
     return out
 
 
@@ -260,7 +312,8 @@ class Learned:
     counts: dict[tuple[str, str], tuple[float, float]]
     loud: dict[str, float]
     votes: int
-    # How many pushes acted on quickly earned each kind its ``loud``.
+    # How many pushes earned each kind its ``loud``: acted on quickly when
+    # it's above 0, ignored when below.
     pushes: dict[str, int] = field(default_factory=dict)
 
     def score(self, attrs: dict[str, str]) -> float:
@@ -293,8 +346,10 @@ class Learned:
         overall lean ("all") and each attribute value's part of ``score``
         that moves things by SHOWN_EFFECT or more, as {"scope", "value",
         "effect", "useful", "votes"} (the votes behind it, as ``factor``
-        counts them); then each kind's loudness from pushes acted on
-        quickly, as {"scope": LOUD, "value": kind, "effect", "pushes"}."""
+        counts them); then each kind's loudness from its pushes, as
+        {"scope": LOUD, "value": kind, "effect", "pushes"} when pushes acted
+        on quickly made it louder, QUIET (effect below 0) when ignored ones
+        made it quieter."""
         parts = [("all", "", self.short.bias - logit(PRIOR))]
         parts += [(name, value, effect) for (name, value), effect in self.short.weights.items()]
         out = []
@@ -304,8 +359,9 @@ class Learned:
             useful, weight = self.counts.get((scope, value), (0.0, 0.0))
             out.append({"scope": scope, "value": value, "effect": round(effect, 2), "useful": round(useful, 1),
                         "votes": round(weight, 1)})
-        out += [{"scope": LOUD, "value": kind, "effect": round(value, 2), "pushes": self.pushes.get(kind, 0)}
-                for kind, value in sorted(self.loud.items(), key=lambda pair: (-pair[1], pair[0])) if value > 0]
+        out += [{"scope": LOUD if value > 0 else QUIET, "value": kind, "effect": round(value, 2),
+                 "pushes": self.pushes.get(kind, 0)}
+                for kind, value in sorted(self.loud.items(), key=lambda pair: (-pair[1], pair[0])) if value]
         return out
 
 
@@ -373,26 +429,37 @@ def learn(signals: Sequence[dict], now: float, resets: Sequence[tuple[str, str, 
 
 def loudness(signals: Iterable[dict], now: float,
              resets: Sequence[tuple[str, str, float]] = ()) -> tuple[dict[str, float], dict[str, int]]:
-    """What each kind earned from pushes acted on quickly: QUICK_STEP per
-    pushed card acted on (Do it or Done) within QUICK_S of its push,
-    fading like the long memory, at most QUICK_MAX; and how many pushes
-    earned it. A reset of a kind's loudness ("loud") or of everything
-    forgets the ones acted on at or before it."""
+    """What each kind earned from its pushes: QUICK_STEP per pushed card
+    acted on (Do it, or a Done that isn't clearing) within QUICK_S of its
+    push, less IGNORED_STEP per pushed card ignored (none of those, and no
+    thumb), fading like the long memory, within QUICK_MAX either way; and
+    how many pushes earned it (acted on when it's above 0, ignored when
+    below). A reset of a kind's loudness ("loud") or of everything forgets
+    the pushes acted on or ignored at or before it."""
     forgotten = [(scope, value, at) for scope, value, at in resets if scope in (LOUD, EVERYTHING)]
-    first: dict[int, tuple[float, float, str]] = {}
-    for row in signals:
-        if row["what"] in (ACT, DONE) and row.get("pushed") is not None and 0 <= row["at"] - row["pushed"] <= QUICK_S:
-            seen = first.get(row["card_id"])
-            if seen is None or row["at"] < seen[0]:
-                first[row["card_id"]] = (row["at"], row["pushed"], row["kind"])
+    cards, _ = _card_rows(signals)
+    steps: list[tuple[float, str, float]] = []
+    for rows in cards.values():
+        acted = [row for what, row in rows.items() if what in (ACT, DONE) and row.get("pushed") is not None
+                 and 0 <= row["at"] - row["pushed"] <= QUICK_S]
+        if acted:
+            first = min(acted, key=lambda row: row["at"])
+            steps.append((first["at"], first["kind"], QUICK_STEP))
+        elif IGNORED in rows and not (rows.keys() & {THUMB, ACT, DONE}):
+            row = rows[IGNORED]
+            steps.append((row["at"], row["kind"], -IGNORED_STEP))
     loud: dict[str, float] = {}
-    pushes: dict[str, int] = {}
-    for at, _, kind in first.values():
+    up: dict[str, int] = {}
+    down: dict[str, int] = {}
+    for at, kind, step in steps:
         if any(at <= when and (scope == EVERYTHING or kind == value) for scope, value, when in forgotten):
             continue
-        loud[kind] = loud.get(kind, 0.0) + QUICK_STEP * 0.5 ** (max(0.0, now - at) / LONG_S)
-        pushes[kind] = pushes.get(kind, 0) + 1
-    return {kind: min(QUICK_MAX, value) for kind, value in loud.items()}, pushes
+        loud[kind] = loud.get(kind, 0.0) + step * 0.5 ** (max(0.0, now - at) / LONG_S)
+        counted = up if step > 0 else down
+        counted[kind] = counted.get(kind, 0) + 1
+    loud = {kind: max(-QUICK_MAX, min(QUICK_MAX, value)) for kind, value in loud.items()}
+    pushes = {kind: (up if value > 0 else down).get(kind, 0) for kind, value in loud.items()}
+    return loud, pushes
 
 
 TIMELY_WORDS = {"yes": "things due within the day or overdue", "no": "things not due within the day"}
