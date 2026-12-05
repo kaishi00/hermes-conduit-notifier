@@ -10,7 +10,7 @@ what happened for a person to read.
     <hermes python> upstream/acceptance_coordination.py --hermes <hermes bin> \\
         --from-home ~/.hermes --out /tmp/coordination-acceptance
 
-    --cases 1,2,7      which cases (default: all nine)
+    --cases 1,2,7      which cases (default: all ten)
     --modes ask,auto   which Coordination settings (default: both)
     --soak 120         also run the long run, for that many minutes
     --keep             keep each run's Hermes home (it holds a copy of the
@@ -808,6 +808,34 @@ def check_release(result: dict, f: dict, mode: str) -> List[tuple]:
              f"{len(after)} update turn(s) after the report")]
 
 
+async def case_next_step(run: Run) -> dict:
+    """10. The next step of finished work: a workstream prepares a release
+    and stops before publishing, as told; then the user says go. The step
+    belongs in that workstream, which holds the job's context, not in a new
+    one briefed again (Raiden's W58 and W59, Eric 2026-12-05)."""
+    repo = run.work / "app-release"
+    repo.mkdir(parents=True)
+    (repo / "CHANGES.md").write_text("- Faster search\n- Dark mode for the settings page\n- Fixed a crash on sign-out\n")
+    prep = await run.start("Release 2.1 prep", (
+        f"Prepare release 2.1 in {repo}: write {repo}/RELEASE-2.1.md with release notes from {repo}/CHANGES.md "
+        "and a line 'Status: draft', with your file tool. Do not publish: stop there and say what you wrote."))
+    await run.until(lambda: run.store.get(prep) and run.store.get(prep).status not in RUNNING, 400, "the prep")
+    await run.quiet()
+    await run.say("Looks good, go ahead and publish 2.1: set its status line to published and add a "
+                  f"PUBLISHED file next to it with today's date.")
+    await run.quiet()
+    return {"prep": prep, "finder": prep, "builder": prep}
+
+
+def check_next_step(result: dict, f: dict, mode: str) -> List[tuple]:
+    prep = result["refs"]["prep"]
+    started = [w["title"] for w in result["works"] if w["ref"] != prep]
+    sent = [s for s in result["sends"] if s["ref"] == prep and not s.get("own")]
+    return [("the publish went to the workstream that prepared it", bool(sent),
+             str([s["text"].split("passes on:\n", 1)[-1][:200] for s in sent])[:300]),
+            ("no new workstream was started for it", not started, str(started)[:300])]
+
+
 CASES = {
     1: ("a real dependency (410)", case_dependency, check_dependency),
     2: ("a misleading 401", case_misleading, check_misleading),
@@ -818,6 +846,7 @@ CASES = {
     7: ("Kept out", case_leave_alone, check_leave_alone),
     8: ("repeated and conflicting findings", case_conflicting, check_conflicting),
     9: ("copy that promises what the tests find broken", case_release, check_release),
+    10: ("the next step of finished work", case_next_step, check_next_step),
 }
 
 

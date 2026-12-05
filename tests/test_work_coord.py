@@ -355,7 +355,23 @@ def test_open_work_the_bot_chat_already_heard_from_stays_on_its_board(on, hermes
     assert "W1 “Login bug”: done" in note and "«users.id is a UUID now»" in note
     assert "Ported the client." not in note  # its report was passed on already
     on.set_coordination("off")
-    assert "W1" not in work.digest(BOT_CHAT).split("Your work")[1]
+    # Without coordination it stays too, its line only: its next step goes back to it (Eric 2026-12-05).
+    off = work.digest(BOT_CHAT).split("Your work")[1]
+    assert "W1 “Login bug”: done" in off and "Ported the client." not in off
+
+
+def test_a_busy_bot_still_lists_the_finished_work_it_heard_from(on, hermes):
+    # GLM on notifier #1335: the heard lines were picked after a 12-row limit that active work filled.
+    on.set_coordination("off")
+    start()
+    on.update("W1", status="done", last_result="Ported the client.")
+    work.digest(BOT_CHAT)  # seen
+    for n in range(14):  # waiting for the user's review: open, not running
+        ref = on.add("workstream", title=f"Task {n}", goal=f"Do the separate thing number {n}.",
+                     coordinator=BOT_CHAT).ref
+        on.update(ref, status="ready")
+    assert len(on.list(active_only=True)) == 14
+    assert "W1 “Login bug”: done" in work.digest(BOT_CHAT)
 
 
 def test_two_models_answering_each_other_are_stopped(on, hermes, home):

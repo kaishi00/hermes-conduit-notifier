@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.238.0 (2026-12-05)
+
+### New and improved
+
+- A bot's Bot Chat sends the next step of a job to the workstream that did the earlier part, finished or idle, so it carries on with everything it already knows instead of a new workstream that has to be briefed again.
+
 ## 0.237.2 (2026-12-05)
 
 ### Fixes
