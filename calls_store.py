@@ -1882,9 +1882,11 @@ def _picked_choices(text: str, choices: list[str], multi_select: bool) -> list[i
     # ("Recommended settings, please"): Conduit's HermesCallWaiting.pickedChoices.
     def recommend_word(word: str) -> bool:
         return word.startswith("recommend") or word == "suggested"
-    # A label that is only the word ("Recommended") is taken by name only when said whole, above.
-    says_a_recommend_label = any(any(map(recommend_word, label)) and not all(map(recommend_word, label))
-                                 and _contains(said, label) for label in labels)
+    # A label that is only the word ("Recommended") is said by name unless the
+    # words ask for the recommendation ("the recommended one", "your recommendation").
+    asks_for_it = any(word in ("one", "your", "suggestion") or word.startswith("recommendation") for word in said)
+    says_a_recommend_label = any(any(map(recommend_word, label)) and _contains(said, label)
+                                 and not (all(map(recommend_word, label)) and asks_for_it) for label in labels)
     if not says_a_recommend_label and any(map(recommend_word, said)):
         marked = [index for index, choice in enumerate(choices) if choice.strip().lower().endswith(RECOMMENDED_LABEL.lower())]
         if len(marked) == 1:
