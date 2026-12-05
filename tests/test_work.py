@@ -3592,7 +3592,7 @@ def test_the_note_and_updates_send_the_next_step_to_the_same_workstream(on, herm
     note = work.digest(BOT_CHAT)
     assert work.REUSE_RULE in note
     assert "The next step of work a workstream did" in work.SCHEMAS["work_start"]["description"]
-    assert "running, idle or finished" in work.SCHEMAS["work_send"]["description"]
+    assert "Running, idle or finished" in work.SCHEMAS["work_send"]["description"]
     assert work.NEXT_STEP in work.WORK_TAIL and work.NEXT_STEP in work.WAKE
 
 

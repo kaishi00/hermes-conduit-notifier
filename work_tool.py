@@ -180,11 +180,11 @@ RELATED_SHARE = 0.5      # of the shorter task's words
 # The next step of a job (Eric 2026-12-05: Raiden started W59 to publish the
 # release W58 had just prepared, and re-briefed it: "it should always try to
 # reuse a relevant session first"). A workstream that finished its turn this
-# recently holds the job's context, so a new task sharing even a couple of its
-# words is offered to it first: a follow-up is short and words like gh, run or
+# recently holds the job's context, so a new task sharing a few of its words
+# is offered to it first: a follow-up is short and words like gh, run or
 # verify dilute it below RELATED_SHARE.
 FOLLOW_ON_S = 2 * 3600.0
-FOLLOW_ON_WORDS = 2
+FOLLOW_ON_WORDS = 3  # two caught a bot's name and a stock word (upstream test_bot_work)
 COVERS_GOAL_CHARS = 110
 COVERS_FILES = 4
 # What the coordinator's update carries of a report; the rest is in its chat.
@@ -478,9 +478,9 @@ SCHEMAS: dict[str, dict] = {
     },
     "work_send": {
         "name": "work_send",
-        "description": ("Send a follow-up, a correction, the next step or more to do into one of your "
-                        "workstreams, running, idle or finished: it continues with everything it already "
-                        "knows, so the next step of its job goes here rather than to a new workstream. how: auto "
+        "description": ("Send a follow-up, a correction or more to do into one of your workstreams. "
+                        "Running, idle or finished, it continues with everything it already knows, so the next "
+                        "step of its job goes here rather than to a new workstream. how: auto "
                         "(default: a new turn when it's idle, redirects it when it's working), add (adds to the turn "
                         "it's working on without changing direction) or after (queued until it's done). Its next report "
                         "goes where you send from: sent from a group room, it's posted in that room; from your Bot "
@@ -7584,7 +7584,7 @@ def _related(store: work_store.Store, title: str, instructions: str, cwd: str) -
     running, or of the last LOOKALIKE_RECENT_S), a file both name (unless they are known to be in
     different folders), tasks that share most of their words (fewer when
     both are in one folder), or work that finished in the last FOLLOW_ON_S
-    and shares a couple of words with it: the next step of its job."""
+    and shares a few words with it: the next step of its job."""
     now = time.time()
     mine = _words(title) - _GENERIC
     task = _task_words(title, instructions)
