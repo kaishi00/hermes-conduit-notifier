@@ -936,6 +936,23 @@ def test_a_card_brought_up_from_a_messaging_chat_says_do_it_goes_past_it_as_the_
     assert listed["do_it_elsewhere"] == "gateway"
 
 
+def test_a_card_brought_up_of_a_kind_do_it_got_done_says_where_as_the_feed_does(live):
+    now = time.time()
+    first, second = journal(live, "r1", [
+        {"text": "Renew the passport by Friday", "kind": "watch", "decision": candidates.NOT_PICKED,
+         "chat_id": CHAT, "place": prefs.place("", CHAT), "band": prefs.UNDATED},
+        {"text": "Book the dentist", "kind": "watch", "decision": candidates.NOT_PICKED,
+         "chat_id": CHAT, "place": prefs.place("", CHAT), "band": prefs.UNDATED}], now - 600)
+    done = control.bring_up(live.store, first, live.home, now=now)
+    live.store.act_on_card(done["id"], now=now - 300, check_at=now, chat=("furina", "bot-chat"))
+    live.store.decide_act(done["id"], acted_at=live.store.act(done["id"])["acted_at"], check_at=None, checks=1,
+                          outcome="done", why="")
+    card = control.bring_up(live.store, second, live.home, now=now)
+    assert card["do_it_like"] == {"route": "bot", "profile": "furina"}
+    [listed] = [entry for entry in control.feed(live.store, live.home)["cards"] if entry["id"] == card["id"]]
+    assert listed["do_it_like"] == card["do_it_like"]
+
+
 def test_bringing_up_what_pulse_left_out_makes_a_card_once(live):
     """A card on the Pulse screen, as a report's: its reason, the part
     learning played and the chat it came from, and its thumbs teach about

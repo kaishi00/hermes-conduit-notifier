@@ -1986,29 +1986,32 @@ class PulseStore:
                                 "ORDER BY check_at", (now,)).fetchall()
         return [dict(row) for row in rows]
 
-    def routes_that_worked(self, topics: Sequence[str], since: float) -> dict[str, dict]:
-        """For each of these card topics, the Do it that last got one done
-        since ``since`` (its check read it done): {"card_id", "chat_profile",
-        "chat_id" (the Bot Chat the app named, "" for none), "new_chat",
-        "own_profile", "own_chat" (the card's own chat)}. Pulse offers that
-        route first next time: the user's way of getting that kind of thing
-        done (the Stanford proactive agents lecture, Eric 2026-12-04)."""
-        topics = sorted({topic for topic in topics if topic})
-        if not topics:
+    def routes_that_worked(self, kinds: Sequence[str], since: float) -> dict[str, dict]:
+        """For each of these card kinds (pulse_learning.lesson_kind: a report
+        item's topic, "other" for none, else the card's own kind, such as
+        "followup"), the Do it that last got one done since ``since`` (its
+        check read it done): {"card_id", "chat_profile", "chat_id" (the Bot
+        Chat the app named, "" for none), "new_chat", "own_profile",
+        "own_chat" (the card's own chat)}. Pulse offers that route first next
+        time: the user's way of getting that kind of thing done (the Stanford
+        proactive agents lecture, Eric 2026-12-04)."""
+        kinds = sorted({kind for kind in kinds if kind})
+        if not kinds:
             return {}
+        kind_of = f"CASE WHEN c.kind = '{NOTICED}' THEN COALESCE(NULLIF(c.topic, ''), 'other') ELSE c.kind END"
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT c.topic, a.card_id, a.chat_profile, a.chat_id, a.new_chat, "
+                f"SELECT {kind_of} AS lesson, a.card_id, a.chat_profile, a.chat_id, a.new_chat, "
                 "c.profile AS own_profile, c.chat_id AS own_chat "
                 "FROM card_acts a JOIN cards c ON c.id = a.card_id "
-                f"WHERE a.outcome='done' AND a.acted_at >= ? AND c.topic IN ({','.join('?' * len(topics))}) "
-                "ORDER BY a.acted_at DESC, a.card_id DESC", (since, *topics)).fetchall()
+                f"WHERE a.outcome='done' AND a.acted_at >= ? AND {kind_of} IN ({','.join('?' * len(kinds))}) "
+                "ORDER BY a.acted_at DESC, a.card_id DESC", (since, *kinds)).fetchall()
         out: dict[str, dict] = {}
         for row in rows:
-            if row["topic"] not in out:
-                out[row["topic"]] = {"card_id": int(row["card_id"]), "chat_profile": row["chat_profile"] or "",
-                                     "chat_id": row["chat_id"] or "", "new_chat": bool(row["new_chat"]),
-                                     "own_profile": row["own_profile"] or "", "own_chat": row["own_chat"] or ""}
+            if row["lesson"] not in out:
+                out[row["lesson"]] = {"card_id": int(row["card_id"]), "chat_profile": row["chat_profile"] or "",
+                                      "chat_id": row["chat_id"] or "", "new_chat": bool(row["new_chat"]),
+                                      "own_profile": row["own_profile"] or "", "own_chat": row["own_chat"] or ""}
         return out
 
     def act(self, card_id: int) -> Optional[dict]:

@@ -1489,6 +1489,22 @@ def test_feed_offers_where_do_it_last_got_a_kind_done(live):
     assert entries[later]["do_it_like"] == {"route": "own", "profile": ""}
 
 
+def test_follow_ups_learn_where_do_it_got_one_done(live):
+    # A follow-up has no topic: its kind is "followup", as for what Pulse learned.
+    now = time.time()
+    cards = []
+    for news in ("Still waiting on the deploy.", "Still waiting on the review."):
+        item_id = promise(live)
+        cards.append(learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="screen",
+                                       news=news, why="", chat_title="Deploy", now=now))
+    live.store.act_on_card(cards[0], now=now - 600, check_at=now, new_chat=True)
+    live.store.decide_act(cards[0], acted_at=live.store.act(cards[0])["acted_at"], check_at=None, checks=1,
+                          outcome="done", why="")
+    entries = {card["id"]: card for card in control.feed(live.store, live.home)["cards"]}
+    assert entries[cards[1]]["do_it_like"] == {"route": "new", "profile": ""}
+    assert "do_it_like" not in entries[cards[0]]
+
+
 def test_a_kind_done_from_a_kanban_workers_chat_offers_a_new_chat_though_that_card_left_the_feed(live, monkeypatch):
     # Hermes won't reopen a worker's chat: Do it there started a new chat, even past the feed's cards.
     now = time.time()
