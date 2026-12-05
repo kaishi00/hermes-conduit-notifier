@@ -572,7 +572,8 @@ def _pulse(args: argparse.Namespace) -> int:
             print("Pulse is on. The dashboard sends the first delivery check within a minute; "
                   "see `hermes conduit-push pulse status`.")
             if pulse_store.get("memory"):
-                print("It also reads chats once they've been quiet for 20 minutes and keeps what's worth remembering, "
+                print("It also reads chats once they've been quiet for 20 minutes (2 when you named a day or a time) "
+                      "and keeps what's worth remembering, "
                       "using Hermes's \"Pulse memory\" auxiliary model. `hermes conduit-push pulse memory off` stops that.")
         else:
             pulse_store.clear_moments()  # no tick runs to prune them
@@ -2455,7 +2456,8 @@ def _pulse_memory(pulse_store: Any, home: Any, value: str, extra: str) -> int:
         if value == "off":
             print("Pulse memory is off. What it kept stays until you forget it.")
         elif pulse_store.get("enabled"):
-            print("Pulse memory is on: chats are read once they've been quiet for 20 minutes.")
+            print("Pulse memory is on: chats are read once they've been quiet for 20 minutes, "
+                  "or 2 when you named a day or a time.")
         else:
             print("Pulse memory is on, and reads chats once Pulse is on: `hermes conduit-push pulse on`.")
         return 0
