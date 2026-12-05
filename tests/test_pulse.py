@@ -742,9 +742,24 @@ def test_no_host_means_unavailable(monkeypatch):
 
 # Hooks and the loop ------------------------------------------------------------
 
+def no_native_home(monkeypatch):
+    """Hermes with no native home above the test's: ``root_home`` of a tmp_path home is that home.
+
+    Hermes' own ``get_default_hermes_root`` answers the native ``~/.hermes`` for any home inside it, and
+    pytest's tmp_path is inside it when ``--basetemp`` or ``TMPDIR`` is under the Hermes home (Hermes sets one
+    for its agents). Pulse's root then left tmp_path for the user's real Pulse database (notifier #1326).
+    This is the answer Hermes gives for a custom root, which is what tmp_path stands for."""
+    def root_of(home=None):
+        home = pathlib.Path(home if home is not None else os.environ["HERMES_HOME"])
+        return home.parent.parent if home.parent.name == "profiles" else home
+
+    monkeypatch.setattr(sys.modules["hermes_constants"], "get_default_hermes_root", root_of, raising=False)
+
+
 @pytest.fixture
 def live(tmp_path, monkeypatch):
     """Pulse as the dashboard process runs it, with Hermes's home in tmp_path."""
+    no_native_home(monkeypatch)
     fake = FakeHost().install(monkeypatch)
     ctx = types.SimpleNamespace(plugin_id="conduit_push", profile_name="default",
                                 _manager=types.SimpleNamespace(has_tui_message_injector=True))

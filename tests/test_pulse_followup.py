@@ -10,7 +10,7 @@ from datetime import datetime
 
 import pytest
 
-from test_pulse import SID, StateDB, brief_off_the_clock, FIXTURE_SCHEMA, FakeHost, ROOT, _load, cli, host, plugin, pulse, store
+from test_pulse import SID, StateDB, brief_off_the_clock, FIXTURE_SCHEMA, FakeHost, ROOT, _load, cli, host, no_native_home, plugin, pulse, store
 
 followup = _load("conduit_push.pulse_followup", ROOT / "pulse_followup.py")
 CHAT = "work"
@@ -18,6 +18,7 @@ CHAT = "work"
 
 @pytest.fixture
 def live(tmp_path, monkeypatch):
+    no_native_home(monkeypatch)
     fake = FakeHost().install(monkeypatch)
     ctx = types.SimpleNamespace(plugin_id="conduit_push", profile_name="default",
                                 _manager=types.SimpleNamespace(has_tui_message_injector=True))
