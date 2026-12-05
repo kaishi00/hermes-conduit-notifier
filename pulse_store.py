@@ -2002,7 +2002,7 @@ class PulseStore:
                 "c.profile AS own_profile, c.chat_id AS own_chat "
                 "FROM card_acts a JOIN cards c ON c.id = a.card_id "
                 f"WHERE a.outcome='done' AND a.acted_at >= ? AND c.topic IN ({','.join('?' * len(topics))}) "
-                "ORDER BY a.acted_at DESC", (since, *topics)).fetchall()
+                "ORDER BY a.acted_at DESC, a.card_id DESC", (since, *topics)).fetchall()
         out: dict[str, dict] = {}
         for row in rows:
             if row["topic"] not in out:

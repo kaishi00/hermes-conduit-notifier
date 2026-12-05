@@ -557,6 +557,11 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
     elsewhere = _do_it_elsewhere(home, cards, chat, workers, now)
     # Where Do it last got a card of the same kind done: the app offers it first.
     worked = pulse_store.routes_that_worked([card.get("topic") or "" for card in cards], now - DO_IT_LIKE_S)
+    # A worked card can be older than the feed's: its chat may be a worker's too.
+    worked_chats = [{"profile": like["own_profile"], "chat_id": like["own_chat"]} for like in worked.values()
+                    if like["own_chat"] and (like["own_profile"], like["own_chat"]) not in workers]
+    worked_workers = {**workers, **pulse_followup.worker_tasks(Path(home), worked_chats)} \
+        if home is not None and worked_chats else workers
     entries = []
     for card in cards:
         entry = pulse_learning.card_entry(card, marks.get(card["id"]), acts.get(card["id"]))
@@ -569,7 +574,7 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
             entry["do_it_elsewhere"] = reason
         like = worked.get(card.get("topic") or "")
         if like is not None and like["card_id"] != card["id"]:
-            entry["do_it_like"] = _do_it_route(like, chat, workers)
+            entry["do_it_like"] = _do_it_route(like, chat, worked_workers)
         proposal = pulse_store.proposal(card.get("proposal")) if card["kind"] == pulse_proposals.PROPOSAL else None
         if proposal is not None:
             entry["proposal"] = pulse_proposals.entry(proposal, Path(home) if home is not None else Path("."), now)

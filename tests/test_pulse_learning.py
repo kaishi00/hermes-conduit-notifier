@@ -1489,6 +1489,29 @@ def test_feed_offers_where_do_it_last_got_a_kind_done(live):
     assert entries[later]["do_it_like"] == {"route": "own", "profile": ""}
 
 
+def test_a_kind_done_from_a_kanban_workers_chat_offers_a_new_chat_though_that_card_left_the_feed(live, monkeypatch):
+    # Hermes won't reopen a worker's chat: Do it there started a new chat, even past the feed's cards.
+    now = time.time()
+    live.db.session(sid="worker", title="Worker", pinned=0, started=now - 86400)
+    worked = found_card(live, chat_id="worker", news="Ship the report", topic="task")
+    live.store.act_on_card(worked, now=now - 3600, check_at=now)
+    live.store.decide_act(worked, acted_at=live.store.act(worked)["acted_at"], check_at=None, checks=1,
+                          outcome="done", why="")
+    asked = []
+
+    def worker_tasks(home, cards):
+        cards = list(cards)
+        asked.append([card.get("chat_id") for card in cards])
+        return {("", "worker"): "t1"} if any(card.get("chat_id") == "worker" for card in cards) else {}
+
+    monkeypatch.setattr(control.pulse_followup, "worker_tasks", worker_tasks)
+    fresh = found_card(live, news="Ship the next report", topic="task")
+    entries = {card["id"]: card for card in control.feed(live.store, live.home, limit=1)["cards"]}
+    assert worked not in entries
+    assert entries[fresh]["do_it_like"] == {"route": "new", "profile": ""}
+    assert ["worker"] in asked
+
+
 def test_do_it_on_a_card_from_a_chat_finds_the_new_chat_and_reads_the_source_with_the_rest(live):
     now = time.time()
     live.db.session(sid="imsg", title="iMessage", pinned=0, source="bluebubbles", started=now - 3600)
