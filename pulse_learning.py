@@ -176,11 +176,13 @@ def closed_parts(pulse_store: store.PulseStore, kind: str) -> set[str]:
 
 def habits(pulse_store: store.PulseStore, zone: Any, now: float) -> dict[str, dict[str, tuple[int, int]]]:
     """Each kind's pushes lately by the part of the day they came in, as
-    (acted on, counted) (pulse_prefs.habits), without what a reset forgot."""
+    (acted on, counted) (pulse_prefs.habits), without what a reset forgot.
+    With the night turned off, its hours count as a part the user may act
+    in (issue 1332): they push like the rest of the day."""
     resets = tuple((row["kind"], row["value"], float(row["created_at"])) for row in pulse_store.lessons(what=RESET))
     names = hours.bounds(pulse_store)
     return prefs.habits(pulse_store.signals(now - prefs.HABIT_S - prefs.IGNORED_S), lambda at: hours.part(names, zone, at),
-                        now, resets)
+                        now, resets, with_night=hours.night(pulse_store) is None)
 
 
 def quiet_parts(pulse_store: store.PulseStore, kind: str, zone: Any, now: float,

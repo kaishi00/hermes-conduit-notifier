@@ -308,6 +308,21 @@ def test_an_answer_hermes_should_hear_in_the_users_words(store):
     assert map_answer("7", choices, False) == ("7", [])
 
 
+def test_a_longer_label_said_and_a_label_named_recommended_pick_only_themselves():
+    """Conduit issue 3975, matching HermesCallWaiting.pickedChoices."""
+    regions = ["Production", "Production East", "Staging"]
+    assert map_answer("Production East, please", regions, True) == (json.dumps(["Production East"]), ["Production East"])
+    assert map_answer("production and staging", regions, True)[1] == ["Production", "Staging"]
+    assert map_answer("Production East and Production", regions, True)[1] == ["Production", "Production East"]
+    overlapping = ["Production", "Production East", "East Production"]
+    assert map_answer("Production East Production please", overlapping, True)[1] == ["Production East", "East Production"]
+    assert map_answer("the recommended one", ["Defaults (Recommended)", "Recommended"], False)[1] == ["Defaults"]
+    assert map_answer("Recommended please", ["Defaults (Recommended)", "Recommended"], False)[1] == ["Recommended"]
+    presets = ["Defaults (Recommended)", "Recommended settings"]
+    assert map_answer("recommended settings please", presets, False) == ("Recommended settings", ["Recommended settings"])
+    assert map_answer("the recommended one", presets, False) == ("Defaults (Recommended)", ["Defaults"])
+
+
 def test_an_approval_is_answered_once_and_a_cut_command_only_denied(store):
     assert store.note_waiting("s1", "approval", description="Delete the build cache", command="rm -rf build")
     waiting = store.waiting_for("s1")

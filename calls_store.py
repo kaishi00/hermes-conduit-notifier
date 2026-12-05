@@ -1878,7 +1878,16 @@ def _picked_choices(text: str, choices: list[str], multi_select: bool) -> list[i
     # Never past a negation: "not the recommended one".
     if any(word in _NEGATIONS for word in said):
         return []
-    if any(word.startswith("recommend") or word == "suggested" for word in said):
+    # "The recommended one", unless the word belongs to a label said
+    # ("Recommended settings, please"): Conduit's HermesCallWaiting.pickedChoices.
+    def recommend_word(word: str) -> bool:
+        return word.startswith("recommend") or word == "suggested"
+    # A label that is only the word ("Recommended") is said by name unless the
+    # words ask for the recommendation ("the recommended one", "your recommendation").
+    asks_for_it = any(word in ("one", "your", "suggestion") or word.startswith("recommendation") for word in said)
+    says_a_recommend_label = any(any(map(recommend_word, label)) and _contains(said, label)
+                                 and not (all(map(recommend_word, label)) and asks_for_it) for label in labels)
+    if not says_a_recommend_label and any(map(recommend_word, said)):
         marked = [index for index, choice in enumerate(choices) if choice.strip().lower().endswith(RECOMMENDED_LABEL.lower())]
         if len(marked) == 1:
             return marked
@@ -1898,8 +1907,16 @@ def _picked_choices(text: str, choices: list[str], multi_select: bool) -> list[i
             return []
         return [number - 1 for number in seen]
     # A label said within a few more words ("staging, please").
-    contained = [index for index, label in enumerate(labels)
-                 if label and len(" ".join(label)) >= 3 and len(said) <= len(label) + 4 and _contains(said, label)]
+    found = [index for index, label in enumerate(labels)
+             if label and len(" ".join(label)) >= 3 and len(said) <= len(label) + 4 and _contains(said, label)]
+    # A label inside a longer one that was said ("Production" in "Production
+    # East, please") isn't picked too, unless it's said again on its own
+    # ("Production East and Production").
+    def said_alone(index: int) -> bool:
+        longer = [labels[other] for other in found
+                  if len(labels[other]) > len(labels[index]) and _contains(labels[other], labels[index])]
+        return _contains(_masked(said, longer), labels[index])
+    contained = [index for index in found if said_alone(index)]
     if len(contained) == 1 or (multi_select and contained):
         return contained
     return []
@@ -1907,6 +1924,17 @@ def _picked_choices(text: str, choices: list[str], multi_select: bool) -> list[i
 
 def _contains(words: list[str], part: list[str]) -> bool:
     return any(words[start:start + len(part)] == part for start in range(len(words) - len(part) + 1))
+
+
+def _masked(words: list[str], parts: list[list[str]]) -> list[str]:
+    """The words with every occurrence of each part blanked out, the
+    occurrences all found in the words as said, so overlapping ones count."""
+    blank: set[int] = set()
+    for part in parts:
+        for start in range(len(words) - len(part) + 1):
+            if part and words[start:start + len(part)] == part:
+                blank.update(range(start, start + len(part)))
+    return ["" if index in blank else word for index, word in enumerate(words)]
 
 def _session_ids(value: Any) -> list[str]:
     if not isinstance(value, list):

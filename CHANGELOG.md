@@ -13,6 +13,13 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.237.2 (2026-12-05)
+
+### Fixes
+
+- With the night turned off in Pulse, notifications you act on late at night count again, so the times you leave a kind of card alone can go quiet for it.
+- On a call from Hermes on the Apple Watch, saying a choice like "Production East" no longer also picks "Production", and a choice with "Recommended" in its name is picked by name.
+
 ## 0.237.1 (2026-12-05)
 
 ### Fixes

@@ -2732,6 +2732,29 @@ def test_a_quieter_kind_reads_as_one_in_pulse_learned_and_resets_its_loudness(li
     assert (lesson["kind"], lesson["value"]) == (prefs.LOUD, "date")
 
 
+def test_with_the_night_off_acting_late_quiets_the_morning(live, monkeypatch):
+    """Notifier issue 1332: with no night, 22:00 to 07:00 pushes like the
+    rest of the day, so a user who acts there and leaves the morning's
+    pushes gets the morning quiet, and What Pulse learned says they act at night."""
+    from test_pulse_prefs import DAY, NOW, signal
+    rows = []
+    for n in range(5):
+        morning, late = NOW - (10 - n) * DAY + 8 * 3600, NOW - (10 - n) * DAY + 23 * 3600
+        rows.append(signal(2 * n + 1, morning + prefs.IGNORED_S, what="ignored", weight=prefs.IGNORED_WEIGHT,
+                           kind="followup", pushed=morning))
+        rows.append(signal(2 * n + 2, late + 600, 1.0, what="act", weight=prefs.ACT_OPENED, kind="followup",
+                           pushed=late))
+    live.store.set("time_zone", "UTC")
+    monkeypatch.setattr(live.store, "signals", lambda since=0.0: [row for row in rows if row["at"] >= since])
+    zone = pulse.report.zone_for("UTC")
+    live.store.set("night", ["22:00", "07:00"])
+    assert learning.quiet_parts(live.store, "followup", zone, NOW) == set()
+    live.store.set("night", [])
+    assert learning.quiet_parts(live.store, "followup", zone, NOW) == {"morning"}
+    [habit] = [entry for entry in control.learned(live.store, now=NOW)["preferences"] if entry["scope"] == "habit"]
+    assert (habit["quiet"], habit["acts_in"]) == (["morning"], ["night"])
+
+
 def test_what_pulse_learned_lists_a_kinds_habits_and_a_reset_forgets_them(live, monkeypatch):
     """Stage 7 of Eric's proactive-agents picks (2026-12-05): a part of the
     day the user leaves a kind's pushes in, while they act on them in
