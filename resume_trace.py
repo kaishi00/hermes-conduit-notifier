@@ -61,6 +61,8 @@ INTERVAL_S = 0.1
 MAX_SAMPLES = 150
 # The places a line names in each of its three lists.
 TOP = 4
+# The callers a thread's place names under its innermost frame.
+CALLERS = 3
 # asyncio's default pool, where ``asyncio.to_thread`` runs a step.
 POOL_PREFIX = "asyncio_"
 _STDLIB = os.path.dirname(os.__file__)
@@ -94,29 +96,45 @@ def _place(frame: Any) -> str:
 
 def _awaited(coroutine: Any) -> str:
     """Where *coroutine* is suspended: the innermost coroutine's frame under
-    it, or "running" while the loop is inside it."""
+    it and, when that one is the library's (``asyncio.to_thread``), the step
+    of Hermes' that awaits it. "running" while the loop is inside it."""
     if getattr(coroutine, "cr_running", False):
         return "running"
-    place, seen = "", 0
+    frames, seen = [], 0
     while coroutine is not None and seen < 64:
         seen += 1
         frame = getattr(coroutine, "cr_frame", None) or getattr(coroutine, "gi_frame", None)
         if frame is not None:
-            place = _place(frame)
+            frames.append(frame)
         coroutine = getattr(coroutine, "cr_await", None) or getattr(coroutine, "gi_yieldfrom", None)
-    return place or "between steps"
+    if not frames:
+        return "between steps"
+    place = _place(frames[-1])
+    if _library(frames[-1]):
+        own = next((frame for frame in reversed(frames) if not _library(frame)), None)
+        if own is not None:
+            place = f"{place} < {_place(own)}"
+    return place
+
+
+def _library(frame: Any) -> bool:
+    """A frame of Python's own library or an installed package (the web
+    framework, the thread pool), which says nothing about whose work it is."""
+    name = frame.f_code.co_filename
+    return name.startswith(_STDLIB) or "site-packages" in name or name.startswith("<frozen")
 
 
 def _thread_place(frame: Any) -> str:
-    """A thread's innermost frame, and under it the nearest one outside
-    Python's own library (what asked for that lock, read or process)."""
-    inner = _place(frame)
-    caller = frame
-    while caller is not None and caller.f_code.co_filename.startswith(_STDLIB):
+    """A thread's innermost frame, then the nearest ``CALLERS`` frames under
+    it in Hermes' or the plugin's own code: what waits on that lock, read or
+    process, and which request or step asked for it."""
+    places = [_place(frame)]
+    caller = frame.f_back
+    while caller is not None and len(places) <= CALLERS:
+        if not _library(caller):
+            places.append(_place(caller))
         caller = caller.f_back
-    if caller is None or caller is frame:
-        return inner
-    return f"{inner} < {_place(caller)}"
+    return " < ".join(places)
 
 
 def _idle(frame: Any) -> bool:

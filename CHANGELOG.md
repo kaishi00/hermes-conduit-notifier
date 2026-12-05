@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.232.4 (2026-12-04)
+
+### New and improved
+
+- The log line for a slow chat open now names which request or step each busy worker belongs to, so the cause can be read from one line.
+
 ## 0.232.3 (2026-12-05)
 
 ### Fixes
