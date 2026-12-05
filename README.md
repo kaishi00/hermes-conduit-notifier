@@ -4855,6 +4855,13 @@ keeps it.
   and a named `chat` for a card from a chat too; Pulse's check reads that
   chat, and the source chat with the rest (capability
   `pulse_do_it_elsewhere`).
+- **Do it the way that worked** (plugin 0.235+). Once Do it on a card got
+  it done (Pulse's check read it done), cards of the same kind carry
+  `do_it_like` in the feed for 60 days: `{"route": "bot", "profile": ...}`
+  for the bot whose Bot Chat Do it used, `"new"` for a new chat or `"own"`
+  for the card's own chat. Conduit's Do it goes there first, saying "like
+  last time"; Settings > Pulse's choice applies when there's none, and a
+  long press still lists every place.
 - **Cards as picks** (plugin 0.150+). Every report, look ahead and
   follow-up card is a checked pick: a headline, at most one more sentence,
   a shape with its facts (`date`, `due`, `runs`, `promise`, `status`,

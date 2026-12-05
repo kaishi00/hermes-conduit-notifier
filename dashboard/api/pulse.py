@@ -164,6 +164,8 @@ async def get_pulse_feed(response: Response, proposals: bool = False, looks: boo
     they're left out and not counted. A card from a Kanban task's worker has "kanban_task", the task's id.
     A card whose chat Do it goes past by default has "do_it_elsewhere": "gateway" (a messaging
     platform's chat) or "idle" (quiet three days); the app opens a new chat or its picked bot's.
+    A card of a kind Do it got done lately has "do_it_like" ({"route": "bot", "new" or "own", "profile"}):
+    where Do it went that time, which the app offers first.
     ``looks``: the app draws cards from their picks; each card then has "look", "card_ref", "subject" and
     "updated_at" (an app that doesn't ask gets the cards as before). A calendar entry's card that names
     no step has "reminder" true in its look, and a meeting link adds a Join action that opens it."""

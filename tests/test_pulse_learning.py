@@ -1456,6 +1456,39 @@ def test_feed_says_when_do_it_goes_past_a_cards_chat(live):
     assert "do_it_elsewhere" not in entries[pulses]
 
 
+def test_feed_offers_where_do_it_last_got_a_kind_done(live):
+    """The lecture's "do it the user's way": a kind Do it got done lately
+    carries that route, for the app to offer first."""
+    now = time.time()
+
+    def finished(card_id, at, outcome="done", **chat):
+        live.store.act_on_card(card_id, now=at, check_at=at + 60, **chat)
+        act = live.store.act(card_id)
+        live.store.decide_act(card_id, acted_at=act["acted_at"], check_at=None, checks=1, outcome=outcome, why="")
+
+    by_bot = found_card(live, news="Book the dentist", topic="date")
+    finished(by_bot, now - 3 * 86400, chat=("furina", "bot-chat"))
+    newer_failed = found_card(live, news="Book the vet", topic="date")
+    finished(newer_failed, now - 86400, outcome="not done", new_chat=True)
+    new_one = found_card(live, news="Pay the rent", topic="commitment")
+    finished(new_one, now - 2 * 86400)
+    old = found_card(live, news="Renew the passport", topic="promise")
+    finished(old, now - control.DO_IT_LIKE_S - 60)
+    fresh = {topic: found_card(live, news=f"Next {topic}", topic=topic) for topic in ("date", "commitment", "promise")}
+    entries = {card["id"]: card for card in control.feed(live.store, live.home)["cards"]}
+    assert entries[fresh["date"]]["do_it_like"] == {"route": "bot", "profile": "furina"}
+    assert entries[fresh["commitment"]]["do_it_like"] == {"route": "new", "profile": ""}
+    assert "do_it_like" not in entries[fresh["promise"]]  # too long ago
+    assert "do_it_like" not in entries[by_bot]  # its own Do it isn't a lesson for itself
+    # Done in the card's own chat: that chat again.
+    live.db.session(sid="trip", title="Trip", pinned=0, started=now - 60)
+    in_chat = found_card(live, chat_id="trip", news="Book the flights", topic="follow-up")
+    finished(in_chat, now - 3600)
+    later = found_card(live, chat_id="trip", news="Book the hotel", topic="follow-up")
+    entries = {card["id"]: card for card in control.feed(live.store, live.home)["cards"]}
+    assert entries[later]["do_it_like"] == {"route": "own", "profile": ""}
+
+
 def test_do_it_on_a_card_from_a_chat_finds_the_new_chat_and_reads_the_source_with_the_rest(live):
     now = time.time()
     live.db.session(sid="imsg", title="iMessage", pinned=0, source="bluebubbles", started=now - 3600)
