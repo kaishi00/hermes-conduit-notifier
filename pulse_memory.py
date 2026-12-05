@@ -76,7 +76,10 @@ IDLE_S = 1200.0
 # Add to calendar card (pulse_proposals.from_memory) while they're still
 # on it, not twenty minutes on (stage 5 of Eric's 2026-12-04 proactive-agents
 # picks: Pulse wakes on events, not only on timers). It reads what memory
-# reads anyway, only sooner: no card that wouldn't have come.
+# reads anyway, only sooner, though something called off within those twenty
+# minutes may already have its card. The words it knows (``_DATED``) are a
+# best effort, and a line older than the newest DATED_ROWS unread is missed:
+# either way the chat waits for IDLE_S, as before.
 DATED_IDLE_S = 120.0
 # Of a chat's unread lines, the newest this many are looked at for a date.
 DATED_ROWS = 20
@@ -291,7 +294,7 @@ def due_chats(pulse_store: store.PulseStore, sources: Sequence[tuple[str, Path, 
             # A backfill's rows end where live reading starts.
             if not window and row["last_at"] > now - IDLE_S and (
                     (mark and (mark["retry_at"] > now or mark["message_id"] >= row["last_id"]))
-                    or not _quiet_enough(home, row, mark, since, now)):
+                    or not _quiet_soon(home, row, mark, since, now, profile)):
                 continue
             if mark and (mark["retry_at"] > now or mark["message_id"] >= row["last_id"]):
                 continue
@@ -349,6 +352,18 @@ def _quiet_enough(home: Path, row: Any, mark: Optional[dict], since: float, now:
                        max(since, mark["at"]) if mark and mark["message_id"] > 0 else since)
 
 
+def _quiet_soon(home: Path, row: Any, mark: Optional[dict], since: float, now: float, profile: str) -> bool:
+    """``_quiet_enough`` for a chat not yet quiet IDLE_S. Another profile's
+    chat that can't be read for a date now waits for IDLE_S, as a miss
+    does: its chats are a bonus, never a reason to fail the run."""
+    try:
+        return _quiet_enough(home, row, mark, since, now)
+    except hermes.HermesUnreadable:
+        if not profile:
+            raise
+        return False
+
+
 def dated_due(pulse_store: store.PulseStore, sources: Sequence[tuple[str, Path, str]], *, now: float) -> bool:
     """Whether a chat that went quiet lately, with nothing read since, has
     an unread line of the user's naming a day or a time and has been quiet
@@ -362,11 +377,16 @@ def dated_due(pulse_store: store.PulseStore, sources: Sequence[tuple[str, Path, 
     for profile, home, exclude in sources:
         try:
             rows = hermes.chat_activity(home, exclude_chat=exclude, since=max(since, now - IDLE_S))
+            # A chat continued from one still unread waits for it (due_chats).
+            behind = {row["chat_id"] for row in rows
+                      if (marks.get((profile, row["chat_id"])) or {"message_id": 0})["message_id"] < row["last_id"]}
             for row in rows:
                 mark = marks.get((profile, row["chat_id"]))
                 if row["last_at"] <= now - IDLE_S or row["last_at"] > now - DATED_IDLE_S:
                     continue  # read at the usual time, or not quiet yet
                 if mark and (mark["retry_at"] > now or mark["message_id"] >= row["last_id"]):
+                    continue
+                if not (mark and mark["message_id"] > 0) and row["parent"] in behind:
                     continue
                 if _quiet_enough(home, row, mark, since, now):
                     return True

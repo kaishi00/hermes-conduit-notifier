@@ -228,7 +228,7 @@ def lease_on_older_build(lease: Any) -> bool:
 def register(ctx: Any) -> None:
     """Starts the Pulse loop for this load. It only acts in a process that
     hosts Conduit's chats, and only while Pulse is on."""
-    global _ctx, _thread, _stop, _started_at, _memory_task
+    global _ctx, _thread, _stop, _started_at, _memory_task, _dated_checked_at
     _ctx = ctx
     try:
         ctx.register_auxiliary_task(memory.TASK, display_name=memory.TASK_NAME, description=memory.TASK_DESCRIPTION)
@@ -238,6 +238,7 @@ def register(ctx: Any) -> None:
     if _thread is not None and _thread.is_alive() and not _stop.is_set():
         return  # loaded again without an unload: the running loop serves the new context
     _started_at = time.time()
+    _dated_checked_at = 0.0  # a new loop looks for dated chats from its first tick
     # Each loop has its own stop, so one still winding down never resumes.
     _stop = threading.Event()
     _thread = threading.Thread(target=_run, args=(_stop,), name="conduit-pulse", daemon=True)

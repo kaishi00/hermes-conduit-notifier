@@ -4565,7 +4565,10 @@ reminder. And memory reads a chat sooner when a line of the user's names a
 day or a time ("tomorrow at 3pm", "by Friday", "12/18", "明天"): two
 minutes after the chat goes quiet instead of twenty, checked every minute
 between its five-minute runs, so the card comes while the user is still on
-it. It reads what it would have read anyway, only sooner.
+it. It reads what it would have read anyway, only sooner, so something
+called off within those twenty minutes may already have its card. The date
+words are a best effort and only the newest 20 unread lines are looked at;
+a chat they miss is read at the usual time.
 
 - At most 2 suggestions a turn and 5 a day (UTC). A suggestion lasts until
   its event starts or its reminder is due (a date's at the end of that day,

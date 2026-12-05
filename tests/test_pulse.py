@@ -3008,12 +3008,34 @@ def test_memory_runs_early_for_a_quiet_chat_with_a_day_in_it(remembering, db, mo
     now = DAY + 70 + memory.DATED_IDLE_S
     pulse._maybe_memory(remembering.store, remembering.store.path.parent, now - 30)  # not quiet long enough
     assert started == [] and pulse._memory_thread is None
-    pulse._maybe_memory(remembering.store, remembering.store.path.parent, now - 1)  # checked a minute ago
-    assert started == []
-    monkeypatch.setattr(pulse, "_dated_checked_at", 0.0)
-    pulse._maybe_memory(remembering.store, remembering.store.path.parent, now)
+    pulse._maybe_memory(remembering.store, remembering.store.path.parent, now - 1)  # quiet 119 s, not 120
+    assert started == [] and pulse._dated_checked_at == now - 1
+    pulse._maybe_memory(remembering.store, remembering.store.path.parent, now + 1)  # quiet now, but checked 2 s ago
+    assert started == [] and remembering.store.get("memory_run_at") == DAY + 60
+    later = now - 1 + pulse.DATED_CHECK_S
+    pulse._maybe_memory(remembering.store, remembering.store.path.parent, later)
     pulse._memory_thread.join(1)
-    assert len(started) == 1 and remembering.store.get("memory_run_at") == now
+    assert len(started) == 1 and remembering.store.get("memory_run_at") == later
+
+
+def test_another_profiles_unreadable_chats_wait_without_failing_the_run(remembering, db, monkeypatch):
+    db.message("user", "Dentist tomorrow at 3pm", sid="work", at=DAY + 60)
+    db.message("assistant", "Noted.", sid="work", at=DAY + 70)
+    other = remembering.store.path.parent / "profiles" / "nahida"
+    read = hermes.chat_messages
+
+    def locked(home, **kwargs):
+        if pathlib.Path(home) == other:
+            raise hermes.HermesUnreadable("locked")
+        return read(home, **kwargs)
+
+    monkeypatch.setattr(hermes, "chat_messages", locked)
+    monkeypatch.setattr(hermes, "chat_activity", lambda home, **kwargs: [
+        {"chat_id": "work", "parent": None, "last_id": 2, "last_at": DAY + 70, "chars": 40}])
+    model = FakeModel()
+    done = _remember(remembering, model, DAY + 70 + memory.DATED_IDLE_S,
+                     [("nahida", other, ""), ("", remembering.store.path.parent, SID)])
+    assert done["chunks"] == 1 and "Dentist tomorrow" in model.shown[0]  # read for this profile
 
 
 def test_repeats_update_one_item_and_changes_supersede_it(remembering, db):
