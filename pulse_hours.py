@@ -20,6 +20,7 @@ report's picks may come up (pulse_candidates.route):
 - A part of the day the user rarely acts on a kind's pushes in, while they
   do in another, is quiet for it (pulse_learning.quiet_parts, its habits):
   held like a closed one, until the user resets it in What Pulse learned.
+  Not a place's moment (pulse_places.not_now), which can't come later.
 - A push that may not go now waits for the first time it may (``timing``):
   held for the morning brief when that's the night's end and the brief comes
   soon after, else until then, and checked once more before it goes.
@@ -221,7 +222,7 @@ class Timing:
     """When a push may go: NOW, HOLD (until ``until``, then checked again)
     or BRIEF (held for the morning brief). ``held_by``: what keeps it from
     going now (NIGHT, "part:" and a part of the day closed for its kind,
-    "when:" and when it's useful), or for NOW with ``cant_wait``, what it
+    "habit:" and one its habits quieted, "when:" and when it's useful), or for NOW with ``cant_wait``, what it
     goes in spite of."""
     action: str
     until: Optional[float] = None
@@ -262,7 +263,7 @@ def push_cap(pulse_store: Any, zone: tzinfo, now: float, *, brief_at: float, clo
     """The loudest a report's pick may come up now, its time being the
     user's pick: "push" when a push may go now (or it can't wait), "brief"
     at night (held for the morning brief), else "screen" (a part of the day
-    closed for its kind)."""
+    closed for its kind, or quieted by its habits)."""
     found = timing(pulse_store, zone, now, brief_at=brief_at, closed=closed, due_end=due_end, quiet=quiet)
     if found.action == NOW:
         return "push"

@@ -461,6 +461,19 @@ def test_wrong_time_closes_that_part_of_the_day_for_the_kind_without_a_thumb(liv
     assert learning.closed_parts(live.store, "followup") == set()
 
 
+def test_habits_never_hold_a_places_moment(live, monkeypatch):
+    """A moment can't come later, so a part the kind's habits quieted
+    doesn't hold it (stage 7, notifier #1330): only Wrong time's own word
+    does."""
+    places = _load("conduit_push.pulse_places", ROOT / "pulse_places.py")
+    live.store.set("time_zone", "UTC")
+    noon = at(27, 13)
+    monkeypatch.setattr(learning, "quiet_parts", lambda *args, **kwargs: {"midday"})
+    assert places.not_now(live.store, live.home, UTC, noon) == ""
+    learning._lesson(live.store, "followup", learning.PART, value="midday", cause="test", now=noon)
+    assert places.not_now(live.store, live.home, UTC, noon) == "part:midday"
+
+
 def test_wrong_time_on_a_report_card_doesnt_keep_it_out_of_reports(live):
     live.store.set("time_zone", "UTC")
     item_id = promise(live)
