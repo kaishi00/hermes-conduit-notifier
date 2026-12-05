@@ -13,6 +13,7 @@ from typing import Any, Optional
 from . import pulse, pulse_candidates, pulse_delivery, pulse_followup, pulse_hermes, pulse_learning, pulse_memory
 from . import pulse_ahead, pulse_claims, pulse_hours, pulse_places, pulse_proposals, pulse_push, pulse_quiet, pulse_spots
 from . import pulse_host as host
+from . import pulse_prefs
 from . import pulse_report
 from . import pulse_picks
 
@@ -733,12 +734,35 @@ def learned(pulse_store: Any, home: Optional[Path] = None, now: Optional[float] 
     (pulse_prefs' Learned.preferences), a chat's with its profile, id and
     title, as What Pulse left out names it (``_chat_title``). A reset
     lesson about a chat carries the same."""
-    found = pulse_store.learned(time.time() if now is None else now).preferences()
+    now = time.time() if now is None else now
+    found = pulse_store.learned(now).preferences()
     for entry in found:
         if entry["scope"] == "place":
             entry.update(_chat_of(pulse_store, home, entry["value"]))
+    zone = pulse.report_zone(pulse_store, Path(home), now) if home else pulse_report.zone_for(pulse_store.get("time_zone"))
+    found += habit_entries(pulse_store, zone, now)
     lessons = [_reset_entry(pulse_store, home, lesson) for lesson in pulse_learning.learned(pulse_store)]
     return {"lessons": lessons, "levels": pulse_learning.levels(pulse_store), "preferences": found}
+
+
+def habit_entries(pulse_store: Any, zone: Any, now: float) -> list[dict]:
+    """Each kind whose habits hold its pushes (pulse_learning.quiet_parts),
+    for What Pulse learned: {"scope": "habit", "value": kind, "quiet": the
+    parts its pushes wait past, "acts_in": the parts the user acts on them
+    in, "parts": {part: {"acted", "pushes"}}}, by kind. An app from before
+    habits (no `pulse_habits` capability) skips the scope."""
+    out = []
+    for kind, parts in sorted(pulse_learning.habits(pulse_store, zone, now).items()):
+        quiet = pulse_learning.quiet_parts(pulse_store, kind, zone, now, parts)
+        if not quiet:
+            continue
+        acts = sorted((part for part, (done, total) in parts.items()
+                       if total >= pulse_prefs.HABIT_MIN and done >= pulse_prefs.HABIT_ACTS * total),
+                      key=pulse_hours.PARTS.index)
+        out.append({"scope": pulse_prefs.HABIT, "value": kind, "quiet": sorted(quiet, key=pulse_hours.PARTS.index),
+                    "acts_in": acts, "parts": {part: {"acted": done, "pushes": total}
+                                               for part, (done, total) in sorted(parts.items())}})
+    return out
 
 
 def _reset_entry(pulse_store: Any, home: Optional[Path], lesson: dict) -> dict:

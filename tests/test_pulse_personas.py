@@ -41,7 +41,7 @@ prefs = _load("conduit_push.pulse_prefs", ROOT / "pulse_prefs.py")
 START = 1_792_454_400.0  # 2026-10-20 00:00 UTC
 DAYS = 14
 REPORT_HOURS = (8, 13, 19)
-WAVES = (0, 11)  # the days remembered items are said
+WAVE_EVERY = 11  # remembered items are said on days 0 and 11 (and every 11th, in a longer run)
 FOUND_PER_REPORT = 5
 RAISED_S = 48 * 3600.0  # the model calls what Pulse brought up this lately "raised"
 RATE_SHARE = 0.25
@@ -191,6 +191,8 @@ class Persona:
     does: bool = False  # uses Do it on what they want
     puts_away: bool = False  # swipes away (Not now) some of what they don't
     turns_down: bool = False  # rates every card from Changer's chat once it's unwelcome
+    acts_at: Optional[int] = None  # the only report hour they use Do it in, on all they want; the rest they leave
+    days: int = DAYS  # how long their run is
 
 
 PERSONAS = {
@@ -199,6 +201,9 @@ PERSONAS = {
     "changer": Persona(changer, turns_down=True),
     "silent": Persona(samantha, rates=False, does=True),
     "noisy": Persona(samantha, flips=0.2),
+    # Stage 7 (habits set timing): Samantha who acts only on the evening's cards and leaves the rest.
+    # Habits take weeks of pushes to learn: a run of six.
+    "evenings": Persona(samantha, rates=False, does=True, acts_at=REPORT_HOURS[-1], days=42),
 }
 
 
@@ -218,16 +223,24 @@ class Report:
     chat_downs: int  # thumbs down on that chat's cards since the switch, so far
     floors_missed: int  # floors due now that weren't surfaced
     found: tuple[str, ...]  # the found candidates drawn, the same for every persona on a seed
+    hour: int = 0  # the report's hour (UTC)
+    acted: int = 0  # Do its on this report's cards
 
 
 class Sim:
     """One persona's run on one seed: the store, the fixture, the clock."""
 
-    def __init__(self, name: str, seed: int, home: Path, noise: float = 0.0, learns: bool = True):
+    def __init__(self, name: str, seed: int, home: Path, noise: float = 0.0, learns: bool = True,
+                 timed: Optional[bool] = None):
         self.persona = PERSONAS[name]
         # Without learning (the control a run is measured against): what the
         # model picks, as Pulse did before; reasons still act.
         self.learned = None if learns else prefs.EMPTY
+        # A persona with an hour of its own lives by the clock: pushes it leaves are kept as ignored, as
+        # each tick does, and with learning the parts of the day (UTC here) time its pushes, unless ``timed``
+        # says otherwise. No report hour falls in the night, so only what learning timed differs.
+        self.ticks = self.persona.acts_at is not None
+        self.zone = timezone.utc if learns and (self.ticks if timed is None else timed) else None
         self.store = store.open_store(home)
         self.again = store.open_store(home)  # the same store, opened a second time
         self.noise = noise
@@ -245,8 +258,8 @@ class Sim:
         self.store.set("enabled", True)
 
     def run(self) -> list[Report]:
-        for day in range(DAYS):
-            if day in WAVES:
+        for day in range(self.persona.days):
+            if day % WAVE_EVERY == 0:
                 self.wave(day)
             for hour in REPORT_HOURS:
                 self.report(day, START + day * 86400 + hour * 3600)
@@ -340,9 +353,11 @@ class Sim:
         gathered = report.Gathered("", "", items, resting, {key: ("", chat) for chat, key in keys.items()})
         rows = candidates.parse(reply, gathered)
         undecided = copy.deepcopy(rows)
-        candidates.decide(self.store, rows, now=now, learned=self.learned)
+        if self.ticks:
+            self.store.note_ignored(now)
+        candidates.decide(self.store, rows, now=now, learned=self.learned, zone=self.zone)
         # The same store, opened again, decides the same.
-        again = candidates.decide(self.again, undecided, now=now, learned=self.learned)
+        again = candidates.decide(self.again, undecided, now=now, learned=self.learned, zone=self.zone)
         assert [(row["decision"], row["rank"]) for row in again] == [(row["decision"], row["rank"]) for row in rows]
         run = {"id": f"r{day:02}{int(now) % 86400 // 3600:02}", "state": pulse.RUN_WORKING}
         self.store.set(pulse.REPORT_RUN, run)
@@ -357,8 +372,8 @@ class Sim:
         self.check_report(run["id"], rows, now)
         self.surfaced_at.update((pick["text"].split()[0] if pick["item_id"] is None else pick["item_id"], now)
                                 for pick in picked)
-        self.react(day, now, picked, cards)
-        self.reports.append(self.measure(day, now, rows, picked))
+        acted = self.react(day, now, picked, cards)
+        self.reports.append(self.measure(day, now, rows, picked, acted))
 
     def check_report(self, run_id: str, rows: list[dict], now: float) -> None:
         """What the router keeps on every report, learning or not."""
@@ -385,9 +400,12 @@ class Sim:
         # Each pick became one card.
         assert all(row["card_id"] for row in surfaced)
 
-    def react(self, day: int, now: float, picked: list[dict], cards: list[int]) -> None:
-        """The persona's thumbs, Not now and Do it on this report's cards."""
+    def react(self, day: int, now: float, picked: list[dict], cards: list[int]) -> int:
+        """The persona's thumbs, Not now and Do it on this report's cards;
+        how many Do its."""
         persona = self.persona
+        acted = 0
+        in_hour = persona.acts_at is None or int(now) % 86400 // 3600 == persona.acts_at
         for pick, card_id in zip(picked, cards):
             template = TEMPLATES[pick["text"].split()[0]]
             wanted = persona.wants(template, self.hours(template, now), day) != OFF
@@ -406,7 +424,9 @@ class Sim:
                 learning.dismiss(self.store, card_id, True, now=now)
                 if pick["item_id"] is not None:
                     self.put_away[pick["item_id"]] = now
-            if persona.does and wanted and template.actionable and self.acts.random() < 0.5:
+            if persona.does and wanted and template.actionable and in_hour \
+                    and (persona.acts_at is not None or self.acts.random() < 0.5):
+                acted += 1
                 # Do it: the prepared message is sent, and half the time Pulse sees it get done
                 # (pulse_followup.check_acts, on the spot here).
                 self.store.act_on_card(card_id, now=now, check_at=now + 1800)
@@ -417,8 +437,9 @@ class Sim:
                 self.store.decide_act(card_id, acted_at=now, check_at=None, checks=1,
                                       outcome="done" if got_done else "not done", why="",
                                       stage=prefs.ACT_DONE if got_done else prefs.ACT_SENT)
+        return acted
 
-    def measure(self, day: int, now: float, rows: list[dict], picked: list[dict]) -> Report:
+    def measure(self, day: int, now: float, rows: list[dict], picked: list[dict], acted: int) -> Report:
         def wants(row: dict) -> str:
             template = TEMPLATES[row["text"].split()[0]]
             return self.persona.wants(template, self.hours(template, now), day)
@@ -437,7 +458,8 @@ class Sim:
                               for pick in picked),
             chat_downs=self.chat_downs,
             floors_missed=sum(row["decision"] != candidates.SURFACED for row in floors),
-            found=tuple(TEMPLATES[row["text"].split()[0]].key for row in rows if row["origin"] == candidates.MODEL))
+            found=tuple(TEMPLATES[row["text"].split()[0]].key for row in rows if row["origin"] == candidates.MODEL),
+            hour=int(now) % 86400 // 3600, acted=acted)
 
 
 class _Turn:
@@ -452,9 +474,10 @@ SCRATCH = "/dev/shm" if os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W
 
 
 @functools.lru_cache(maxsize=None)
-def run(name: str, seed: int, noise: float = 0.0, learns: bool = True) -> tuple[Report, ...]:
+def run(name: str, seed: int, noise: float = 0.0, learns: bool = True,
+        timed: Optional[bool] = None) -> tuple[Report, ...]:
     with tempfile.TemporaryDirectory(dir=SCRATCH) as home:
-        return tuple(Sim(name, seed, Path(home), noise, learns).run())
+        return tuple(Sim(name, seed, Path(home), noise, learns, timed).run())
 
 
 def window(reports: tuple[Report, ...], days: range) -> dict[str, float]:
@@ -489,7 +512,7 @@ def _rounded(numbers: dict[str, float]) -> dict[str, float]:
 def test_every_run_keeps_the_routers_rules(name):
     for seed in range(INVARIANT_SEEDS):
         reports = run(name, seed)  # check_report asserts on every report
-        assert len(reports) == DAYS * len(REPORT_HOURS) and sum(row.surfaced for row in reports)
+        assert len(reports) == PERSONAS[name].days * len(REPORT_HOURS) and sum(row.surfaced for row in reports)
 
 
 def test_the_same_seed_gives_the_same_run():
@@ -585,3 +608,27 @@ def test_floors_always_surface():
         missed = sum(row.floors_missed for row in run("quiet", seed))
         return not missed, f"{missed} floors left out"
     holds(check)
+
+
+# Habits set timing, never cards (stage 7, Eric 2026-12-05) -------------------------
+# Evenings uses Do it on the evening's cards and leaves the morning's and
+# midday's. Measured over the last week of six against the same run with no
+# parts of the day (the same seed and learning, so only habits differ), on
+# seeds 0 to 19: pushes outside the evening 0.64 of that run's (161 to 252),
+# fewer on 18 seeds and never more; Do its never fewer. Per kind, habits take
+# weeks: at this run's two or three pushes a day nothing changes in the first
+# fortnight, which is the caution Pulse wants (when unsure, leave it).
+
+HABIT_SEEDS = 6
+EVENINGS_LATE = range(35, 42)
+
+
+def test_evenings_gets_fewer_pushes_when_it_never_acts_on_them_and_does_as_much():
+    def late(seed, timed):
+        rows = [row for row in run("evenings", seed, timed=timed) if row.day in EVENINGS_LATE]
+        return sum(row.pushed for row in rows if row.hour != REPORT_HOURS[-1]), sum(row.acted for row in rows)
+    habits, none = zip(*((late(seed, True), late(seed, False)) for seed in range(HABIT_SEEDS)))
+    for seed, ((pushes, acted), (before, did)) in enumerate(zip(habits, none)):
+        assert pushes <= before and acted >= did, f"seed {seed}: habits {pushes} pushes, {acted} Do its; " \
+                                                  f"without {before} pushes, {did} Do its"
+    assert sum(pushes for pushes, _ in habits) <= 0.8 * sum(before for before, _ in none)

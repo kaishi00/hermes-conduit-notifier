@@ -56,7 +56,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Iterable, Optional, Sequence
+from typing import Callable, Iterable, Optional, Sequence
 
 # Signal kinds (pulse_store's signals.what).
 THUMB, ACT, DONE, IGNORED = "thumb", "act", "done", "ignored"
@@ -87,7 +87,9 @@ KEEP_S = 400 * 86400.0
 # What a reset can forget (``forget``): an attribute value (one of
 # FEATURES), a kind's loudness ("loud"), or everything ("everything").
 LOUD, EVERYTHING = "loud", "everything"
-RESET_SCOPES = ("kind", "place", "timely", LOUD, EVERYTHING)
+# A kind's habits (``habits``): when the user acts on its pushes.
+HABIT = "habit"
+RESET_SCOPES = ("kind", "place", "timely", LOUD, HABIT, EVERYTHING)
 # What Pulse learned lists a kind whose ignored pushes outweigh the ones
 # acted on quickly under QUIET, its loudness below 0; a reset of either
 # forgets the kind's loudness (LOUD). An app from before QUIET skips it.
@@ -378,7 +380,7 @@ def forget(signals: Iterable[dict], resets: Sequence[tuple[str, str, float]]) ->
     about things with its attribute value (scope "kind", "place" or
     "timely"), or every one ("everything"). What a kind's loudness counts
     is ``loudness``'s to forget."""
-    resets = [reset for reset in resets if reset[0] in RESET_SCOPES and reset[0] != LOUD]
+    resets = [reset for reset in resets if reset[0] in RESET_SCOPES and reset[0] not in (LOUD, HABIT)]
     if not resets:
         return list(signals)
     out = []
@@ -465,6 +467,57 @@ def loudness(signals: Iterable[dict], now: float,
     loud = {kind: value for kind, value in loud.items() if value}
     pushes = {kind: (up if value > 0 else down).get(kind, 0) for kind, value in loud.items()}
     return loud, pushes
+
+
+# Habits (stage 7 of Eric's 2026-12-04 proactive-agents picks): for each
+# kind, the part of the day each push came in and whether the user acted on
+# it within QUICK_S (Do it, a thumbs up, or a Done that isn't clearing) or
+# left it (IGNORED). A part is quiet for the kind once HABIT_MIN of its pushes
+# there in HABIT_S were acted on at most HABIT_QUIET of the time, while
+# another part's HABIT_MIN were acted on at least HABIT_ACTS of the time: its
+# pushes then wait for a part the user acts in (pulse_learning.held_parts).
+# A habit only moves when a push goes: it never brings a card up, changes how
+# loud one is, or becomes a card.
+HABIT_S = 60 * 86400.0
+HABIT_MIN = 4
+HABIT_QUIET = 0.25
+HABIT_ACTS = 0.5
+
+
+def habits(signals: Iterable[dict], part_of: Callable[[float], str], now: float,
+           resets: Sequence[tuple[str, str, float]] = ()) -> dict[str, dict[str, tuple[int, int]]]:
+    """Each kind's pushes from HABIT_S ago on, by the part of the day they
+    came in (``part_of``, from a push's time): (acted on within QUICK_S,
+    acted on or left). A push neither acted on nor left yet counts for
+    neither. A reset of the kind's habits ("habit") or of everything forgets
+    the pushes from at or before it."""
+    forgotten = [(scope, value, at) for scope, value, at in resets if scope in (HABIT, EVERYTHING)]
+    cards, _ = _card_rows(signals)
+    out: dict[str, dict[str, tuple[int, int]]] = {}
+    for rows in cards.values():
+        pushed = next((row["pushed"] for row in rows.values() if row.get("pushed") is not None), None)
+        if pushed is None or now - pushed > HABIT_S:
+            continue
+        acted = any(row.get("pushed") is not None and 0 <= row["at"] - row["pushed"] <= QUICK_S
+                    and (what in (ACT, DONE) or (what == THUMB and row["useful"] > 0))
+                    for what, row in rows.items())
+        if not acted and not (IGNORED in rows and not (rows.keys() & {THUMB, ACT, DONE})):
+            continue
+        kind = next(iter(rows.values()))["kind"]
+        if any(pushed <= at and (scope == EVERYTHING or value == kind) for scope, value, at in forgotten):
+            continue
+        part = part_of(pushed)
+        done, total = out.setdefault(kind, {}).get(part, (0, 0))
+        out[kind][part] = (done + int(acted), total + 1)
+    return out
+
+
+def quiet_parts(parts: dict[str, tuple[int, int]]) -> set[str]:
+    """The parts of the day quiet for a kind (``habits``): none unless
+    another part shows the user acts on its pushes."""
+    acts = any(total >= HABIT_MIN and done >= HABIT_ACTS * total for done, total in parts.values())
+    return {part for part, (done, total) in parts.items()
+            if acts and total >= HABIT_MIN and done <= HABIT_QUIET * total} if acts else set()
 
 
 TIMELY_WORDS = {"yes": "things due within the day or overdue", "no": "things not due within the day"}

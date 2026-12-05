@@ -485,7 +485,9 @@ def not_now(pulse_store: Any, home: Path, zone: tzinfo, now: float, kind: str = 
     go now ("" when they may): a quiet day, the night, a part of the day
     "Wrong time" closed for the kind, or an event or a Focus that holds
     calls. Driving doesn't count: getting somewhere ends a drive, and
-    leaving starts one."""
+    leaving starts one. Nor does a part the kind's habits quieted
+    (pulse_learning.quiet_parts): they only move a push to a better time,
+    and a moment can't come later."""
     if quiet.why(pulse_store, zone, now):
         return "quiet"
     if hours.is_night(pulse_store, zone, now):

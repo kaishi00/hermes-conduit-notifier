@@ -174,6 +174,25 @@ def closed_parts(pulse_store: store.PulseStore, kind: str) -> set[str]:
     return {lesson["value"] for lesson in pulse_store.lessons(kind, PART) if lesson["value"] in hours.PARTS}
 
 
+def habits(pulse_store: store.PulseStore, zone: Any, now: float) -> dict[str, dict[str, tuple[int, int]]]:
+    """Each kind's pushes lately by the part of the day they came in, as
+    (acted on, counted) (pulse_prefs.habits), without what a reset forgot."""
+    resets = tuple((row["kind"], row["value"], float(row["created_at"])) for row in pulse_store.lessons(what=RESET))
+    names = hours.bounds(pulse_store)
+    return prefs.habits(pulse_store.signals(now - prefs.HABIT_S - prefs.IGNORED_S), lambda at: hours.part(names, zone, at),
+                        now, resets)
+
+
+def quiet_parts(pulse_store: store.PulseStore, kind: str, zone: Any, now: float,
+                parts: Optional[dict[str, tuple[int, int]]] = None) -> set[str]:
+    """The parts of the day the user's habits quieted for the kind's
+    pushes (pulse_prefs.quiet_parts), never the night, nor one Wrong time
+    closed already (that's the user's own word). ``parts``: the kind's
+    ``habits``, for a caller that read them already."""
+    parts = habits(pulse_store, zone, now).get(kind, {}) if parts is None else parts
+    return prefs.quiet_parts(parts) - {hours.NIGHT} - closed_parts(pulse_store, kind)
+
+
 def rules(pulse_store: store.PulseStore, kind: str) -> list[dict]:
     return pulse_store.lessons(kind, RULE)
 
@@ -675,8 +694,9 @@ def reset(pulse_store: store.PulseStore, scope: Any, value: Any, now: float) -> 
     kind, a place or a timing (``scope`` "kind", "place" or "timely", with
     the attribute's value as pulse_prefs.preferences gives it), a kind's
     loudness ("loud", with the kind; "quiet", as What Pulse learned lists
-    a kind its ignored pushes made quieter, is the same reset), or
-    everything ("everything", no value). The lesson; undoing it counts the
+    a kind its ignored pushes made quieter, is the same reset), a kind's
+    habits ("habit", with the kind: when its pushes may go), or everything
+    ("everything", no value). The lesson; undoing it counts the
     signals again."""
     scope = prefs.LOUD if scope == prefs.QUIET else scope
     if not isinstance(scope, str) or scope not in prefs.RESET_SCOPES:
@@ -719,6 +739,8 @@ def preference_words(scope: str, value: str, chat_title: Optional[str] = None) -
     ``chat_title``: a chat place's title, when it's known."""
     if scope in (prefs.LOUD, prefs.QUIET):
         return f"how loudly {KIND_NAMES.get(value, value)} come up"
+    if scope == prefs.HABIT:
+        return f"when you act on {KIND_NAMES.get(value, value)}"
     if scope == "kind":
         return f"{KIND_NAMES.get(value, value)} items"
     if scope == "timely":

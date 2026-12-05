@@ -2023,6 +2023,13 @@ def _preference_text(preference: dict) -> str:
     """A learned preference (pulse_control.learned) in a line for `pulse learned`."""
     from . import pulse_learning, pulse_prefs
     scope, value = preference["scope"], preference["value"]
+    if scope == pulse_prefs.HABIT:
+        parts = preference.get("parts") or {}
+        said = lambda names: " and ".join(f"{pulse_learning.PART_WORDS.get(part, part)} "
+                                          f"({parts.get(part, {}).get('acted', 0)} of {parts.get(part, {}).get('pushes', 0)})"
+                                          for part in names)
+        return (f"{pulse_learning.KIND_NAMES.get(value, value)} wait past {said(preference.get('quiet') or [])}: "
+                f"you act on them {said(preference.get('acts_in') or [])}")
     strength = abs(preference["effect"])
     how = "strongly" if strength >= 1.5 else "somewhat" if strength >= 0.5 else "slightly"
     if scope == pulse_prefs.LOUD:

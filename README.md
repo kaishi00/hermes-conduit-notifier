@@ -4645,7 +4645,9 @@ Capability `pulse_where`.
   follow-ups, during an event or a Focus that holds calls (driving doesn't
   count), with follow-ups off, or with follow-ups kept for the brief (it
   would come after you've left): what waits for the place waits for the
-  next time.
+  next time. A part of the day your habits quieted for follow-ups
+  doesn't hold it: a place's moment can't come later, and habits only
+  move a push to a better time.
 - **Look-ups.** Pulse's look-ups may read `conduit_location` and ask Maps
   from `"me"` or a saved place (above), each read in the location read log
   under the Pulse chat.

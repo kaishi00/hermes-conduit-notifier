@@ -1616,7 +1616,8 @@ def _timed(pulse_store: store.PulseStore, item: dict, followup: dict, *, now: fl
     found = hours.timing(pulse_store, zone, now, brief_at=_next_brief(pulse_store, zone, now),
                          closed=learning.closed_parts(pulse_store, FOLLOWUP),
                          when=str(timing.get("when") or hours.ANY), due_end=due_end,
-                         urgent=timing.get("urgent") is True)
+                         urgent=timing.get("urgent") is True,
+                         quiet=learning.quiet_parts(pulse_store, FOLLOWUP, zone, now))
     if found.action == hours.BRIEF:
         return "brief", {**timing, "held": found.held_by}
     # Unless it goes once the user is free, an earlier wait while busy isn't its Why?.
@@ -1724,16 +1725,19 @@ def held_note(timing: dict[str, Any], loudness: str) -> str:
             "it came during your quiet time." if held == QUIET
             else "it came up at night." if held == hours.NIGHT
             else f"you said {part} was the wrong time for these." if kind == "part"
+            else f"you rarely act on these in {part}." if kind == "habit"
             else f"it's for {when}."))
     elif timing.get("cant_wait") is True and held:
         notes.append("Sent at night: it couldn't wait for the morning." if held == hours.NIGHT
                      else f"Sent in {part}, which you said was the wrong time for these: it couldn't wait."
-                     if kind == "part" else f"Sent now, though it's for {when}: it couldn't wait.")
+                     if kind == "part" else f"Sent in {part}, when you rarely act on these: it couldn't wait."
+                     if kind == "habit" else f"Sent now, though it's for {when}: it couldn't wait.")
     elif timing.get("held_clock") and held:
         clock = timing["held_clock"]
         notes.append(f"Held until {clock}, since it came up at night." if held == hours.NIGHT
                      else f"Held until {clock}, since you said {part} was the wrong time for these."
-                     if kind == "part" else f"Held until {clock}, for {when}.")
+                     if kind == "part" else f"Held until {clock}, since you rarely act on these in {part}."
+                     if kind == "habit" else f"Held until {clock}, for {when}.")
     busy = BUSY_WORDS.get(str(timing.get("busy_long") or timing.get("busy") or ""))
     if busy and loudness == "screen" and timing.get("busy_long"):
         notes.append(f"Shown without a notification: {busy[1]} for over three hours.")
