@@ -8,14 +8,16 @@ on what (a lock, the thread pool, a probe, the loop itself), can only be seen
 from inside the gateway while it happens.
 
 So while a resume is running, a sampler thread notes ten times a second where
-the resume is waiting (the innermost frame its coroutine is suspended in),
-what the loop's thread is doing, and what the default thread pool's threads
-are doing, where the resume's own steps run next to every other request's.
+the resume is waiting (the innermost frame its coroutine is suspended in, and
+Hermes' own step under a library frame), what the loop's thread is doing, and
+what the default thread pool's threads are doing, each with its callers, where
+the resume's own steps run next to every other request's.
 Sampling starts once a resume has run ``SAMPLE_AFTER_S``, so a quick one costs
 a dictionary entry; one that took ``SLOW_S`` or more writes one line:
 
-    conduit_push: session.resume took 2.4 s. Waiting at: 1.6 s
-    session_local_inventory.py:199 snapshot_info; ... Loop: ... Pool: ...
+    conduit_push: session.resume took 2.4 s. Waiting at: 1.6 s threads.py:26
+    to_thread < session_local_inventory.py:199 snapshot_info; ... Loop: ...
+    Pool: 1.2 s web_server_profiles.py:217 _profile_scope < tools.py:235 ...
 
 Frames are a file, a line and a function's name, never a value.
 """
@@ -121,7 +123,7 @@ def _library(frame: Any) -> bool:
     """A frame of Python's own library or an installed package (the web
     framework, the thread pool), which says nothing about whose work it is."""
     name = frame.f_code.co_filename
-    return name.startswith(_STDLIB) or "site-packages" in name or name.startswith("<frozen")
+    return name.startswith(_STDLIB + os.sep) or "site-packages" in name or name.startswith("<frozen")
 
 
 def _thread_place(frame: Any) -> str:
