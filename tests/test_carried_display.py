@@ -205,3 +205,73 @@ def test_one_profile_failing_never_stops_the_others(carried, tmp_path, monkeypat
     carried.start_repair([bad, good]).join(10)
     assert _kinds(good / "state.db")[10][0] == "hidden"
     assert not (bad / "conduit" / carried.REPAIRED).exists()  # tried again at the next start
+
+
+def test_a_uids_first_shown_row_speaks_for_it(carried):
+    before = [
+        {"role": "user", "content": WAKE, "message_uid": "u1", "display_kind": "hidden", "display_metadata": {"n": 1}},
+        {"role": "user", "content": WAKE, "message_uid": "u1", "display_kind": "internal_notification"},
+    ]
+    after = [{"role": "user", "content": WAKE, "message_uid": "u1"}]
+    assert carried.restore(before, after) == 1
+    assert after[0]["display_kind"] == "hidden" and after[0]["display_metadata"] == {"n": 1}
+
+
+class _Unreadable:
+    def __eq__(self, other):
+        raise ValueError("unreadable")
+
+    __hash__ = None
+
+
+def test_a_restore_that_fails_partway_changes_no_row(carried):
+    before = _history() + [{"role": "user", "content": _Unreadable(), "message_uid": "u9", "display_kind": "hidden"}]
+    after = [
+        {"role": "user", "content": WAKE, "message_uid": "u1"},
+        {"role": "user", "content": "other", "message_uid": "u9"},
+    ]
+    with pytest.raises(ValueError):
+        carried.restore(before, after)
+    assert "display_kind" not in after[0]
+
+
+def test_a_store_without_row_ids_is_left_alone(carried, tmp_path):
+    home = tmp_path / "noid"
+    home.mkdir()
+    conn = sqlite3.connect(home / "state.db")
+    conn.execute("CREATE TABLE messages (rowkey TEXT PRIMARY KEY, role TEXT, content TEXT, active INTEGER, "
+                 "display_kind TEXT, display_metadata TEXT, message_uid TEXT) WITHOUT ROWID")
+    conn.commit()
+    conn.close()
+    assert carried.repair_once(home) == 0
+
+
+def test_the_count_is_what_was_written(carried, tmp_path, monkeypatch):
+    home = tmp_path / "raced"
+    home.mkdir()
+    db = home / "state.db"
+    _store(db)
+    real_connect = sqlite3.connect
+
+    class Racing:
+        """A writer gives row 10 a display kind between the repair's read and its write."""
+
+        def __init__(self, conn):
+            self._conn = conn
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+        def __enter__(self):
+            other = real_connect(db)
+            other.execute("UPDATE messages SET display_kind = 'internal_notification' WHERE id = 10")
+            other.commit()
+            other.close()
+            return self._conn.__enter__()
+
+        def __exit__(self, *exc):
+            return self._conn.__exit__(*exc)
+
+    monkeypatch.setattr(carried.sqlite3, "connect", lambda *a, **k: Racing(real_connect(*a, **k)))
+    assert carried.repair_once(home) == 0
+    assert _kinds(db)[10][0] == "internal_notification"

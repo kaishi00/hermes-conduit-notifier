@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.241.1 (2026-12-06)
+
+### Fixes
+
+- The one-time pass that re-hides work updates shown as your messages now skips a chat store it can't read instead of retrying on every start, and reports only the messages it actually changed.
+
 ## 0.241.0 (2026-12-06)
 
 ### Fixes
