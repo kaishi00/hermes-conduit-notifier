@@ -1840,6 +1840,13 @@ question or a small task doesn't start a workstream. Change it in Conduit
   now (the next step of a job to its own workstream with `work_send`) and
   tell you in a line, or stay silent when the reply only pointed at earlier
   work (plugin 0.240.0+).
+- A work update stays hidden through the Bot Chat's compactions. A context
+  engine that hands back the rows it keeps without their display kind
+  (LCM-X 0.30.4) turned every work update it carried into what looked like
+  your own message; the plugin puts each kept row's display kind back from
+  the row it was (same id, role and words) before Hermes writes it, for any
+  engine, and on its first start re-hides the ones already stored that way
+  (plugin 0.241.0+).
 - `work_progress` takes a step's state as done, doing or todo, and reads
   what models write for them (pending, in_progress, completed).
 - `work_start` with `cwd` records the git repository that folder is in. When

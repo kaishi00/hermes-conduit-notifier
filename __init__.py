@@ -16,7 +16,7 @@ from typing import Any, Iterator
 
 from hermes_constants import get_hermes_home
 
-from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, call_tool, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, cron_bot_chat, cron_recovery_scope, cron_runs,
+from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, call_tool, carried_display, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, cron_bot_chat, cron_recovery_scope, cron_runs,
                desktop_selected, forks, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notify_tool, pc_control_tool, phone_tool, present_tool, profile_copies, pulse,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
@@ -150,6 +150,14 @@ def register(ctx: Any) -> None:
     # only [SILENT] stays silent on Hermes' gateway, rather than becoming its
     # "needed a reply" warning (hidden_silence).
     hidden_silence.install()
+    # A row a compaction keeps (a hidden work update, Pulse's turn) keeps its
+    # display kind, which LCM-X dropped, and rows stored without it get it
+    # back once (carried_display).
+    carried_display.install()
+    try:
+        carried_display.start_repair([Path(get_hermes_home())])
+    except Exception:  # noqa: BLE001 — new compactions are still put right
+        logger.warning("conduit_push: carried rows' display repair didn't start", exc_info=True)
     # A summary that runs into compaction's deadline no longer puts the
     # chat's helper models on hold for ten minutes, and a helper on hold
     # isn't called missing (helper_holds).
@@ -1055,6 +1063,7 @@ def _unload() -> None:
     compaction_skip.uninstall()
     resume_trace.uninstall()
     hidden_silence.uninstall()
+    carried_display.uninstall()
     helper_holds.uninstall()
     helper_routes.uninstall()
     cron_recovery_scope.uninstall()

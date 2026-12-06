@@ -506,6 +506,17 @@ notes:
     responses so neither becomes a card or a push. upstream/test_compaction_skip.py checks
     Hermes' own verdict (a known failure until Hermes counts the ask) and runs a hidden turn that
     has to compact first on the canary.
+  a compaction's kept rows: >-
+    A context engine's compress() returns the rows it keeps and Hermes writes each dict as it came
+    back (persistence.conversation.messages.NewMessage.from_live). LCM-X 0.30.4 dropped a kept row's
+    display_kind and display_metadata, so a hidden work update showed as the user's message after its
+    summary compactions (Eric, 2026-12-06). carried_display wraps
+    agent.conversation_compression._resolve_compress_call, reached by name through the module, so
+    the engine's compress puts each kept row's display fields back from the row it was (same
+    message_uid, role and content), and once per profile re-stamps stored rows the same way; the
+    display columns are outside the row version a commit compares
+    (persistence.sqlite.conversation._store.transcript_repair). upstream/test_carried_display.py
+    runs Hermes' resolver with a lossy engine and checks both.
   a slow resume's trace: >-
     resume_trace wraps gateway.session_controls.AuthorityConnection.resume (the canonical
     session.resume, which the phone sends on every return that needs a new socket; feature map
