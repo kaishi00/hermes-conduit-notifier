@@ -486,6 +486,9 @@ def _post_tool_call(**kwargs: Any) -> None:
     if not forks.inside():
         if kwargs.get("tool_name") == "clarify":
             _quietly(work_tool.answered, _text(kwargs.get("session_id")))
+        # A Bot Chat turn that acted on its work (work_tool.check_reply).
+        _quietly(work_tool.work_called, _text(kwargs.get("session_id")), kwargs.get("turn_id"), kwargs.get("tool_name"),
+                 kwargs.get("args"))
         _quietly(work_tool.card_shown, _text(kwargs.get("session_id")), kwargs.get("tool_name"), kwargs.get("args"),
                  kwargs.get("result"))
         _quietly(functools.partial(work_tool.step_ended, _text(kwargs.get("session_id")), kwargs.get("tool_name"),
@@ -743,6 +746,9 @@ def _post_llm_call(**kwargs: Any) -> None:
     # A workstream's turn tells its coordinator (work_tool), whose reply is
     # the one push.
     workstream = _work_turn_ended(session_id, response)
+    if not workstream and not pulse_turn:
+        # A Bot Chat reply that shows work cards from a turn that started nothing (work_claims).
+        _quietly(work_tool.check_reply, session_id, kwargs.get("turn_id"), response)
     # A script's, one-shot's or Kanban worker's turn is quiet, unless it
     # wrote its push with conduit_notify (taken whatever happens, so it never
     # rides a later turn's reply).

@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.240.0 (2026-12-06)
+
+### Fixes
+
+- A Bot Chat that answers "On it" with a workstream's card but never started anything now catches it: when a reply shows a work card from a turn that made no work call and says work started, the bot is told right after that nothing started, makes the call (sending it to the workstream it continues when that fits), and tells you in a line that it's running now.
+
 ## 0.239.1 (2026-12-06)
 
 ### Fixes

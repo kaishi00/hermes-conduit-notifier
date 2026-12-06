@@ -1827,6 +1827,16 @@ question or a small task doesn't start a workstream. Change it in Conduit
   work link the bot copied with a wrong id, under a label naming one of its
   workstreams ("Open W32"), is put back with that workstream's own link
   before the reply is stored, so its card opens it.
+- A Bot Chat reply to your message that shows a workstream's card, from a
+  turn that called no work tool that acts (`work_start`, `work_send` and the
+  rest; listing or reading doesn't count) and handed nothing on, is read by
+  a helper model ("Conduit reply check" in Hermes' helper models; unset, the
+  bot's own model). When it says work started or was sent ("On it … [Open
+  W53]" over yesterday's finished work, with no call), or can't be read, the
+  Bot Chat gets a work update right after: nothing started, so make the call
+  now (the next step of a job to its own workstream with `work_send`) and
+  tell you in a line, or stay silent when the reply only pointed at earlier
+  work (plugin 0.240.0+).
 - `work_progress` takes a step's state as done, doing or todo, and reads
   what models write for them (pending, in_progress, completed).
 - `work_start` with `cwd` records the git repository that folder is in. When
