@@ -963,8 +963,9 @@ def test_call(*, profile: str) -> dict[str, Any]:
       Watch isn't rung for a test); a computer asking for rings rings too.
     - ``not_rung``: the relay sent a notification instead (``ring_refused``
       says why when the relay names it: ``no_ring_token`` when the iPhone
-      gave the relay no call token, else Apple's reason, BadDeviceToken for a
-      development build's token).
+      gave the relay no call token, ``no_call`` when the call didn't fit in
+      a ring, ``apns_unreachable`` when the relay couldn't reach Apple, else
+      Apple's reason, BadDeviceToken for a development build's token).
     - ``muted``: the iPhone turned off this kind of notification.
     - ``apple_refused``: neither the ring nor the notification reached Apple
       (``reason``).

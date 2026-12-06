@@ -155,6 +155,19 @@ def test_a_test_call_keeps_ring_watch_false_outside_the_envelope():
     assert "ring_watch" not in e2e.content_free({**event, "type": "response.ready"}, keys)
 
 
+def test_a_redacted_sealed_test_call_still_keeps_ring_watch_false():
+    events = sys.modules["conduit_push.events"]
+    keys = _keys()
+    event = {"event_id": "call:0123456789abcdef01234567", "type": "call.requested", "ring_watch": False,
+             "title": "Hermes wants to talk", "body": "This is a test call.",
+             "call": {"id": "0123456789abcdef01234567", "kind": "done", "session_ids": ["conduit-test-call"]}}
+    redacted = events.redact_event(event)
+    assert redacted["ring_watch"] is False
+    assert "ring_watch" not in events.redact_event({**event, "ring_watch": True})
+    sealed = e2e.seal_event(redacted, keys, installation_id=INSTALLATION, gateway_id=GATEWAY, now=1_760_000_000)
+    assert sealed["ring_watch"] is False
+
+
 ROOM = {"link": "Lk3x9QwZ2b1c", "id": "conduit-0123abcd", "name": "Zoo trip", "from": "Furina"}
 
 

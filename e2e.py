@@ -270,7 +270,8 @@ def seal_event(
     """The outgoing event with its content sealed into an `e2e` envelope.
 
     Visible to the relay: type, re-keyed event id, plugin version and
-    capabilities, a phone change's wake mode, a reply's level, and for
+    capabilities, a phone change's wake mode, a reply's level, a test
+    call's ``ring_watch: false``, and for
     clarify decisions the request id, question ids and whether the card fit.
     Everything in INNER_FIELDS is encrypted.
     """
