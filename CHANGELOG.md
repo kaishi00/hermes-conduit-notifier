@@ -19,6 +19,12 @@ checks it). The format is fixed, because Conduit reads it:
 
 - A Bot Chat that answers "On it" with a workstream's card but never started anything now catches it: when a reply shows a work card from a turn that made no work call and says work started, the bot is told right after that nothing started, makes the call (sending it to the workstream it continues when that fits), and tells you in a line that it's running now.
 
+## 0.239.2 (2026-12-06)
+
+### Fixes
+
+- On a bot whose open workstreams fill its Bot Chat's work note, a workstream that finishes meanwhile no longer stays out of the note until open work drops below the limit: it is listed once with its result, then kept in the note's finished-work lines for the day. When more than six finish that way, the rest follow on the next turns instead of waiting behind the ones already listed.
+
 ## 0.239.1 (2026-12-06)
 
 ### Fixes
