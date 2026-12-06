@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.238.2 (2026-12-05)
+
+### Fixes
+
+- Running the plugin's own tests on a machine whose temporary folder is inside your Hermes folder no longer adds test reminders (such as "Call Sam") to your real Pulse, which would later have brought them up to you.
+
 ## 0.238.1 (2026-12-05)
 
 ### Fixes
