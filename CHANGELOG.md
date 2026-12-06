@@ -13,17 +13,17 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.241.1 (2026-12-06)
+
+### Fixes
+
+- Conduit for desktop on its own now gets cards in its chats (tables, checklists, steps and more). `conduit_show` waited for a relay pairing, which Conduit for desktop can't make, so Hermes had no way to show a card. A Conduit signed in to the dashboard that says which cards it draws is enough.
+
 ## 0.241.0 (2026-12-06)
 
 ### Fixes
 
 - Work updates from a bot's workstreams no longer show up as your own messages in its Bot Chat after the chat is compacted. The LCM-X context engine dropped their hidden mark when it carried them into the chat's next part; the plugin now keeps it through every compaction, and on its first start after the update it hides the ones already shown that way again.
-
-## 0.240.1 (2026-12-06)
-
-### Fixes
-
-- Conduit for desktop on its own now gets cards in its chats (tables, checklists, steps and more). `conduit_show` waited for a relay pairing, which Conduit for desktop can't make, so Hermes had no way to show a card. A Conduit signed in to the dashboard that says which cards it draws is enough.
 
 ## 0.240.0 (2026-12-06)
 

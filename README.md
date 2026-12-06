@@ -3603,7 +3603,7 @@ shows cards is connected.
 The tool shows only while a Conduit that says `show-cards` in its exchange's
 `features` has exchanged with the profile in the last six hours, or one that
 says `chat-cards` has exchanged in the last 30 days (boards in a typed chat,
-below). Neither needs a relay pairing (0.240.1+): cards go through the
+below). Neither needs a relay pairing (0.241.1+): cards go through the
 dashboard, so a Conduit signed in to it is enough. Only a `show-cards` phone
 gets a call's cards, from the exchange; subagents can't use it. Limits:
 60 cards an hour, the newest 20 kept.
@@ -3923,7 +3923,7 @@ Plugins as "Conduit boards", off until you turn it on there.
   Without the half, the board goes in the reply as Markdown, as before.
   `conduit_show` is offered only while a Conduit that draws cards has been in
   touch with this host lately, so boards in Desktop need the Conduit app too:
-  the iPhone, or Conduit for desktop on its own (0.240.1+). A Conduit signed
+  the iPhone, or Conduit for desktop on its own (0.241.1+). A Conduit signed
   in to the dashboard is enough: cards go through the dashboard, not the
   relay. A Conduit says which cards it draws in its exchange, and any other
   kind is left out for Hermes to give in its reply.
