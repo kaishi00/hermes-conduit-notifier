@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.239.1 (2026-12-06)
+
+### Fixes
+
+- Pulse no longer asks again about something one bot promised once another bot, or your Bot Chat, has done it. Its checks read only the chats of the bot that made the promise, and a Do it you sent to your main Bot Chat was read as a chat that no longer exists, so the card came back saying it wasn't done.
+
 ## 0.239.0 (2026-12-06)
 
 ### New and improved

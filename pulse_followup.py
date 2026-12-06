@@ -432,7 +432,12 @@ def schedule(pulse_store: store.PulseStore, now: float) -> None:
 
 
 def home_for(home: Path, profile: str) -> Optional[Path]:
-    if not profile:
+    """The Hermes home of ``profile``: "" or the name the apps give the one
+    Pulse runs in (report.own_name, "default" for the root) is ``home``
+    itself, which ``profile_homes`` leaves out. A Do it in the root's Bot
+    Chat names "default": read as gone, its check judged the card's own chat
+    and brought back a card done there (Verizon key, Eric 2026-12-06)."""
+    if not profile or profile == report.own_name(home):
         return Path(home)
     return next((path for name, path in report.profile_homes(home) if name == profile), None)
 
@@ -497,6 +502,21 @@ def do_it_elsewhere(home: Path, cards: Iterable[dict], *, now: float,
                 found[(profile, chat)] = GATEWAY
             elif moved and now - moved > DO_IT_IDLE_S:
                 found[(profile, chat)] = IDLE
+    return found
+
+
+def other_homes(pulse_store: store.PulseStore, home: Path, where: Path) -> list[tuple[str, Path, str]]:
+    """The profiles a check reads for what was said later besides ``where``
+    (the item's own): the one Pulse runs in, then the others the report
+    reads (report.read_homes). A promise from one bot's chat is often kept
+    in another's, a Bot Chat's or the root's (Eric 2026-12-06: Furina minted
+    the key rei promised, and Pulse asked again). Each with its Pulse chat,
+    left out like the item's own (report.their_home_chat)."""
+    found, seen = [], {Path(where).resolve()}
+    for name, path in [(report.own_name(home), Path(home))] + report.read_homes(pulse_store, home):
+        if path.resolve() not in seen:
+            seen.add(path.resolve())
+            found.append((name, path, report.their_home_chat(path)))
     return found
 
 
@@ -581,7 +601,8 @@ def material(pulse_store: store.PulseStore, home: Path, item: dict, *, zone: tzi
     # by later work, or still running in the background.
     try:
         later = evidence.later_section(where, f"{item['text']} {item['evidence']}", after=float(item["valid_from"]),
-                                       exclude=(item["chat_id"], report.their_home_chat(where)), zone=zone)
+                                       exclude=(item["chat_id"], report.their_home_chat(where)), zone=zone,
+                                       others=other_homes(pulse_store, home, where))
     except hermes.HermesUnreadable:
         later = ""
     # The phone's calendar and open reminders: already planned is covered.
@@ -692,7 +713,7 @@ def act(pulse_store: store.PulseStore, card_id: Any, *, now: float,
 
 def act_material(home: Path, card: dict, acted_at: float, *, zone: tzinfo,
                  now: float, chat: Optional[tuple[str, str]] = None,
-                 new_chat: bool = False) -> tuple[str, float, bool, bool]:
+                 new_chat: bool = False, others: Sequence[tuple[str, Path, str]] = ()) -> tuple[str, float, bool, bool]:
     """What an act check reads, when the chat last moved, whether Hermes
     has answered since Do it, and whether other chats said something on the
     same subject since (it may have been done there instead). A report item
@@ -709,7 +730,8 @@ def act_material(home: Path, card: dict, acted_at: float, *, zone: tzinfo,
     one in a profile that's gone falls back to the search by subject, or to
     the card's own chat. ``new_chat``: Do it opened a new chat in place of
     the card's own, found by its subject like one for a card from no chat,
-    the card's own read with the other chats."""
+    the card's own read with the other chats. ``others``: the other
+    profiles whose chats are read with them (``other_homes``)."""
     where = home_for(home, card["profile"])
     if where is None:
         raise ChatUnreadable(f"no profile named {card['profile']!r} any more")
@@ -763,7 +785,7 @@ def act_material(home: Path, card: dict, acted_at: float, *, zone: tzinfo,
     try:
         later = evidence.later_section(where, f"{card['title']} {card['news']}", after=acted_at - 60.0,
                                        exclude=(home_chat, own) if source else (card["chat_id"], home_chat, own),
-                                       zone=zone)
+                                       zone=zone, others=others)
     except hermes.HermesUnreadable:
         later = ""
     if later:
@@ -793,7 +815,8 @@ def check_acts(pulse_store: store.PulseStore, home: Path, llm: Llm, *, zone: tzi
             text, last, answered, elsewhere = act_material(home, card, row["acted_at"], zone=zone, now=now,
                                                            chat=(row.get("chat_profile") or "", row["chat_id"])
                                                            if row.get("chat_id") else None,
-                                                           new_chat=bool(row.get("new_chat")))
+                                                           new_chat=bool(row.get("new_chat")),
+                                                           others=_others_of(pulse_store, home, card))
             # How far Do it got, for what Pulse learns (pulse_prefs): something
             # was sent once the chat answered (or, for a card from no chat,
             # once the chat Do it opened turned up).
@@ -836,6 +859,11 @@ def check_acts(pulse_store: store.PulseStore, home: Path, llm: Llm, *, zone: tzi
         if decide(check_at=now + again if again else None, checks=checks, outcome="" if again else "not done",
                   why=why, stage=sent) and not again:
             back(NOT_DONE)
+
+
+def _others_of(pulse_store: store.PulseStore, home: Path, card: dict) -> list[tuple[str, Path, str]]:
+    where = home_for(home, card["profile"])
+    return other_homes(pulse_store, home, where) if where is not None else []
 
 
 def come_back(pulse_store: store.PulseStore, card: dict, act_row: dict, back: str, *, zone: tzinfo,
@@ -933,7 +961,8 @@ def held_material(pulse_store: store.PulseStore, home: Path, card: dict, *, zone
                         or "None."))
     try:
         later = evidence.later_section(where, f"{card['title']} {card['news']}", after=since,
-                                       exclude=(card["chat_id"], home_chat), zone=zone)
+                                       exclude=(card["chat_id"], home_chat), zone=zone,
+                                       others=other_homes(pulse_store, home, where))
     except hermes.HermesUnreadable:
         later = ""
     if phone is None:
