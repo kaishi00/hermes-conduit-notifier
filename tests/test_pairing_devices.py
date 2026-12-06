@@ -503,3 +503,71 @@ def test_a_hand_pairing_stands_when_its_removed_mark_cannot_be_cleared(home, mon
     state = client.claim_pairing(CODE, RELAY, "box")
     assert state["installation_id"] == IPAD and _read(home / "conduit-push.json")["installation_id"] == IPAD
     assert tried == [IPAD], "the clear is tried, for the device paired (hermes-conduit 2778)"
+
+
+def _refuse_main(home):
+    main = _read(home / "conduit-push.json")
+    client.record_relay_refusal(main, client.RelayRejected(401, "unauthorized"))
+    return main
+
+
+def test_a_main_pairing_the_relay_no_longer_knows_moves_to_the_next_device(home):
+    # The iPhone registered a new relay installation, which retired the one
+    # the main pairing holds: calls move to the next device paired.
+    _write_pairings(home, others=(IPAD, MAC), main_extra={"redact_content": True, "redact_key": "k" * 64})
+    _refuse_main(home)
+    main = _read(home / "conduit-push.json")
+    assert main["installation_id"] == IPAD and main["redact_content"] is True and main["redact_key"] == "k" * 64
+    assert main["main_moved"]["from_installation_id"] == PHONE
+    old = _read(_device_file(home, PHONE))
+    assert old["gateway_id"] == "gw-1" and old["relay_rejected_at"]
+    assert "redact_key" not in old and "main_moved" not in old
+    assert not _device_file(home, IPAD).exists()
+    assert [installation for installation, _state in client.other_devices()] == [PHONE, MAC] or \
+        sorted(installation for installation, _state in client.other_devices()) == sorted([PHONE, MAC])
+    assert [entry["installation_id"] for entry in api.pairing.paired_devices()][0] == IPAD
+
+
+def test_a_refused_device_is_skipped_when_main_moves(home):
+    _write_pairings(home, others=(IPAD, MAC))
+    ipad = _read(_device_file(home, IPAD))
+    _device_file(home, IPAD).write_text(json.dumps({**ipad, "relay_rejected_at": "2026-11-19T00:00:00Z"}))
+    _refuse_main(home)
+    assert _read(home / "conduit-push.json")["installation_id"] == MAC
+
+
+def test_with_no_other_device_the_refused_main_pairing_stays(home):
+    _write_pairings(home, others=())
+    _refuse_main(home)
+    main = _read(home / "conduit-push.json")
+    assert main["installation_id"] == PHONE and main["relay_rejected_at"]
+
+
+def test_a_refused_other_device_moves_nothing(home):
+    _write_pairings(home)
+    with client.for_device(IPAD):
+        client.record_relay_refusal(client.load_state(), client.RelayRejected(401, "unauthorized"))
+    assert _read(home / "conduit-push.json")["installation_id"] == PHONE
+    assert _read(_device_file(home, IPAD))["relay_rejected_at"]
+
+
+def test_a_refusal_of_a_pairing_replaced_meanwhile_moves_nothing(home):
+    _write_pairings(home)
+    stale = _pairing(PHONE, "gw-old")
+    client.record_relay_refusal(stale, client.RelayRejected(401, "unauthorized"))
+    assert _read(home / "conduit-push.json")["gateway_id"] == "gw-1"
+
+
+def test_a_401_from_in_front_of_the_relay_moves_nothing(home):
+    _write_pairings(home)
+    main = _read(home / "conduit-push.json")
+    client.record_relay_refusal(main, client.RelayRejected(401, "", from_relay=False))
+    assert _read(home / "conduit-push.json")["installation_id"] == PHONE
+
+
+def test_ring_calls_here_after_a_move_leaves_no_move_note_behind(home, revoked):
+    _write_pairings(home)
+    _refuse_main(home)
+    api.pairing.make_main_device({"installation_id": PHONE})
+    assert _read(home / "conduit-push.json")["installation_id"] == PHONE
+    assert "main_moved" not in _read(_device_file(home, IPAD))

@@ -1625,8 +1625,69 @@ def record_relay_refusal(sent_with: dict[str, Any], error: RelayRejected) -> Non
     # about the pairing.
     if error.status == 401 and error.from_relay:
         _mark_relay_rejected(sent_with, True, replaces="relay_blocked_at")
+        try:
+            move_main_off_refused(sent_with)
+        except (OSError, ValueError) as move_error:
+            logger.warning("Conduit could not move calls off a pairing the relay refused: %s", move_error)
     elif error.edge_blocked:
         _mark_relay_rejected(sent_with, True, field="relay_blocked_at", replaces="relay_rejected_at")
+
+
+# The profile's privacy choice: it stays with the main pairing whichever
+# device holds it (dashboard/api/pairing.py make_main_device).
+_PROFILE_PRIVACY = ("redact_content", "redact_key")
+
+
+def move_main_off_refused(sent_with: dict[str, Any]) -> dict[str, Any] | None:
+    """The relay answered the main pairing 401: it no longer knows that
+    gateway (the iPhone registered a new installation, which retires the old
+    one, or it removed this host). Calls, Lock Screen progress and the phone's
+    tools move to the first device paired after it that the relay hasn't
+    refused, as Ring calls here would; the refused pairing stays among the
+    others, marked, so Conduit lists it to remove or pair again and a relay
+    restored from a backup still reaches it. Returns the new main pairing, or
+    None when ``sent_with`` isn't the main pairing (any more) or no other
+    device can take it."""
+    main_path = main_state_path()
+    with state_file_lock(main_path):
+        main = _read_pairing(main_path)
+        if not main or any(main.get(name) != sent_with.get(name)
+                           for name in ("credential", "installation_id", "gateway_id")):
+            return None
+        old_key = installation_key(main.get("installation_id"))
+        if old_key is None:
+            return None
+        for key, _listed in other_devices(main):
+            other_path = device_state_path(key)
+            old_path = device_state_path(old_key)
+            with state_file_lock(other_path), state_file_lock(old_path):
+                other = _read_pairing(other_path)
+                if (not other or installation_key(other.get("installation_id")) != key
+                        or other.get("relay_rejected_at") or other.get("relay_blocked_at")):
+                    continue
+                now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                privacy = {name: main[name] for name in _PROFILE_PRIVACY if main.get(name)}
+                demoted = {name: value for name, value in main.items()
+                           if name not in _PROFILE_PRIVACY and name != "main_moved"}
+                demoted.setdefault("relay_rejected_at", now)
+                promoted = {name: value for name, value in other.items() if name not in _PROFILE_PRIVACY}
+                promoted.update(privacy)
+                # What `status` says about the move: when, and from which device.
+                promoted["main_moved"] = {"at": now, "from_installation_id": old_key,
+                                          "from_device_name": main.get("device_name")}
+                _write_state(demoted, old_path)
+                _write_state(promoted, main_path)
+                other_path.unlink(missing_ok=True)
+            logger.warning("Conduit calls now ring %s: the relay no longer knows the main pairing (%s), "
+                           "so it moved to the next paired device",
+                           _device_label(promoted, key), _device_label(main, old_key))
+            return promoted
+    return None
+
+
+def _device_label(state: dict[str, Any], key: str) -> str:
+    name = state.get("device_name")
+    return f"{name} ({key[:8]})" if isinstance(name, str) and name else f"device {key[:8]}"
 
 
 def record_relay_accepted(sent_with: dict[str, Any]) -> None:

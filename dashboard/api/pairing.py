@@ -930,7 +930,9 @@ def make_main_device(body: Any, path: Any = None) -> Dict[str, Any]:
                     raise core.TokenError(404, "This Hermes profile isn't paired with that device")
                 # The profile's privacy choice stays with the main pairing.
                 privacy = {field: main[field] for field in ("redact_content", "redact_key") if main.get(field)}
-                demoted = {name: value for name, value in main.items() if name not in privacy}
+                # A move off a refused pairing (client.move_main_off_refused)
+                # is told about while that device holds the main pairing only.
+                demoted = {name: value for name, value in main.items() if name not in privacy and name != "main_moved"}
                 promoted = {**{name: value for name, value in other.items()
                                if name not in ("redact_content", "redact_key")}, **privacy}
                 _save_pairing_state(old_path, demoted)

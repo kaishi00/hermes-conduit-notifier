@@ -288,6 +288,13 @@ def dispatch(args: argparse.Namespace) -> int:
                   f"with an empty 403 since {_printable(state['relay_blocked_at'])}, so notifications, calls and "
                   "Lock Screen progress aren't arriving. Pairing again won't help: it meets the same block. "
                   f"To get it lifted, {_block_operator(relay_url)}.")
+        moved = state.get("main_moved")
+        if isinstance(moved, dict):
+            # client.move_main_off_refused: the relay refused the device calls rang.
+            was = moved.get("from_device_name") or f"device {str(moved.get('from_installation_id') or '')[:8]}"
+            print(f"Calls moved to {_printable(str(state.get('device_name') or str(state.get('installation_id'))[:8]))} "
+                  f"on {_printable(str(moved.get('at') or 'an unknown date'))}: the relay no longer knew "
+                  f"{_printable(str(was))}. To pick another, use Ring calls here in Conduit's Settings > Notifications.")
         others = other_devices(state)
         if others:
             # hermes-conduit#2758: every device gets the notifications; calls
