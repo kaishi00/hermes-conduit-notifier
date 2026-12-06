@@ -144,6 +144,17 @@ def test_a_sealed_call_request_carries_its_call_inside():
     assert inner["call"]["session_ids"] == ["rt-1", "st-1"]
 
 
+def test_a_test_call_keeps_ring_watch_false_outside_the_envelope():
+    keys = _keys()
+    event = {"event_id": "call:0123456789abcdef01234567", "type": "call.requested", "ring_watch": False,
+             "call": {"id": "0123456789abcdef01234567", "kind": "done", "session_ids": ["conduit-test-call"]}}
+    sealed = e2e.seal_event(event, keys, installation_id=INSTALLATION, gateway_id=GATEWAY, now=1_760_000_000)
+    assert sealed["ring_watch"] is False
+    assert e2e.content_free(event, keys)["ring_watch"] is False
+    assert "ring_watch" not in e2e.content_free({**event, "ring_watch": True}, keys)
+    assert "ring_watch" not in e2e.content_free({**event, "type": "response.ready"}, keys)
+
+
 ROOM = {"link": "Lk3x9QwZ2b1c", "id": "conduit-0123abcd", "name": "Zoo trip", "from": "Furina"}
 
 

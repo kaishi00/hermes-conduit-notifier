@@ -404,7 +404,8 @@ def _copy_routing(event: dict[str, Any], outgoing: dict[str, Any]) -> None:
     """The fields the relay routes on, which stay outside the envelope: the
     plugin's version and capabilities, for phone.changes how to wake the
     phone (``mode``: alert or background), and for a reply how much its push
-    may interrupt (``level``)."""
+    may interrupt (``level``), and for a call that must not ring the Watch
+    (a test call) ``ring_watch: false``."""
     for field in ("plugin_version", "plugin_capabilities"):
         if field in event:
             outgoing[field] = event[field]
@@ -412,6 +413,8 @@ def _copy_routing(event: dict[str, Any], outgoing: dict[str, Any]) -> None:
         outgoing["mode"] = event["mode"]
     if event.get("type") == "response.ready" and event.get("level") in _PUSH_LEVELS:
         outgoing["level"] = event["level"]
+    if event.get("type") == "call.requested" and event.get("ring_watch") is False:
+        outgoing["ring_watch"] = False
 
 
 def open_event(outgoing: dict[str, Any], keys: Keys, *, installation_id: str, gateway_id: str) -> dict[str, Any]:

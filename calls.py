@@ -995,9 +995,14 @@ def test_call(*, profile: str) -> dict[str, Any]:
             if getattr(error, "ring_refused", ""):
                 result["ring_refused"] = error.ring_refused
             return result
+        if not status and client.load_state() is None:
+            # Unpaired while the test was on its way: what an unpaired start says.
+            return {"outcome": "computer" if _ring_computer_only(event, "a test call, no iPhone is paired") else "nowhere"}
         # Transport, a relay that failed, or a refusal a retry can't fix (the
-        # daily call ceiling): said as it is, the user tries again later.
-        return {"outcome": "relay_failed", "device": device, "detail": str(error)[:300]}
+        # daily call ceiling): said as it is, the user tries again later. The
+        # error's kind only, never its text, which can name the relay's host.
+        return {"outcome": "relay_failed", "device": device,
+                "detail": (detail if status else type(error).__name__)[:120] or f"status {status}"}
     device = _main_device()
     answer = answer if isinstance(answer, dict) else {}
     logger.info("Conduit test call: %s", call_delivery(answer))
@@ -1026,6 +1031,8 @@ def test_call_summary(result: dict[str, Any]) -> str:
                           "install Conduit from TestFlight or the App Store",
         "Unregistered": "Apple says Conduit is no longer installed there",
         "DeviceTokenNotForTopic": "Apple says its call token belongs to another app",
+        "no_call": "the call didn't fit in a ring, so the relay sent a notification",
+        "apns_unreachable": "the relay couldn't reach Apple to ring it",
     }.get(why, f"Apple refused the ring ({why})" if why else "")
     outcome = result.get("outcome")
     if outcome == "rang":

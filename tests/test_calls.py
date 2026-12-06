@@ -2267,7 +2267,15 @@ def test_a_test_call_blocked_in_front_of_the_relay_says_blocked(home, fake):
 def test_a_test_call_with_the_relay_down_says_so(home, fake):
     fake.failures = [OSError("connection refused")]
     result = calls.test_call(profile="default")
-    assert result["outcome"] == "relay_failed" and "connection refused" in result["detail"]
+    assert result == {"outcome": "relay_failed", "device": result["device"], "detail": "OSError"}
+
+
+def test_a_test_call_unpaired_on_its_way_says_no_iphone_is_paired(home, fake, monkeypatch):
+    def unpaired(event):
+        fake.state = None
+        raise RuntimeError("This Hermes profile is not paired with Conduit.")
+    monkeypatch.setattr(calls, "_send_moving", unpaired)
+    assert calls.test_call(profile="default") == {"outcome": "nowhere"}
 
 
 def test_a_test_call_with_no_iphone_rings_a_computer_or_nowhere(home, fake):
@@ -2282,6 +2290,8 @@ def test_a_test_call_with_no_iphone_rings_a_computer_or_nowhere(home, fake):
     ({"outcome": "rang", "device": {"name": "Ul'dah"}}, "Rang Ul'dah."),
     ({"outcome": "not_rung", "device": {"name": "Gridania"}, "ring_refused": "BadDeviceToken"}, "development (Xcode) build"),
     ({"outcome": "not_rung", "device": {}, "ring_refused": "no_ring_token"}, "Ring like a phone call is off"),
+    ({"outcome": "not_rung", "device": {}, "ring_refused": "no_call"}, "didn't fit in a ring"),
+    ({"outcome": "not_rung", "device": {}, "ring_refused": "apns_unreachable"}, "couldn't reach Apple"),
     ({"outcome": "refused", "computer": True}, "A computer running Conduit rang instead."),
     ({"outcome": "nowhere"}, "no iPhone is paired"),
 ])
