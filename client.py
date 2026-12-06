@@ -1031,7 +1031,8 @@ class RelayRejected(RuntimeError):
     no JSON error body: the relay always sends one, so something in front of
     it (a firewall, a rate limiter, a reverse proxy) answered instead."""
 
-    def __init__(self, status: int, detail: str, *, from_relay: bool = True) -> None:
+    def __init__(self, status: int, detail: str, *, from_relay: bool = True,
+                 reason: str = "", ring_refused: str = "") -> None:
         # Safe to log verbatim: one printable line of 200 characters at most,
         # whatever the relay sent.
         detail = " ".join("".join(ch if ch.isprintable() else " " for ch in str(detail)).split())[:200]
@@ -1041,12 +1042,23 @@ class RelayRejected(RuntimeError):
         self.status = status
         self.detail = detail
         self.from_relay = from_relay
+        # Apple's reason when the relay took the event and Apple refused it
+        # (apns_rejected), and why a call didn't ring before that (the
+        # relay's `ring_refused`): what Settings' test call reports.
+        self.reason = _relay_word(reason)
+        self.ring_refused = _relay_word(ring_refused)
 
     @property
     def edge_blocked(self) -> bool:
         """A bare 403 from in front of the relay: this host's address is
         blocked there. Pairing again can't help, it meets the same block."""
         return self.status == 403 and not self.from_relay
+
+
+def _relay_word(value: Any) -> str:
+    """One identifier-like word the relay sent (Apple's reasons are words such
+    as BadDeviceToken), else ""."""
+    return value[:80] if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", value) else ""
 
 
 def request_json(
@@ -1135,7 +1147,9 @@ def _request(
             # Only the relay's own refusal tells its time, not whatever is in front of it.
             _note_relay_clock(url, error.headers)
         detail = (body.get("error") if isinstance(body, dict) else None) or "request_rejected"
-        raise RelayRejected(error.code, detail, from_relay=from_relay) from error
+        extra = body if from_relay and isinstance(body, dict) else {}
+        raise RelayRejected(error.code, detail, from_relay=from_relay,
+                            reason=extra.get("reason") or "", ring_refused=extra.get("ring_refused") or "") from error
 
 
 # How far this host's clock runs ahead of each relay's (seconds, negative

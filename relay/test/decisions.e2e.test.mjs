@@ -806,7 +806,8 @@ test('a phone with a PushKit token gets a call as a VoIP push and can stop ringi
     assert.equal((await register('9'.repeat(64))).json.installation.voip, true);
     assert.deepEqual(await send('call:000000000000000000000011'), { status: 202, json: { accepted: true, delivered: true, rang: true, watch: false } });
     assert.equal((await register(null)).json.installation.voip, false, 'null stops it ringing');
-    assert.deepEqual(await send('call:000000000000000000000012'), { status: 202, json: { accepted: true, delivered: true } });
+    assert.deepEqual(await send('call:000000000000000000000012'), { status: 202, json: { accepted: true, delivered: true, ring_refused: 'no_ring_token' } },
+      'the answer says why it didn\'t ring');
     const meta = await api(base, '/v1/meta', { credential: device });
     assert.ok(meta.json.capabilities.includes('voip-calls'));
   } finally {
@@ -842,7 +843,8 @@ for (const [failure, forgotten] of [['BadDeviceToken', true], ['Unregistered', t
         credential: `${created.installation.id}.${claim.gatewayId}.${claim.gatewaySecret}`,
         body: { type: 'call.requested', event_id: 'call:000000000000000000000021', session_id: 'st-1', call: { id: '000000000000000000000021', kind: 'failed', session_ids: ['st-1'] } },
       });
-      assert.deepEqual(response, { status: 202, json: { accepted: true, delivered: true } });
+      assert.deepEqual(response, { status: 202, json: { accepted: true, delivered: true, ring_refused: failure === 'throw' ? 'apns_unreachable' : failure } },
+        'the answer names why the ring failed');
       const current = await api(base, `/v1/installations/${created.installation.id}`, { method: 'PUT', credential: `${created.installation.id}.${created.deviceSecret}`, body: {} });
       assert.equal(current.json.installation.voip, !forgotten);
       assert.equal(current.json.installation.active, true, 'the phone itself stays registered');
@@ -855,6 +857,56 @@ for (const [failure, forgotten] of [['BadDeviceToken', true], ['Unregistered', t
     assert.equal(sent[0].notification.payload.aps.category, 'HERMES_CALL');
   });
 }
+
+test('a call that says not to ring the Watch (a test call) rings the phone alone, sealed or not', async () => {
+  const aPort = await closedPort();
+  const isolatedPath = join(dir, 'relay-data-no-watch-ring.json');
+  const capturePath = join(dir, `capture-no-watch-ring-${Date.now()}.jsonl`);
+  const fixture = new RelayStore(isolatedPath);
+  const created = fixture.createInstallation({ bundleId: 'com.milim.relay', deviceToken: 'd'.repeat(64), voipToken: '9'.repeat(64), watchVoipToken: '7'.repeat(64), environment: 'production' });
+  const pairing = fixture.createPairing(created.installation.id);
+  const claim = fixture.claimPairing(pairing.code, 'no watch ring');
+  const child = await startRelay(aPort, 'accept', isolatedPath, { APNS_CAPTURE_PATH: capturePath });
+  children.push(child);
+  const base = `http://127.0.0.1:${aPort}`;
+  try {
+    const response = await api(base, '/v1/events', {
+      method: 'POST',
+      credential: `${created.installation.id}.${claim.gatewayId}.${claim.gatewaySecret}`,
+      body: { type: 'call.requested', event_id: 'call:000000000000000000000041', session_id: 'conduit-test-call', ring_watch: false,
+        call: { id: '000000000000000000000041', kind: 'done', session_ids: ['conduit-test-call'] } },
+    });
+    assert.deepEqual(response, { status: 202, json: { accepted: true, delivered: true, rang: true, watch: false } });
+  } finally {
+    await stopRelay(child);
+  }
+  const sent = readFileSync(capturePath, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(sent.length, 1, 'no Watch push');
+  assert.equal(sent[0].deviceToken, '9'.repeat(64));
+  assert.equal(sent[0].notification.payload.conduit.ring, undefined, 'no shared ring to settle');
+});
+
+test('a call neither the ring nor the notification reached says why it didn\'t ring', async () => {
+  const aPort = await closedPort();
+  const isolatedPath = join(dir, 'relay-data-ring-refused-502.json');
+  const fixture = new RelayStore(isolatedPath);
+  const created = fixture.createInstallation({ bundleId: 'com.milim.relay', deviceToken: 'd'.repeat(64), voipToken: '8'.repeat(64), environment: 'production' });
+  const pairing = fixture.createPairing(created.installation.id);
+  const claim = fixture.claimPairing(pairing.code, 'ring refused 502');
+  const child = await startRelay(aPort, 'accept', isolatedPath, { APNS_VOIP_FAILURE: 'BadDeviceToken', APNS_FAIL_FIRST: '2' });
+  children.push(child);
+  const base = `http://127.0.0.1:${aPort}`;
+  try {
+    const response = await api(base, '/v1/events', {
+      method: 'POST',
+      credential: `${created.installation.id}.${claim.gatewayId}.${claim.gatewaySecret}`,
+      body: { type: 'call.requested', event_id: 'call:000000000000000000000051', session_id: 'st-1', call: { id: '000000000000000000000051', kind: 'done', session_ids: ['st-1'] } },
+    });
+    assert.deepEqual(response, { status: 502, json: { error: 'apns_unreachable', ring_refused: 'BadDeviceToken' } });
+  } finally {
+    await stopRelay(child);
+  }
+});
 
 test('a paired Watch rings too, and whichever device answers stops the other', async () => {
   const aPort = await closedPort();

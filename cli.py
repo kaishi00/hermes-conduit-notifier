@@ -34,6 +34,7 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Send an encrypted test push with a broken ciphertext; the phone must show only generic text",
     )
+    commands.add_parser("test-call", help="Ring the device calls ring now, at once, and say where it went or where it stopped")
     commands.add_parser("unpair", help="Revoke this profile's relay credentials, on every device it notifies")
     redact = commands.add_parser(
         "redact",
@@ -327,6 +328,11 @@ def dispatch(args: argparse.Namespace) -> int:
             print("End-to-end encryption: off (open Conduit > Settings > Notifications to turn it on)")
         print(f"State: {state_path()}")
         return 0
+    if action == "test-call":
+        from . import calls
+        result = calls.test_call(profile=_profile_name())
+        print(calls.test_call_summary(result))
+        return 0 if result.get("outcome") in ("rang", "computer") else 1
     if action == "test":
         event = push_event(
             "response.ready",

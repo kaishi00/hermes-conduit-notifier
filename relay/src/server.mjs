@@ -1329,17 +1329,23 @@ function settlePushFor(ring, { topic, nowSeconds = Math.floor(Date.now() / 1000)
   };
 }
 
-// True when the call rang on the phone (APNs took the VoIP push). A paired
-// Watch with its own PushKit token rings too, with the same ring; whether it
-// did never changes how the phone's call goes, nor holds up the answer.
+// Whether the call rang on the phone (APNs took the VoIP push): `{ rang:
+// true }`, else `{ rang: false, refused }` with why it didn't: Apple's reason
+// (BadDeviceToken for a development build's token), `no_ring_token` when the
+// phone gave no PushKit token, `no_call` when the push couldn't carry the
+// call, `apns_unreachable`. A paired Watch with its own PushKit token rings
+// too, with the same ring, unless the call says not to (`ringWatch`); whether
+// it did never changes how the phone's call goes, nor holds up the answer.
 async function ring(installation, event, gateway) {
-  const created = installation.watchVoipToken ? rings.create(installation.id) : undefined;
+  if (!installation.voipToken) return { rang: false, refused: 'no_ring_token' };
+  const created = installation.watchVoipToken && event.ringWatch !== false ? rings.create(installation.id) : undefined;
   // Where either device settles it: the Watch has no relay address of its own.
   const shared = created && { ...created, url: `${config.publicUrl}/v1/rings/${created.id}/settled` };
   const push = callPushFor(event, installation.preferences, gateway, { topic: config.topic, ring: shared });
-  if (!push || !await sendVoip(installation, push, 'phone')) {
+  const sent = push ? await sendVoipResult(installation, push, 'phone') : { ok: false, reason: 'no_call' };
+  if (!sent.ok) {
     if (created) rings.forget(created.id);
-    return false;
+    return { rang: false, refused: sent.reason };
   }
   if (shared) {
     // A refusal logs its own warning; a push Apple took is logged too, so
@@ -1350,7 +1356,7 @@ async function ring(installation, event, gateway) {
       console.error(JSON.stringify({ level: 'error', message: 'watch voip send failed', device: 'watch', error: error instanceof Error ? error.message : String(error) }));
     });
   }
-  return true;
+  return { rang: true };
 }
 
 // An accepted event that isn't a clarify decision, sent to the phone. Every
@@ -1371,10 +1377,16 @@ async function deliverEvent(response, installation, event, gateway) {
   // it ringing sends the usual notification below instead.
   // `watch`: the paired Watch is rung too (read before its push can clear
   // a refused token). Hosts log where a call rang.
-  const watch = Boolean(installation.watchVoipToken);
-  if (event.type === 'call.requested' && installation.voipToken && await ring(installation, event, gateway)) {
-    return sendJson(response, 202, { accepted: true, delivered: true, rang: true, watch });
+  const watch = Boolean(installation.watchVoipToken) && event.ringWatch !== false;
+  // Why a call didn't ring, in the answer (the plugin's log, Settings' test
+  // call): the notification that goes instead says nothing of it.
+  let ringRefused;
+  if (event.type === 'call.requested') {
+    const rang = await ring(installation, event, gateway);
+    if (rang.rang) return sendJson(response, 202, { accepted: true, delivered: true, rang: true, watch });
+    ringRefused = rang.refused;
   }
+  const refusedField = ringRefused ? { ring_refused: ringRefused } : {};
   const notification = notificationFor(event, installation.preferences, gateway);
   let result;
   // The token this push went to: the device can register a new one meanwhile.
@@ -1386,29 +1398,35 @@ async function deliverEvent(response, installation, event, gateway) {
     // reported upstream, never left to surface as a 500. There is no
     // parked decision on this path, so there is nothing to flip.
     console.error(JSON.stringify({ level: 'error', message: 'apns send threw', error: error instanceof Error ? error.message : String(error) }));
-    return sendJson(response, 502, { error: 'apns_unreachable' });
+    return sendJson(response, 502, { error: 'apns_unreachable', ...refusedField });
   }
   if (result.status === 410 || result.reason === 'BadDeviceToken' || result.reason === 'Unregistered') deactivateInstallationForToken(installation, sentToken);
-  if (!result.ok) return sendJson(response, 502, { error: 'apns_rejected', reason: result.reason, status: result.status });
-  return sendJson(response, 202, { accepted: true, delivered: true });
+  if (!result.ok) return sendJson(response, 502, { error: 'apns_rejected', reason: result.reason, status: result.status, ...refusedField });
+  return sendJson(response, 202, { accepted: true, delivered: true, ...refusedField });
 }
 
 // True when APNs took a VoIP push for the phone's or the Watch's PushKit
 // token. A refused token is forgotten; any other failure leaves it for the
 // next call.
 async function sendVoip(installation, push, device) {
+  return (await sendVoipResult(installation, push, device)).ok;
+}
+
+// sendVoip's outcome with why it failed: `{ ok, reason }`, reason being
+// Apple's, `no_ring_token` or `apns_unreachable`.
+async function sendVoipResult(installation, push, device) {
   const field = device === 'watch' ? 'watchVoipToken' : 'voipToken';
   // The token this push went to: the device can register a new one meanwhile.
   const token = installation[field];
-  if (!token) return false;
+  if (!token) return { ok: false, reason: 'no_ring_token' };
   let result;
   try {
     result = await apnsSend(token, push);
   } catch (error) {
     console.error(JSON.stringify({ level: 'error', message: 'apns voip send threw', device, error: error instanceof Error ? error.message : String(error) }));
-    return false;
+    return { ok: false, reason: 'apns_unreachable' };
   }
-  if (result.ok) return true;
+  if (result.ok) return { ok: true };
   console.warn(JSON.stringify({ level: 'warn', message: 'apns voip send refused', device, status: result.status, reason: result.reason }));
   if (result.reason === 'DeviceTokenNotForTopic') {
     // Every phone would lose its token this way if the `.voip` topic were
@@ -1432,7 +1450,7 @@ async function sendVoip(installation, push, device) {
       console.error(JSON.stringify({ level: 'error', message: 'voip token clear failed', device, error: error instanceof Error ? error.message : String(error) }));
     }
   }
-  return false;
+  return { ok: false, reason: typeof result.reason === 'string' && result.reason ? result.reason : `status_${result.status}` };
 }
 
 // A location request as a location push (Apple's Location Push Service
@@ -1672,6 +1690,9 @@ function validateEvent(body) {
   // How much a reply may interrupt (PUSH_LEVELS), readable beside any
   // envelope too.
   const level = body.type === 'response.ready' ? validatePushLevel(body.level) : undefined;
+  // A call the Apple Watch isn't rung for (Settings' test call), readable
+  // beside any envelope.
+  const ringWatch = body.type === 'call.requested' && body.ring_watch === false ? false : undefined;
   if (body.e2e !== undefined && body.e2e !== null) {
     // An encrypted event carries no readable content: any plaintext content
     // fields beside the envelope are ignored, never forwarded.
@@ -1684,6 +1705,7 @@ function validateEvent(body) {
       e2e,
       ...(mode ? { mode } : {}),
       ...(level ? { level } : {}),
+      ...(ringWatch === false ? { ringWatch } : {}),
       // The clarify request id the relay parks must be the one the
       // ciphertext is bound to (the envelope's `req`).
       clarify: body.type === 'input.needed' && e2e.req
@@ -1720,6 +1742,7 @@ function validateEvent(body) {
       : ROOM_REPLY_TYPES.has(body.type) ? validateReplyRoom(body.room) : undefined,
     ...(mode ? { mode } : {}),
     ...(level ? { level } : {}),
+    ...(ringWatch === false ? { ringWatch } : {}),
     // A sealed event folds its slot into the envelope's thread token instead.
     ...(COMPLETION_TYPES.has(body.type) && typeof body.slot === 'string' && SLOT_PATTERN.test(body.slot)
       ? { slot: body.slot } : {}),

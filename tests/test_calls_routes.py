@@ -651,3 +651,30 @@ def test_approve_on_an_approvals_notification_waits_for_hermes_to_take_it(paired
 def test_a_malformed_notification_answer_is_refused_by_the_route(paired, body):
     response = _http().post(f"{BASE}/waiting/approval", json=body)
     assert response.status_code == 400
+
+
+def test_a_test_call_goes_through_the_plugins_own_calls(home, monkeypatch):
+    # The route loads the plugin's calls.py as part of its package (no
+    # stand-in): unpaired, with no computer asking, it says nothing rang.
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    response = _http().post(f"{BASE}/calls/test")
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {"ok": True, "test": {"outcome": "nowhere"}}
+
+
+def test_a_test_call_answers_what_the_plugin_said(home, monkeypatch):
+    seen = {}
+
+    class Calls:
+        @staticmethod
+        def test_call(*, profile):
+            seen["profile"] = profile
+            return {"outcome": "rang", "device": {"name": "Ul'dah"}, "watch": False}
+
+    client = types.SimpleNamespace(__package__="fake_conduit_pkg")
+    monkeypatch.setattr(api.self_update, "_plugin_client", lambda: client)
+    monkeypatch.setitem(sys.modules, "fake_conduit_pkg.calls", Calls)
+    response = _http().post(f"{BASE}/calls/test?profile=furina")
+    assert response.json() == {"ok": True, "test": {"outcome": "rang", "device": {"name": "Ul'dah"}, "watch": False}}
+    assert seen == {"profile": "furina"}
