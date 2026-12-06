@@ -662,6 +662,40 @@ def test_a_new_key_or_a_wipe_forgets_sharing_with_the_others(home):
     assert tool.available() is False
 
 
+def test_the_availability_check_never_reads_the_readings(home, monkeypatch):
+    """Hermes runs the check on every agent build and gives it 10 s; a store
+    with years of history made overview() outlast that, stalling the build."""
+    store, phone = _work_shares(home)
+
+    def no_overview(self, only=None):
+        raise AssertionError("available() must not aggregate the readings")
+
+    def answers():
+        with monkeypatch.context() as patched:
+            patched.setattr(health.HealthStore, "overview", no_overview)
+            return tool.available()
+
+    def expected():
+        return bool(tool._store().overview()["devices"])
+
+    assert answers() is expected() is True
+    store.ingest(phone.seal(_batch(batch_id="batch-0002", other_profiles=False)))
+    assert answers() is expected() is False  # stops sharing with the others
+    store.ingest(phone.seal(_batch(batch_id="batch-0003", other_profiles=True)))
+    assert answers() is expected() is True
+    store.wipe(DEVICE)
+    assert answers() is expected() is False
+
+
+def test_has_synced_device_needs_a_sync_not_a_key(store):
+    assert store.has_synced_device() is False
+    phone = Phone()
+    phone.accept(store.register_key(phone.key_request()))
+    assert store.has_synced_device() is False
+    store.ingest(phone.seal(_batch()))
+    assert store.has_synced_device() is True
+
+
 def test_other_profiles_must_be_true_or_false(store, phone):
     with pytest.raises(health.HealthError) as error:
         store.ingest(phone.seal(_batch(other_profiles="yes")))

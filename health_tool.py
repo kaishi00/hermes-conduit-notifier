@@ -130,7 +130,7 @@ def _store() -> HealthStore:
 def available() -> bool:
     """Shown to the model only once a Conduit has synced health data here."""
     try:
-        return bool(_store().overview()["devices"])
+        return _store().has_synced_device()
     except Exception:  # noqa: BLE001
         return False
 
