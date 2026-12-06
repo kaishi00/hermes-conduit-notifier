@@ -3365,7 +3365,7 @@ falls back to a push, and answers where it went: `rang` (and which device),
 `blocked`, `relay_failed`, `computer` (no iPhone; a computer asking for rings
 rang) or `nowhere`. The Apple Watch isn't rung. Answered, Conduit says calls
 work and hangs up; the call names the chat `conduit-test-call`, which no
-chat has. `hermes conduit_push test-call` rings the same way from a terminal
+chat has. `hermes conduit-push test-call` rings the same way from a terminal
 and prints where it went.
 
 ### Hermes asks to call (plugin 0.14+)
