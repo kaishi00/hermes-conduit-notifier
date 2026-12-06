@@ -6306,7 +6306,14 @@ is removed on its own. Every notification goes to
 each device; a question resolves on the first device that answers, and the
 others are released, so a late answer there is refused. Calls, Lock Screen
 progress and the phone's tools (calendar, reminders, location) stay with the
-main device: the one paired first, or the one picked since. Without `also`
+main device: the one paired first, or the one picked since. When the relay
+answers the main device's pairing 401 (it no longer knows it: that iPhone
+registered again, which retires its old installation, or it removed this
+host), the main pairing moves to the next device the relay hasn't refused, a
+call that was refused goes there at once, and `status` says calls moved; the
+refused pairing stays among the others, marked, for Conduit to list. A call
+no pairing can take rings Conduit on a computer that's asking for rings, as
+with no iPhone paired. Without `also`
 (an older Conduit, `hermes conduit-push pair`) the claim moves the main
 pairing as before, and the other devices keep theirs.
 

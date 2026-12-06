@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.238.3 (2026-12-06)
+
+### Fixes
+
+- Calls from Hermes rang no device once the iPhone they rang registered with the push relay again (after a reinstall or turning notifications off and on): the relay no longer knew that pairing, and calls and Lock Screen progress kept going to it. Calls now move to your next paired device, the refused call rings there at once, and a computer running Conduit rings when no phone can.
+
 ## 0.238.2 (2026-12-05)
 
 ### Fixes
