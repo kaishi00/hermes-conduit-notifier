@@ -3911,8 +3911,12 @@ Plugins as "Conduit boards", off until you turn it on there.
   cards as usual, so Conduit draws them when it opens the chat (and hides the
   line). Hermes also hears the one-line drawing rule on a Desktop turn then.
   Without the half, the board goes in the reply as Markdown, as before.
-  `conduit_show` is offered only while a Conduit paired with this host has
-  been in touch lately, so boards in Desktop need the Conduit app too.
+  `conduit_show` is offered only while a Conduit that draws cards has been in
+  touch with this host lately, so boards in Desktop need the Conduit app too:
+  the iPhone, or Conduit for desktop on its own (0.240.1+). A Conduit signed
+  in to the dashboard is enough: cards go through the dashboard, not the
+  relay. A Conduit says which cards it draws in its exchange, and any other
+  kind is left out for Hermes to give in its reply.
 - **The line in Conduit (plugin 0.196+).** In a chat in Conduit the board
   is drawn from the tool call, so it never needed the line. A Conduit that
   says `placed-boards` in its exchange draws the board where the reply
