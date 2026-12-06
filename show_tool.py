@@ -342,6 +342,16 @@ def available() -> bool:
         return False
 
 
+def call_screen() -> bool:
+    """Whether a Conduit that shows cards on a call's screen has exchanged
+    with this profile recently. One that only draws cards in chats (Conduit
+    for desktop) has no call screen, so a call's turn isn't told of one."""
+    try:
+        return _store().can_show()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def handle(args: Any, *, session_id: Any = None, is_child: Callable[[Any], bool] = lambda _: False,
            is_room: Callable[[Any], bool] = lambda _: False,
            room_board: Callable[[Any, dict[str, Any]], bool] = lambda *_: False,
