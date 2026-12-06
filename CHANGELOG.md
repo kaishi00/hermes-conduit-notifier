@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.239.0 (2026-12-06)
+
+### New and improved
+
+- Try a test call in Conduit's Settings rings the device calls go to right away, with no chat and no model, and says where it went: the iPhone it rang, or where it stopped (the relay no longer knows the pairing, Apple refused the ring, a development build's push token, notifications of that kind turned off, nothing paired). `hermes conduit_push test-call` does the same from a terminal.
+
 ## 0.238.4 (2026-12-06)
 
 ### Fixes

@@ -384,6 +384,9 @@ def redact_event(event: dict[str, Any]) -> dict[str, Any]:
     if event.get("type") == "response.ready" and event.get("level") in PUSH_LEVELS:
         # How much a Pulse push may interrupt: routing, not content.
         redacted["level"] = event["level"]
+    if event.get("type") == "call.requested" and event.get("ring_watch") is False:
+        # A call that mustn't ring the Watch (a test call): routing, not content.
+        redacted["ring_watch"] = False
     label = event.get("title_label")
     if isinstance(label, str) and _TITLE_LABEL.match(label):
         # Which title the phone writes: not content, so it stays.

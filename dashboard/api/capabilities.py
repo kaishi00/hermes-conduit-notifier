@@ -436,6 +436,9 @@ ROUTE_CAPABILITIES = (
     # GET /calls/rings: the calls that just went out, so Conduit on a
     # computer rings for them beside the iPhone (Calls from Hermes).
     "call-rings",
+    # POST /calls/test: Settings' Try a test call rings the device calls ring
+    # now, at once, and answers where it went or where it stopped.
+    "call-test",
     # GET /pc/next, POST /pc/result, /pc/stop, DELETE /pc/computer: Conduit
     # on a computer runs a bot's conduit_user_computer actions there
     # (Control from Hermes).

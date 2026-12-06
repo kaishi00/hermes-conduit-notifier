@@ -1002,6 +1002,7 @@ routes:
   - POST /calls/outcomes
   - PUT /calls/presence
   - GET /calls/rings
+  - POST /calls/test
   - GET /calls/waiting
   - POST /calls/waiting/answer
   - POST /calls/watches

@@ -3347,7 +3347,26 @@ and the dashboard routes under one file lock, so they survive restarts:
   when the ring was sent to the Watch too (0.23+); the plugin logs where each call went
   (0.113+). Calls carry a `reason` of up to
   200 characters (dropped with previews off, like the title), and the kinds
-  `approval` and `question` besides how a job ended.
+  `approval` and `question` besides how a job ended. A call that didn't ring
+  says why in `ring_refused` (relay 0.29+): `no_ring_token` when the phone gave
+  no PushKit token, else Apple's reason (`BadDeviceToken` for a development
+  build's token, which only Apple's sandbox takes). `ring_watch: false` rings
+  the phone alone.
+
+### Test call (plugin 0.239+)
+
+Settings > Calls from Hermes' **Try a test call**, in Conduit and Conduit for
+desktop, rings the device calls ring now, at once (`POST /calls/test`,
+capability `call-test`): no chat, no model, no turn to end. It goes the way
+Hermes' calls go (the main pairing, moved off one the relay refused), never
+falls back to a push, and answers where it went: `rang` (and which device),
+`not_rung` (a notification went instead, with `ring_refused`), `muted`,
+`apple_refused`, `refused` (the relay knows none of the profile's iPhones),
+`blocked`, `relay_failed`, `computer` (no iPhone; a computer asking for rings
+rang) or `nowhere`. The Apple Watch isn't rung. Answered, Conduit says calls
+work and hangs up; the call names the chat `conduit-test-call`, which no
+chat has. `hermes conduit_push test-call` rings the same way from a terminal
+and prints where it went.
 
 ### Hermes asks to call (plugin 0.14+)
 

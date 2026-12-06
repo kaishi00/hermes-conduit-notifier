@@ -2201,3 +2201,99 @@ def test_an_approval_too_long_to_show_can_only_be_denied_from_its_push(home, fak
     assert store.answer_pushed_approval("sk-1", choice="once", command_sha="a" * 64)["status"] == "changed"
     assert store.answer_pushed_approval("sk-1", choice="once", command_sha="")["status"] == "refused"
     assert store.answer_pushed_approval("sk-1", choice="deny", command_sha="")["status"] == "answered"
+
+
+# --- Settings' Try a test call ------------------------------------------------
+
+
+def test_a_test_call_rings_the_main_device_at_once_and_says_where(home, fake):
+    fake.state = {"credential": "x", "installation_id": "2c98a778-aaaa", "device_name": "Ul'dah"}
+    fake.answers = [{"accepted": True, "delivered": True, "rang": True, "watch": False}]
+    result = calls.test_call(profile="default")
+    assert result == {"outcome": "rang", "device": {"installation": "2c98a778", "name": "Ul'dah"}, "watch": False}
+    [event] = fake.sent
+    assert event["type"] == "call.requested" and event["ring_watch"] is False
+    assert event["session_id"] == calls.TEST_CALL_SESSION
+    assert event["call"]["session_ids"] == [calls.TEST_CALL_SESSION]
+    assert event["call"]["reason"] == calls.TEST_CALL_REASON
+    # A computer asking for rings rings beside it, as for Hermes' calls.
+    [ring] = CallStore(home).rings()["rings"]
+    assert ring["id"] == event["call"]["id"]
+    # No push is queued: a test never falls back.
+    assert fake.enqueued == []
+
+
+def test_each_test_call_is_a_new_call(home, fake):
+    calls.test_call(profile="default")
+    calls.test_call(profile="default")
+    first, second = fake.sent
+    assert first["event_id"] != second["event_id"] and first["call"]["id"] != second["call"]["id"]
+
+
+def test_a_test_call_that_didnt_ring_says_why(home, fake):
+    fake.answers = [{"accepted": True, "delivered": True, "ring_refused": "BadDeviceToken"}]
+    result = calls.test_call(profile="default")
+    assert result["outcome"] == "not_rung" and result["ring_refused"] == "BadDeviceToken"
+    assert CallStore(home).rings()["rings"] == []
+
+
+def test_a_test_call_the_phone_muted_says_so(home, fake):
+    fake.answers = [{"accepted": True, "delivered": False}]
+    assert calls.test_call(profile="default")["outcome"] == "muted"
+
+
+def test_a_test_call_apple_refused_names_its_reason(home, fake):
+    client_module = sys.modules["conduit_push.client"]
+    fake.failures = [client_module.RelayRejected(502, "apns_rejected", reason="BadDeviceToken", ring_refused="BadDeviceToken")]
+    result = calls.test_call(profile="default")
+    assert result["outcome"] == "apple_refused"
+    assert result["reason"] == "BadDeviceToken" and result["ring_refused"] == "BadDeviceToken"
+    assert len(fake.sent) == 1, "no retry: the user tries again"
+
+
+def test_a_test_call_the_relay_refuses_rings_a_computer_when_one_asks(home, fake):
+    fake.failures = [_Rejected(401, "unauthorized")]
+    CallStore(home).note_computer()
+    result = calls.test_call(profile="default")
+    assert result["outcome"] == "refused" and result["computer"] is True
+
+
+def test_a_test_call_blocked_in_front_of_the_relay_says_blocked(home, fake):
+    client_module = sys.modules["conduit_push.client"]
+    fake.failures = [client_module.RelayRejected(403, "", from_relay=False)]
+    assert calls.test_call(profile="default")["outcome"] == "blocked"
+
+
+def test_a_test_call_with_the_relay_down_says_so(home, fake):
+    fake.failures = [OSError("connection refused")]
+    result = calls.test_call(profile="default")
+    assert result == {"outcome": "relay_failed", "device": result["device"], "detail": "OSError"}
+
+
+def test_a_test_call_unpaired_on_its_way_says_no_iphone_is_paired(home, fake, monkeypatch):
+    def unpaired(event):
+        fake.state = None
+        raise RuntimeError("This Hermes profile is not paired with Conduit.")
+    monkeypatch.setattr(calls, "_send_moving", unpaired)
+    assert calls.test_call(profile="default") == {"outcome": "nowhere"}
+
+
+def test_a_test_call_with_no_iphone_rings_a_computer_or_nowhere(home, fake):
+    fake.state = None
+    assert calls.test_call(profile="default") == {"outcome": "nowhere"}
+    CallStore(home).note_computer()
+    assert calls.test_call(profile="default") == {"outcome": "computer"}
+    assert fake.sent == []
+
+
+@pytest.mark.parametrize("result,words", [
+    ({"outcome": "rang", "device": {"name": "Ul'dah"}}, "Rang Ul'dah."),
+    ({"outcome": "not_rung", "device": {"name": "Gridania"}, "ring_refused": "BadDeviceToken"}, "development (Xcode) build"),
+    ({"outcome": "not_rung", "device": {}, "ring_refused": "no_ring_token"}, "Ring like a phone call is off"),
+    ({"outcome": "not_rung", "device": {}, "ring_refused": "no_call"}, "didn't fit in a ring"),
+    ({"outcome": "not_rung", "device": {}, "ring_refused": "apns_unreachable"}, "couldn't reach Apple"),
+    ({"outcome": "refused", "computer": True}, "A computer running Conduit rang instead."),
+    ({"outcome": "nowhere"}, "no iPhone is paired"),
+])
+def test_a_test_calls_summary_says_where_it_stopped(result, words):
+    assert words in calls.test_call_summary(result)
