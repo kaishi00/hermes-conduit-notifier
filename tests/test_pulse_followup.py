@@ -813,6 +813,50 @@ def test_a_check_reads_later_chats_and_cron_runs_on_the_same_subject(live):
     assert "cook tonight" not in section and "still open" not in section
 
 
+def test_a_bots_promise_kept_in_another_profile_closes(live):
+    """Eric 2026-12-06: rei promised to mint a Verizon key, Furina (the root,
+    where Pulse runs) minted it, and the week-old check still asked: it read
+    only rei's chats. A check reads every profile Pulse reads, and the one it
+    runs in, each line marked with its profile; their Pulse chats stay out."""
+    rei_home = live.home / "profiles" / "rei"
+    rei_home.mkdir(parents=True)
+    rei = StateDB(rei_home, FIXTURE_SCHEMA)
+    rei.session(sid="inbox", title="Email Inbox", pinned=0)
+    said_at = time.time() - 3600
+    message_id = rei.message("assistant", "Will mint `bill:verizon:YYYY-MM` when the dated statement arrives.",
+                             sid="inbox", at=said_at)
+    [item_id] = live.store.advance("rei", "inbox", message_id=message_id, at=said_at, after_id=0, items=[{
+        "kind": "promise", "text": "Hermes will mint a Verizon bill dedupe key when the dated statement arrives.",
+        "evidence": "will mint `bill:verizon:YYYY-MM` when the dated statement arrives", "explicit": 1,
+        "due": "", "due_at": None, "message_id": message_id, "mentioned_at": said_at}])
+    live.db.session(sid="bot-chat", title="Bot Chat", pinned=0)
+    live.db.message("assistant", "Minted and verified: bill:verizon:2026-12, the Verizon statement key.",
+                    sid="bot-chat", at=time.time() - 600)
+    # Pulse's own chat repeating the promise is never evidence.
+    live.db.message("assistant", "Still open: the Verizon bill dedupe key for the dated statement.",
+                    at=time.time() - 500)
+    llm = llm_saying(decision="done", why="Furina's Bot Chat minted the key")
+    check_now(live, llm, now=time.time() + followup.FIRST_CHECK_S + 1)
+    [text] = llm.calls
+    section = text.split("## Later in other chats and cron runs, on the same subject\n", 1)[1]
+    assert "chat \"Bot Chat (default)\"" in section and "Minted and verified" in section
+    assert "Still open" not in section
+    assert live.store.item(item_id)["status"] == "done"
+
+
+def test_a_check_reads_only_the_profiles_pulse_reads(live):
+    live.store.set("report_profiles", "all")
+    live.store.set("report_excluded", ["work"])
+    for name in ("nahida", "work"):
+        (live.home / "profiles" / name).mkdir(parents=True)
+        StateDB(live.home / "profiles" / name, FIXTURE_SCHEMA).session()
+    names = [name for name, _, _ in followup.other_homes(live.store, live.home, live.home / "profiles" / "nahida")]
+    assert names == ["default"]
+    live.store.set("report_profiles", "this")
+    assert [name for name, _, _ in followup.other_homes(live.store, live.home, live.home)] == []
+    assert followup.home_for(live.home, "default") == live.home and followup.home_for(live.home, "") == live.home
+
+
 def test_a_check_follows_the_chat_into_its_compressed_continuation(live):
     promise(live)
     live.db.session(sid="work-2", title="Deploy", pinned=0, parent=CHAT)

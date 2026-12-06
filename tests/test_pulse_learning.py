@@ -1415,6 +1415,32 @@ def test_do_it_on_a_bots_card_reads_the_chat_the_app_names_in_pulses_own_profile
     assert live.store.done_marks([card_id])[card_id]["done_by"] == "pulse"
 
 
+def test_do_it_in_the_roots_bot_chat_named_default_reads_it(live):
+    """Eric 2026-12-06: the app names the root's Bot Chat "default", which
+    read as a profile that's gone, so the check judged the card's own chat
+    (a bot's) and brought the card back though Furina had done it."""
+    bot_home = live.home / "profiles" / "rei"
+    bot_home.mkdir(parents=True)
+    bot = StateDB(bot_home, FIXTURE_SCHEMA)
+    bot.session("inbox", title="Email Inbox", pinned=0)
+    news = "Hermes will mint a Verizon bill dedupe key when the dated statement arrives."
+    card_id = live.store.add_card({"kind": "noticed", "level": "screen", "topic": "follow-up", "title": news,
+                                   "news": news, "profile": "rei", "chat_id": "inbox", "message_id": 1,
+                                   "created_at": time.time()})
+    live.db.session(sid="bot-chat", title="Bot Chat", pinned=0)
+    acted_at = time.time()
+    assert control.acted(live.store, card_id, now=acted_at, chat={"profile": "default", "id": "bot-chat"}) is True
+    bot.message("assistant", "Sorted 40 promotional emails.", sid="inbox", at=acted_at + 5)
+    live.db.message("user", "Pulse reminded me: mint the Verizon bill dedupe key.", sid="bot-chat", at=acted_at + 5)
+    live.db.message("assistant", "Minted and verified bill:verizon:2026-12.", sid="bot-chat", at=acted_at + 30)
+    said = llm_saying(done=True, why="minted")
+    run_acts(live, said, acted_at + followup.ACT_FIRST_S)
+    [text] = said.calls
+    said_there = text.split("## Said in that chat since Do it")[1].split("\n## ")[0]
+    assert "Minted and verified" in said_there and "promotional" not in said_there
+    assert live.store.done_marks([card_id])[card_id]["done_by"] == "pulse"
+
+
 def test_do_it_names_only_a_chat_it_can_read(live):
     assert followup.act_chat({"profile": "nahida", "id": " b1 "}) == ("nahida", "b1")
     assert followup.act_chat({"id": "b1"}) == ("", "b1")
