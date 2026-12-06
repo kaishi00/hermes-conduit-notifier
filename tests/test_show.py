@@ -159,6 +159,7 @@ def test_the_tool_is_offered_once_a_phone_that_shows_cards_exchanged(tool_home, 
     assert tool.available() is False
     _exchange(PresentStore(tool_home))
     assert tool.available() is True, "nothing here is paired with the relay: cards go through the dashboard"
+    assert tool.call_screen() is True
 
 
 def test_a_desktop_without_a_pairing_gets_the_cards_in_the_chat(tool_home, monkeypatch):
@@ -166,10 +167,12 @@ def test_a_desktop_without_a_pairing_gets_the_cards_in_the_chat(tool_home, monke
     # dashboard and says which cards it draws in its exchange (notifier#1352).
     monkeypatch.setattr(tool.calls, "in_call", lambda: False)
     assert tool.available() is False, "a desktop that draws no cards doesn't get the tool"
+    assert tool.call_screen() is False
     PresentStore(tool_home).exchange({"installation_id": "desktop-install-1", "device": "Conduit for desktop",
                                        "app_version": "0.1.0", "results": [],
                                        "features": ["room-asks", "link-asks", "chat-cards", "board-cards"]})
     assert tool.available() is True
+    assert tool.call_screen() is False, "no call screen: a call's turn isn't told of one"
     assert tool.board_rule("conduit") == tool.BOARD_RULE
     answer = _call({"title": "Caps", "cards": [TABLE_CARD]})
     assert answer["ok"] is True and answer["cards"][0]["type"] == "table"
