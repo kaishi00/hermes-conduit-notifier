@@ -143,7 +143,6 @@ def test_a_hand_edited_card_is_cleaned_or_dropped(store, clock):
 @pytest.fixture()
 def tool_home(tmp_path, monkeypatch):
     monkeypatch.setattr(tool, "get_hermes_home", lambda: tmp_path)
-    monkeypatch.setattr(tool.client, "load_state", lambda: {"credential": "c"})
     # A call is live unless a test says otherwise: only a call's screen
     # claims a card kept for it (notifier#1002).
     monkeypatch.setattr(tool.calls, "in_call", lambda: True)
@@ -159,9 +158,27 @@ def test_the_tool_is_offered_once_a_phone_that_shows_cards_exchanged(tool_home, 
     _exchange(PresentStore(tool_home), features=("maps-navigate",))
     assert tool.available() is False
     _exchange(PresentStore(tool_home))
+    assert tool.available() is True, "nothing here is paired with the relay: cards go through the dashboard"
+    assert tool.call_screen() is True
+
+
+def test_a_desktop_without_a_pairing_gets_the_cards_in_the_chat(tool_home, monkeypatch):
+    # Conduit for desktop can't pair with the relay; it signs in to the
+    # dashboard and says which cards it draws in its exchange (notifier#1352).
+    monkeypatch.setattr(tool.calls, "in_call", lambda: False)
+    assert tool.available() is False, "a desktop that draws no cards doesn't get the tool"
+    assert tool.call_screen() is False
+    PresentStore(tool_home).exchange({"installation_id": "desktop-install-1", "device": "Conduit for desktop",
+                                       "app_version": "0.1.0", "results": [],
+                                       "features": ["room-asks", "link-asks", "chat-cards", "board-cards"]})
     assert tool.available() is True
-    monkeypatch.setattr(tool.client, "load_state", lambda: None)
-    assert tool.available() is False
+    assert tool.call_screen() is False, "no call screen: a call's turn isn't told of one"
+    assert tool.board_rule("conduit") == tool.BOARD_RULE
+    answer = _call({"title": "Caps", "cards": [TABLE_CARD]})
+    assert answer["ok"] is True and answer["cards"][0]["type"] == "table"
+    assert answer["note"] == tool.IN_CHAT_NOTE, "the desktop draws them from the tool's row"
+    left = _call({"title": "Call", "cards": [{"type": "contact", "people": [{"name": "Dr Lee", "phone": "+1 415 555 0100"}]}]})
+    assert left["error"] == "unsupported_cards", "a contact is left out: this Conduit draws no contacts"
 
 
 def test_show_keeps_the_card_for_the_phone(tool_home):

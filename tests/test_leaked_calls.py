@@ -87,7 +87,6 @@ def test_a_written_out_call_is_shown_and_its_line_takes_its_place(tmp_path, monk
     monkeypatch.setattr(plugin, "get_hermes_home", lambda: tmp_path)
     monkeypatch.setattr(show_tool, "get_hermes_home", lambda: tmp_path)
     monkeypatch.setattr(room_identity, "root_home", lambda home=None: tmp_path)
-    monkeypatch.setattr(show_tool.client, "load_state", lambda: {"credential": "c"})
     monkeypatch.setattr(show_tool, "_turn_source", lambda: "conduit")
     monkeypatch.setattr(plugin, "_in_room_with_others", lambda session_id, platform=None: False)
     monkeypatch.setattr(plugin, "_is_child", lambda session_id: False)
