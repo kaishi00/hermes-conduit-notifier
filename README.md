@@ -1805,7 +1805,10 @@ question or a small task doesn't start a workstream. Change it in Conduit
 - The Bot Chat's note says what each open workstream covers: its task in a
   few words, the folder it works in, and the files its instructions name or
   it reported changing. Finished work it has already heard from keeps its
-  line for a day (up to six), under every coordination setting, and the note
+  line for a day (up to six), under every coordination setting; finished
+  work with news that open work left no room for is listed once with its
+  result first, then heard from, and a seventh is listed on the next turn
+  rather than waiting behind rows already heard. The note
   says to send the next step of a job to the workstream that did the earlier
   part, finished or idle, since it keeps the job's context. `work_start`
   holds a new task against that before it starts anything: a title that is

@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.239.2 (2026-12-06)
+
+### Fixes
+
+- On a bot whose open workstreams fill its Bot Chat's work note, a workstream that finishes meanwhile no longer stays out of the note until open work drops below the limit: it is listed once with its result, then kept in the note's finished-work lines for the day. When more than six finish that way, the rest follow on the next turns instead of waiting behind the ones already listed.
+
 ## 0.239.1 (2026-12-06)
 
 ### Fixes
