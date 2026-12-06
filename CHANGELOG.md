@@ -19,6 +19,12 @@ checks it). The format is fixed, because Conduit reads it:
 
 - Try a test call in Conduit's Settings rings the device calls go to right away, with no chat and no model, and says where it went: the iPhone it rang, or where it stopped (the relay no longer knows the pairing, Apple refused the ring, a development build's push token, notifications of that kind turned off, nothing paired). `hermes conduit_push test-call` does the same from a terminal.
 
+## 0.238.4 (2026-12-06)
+
+### Fixes
+
+- Starting a new chat, or opening Conduit after a while away, no longer stalls for up to 10 seconds on a host holding a lot of synced health history. Checking whether health data is shared used to read all of that history.
+
 ## 0.238.3 (2026-12-06)
 
 ### Fixes

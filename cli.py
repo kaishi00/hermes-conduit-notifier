@@ -430,7 +430,7 @@ def dispatch(args: argparse.Namespace) -> int:
         return _rooms(args)
     if action == "links":
         return _links(args)
-    print("Usage: hermes conduit-push {pair|status|test|redact|e2e|unpair|pulse|prefs|rooms|links}")
+    print("Usage: hermes conduit-push {pair|status|test|test-call|redact|e2e|unpair|pulse|prefs|rooms|links}")
     return 2
 
 
