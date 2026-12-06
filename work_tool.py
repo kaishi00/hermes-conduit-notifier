@@ -51,6 +51,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 import contextlib
+import contextvars
 import hashlib
 import itertools
 import json
@@ -4006,6 +4007,7 @@ def note_turn_ask(session_id: Any, turn_id: Any, user_message: Any) -> None:
         _asks.pop(key, None)
         _did.pop(key, None)
         _handed.pop(key, None)
+        _worked.pop(key, None)
         if not turn_id:
             _steps.pop(key, None)
             _ran.pop(key, None)
@@ -4285,9 +4287,14 @@ _worked: "OrderedDict[tuple[str, str], None]" = OrderedDict()
 CHECKED_REFS = 4
 
 
-def work_called(session_id: Any, turn_id: Any, tool_name: Any, args: Any = None) -> None:
+def work_called(session_id: Any, turn_id: Any, tool_name: Any, args: Any = None, result: Any = None,
+                status: Any = None) -> None:
     """A turn's tool call ran (post_tool_call): one that acts on work, made
-    or bridged through tool_call, marks the turn as one that did."""
+    or bridged through tool_call, marks the turn as one that did, unless it
+    failed or was refused (a wrong ref, similar_work): a reply that says it
+    started then is just what the check is for."""
+    if status == "error" or not _call_went(result):
+        return
     if tool_name == "tool_call":
         from . import pulse_tools
 
@@ -4302,6 +4309,24 @@ def work_called(session_id: Any, turn_id: Any, tool_name: Any, args: Any = None)
         _worked[key] = None
         while len(_worked) > _STEP_TURNS:
             _worked.popitem(last=False)
+
+
+def _call_went(result: Any) -> bool:
+    """Whether a work call's answer (or any of a tool_call batch's) isn't a
+    refusal; an answer that can't be read counts as gone."""
+    answer = _decoded(result)
+    if isinstance(answer, dict) and isinstance(answer.get("results"), list):
+        answers = [_decoded(item) for item in answer["results"]]
+    else:
+        answers = [answer]
+    return any(not (isinstance(item, dict) and item.get("ok") is False) for item in answers)
+
+
+# Reads in a row the reply check couldn't make, by bot: past UNREAD_MAX the
+# check stops waking the Bot Chat (each wake is a whole Bot Chat turn) until
+# one reads again.
+_unread: dict[str, int] = {}
+UNREAD_MAX = 3
 
 
 def linked_work(text: Any, home: Path) -> list[work_store.Work]:
@@ -4339,12 +4364,15 @@ def check_reply(session_id: Any, turn_id: Any, response: Any) -> Optional[thread
     if not ask or acted:
         return None
     home = _home()
-    if home is None or not is_bot_chat(session_id, home) or work_broker.unavailable_reason():
+    if (home is None or policy(home) == "off" or not is_bot_chat(session_id, home)
+            or work_broker.unavailable_reason()):
         return None
     works = linked_work(response, home)[:CHECKED_REFS]
     if not works:
         return None
-    thread = threading.Thread(target=_check_claim, args=(home, str(session_id), ask, response, works),
+    # With the turn's context: the helper reads as this bot's profile (work_watch.noticed).
+    thread = threading.Thread(target=contextvars.copy_context().run,
+                              args=(_check_claim, home, str(session_id), ask, response, works),
                               name="conduit-reply-check", daemon=True)
     thread.start()
     return thread
@@ -4361,7 +4389,13 @@ def _check_claim(home: Path, coordinator: str, ask: str, reply: str, works: list
         logger.info("conduit_push: a Bot Chat reply linked %s from a turn with no work call; the reply check "
                     "read %s", ", ".join(work.ref for work in works),
                     {True: "a claimed start", False: "a pointer", None: "nothing"}[claims])
+        with _steps_lock:
+            unread = _unread[str(home)] = 0 if claims is not None else _unread.get(str(home), 0) + 1
         if claims is False:
+            return
+        if unread > UNREAD_MAX:
+            logger.warning("conduit_push: the reply check couldn't read %s replies in a row; not waking the Bot "
+                           "Chat until it reads one", unread)
             return
         # Unread, the Bot Chat checks its reply itself (CHECK_TAIL lets it stay silent).
         _queue_wake(home, coordinator, "\n".join(lines), kind="check")

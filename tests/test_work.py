@@ -166,6 +166,7 @@ def hermes(home, monkeypatch):
     monkeypatch.setattr(work, "_ran", {})
     monkeypatch.setattr(work, "_handed", {})
     monkeypatch.setattr(work, "_worked", OrderedDict())
+    monkeypatch.setattr(work, "_unread", {})
     work._wakes.clear()
     work._wake_asks.clear()
     work._wake_checks.clear()
@@ -8873,3 +8874,67 @@ def test_a_check_a_restart_caught_is_sent_again_as_a_check(on, hermes, monkeypat
     work._replay_one(work._home(), on, None, on.outbox_pending()[0], 0)
     assert work._wake_checks[(str(work._home()), BOT_CHAT)] == {"- W1 “Build”: done 1 d ago"}
     batched()
+
+
+@pytest.mark.parametrize("refused", ["status", "ok_false", "bridged"])
+def test_a_work_call_that_was_refused_doesnt_count_as_acting(on, hermes, monkeypatch, refused):
+    # GLM on #1353: a work_start refused as similar work, then "On it" over an old card, is the very claim to catch.
+    ref, sid = _finished_w1(on)
+    _read(monkeypatch, False)
+    work.note_turn_ask(BOT_CHAT, "t1", RAIDEN_ASK)
+    no = json.dumps({"ok": False, "error": "similar_work"})
+    if refused == "status":
+        plugin._post_tool_call(session_id=BOT_CHAT, turn_id="t1", tool_name="work_send", args={}, result="",
+                               status="error")
+    elif refused == "ok_false":
+        plugin._post_tool_call(session_id=BOT_CHAT, turn_id="t1", tool_name="work_start", args={}, result=no)
+    else:
+        plugin._post_tool_call(session_id=BOT_CHAT, turn_id="t1", tool_name="tool_call",
+                               args={"name": "work_start", "arguments": {}}, result=no)
+    work.check_reply(BOT_CHAT, "t1", f"On it: [Open {ref}](conduit://session/{sid})").join(5)
+
+
+def test_a_new_turn_with_no_id_starts_unmarked(on, hermes, monkeypatch):
+    # GLM on #1353: with no turn ids the key is the chat's alone, so the last turn's call can't cover this one.
+    ref, sid = _finished_w1(on)
+    _read(monkeypatch, False)
+    work.note_turn_ask(BOT_CHAT, None, "start the build")
+    work.work_called(BOT_CHAT, None, "work_start", {}, json.dumps({"ok": True}))
+    assert work.check_reply(BOT_CHAT, None, f"On it: [Open {ref}](conduit://session/{sid})") is None
+    work.note_turn_ask(BOT_CHAT, None, RAIDEN_ASK)
+    work.check_reply(BOT_CHAT, None, f"On it: [Open {ref}](conduit://session/{sid})").join(5)
+
+
+def test_no_check_while_the_bots_workstreams_are_off(on, hermes, monkeypatch):
+    ref, sid = _finished_w1(on)
+    read = _read(monkeypatch, True)
+    on.set_policy("off")
+    monkeypatch.setattr(work, "_policy_cache", {})
+    work.note_turn_ask(BOT_CHAT, "t1", RAIDEN_ASK)
+    assert work.check_reply(BOT_CHAT, "t1", f"On it: [Open {ref}](conduit://session/{sid})") is None
+    assert not read
+
+
+def test_the_check_reads_in_the_turns_context(on, hermes, monkeypatch):
+    # GLM on #1353: the profile scope lives in contextvars, which a bare thread doesn't carry.
+    ref, sid = _finished_w1(on)
+    profile = contextvars.ContextVar("profile", default="launch")
+    seen = []
+    monkeypatch.setattr(work.work_claims, "claims_start", lambda ask, reply, linked: seen.append(profile.get()) or False)
+    work.note_turn_ask(BOT_CHAT, "t1", RAIDEN_ASK)
+    profile.set("raiden")
+    work.check_reply(BOT_CHAT, "t1", f"On it: [Open {ref}](conduit://session/{sid})").join(5)
+    assert seen == ["raiden"]
+
+
+def test_a_check_that_keeps_failing_to_read_stops_waking_until_one_reads(on, hermes, monkeypatch):
+    ref, sid = _finished_w1(on)
+    answers = [None] * (work.UNREAD_MAX + 1) + [False, None]
+    monkeypatch.setattr(work.work_claims, "claims_start", lambda ask, reply, linked: answers.pop(0))
+    monkeypatch.setattr(work, "_queue_wake", lambda *args, **kwargs: woken.append(args))
+    woken = []
+    for turn in range(len(answers)):
+        work.note_turn_ask(BOT_CHAT, f"t{turn}", RAIDEN_ASK)
+        work.check_reply(BOT_CHAT, f"t{turn}", f"On it: [Open {ref}](conduit://session/{sid})").join(5)
+    # Three woke, the fourth unread didn't, a read reset the count, and the next unread woke again.
+    assert len(woken) == work.UNREAD_MAX + 1

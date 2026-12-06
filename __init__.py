@@ -488,7 +488,7 @@ def _post_tool_call(**kwargs: Any) -> None:
             _quietly(work_tool.answered, _text(kwargs.get("session_id")))
         # A Bot Chat turn that acted on its work (work_tool.check_reply).
         _quietly(work_tool.work_called, _text(kwargs.get("session_id")), kwargs.get("turn_id"), kwargs.get("tool_name"),
-                 kwargs.get("args"))
+                 kwargs.get("args"), kwargs.get("result"), kwargs.get("status"))
         _quietly(work_tool.card_shown, _text(kwargs.get("session_id")), kwargs.get("tool_name"), kwargs.get("args"),
                  kwargs.get("result"))
         _quietly(functools.partial(work_tool.step_ended, _text(kwargs.get("session_id")), kwargs.get("tool_name"),
