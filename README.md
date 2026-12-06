@@ -3594,8 +3594,11 @@ shows cards is connected.
   conversation it was shown in.
 
 The tool shows only while a Conduit that says `show-cards` in its exchange's
-`features` has exchanged with the profile in the last six hours, and only
-that phone gets the cards; subagents can't use it. Limits:
+`features` has exchanged with the profile in the last six hours, or one that
+says `chat-cards` has exchanged in the last 30 days (boards in a typed chat,
+below). Neither needs a relay pairing (0.240.1+): cards go through the
+dashboard, so a Conduit signed in to it is enough. Only a `show-cards` phone
+gets a call's cards, from the exchange; subagents can't use it. Limits:
 60 cards an hour, the newest 20 kept.
 
 A turn whose message Conduit reported as typed (see "Where in Conduit a

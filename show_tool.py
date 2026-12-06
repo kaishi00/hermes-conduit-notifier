@@ -42,7 +42,7 @@ from typing import Any, Callable
 
 from hermes_constants import get_hermes_home
 
-from . import calls, card_schema, card_templates, client, reply_sources, review_store, turn_surface
+from . import calls, card_schema, card_templates, reply_sources, review_store, turn_surface
 from .present_store import (CHAT_CARDS_FEATURE, MAX_CARD_MARKDOWN_CHARS, MAX_CARD_TITLE_CHARS, PresentError,
                             PresentStore, clip_markdown)
 
@@ -332,9 +332,9 @@ def _store() -> PresentStore:
 def available() -> bool:
     """Shown to the model only while a Conduit that shows cards on a call has
     exchanged with this profile recently, or a Conduit that draws cards in
-    chats has exchanged with it at all. A relay pairing isn't needed: cards
-    go through the dashboard, so a Conduit for desktop, which can't pair
-    with the relay, gets the tool too (notifier#1352)."""
+    chats has exchanged with it in the last 30 days. A relay pairing isn't
+    needed: cards go through the dashboard, so a Conduit for desktop, which
+    can't pair with the relay, gets the tool too (notifier#1352)."""
     try:
         store = _store()
         return store.can_show() or store.has_feature(CHAT_CARDS_FEATURE)
