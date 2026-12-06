@@ -230,8 +230,6 @@ async def _drive(port: int, run: Run, script: List[tuple]) -> None:
                 if "id" in frame and "method" not in frame and frame["id"] in pending:
                     pending.pop(frame["id"]).set_result(frame)
 
-        task = asyncio.create_task(reader())
-
         async def call(method: str, params: Dict[str, Any]) -> Dict[str, Any]:
             nonlocal counter
             counter += 1
@@ -241,36 +239,48 @@ async def _drive(port: int, run: Run, script: List[tuple]) -> None:
             await ws.send(json.dumps({"jsonrpc": "2.0", "id": key, "method": method, "params": params}))
             return await asyncio.wait_for(future, 60)
 
-        for profile in PROFILES[1:]:
-            # The first session Hermes builds on a secondary profile after the
-            # dashboard starts comes up without this plugin's work tools (seen
-            # on the 2026-10-31 canary; the next one has them). A throwaway
-            # session takes that first build, so the ones under test are
-            # ordinary.
-            warm = await call("session.create", {"cols": 96, "source": "desktop", "title": "Warm-up", "profile": profile})
-            run.warm.append((warm.get("result") or {}).get("session_id", ""))
-            await asyncio.sleep(2)
-        for profile in PROFILES:
-            for title, into in (("Bot Chat", run.chats), (f"Another chat {profile}", run.others)):
-                params: Dict[str, Any] = {"cols": 96, "source": "desktop", "title": title}
-                if profile != "launch":
-                    params["profile"] = profile
-                created = (await call("session.create", params)).get("result") or {}
-                into[profile] = created.get("session_id", "")
-                if title == "Bot Chat":
-                    run.stored[profile] = created.get("stored_session_id", "")
-        for profile, which, text, done in script:
-            target = (run.chats if which == "chat" else run.others)[profile]
-            before = len(run.completions(target))
-            await call("prompt.submit", {"session_id": target, "text": text})
-            deadline = time.monotonic() + DONE_TIMEOUT_S
-            while time.monotonic() < deadline:
-                if any(t.startswith(done) for t in run.completions(target)[before:]):
-                    break
-                await asyncio.sleep(0.5)
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
-            await task
+        task = asyncio.create_task(reader())
+        try:
+            for profile in PROFILES[1:]:
+                # The first session Hermes builds on a secondary profile after the
+                # dashboard starts comes up without this plugin's work tools (seen
+                # on the 2026-10-31 canary; the next one has them). A throwaway
+                # session takes that first build, so the ones under test are
+                # ordinary.
+                warm = await call("session.create", {"cols": 96, "source": "desktop", "title": "Warm-up", "profile": profile})
+                run.warm.append((warm.get("result") or {}).get("session_id", ""))
+                await asyncio.sleep(2)
+            for profile in PROFILES:
+                for title, into in (("Bot Chat", run.chats), (f"Another chat {profile}", run.others)):
+                    params: Dict[str, Any] = {"cols": 96, "source": "desktop", "title": title}
+                    if profile != "launch":
+                        params["profile"] = profile
+                    created = (await call("session.create", params)).get("result") or {}
+                    into[profile] = created.get("session_id", "")
+                    if title == "Bot Chat":
+                        run.stored[profile] = created.get("stored_session_id", "")
+            for profile, which, text, done in script:
+                target = (run.chats if which == "chat" else run.others)[profile]
+                before = len(run.completions(target))
+                response = await call("prompt.submit", {"session_id": target, "text": text})
+                if "error" in response:
+                    raise AssertionError(f"{profile} {which} rejected {text!r}: {response['error']!r}")
+                deadline = time.monotonic() + DONE_TIMEOUT_S
+                while time.monotonic() < deadline:
+                    if any(t.startswith(done) for t in run.completions(target)[before:]):
+                        break
+                    await asyncio.sleep(0.5)
+                else:
+                    replies = run.completions(target)[before:]
+                    raise AssertionError(
+                        f"{profile} {which} timed out after {text!r} waiting for {done!r}\n"
+                        f"Prompt response: {response!r}\n"
+                        f"Replies received: {repr(replies)[-1000:]}"
+                    )
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
 
 
 def _run_dashboard(tmp: Path, isolation: str, script: List[tuple],
@@ -321,6 +331,9 @@ def _run_dashboard(tmp: Path, isolation: str, script: List[tuple],
                 time.sleep(0.5)
             asyncio.run(_drive(port, run, script))
             time.sleep(1)
+        except Exception as error:
+            error.add_note(f"Dashboard log tail:\n{log_path.read_text(errors='replace')[-8000:]}")
+            raise
         finally:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGTERM)
@@ -836,4 +849,36 @@ def test_on_an_aggregator_a_vendor_colon_name_is_hermes_slug_not_a_provider_swit
         assert "is not connected" not in str(seen[name]), seen[name]
         if isinstance(seen[name], dict):
             assert seen[name]["provider"] == "openrouter" and "/" in seen[name]["model"], seen[name]
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_the_driver_stops_at_the_first_failed_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                  refused: bool) -> None:
+    from websockets.asyncio.server import serve
+    from websockets.exceptions import ConnectionClosedError
+
+    monkeypatch.setattr(sys.modules[__name__], "DONE_TIMEOUT_S", 0)
+    submitted: List[str] = []
+
+    async def reply(ws: Any) -> None:
+        with contextlib.suppress(ConnectionClosedError):
+            async for raw in ws:
+                request = json.loads(raw)
+                response: Dict[str, Any] = {"id": request["id"], "result": {"session_id": request["id"]}}
+                if request["method"] == "prompt.submit":
+                    submitted.append(request["params"]["text"])
+                    if refused:
+                        response = {"id": request["id"], "error": {"code": 4001, "message": "permission_denied"}}
+                await ws.send(json.dumps(response))
+
+    async def drive() -> None:
+        async with serve(reply, "127.0.0.1", 0) as server:
+            script = [("launch", "chat", "first turn", "FIRST-REPLY"),
+                      ("launch", "chat", "second turn", "SECOND-REPLY")]
+            await _drive(server.sockets[0].getsockname()[1], Run(tmp_path, {}), script)
+
+    expected = "launch.*rejected.*first turn.*permission_denied" if refused else "launch.*first turn.*FIRST-REPLY"
+    with pytest.raises(AssertionError, match=expected):
+        asyncio.run(drive())
+    assert submitted == ["first turn"]
 

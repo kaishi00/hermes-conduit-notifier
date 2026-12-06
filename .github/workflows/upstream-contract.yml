@@ -120,7 +120,7 @@ jobs:
         run: |
           hermes="$RUNNER_TEMP/hermes"
           HERMES_BIN="$hermes/.venv/bin/hermes" "$hermes/.venv/bin/python" -m pytest \
-            --rootdir=upstream upstream -rfEsxX -p no:cacheprovider --junitxml="$RUNNER_TEMP/junit.xml"
+            --rootdir=upstream upstream -v -rfEsxX -p no:cacheprovider --junitxml="$RUNNER_TEMP/junit.xml"
 
       - name: Keep the results
         if: always()
@@ -176,7 +176,7 @@ jobs:
             if [ -f "$dir/junit.xml" ]; then
               report "$dir/junit.xml" --ref "$ref" --run-url "$RUN_URL" --changed "$dir/changed.txt"
             else
-              # Hermes didn't install, or the tests never ran: one harness issue.
+              # The run left no JUnit results (for example, pytest was interrupted).
               report --no-results --ref "$ref" --run-url "$RUN_URL"
             fi
           done
