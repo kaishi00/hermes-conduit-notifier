@@ -848,6 +848,20 @@ class HealthStore:
                     return device_id
             return None
 
+    def has_synced_device(self) -> bool:
+        """Whether ``overview()`` would list a device: one that has synced,
+        and for another profile's store one that shares out. Reads only the
+        devices table, never the readings, so it stays instant however much
+        history the store holds (the tool's availability check runs it on
+        every agent build, and Hermes gives that check 10 s)."""
+        with self._read() as db:
+            if db is None:
+                return False
+            for (device_id,) in db.execute("SELECT id FROM devices WHERE last_seen IS NOT NULL"):
+                if self.owner is None or shares_out(db, device_id):
+                    return True
+            return False
+
     def overview(self, only: str | None = None) -> dict[str, Any]:
         """``only``: one device id (a voice read); no other device is read."""
         with self._read() as db:

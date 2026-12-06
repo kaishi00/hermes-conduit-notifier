@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.238.4 (2026-12-05)
+
+### Fixes
+
+- Starting a new chat, or opening Conduit after a while away, no longer stalls for up to 10 seconds on a host holding a lot of synced health history. Checking whether health data is shared used to read all of that history.
+
 ## 0.238.2 (2026-12-05)
 
 ### Fixes
