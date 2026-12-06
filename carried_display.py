@@ -84,24 +84,32 @@ def restore(before: Any, after: Any) -> int:
     content) was shown. How many it put back."""
     if not isinstance(before, list) or not isinstance(after, list):
         return 0
-    shown: dict[str, dict] = {}
+    shown: dict[str, list[dict]] = {}
     for message in before:
         if _uid(message) and message.get("display_kind") and message.get("display_kind") != STEER:
-            shown[_uid(message)] = message
+            shown.setdefault(_uid(message), []).append(message)
     if not shown:
         return 0
-    restored = 0
+    # Every change is worked out before any is made, so a row that can't be read leaves the result untouched.
+    changes: list[tuple[dict, dict]] = []
     for message in after:
-        was = shown.get(_uid(message))
-        if (was is None or message is was or message.get("display_kind")
-                or message.get("role") != was.get("role") or message.get("content") != was.get("content")):
+        if not isinstance(message, dict):
             continue
-        message["display_kind"] = was["display_kind"]
+        if message.get("display_kind"):
+            continue
+        # The first shown row with the same uid, role and content speaks for it, as in ``repair``.
+        was = next((row for row in shown.get(_uid(message), ())
+                    if row.get("role") == message.get("role") and row.get("content") == message.get("content")), None)
+        if was is None:
+            continue
+        change = {"display_kind": was["display_kind"]}
         if message.get("display_metadata") is None and was.get("display_metadata") is not None:
             metadata = was["display_metadata"]
-            message["display_metadata"] = dict(metadata) if isinstance(metadata, dict) else metadata
-        restored += 1
-    return restored
+            change["display_metadata"] = dict(metadata) if isinstance(metadata, dict) else metadata
+        changes.append((message, change))
+    for message, change in changes:
+        message.update(change)
+    return len(changes)
 
 
 def _carrying(compress: Callable[..., Any]) -> Callable[..., Any]:
@@ -186,7 +194,7 @@ def repair(db_path: Path) -> int:
     conn = sqlite3.connect(str(db_path), timeout=10.0)
     try:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(messages)")}
-        if not {"message_uid", "display_kind", "display_metadata", "active", "role", "content"} <= columns:
+        if not {"id", "message_uid", "display_kind", "display_metadata", "active", "role", "content"} <= columns:
             return 0
         # The rows that were shown some way: by uid, each role and content (as a digest) it was shown with.
         shown: dict[str, dict[tuple[str, str], tuple[str, Any]]] = {}
@@ -211,10 +219,12 @@ def repair(db_path: Path) -> int:
                     changes.append((was[0], was[1], row_id))
         if not changes:
             return 0
+        before = conn.total_changes
         with conn:
             conn.executemany("UPDATE messages SET display_kind = ?, display_metadata = COALESCE(display_metadata, ?) "
                              "WHERE id = ? AND display_kind IS NULL", changes)
-        return len(changes)
+        # What was written: a row a writer gave a display kind meanwhile is left as it is.
+        return conn.total_changes - before
     finally:
         conn.close()
 
