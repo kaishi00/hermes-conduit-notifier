@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import importlib.util
 import os
 import re
@@ -11,7 +12,7 @@ from typing import Any, Callable, Dict, Optional
 
 from fastapi import HTTPException, Request, Response
 
-from . import core
+from . import core, self_update
 
 router = core.router
 
@@ -81,6 +82,16 @@ def calls_status() -> Dict[str, Any]:
         "rules_max": module.MAX_RULES_CHARS,
         "watches": store.watch_count(),
     }
+
+
+def test_call(profile: Optional[str]) -> Dict[str, Any]:
+    """Settings' Try a test call: rings the device calls ring now, at once,
+    and says where it went or where it stopped (calls.test_call). The
+    plugin's own calls.py, as part of its package: the ring goes the way
+    Hermes' calls go, the pairing moves included."""
+    client = self_update._plugin_client()
+    calls = importlib.import_module(f"{client.__package__}.calls")
+    return {"test": calls.test_call(profile=profile or "default")}
 
 
 def call_rings(after: Optional[float]) -> Dict[str, Any]:
@@ -314,6 +325,11 @@ async def put_call_watch(watch_id: str, request: Request, response: Response,
 @router.delete("/calls/watches/{watch_id}")
 async def delete_call_watch(watch_id: str, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
     return await _calls_route(profile, response, lambda: remove_call_watch(watch_id), "watch")
+
+
+@router.post("/calls/test")
+async def post_call_test(response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
+    return await _calls_route(profile, response, lambda: test_call(profile), "test")
 
 
 @router.put("/calls/presence")

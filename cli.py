@@ -34,6 +34,7 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Send an encrypted test push with a broken ciphertext; the phone must show only generic text",
     )
+    commands.add_parser("test-call", help="Ring the device calls ring now, at once, and say where it went or where it stopped")
     commands.add_parser("unpair", help="Revoke this profile's relay credentials, on every device it notifies")
     redact = commands.add_parser(
         "redact",
@@ -288,6 +289,13 @@ def dispatch(args: argparse.Namespace) -> int:
                   f"with an empty 403 since {_printable(state['relay_blocked_at'])}, so notifications, calls and "
                   "Lock Screen progress aren't arriving. Pairing again won't help: it meets the same block. "
                   f"To get it lifted, {_block_operator(relay_url)}.")
+        moved = state.get("main_moved")
+        if isinstance(moved, dict):
+            # client.move_main_off_refused: the relay refused the device calls rang.
+            was = moved.get("from_device_name") or f"device {str(moved.get('from_installation_id') or '')[:8]}"
+            print(f"Calls moved to {_printable(str(state.get('device_name') or str(state.get('installation_id'))[:8]))} "
+                  f"on {_printable(str(moved.get('at') or 'an unknown date'))}: the relay no longer knew "
+                  f"{_printable(str(was))}. To pick another, use Ring calls here in Conduit's Settings > Notifications.")
         others = other_devices(state)
         if others:
             # hermes-conduit#2758: every device gets the notifications; calls
@@ -320,6 +328,11 @@ def dispatch(args: argparse.Namespace) -> int:
             print("End-to-end encryption: off (open Conduit > Settings > Notifications to turn it on)")
         print(f"State: {state_path()}")
         return 0
+    if action == "test-call":
+        from . import calls
+        result = calls.test_call(profile=_profile_name())
+        print(calls.test_call_summary(result))
+        return 0 if result.get("outcome") in ("rang", "computer") else 1
     if action == "test":
         event = push_event(
             "response.ready",
@@ -417,7 +430,7 @@ def dispatch(args: argparse.Namespace) -> int:
         return _rooms(args)
     if action == "links":
         return _links(args)
-    print("Usage: hermes conduit-push {pair|status|test|redact|e2e|unpair|pulse|prefs|rooms|links}")
+    print("Usage: hermes conduit-push {pair|status|test|test-call|redact|e2e|unpair|pulse|prefs|rooms|links}")
     return 2
 
 

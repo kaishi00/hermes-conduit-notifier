@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from test_pulse import ROOT, _load, pulse, store
+from test_pulse import ROOT, _load, no_native_home, pulse, store
 from test_pulse_followup import CHAT, check_now, live, llm_saying  # noqa: F401 — the fixture
 
 followup = _load("conduit_push.pulse_followup", ROOT / "pulse_followup.py")
@@ -88,7 +88,8 @@ def test_the_tool_says_why_when_pulse_cant_bring_it_up(live):
                                   is_child=lambda _: True))["error"] == "subagent"
 
 
-def test_a_profiles_chat_asks_the_root_pulse(tmp_path):
+def test_a_profiles_chat_asks_the_root_pulse(tmp_path, monkeypatch):
+    no_native_home(monkeypatch)
     root, profile = asks.pulse_home(tmp_path / "profiles" / "coder")
     assert (root, profile) == (tmp_path, "coder")
     assert asks.pulse_home(tmp_path) == (tmp_path, "")

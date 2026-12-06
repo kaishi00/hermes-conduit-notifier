@@ -33,6 +33,7 @@ import contextvars
 import logging
 import threading
 import time
+import uuid
 from typing import Any, Callable
 
 from hermes_constants import get_hermes_home
@@ -869,18 +870,192 @@ def can_ring() -> bool:
         return False
 
 
-def _ring_computer_only(event: dict[str, Any]) -> None:
-    """No iPhone is paired: the call rings Conduit on a computer that's
-    asking for rings, and goes nowhere else (no push has a phone to reach)."""
+def _ring_computer_only(event: dict[str, Any], why: str = "no iPhone is paired") -> bool:
+    """No iPhone is paired (or the relay knows none of its pairings): the call
+    rings Conduit on a computer that's asking for rings, and goes nowhere else
+    (no push has a phone to reach). Whether one rang."""
     try:
         listens = _store(get_hermes_home()).computer_listens()
     except Exception:  # noqa: BLE001
         listens = False
     if listens:
-        logger.info("Conduit call request: rang Conduit on a computer (no iPhone is paired)")
+        logger.info("Conduit call request: rang Conduit on a computer (%s)", why)
         _note_ring(event)
     else:
-        logger.info("Conduit call request dropped: no iPhone is paired and no computer is asking for rings")
+        logger.info("Conduit call request dropped: %s and no computer is asking for rings", why)
+    return listens
+
+
+def _send_moving(event: dict[str, Any]) -> Any:
+    """Sends the call through the main pairing. When the relay answers it 401
+    (it no longer knows that gateway), the plugin moves the main pairing to the
+    next device the relay hasn't refused (client.move_main_off_refused), and
+    the call goes there at once, as many times as there are devices to move to."""
+    tried: set[str] = set()
+    while True:
+        state = client.load_state() or {}
+        tried.add(str(state.get("credential")))
+        try:
+            return client.send_now(event)
+        except RuntimeError as error:
+            moved = client.load_state() or {}
+            if getattr(error, "status", 0) != 401 or not getattr(error, "from_relay", False) \
+                    or str(moved.get("credential")) in tried:
+                raise
+            logger.warning("Conduit call request: the relay no longer knows the device calls rang; "
+                           "calling the next paired device instead")
+
+
+# Settings' Try a test call (hermes-conduit "Calls from Hermes"): the chat a
+# test ring names. No chat has it: Conduit tells a test call by it, says calls
+# work when it's answered and hangs up, and opens no chat. A reserved key
+# rather than a kind of its own, so a relay or an app that predates it still
+# rings it.
+TEST_CALL_SESSION = "conduit-test-call"
+TEST_CALL_REASON = "This is a test call from Conduit's settings. Calls from Hermes ring here."
+
+
+def test_call_event(*, profile: str) -> dict[str, Any]:
+    """The test ring: a call request like Hermes' own, about no job."""
+    given = session_titles.bot_name()
+    name = session_titles.shown_name(given, profile)
+    call = {"id": uuid.uuid4().hex[:24], "kind": "done", "session_ids": [TEST_CALL_SESSION],
+            "reason": TEST_CALL_REASON}
+    event = push_event(
+        "call.requested",
+        identifier=f"call:test:{call['id']}",
+        session_id=TEST_CALL_SESSION,
+        profile=profile,
+        profile_name=given,
+        title=CALL_TITLE.format(name=name),
+        title_label="call.requested",
+        body=TEST_CALL_REASON,
+        call=call,
+    )
+    # The Apple Watch's answer opens a voice call with Hermes, which a test
+    # has nothing for: the relay rings the iPhone alone (one that doesn't
+    # read this rings both).
+    event["ring_watch"] = False
+    return event
+
+
+def _main_device() -> dict[str, Any]:
+    """The device calls ring now, as Settings names it."""
+    state = client.load_state() or {}
+    key = str(state.get("installation_id") or "")
+    device: dict[str, Any] = {"installation": key[:8]} if key else {}
+    if isinstance(state.get("device_name"), str) and state["device_name"]:
+        device["name"] = state["device_name"]
+    moved = state.get("main_moved")
+    if isinstance(moved, dict):
+        device["moved_from"] = moved.get("from_device_name") or str(moved.get("from_installation_id") or "")[:8]
+    return device
+
+
+def test_call(*, profile: str) -> dict[str, Any]:
+    """Rings the device calls ring now, at once, through the same relay path
+    as Hermes' calls (the main pairing, moved off one the relay refused), and
+    says where it went or where it stopped. Unlike a call from Hermes it
+    never falls back to a push, and nothing waits on the user: it is the
+    user's own probe. ``outcome`` is one of:
+
+    - ``rang``: Apple took the ring for the iPhone (``watch`` false: the
+      Watch isn't rung for a test); a computer asking for rings rings too.
+    - ``not_rung``: the relay sent a notification instead (``ring_refused``
+      says why when the relay names it: ``no_ring_token`` when the iPhone
+      gave the relay no call token, ``no_call`` when the call didn't fit in
+      a ring, ``apns_unreachable`` when the relay couldn't reach Apple, else
+      Apple's reason, BadDeviceToken for a development build's token).
+    - ``muted``: the iPhone turned off this kind of notification.
+    - ``apple_refused``: neither the ring nor the notification reached Apple
+      (``reason``).
+    - ``refused``: the relay knows none of this profile's iPhones (401).
+    - ``blocked``: something in front of the relay refused this host.
+    - ``relay_failed``: the relay couldn't be reached or failed (``detail``).
+    - ``computer``: no iPhone takes calls; a computer asking for rings rang.
+    - ``nowhere``: no iPhone is paired and no computer is asking for rings.
+    """
+    event = test_call_event(profile=profile)
+    if client.load_state() is None:
+        return {"outcome": "computer" if _ring_computer_only(event, "a test call, no iPhone is paired") else "nowhere"}
+    try:
+        answer = _send_moving(event)
+    except Exception as error:  # noqa: BLE001 — every failure is the answer
+        device = _main_device()
+        status = getattr(error, "status", 0)
+        from_relay = getattr(error, "from_relay", False)
+        detail = getattr(error, "detail", "")
+        if status == 401 and from_relay:
+            rang = _ring_computer_only(event, "a test call, the relay no longer knows this profile's iPhones")
+            return {"outcome": "refused", "device": device, "computer": rang}
+        if status == 403 and not from_relay:
+            return {"outcome": "blocked", "device": device}
+        if detail in APNS_FAILURES:
+            result: dict[str, Any] = {"outcome": "apple_refused", "device": device,
+                                      "reason": getattr(error, "reason", "") or detail}
+            if getattr(error, "ring_refused", ""):
+                result["ring_refused"] = error.ring_refused
+            return result
+        if not status and client.load_state() is None:
+            # Unpaired while the test was on its way: what an unpaired start says.
+            return {"outcome": "computer" if _ring_computer_only(event, "a test call, no iPhone is paired") else "nowhere"}
+        # Transport, a relay that failed, or a refusal a retry can't fix (the
+        # daily call ceiling): said as it is, the user tries again later. The
+        # error's kind only, never its text, which can name the relay's host.
+        return {"outcome": "relay_failed", "device": device,
+                "detail": (detail if status else type(error).__name__)[:120] or f"status {status}"}
+    device = _main_device()
+    answer = answer if isinstance(answer, dict) else {}
+    logger.info("Conduit test call: %s", call_delivery(answer))
+    if answer.get("delivered") is False:
+        return {"outcome": "muted", "device": device}
+    if answer.get("rang") is not True:
+        result = {"outcome": "not_rung", "device": device}
+        refused = answer.get("ring_refused")
+        if isinstance(refused, str) and refused:
+            result["ring_refused"] = refused[:80]
+        return result
+    _note_ring(event)
+    return {"outcome": "rang", "device": device, "watch": answer.get("watch") is True}
+
+
+def test_call_summary(result: dict[str, Any]) -> str:
+    """test_call's answer in a sentence, for the host's terminal (Conduit
+    writes its own, in the app's language)."""
+    device = result.get("device") if isinstance(result.get("device"), dict) else {}
+    name = device.get("name") or (f"device {device['installation']}" if device.get("installation") else "the paired iPhone")
+    moved = f" (calls moved there from {device['moved_from']}, which the relay no longer knows)" if device.get("moved_from") else ""
+    why = result.get("ring_refused") or ""
+    because = {
+        "no_ring_token": "it gave the relay no call token: Ring like a phone call is off in Conduit, or calls aren't available there",
+        "BadDeviceToken": "Apple refused its call token: a development (Xcode) build's tokens only work with Apple's sandbox; "
+                          "install Conduit from TestFlight or the App Store",
+        "Unregistered": "Apple says Conduit is no longer installed there",
+        "DeviceTokenNotForTopic": "Apple says its call token belongs to another app",
+        "no_call": "the call didn't fit in a ring, so the relay sent a notification",
+        "apns_unreachable": "the relay couldn't reach Apple to ring it",
+    }.get(why, f"Apple refused the ring ({why})" if why else "")
+    outcome = result.get("outcome")
+    if outcome == "rang":
+        return f"Rang {name}{moved}."
+    if outcome == "not_rung":
+        return f"{name} got a notification instead of a ring" + (f": {because}." if because else ".")
+    if outcome == "muted":
+        return f"Nothing rang: {name} turned off this kind of notification."
+    if outcome == "apple_refused":
+        reason = result.get("reason") or "unknown"
+        return f"Nothing reached {name}: Apple refused it ({reason})" + (f"; the ring failed because {because}." if because else ".")
+    if outcome == "refused":
+        tail = " A computer running Conduit rang instead." if result.get("computer") else ""
+        return ("Nothing rang: the relay no longer knows this profile's iPhones. Open Conduit's Settings > Notifications "
+                f"on the iPhone and pair this profile again.{tail}")
+    if outcome == "blocked":
+        return "Nothing rang: something in front of the relay (a firewall or blocklist) refused this host."
+    if outcome == "relay_failed":
+        return f"Nothing rang: the relay couldn't take it ({result.get('detail') or 'no answer'}). Try again shortly."
+    if outcome == "computer":
+        return "Rang Conduit on a computer: no iPhone is paired with this profile."
+    return "Nothing rang: no iPhone is paired with this profile and no computer running Conduit is asking for rings."
 
 
 def deliver(event: dict[str, Any], fallback: dict[str, Any] | None) -> None:
@@ -898,7 +1073,7 @@ def deliver(event: dict[str, Any], fallback: dict[str, Any] | None) -> None:
             logger.info("Conduit call request dropped: the plugin was unloaded")
             return
         try:
-            answer = client.send_now(event)
+            answer = _send_moving(event)
         except RuntimeError as error:
             if getattr(error, "status", 0) >= 500 and getattr(error, "detail", "") not in APNS_FAILURES:
                 # The relay (or a proxy in front of it) failed to handle it:
@@ -912,6 +1087,11 @@ def deliver(event: dict[str, Any], fallback: dict[str, Any] | None) -> None:
             # Apple just refused or couldn't be reached: the usual push
             # goes instead, at once, rather than a ring that comes late.
             logger.warning("Conduit call request refused: %s", error)
+            # The relay knows none of this profile's iPhone pairings: as with
+            # no iPhone paired, a computer asking for rings rings by itself.
+            # The usual push still goes, to any device the relay takes.
+            if getattr(error, "status", 0) == 401 and getattr(error, "from_relay", False):
+                _ring_computer_only(event, "the relay no longer knows this profile's iPhones")
             break
         except Exception as error:  # noqa: BLE001 — transport: try again
             logger.warning("Conduit call request delivery failed: %s", error)

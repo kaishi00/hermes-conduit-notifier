@@ -123,14 +123,28 @@ def lines(rows: Sequence[Any], zone: tzinfo) -> list[str]:
         where = "cron run" if row["source"] == "cron" else "chat"
         who = "User" if row["role"] == "user" else "Hermes"
         title = _clip(row["title"] or "Untitled", 60)
+        profile = row["profile"] if "profile" in row.keys() and row["profile"] else ""
+        title += f" ({_clip(profile, 40)})" if profile else ""
         out.append(f"[{_local(row['timestamp'], zone)}] {where} \"{title}\", {who}: {_clip(row['content'], PER_ROW)}")
     return out
 
 
-def later_section(home: Path, subject: str, *, after: float, exclude: Iterable[str], zone: tzinfo) -> str:
+def later_section(home: Path, subject: str, *, after: float, exclude: Iterable[str], zone: tzinfo,
+                  others: Sequence[tuple[str, Path, str]] = ()) -> str:
     """The "later in other chats" section for one item; "" when nothing
-    matches. Raises HermesUnreadable like the other lookups."""
-    found = related(later_rows(home, after=after, exclude=exclude), subject, after=after)
+    matches. ``others``: more profiles, (name, home, their Pulse chat to
+    leave out too), whose chats are read as well, each row marked with its
+    profile; one that can't be read is left out. Raises HermesUnreadable for
+    ``home`` like the other lookups."""
+    exclude = tuple(exclude)
+    rows: list[Any] = list(later_rows(home, after=after, exclude=exclude))
+    for name, path, their_pulse in others:
+        try:
+            rows += [{**dict(row), "profile": name}
+                     for row in later_rows(path, after=after, exclude=exclude + (their_pulse,))]
+        except hermes.HermesUnreadable:
+            continue
+    found = related(rows, subject, after=after)
     if not found:
         return ""
     return ("## Later in other chats and cron runs, on the same subject\n"

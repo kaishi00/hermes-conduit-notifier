@@ -13,11 +13,41 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.238.3 (2026-12-05)
+## 0.239.2 (2026-12-06)
 
 ### Fixes
 
 - On a bot whose open workstreams fill its Bot Chat's work note, a workstream that finishes meanwhile no longer stays out of the note until open work drops below the limit: it is listed once with its result, then kept in the note's finished-work lines for the day. When more than six finish that way, the rest follow on the next turns instead of waiting behind the ones already listed.
+
+## 0.239.1 (2026-12-06)
+
+### Fixes
+
+- Pulse no longer asks again about something one bot promised once another bot, or your Bot Chat, has done it. Its checks read only the chats of the bot that made the promise, and a Do it you sent to your main Bot Chat was read as a chat that no longer exists, so the card came back saying it wasn't done.
+
+## 0.239.0 (2026-12-06)
+
+### New and improved
+
+- Try a test call in Conduit's Settings rings the device calls go to right away, with no chat and no model, and says where it went: the iPhone it rang, or where it stopped (the relay no longer knows the pairing, Apple refused the ring, a development build's push token, notifications of that kind turned off, nothing paired). `hermes conduit-push test-call` does the same from a terminal.
+
+## 0.238.4 (2026-12-06)
+
+### Fixes
+
+- Starting a new chat, or opening Conduit after a while away, no longer stalls for up to 10 seconds on a host holding a lot of synced health history. Checking whether health data is shared used to read all of that history.
+
+## 0.238.3 (2026-12-06)
+
+### Fixes
+
+- Calls from Hermes rang no device once the iPhone they rang registered with the push relay again (after a reinstall or turning notifications off and on): the relay no longer knew that pairing, and calls and Lock Screen progress kept going to it. Calls now move to your next paired device, the refused call rings there at once, and a computer running Conduit rings when no phone can.
+
+## 0.238.2 (2026-12-05)
+
+### Fixes
+
+- Running the plugin's own tests on a machine whose temporary folder is inside your Hermes folder no longer adds test reminders (such as "Call Sam") to your real Pulse, which would later have brought them up to you.
 
 ## 0.238.1 (2026-12-05)
 

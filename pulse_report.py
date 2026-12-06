@@ -217,6 +217,15 @@ def profile_homes(home: Path) -> list[tuple[str, Path]]:
     return found
 
 
+def own_name(home: Path) -> str:
+    """The name ``profile_homes`` would give ``home`` itself: "default" for
+    the root, else its folder's. Pulse calls its own profile "", but the
+    apps name a chat's profile as they list it (a Bot Chat in the root is
+    "default"), so both mean this one."""
+    home = Path(home)
+    return _clip(home.name, 40) if home.parent.name == "profiles" else "default"
+
+
 def read_homes(pulse_store: store.PulseStore, home: Path, profiles: Optional[str] = None,
                left_out: Optional[Sequence[str]] = None) -> list[tuple[str, Path]]:
     """The other profiles Pulse reads, as (name, home): none when it reads
