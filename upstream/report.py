@@ -131,7 +131,7 @@ def main(argv: List[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("junit", type=Path, nargs="?")
     parser.add_argument("--no-results", action="store_true",
-                        help="the run left no results: Hermes didn't install or the tests never started")
+                        help="the run produced no JUnit results")
     parser.add_argument("--ref", required=True)
     parser.add_argument("--run-url", default="")
     parser.add_argument("--changed", type=Path)
@@ -141,7 +141,8 @@ def main(argv: List[str]) -> int:
     args = parser.parse_args(argv[1:])
 
     if args.no_results:
-        found = [harness_failure("no test results: Hermes didn't install or the tests never started")]
+        found = [harness_failure("no JUnit results were produced",
+                                 "Check the matrix job's install and test steps for the cause.")]
     else:
         found = failures(args.junit)
     changed = args.changed.read_text() if args.changed and args.changed.exists() else ""

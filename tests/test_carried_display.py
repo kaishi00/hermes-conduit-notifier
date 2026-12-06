@@ -217,6 +217,16 @@ def test_a_uids_first_shown_row_speaks_for_it(carried):
     assert after[0]["display_kind"] == "hidden" and after[0]["display_metadata"] == {"n": 1}
 
 
+def test_a_uid_shown_with_two_contents_matches_by_content(carried):
+    before = [
+        {"role": "user", "content": "first", "message_uid": "u1", "display_kind": "hidden"},
+        {"role": "user", "content": WAKE, "message_uid": "u1", "display_kind": "internal_notification"},
+    ]
+    after = [{"role": "user", "content": WAKE, "message_uid": "u1"}]
+    assert carried.restore(before, after) == 1
+    assert after[0]["display_kind"] == "internal_notification"
+
+
 class _Unreadable:
     def __eq__(self, other):
         raise ValueError("unreadable")
@@ -244,6 +254,8 @@ def test_a_store_without_row_ids_is_left_alone(carried, tmp_path):
     conn.commit()
     conn.close()
     assert carried.repair_once(home) == 0
+    assert (home / "conduit" / carried.REPAIRED).exists()
+    assert carried.repair_once(home) is None
 
 
 def test_the_count_is_what_was_written(carried, tmp_path, monkeypatch):

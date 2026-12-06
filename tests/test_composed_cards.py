@@ -67,7 +67,6 @@ def _exchange(home, features=FEATURES):
 @pytest.fixture()
 def tool_home(tmp_path, monkeypatch):
     monkeypatch.setattr(tool, "get_hermes_home", lambda: tmp_path)
-    monkeypatch.setattr(tool.client, "load_state", lambda: {"credential": "c"})
     monkeypatch.setattr(tool, "_turn_source", lambda: "conduit")
     monkeypatch.setattr(tool.turn_surface, "turn_entry", lambda session: "typed")
     return tmp_path

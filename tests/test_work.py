@@ -8243,7 +8243,6 @@ def test_a_written_out_show_naming_a_reports_pages_becomes_its_review(on, home, 
     monkeypatch.setattr(room_identity, "root_home", lambda home=None: tmp_path)
     monkeypatch.setattr(plugin, "get_hermes_home", lambda: tmp_path)
     monkeypatch.setattr(show, "get_hermes_home", lambda: tmp_path)
-    monkeypatch.setattr(show.client, "load_state", lambda: {"credential": "c"})
     monkeypatch.setattr(show, "_turn_source", lambda: "conduit")
     monkeypatch.setattr(show.PresentStore, "has_feature_everywhere", lambda self, feature: True)
     monkeypatch.setattr(show.PresentStore, "has_feature", lambda self, feature: True)

@@ -1,6 +1,7 @@
 """The upstream watch's own pieces (upstream/): the generated contract and the issue keys."""
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -102,6 +103,8 @@ def test_a_failure_two_versions_share_opens_one_issue(tmp_path, monkeypatch):
         assert report.main(["report.py", "--no-results", "--ref", ref, "--opened", str(opened)]) == 0
     assert calls.count(("issue", "create")) == 1
     assert calls.count(("issue", "comment")) == 1
+    record, = json.loads(opened.read_text()).values()
+    assert "**Signature:** `no JUnit results were produced`" in record["body"]
 
 
 def test_a_cancelled_run_reports_nothing():

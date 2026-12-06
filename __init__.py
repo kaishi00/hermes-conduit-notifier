@@ -2480,7 +2480,7 @@ def _voice_persona_note(history: Any) -> str | None:
             if isinstance(message, dict) and message.get("role") == "user":
                 prefix = _voice_note_prefix()
                 if any(text.lstrip().startswith(prefix) for text in _text_parts(message.get("content"))):
-                    return PERSONA_VOICE_NOTE + ("\n" + SHOW_VOICE_NOTE if show_tool.available() else "")
+                    return PERSONA_VOICE_NOTE + ("\n" + SHOW_VOICE_NOTE if show_tool.call_screen() else "")
                 return None
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         return None

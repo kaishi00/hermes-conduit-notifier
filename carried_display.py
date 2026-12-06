@@ -84,11 +84,10 @@ def restore(before: Any, after: Any) -> int:
     content) was shown. How many it put back."""
     if not isinstance(before, list) or not isinstance(after, list):
         return 0
-    shown: dict[str, dict] = {}
+    shown: dict[str, list[dict]] = {}
     for message in before:
         if _uid(message) and message.get("display_kind") and message.get("display_kind") != STEER:
-            # A uid's first shown row speaks for it, as in ``repair``.
-            shown.setdefault(_uid(message), message)
+            shown.setdefault(_uid(message), []).append(message)
     if not shown:
         return 0
     # Every change is worked out before any is made, so a row that can't be read leaves the result untouched.
@@ -96,9 +95,12 @@ def restore(before: Any, after: Any) -> int:
     for message in after:
         if not isinstance(message, dict):
             continue
-        was = shown.get(_uid(message))
-        if (was is None or message is was or message.get("display_kind")
-                or message.get("role") != was.get("role") or message.get("content") != was.get("content")):
+        if message.get("display_kind"):
+            continue
+        # The first shown row with the same uid, role and content speaks for it, as in ``repair``.
+        was = next((row for row in shown.get(_uid(message), ())
+                    if row.get("role") == message.get("role") and row.get("content") == message.get("content")), None)
+        if was is None:
             continue
         change = {"display_kind": was["display_kind"]}
         if message.get("display_metadata") is None and was.get("display_metadata") is not None:

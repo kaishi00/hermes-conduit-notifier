@@ -3601,8 +3601,11 @@ shows cards is connected.
   conversation it was shown in.
 
 The tool shows only while a Conduit that says `show-cards` in its exchange's
-`features` has exchanged with the profile in the last six hours, and only
-that phone gets the cards; subagents can't use it. Limits:
+`features` has exchanged with the profile in the last six hours, or one that
+says `chat-cards` has exchanged in the last 30 days (boards in a typed chat,
+below). Neither needs a relay pairing (0.241.1+): cards go through the
+dashboard, so a Conduit signed in to it is enough. Only a `show-cards` phone
+gets a call's cards, from the exchange; subagents can't use it. Limits:
 60 cards an hour, the newest 20 kept.
 
 A turn whose message Conduit reported as typed (see "Where in Conduit a
@@ -3918,8 +3921,12 @@ Plugins as "Conduit boards", off until you turn it on there.
   cards as usual, so Conduit draws them when it opens the chat (and hides the
   line). Hermes also hears the one-line drawing rule on a Desktop turn then.
   Without the half, the board goes in the reply as Markdown, as before.
-  `conduit_show` is offered only while a Conduit paired with this host has
-  been in touch lately, so boards in Desktop need the Conduit app too.
+  `conduit_show` is offered only while a Conduit that draws cards has been in
+  touch with this host lately, so boards in Desktop need the Conduit app too:
+  the iPhone, or Conduit for desktop on its own (0.241.1+). A Conduit signed
+  in to the dashboard is enough: cards go through the dashboard, not the
+  relay. A Conduit says which cards it draws in its exchange, and any other
+  kind is left out for Hermes to give in its reply.
 - **The line in Conduit (plugin 0.196+).** In a chat in Conduit the board
   is drawn from the tool call, so it never needed the line. A Conduit that
   says `placed-boards` in its exchange draws the board where the reply
