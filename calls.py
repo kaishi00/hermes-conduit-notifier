@@ -869,18 +869,40 @@ def can_ring() -> bool:
         return False
 
 
-def _ring_computer_only(event: dict[str, Any]) -> None:
-    """No iPhone is paired: the call rings Conduit on a computer that's
-    asking for rings, and goes nowhere else (no push has a phone to reach)."""
+def _ring_computer_only(event: dict[str, Any], why: str = "no iPhone is paired") -> bool:
+    """No iPhone is paired (or the relay knows none of its pairings): the call
+    rings Conduit on a computer that's asking for rings, and goes nowhere else
+    (no push has a phone to reach). Whether one rang."""
     try:
         listens = _store(get_hermes_home()).computer_listens()
     except Exception:  # noqa: BLE001
         listens = False
     if listens:
-        logger.info("Conduit call request: rang Conduit on a computer (no iPhone is paired)")
+        logger.info("Conduit call request: rang Conduit on a computer (%s)", why)
         _note_ring(event)
     else:
-        logger.info("Conduit call request dropped: no iPhone is paired and no computer is asking for rings")
+        logger.info("Conduit call request dropped: %s and no computer is asking for rings", why)
+    return listens
+
+
+def _send_moving(event: dict[str, Any]) -> Any:
+    """Sends the call through the main pairing. When the relay answers it 401
+    (it no longer knows that gateway), the plugin moves the main pairing to the
+    next device the relay hasn't refused (client.move_main_off_refused), and
+    the call goes there at once, as many times as there are devices to move to."""
+    tried: set[str] = set()
+    while True:
+        state = client.load_state() or {}
+        tried.add(str(state.get("credential")))
+        try:
+            return client.send_now(event)
+        except RuntimeError as error:
+            moved = client.load_state() or {}
+            if getattr(error, "status", 0) != 401 or not getattr(error, "from_relay", False) \
+                    or str(moved.get("credential")) in tried:
+                raise
+            logger.warning("Conduit call request: the relay no longer knows the device calls rang; "
+                           "calling the next paired device instead")
 
 
 def deliver(event: dict[str, Any], fallback: dict[str, Any] | None) -> None:
@@ -898,7 +920,7 @@ def deliver(event: dict[str, Any], fallback: dict[str, Any] | None) -> None:
             logger.info("Conduit call request dropped: the plugin was unloaded")
             return
         try:
-            answer = client.send_now(event)
+            answer = _send_moving(event)
         except RuntimeError as error:
             if getattr(error, "status", 0) >= 500 and getattr(error, "detail", "") not in APNS_FAILURES:
                 # The relay (or a proxy in front of it) failed to handle it:
@@ -912,6 +934,11 @@ def deliver(event: dict[str, Any], fallback: dict[str, Any] | None) -> None:
             # Apple just refused or couldn't be reached: the usual push
             # goes instead, at once, rather than a ring that comes late.
             logger.warning("Conduit call request refused: %s", error)
+            # The relay knows none of this profile's iPhone pairings: as with
+            # no iPhone paired, a computer asking for rings rings by itself.
+            # The usual push still goes, to any device the relay takes.
+            if getattr(error, "status", 0) == 401 and getattr(error, "from_relay", False):
+                _ring_computer_only(event, "the relay no longer knows this profile's iPhones")
             break
         except Exception as error:  # noqa: BLE001 — transport: try again
             logger.warning("Conduit call request delivery failed: %s", error)

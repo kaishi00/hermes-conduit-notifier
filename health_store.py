@@ -850,8 +850,9 @@ class HealthStore:
 
     def has_synced_device(self) -> bool:
         """Whether ``overview()`` would list a device: one that has synced,
-        and for another profile's store one that shares out. Reads only the
-        devices table, never the readings, so it stays instant however much
+        and for another profile's store one that shares out. Reads the
+        devices table (and meta, for another profile's store), never the
+        readings, so it stays instant however much
         history the store holds (the tool's availability check runs it on
         every agent build, and Hermes gives that check 10 s)."""
         with self._read() as db:

@@ -202,6 +202,51 @@ def test_a_call_that_fell_back_to_a_push_rings_no_computer(home, fake):
     assert fake.enqueued and CallStore(home).rings()["rings"] == []
 
 
+def test_a_call_the_relay_refuses_goes_to_the_device_main_moved_to(home, fake):
+    # The relay no longer knows the main pairing (the iPhone registered again):
+    # the plugin moves the main pairing to the next device, and the call goes
+    # there at once instead of falling back to a push.
+    moved = {"credential": "y"}
+    original = fake.send_now
+
+    def send_now(event):
+        if fake.state["credential"] == "x":
+            fake.sent.append(event)
+            fake.state = moved
+            raise _Rejected(401, "unauthorized")
+        return original(event)
+
+    fake.send_now = send_now
+    fake.answers = [{"accepted": True, "delivered": True, "rang": True}]
+    watch_id = _watch(home, "st-1")
+    assert calls.turn_ended("st-1", "done", profile="default", fallback=READY) is True
+    assert len(fake.sent) == 2 and fake.enqueued == []
+    [ring] = CallStore(home).rings()["rings"]
+    assert ring["id"] == watch_id
+
+
+def test_a_call_no_pairing_can_take_rings_a_computer_and_sends_the_usual_push(home, fake):
+    # Every pairing refused, nothing to move to: like no iPhone paired, a
+    # computer asking for rings rings, and the push still goes to any device.
+    fake.failures = [_Rejected(401, "unauthorized")]
+    watch_id = _watch(home, "st-1")
+    CallStore(home).note_computer()
+    calls.turn_ended("st-1", "done", profile="default", fallback=READY)
+    assert len(fake.sent) == 1 and fake.enqueued == [READY]
+    [ring] = CallStore(home).rings()["rings"]
+    assert ring["id"] == watch_id
+
+
+def test_a_401_from_in_front_of_the_relay_moves_nothing_and_rings_no_computer(home, fake):
+    client_module = sys.modules["conduit_push.client"]
+    fake.failures = [client_module.RelayRejected(401, "", from_relay=False)]
+    _watch(home, "st-1")
+    CallStore(home).note_computer()
+    calls.turn_ended("st-1", "done", profile="default", fallback=READY)
+    assert len(fake.sent) == 1 and fake.enqueued == [READY]
+    assert CallStore(home).rings()["rings"] == []
+
+
 def test_a_ring_that_cant_be_kept_never_stops_the_call(home, fake, monkeypatch):
     _watch(home, "st-1")
     fake.answers = [{"accepted": True, "delivered": True, "rang": True}]
