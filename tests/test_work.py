@@ -165,8 +165,11 @@ def hermes(home, monkeypatch):
     monkeypatch.setattr(work, "_did", {})
     monkeypatch.setattr(work, "_ran", {})
     monkeypatch.setattr(work, "_handed", {})
+    monkeypatch.setattr(work, "_worked", OrderedDict())
+    monkeypatch.setattr(work, "_unread", {})
     work._wakes.clear()
     work._wake_asks.clear()
+    work._wake_checks.clear()
     work._wait_unpushed.clear()
     work._wait_tokens.clear()
     work._wait_pushed.clear()
@@ -8753,3 +8756,185 @@ def test_a_worker_pool_answer_that_never_comes_times_out(monkeypatch, tmp_path):
     with pytest.raises(broker_module.BrokerError) as raised:
         broker._dispatch("session.resume", {"session_id": "w1"}, timeout=0.05)
     assert raised.value.timed_out and "session.resume timed out" in str(raised.value)
+
+
+# A reply that says work started, from a turn that started none (work_claims) ---------------------------------------
+
+
+RAIDEN_ASK = "lets start a 2.7.0 build 297"
+
+
+def _finished_w1(on, sid="20261205_144600_w53abc"):
+    ref = on.add("workstream", title="Verify desktop-release access").ref
+    on.update(ref, session_id=sid, status="done")
+    return ref, sid
+
+
+def _read(monkeypatch, answer):
+    read = []
+
+    def claims_start(ask, reply, linked):
+        read.append((ask, reply, linked))
+        return answer
+
+    monkeypatch.setattr(work.work_claims, "claims_start", claims_start)
+    return read
+
+
+def test_a_reply_that_says_on_it_over_old_work_from_a_turn_with_no_call_wakes_the_bot_chat(on, hermes, monkeypatch):
+    # Raiden answered "lets start a 2.7.0 build 297" with "On it … [Open W53]" and made no call: W53 was yesterday's
+    # finished workstream, its link copied from an older reply (Eric 2026-12-06).
+    ref, sid = _finished_w1(on)
+    read = _read(monkeypatch, True)
+    work.note_turn_ask(BOT_CHAT, "t1", RAIDEN_ASK)
+    reply = f"On it — 2.7.0 (297) opens the new train. The verified ship record lands here in about an hour: [Open {ref}](conduit://session/{sid})"
+    plugin._post_llm_call(session_id=BOT_CHAT, turn_id="t1", assistant_response=reply, platform="api_server")
+    for thread in [t for t in threading.enumerate() if t.name == "conduit-reply-check"]:
+        thread.join(5)
+    (ask, said, linked), = read
+    assert ask == RAIDEN_ASK and said == reply
+    assert linked == [f"- {ref} “Verify desktop-release access”: done just now"]
+    work.flush_wakes()
+    (_, params, _), = hermes.named("prompt.submit")
+    text = params["text"]
+    # The plugin's own word, not a workstream's data, and a turn the plugin started (never checked again).
+    assert text.startswith("Work update from Conduit, about your last reply")
+    assert f"- {ref} “Verify desktop-release access”" in text
+    # Reuse stays first: the next step of a job goes to its workstream; a reply that only pointed stays quiet.
+    assert "work_send" in text and "work_start" in text and "[SILENT]" in text and work.LINK_RULE in text
+    work.note_turn_ask(BOT_CHAT, "t2", text)
+    assert work.check_reply(BOT_CHAT, "t2", reply) is None
+
+
+@pytest.mark.parametrize("acted", ["work_start", "work_send", "bridged", "handed"])
+def test_a_turn_that_acted_on_its_work_is_never_checked(on, hermes, monkeypatch, acted):
+    ref, sid = _finished_w1(on)
+    read = _read(monkeypatch, True)
+    work.note_turn_ask(BOT_CHAT, "t1", RAIDEN_ASK)
+    if acted == "bridged":
+        # Hermes defers the work tools behind tool_call.
+        plugin._post_tool_call(session_id=BOT_CHAT, turn_id="t1", tool_name="tool_call",
+                               args={"name": "work_start", "arguments": {"title": "Build 297"}}, result="{}")
+    elif acted == "handed":
+        work._handed[(BOT_CHAT, "t1")] = (ref, "Build 297", "")
+    else:
+        plugin._post_tool_call(session_id=BOT_CHAT, turn_id="t1", tool_name=acted, args={}, result="{}")
+    assert work.check_reply(BOT_CHAT, "t1", f"On it: [Open {ref}](conduit://session/{sid})") is None
+    assert not read
+
+
+def test_a_turn_that_only_listed_or_read_its_work_is_still_checked(on, hermes, monkeypatch):
+    ref, sid = _finished_w1(on)
+    _read(monkeypatch, False)
+    work.note_turn_ask(BOT_CHAT, "t1", RAIDEN_ASK)
+    plugin._post_tool_call(session_id=BOT_CHAT, turn_id="t1", tool_name="work_read", args={"ref": ref}, result="{}")
+    thread = work.check_reply(BOT_CHAT, "t1", f"On it: [Open {ref}](conduit://session/{sid})")
+    assert thread is not None
+    thread.join(5)
+
+
+def test_a_reply_the_check_reads_as_a_pointer_wakes_nothing(on, hermes, monkeypatch):
+    ref, sid = _finished_w1(on)
+    _read(monkeypatch, False)
+    work.note_turn_ask(BOT_CHAT, "t1", "what did the access check find?")
+    work.check_reply(BOT_CHAT, "t1", f"It found gh has the release scope: [Open {ref}](conduit://session/{sid})").join(5)
+    work.flush_wakes()
+    assert not hermes.named("prompt.submit")
+
+
+def test_a_reply_the_check_couldnt_read_is_the_bot_chats_to_check(on, hermes, monkeypatch):
+    ref, sid = _finished_w1(on)
+    _read(monkeypatch, None)
+    work.note_turn_ask(BOT_CHAT, "t1", RAIDEN_ASK)
+    work.check_reply(BOT_CHAT, "t1", f"On it: [Open {ref}](conduit://session/{sid})").join(5)
+    work.flush_wakes()
+    (_, params, _), = hermes.named("prompt.submit")
+    assert params["text"].startswith("Work update from Conduit, about your last reply")
+
+
+def test_only_a_bot_chat_reply_on_the_users_message_that_links_its_work_is_checked(on, hermes, monkeypatch):
+    ref, sid = _finished_w1(on)
+    read = _read(monkeypatch, True)
+    link = f"[Open {ref}](conduit://session/{sid})"
+    # A work update's turn (the plugin's own), another chat, no link, another chat's link.
+    work.note_turn_ask(BOT_CHAT, "t1", f"Work update from your workstreams.\n- {ref} done")
+    assert work.check_reply(BOT_CHAT, "t1", f"{ref} is done: {link}") is None
+    work.note_turn_ask(OTHER_CHAT, "t2", RAIDEN_ASK)
+    assert work.check_reply(OTHER_CHAT, "t2", f"On it: {link}") is None
+    work.note_turn_ask(BOT_CHAT, "t3", RAIDEN_ASK)
+    assert work.check_reply(BOT_CHAT, "t3", "On it.") is None
+    assert work.check_reply(BOT_CHAT, "t3", "On it: [Old chat](conduit://session/20261101_other)") is None
+    assert not read
+
+
+def test_a_check_a_restart_caught_is_sent_again_as_a_check(on, hermes, monkeypatch):
+    on.outbox_add("", "line_check", BOT_CHAT, "- W1 “Build”: done 1 d ago")
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    monkeypatch.setattr(work, "_PROCESS_STARTED", time.time() + 60)  # the row is an earlier process's
+    work._replay_one(work._home(), on, None, on.outbox_pending()[0], 0)
+    assert work._wake_checks[(str(work._home()), BOT_CHAT)] == {"- W1 “Build”: done 1 d ago"}
+    batched()
+
+
+@pytest.mark.parametrize("refused", ["status", "ok_false", "bridged"])
+def test_a_work_call_that_was_refused_doesnt_count_as_acting(on, hermes, monkeypatch, refused):
+    # GLM on #1353: a work_start refused as similar work, then "On it" over an old card, is the very claim to catch.
+    ref, sid = _finished_w1(on)
+    _read(monkeypatch, False)
+    work.note_turn_ask(BOT_CHAT, "t1", RAIDEN_ASK)
+    no = json.dumps({"ok": False, "error": "similar_work"})
+    if refused == "status":
+        plugin._post_tool_call(session_id=BOT_CHAT, turn_id="t1", tool_name="work_send", args={}, result="",
+                               status="error")
+    elif refused == "ok_false":
+        plugin._post_tool_call(session_id=BOT_CHAT, turn_id="t1", tool_name="work_start", args={}, result=no)
+    else:
+        plugin._post_tool_call(session_id=BOT_CHAT, turn_id="t1", tool_name="tool_call",
+                               args={"name": "work_start", "arguments": {}}, result=no)
+    work.check_reply(BOT_CHAT, "t1", f"On it: [Open {ref}](conduit://session/{sid})").join(5)
+
+
+def test_a_new_turn_with_no_id_starts_unmarked(on, hermes, monkeypatch):
+    # GLM on #1353: with no turn ids the key is the chat's alone, so the last turn's call can't cover this one.
+    ref, sid = _finished_w1(on)
+    _read(monkeypatch, False)
+    work.note_turn_ask(BOT_CHAT, None, "start the build")
+    work.work_called(BOT_CHAT, None, "work_start", {}, json.dumps({"ok": True}))
+    assert work.check_reply(BOT_CHAT, None, f"On it: [Open {ref}](conduit://session/{sid})") is None
+    work.note_turn_ask(BOT_CHAT, None, RAIDEN_ASK)
+    work.check_reply(BOT_CHAT, None, f"On it: [Open {ref}](conduit://session/{sid})").join(5)
+
+
+def test_no_check_while_the_bots_workstreams_are_off(on, hermes, monkeypatch):
+    ref, sid = _finished_w1(on)
+    read = _read(monkeypatch, True)
+    on.set_policy("off")
+    monkeypatch.setattr(work, "_policy_cache", {})
+    work.note_turn_ask(BOT_CHAT, "t1", RAIDEN_ASK)
+    assert work.check_reply(BOT_CHAT, "t1", f"On it: [Open {ref}](conduit://session/{sid})") is None
+    assert not read
+
+
+def test_the_check_reads_in_the_turns_context(on, hermes, monkeypatch):
+    # GLM on #1353: the profile scope lives in contextvars, which a bare thread doesn't carry.
+    ref, sid = _finished_w1(on)
+    profile = contextvars.ContextVar("profile", default="launch")
+    seen = []
+    monkeypatch.setattr(work.work_claims, "claims_start", lambda ask, reply, linked: seen.append(profile.get()) or False)
+    work.note_turn_ask(BOT_CHAT, "t1", RAIDEN_ASK)
+    profile.set("raiden")
+    work.check_reply(BOT_CHAT, "t1", f"On it: [Open {ref}](conduit://session/{sid})").join(5)
+    assert seen == ["raiden"]
+
+
+def test_a_check_that_keeps_failing_to_read_stops_waking_until_one_reads(on, hermes, monkeypatch):
+    ref, sid = _finished_w1(on)
+    answers = [None] * (work.UNREAD_MAX + 1) + [False, None]
+    monkeypatch.setattr(work.work_claims, "claims_start", lambda ask, reply, linked: answers.pop(0))
+    monkeypatch.setattr(work, "_queue_wake", lambda *args, **kwargs: woken.append(args))
+    woken = []
+    for turn in range(len(answers)):
+        work.note_turn_ask(BOT_CHAT, f"t{turn}", RAIDEN_ASK)
+        work.check_reply(BOT_CHAT, f"t{turn}", f"On it: [Open {ref}](conduit://session/{sid})").join(5)
+    # Three woke, the fourth unread didn't, a read reset the count, and the next unread woke again.
+    assert len(woken) == work.UNREAD_MAX + 1
