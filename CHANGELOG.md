@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.242.0 (2026-12-07)
+
+### Fixes
+
+- Resuming a call from a long chat runs its new requests in a side chat instead of the long chat, so its compression no longer pauses the call: the resumed call's saves name the home chat and the new side chat, and the host recaps its new turns to the home. The plugin reports the new `voice-resume-side-chat-recap` capability.
+
 ## 0.241.4 (2026-12-06)
 
 ### Fixes

@@ -68,6 +68,14 @@ VOICE_MAX_CALLS = 500
 VOICE_SUMMARY_KEY = "conduit.voice.summary:{session_id}"
 VOICE_CHAT_CALL_KEY = "conduit.voice.chat_call:{call_id}"
 VOICE_CHAT_CALLS_KEY = "conduit.voice.chat_calls:{chat_id}"
+# A resumed call appends to its row, but when it runs its requests in a side
+# chat (hermes-conduit issue 3916) its saves name the home chat and the side
+# chat, and the host recaps those turns to the home. One record per resumed
+# call: a row can take more than one call over its life. The list bounds the
+# records a row leaves behind.
+VOICE_ROW_RECAP_KEY = "conduit.voice.row_recap:{call_id}"
+VOICE_ROW_RECAPS_KEY = "conduit.voice.row_recaps:{session_id}"
+VOICE_MAX_ROW_RECAPS = 20
 # A chat call is one meta value rewritten on each save: this bounds it.
 VOICE_MAX_CHAT_CALL_TURNS = 2000
 # Calls kept per chat; past it the oldest goes.
@@ -355,6 +363,7 @@ def _drop_voice_meta(db, session_id: str) -> None:
         key = key.format(session_id=session_id)
         if db.get_meta(key):
             db.set_meta(key, "")
+    _drop_row_recaps(db, session_id)
     _forget_created_voice_row(db, session_id)
 
 
@@ -401,10 +410,21 @@ def save_voice_turns(body: Dict[str, Any],
         return _save_chat_call_turns(_voice_id(body.get("chat_id"), "chat_id"), call_id, engine, turns, on_end,
                                      placed=_placed_call(body.get("ring_id")),
                                      side_chat=_side_chat_id(body.get("side_chat_id")))
+    # A resumed call appends to its row; these name the home chat and the side
+    # chat its new requests ran in, so the home hears them (issue 3916). A bad
+    # id never fails the save: the turns are the call's, and the recap is extra.
+    recap_chat = None
+    if session_id and body.get("chat_id") is not None:
+        try:
+            recap_chat = _voice_id(body.get("chat_id"), "chat_id")
+        except core.TokenError:
+            logger.warning("Conduit voice: a save named a home chat that isn't an id; not recapping its call")
+    recap_side = _side_chat_id(body.get("side_chat_id")) if recap_chat else None
     with _voice_lock():
         db = _open_voice_db(_VOICE_SAVE, appends=True)
         try:
             created = adopted = False
+            row_hand_off = None
             if session_id:
                 row = db.get_session(session_id)
                 if not row:
@@ -492,6 +512,9 @@ def save_voice_turns(body: Dict[str, Any],
                     archived = _archive_ended_voice_row(db, session_id)
                     _set_voice_tag(db, session_id, {"kind": "call", "engine": engine,
                                                     **({"archived": True} if archived else {})})
+                if recap_chat and recap_side and not created:
+                    row_hand_off = _recap_resumed_row(db, session_id, call_id, engine, turns,
+                                                      recap_chat, recap_side)
             except Exception:
                 if created:
                     _discard_new_voice_session(db, session_id)
@@ -500,6 +523,8 @@ def save_voice_turns(body: Dict[str, Any],
             # call: where the next save starts.
             result = {"session_id": session_id, "written": last + 1, "appended": len(messages),
                       "skipped": skipped, "created": created}
+            if row_hand_off:
+                result["_hand_off"] = row_hand_off
         finally:
             db.close()
         if end_messages and on_end is not None:
@@ -539,6 +564,72 @@ def _chat_call(db, call_id: str) -> Optional[Dict[str, Any]]:
             or not isinstance(stored.get("turns"), list):
         return None
     return stored
+
+
+def _row_recap(db, call_id: str) -> Optional[Dict[str, Any]]:
+    """A resumed call's recap record, or None: the home chat its new requests
+    went to the side chat for, and the turns handed so far."""
+    try:
+        stored = json.loads(db.get_meta(VOICE_ROW_RECAP_KEY.format(call_id=call_id)) or "null")
+    except ValueError:
+        logger.warning("Conduit voice: resumed call %s's recap is unreadable", call_id)
+        return None
+    if not isinstance(stored, dict) or not isinstance(stored.get("chat_id"), str) \
+            or not isinstance(stored.get("session_id"), str) or not isinstance(stored.get("turns"), list):
+        return None
+    return stored
+
+
+def _write_row_recap(db, call_id: str, recap: Dict[str, Any]) -> None:
+    db.set_meta(VOICE_ROW_RECAP_KEY.format(call_id=call_id), json.dumps(recap, separators=(",", ":")))
+
+
+def _remember_row_recap(db, session_id: str, call_id: str) -> None:
+    """Notes the call's recap under its row, so a deleted row leaves none behind."""
+    try:
+        ids = json.loads(db.get_meta(VOICE_ROW_RECAPS_KEY.format(session_id=session_id)) or "[]")
+    except ValueError:
+        ids = []
+    if not isinstance(ids, list):
+        ids = []
+    ids = [i for i in ids if isinstance(i, str)]
+    ids = [i for i in ids if i != call_id] + [call_id]
+    dropped = ids[:-VOICE_MAX_ROW_RECAPS] if len(ids) > VOICE_MAX_ROW_RECAPS else []
+    ids = ids[len(dropped):]
+    for old in dropped:
+        db.set_meta(VOICE_ROW_RECAP_KEY.format(call_id=old), "")
+    db.set_meta(VOICE_ROW_RECAPS_KEY.format(session_id=session_id), json.dumps(ids, separators=(",", ":")))
+
+
+def _drop_row_recaps(db, session_id: str) -> None:
+    """Clears a gone row's resumed-call recaps (Hermes has no meta delete)."""
+    try:
+        ids = json.loads(db.get_meta(VOICE_ROW_RECAPS_KEY.format(session_id=session_id)) or "[]")
+    except ValueError:
+        ids = []
+    if isinstance(ids, list):
+        for call_id in ids:
+            if isinstance(call_id, str):
+                db.set_meta(VOICE_ROW_RECAP_KEY.format(call_id=call_id), "")
+    key = VOICE_ROW_RECAPS_KEY.format(session_id=session_id)
+    if db.get_meta(key):
+        db.set_meta(key, "")
+
+
+def _recap_record(db, call_id: str) -> tuple:
+    """The stored record a call's hand-off reads, and the key it lives under:
+    a call kept with its chat, or a resumed call's row."""
+    call = _chat_call(db, call_id)
+    if call is not None:
+        return call, VOICE_CHAT_CALL_KEY
+    recap = _row_recap(db, call_id)
+    if recap is not None:
+        return recap, VOICE_ROW_RECAP_KEY
+    return None, None
+
+
+def _write_recap_record(db, key: str, call_id: str, record: Dict[str, Any]) -> None:
+    db.set_meta(key.format(call_id=call_id), json.dumps(record, separators=(",", ":")))
 
 
 def _chat_call_ids(db, chat_id: str) -> list:
@@ -722,7 +813,7 @@ def _placed_call(raw: Any) -> bool:
 # chat's: it's saved with it, and at hang-up the chat hears what was said, as
 # a hidden queued turn through the same sender a placed call's words use.
 CALL_RECAP_HEAD = (
-    "[Conduit: a voice call the user started from this chat ran its requests in a side chat (Hermes session "
+    "[Conduit: a voice call in this chat ran its requests in a side chat (Hermes session "
     "{side_chat}), so this chat's compression wouldn't pause the call. Here is what was said on the call, its "
     "newest lines if it ran long, for your record: what the user said is their own words; your lines are what the voice on the call told them, "
     "including what the side chat did.]\n")
@@ -855,9 +946,9 @@ def _next_call_hand_off(call_id: str, by: str) -> Optional[tuple]:
     with _voice_lock():
         db = _open_voice_db(_VOICE_WRITE)
         try:
-            call = _chat_call(db, call_id)
+            call, key = _recap_record(db, call_id)
             handing = (call or {}).get("handing")
-            if call is None or not isinstance(handing, dict) or handing.get("by") != by:
+            if call is None or key is None or not isinstance(handing, dict) or handing.get("by") != by:
                 return None
             turns = call["turns"]
             upto = handing.get("upto")
@@ -872,9 +963,9 @@ def _next_call_hand_off(call_id: str, by: str) -> Optional[tuple]:
                 rest = {k: v for k, v in call.items() if k != "handing"}
                 if not side_chat:
                     rest["handed"] = handed + _past_last_hand_off(turns[handed:upto])
-                _write_chat_call(db, call_id, rest)
+                _write_recap_record(db, key, call_id, rest)
                 return None
-            _write_chat_call(db, call_id, {**call, "handing": {**handing, "at": time.time()}})
+            _write_recap_record(db, key, call_id, {**call, "handing": {**handing, "at": time.time()}})
             return upto, lines, side_chat
         finally:
             db.close()
@@ -886,9 +977,9 @@ def _mark_call_handed(call_id: str, upto: int) -> None:
     with _voice_lock():
         db = _open_voice_db(_VOICE_WRITE)
         try:
-            call = _chat_call(db, call_id)
-            if call is not None and _handed_count(call) < upto:
-                _write_chat_call(db, call_id, {**call, "handed": upto})
+            call, key = _recap_record(db, call_id)
+            if call is not None and key is not None and _handed_count(call) < upto:
+                _write_recap_record(db, key, call_id, {**call, "handed": upto})
         finally:
             db.close()
 
@@ -899,10 +990,10 @@ def _release_call_hand_off(call_id: str, by: str) -> None:
     with _voice_lock():
         db = _open_voice_db(_VOICE_WRITE)
         try:
-            call = _chat_call(db, call_id)
+            call, key = _recap_record(db, call_id)
             handing = (call or {}).get("handing")
-            if call is not None and isinstance(handing, dict) and handing.get("by") == by:
-                _write_chat_call(db, call_id, {k: v for k, v in call.items() if k != "handing"})
+            if call is not None and key is not None and isinstance(handing, dict) and handing.get("by") == by:
+                _write_recap_record(db, key, call_id, {k: v for k, v in call.items() if k != "handing"})
         finally:
             db.close()
 
@@ -971,6 +1062,68 @@ def _queue_call_hand_off(profile: Optional[str], hand_off: Dict[str, Any]) -> No
         release()
 
 
+def _recap_resumed_row(db: Any, session_id: str, call_id: str, engine: str, turns: list,
+                       chat_id: Optional[str], side_chat: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Recaps a resumed call's own turns to its home chat, once, naming the
+    side chat its new requests ran in (hermes-conduit issue 3916).
+
+    A resumed call appends to its row; when its home chat is long its requests
+    run in a side chat instead, and its saves name both, so the home hears what
+    was said and done after the resume. None when the save names no usable
+    home chat or side chat, when the home is gone, or when the turns don't
+    continue the record: the row's turns are already stored either way.
+    """
+    if not chat_id or not side_chat or chat_id == session_id:
+        return None
+    home = db.get_session(chat_id)
+    if not home or _is_voice_row(db, chat_id, home):
+        logger.warning("Conduit voice: resumed call %s names a chat that isn't one; "
+                       "not recapping its call", call_id)
+        return None
+    record = _row_recap(db, call_id)
+    if record is None:
+        record = {"session_id": session_id, "chat_id": chat_id, "engine": engine, "turns": [], "handed": 0}
+        _remember_row_recap(db, session_id, call_id)
+    elif record["session_id"] != session_id or record["chat_id"] != chat_id:
+        logger.warning("Conduit voice: resumed call %s's recap belongs to another row or chat; "
+                       "not recapping its call", call_id)
+        return None
+    # The call keeps the side chat its latest save names: a resume starts one
+    # of its own, and its new lines ran there.
+    record["side_chat"] = side_chat
+    record["engine"] = record.get("engine") or engine
+    stored = record["turns"]
+    last = len(stored) - 1
+    for turn in turns:  # sorted by index
+        if turn["index"] <= last:
+            continue
+        if turn["index"] != last + 1:
+            logger.warning("Conduit voice: resumed call %s's turns don't continue its recap; "
+                           "not recapping its call", call_id)
+            return None
+        message = {"role": turn["role"], "content": turn["content"]}
+        if turn.get("timestamp") is not None:
+            message["timestamp"] = turn["timestamp"]
+        if turn.get("cards") is not None:
+            message["cards"] = turn["cards"]
+        stored.append(message)
+        last = turn["index"]
+    total = len(stored)
+    handed = min(_handed_count(record), total)
+    live = _live_hand_off(record)
+    hand_off = None
+    if live:
+        record["handing"] = {**live, "upto": max(live["upto"], total)}
+    elif _lines_to_hand(stored[handed:], side_chat, handed):
+        hand_off = {"chat_id": chat_id, "call_id": call_id, "by": uuid.uuid4().hex}
+        record["handing"] = {"upto": total, "at": time.time(), "by": hand_off["by"]}
+    else:
+        record.pop("handing", None)
+    record["handed"] = handed
+    _write_row_recap(db, call_id, record)
+    return hand_off
+
+
 def _save_chat_call_turns(chat_id: str, call_id: str, engine: str, turns: list,
                           on_end: Optional[Callable[..., None]], placed: bool = False,
                           side_chat: Optional[str] = None) -> Dict[str, Any]:
@@ -999,8 +1152,10 @@ def _save_chat_call_turns(chat_id: str, call_id: str, engine: str, turns: list,
                 raise core.TokenError(400, "That call belongs to another chat")
             stored = call["turns"] if call else []
             placed = placed or bool((call or {}).get("placed"))
-            # A placed call hands its words; it never ran in a side chat.
-            side_chat = None if placed else (_call_side_chat(call) or side_chat)
+            # A placed call hands its words; it never ran in a side chat. A
+            # resumed call starts a new side chat: the save names it, and the
+            # recap names that one (hermes-conduit issue 3916).
+            side_chat = None if placed else (side_chat or _call_side_chat(call))
             recaps = placed or bool(side_chat)
             # How many of its turns already reached the chat (notifier#1209).
             handed = min(_handed_count(call), len(stored))
