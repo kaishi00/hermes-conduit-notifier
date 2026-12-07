@@ -78,6 +78,14 @@ STALE_COPY_SECONDS = 6 * 3600
 MAX_COPY_NAME_BYTES = 150
 
 
+def _file_size(path: str) -> Optional[int]:
+    try:
+        info = os.stat(os.path.expanduser(path))
+    except (OSError, ValueError):
+        return None
+    return info.st_size if stat.S_ISREG(info.st_mode) else None
+
+
 class PinError(ValueError):
     """A request this store won't keep; ``code`` is a short machine word."""
 
@@ -93,17 +101,24 @@ class PinStore:
     on this host the Folder would open for an artifact's path (a Docker
     profile's paths mapped, a hosted install's folder kept to), or None and
     why there's none (``remote``: the profile's files are on its SSH
-    machine; ``outside``: past a hosted install's folder)."""
+    machine; ``outside``: past a hosted install's folder). ``stat`` answers
+    whether an original is still there and its size, as /artifacts does, or
+    is None when this host can't tell."""
 
     def __init__(self, home: Path, clock: Callable[[], float] = time.time,
                  sensitive: Callable[[str], bool] = lambda path: False,
-                 source: Callable[[str], tuple] = lambda path: (path, None)) -> None:
+                 source: Callable[[str], tuple] = lambda path: (path, None),
+                 stat: Optional[Callable[[str], Optional[int]]] = _file_size) -> None:
         self.home = Path(home)
         self.path = self.home / FILE_NAME
         self.copies = self.home / COPY_DIR
         self.clock = clock
         self.sensitive = sensitive
         self.source = source
+        # How the original's size is read, as /artifacts reads it; None when
+        # this host isn't where the profile's files are, so a row says
+        # nothing rather than calling a saved file gone (notifier#1362).
+        self.stat = stat
 
     def view(self) -> dict[str, Any]:
         """Every saved artifact, the one saved last first, each saying whether
@@ -264,11 +279,14 @@ class PinStore:
         row = {key: value for key, value in pin.items() if value is not None and key != "copy_reason"}
         row.pop("copy", None)
         if "path" in pin:
-            size = _file_size(pin["path"])
-            row["exists"] = size is not None
-            if size is not None:
-                row["size"] = size
+            if self.stat is not None:
+                size = self.stat(pin["path"])
+                row["exists"] = size is not None
+                if size is not None:
+                    row["size"] = size
             copy = pin.get("copy")
+            # A copy always lives in this profile's folder on this host, so
+            # its size is this host's to read whatever the original's.
             copy_size = _file_size(copy) if copy else None
             if copy and copy_size is not None:
                 row["kept_path"] = copy
@@ -435,14 +453,6 @@ def _copy_at_most(source: str, target: Path, size: int) -> bool:
                 if left < 0:
                     return False
                 writer.write(chunk)
-
-
-def _file_size(path: str) -> Optional[int]:
-    try:
-        info = os.stat(os.path.expanduser(path))
-    except (OSError, ValueError):
-        return None
-    return info.st_size if stat.S_ISREG(info.st_mode) else None
 
 
 def _normalized(raw: Any) -> dict[str, Any]:
