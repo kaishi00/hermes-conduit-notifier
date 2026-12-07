@@ -57,9 +57,13 @@ MAX_SCAN_CHARS = 200_000
 MAX_ITEMS_PER_ROW = MAX_LIMIT
 
 KINDS = ("image", "video", "audio", "page", "document", "file", "link")
-# The chips Conduit shows, as filters on kind.
+# The chips Conduit shows, as filters on kind. `images` and `files` keep the
+# groups older Conduits ask for; `videos` and `audios` let a newer one narrow
+# those groups to what the user picked (hermes-conduit#3856).
 GROUPS = {
     "images": ("image", "video"),
+    "videos": ("video",),
+    "audios": ("audio",),
     "pages": ("page",),
     "files": ("audio", "document", "file"),
     "links": ("link",),

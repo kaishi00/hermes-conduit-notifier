@@ -135,12 +135,18 @@ def test_a_request_reads_a_bounded_window(tmp_path, monkeypatch):
 def test_one_chat_kind_and_search_filters(tmp_path, monkeypatch):
     _no_gateway(monkeypatch)
     conn = _db(tmp_path, [
-        ("s1", "assistant", "MEDIA:/root/map.png and MEDIA:/root/plan.pdf"),
+        ("s1", "assistant", "MEDIA:/root/map.png and MEDIA:/root/plan.pdf and "
+                            "MEDIA:/root/clip.mp4 and MEDIA:/root/talk.mp3"),
         ("s2", "assistant", "MEDIA:/root/budget.xlsx"),
     ], sessions=[("s1", "Weekend trip"), ("s2", "Budget review")])
-    assert [i["name"] for i in _list(conn, session_id="s1")["items"]] == ["map.png", "plan.pdf"]
-    assert [i["name"] for i in _list(conn, group="images")["items"]] == ["map.png"]
-    assert [i["name"] for i in _list(conn, group="files")["items"]] == ["budget.xlsx", "plan.pdf"]
+    assert [i["name"] for i in _list(conn, session_id="s1")["items"]] == [
+        "map.png", "plan.pdf", "clip.mp4", "talk.mp3"]
+    # Images and Files keep the groups older Conduits ask for.
+    assert [i["name"] for i in _list(conn, group="images")["items"]] == ["map.png", "clip.mp4"]
+    assert [i["name"] for i in _list(conn, group="files")["items"]] == ["budget.xlsx", "plan.pdf", "talk.mp3"]
+    # Videos and Audios narrow them to the kind the user picked.
+    assert [i["name"] for i in _list(conn, group="videos")["items"]] == ["clip.mp4"]
+    assert [i["name"] for i in _list(conn, group="audios")["items"]] == ["talk.mp3"]
     assert [i["name"] for i in _list(conn, query="budget REVIEW")["items"]] == ["budget.xlsx"]
 
 

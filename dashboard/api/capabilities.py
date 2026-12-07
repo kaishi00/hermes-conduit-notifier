@@ -317,6 +317,10 @@ ROUTE_CAPABILITIES = (
     "speech-server",
     "local-live-agent",
     "artifacts",
+    # GET /artifacts?kind=videos|audios: the video and audio kinds on their
+    # own, beside Images and Files (hermes-conduit#3856). Older Conduits
+    # keep the images/files groups they know.
+    "artifact-video-audio",
     # /artifacts/pins: artifacts saved in Conduit, with a copy of each file
     # kept on the host (hermes-conduit#2467).
     "artifact-pins",
