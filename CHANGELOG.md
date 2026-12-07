@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.242.2 (2026-12-07)
+
+### Fixes
+
+- A workstream started on a model with its reasoning turned off now says "(reasoning off)" in the start note, the started note, the work list and the workstream card, matching the start-failure note, instead of "(none reasoning)".
+
 ## 0.242.0 (2026-12-07)
 
 ### Fixes
