@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.242.3 (2026-12-07)
+
+### Fixes
+
+- Pulse now reads a chat sooner when you say a date in May, like "the dentist May 12" or "wrap up on May 30": it was the only month that waited the full twenty minutes for its Remind me or Add to calendar card.
+
 ## 0.242.0 (2026-12-07)
 
 ### Fixes

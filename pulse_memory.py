@@ -309,7 +309,8 @@ def due_chats(pulse_store: store.PulseStore, sources: Sequence[tuple[str, Path, 
             yield Chat(profile, home, row["chat_id"], 0, start, start, until, table, since if window else 0.0)
 
 
-# Words that name a day or a time, in English and Chinese or Japanese. A
+# Words that name a day or a time, in English and Chinese or Japanese. May
+# counts only with its day ("May 12"), so the modal verb never wakes a chat. A
 # miss only means the chat waits IDLE_S, as before; a false match only reads
 # it sooner.
 _DATED = re.compile(
@@ -317,6 +318,7 @@ _DATED = re.compile(
     r"|monday|tuesday|tues|wednesday|thursday|thurs|friday|saturday|sunday"
     r"|january|february|march|april|june|july|august|september|october|november|december"
     r"|(?:jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.?\s+\d{1,2}"
+    r"|may\s+\d{1,2}(?:st|nd|rd|th)?"
     r"|(?:next|this|coming)\s+(?:week|month|year|morning|afternoon|evening|night)"
     r"|end\s+of\s+(?:the\s+)?(?:day|week|month|year)"
     r"|in\s+(?:a|an|\d+)\s+(?:minutes?|hours?|days?|weeks?|months?)"
