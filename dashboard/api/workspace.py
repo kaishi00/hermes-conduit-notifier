@@ -86,7 +86,7 @@ def list_artifacts(before: Optional[int] = None, session_ids: Optional[List[str]
 
     index = _artifacts_index()
     if kind and kind not in index.GROUPS:
-        raise core.TokenError(400, "kind must be images, pages, files or links")
+        raise core.TokenError(400, "kind must be images, videos, audios, pages, files or links")
     if missing not in (None, "", "show", "hide"):
         raise core.TokenError(400, "missing must be show or hide")
     try:

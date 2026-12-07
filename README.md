@@ -3096,8 +3096,9 @@ with `@file:`, `link` for a web link in a reply), a `name`, the chat's
 `timestamp`; a file has its `path`, whether it still `exists` and its `size`,
 a link its `url` and `host`. Within a page one path or URL is listed once, at
 its newest mention (a later page can list it again at an older one). Query: `session_id` (one chat; repeat it for each id the chat is
-known by, and the sessions it continues from or spawned are read too), `kind` (`images`, `pages`, `files` or
-`links`), `q` (words in the name, chat title, path or URL), `limit` (up to
+known by, and the sessions it continues from or spawned are read too), `kind` (`images`, `videos`, `audios`, `pages`, `files` or
+`links`; `videos` and `audios` plugin 0.241.3+, the older groups kept for
+older Conduits), `q` (words in the name, chat title, path or URL), `limit` (up to
 200) and `before` (the previous page's `next_before`; `null` once the history
 is read to its start). A request reads a bounded window of rows, so a page can
 come back short with a `next_before` to keep going. One message adds at most 200
@@ -3111,7 +3112,8 @@ ignores it and lists them. Hidden chats (a group room member's turns, say)
 aren't listed, except a bot's Bot Chat, the hidden session titled "Bot Chat"
 in its profile, and the sessions continuing it; a chat asked for by
 `session_id` is read even when hidden (plugin 0.78.1+; before, a Bot Chat
-listed nothing). Capability `artifacts`.
+listed nothing). Capability `artifacts`; `artifact-video-audio` once the
+video and audio groups are offered.
 
 ### Saved artifacts (plugin 0.177+)
 

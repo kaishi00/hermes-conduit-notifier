@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.241.3 (2026-12-06)
+
+### New and improved
+
+- Artifacts can be filtered to videos or audio on their own: `GET /artifacts?kind=videos` lists only videos and `kind=audios` only audio, and the plugin reports `artifact-video-audio` so Conduit shows a Videos and an Audios chip. Images and Files keep the groups older Conduits ask for.
+
 ## 0.241.2 (2026-12-06)
 
 ### Fixes
