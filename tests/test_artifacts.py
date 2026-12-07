@@ -441,6 +441,20 @@ def test_a_missing_file_is_statted_once_while_left_out(tmp_path, monkeypatch):
     assert page["items"] == [] and statted == ["/root/gone.pdf"]
 
 
+def test_a_machine_that_cannot_check_a_file_says_nothing_and_keeps_it(tmp_path, monkeypatch):
+    # notifier#1362: an SSH profile's files live on its own machine, so this
+    # host must not call them gone (nor invent a size).
+    _no_gateway(monkeypatch)
+    conn = _db(tmp_path, [("s1", "assistant", "MEDIA:/srv/app/report.pdf"),
+                          ("s1", "assistant", "See https://example.com/a")])
+    rows = {i["name"]: i for i in index.list_artifacts(conn, stat=None)["items"]}
+    report = rows["report.pdf"]
+    assert "exists" not in report and "size" not in report
+    # missing=hide leaves it in: existence was never checked.
+    assert [i["name"] for i in index.list_artifacts(conn, stat=None, include_missing=False)["items"]] == [
+        "example.com/a", "report.pdf"]
+
+
 def test_the_route_hides_missing_files_on_request(tmp_path, monkeypatch):
     _no_gateway(monkeypatch)
     _db(tmp_path, [("s1", "assistant", f"MEDIA:{tmp_path / 'gone.png'}")]).close()
@@ -830,6 +844,55 @@ def test_a_docker_profiles_paths_are_checked_where_the_host_keeps_them(tmp_path,
     assert body["path"] == "/workspace/out.csv"
     gone = client.get(f"{BASE}/workspace/resolve", params={"path": "gone.csv", "session_id": "s1"}).json()
     assert gone["path"] is None
+
+
+def test_an_ssh_profiles_artifacts_are_not_called_gone(tmp_path, monkeypatch):
+    # notifier#1362: the files are on the profile's SSH machine, which this
+    # host never consults here, so the rows say nothing instead of "gone".
+    _no_gateway(monkeypatch)
+    _hermes_file_routes(monkeypatch)
+    monkeypatch.setattr(sys.modules["hermes_cli.web_routers.files"], "_fs_backend", lambda profile: object())
+    _db(tmp_path, [("s1", "assistant", "MEDIA:/srv/app/report.pdf")]).close()
+    monkeypatch.setattr(sys.modules["hermes_constants"], "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(api.workspace, "_artifacts_index", lambda: index)
+    app = FastAPI()
+    app.include_router(api.router, prefix=BASE)
+    client = TestClient(app)
+
+    for query in ("", "?missing=hide"):
+        items = client.get(f"{BASE}/artifacts{query}").json()["items"]
+        assert [i["name"] for i in items] == ["report.pdf"]
+        assert "exists" not in items[0] and "size" not in items[0]
+    # The same row on a host-local profile, where the file really is gone,
+    # is hidden as before.
+    monkeypatch.setattr(sys.modules["hermes_cli.web_routers.files"], "_fs_backend", lambda profile: None)
+    assert client.get(f"{BASE}/artifacts?missing=hide").json()["items"] == []
+
+
+def test_a_sandbox_profiles_files_are_statted_where_the_host_keeps_them(tmp_path, monkeypatch):
+    # notifier#1362: a chat names the sandbox's container path; Hermes maps it
+    # to the host mount the Folder reads, so the row says it is there.
+    _no_gateway(monkeypatch)
+    host = tmp_path / "sandbox"
+    (host / "workspace" / "out").mkdir(parents=True)
+    (host / "workspace" / "out" / "report.pdf").write_bytes(b"12345")
+    _hermes_file_routes(monkeypatch)
+    server_files = types.ModuleType("hermes_cli.web_server_files")
+    server_files._managed_files_policy = lambda *a, **k: types.SimpleNamespace(locked_root=None)
+
+    def agent_fs_path(path, profile_home=None):
+        text = str(path)
+        return pathlib.Path(str(host) + text) if text.startswith("/workspace/") else pathlib.Path(text)
+
+    server_files._agent_fs_path = agent_fs_path
+    monkeypatch.setitem(sys.modules, "hermes_cli.web_server_files", server_files)
+    _db(tmp_path, [("s1", "assistant", "MEDIA:/workspace/out/report.pdf")]).close()
+    monkeypatch.setattr(sys.modules["hermes_constants"], "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(api.workspace, "_artifacts_index", lambda: index)
+    app = FastAPI()
+    app.include_router(api.router, prefix=BASE)
+    item = TestClient(app).get(f"{BASE}/artifacts").json()["items"][0]
+    assert item["exists"] is True and item["size"] == 5
 
 
 def test_an_ssh_profile_never_takes_quoted_prose_for_a_path(tmp_path, monkeypatch):
