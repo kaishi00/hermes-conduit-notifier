@@ -37,6 +37,11 @@ ROUTE_CAPABILITIES = (
     # POST /voice/sessions takes `side_chat_id`: a call that ran its requests
     # in a side chat recaps them to its chat at hang-up (notifier#1247).
     "voice-side-chat-recap",
+    # POST /voice/sessions takes a row call's `chat_id` and `side_chat_id`:
+    # a resumed call from a long chat runs its new requests in a new side
+    # chat and recaps those turns to its home (hermes-conduit issue 3916).
+    # A chat call's later save may name a new side chat for the same reason.
+    "voice-resume-side-chat-recap",
     "session-takeover",
     "e2e-notifications",
     # POST /e2e/rotate: keys rotate inline through a key exchange.

@@ -1648,6 +1648,18 @@ start the agent or call a model. A resumed call appends to the same session.
   when nothing needs doing). The chat never sent the call's requests, so
   without it the chat would never hear what the call did. A call placed by
   Hermes keeps its own hand-off.
+- A resumed call from a long chat (hermes-conduit issue 3916) appends to its
+  session and, when the host advertises `voice-resume-side-chat-recap`, sends
+  that session's `chat_id` and the new `side_chat_id` alongside `session_id`.
+  The host recaps that call's own turns, the ones the new side chat ran, to
+  the home under the same rules, and a later save may name a new side chat for
+  the same reason (a resumed chat call's recap then names the new one, and
+  recaps from that turn on: a call that ran in its chat first was heard
+  there). Each
+  resumed call has its own record, so a second resume recaps only its turns
+  and a replay hands nothing again; a save naming a chat that isn't one, or a
+  malformed side chat id, still stores its turns and recaps nothing. The
+  records a row leaves are cleared with it.
 - A call saved as its own session (one not kept with a chat) is archived
   when its first save lands, with Hermes' auto-archive stamp
   (`auto_archived`), so Hermes Desktop's chat list doesn't fill up with
