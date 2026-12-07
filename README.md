@@ -1820,7 +1820,9 @@ question or a small task doesn't start a workstream. Change it in Conduit
   line for a day (up to six), under every coordination setting; finished
   work with news that open work left no room for is listed once with its
   result first, then heard from, and a seventh is listed on the next turn
-  rather than waiting behind rows already heard. The note
+  rather than waiting behind rows already heard. Work never heard from keeps
+  its place after the day passes (a quiet day only delays it, oldest first,
+  up to 30 days). The note
   says to send the next step of a job to the workstream that did the earlier
   part, finished or idle, since it keeps the job's context. `work_start`
   holds a new task against that before it starts anything: a title that is
