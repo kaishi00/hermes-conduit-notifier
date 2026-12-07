@@ -1653,7 +1653,9 @@ start the agent or call a model. A resumed call appends to the same session.
   that session's `chat_id` and the new `side_chat_id` alongside `session_id`.
   The host recaps that call's own turns, the ones the new side chat ran, to
   the home under the same rules, and a later save may name a new side chat for
-  the same reason (a resumed chat call's recap then names the new one). Each
+  the same reason (a resumed chat call's recap then names the new one, and
+  recaps from that turn on: a call that ran in its chat first was heard
+  there). Each
   resumed call has its own record, so a second resume recaps only its turns
   and a replay hands nothing again; a save naming a chat that isn't one, or a
   malformed side chat id, still stores its turns and recaps nothing. The

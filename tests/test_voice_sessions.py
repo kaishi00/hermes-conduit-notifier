@@ -1911,6 +1911,43 @@ def test_a_second_resume_recaps_only_its_own_turns(client, hermes, handed):
                       ("chat-1", [("user", "Second resume")], "side-3")]
 
 
+def test_a_resumed_chat_call_that_joined_first_recaps_only_its_new_turns(client, hermes, handed):
+    # The call ran in its chat first, so the chat already heard it; a resume
+    # that first names a side chat recaps from there, not the whole call.
+    chat(hermes)
+    before = [("user", "The call before"), ("assistant", "I'll look.")]
+    save(client, chat_id="chat-1", turns=turns(*before))
+    assert handed == []
+    save(client, chat_id="chat-1", side_chat_id="side-1",
+         turns=turns(*before, ("user", "The resumed part")))
+    assert handed == [("chat-1", [("user", "The resumed part")], "side-1")]
+
+
+def test_a_row_recaps_only_its_newest_turns(client, hermes, handed, monkeypatch):
+    chat(hermes)
+    row = _standalone_row(client)
+    monkeypatch.setattr(api.voice_calls, "VOICE_MAX_CHAT_CALL_TURNS", 3)
+    save(client, session_id=row, call_id="call-2", chat_id="chat-1", side_chat_id="side-2",
+         turns=turns(("user", "one"), ("assistant", "two"), ("user", "three")))
+    save(client, session_id=row, call_id="call-2", chat_id="chat-1", side_chat_id="side-2",
+         turns=turns(("user", "four"), ("assistant", "five"), start=3))
+    record = _stored_row_recap(hermes.stores["default"])
+    assert [t["content"] for t in record["turns"]] == ["three", "four", "five"]
+    assert record["first"] == 2
+    assert handed == [("chat-1", [("user", "one"), ("assistant", "two"), ("user", "three")], "side-2"),
+                      ("chat-1", [("user", "four"), ("assistant", "five")], "side-2")]
+
+
+def test_a_row_recap_starting_mid_call_recaps_from_its_first_turn(client, hermes, handed):
+    chat(hermes)
+    row = _standalone_row(client)
+    # An older save named no home; the first save that does starts at turn 2.
+    save(client, session_id=row, call_id="call-2", turns=turns(("user", "one"), ("assistant", "two")))
+    save(client, session_id=row, call_id="call-2", chat_id="chat-1", side_chat_id="side-2",
+         turns=turns(("user", "three"), ("assistant", "four"), start=2))
+    assert handed == [("chat-1", [("user", "three"), ("assistant", "four")], "side-2")]
+
+
 def test_a_resumed_chat_call_names_its_new_side_chat(client, hermes, handed):
     chat(hermes)
     said = [("user", "The call before")]

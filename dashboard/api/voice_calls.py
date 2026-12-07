@@ -76,7 +76,8 @@ VOICE_CHAT_CALLS_KEY = "conduit.voice.chat_calls:{chat_id}"
 VOICE_ROW_RECAP_KEY = "conduit.voice.row_recap:{call_id}"
 VOICE_ROW_RECAPS_KEY = "conduit.voice.row_recaps:{session_id}"
 VOICE_MAX_ROW_RECAPS = 20
-# A chat call is one meta value rewritten on each save: this bounds it.
+# A call's record is one meta value rewritten on each save: this bounds a
+# chat call's and a resumed row call's.
 VOICE_MAX_CHAT_CALL_TURNS = 2000
 # Calls kept per chat; past it the oldest goes.
 VOICE_MAX_CHAT_CALLS = 50
@@ -951,18 +952,25 @@ def _next_call_hand_off(call_id: str, by: str) -> Optional[tuple]:
             if call is None or key is None or not isinstance(handing, dict) or handing.get("by") != by:
                 return None
             turns = call["turns"]
+            # A row-call recap may keep only its newest turns, so its first
+            # turn is numbered `first`: counts are absolute, the list's are
+            # not. A chat call starts at 0.
+            first = call.get("first")
+            first = first if isinstance(first, int) and not isinstance(first, bool) and first >= 0 else 0
+            last = first + len(turns) - 1
             upto = handing.get("upto")
-            upto = min(upto, len(turns)) if isinstance(upto, int) and not isinstance(upto, bool) else len(turns)
+            upto = min(upto, last + 1) if isinstance(upto, int) and not isinstance(upto, bool) else last + 1
             handed = min(_handed_count(call), upto)
             side_chat = _call_side_chat(call)
-            lines = _lines_to_hand(turns[handed:upto], side_chat, handed)
+            start, end = max(handed - first, 0), max(upto - first, 0)
+            lines = _lines_to_hand(turns[start:end], side_chat, handed)
             if not lines:
                 # Only what the voice passed on itself counts as heard: the
                 # call's own lines wait for the user's next words. A side
                 # chat call passed nothing to its chat, so all of it waits.
                 rest = {k: v for k, v in call.items() if k != "handing"}
                 if not side_chat:
-                    rest["handed"] = handed + _past_last_hand_off(turns[handed:upto])
+                    rest["handed"] = handed + _past_last_hand_off(turns[start:end])
                 _write_recap_record(db, key, call_id, rest)
                 return None
             _write_recap_record(db, key, call_id, {**call, "handing": {**handing, "at": time.time()}})
@@ -1082,7 +1090,12 @@ def _recap_resumed_row(db: Any, session_id: str, call_id: str, engine: str, turn
         return None
     record = _row_recap(db, call_id)
     if record is None:
-        record = {"session_id": session_id, "chat_id": chat_id, "engine": engine, "turns": [], "handed": 0}
+        # A save may first name the home mid-call: the record starts at the
+        # first turn it is given, not at an index that will never come.
+        record = {"session_id": session_id, "chat_id": chat_id, "engine": engine, "first": 0,
+                  "turns": [], "handed": 0}
+        if turns:
+            record["first"] = turns[0]["index"]
         _remember_row_recap(db, session_id, call_id)
     elif record["session_id"] != session_id or record["chat_id"] != chat_id:
         logger.warning("Conduit voice: resumed call %s's recap belongs to another row or chat; "
@@ -1092,8 +1105,10 @@ def _recap_resumed_row(db: Any, session_id: str, call_id: str, engine: str, turn
     # of its own, and its new lines ran there.
     record["side_chat"] = side_chat
     record["engine"] = record.get("engine") or engine
+    first = record.get("first")
+    first = first if isinstance(first, int) and not isinstance(first, bool) and first >= 0 else 0
     stored = record["turns"]
-    last = len(stored) - 1
+    last = first + len(stored) - 1
     for turn in turns:  # sorted by index
         if turn["index"] <= last:
             continue
@@ -1104,17 +1119,21 @@ def _recap_resumed_row(db: Any, session_id: str, call_id: str, engine: str, turn
         message = {"role": turn["role"], "content": turn["content"]}
         if turn.get("timestamp") is not None:
             message["timestamp"] = turn["timestamp"]
-        if turn.get("cards") is not None:
-            message["cards"] = turn["cards"]
         stored.append(message)
         last = turn["index"]
-    total = len(stored)
+    # One meta value rewritten on each save, so it is bounded like a chat
+    # call's: the newest turns are kept and the rest are numbered past them.
+    if len(stored) > VOICE_MAX_CHAT_CALL_TURNS:
+        dropped = len(stored) - VOICE_MAX_CHAT_CALL_TURNS
+        del stored[:dropped]
+        record["first"] = first + dropped
+    total = last + 1
     handed = min(_handed_count(record), total)
     live = _live_hand_off(record)
     hand_off = None
     if live:
         record["handing"] = {**live, "upto": max(live["upto"], total)}
-    elif _lines_to_hand(stored[handed:], side_chat, handed):
+    elif _lines_to_hand(stored[max(handed - record["first"], 0):], side_chat, handed):
         hand_off = {"chat_id": chat_id, "call_id": call_id, "by": uuid.uuid4().hex}
         record["handing"] = {"upto": total, "at": time.time(), "by": hand_off["by"]}
     else:
@@ -1159,6 +1178,11 @@ def _save_chat_call_turns(chat_id: str, call_id: str, engine: str, turns: list,
             recaps = placed or bool(side_chat)
             # How many of its turns already reached the chat (notifier#1209).
             handed = min(_handed_count(call), len(stored))
+            # A call that ran its requests in the chat itself was heard there:
+            # a resume that first names a side chat recaps only its new turns,
+            # not the history the chat already has (hermes-conduit#3916).
+            if call is not None and side_chat and _call_side_chat(call) is None:
+                handed = len(stored)
             # The call keeps the engine it was first saved with, as a row does.
             engine = (call or {}).get("engine") or engine
             last = len(stored) - 1
