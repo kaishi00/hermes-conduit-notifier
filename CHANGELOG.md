@@ -13,11 +13,23 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.241.4 (2026-12-07)
+## 0.242.1 (2026-12-07)
 
 ### Fixes
 
 - Artifacts of a profile whose files are on its SSH machine, or inside a sandbox, are no longer all reported missing: the list and Saved ask the host where that profile keeps its files, so a real file stays listed, keeps its thumbnail and editor, and opens, and `missing=hide` no longer empties the screen. A file on an SSH machine shows no size, since the host that runs the dashboard isn't where it is.
+
+## 0.242.0 (2026-12-07)
+
+### Fixes
+
+- Resuming a call from a long chat runs its new requests in a side chat instead of the long chat, so its compression no longer pauses the call: the resumed call's saves name the home chat and the new side chat, and the host recaps its new turns to the home. The plugin reports the new `voice-resume-side-chat-recap` capability.
+
+## 0.241.4 (2026-12-06)
+
+### Fixes
+
+- When a workstream's start is refused and the Workstream Model is only a reasoning level, the note now names the Bot Chat's model at that level instead of saying "Same as bot chat" with no level. A pick with both a model and a level names the level too, and a level of none reads as "with reasoning off" in the start note and the settings line.
 
 ## 0.241.3 (2026-12-06)
 

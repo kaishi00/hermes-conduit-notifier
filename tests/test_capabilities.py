@@ -51,6 +51,7 @@ def test_every_capability_names_a_served_route_family():
         "voice-sessions": "/voice/sessions", "voice-tags": "/voice/tags", "voice-summary": "/voice/summary",
         "voice-chat-calls": "/voice/chat-calls",
         "voice-side-chat-recap": "/voice/sessions",
+        "voice-resume-side-chat-recap": "/voice/sessions",
         "session-takeover": "/sessions/takeover", "e2e-notifications": "/e2e", "e2e-inline-rotation": "/e2e/rotate",
         "watch-tools": "/watch-tools/",
         # Jobs, their follow-ups and Gemini Live tokens ride the watch-tools grant route.
