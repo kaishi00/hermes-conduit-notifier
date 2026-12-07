@@ -863,6 +863,10 @@ def test_an_ssh_profiles_artifacts_are_not_called_gone(tmp_path, monkeypatch):
         items = client.get(f"{BASE}/artifacts{query}").json()["items"]
         assert [i["name"] for i in items] == ["report.pdf"]
         assert "exists" not in items[0] and "size" not in items[0]
+    # The Folder's lookup for the same file already treats it as there.
+    resolved = client.get(f"{BASE}/workspace/resolve",
+                          params={"path": "/srv/app/report.pdf", "session_id": "s1"}).json()
+    assert resolved["path"] == "/srv/app/report.pdf"
     # The same row on a host-local profile, where the file really is gone,
     # is hidden as before.
     monkeypatch.setattr(sys.modules["hermes_cli.web_routers.files"], "_fs_backend", lambda profile: None)
