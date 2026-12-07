@@ -41,6 +41,45 @@ def test_bounded_route_uses_optional_method_and_preserves_complete_multiline_tex
     assert not provider.prefetched and not provider.synced
 
 
+VOICE_TURN = {"call_id": "c1dc9211-3059-4715-84c6-705be64e9304",
+              "turn_id": "9713cb20-173e-49eb-be64-1f5cc01128ab", "revision": 3,
+              "previous_revision": 1}
+
+
+def test_only_explicitly_capable_provider_receives_call_scope(client, hermes):
+    class Scoped(BoundedProvider):
+        def voice_recall_block(self, query, *, session_id, voice_turn, **limits):
+            self.voice_calls.append((session_id, voice_turn))
+            return self.result
+    provider = configured(hermes, Scoped())
+    response = client.post(f"{BASE}/memory/recall", json={
+        "query": "What was that again?", "timeout_ms": 750, "voice_turn": VOICE_TURN})
+    assert response.status_code == 200 and response.json()["results"] == provider.result
+    assert provider.voice_calls == [("conduit-voice:" + VOICE_TURN["call_id"], VOICE_TURN)]
+
+
+def test_new_client_can_use_an_older_bounded_provider(hermes):
+    provider = configured(hermes, BoundedProvider())
+    result = api.memory.run_memory_recall("tea", max_utf8_bytes=300, voice_turn=VOICE_TURN)
+    assert result["results"] == provider.result
+    assert provider.voice_calls[0][1] == api.memory.MEMORY_SESSION_ID
+
+
+@pytest.mark.parametrize("turn,options", [
+    (None, {"timeout_ms": 750}), (VOICE_TURN, {}),
+    ({**VOICE_TURN, "turn_id": "shared"}, {"timeout_ms": 750}),
+    ({**VOICE_TURN, "revision": True}, {"timeout_ms": 750}),
+    ({**VOICE_TURN, "revision": 2**53}, {"timeout_ms": 750}),
+    ({**VOICE_TURN, "previous_revision": 3}, {"timeout_ms": 750}),
+    ({**VOICE_TURN, "profile": "other"}, {"timeout_ms": 750}),
+])
+def test_bad_turn_is_rejected_before_provider_access(client, hermes, turn, options):
+    provider = configured(hermes, BoundedProvider())
+    response = client.post(f"{BASE}/memory/recall", json={"query": "tea", "voice_turn": turn, **options})
+    assert response.status_code == 400
+    assert not provider.voice_calls and not provider.prefetched
+
+
 def test_legacy_requests_do_not_opt_into_the_new_method(hermes):
     provider = configured(hermes, BoundedProvider())
     assert api.memory.run_memory_recall("tea") == {"available": True, "results": "legacy"}
