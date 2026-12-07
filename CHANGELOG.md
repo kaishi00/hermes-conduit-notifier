@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.241.4 (2026-12-06)
+
+### Fixes
+
+- When a workstream's start is refused and the Workstream Model is only a reasoning level, the note now names the Bot Chat's model at that level instead of saying "Same as bot chat" with no level. A pick with both a model and a level names the level too, and a level of none reads as "with reasoning off" in the start note and the settings line.
+
 ## 0.241.3 (2026-12-06)
 
 ### New and improved

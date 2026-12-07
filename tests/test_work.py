@@ -1115,6 +1115,15 @@ def test_new_workstreams_start_on_the_workstream_model_picked(on, home, hermes, 
     monkeypatch.setattr(broker_mod.Broker, "start", refuse)
     refused = start("A third", "Tidy the garden shed photos.")
     assert refused["ok"] is False and "claude-sonet-5-5" in refused["note"] and "Edit Bot > Work" in refused["note"]
+    # A pick carrying a level names the level too, so the note matches what the user set.
+    work.app_set_settings(home, {"workstream_model": {"model": "claude-sonet-5-5", "reasoning_effort": "high"}})
+    refused = start("A fourth", "Sort the receipts.")
+    assert "claude-sonet-5-5 at high reasoning" in refused["note"]
+    assert "can't run it that way" in refused["note"]
+    # A level of none reads as reasoning off, never "none reasoning".
+    work.app_set_settings(home, {"workstream_model": {"model": "claude-sonet-5-5", "reasoning_effort": "none"}})
+    refused = start("A fifth", "Tally the parcels.")
+    assert "claude-sonet-5-5 with reasoning off" in refused["note"] and "none reasoning" not in refused["note"]
 
 
 def _bot_chat_on(home, model, provider):
@@ -1224,6 +1233,24 @@ def test_a_workstream_model_of_only_a_level_keeps_the_bot_chats_model(on, home, 
     monkeypatch.setattr(broker_mod.Broker, "start", refuse)
     refused = start("Three", "Tidy the garden shed photos.")
     assert refused["ok"] is False and "high reasoning" in refused["note"] and "Edit Bot > Work" in refused["note"]
+    # With the Bot Chat lending its own model, the note names that model and the level, never just
+    # "Same as bot chat" with no level: the state #1303's reasoning branch was written for.
+    monkeypatch.setattr(server, "_stored_session_runtime_overrides", lambda row: {
+        "model_override": {"model": row["model"], "provider": "claude-subscription"}}, raising=False)
+    refused = start("Four", "Sort the receipts.")
+    assert "claude-opus-5-5[1m]" in refused["note"] and "at high reasoning" in refused["note"]
+    assert "the level the user picked in Edit Bot > Work" in refused["note"]
+    assert "Same as bot chat" not in refused["note"]
+    # A level of none reads as reasoning off here too.
+    assert work.app_set_settings(home, {"workstream_model": {"reasoning_effort": "none"}})["workstream_model"] == {
+        "reasoning_effort": "none"}
+    refused = start("Five", "Tally the parcels.")
+    assert "with reasoning off" in refused["note"] and "none reasoning" not in refused["note"]
+    # With the Bot Chat on the profile's model (no borrowed pick), the level-only note reads it the same way.
+    monkeypatch.setattr(server, "_stored_session_runtime_overrides", lambda row: {}, raising=False)
+    refused = start("Six", "File the receipts.")
+    assert "with reasoning off" in refused["note"] and "none reasoning" not in refused["note"]
+    assert "this bot's own model with reasoning off" in work.digest(BOT_CHAT)
 
 
 def test_a_workstream_runs_on_the_model_the_users_words_named(on, home, hermes, monkeypatch):
