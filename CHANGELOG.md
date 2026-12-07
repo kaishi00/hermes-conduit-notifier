@@ -17,7 +17,7 @@ checks it). The format is fixed, because Conduit reads it:
 
 ### Fixes
 
-- When a workstream's start is refused and the Workstream Model is only a reasoning level, the note now names the Bot Chat's model at that level (or with reasoning off) instead of saying "Same as bot chat" with no level. A pick with both a model and a level names the level too, so the note matches what you set in Edit Bot > Work.
+- When a workstream's start is refused and the Workstream Model is only a reasoning level, the note now names the Bot Chat's model at that level instead of saying "Same as bot chat" with no level. A pick with both a model and a level names the level too, and a level of none reads as "with reasoning off" in the start note and the settings line.
 
 ## 0.241.3 (2026-12-06)
 

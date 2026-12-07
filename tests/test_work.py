@@ -1246,6 +1246,11 @@ def test_a_workstream_model_of_only_a_level_keeps_the_bot_chats_model(on, home, 
         "reasoning_effort": "none"}
     refused = start("Five", "Tally the parcels.")
     assert "with reasoning off" in refused["note"] and "none reasoning" not in refused["note"]
+    # With the Bot Chat on the profile's model (no borrowed pick), the level-only note reads it the same way.
+    monkeypatch.setattr(server, "_stored_session_runtime_overrides", lambda row: {}, raising=False)
+    refused = start("Six", "File the receipts.")
+    assert "with reasoning off" in refused["note"] and "none reasoning" not in refused["note"]
+    assert "this bot's own model with reasoning off" in work.digest(BOT_CHAT)
 
 
 def test_a_workstream_runs_on_the_model_the_users_words_named(on, home, hermes, monkeypatch):

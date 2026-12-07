@@ -6723,7 +6723,7 @@ def _settings_line(home: Path, store: work_store.Store) -> str:
     model = (f"new workstreams run on {picked['model']}" if picked.get("model")
              else "workstreams run on this bot's own model")
     if picked.get("reasoning_effort"):
-        model += f" at {picked['reasoning_effort']} reasoning"
+        model += f" {_reasoning_phrase(picked['reasoning_effort'])}"
     model += " (work_start's model takes another for one workstream only when their own words name it)"
     together = {"ask": "you ask them before you start, stop or redirect work on your own",
                 "auto": "you keep the workstreams in step on your own",
