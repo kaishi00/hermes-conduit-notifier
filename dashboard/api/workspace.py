@@ -54,6 +54,9 @@ _artifacts_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="cond
 _artifacts_slots = threading.BoundedSemaphore(2)
 _artifacts_module: Any = None
 _artifacts_module_lock = threading.Lock()
+# A Hermes without workspace file routing can't map a sandbox's paths; say
+# so once rather than on every read.
+_artifacts_unrouted_logged = False
 
 
 def _artifacts_index() -> Any:
@@ -90,7 +93,14 @@ def _artifact_stat(profile: Optional[str]) -> Optional[Callable[[str], Optional[
     try:
         from hermes_cli.web_routers.files import _fs_backend, _fs_profile_home
     except Exception:
-        # An older Hermes has no remote routing: every path is this host's.
+        # An older Hermes has no remote routing: every path is this host's,
+        # and a sandbox's container path can't be mapped, so a Docker
+        # profile's files still read as gone here.
+        global _artifacts_unrouted_logged
+        if not _artifacts_unrouted_logged:
+            _artifacts_unrouted_logged = True
+            logger.warning("Conduit artifacts: Hermes has no workspace file routing; "
+                           "a sandbox profile's files may read as missing")
         home, _agent_fs_path = None, None
     else:
         try:
@@ -119,7 +129,7 @@ def _artifact_stat(profile: Optional[str]) -> Optional[Callable[[str], Optional[
             info = os.stat(os.path.expanduser(target))
         except (OSError, ValueError):
             return None
-        return None if stat.S_ISDIR(info.st_mode) else info.st_size
+        return info.st_size if stat.S_ISREG(info.st_mode) else None
 
     return file_size
 
@@ -244,9 +254,11 @@ def _artifact_pins() -> Any:
 def artifact_pins(action: str, body: Any = None, profile: Optional[str] = None) -> Dict[str, Any]:
     """Runs inside the profile scope: the pins are the profile's."""
     module = _artifact_pins()
+    # Only a row this answers is described, so only those need the stat.
+    stat = _artifact_stat(profile) if action in ("save", "view") else None
     store = module.PinStore(core._calls_home(), sensitive=_secret_path,
                             source=_pin_source(profile) if action == "save" else (lambda path: (None, "unreadable")),
-                            stat=_artifact_stat(profile))
+                            stat=stat)
     try:
         if action == "save":
             return store.save(body)

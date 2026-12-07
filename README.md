@@ -3109,7 +3109,10 @@ with `@file:`, `link` for a web link in a reply), a `name`, the chat's
 a link its `url` and `host`. A file on a profile whose files are on its SSH
 machine has neither `exists` nor `size`: the host that runs the dashboard
 isn't where the file is, so it says nothing rather than calling the file gone
-(plugin 0.241.4+). Within a page one path or URL is listed once, at
+(plugin 0.242.1+). A sandbox's container path is read on the host mount Hermes
+maps it to; a Hermes from before that file routing maps nothing, so a
+sandboxed profile's files still read as gone there. Within a page one path or
+URL is listed once, at
 its newest mention (a later page can list it again at an older one). Query: `session_id` (one chat; repeat it for each id the chat is
 known by, and the sessions it continues from or spawned are read too), `kind` (`images`, `videos`, `audios`, `pages`, `files` or
 `links`; `videos` and `audios` plugin 0.241.3+, the older groups kept for
@@ -3148,7 +3151,7 @@ up to 200 MB, every copy together up to 2 GB), and the row names the copy as
 `outside` for a path past a hosted install's folder, `remote` for a profile whose files are on its SSH machine).
 A file on such a machine, or in a sandbox, keeps its real `size` and `exists`
 where the host can check it; a remote original has neither, since the host
-isn't where it is (plugin 0.241.4+).
+isn't where it is (plugin 0.242.1+).
 Only a file the Folder would open is copied. Unsaving removes the copy. A link keeps its row
 only. Capability `artifact-pins`.
 
