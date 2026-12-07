@@ -1090,12 +1090,15 @@ def _recap_resumed_row(db: Any, session_id: str, call_id: str, engine: str, turn
         return None
     record = _row_recap(db, call_id)
     if record is None:
+        # Nothing to recap from a save with no turns, and a base seeded at 0
+        # would refuse a later save that starts mid-call: let the first save
+        # that carries a turn seed it.
+        if not turns:
+            return None
         # A save may first name the home mid-call: the record starts at the
         # first turn it is given, not at an index that will never come.
-        record = {"session_id": session_id, "chat_id": chat_id, "engine": engine, "first": 0,
-                  "turns": [], "handed": 0}
-        if turns:
-            record["first"] = turns[0]["index"]
+        record = {"session_id": session_id, "chat_id": chat_id, "engine": engine,
+                  "first": turns[0]["index"], "turns": [], "handed": 0}
         _remember_row_recap(db, session_id, call_id)
     elif record["session_id"] != session_id or record["chat_id"] != chat_id:
         logger.warning("Conduit voice: resumed call %s's recap belongs to another row or chat; "
@@ -1105,6 +1108,10 @@ def _recap_resumed_row(db: Any, session_id: str, call_id: str, engine: str, turn
     # of its own, and its new lines ran there.
     record["side_chat"] = side_chat
     record["engine"] = record.get("engine") or engine
+    # A record left empty (a save with no turns, or one from before this rule)
+    # takes its base from the first turn that arrives.
+    if turns and not record["turns"]:
+        record["first"] = turns[0]["index"]
     first = record.get("first")
     first = first if isinstance(first, int) and not isinstance(first, bool) and first >= 0 else 0
     stored = record["turns"]

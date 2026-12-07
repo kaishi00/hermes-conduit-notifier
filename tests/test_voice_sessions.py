@@ -1938,6 +1938,19 @@ def test_a_row_recaps_only_its_newest_turns(client, hermes, handed, monkeypatch)
                       ("chat-1", [("user", "four"), ("assistant", "five")], "side-2")]
 
 
+def test_a_row_save_with_no_turns_waits_for_a_turn_to_seed_its_recap(client, hermes, handed):
+    store = chat(hermes)
+    row = _standalone_row(client)
+    save(client, session_id=row, call_id="call-2", turns=turns(("user", "one"), ("assistant", "two")))
+    # A home-naming save with no turns records nothing yet: a base at 0 would
+    # refuse the turn 2 that arrives next.
+    save(client, session_id=row, call_id="call-2", chat_id="chat-1", side_chat_id="side-2", turns=[])
+    assert not store.meta.get(api.voice_calls.VOICE_ROW_RECAP_KEY.format(call_id="call-2"))
+    save(client, session_id=row, call_id="call-2", chat_id="chat-1", side_chat_id="side-2",
+         turns=turns(("user", "three"), start=2))
+    assert handed == [("chat-1", [("user", "three")], "side-2")]
+
+
 def test_a_row_recap_starting_mid_call_recaps_from_its_first_turn(client, hermes, handed):
     chat(hermes)
     row = _standalone_row(client)
