@@ -1489,6 +1489,11 @@ def _list(store: work_store.Store, args: dict) -> dict:
     return {"ok": True, "filter": which, "work": [_row(work) for work in rows], "note": note}
 
 
+def _reasoning_phrase(effort: str) -> str:
+    """A reasoning level in the start note: "at high reasoning", or "with reasoning off" for none."""
+    return "with reasoning off" if effort == "none" else f"at {effort} reasoning"
+
+
 def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args: dict, coordinator: str,
            room: Optional[room_work.Room] = None) -> dict:
     # A model that guessed the schema (behind Tool Search) names the task
@@ -1609,19 +1614,31 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
         if not isinstance(error, work_broker.BrokerError):
             logger.warning("conduit_push: starting a workstream failed", exc_info=True)
         note = f"Hermes couldn't start it: {reason}"
+        level = default.get("reasoning_effort")
         if picked:
             note += (f" It was to run on {work_models.label(picked)}, the model you named for it; start it "
                      "without model to run it on the Workstream Model.")
         elif default.get("model"):
-            # The user's pick may be the cause: say where it's changed.
-            note += (f" New workstreams are set to run on {default['model']}, which the user picked in Edit "
-                     "Bot > Work; if Hermes can't run that model, they can change it there.")
+            # The user's pick may be the cause: say what it was, level included, and where it's changed.
+            note += (f" New workstreams are set to run on {default['model']}"
+                     + (f" {_reasoning_phrase(level)}" if level else "")
+                     + ", which the user picked in Edit Bot > Work; if Hermes can't run "
+                     + ("it that way" if level else "that model")
+                     + ", they can change it there.")
         elif chat_model:
-            note += (f" It was to run on {chat_model['model']}, the model the Bot Chat is on (Workstream Model: "
-                     "Same as bot chat); the user can pick another in Edit Bot > Work.")
-        elif default.get("reasoning_effort"):
-            note += (f" New workstreams are set to {default['reasoning_effort']} reasoning, which the user picked in "
-                     "Edit Bot > Work; if this model can't take that level, they can change it there.")
+            if level:
+                # A level-only Workstream Model runs the Bot Chat's model at that level: name both, and
+                # the level's own knob, since the level may be what Hermes refused.
+                note += (f" It was to run on {chat_model['model']}, the model the Bot Chat is on, "
+                         f"{_reasoning_phrase(level)} (the level the user picked in Edit Bot > Work); if Hermes "
+                         "can't run it that way, they can change it there.")
+            else:
+                note += (f" It was to run on {chat_model['model']}, the model the Bot Chat is on (Workstream Model: "
+                         "Same as bot chat); the user can pick another in Edit Bot > Work.")
+        elif level:
+            set_to = "with reasoning off" if level == "none" else f"to {level} reasoning"
+            note += (f" New workstreams are set {set_to}, which the user picked in Edit Bot > Work; if Hermes "
+                     "can't run it that way, they can change it there.")
         return {"ok": False, "ref": work.ref, "error": "hermes", "note": note}
     # The session runs from here on, so a write that fails now never marks it
     # failed: its row already has the id (`created` stored it inside the
