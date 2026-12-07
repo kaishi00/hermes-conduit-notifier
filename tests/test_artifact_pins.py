@@ -208,6 +208,50 @@ def test_route_refuses_a_bad_row(client):
     assert answer.status_code == 400
 
 
+def test_a_saved_ssh_profiles_file_is_not_called_gone(tmp_path, monkeypatch):
+    # notifier#1362: the file is on the profile's SSH machine, so neither
+    # saving nor listing it may answer that it is gone.
+    _hermes_file_routes(monkeypatch, backend=object())
+    monkeypatch.setattr(api.core, "_calls_home", lambda: tmp_path / "home")
+    app = FastAPI()
+    app.include_router(api.router, prefix=BASE)
+    client = TestClient(app)
+    remote = "/srv/app/report.pdf"
+
+    saved = client.post(f"{BASE}/artifacts/pins", json={"item": _file_row(remote)}).json()["pin"]
+    assert saved["not_kept"] == "remote"
+    assert "exists" not in saved and "size" not in saved and "kept_path" not in saved
+
+    listed = client.get(f"{BASE}/artifacts/pins").json()["pins"][0]
+    assert "exists" not in listed and "size" not in listed
+    assert listed["not_kept"] == "remote"
+
+
+def test_a_saved_sandbox_files_size_is_read_where_the_host_keeps_it(tmp_path, monkeypatch):
+    # notifier#1362: a container path is statted at the host mount it names,
+    # so a saved row keeps the real exists/size the Folder's copy reads.
+    host = tmp_path / "sandbox"
+    (host / "workspace" / "out").mkdir(parents=True)
+    (host / "workspace" / "out" / "report.pdf").write_bytes(b"12345")
+
+    def agent_fs_path(path, profile_home=None):
+        text = str(path)
+        return pathlib.Path(str(host) + text) if text.startswith("/workspace/") else pathlib.Path(text)
+
+    _hermes_file_routes(monkeypatch, agent_fs_path=agent_fs_path)
+    monkeypatch.setattr(api.core, "_calls_home", lambda: tmp_path / "home")
+    app = FastAPI()
+    app.include_router(api.router, prefix=BASE)
+    client = TestClient(app)
+
+    saved = client.post(f"{BASE}/artifacts/pins",
+                        json={"item": _file_row("/workspace/out/report.pdf")}).json()["pin"]
+    assert saved["exists"] is True and saved["size"] == 5
+    assert saved["kept_path"]
+    listed = client.get(f"{BASE}/artifacts/pins").json()["pins"][0]
+    assert listed["exists"] is True and listed["size"] == 5
+
+
 def test_capabilities_list_artifact_pins():
     assert "artifact-pins" in api.capabilities.ROUTE_CAPABILITIES
 

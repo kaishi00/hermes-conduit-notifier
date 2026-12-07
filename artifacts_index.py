@@ -342,7 +342,7 @@ def row_items(role: str, content: Any, tool_calls: Any, tool_name: Any) -> list:
 
 
 def _describe(source: str, kind: str, target: str, label: str, row: sqlite3.Row, title: str,
-              stat: Callable[[str], Optional[int]]) -> Optional[dict]:
+              stat: Optional[Callable[[str], Optional[int]]]) -> Optional[dict]:
     item: dict = {
         "kind": kind,
         "source": source,
@@ -375,10 +375,13 @@ def _describe(source: str, kind: str, target: str, label: str, row: sqlite3.Row,
         return None
     item["path"] = target
     item["name"] = _clip(_name(target), MAX_NAME_CHARS)
-    size = stat(target)
-    item["exists"] = size is not None
-    if size is not None:
-        item["size"] = size
+    if stat is not None:
+        # No stat at all: this host isn't where the file would be, so the row
+        # says nothing rather than claiming the file is gone (notifier#1362).
+        size = stat(target)
+        item["exists"] = size is not None
+        if size is not None:
+            item["size"] = size
     return item
 
 
@@ -525,7 +528,7 @@ def list_artifacts(conn: sqlite3.Connection, *, before: Optional[int] = None,
                    query: str = "", limit: int = DEFAULT_LIMIT,
                    include_missing: bool = True,
                    workstreams: Iterable[str] = (),
-                   stat: Callable[[str], Optional[int]] = _file_size,
+                   stat: Optional[Callable[[str], Optional[int]]] = _file_size,
                    window_rows: int = WINDOW_ROWS, max_scan_rows: int = MAX_SCAN_ROWS) -> dict:
     """One page of artifacts, newest first, and where the next page starts
     (``next_before``, None once the history is read to its start). One chat
@@ -533,8 +536,11 @@ def list_artifacts(conn: sqlite3.Connection, *, before: Optional[int] = None,
     ``max_scan_rows`` of them, and ignores ``window_rows``. Without
     ``include_missing``, a file no longer on disk is left out, so a history
     of deleted files doesn't leave Conduit's pages mostly empty; links have
-    no file and always stay. The profile's list leaves out ``workstreams``
-    and the chats that continue them."""
+    no file and always stay. ``stat`` says whether a file is still there and
+    its size, None when it isn't; None for ``stat`` itself means this host
+    can't tell (the profile's files are on another machine), so its rows say
+    nothing and are never left out as gone. The profile's list leaves out
+    ``workstreams`` and the chats that continue them."""
     limit = max(1, min(int(limit), MAX_LIMIT))
     max_scan_rows = max(1, int(max_scan_rows))
     kinds = GROUPS.get(group) if group else None
