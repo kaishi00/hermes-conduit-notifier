@@ -183,7 +183,7 @@ def test_a_report_and_a_turns_start_ask_for_a_read(on, hermes, home, monkeypatch
 
 
 
-def test_the_watch_sends_its_answers_shape_never_json_mode(monkeypatch):
+def test_the_watch_sends_its_answers_shape_never_json_mode(home, monkeypatch):
     # Hermes sends json_mode as json_object, which the Claude subscription
     # provider refuses before calling Claude: every read failed (issue 848).
     calls = []
@@ -194,7 +194,7 @@ def test_the_watch_sends_its_answers_shape_never_json_mode(monkeypatch):
             return type("Result", (), {"parsed": {"flag": False}, "usage": None})()
 
     monkeypatch.setattr(watch, "_ctx", type("Ctx", (), {"llm": Llm()})())
-    assert watch._ask("instructions", "page") == ({"flag": False}, 0)
+    assert watch._ask(home, "instructions", "page") == ({"flag": False}, 0)
     [asked] = calls
     # Closed, which Claude's structured output requires (issue 1001).
     assert asked["json_schema"] == {**watch.SCHEMA, "additionalProperties": False} and "json_mode" not in asked
@@ -730,19 +730,16 @@ def test_a_read_runs_inside_the_scope_of_the_home_it_reads(monkeypatch, home):
         def __exit__(self, *exc):
             return False
 
+    class Llm:
+        def complete_structured(self, **kwargs):
+            return type("Result", (), {"parsed": {"flag": False}, "usage": None})()
+
     class Ctx:
-        llm = object()
+        llm = Llm()
 
     monkeypatch.setattr(watch, "_profile_scope", lambda where: Scope(where))
     monkeypatch.setattr(watch, "_ctx", Ctx())
-    monkeypatch.setattr(watch, "_tell", lambda *args: None)
-    monkeypatch.setattr(watch, "BATCH_S", 0.01)
-    monkeypatch.setattr(watch, "check", lambda where, words=(): None)
-    watch.noticed(home, "W1")
-    deadline = time.time() + 5
-    while not entered and time.time() < deadline:
-        time.sleep(0.01)
-    watch.stop()
+    assert watch._ask(home, "instructions", "page") == ({"flag": False}, 0)
     assert entered == [home]
 
 

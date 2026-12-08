@@ -23,6 +23,7 @@ Chat's next turn is told so.
 from __future__ import annotations
 
 import contextvars
+import functools
 import json
 import logging
 import threading
@@ -202,8 +203,7 @@ def _run(home: Path) -> None:
         context = state["context"]
     retry = None
     try:
-        with _profile_scope(home):
-            context.run(check, home, words)
+        context.run(check, home, words)
         with _lock:
             state["fails"] = 0
     except Exception as error:  # noqa: BLE001 — the board still has every line
@@ -223,17 +223,19 @@ def _run(home: Path) -> None:
                 _start_timer(home, state, BATCH_S if state["again"] else retry)
 
 
-def _ask(instructions: str, text: str) -> tuple[Any, int]:
+def _ask(home: Path, instructions: str, text: str) -> tuple[Any, int]:
     """One read by the watch's helper model, under the bot's own profile
-    (``_run`` scopes the whole read to its home)."""
+    (inside the read's copied context, so a gateway serving several profiles
+    doesn't answer it as the launch one)."""
     llm = getattr(_ctx, "llm", None)
     if llm is None:
         raise RuntimeError("this Hermes gives plugins no model access")
     from .pulse import closed_schema  # a failure's text is logged by _run
-    result = llm.complete_structured(
-        instructions=instructions, input=[{"type": "text", "text": text}], json_schema=closed_schema(SCHEMA),
-        task=TASK if _task else None, purpose="conduit work watch", timeout=CALL_TIMEOUT_S,
-        max_tokens=MAX_TOKENS)
+    with _profile_scope(home):
+        result = llm.complete_structured(
+            instructions=instructions, input=[{"type": "text", "text": text}], json_schema=closed_schema(SCHEMA),
+            task=TASK if _task else None, purpose="conduit work watch", timeout=CALL_TIMEOUT_S,
+            max_tokens=MAX_TOKENS)
     usage = getattr(result, "usage", None)
     return getattr(result, "parsed", None), int(getattr(usage, "total_tokens", 0) or 0)
 
@@ -314,7 +316,7 @@ def check(home: Path, words: Any = (), ask: Optional[Callable[[str, str], tuple[
             noticed(home, "")
         return None
     flags = store.ledger(since=now - 3600.0, kinds=("flag",), limit=FLAGS_COUNTED)
-    parsed, tokens = (ask or _ask)(INSTRUCTIONS, _page(store, new, opened, works, flags, now))
+    parsed, tokens = (ask or functools.partial(_ask, home))(INSTRUCTIONS, _page(store, new, opened, works, flags, now))
     parsed = parsed if isinstance(parsed, dict) else {}
     why = work_coord._short(parsed.get("why"), WHY_CHARS)
     between = []
