@@ -13,11 +13,17 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.242.3 (2026-12-07)
+## 0.243.2 (2026-12-07)
 
 ### Fixes
 
-- A workstream started on a model with its reasoning turned off now says "(reasoning off)" in the start note, the started note and the work list, matching the start-failure note, instead of "(none reasoning)".
+- A workstream started on a model with its reasoning turned off now says "(reasoning off)" in the start note, the started note, the work list and the digest of work the bot reads, matching the start-failure note, instead of "(none reasoning)".
+
+## 0.243.0 (2026-12-07)
+
+### New and improved
+
+- With a compatible memory provider and phone client, GPT-Live can recall the same fact when you ask a short follow-up in the same call.
 
 ## 0.242.1 (2026-12-07)
 

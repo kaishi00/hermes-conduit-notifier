@@ -15,6 +15,7 @@ import asyncio
 import atexit
 import contextvars
 import inspect
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -468,6 +469,28 @@ def _voice_recall_options(max_utf8_bytes: Any = _RECALL_OPTION_MISSING,
     return max_utf8_bytes, timeout_ms
 
 
+_VOICE_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+
+
+def _voice_turn(value, options):
+    if value is _RECALL_OPTION_MISSING:
+        return None
+    if not options or not isinstance(value, dict) or set(value) - {
+            "call_id", "turn_id", "revision", "previous_revision"}:
+        raise core.TokenError(400, "invalid bounded voice_turn")
+    for field in ("call_id", "turn_id"):
+        if not isinstance(value.get(field), str) or not _VOICE_UUID.fullmatch(value[field]):
+            raise core.TokenError(400, "invalid voice turn identifier")
+    revision = value.get("revision")
+    if type(revision) is not int or not 1 <= revision <= 2**53 - 1:
+        raise core.TokenError(400, "invalid voice revision")
+    if "previous_revision" in value:
+        prior = value["previous_revision"]
+        if type(prior) is not int or not 1 <= prior < revision:
+            raise core.TokenError(400, "invalid previous voice revision")
+    return dict(value)
+
+
 def _voice_recall_method(provider: Any) -> Optional[Callable[..., str]]:
     """Only normal methods opt in; never evaluate a legacy property/descriptor."""
     capability = inspect.getattr_static(provider, "voice_recall_block", None)
@@ -479,12 +502,22 @@ def _voice_recall_method(provider: Any) -> Optional[Callable[..., str]]:
             and not inspect.isasyncgenfunction(method) else None)
 
 
+def _accepts_voice_turn(method: Callable) -> bool:
+    try:
+        parameter = inspect.signature(method).parameters.get("voice_turn")
+    except (TypeError, ValueError):
+        return False
+    return parameter is not None and parameter.kind in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+
+
 def run_memory_recall(query: Any, key: str = "", limiter_key: Optional[str] = None, *,
                       max_utf8_bytes: Any = _RECALL_OPTION_MISSING,
                       timeout_ms: Any = _RECALL_OPTION_MISSING,
-                      _deadline: Optional[float] = None) -> Dict[str, Any]:
+                      voice_turn: Any = _RECALL_OPTION_MISSING, _deadline: Optional[float] = None) -> Dict[str, Any]:
     """The external provider's recall for ``query``; built-in memory is already in the context."""
     options = _voice_recall_options(max_utf8_bytes, timeout_ms)
+    turn = _voice_turn(voice_turn, options)
     if options:
         deadline = _deadline if _deadline is not None else time.monotonic() + options[1] / 1000.0
     else:
@@ -524,8 +557,10 @@ def run_memory_recall(query: Any, key: str = "", limiter_key: Optional[str] = No
                 if remaining <= 0:
                     raise core.TokenError(504, "Memory recall timed out")
                 method = _voice_recall_method(provider)
-                result = (method(query, session_id=MEMORY_SESSION_ID, max_utf8_bytes=options[0],
-                                 timeout_seconds=remaining) if method is not None
+                kwargs = dict(session_id=MEMORY_SESSION_ID, max_utf8_bytes=options[0], timeout_seconds=remaining)
+                if method is not None and turn and _accepts_voice_turn(method):
+                    kwargs.update(session_id="conduit-voice:" + turn["call_id"], voice_turn=turn)
+                result = (method(query, **kwargs) if method is not None
                           else provider.prefetch(query, session_id=MEMORY_SESSION_ID))
                 if not isinstance(result, str):
                     if inspect.iscoroutine(result):
@@ -608,13 +643,15 @@ async def post_memory_recall(request: Request, response: Response, profile: Opti
         options = _voice_recall_options(
             body.get("max_utf8_bytes", _RECALL_OPTION_MISSING) if isinstance(body, dict) else _RECALL_OPTION_MISSING,
             body.get("timeout_ms", _RECALL_OPTION_MISSING) if isinstance(body, dict) else _RECALL_OPTION_MISSING)
+        turn = body.get("voice_turn", _RECALL_OPTION_MISSING) if isinstance(body, dict) else _RECALL_OPTION_MISSING
+        _voice_turn(turn, options)
     except core.TokenError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc), headers={"Cache-Control": "no-store"})
     if options:
         # Begin the budget before queuing in the shared executor/profile scope.
         deadline = time.monotonic() + options[1] / 1000.0
         job = _memory_job(profile, lambda key, limiter_key: run_memory_recall(
-            query, key, limiter_key=limiter_key, max_utf8_bytes=options[0], timeout_ms=options[1], _deadline=deadline))
+            query, key, limiter_key=limiter_key, max_utf8_bytes=options[0], timeout_ms=options[1], voice_turn=turn, _deadline=deadline))
         return {"ok": True, **(await _run_memory(profile, job, "recall",
                 timeout_seconds=max(0.0, deadline - time.monotonic()) + MEMORY_VOICE_HTTP_GRACE_S))}
     job = _memory_job(profile, lambda key, limiter_key: run_memory_recall(query, key, limiter_key=limiter_key))
