@@ -21,6 +21,15 @@ checks it). The format is fixed, because Conduit reads it:
 - When you move an appointment in your phone's calendar, Pulse now moves what it remembered about it and puts away the cards that still said the old day. Before, a card could keep saying "Monday at 9" after the appointment moved.
 - A card about a calendar entry that was cancelled or deleted is put away, and so is a card about a day you changed later in a chat.
 
+## 0.243.6 (2026-12-08)
+
+### Fixes
+
+- A dashboard that can't restart itself because it has no command line to restart with now asks you to restart both the Hermes gateway and the dashboard after an update, since it restarts neither; it used to name only the dashboard.
+- After a restart, work a bot's workstream did days ago is no longer offered for a new task as if it had just finished, and work you stopped is offered as stopped, not finished.
+- The log line for a slow chat resume no longer credits a place with more time than the resume took when several threads waited there at once; it says how many did instead.
+- A resumed call's save with a bad side chat no longer logs a recap warning when the call had no recap to stop.
+
 ## 0.243.5 (2026-12-08)
 
 ### Fixes

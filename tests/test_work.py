@@ -3624,6 +3624,33 @@ def test_the_next_step_of_finished_work_goes_back_to_it(on, hermes, monkeypatch)
     assert start("Publish 1.1.9", "Run gh release edit v1.1.9 --draft=false, then confirm it's live.")["ok"]
 
 
+def test_a_restart_doesnt_make_old_work_the_next_step_of_a_new_task(on, hermes):
+    # Issue 1338: the restart sweep stamps a days-old row interrupted "now"; its last turn says when it ended.
+    import time as _time
+    on.set_max_running(6)
+    start("Desktop 1.1.9 release", "Build the desktop app 1.1.9 and draft the GitHub release with its notes.")
+    days_ago = _time.time() - 3 * 86400
+    with on._db() as con:
+        con.execute("UPDATE work SET status = 'running', created_at = ?, updated_at = ?, turn_at = ? WHERE ref = 'W1'",
+                    (days_ago, days_ago, days_ago))
+        # A tool call the restart cut off: recovery closes it with the restart's time.
+        con.execute("INSERT INTO steps (ref, session_id, tool, started_at, ended_at) VALUES ('W1', 's', 'terminal', ?, 0)",
+                    (days_ago,))
+    assert on.interrupt_running(set(), before=_time.time() + 60) == ["W1"]
+    assert on.close_open_steps("W1", "interrupted") == 1
+    assert on.get("W1").status == "interrupted"
+    assert start("Publish 1.1.9", "Run gh release edit v1.1.9 --draft=false, then confirm it's live.")["ok"]
+
+
+def test_stopped_work_is_offered_as_stopped_not_finished(on, hermes):
+    on.set_max_running(6)
+    start("Desktop 1.1.9 release", "Build the desktop app 1.1.9 and draft the GitHub release with its notes.")
+    on.update("W1", status="stopped")
+    publish = start("Publish 1.1.9", "Run gh release edit v1.1.9 --draft=false, then confirm it's live.")
+    assert publish["error"] == "similar_work"
+    assert publish["similar"][0]["why"].startswith("it stopped just now and still holds that job's context; ")
+
+
 def test_the_note_and_updates_send_the_next_step_to_the_same_workstream(on, hermes):
     start()
     note = work.digest(BOT_CHAT)
