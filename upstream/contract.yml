@@ -337,9 +337,10 @@ notes:
     profile's plugins.enabled and nudges a running gateway. upstream/test_profile_plugin_turn_on.py checks the
     profile's plugin requests are served afterwards with no restart.
   plugin host flag: >-
-    HERMES_PLUGIN_HOST_PROCESS=1 marks a plugin host. The self-update refuses there, and the
-    Linked Rooms setup saves without restarting the gateway: a restart from a plugin host brings
-    the gateway back with the host's environment, this flag among it.
+    HERMES_PLUGIN_HOST_PROCESS=1 marks a plugin host. /self/restart refuses there, /self/update
+    runs a pull-only job that skips both restarts and ends restart_needed, and the Linked Rooms
+    setup saves without restarting the gateway: a restart from a plugin host brings the gateway
+    back with the host's environment, this flag among it.
   plugin host's first requests: >-
     A profile's plugin host loads dashboard/plugin_api.py on the first request it gets, on that
     request's thread, and holds nothing while it loads (plugin_host_child.op_asgi; each request has a
