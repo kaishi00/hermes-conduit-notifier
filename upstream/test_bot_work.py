@@ -51,7 +51,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 import yaml
 
-from conftest import COPY_IGNORE, PLUGIN, ROOT, TOKEN, _free_port, _hermes_bin
+from conftest import COPY_IGNORE, PLUGIN, ROOT, TOKEN, _free_port, _hermes_bin, own_host
 
 PROFILES = ("launch", "second")
 # How many steps a turn tries in a Bot Chat: one past the quick budget
@@ -394,7 +394,8 @@ def _run_dashboard(tmp: Path, isolation: str, script: List[tuple],
     hermes = _hermes_bin()
     home = tmp / "home"
     home.mkdir()
-    env = {**os.environ, "HERMES_HOME": str(home), "HERMES_DASHBOARD_SESSION_TOKEN": TOKEN, "NO_COLOR": "1"}
+    env = {**os.environ, "HERMES_HOME": str(home), "HERMES_DASHBOARD_SESSION_TOKEN": TOKEN, "NO_COLOR": "1",
+           **own_host(home)}
     for profile in PROFILES[1:]:
         subprocess.run([hermes, "profile", "create", profile], env=env, check=True, capture_output=True, timeout=180)
     shutil.copytree(ROOT, home / "plugins" / PLUGIN, ignore=COPY_IGNORE)

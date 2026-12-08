@@ -1595,7 +1595,7 @@ start the agent or call a model. A resumed call appends to the same session.
 | --- | --- | --- |
 | POST | `/api/plugins/conduit_push/voice/sessions` with `{call_id, engine, session_id?, chat_id?, ring_id?, side_chat_id?, title?, turns: [{index, role, text, at?}]}` | `{ok, session_id, chat_id?, written, appended, created}` |
 | GET | `/api/plugins/conduit_push/voice/chat-calls?chat_id=[&call_id=]` | `{ok, chat_id, calls: [{call_id, engine, turns?: [{role, text, at}]}]}` |
-| GET | `/api/plugins/conduit_push/voice/tags` | `{ok, tags: {session_id: {kind, engine?, archived?, parent_id?, parent_title?}}, chat_calls: [{call_id, chat_id, engine?, started_at?, ended_at?}]}` |
+| GET | `/api/plugins/conduit_push/voice/tags` | `{ok, tags: {session_id: {kind, engine?, archived?, parent_id?, parent_title?}}, chat_calls: [{call_id, chat_id, engine?, started_at?, ended_at?}], chat_chains: {chat_id: [session_id]}}` |
 | POST | `/api/plugins/conduit_push/voice/tags` with `{session_id, kind: classic or job, parent_id?, parent_title?}` | `{ok, session_id, kind, ...}` |
 | POST | `/api/plugins/conduit_push/voice/archive` with `{session_id}` | `{ok, session_id, archived}` |
 | GET | `/api/plugins/conduit_push/voice/summary?session_id=` | `{ok, available, text, covers}` |
@@ -1627,6 +1627,14 @@ start the agent or call a model. A resumed call appends to the same session.
   unreadable) reads it from the calls themselves. A chat deleted in Desktop
   leaves the list, and its calls are cleared, the next time it's asked for.
   A chat keeps its latest 50 calls of at most 2000 turns each.
+  A compression gives a chat a new session id (Hermes'
+  `compression.in_place: false`), and a call stays filed under the id it was
+  saved to. So `voice/tags` names each call's chat by its newest id, with
+  every id such a chat has had under `chat_chains` (first to newest; a device
+  may hold the chat by an earlier one), `voice/chat-calls` answers for the calls of every id
+  the chat had, and a save that names a later id of a call's chat continues
+  that call where it is filed. A branch or a subagent's run is a chat of its
+  own (hermes-conduit issue 4015).
   When the call ends it is written to the memory provider under the chat's
   session, but no session-end hooks fire: the chat goes on. A chat that no
   longer exists gets 422, and Conduit then saves the call on its own. Older
@@ -2306,6 +2314,28 @@ in Conduit, and its next send claims it again, or meets the usual refusal and
 **Take over** if Desktop took it meanwhile. Only chats whose every client here
 is Conduit count; a chat Desktop or the web dashboard also has open in this
 process, and Bot Chats, keep their claim.
+
+## A dashboard that relays its chats to the gateway (plugin 0.243.9+)
+
+Since Hermes' 2026-12-03 canary, a standalone `hermes dashboard` with
+`dashboard.sessions` unset (or `gateway`) hands every chat socket to its
+gateway, starting a sessions-only `gateway run` when none runs, so the chats
+and their agents live in that process, not the dashboard's. The plugin's
+routes that read or drive a chat are answered there: Predictions
+(`/predict`), side questions (`/side-question`), where a message was sent
+(`/turn-surface`, `/turn-surface/discard`), the shared browser's close
+outcome (`/browser/closed`), Desktop views (`/sessions/desktop-views`),
+takeover (`/sessions/takeover`), the Watch (`/watch-tools/grant`,
+`/watch-tools/revoke`, `/watch-audio/status`, `/watch-audio/prepare`), the
+Work panel (`/workstreams…`) and the voice routes (`/voice/…`: a saved call's
+hand-off, its tags, archive and summary), which share their writes and their
+lock with the Watch's, so they stay in one process.
+The dashboard forwards each to the gateway's own listener, which mounts the
+same dashboard and plugin, on a one-use ticket from the gateway's control
+socket (the grant Hermes Desktop calls a plugin's routes with), after its own
+auth has passed. A gateway that can't be reached answers `503` saying so.
+`dashboard.sessions: legacy` keeps the chats, and these routes, in the
+dashboard.
 
 ## Chat history pages (plugin 0.121+)
 
@@ -3015,7 +3045,7 @@ turns and may write `MEMORY.md`, `USER.md` or a skill) doesn't run on its own
 in a guarded room either (plugin 0.214.0+, hermes-conduit#3515); a review you
 ask for there yourself still runs.
 
-## Pulse follows the phone's calendar (plugin 0.244.0+)
+## Pulse follows the phone's calendar (plugin 0.245.0+)
 
 A dated thing Pulse remembers from a chat ("the dermatologist Dec 7 at 9")
 is matched to the one entry on the phone's calendar it is about: on its day,
@@ -3043,7 +3073,7 @@ adds it with the `conduit_pulse_add` tool (`what`, in your words, and `when`:
 zone; none for tomorrow morning). Conduit's + on the Pulse screen does the
 same.
 
-A typed "@pulse" never depends on the model alone (plugin 0.244.0+,
+A typed "@pulse" never depends on the model alone (plugin 0.245.0+,
 hermes-conduit issue 4193). The plugin reads the tag itself and tells that
 turn to add it; a turn that ends without adding it gets it added by the
 plugin, with Pulse's own model reading what and when out of your message
@@ -4495,7 +4525,10 @@ whether notes and attendees are included (off by default).
   `delete_reminder` (Conduit builds before it leave that one waiting until
   it expires; deletes and completions carry the item's title and time so
   the phone's card names it);
-  `pending` for how changes went) and `conduit_phone` (`status`), with the
+  `pending` for how changes went, or with `change_id` for one change
+  alone; a write with `receipt_only` answers with its own change id and
+  status and leaves earlier changes' outcomes unread, for a scheduled job,
+  plugin 0.244+) and `conduit_phone` (`status`), with the
   skill `conduit_push:using-calendar`. Each shows only once a phone shares
   what it reads; subagents can't use them. Reads say how fresh the copy is
   ("as of" the last sync). What they return goes to your agent's model like

@@ -29,7 +29,7 @@ from typing import Any, Dict, List
 
 import pytest
 
-from conftest import COPY_IGNORE, PLUGIN, ROOT, TOKEN, _free_port, _hermes_bin
+from conftest import COPY_IGNORE, PLUGIN, ROOT, TOKEN, _free_port, _hermes_bin, own_host
 from test_bot_work import _fake_llm, _text_of, _write_profile
 
 HEADER = 'report: shown in the chat, no reply asked for]'
@@ -123,7 +123,8 @@ def ran(tmp_path_factory: pytest.TempPathFactory) -> Dict[str, Any]:
     tmp = tmp_path_factory.mktemp("cron-bot-chat")
     home = tmp / "home"
     home.mkdir()
-    env = {**os.environ, "HERMES_HOME": str(home), "HERMES_DASHBOARD_SESSION_TOKEN": TOKEN, "NO_COLOR": "1"}
+    env = {**os.environ, "HERMES_HOME": str(home), "HERMES_DASHBOARD_SESSION_TOKEN": TOKEN, "NO_COLOR": "1",
+           **own_host(home)}
     shutil.copytree(ROOT, home / "plugins" / PLUGIN, ignore=COPY_IGNORE)
     server = fake.FakeLLMServer(_responder(fake), default_text="default")
     server.start()
