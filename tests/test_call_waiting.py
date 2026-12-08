@@ -318,6 +318,10 @@ def test_a_longer_label_said_and_a_label_named_recommended_pick_only_themselves(
     assert map_answer("Production East Production please", overlapping, True)[1] == ["Production East", "East Production"]
     assert map_answer("the recommended one", ["Defaults (Recommended)", "Recommended"], False)[1] == ["Defaults"]
     assert map_answer("Recommended please", ["Defaults (Recommended)", "Recommended"], False)[1] == ["Recommended"]
+    # Conduit issue 3993: "option" asks for the marked choice, naming words say the label.
+    assert map_answer("the recommended option", ["Defaults (Recommended)", "Recommended"], False)[1] == ["Defaults"]
+    assert map_answer("the one called Recommended", ["Defaults (Recommended)", "Recommended"], False)[1] == ["Recommended"]
+    assert map_answer("the option named recommended", ["Defaults (Recommended)", "Recommended"], False)[1] == ["Recommended"]
     presets = ["Defaults (Recommended)", "Recommended settings"]
     assert map_answer("recommended settings please", presets, False) == ("Recommended settings", ["Recommended settings"])
     assert map_answer("the recommended one", presets, False) == ("Defaults (Recommended)", ["Defaults"])
