@@ -2080,6 +2080,37 @@ def test_an_unnamed_save_with_a_bad_side_chat_recaps_nothing(client, hermes, han
     assert _stored_row_recap(store)["first"] == 4
 
 
+def test_an_unnamed_save_with_an_empty_side_chat_uses_the_record(client, hermes, handed):
+    store = chat(hermes)
+    row = _standalone_row(client)
+    first = [("user", "Book it"), ("assistant", "Booked.")]
+    save(client, session_id=row, call_id="call-2", chat_id="chat-1", side_chat_id="side-2",
+         turns=turns(*first))
+    handed.clear()
+    second = [("user", "Make it nine"), ("assistant", "Nine it is.")]
+    save(client, session_id=row, call_id="call-2", side_chat_id="", turns=turns(*second, start=2))
+    assert handed == [("chat-1", second, "side-2")]
+    record = _stored_row_recap(store)
+    assert record["side_chat"] == "side-2"
+    assert [t["content"] for t in record["turns"]] == [text for _, text in first + second]
+
+
+def test_an_unnamed_save_with_a_side_chat_names_it(client, hermes, handed):
+    store = chat(hermes)
+    row = _standalone_row(client)
+    first = [("user", "Book it"), ("assistant", "Booked.")]
+    save(client, session_id=row, call_id="call-2", chat_id="chat-1", side_chat_id="side-2",
+         turns=turns(*first))
+    handed.clear()
+    second = [("user", "Make it nine"), ("assistant", "Nine it is.")]
+    save(client, session_id=row, call_id="call-2", side_chat_id="side-3",
+         turns=turns(*second, start=2))
+    assert handed == [("chat-1", second, "side-3")]
+    record = _stored_row_recap(store)
+    assert record["side_chat"] == "side-3"
+    assert [t["content"] for t in record["turns"]] == [text for _, text in first + second]
+
+
 def test_a_resumed_chat_call_names_its_new_side_chat(client, hermes, handed):
     chat(hermes)
     said = [("user", "The call before")]

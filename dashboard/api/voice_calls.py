@@ -522,11 +522,12 @@ def save_voice_turns(body: Dict[str, Any],
                 if not created and body.get("chat_id") is None:
                     record = _row_recap(db, call_id)
                     raw_side = body.get("side_chat_id")
-                    supplied_side = _side_chat_id(raw_side) if raw_side is not None else None
+                    supplied_side = _side_chat_id(raw_side)
                     # A save that names a side chat must name a usable one: a
                     # malformed id still stores its turns but recaps nothing,
-                    # as a save that names its home does.
-                    if record is not None and (raw_side is None or supplied_side):
+                    # as a save that names its home does. An empty one names
+                    # none, like the record's own side chat already does.
+                    if record is not None and (raw_side in (None, "") or supplied_side):
                         recap_chat = record["chat_id"]
                         recap_side = supplied_side or _call_side_chat(record)
                 if recap_chat and recap_side and not created:
