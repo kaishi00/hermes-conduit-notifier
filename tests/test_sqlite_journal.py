@@ -99,11 +99,13 @@ def test_an_existing_wal_database_is_never_downgraded(tmp_path, monkeypatch):
         first.close()
     calls = []
 
-    def would_downgrade(conn, *, db_label="state.db", require_wal=False):
+    def keeps_wal(conn, *, db_label="state.db", require_wal=False):
+        # Hermes' existing-WAL path: read the header, warn, return "wal".
         calls.append(db_label)
-        return conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0]
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        return "wal"
 
-    monkeypatch.setattr(journal, "_hermes_apply_wal", would_downgrade)
+    monkeypatch.setattr(journal, "_hermes_apply_wal", keeps_wal)
     for _ in range(3):
         conn = sqlite3.connect(db, isolation_level=None)
         try:
@@ -111,8 +113,8 @@ def test_an_existing_wal_database_is_never_downgraded(tmp_path, monkeypatch):
             assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
         finally:
             conn.close()
-    # Already WAL: the helper is never asked to change it.
-    assert calls == []
+    # The helper is asked once for Hermes' warning, then the file is left WAL.
+    assert calls == ["existing.db"]
 
 
 def test_a_cached_no_wal_decision_never_downgrades_a_file_later_put_in_wal(tmp_path, monkeypatch):
@@ -158,22 +160,31 @@ def test_the_decision_is_made_once_for_a_database_path(tmp_path, monkeypatch):
     assert calls == ["once.db"]
 
 
-def test_a_helper_with_another_signature_is_called_with_the_connection_only(tmp_path, monkeypatch):
-    db = tmp_path / "older.db"
+def test_an_existing_wal_file_on_a_cross_vm_path_asks_the_helper_once_and_stays_wal(tmp_path, monkeypatch):
+    db = tmp_path / "cross-vm.db"
+    first = sqlite3.connect(db, isolation_level=None)
+    try:
+        assert first.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+    finally:
+        first.close()
     calls = []
 
-    def helper(conn):
-        calls.append(True)
-        return conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+    def helper(conn, *, db_label="state.db", require_wal=False):
+        # Hermes' existing-WAL branch on virtiofs/9p: warn about the file and
+        # leave it WAL (the never-live-downgrade invariant).
+        calls.append(db_label)
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        return "wal"
 
     monkeypatch.setattr(journal, "_hermes_apply_wal", helper)
-    conn = sqlite3.connect(db, isolation_level=None)
-    try:
-        journal.apply(conn, db)
-        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-    finally:
-        conn.close()
-    assert calls == [True]
+    for _ in range(5):
+        conn = sqlite3.connect(db, isolation_level=None)
+        try:
+            journal.apply(conn, db)
+            assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        finally:
+            conn.close()
+    assert calls == ["cross-vm.db"]
 
 
 def test_an_indeterminate_helper_answer_is_not_cached_as_no_wal(tmp_path, monkeypatch):
@@ -197,11 +208,13 @@ def test_an_indeterminate_helper_answer_is_not_cached_as_no_wal(tmp_path, monkey
     assert len(calls) == 2
 
 
-def test_a_helper_that_fails_leaves_the_mode_alone_instead_of_forcing_wal(tmp_path, monkeypatch):
+@pytest.mark.parametrize("error", [sqlite3.OperationalError("database is locked"),
+                                   TypeError("a bug inside the helper")])
+def test_a_helper_that_fails_leaves_the_mode_alone_instead_of_forcing_wal(tmp_path, monkeypatch, error):
     db = tmp_path / "locked.db"
 
     def helper(conn, *, db_label="state.db", require_wal=False):
-        raise sqlite3.OperationalError("database is locked")
+        raise error
 
     monkeypatch.setattr(journal, "_hermes_apply_wal", helper)
     conn = sqlite3.connect(db, isolation_level=None)

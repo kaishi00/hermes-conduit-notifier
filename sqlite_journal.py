@@ -22,9 +22,10 @@ remembered here; later connections pay one ``PRAGMA journal_mode`` at most:
   after a wipe starts in DELETE mode).
 * ``_LEAVE``: never enable WAL. Leave whatever mode the file has, which also
   means never issuing ``journal_mode=DELETE`` against a live WAL file.
-* ``_KEEP``: the file was already WAL when first seen. Leave it (the cache
-  must never downgrade it); if it stops being WAL, decide again. This keeps a
-  fresh database after a wipe on a cross-VM path out of WAL.
+* ``_KEEP``: the file was already WAL when first seen. Hermes is asked once
+  (its existing-WAL path only warns and never downgrades), then the file is
+  left alone; if it stops being WAL, decide again. This keeps a fresh
+  database after a wipe on a cross-VM path out of WAL.
 
 Where the helper cannot be imported (a Hermes before v0.21.6, or the plugin
 test environment), the old behaviour stands: ``PRAGMA journal_mode=WAL``.
@@ -32,12 +33,11 @@ test environment), the old behaviour stands: ``PRAGMA journal_mode=WAL``.
 
 from __future__ import annotations
 
-import inspect
 import logging
 import os
 import sqlite3
 import threading
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -60,18 +60,13 @@ _KEEP = "keep"
 _decisions: dict[str, str] = {}
 _lock = threading.RLock()
 _warned: set[str] = set()
-_adapter: Optional[Callable[[sqlite3.Connection, str], Any]] = None
-_adapter_for: Optional[Callable[..., Any]] = None
 
 
 def reset() -> None:
     """Forget every cached decision and warning (tests, and a moved home)."""
-    global _adapter, _adapter_for
     with _lock:
         _decisions.clear()
         _warned.clear()
-        _adapter = None
-        _adapter_for = None
 
 
 def _key(path: Any) -> str:
@@ -91,24 +86,6 @@ def _mode(conn: sqlite3.Connection) -> Optional[str]:
     return str(row[0]).strip().lower() if row and row[0] is not None else None
 
 
-def _adapt(helper: Callable[..., Any]) -> Callable[[sqlite3.Connection, str], Any]:
-    """Call ``helper`` the way its signature expects it.
-
-    The helper's published signature is ``(conn, *, db_label=..., require_wal=...)``;
-    an older or reshaped one that takes only the connection is still usable.
-    """
-    try:
-        params = inspect.signature(helper).parameters
-    except (TypeError, ValueError):
-        params = {}
-    label = params.get("db_label")
-    if label is None:
-        return lambda conn, db_label: helper(conn)
-    if label.kind is inspect.Parameter.POSITIONAL_ONLY:
-        return lambda conn, db_label: helper(conn, db_label)
-    return lambda conn, db_label: helper(conn, db_label=db_label)
-
-
 def _warn_once(key: str, message: str) -> None:
     with _lock:
         if key in _warned:
@@ -120,28 +97,17 @@ def _warn_once(key: str, message: str) -> None:
 def _call_helper(conn: sqlite3.Connection, label: str) -> Optional[str]:
     """Ask Hermes for this path's journal mode, or None when the helper failed.
 
-    A helper with another signature falls back to the pre-helper behaviour.
-    A filesystem/SQLite error leaves the connection's mode untouched (the
-    next connection tries again), rather than forcing WAL the helper refused.
+    Every failure, a TypeError included, leaves the connection's mode
+    untouched (and warns once per process); forcing WAL here would bypass the
+    cross-VM refusal the helper exists for.
     """
-    global _adapter, _adapter_for
     helper = _hermes_apply_wal
     if helper is None:
         return None
-    if _adapter_for is not helper:
-        _adapter = _adapt(helper)
-        _adapter_for = helper
     try:
-        return _adapter(conn, label)  # type: ignore[misc]
-    except TypeError:
-        _warn_once("signature", "Hermes' SQLite journal helper has an unexpected signature; using WAL")
-        conn.execute("PRAGMA journal_mode=WAL")
-        return "wal"
-    except sqlite3.Error:
-        _warn_once("sqlite", "couldn't apply Hermes' SQLite journal policy; leaving the journal mode as it is")
-        return None
+        return helper(conn, db_label=label)
     except Exception:  # noqa: BLE001 - a Hermes/config failure must not break a store
-        _warn_once("other", "couldn't apply Hermes' SQLite journal policy; leaving the journal mode as it is")
+        _warn_once("helper", "couldn't apply Hermes' SQLite journal policy; leaving the journal mode as it is")
         return None
 
 
@@ -153,9 +119,13 @@ def _decide(conn: sqlite3.Connection, key: str, label: str) -> str:
     """
     before = _mode(conn)
     if before == "wal":
-        # Already WAL: leave it. Asking the helper to decide again could only
-        # risk a live downgrade; if a wipe replaces the file, the next
-        # connection re-decides from a non-WAL header.
+        # Already WAL: ask Hermes once so its warning about an existing WAL
+        # file on a cross-VM (or network) filesystem reaches the log. Its
+        # existing-WAL path only reads the header, warns and returns "wal"
+        # (sqlite_support.apply_wal_with_fallback's never-live-downgrade
+        # invariant), so this cannot downgrade the file. Ask once only: a
+        # failure here leaves it WAL, and later connections do not retry.
+        _call_helper(conn, label)
         _decisions[key] = _KEEP
         return ""
     result = _call_helper(conn, label)
