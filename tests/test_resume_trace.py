@@ -67,10 +67,10 @@ def test_a_slow_resume_names_where_it_waited_and_what_the_pool_ran(trace, caplog
     waiting, rest = line.split(" Waiting at: ")[1].split(" Loop: ")
     # Where the resume's own coroutine was suspended: the step that awaited the pool.
     assert " to_thread < test_resume_trace.py:" in waiting and " inventory_step" in waiting
-    loop, pool = rest.split(" Pool: ")
+    loop, pool = rest.split(" Pool (")
     assert loop
     # What the pool's thread was doing meanwhile, and how much of the pool was busy.
-    assert "1 of 1 busy" in pool
+    assert pool.startswith("up to 1 of 1 busy): ")
     # The thread's place names what it is doing and who asked: the caller's frame follows it.
     assert " slow_probe < test_resume_trace.py:" in pool and " a_request_handler" in pool
 
@@ -98,7 +98,7 @@ def test_a_resume_that_blocks_the_loop_says_running_and_where(trace, caplog):
     asyncio.run(trace.connection().resume("ref", {"steps": blocks_the_loop}))
     (line,) = _lines(caplog)
     assert "s running" in line.split(" Loop: ")[0]
-    assert "blocks_the_loop" in line.split(" Loop: ")[1].split(" Pool: ")[0]
+    assert "blocks_the_loop" in line.split(" Loop: ")[1].split(" Pool (")[0]
 
 
 def test_a_failed_slow_resume_is_reported_and_its_error_kept(trace, caplog):
@@ -200,3 +200,37 @@ def test_no_thread_for_the_sampler_leaves_the_resume_unwatched_and_the_next_one_
     assert trace._running == {} and trace._sampler is None
     monkeypatch.setattr(trace.threading, "Thread", real_thread)
     assert asyncio.run(trace.connection().resume("ref", {"steps": inventory_step})) == "probed"
+
+
+def test_threads_at_one_place_count_once_per_sample(trace):
+    # Issue 1327: eight pool threads at one place in a sample are one sample there, not eight,
+    # so no place out-reports the resume, and the busy count takes no place's slot.
+    release = threading.Event()
+
+    def hold_many():
+        release.wait(5)
+
+    def hold_one():
+        release.wait(5)
+
+    threads = [threading.Thread(target=hold_many) for _ in range(8)] + [threading.Thread(target=hold_one)]
+    for thread in threads:
+        thread.start()
+    try:
+        time.sleep(0.1)
+        frames = sys._current_frames()
+        resume = trace._Resume(None, loop_thread=0)
+        for _ in range(10):
+            trace._sample(resume, frames, [thread.ident for thread in threads])
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join(5)
+    line = trace.report(resume, took=10 * trace.INTERVAL_S)
+    pool = line.split(" Pool (")[1]
+    whole = f"{10 * trace.INTERVAL_S:.1f} s "
+    assert pool.startswith("up to 9 of 9 busy): ")
+    places = pool.split("): ", 1)[1].rstrip(".").split("; ")
+    assert len(places) == 2 and "busy" not in pool.split("): ", 1)[1]
+    assert places[0].startswith(whole) and "hold_many" in places[0] and places[0].endswith(" ×8")
+    assert places[1].startswith(whole) and "hold_one" in places[1] and "×" not in places[1]

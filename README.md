@@ -6482,8 +6482,13 @@ while it runs:
 - `POST /api/plugins/conduit_push/self/update?profile=<name>` starts it and
   answers `{ok, job}`: Hermes pulls the plugin, the gateway restarts, and the
   dashboard re-executes once no chat turn runs here. A second call while one
-  runs answers the same job. 501 where `/self/restart` would, or when Hermes
-  lacks its own pull and gateway restart calls; Conduit then runs the steps
+  runs answers the same job. A host that can't restart itself (a Hermes
+  plugin host, Hermes Desktop's dashboard, or one without `sys.orig_argv`)
+  still opens the job (0.243.4+): it pulls and points the profiles, skips
+  both restarts and ends `done` when the pull brought nothing new, or `failed`
+  with `code: "restart_needed"` naming what to restart. 501 only when Hermes
+  lacks its own pull call (`dashboard_update_user_plugin`), or its gateway
+  restart for a host that runs the whole update; Conduit then runs the steps
   above itself. 429 after three starts in ten minutes. On a host that sets
   `CONDUIT_PUSH_MANAGED` nothing is pulled: 409, or only the restarts its new
   copy waits on (see the managed paragraph near the top). `force=true`
