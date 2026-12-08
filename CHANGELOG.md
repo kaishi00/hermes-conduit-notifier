@@ -13,11 +13,18 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.243.8 (2026-12-08)
+## 0.243.9 (2026-12-08)
 
 ### Fixes
 
 - Artifacts no longer fail to load over one file whose name isn't valid text (that file is left out), and on a profile's SSH machine a file in another account's home (~name/…) is no longer hidden as missing.
+
+## 0.243.8 (2026-12-08)
+
+### Fixes
+
+- Voice call cards went missing from a long chat once Hermes compressed it, a Bot Chat most of all: the calls stayed saved, but under the id the chat had before. A chat now keeps the calls from before its compressions, and Resume Call on one of them saves to the same call.
+- Resume Call on a call from before a compression no longer loses its save when Hermes' chat store is busy at that moment: the save is asked for again.
 
 ## 0.243.7 (2026-12-08)
 

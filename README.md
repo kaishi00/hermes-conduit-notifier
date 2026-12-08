@@ -1595,7 +1595,7 @@ start the agent or call a model. A resumed call appends to the same session.
 | --- | --- | --- |
 | POST | `/api/plugins/conduit_push/voice/sessions` with `{call_id, engine, session_id?, chat_id?, ring_id?, side_chat_id?, title?, turns: [{index, role, text, at?}]}` | `{ok, session_id, chat_id?, written, appended, created}` |
 | GET | `/api/plugins/conduit_push/voice/chat-calls?chat_id=[&call_id=]` | `{ok, chat_id, calls: [{call_id, engine, turns?: [{role, text, at}]}]}` |
-| GET | `/api/plugins/conduit_push/voice/tags` | `{ok, tags: {session_id: {kind, engine?, archived?, parent_id?, parent_title?}}, chat_calls: [{call_id, chat_id, engine?, started_at?, ended_at?}]}` |
+| GET | `/api/plugins/conduit_push/voice/tags` | `{ok, tags: {session_id: {kind, engine?, archived?, parent_id?, parent_title?}}, chat_calls: [{call_id, chat_id, engine?, started_at?, ended_at?}], chat_chains: {chat_id: [session_id]}}` |
 | POST | `/api/plugins/conduit_push/voice/tags` with `{session_id, kind: classic or job, parent_id?, parent_title?}` | `{ok, session_id, kind, ...}` |
 | POST | `/api/plugins/conduit_push/voice/archive` with `{session_id}` | `{ok, session_id, archived}` |
 | GET | `/api/plugins/conduit_push/voice/summary?session_id=` | `{ok, available, text, covers}` |
@@ -1627,6 +1627,14 @@ start the agent or call a model. A resumed call appends to the same session.
   unreadable) reads it from the calls themselves. A chat deleted in Desktop
   leaves the list, and its calls are cleared, the next time it's asked for.
   A chat keeps its latest 50 calls of at most 2000 turns each.
+  A compression gives a chat a new session id (Hermes'
+  `compression.in_place: false`), and a call stays filed under the id it was
+  saved to. So `voice/tags` names each call's chat by its newest id, with
+  every id such a chat has had under `chat_chains` (first to newest; a device
+  may hold the chat by an earlier one), `voice/chat-calls` answers for the calls of every id
+  the chat had, and a save that names a later id of a call's chat continues
+  that call where it is filed. A branch or a subagent's run is a chat of its
+  own (hermes-conduit issue 4015).
   When the call ends it is written to the memory provider under the chat's
   session, but no session-end hooks fire: the chat goes on. A chat that no
   longer exists gets 422, and Conduit then saves the call on its own. Older
@@ -3124,7 +3132,9 @@ machine is checked there, once per page in one step bounded like the
 Folder's (plugin 0.243.7+): its `exists` and `size` are that machine's, and
 `missing=hide` drops only what it says is gone, so such a page can come back
 short. When the machine doesn't answer (or before 0.243.7) the row has
-neither, rather than calling the file gone (plugin 0.242.1+). A sandbox's container path is read on the host mount Hermes
+neither, rather than calling the file gone (plugin 0.242.1+). A file whose name
+isn't valid UTF-8 (a lone `\udcXX` in a tool's result) is left out of the
+list, since no answer can carry it (plugin 0.243.9+). A sandbox's container path is read on the host mount Hermes
 maps it to; a Hermes from before that file routing maps nothing, so a
 sandboxed profile's files still read as gone there. Within a page one path or
 URL is listed once, at

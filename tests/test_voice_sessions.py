@@ -1480,6 +1480,135 @@ def test_a_call_whose_list_write_failed_is_listed_on_the_retry(client, hermes, m
     assert [e["call_id"] for e in client.get(f"{BASE}/voice/tags").json()["chat_calls"]] == ["call-1"]
 
 
+# --- A compressed chat keeps its calls (hermes-conduit issue 4015) ----------------
+
+
+def compressed(hermes, tmp_path, *chain, others=()):
+    """Hermes' session store after compressions continued the chat from one of
+    ``chain`` to the next (``compression.in_place: false``); ``others`` are
+    extra rows as (id, parent, parent's end reason kept as it is)."""
+    home = tmp_path / "default"
+    home.mkdir(exist_ok=True)
+    conn = sqlite3.connect(home / "state.db")
+    columns = api.session_usage._COLUMNS
+    conn.execute(f"CREATE TABLE IF NOT EXISTS sessions ({', '.join(columns)})")
+
+    def add(sid, parent, started, ended, end_reason, config=None):
+        conn.execute("INSERT INTO sessions (id, source, parent_session_id, started_at, ended_at, end_reason, model_config) "
+                     "VALUES (?, 'desktop', ?, ?, ?, ?, ?)", (sid, parent, started, ended, end_reason, config))
+
+    for i, sid in enumerate(chain):
+        last = i == len(chain) - 1
+        add(sid, chain[i - 1] if i else None, 100 * i, None if last else 100 * (i + 1), None if last else "compression")
+        chat(hermes, sid)
+    for sid, parent, config in others:
+        add(sid, parent, 1000, None, None, config)
+        chat(hermes, sid)
+    conn.commit()
+    conn.close()
+    return FakeSessionDB.stores["default"]
+
+
+def test_a_call_from_before_a_compression_is_listed_with_the_chat_as_it_is_now(client, hermes, tmp_path):
+    chat(hermes, "seg-1")
+    save(client, chat_id="seg-1", turns=turns(("user", "a")))
+    store = compressed(hermes, tmp_path, "seg-1", "seg-2", "seg-3")
+    save(client, chat_id="seg-3", call_id="call-2", turns=turns(("user", "b")))
+    answer = client.get(f"{BASE}/voice/tags").json()
+    listed = answer["chat_calls"]
+    assert [(e["call_id"], e["chat_id"]) for e in listed] == [("call-1", "seg-3"), ("call-2", "seg-3")]
+    # Every id the chat has had, for a device that holds it by an earlier one.
+    assert answer["chat_chains"] == {"seg-3": ["seg-1", "seg-2", "seg-3"]}
+    # Each call stays filed under the row it was saved to.
+    assert json.loads(store.meta["conduit.voice.chat_calls:seg-1"]) == ["call-1"]
+    assert [e["chat_id"] for e in json.loads(store.meta[api.voice_calls.VOICE_CHAT_CALL_INDEX_KEY])] == ["seg-1", "seg-3"]
+
+
+def test_a_compressed_chat_answers_for_the_calls_of_the_rows_it_was(client, hermes, tmp_path):
+    chat(hermes, "seg-1")
+    save(client, chat_id="seg-1", turns=turns(("user", "a")))
+    compressed(hermes, tmp_path, "seg-1", "seg-2")
+    save(client, chat_id="seg-2", call_id="call-2", turns=turns(("user", "b")))
+    calls = client.get(f"{BASE}/voice/chat-calls", params={"chat_id": "seg-2"}).json()
+    assert calls["chat_id"] == "seg-2" and [c["call_id"] for c in calls["calls"]] == ["call-1", "call-2"]
+    one = client.get(f"{BASE}/voice/chat-calls", params={"chat_id": "seg-2", "call_id": "call-1"}).json()["calls"]
+    assert [t["text"] for t in one[0]["turns"]] == ["a"]
+    # A device still holding the earlier id reads them the same.
+    early = client.get(f"{BASE}/voice/chat-calls", params={"chat_id": "seg-1", "call_id": "call-1"}).json()["calls"]
+    assert [t["text"] for t in early[0]["turns"]] == ["a"]
+
+
+def test_a_branch_or_a_subagents_run_is_not_the_chat(client, hermes, tmp_path):
+    chat(hermes, "seg-1")
+    save(client, chat_id="seg-1", turns=turns(("user", "a")))
+    compressed(hermes, tmp_path, "seg-1", "seg-2", others=[
+        ("branch", "seg-1", json.dumps({"_branched_from": "seg-1"})),
+        ("run", "seg-2", json.dumps({"_delegate_from": "seg-2"})),
+    ])
+    answer = client.get(f"{BASE}/voice/tags").json()
+    assert [e["chat_id"] for e in answer["chat_calls"]] == ["seg-2"]
+    assert answer["chat_chains"] == {"seg-2": ["seg-1", "seg-2"]}
+    for other in ("branch", "run"):
+        assert client.get(f"{BASE}/voice/chat-calls", params={"chat_id": other}).json()["calls"] == []
+        assert save(client, chat_id=other, turns=turns(("user", "a"), ("user", "b"))).status_code == 400
+
+
+def test_a_resumed_call_continues_under_the_row_it_was_saved_to(client, hermes, tmp_path):
+    chat(hermes, "seg-1")
+    save(client, chat_id="seg-1", turns=turns(("user", "a")))
+    store = compressed(hermes, tmp_path, "seg-1", "seg-2")
+    body = save(client, chat_id="seg-2", turns=turns(("user", "a"), ("user", "b"))).json()
+    assert body["chat_id"] == "seg-2" and body["written"] == 2 and body["appended"] == 1
+    assert json.loads(store.meta["conduit.voice.chat_call:call-1"])["chat_id"] == "seg-1"
+    assert json.loads(store.meta["conduit.voice.chat_calls:seg-1"]) == ["call-1"]
+    assert "conduit.voice.chat_calls:seg-2" not in store.meta
+    listed = client.get(f"{BASE}/voice/tags").json()["chat_calls"]
+    assert [(e["call_id"], e["chat_id"], e["ended_at"]) for e in listed] == [("call-1", "seg-2", 1_780_000_001)]
+
+
+def test_a_resumed_save_asks_again_when_the_compressions_cant_be_read_for_now(client, hermes, tmp_path, monkeypatch):
+    chat(hermes, "seg-1")
+    save(client, chat_id="seg-1", turns=turns(("user", "a")))
+    store = compressed(hermes, tmp_path, "seg-1", "seg-2")
+    real = api.session_usage._chain
+
+    def busy(conn, start):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(api.session_usage, "_chain", busy)
+    # Retryable, not "another chat's": Conduit keeps the turns and saves again.
+    assert save(client, chat_id="seg-2", turns=turns(("user", "a"), ("user", "b"))).status_code == 409
+    assert len(json.loads(store.meta["conduit.voice.chat_call:call-1"])["turns"]) == 1
+    # The list still answers, each call under the id it was saved to.
+    assert [e["chat_id"] for e in client.get(f"{BASE}/voice/tags").json()["chat_calls"]] == ["seg-1"]
+    monkeypatch.setattr(api.session_usage, "_chain", real)
+    assert save(client, chat_id="seg-2", turns=turns(("user", "a"), ("user", "b"))).json()["appended"] == 1
+
+
+def test_a_long_chain_names_its_newest_ids(client, hermes, tmp_path, monkeypatch):
+    chat(hermes, "seg-1")
+    save(client, chat_id="seg-1", turns=turns(("user", "a")))
+    compressed(hermes, tmp_path, "seg-1", "seg-2", "seg-3", "seg-4")
+    monkeypatch.setattr(api.voice_calls, "VOICE_MAX_CHAT_CHAIN", 2)
+    assert client.get(f"{BASE}/voice/tags").json()["chat_chains"] == {"seg-4": ["seg-3", "seg-4"]}
+
+
+def test_a_store_whose_compressions_cant_be_read_lists_calls_as_saved(client, hermes, tmp_path):
+    chat(hermes, "seg-1")
+    save(client, chat_id="seg-1", turns=turns(("user", "a")))
+    home = tmp_path / "default"
+    home.mkdir(exist_ok=True)
+    conn = sqlite3.connect(home / "state.db")
+    conn.execute("CREATE TABLE sessions (id, source, started_at)")  # an older Hermes
+    conn.execute("INSERT INTO sessions VALUES ('seg-1', 'desktop', 1)")
+    conn.commit()
+    conn.close()
+    answer = client.get(f"{BASE}/voice/tags").json()
+    assert [e["chat_id"] for e in answer["chat_calls"]] == ["seg-1"] and answer["chat_chains"] == {}
+    calls = client.get(f"{BASE}/voice/chat-calls", params={"chat_id": "seg-1"}).json()["calls"]
+    assert [c["call_id"] for c in calls] == ["call-1"]
+
+
 # --- A call Hermes placed hands its words to its chat (notifier 1205) ------------
 
 @pytest.fixture
