@@ -15,11 +15,12 @@ import sys
 import threading
 import time
 import types
+import urllib.parse
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, TypeVar
+from typing import Any, Callable, Dict, Optional, Tuple, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from starlette.requests import HTTPConnection
@@ -44,9 +45,19 @@ def _plugin_root() -> str:
 # --- The router, which every module adds its routes to ------------------------
 
 async def _note_conduit_request(connection: HTTPConnection) -> None:
-    """Every route's dependency: a request from Conduit counts as the app
-    being seen, for the dashboard's Conduit card (see "Link status" in
-    api/link_status.py). Defined before the router, which takes it."""
+    """Every route's dependency. The dashboard's sign-in has already passed a
+    request that gets here, but not a socket: an upgrade skips that check and
+    the socket's own handler makes it (api/grok_live.py's _ws_authorized),
+    so a socket is noted there, once it's signed in, and changes nothing
+    before (notifier issue 1391)."""
+    if connection.scope.get("type") == "websocket":
+        return
+    _note_signed_in(connection)
+
+
+def _note_signed_in(connection: HTTPConnection) -> None:
+    """A signed-in request from Conduit counts as the app being seen, for the
+    dashboard's Conduit card (see "Link status" in api/link_status.py)."""
     link_status._note_app_request(connection)
     # Before the app can pick a model, its pick sticks (api/session_route.py).
     session_route.ensure_installed()
@@ -520,6 +531,64 @@ def _proxy_opener(default: Any, build: Callable[[Any], Any]) -> Any:
     (then one `build` made around its ProxyHandler)."""
     module = _push_proxy()
     return default if module is None else module.opener(default, build)
+
+
+class WebSocketRedirectRefused(Exception):
+    """A server answered a socket's upgrade with a redirect to another
+    origin, which wasn't followed. ``status`` is the redirect's HTTP status."""
+
+    def __init__(self, status: int, old: str, new: str) -> None:
+        super().__init__(f"HTTP {status}: a redirect from {old} to {new} wasn't followed")
+        self.status = status
+
+
+def _websocket_origin(url: str) -> Tuple[str, str, int]:
+    """(scheme, host, port) of a socket's address, the port its scheme's when unsaid."""
+    parts = urllib.parse.urlsplit(url)
+    scheme = {"https": "wss", "http": "ws"}.get(parts.scheme.lower(), parts.scheme.lower())
+    return scheme, (parts.hostname or "").lower(), parts.port or (443 if scheme == "wss" else 80)
+
+
+def _refused_websocket_redirect(status: int, old: str, new: str) -> Optional[WebSocketRedirectRefused]:
+    """The refusal for a redirect from ``old`` to ``new``, or None when both are one origin."""
+    before, after = _websocket_origin(old), _websocket_origin(new)
+    if before == after:
+        return None
+    # Origins only: an address's path or query may hold a grant or a token.
+    name = lambda origin: f"{origin[0]}://{origin[1]}:{origin[2]}"
+    logger.warning("Conduit: a socket to %s was redirected to %s (HTTP %s); not followed, since it carries a key",
+                   name(before), name(after), status)
+    return WebSocketRedirectRefused(status, name(before), name(after))
+
+
+def _same_origin_websocket_connect(connect: Any) -> Any:
+    """``connect`` (the `websockets` client, new or legacy) that won't follow
+    a redirect to another origin (notifier issue 1392).
+
+    The plugin's outgoing sockets carry a key in the handshake: xAI's, the
+    speech server's, the relay's bearer for a Watch call. `websockets` follows
+    up to ten redirects, and before 16 sent the same headers to wherever they
+    led. A redirect within the origin (a path a proxy moved) is still
+    followed: it reaches the server the key was for.
+    """
+
+    class SameOrigin(connect):  # type: ignore[misc, valid-type]
+        def process_redirect(self, exc: Exception) -> Any:  # websockets 13+
+            followed = super().process_redirect(exc)
+            if not isinstance(followed, str):
+                return followed
+            status = int(getattr(getattr(exc, "response", None), "status_code", 0) or 0)
+            return _refused_websocket_redirect(status, self.uri, followed) or followed
+
+        def handle_redirect(self, uri: str) -> None:  # the legacy client
+            old = self._uri
+            # The legacy client's redirect carries no status; it follows these.
+            refusal = _refused_websocket_redirect(302, old, urllib.parse.urljoin(old, uri))
+            if refusal is not None:
+                raise refusal
+            super().handle_redirect(uri)
+
+    return SameOrigin
 
 
 def _proxy_websocket_kwargs(url: str, connect: Any) -> Dict[str, Any]:
