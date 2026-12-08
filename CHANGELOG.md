@@ -19,6 +19,15 @@ checks it). The format is fixed, because Conduit reads it:
 
 - Pages: Hermes can publish an HTML page, such as a tracker, a checklist or a calculator, with the new `conduit_page_publish` tool, and publish it again to update it. Each publish keeps a version, the last 50 per page, within 512 MB of pages per profile. Conduit lists your pages and shows one in a chat, and a page can save what you enter on the host, which Hermes reads with `conduit_page_data`. The plugin reports the new `pages` capability.
 
+## 0.243.6 (2026-12-08)
+
+### Fixes
+
+- A dashboard that can't restart itself because it has no command line to restart with now asks you to restart both the Hermes gateway and the dashboard after an update, since it restarts neither; it used to name only the dashboard.
+- After a restart, work a bot's workstream did days ago is no longer offered for a new task as if it had just finished, and work you stopped is offered as stopped, not finished.
+- The log line for a slow chat resume no longer credits a place with more time than the resume took when several threads waited there at once; it says how many did instead.
+- A resumed call's save with a bad side chat no longer logs a recap warning when the call had no recap to stop.
+
 ## 0.243.5 (2026-12-08)
 
 ### Fixes

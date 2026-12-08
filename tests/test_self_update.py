@@ -674,6 +674,7 @@ def test_a_plugin_host_runs_a_pull_only_update_and_ends_restart_needed(monkeypat
     assert final["step"] == "failed" and final["code"] == "restart_needed"
     assert final["failed_step"] == "restarting_dashboard" and final["version"] == "9.9.9"
     assert "restart Hermes to finish the update" in final["detail"]
+    assert final["restarts_skipped"] is True
     assert len(notified) == 1 and notified[0]["code"] == "restart_needed"
 
 
@@ -691,6 +692,28 @@ def test_hermes_desktop_runs_a_pull_only_update_and_ends_restart_needed(monkeypa
     final = json.loads(path.read_text())
     assert final["step"] == "failed" and final["code"] == "restart_needed"
     assert "restart Hermes Desktop to finish the update" in final["detail"]
+
+
+def test_a_dashboard_without_orig_argv_asks_for_both_restarts(monkeypatch, tmp_path):
+    # Issue 1397: such a host skips the gateway's restart as well as its own re-exec, so the
+    # restart it asks for names both.
+    monkeypatch.delenv("HERMES_PLUGIN_HOST_PROCESS", raising=False)
+    monkeypatch.delenv("HERMES_DESKTOP_CHILD_PID", raising=False)
+    monkeypatch.setitem(sys.modules, "hermes_cli.anon_auth", None)
+    monkeypatch.setattr(api.self_update.sys, "orig_argv", [], raising=False)
+    monkeypatch.setattr(api.capabilities, "_plugin_version", lambda: "9.9.9")
+    monkeypatch.setattr(api.self_update, "_point_profiles", lambda: [])
+    path = tmp_path / "job.json"
+    api.self_update.start_self_update(
+        None, lambda *a: pytest.fail("a dashboard without orig_argv scheduled its restart"), path=path,
+        steps=(lambda: {"ok": True}, lambda draining=None: pytest.fail("it restarted the gateway")),
+        homes=lambda: [tmp_path], notify=lambda job: None)
+    api.self_update._self_update_thread.join(5)
+    final = json.loads(path.read_text())
+    assert final["step"] == "failed" and final["code"] == "restart_needed"
+    assert final["detail"] == "Restart the Hermes gateway and dashboard on this host to finish the update"
+    # /self/restart restarts only the dashboard, and says only that.
+    assert api.self_update._self_restart_refusal()[1] == "Restart the Hermes dashboard on this host to finish the update"
 
 
 def test_a_plugin_host_pull_with_nothing_new_finishes_done(monkeypatch, tmp_path):

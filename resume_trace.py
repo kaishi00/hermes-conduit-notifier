@@ -17,7 +17,11 @@ a dictionary entry; one that took ``SLOW_S`` or more writes one line:
 
     conduit_push: session.resume took 2.4 s. Waiting at: 1.6 s threads.py:26
     to_thread < session_local_inventory.py:199 snapshot_info; ... Loop: ...
-    Pool: 1.2 s web_server_profiles.py:217 _profile_scope < tools.py:235 ...
+    Pool (up to 8 of 10 busy): 1.2 s web_server_profiles.py:217 _profile_scope
+    < tools.py:235 ... ×6; ...
+
+Every list counts samples, so none credits more time than the resume took;
+"×6" says six of the pool's threads were at that place at once.
 
 Frames are a file, a line and a function's name, never a value.
 """
@@ -88,7 +92,12 @@ class _Resume:
         self.lock = threading.Lock()
         self.waiting: collections.Counter = collections.Counter()
         self.loop: collections.Counter = collections.Counter()
+        # One count per sample a place was seen in, as for the other two, so no
+        # place out-reports the resume (issue 1327); how many threads sat there
+        # at once, and the busiest the pool got, are kept beside the counts.
         self.pool: collections.Counter = collections.Counter()
+        self.pool_threads: dict[str, int] = {}
+        self.busy = (0, 0)
 
 
 def _place(frame: Any) -> str:
@@ -155,8 +164,12 @@ def _sample(resume: _Resume, frames: dict[int, Any], pool: list[int]) -> None:
         resume.waiting[waiting] += 1
         if loop:
             resume.loop[loop] += 1
-        resume.pool.update(working)
-        resume.pool[f"{len(working)} of {len(pool)} busy"] += 1
+        at_once = collections.Counter(working)
+        resume.pool.update(at_once.keys())
+        for place, threads in at_once.items():
+            resume.pool_threads[place] = max(threads, resume.pool_threads.get(place, 0))
+        if len(working) >= resume.busy[0]:
+            resume.busy = (len(working), len(pool))
 
 
 def _sample_running() -> bool:
@@ -205,8 +218,13 @@ def _begin(resume: _Resume) -> None:
             _sampler = sampler
 
 
-def _listed(counts: collections.Counter) -> str:
-    return "; ".join(f"{count * INTERVAL_S:.1f} s {place}" for place, count in counts.most_common(TOP))
+def _listed(counts: collections.Counter, threads: Optional[dict[str, int]] = None) -> str:
+    """The TOP places, each with the seconds of samples it was seen in, and
+    for the pool "×n" when n threads were there at once."""
+    def at_once(place: str) -> str:
+        n = (threads or {}).get(place, 1)
+        return f" ×{n}" if n > 1 else ""
+    return "; ".join(f"{count * INTERVAL_S:.1f} s {place}{at_once(place)}" for place, count in counts.most_common(TOP))
 
 
 TOOK, FAILED, CANCELLED = "took", "failed after", "was cancelled after"
@@ -218,8 +236,9 @@ def report(resume: _Resume, took: float, outcome: str = TOOK) -> str:
     with resume.lock:
         if not resume.samples:
             return line + " Not sampled."
+        busy, size = resume.busy
         return (f"{line} Waiting at: {_listed(resume.waiting)}. Loop: {_listed(resume.loop)}. "
-                f"Pool: {_listed(resume.pool)}.")
+                f"Pool (up to {busy} of {size} busy): {_listed(resume.pool, resume.pool_threads)}.")
 
 
 def _end(resume: _Resume, outcome: str) -> None:
