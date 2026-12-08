@@ -746,7 +746,8 @@ def _forward_key(create: bool) -> Optional[str]:
 
 
 def _forwarded_by_dashboard(request: Any) -> bool:
-    sent = request.headers.get(FORWARD_KEY_HEADER) if request is not None else None
+    headers = getattr(request, "headers", None)
+    sent = headers.get(FORWARD_KEY_HEADER) if headers is not None else None
     if not sent:
         return False
     key = _forward_key(create=False)
