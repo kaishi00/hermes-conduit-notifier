@@ -2080,6 +2080,17 @@ def test_an_unnamed_save_with_a_bad_side_chat_recaps_nothing(client, hermes, han
     assert _stored_row_recap(store)["first"] == 4
 
 
+def test_an_unnamed_save_with_a_bad_side_chat_and_no_recap_warns_nothing(client, hermes, handed, caplog):
+    # Issue 1385: with no recap record there is no recap to stop, so the bad id isn't one to report.
+    chat(hermes)
+    row = _standalone_row(client)
+    with caplog.at_level("WARNING"):
+        response = save(client, session_id=row, call_id="call-2", side_chat_id="not a chat id!",
+                        turns=turns(("user", "Make it nine"), ("assistant", "Nine it is.")))
+    assert response.status_code == 200 and handed == []
+    assert "isn't one" not in caplog.text
+
+
 def test_an_unnamed_save_with_an_empty_side_chat_uses_the_record(client, hermes, handed):
     store = chat(hermes)
     row = _standalone_row(client)
