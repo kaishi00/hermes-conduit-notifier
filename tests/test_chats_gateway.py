@@ -226,8 +226,8 @@ def test_a_sender_gone_mid_body_is_a_400_and_nothing_goes(relaying, monkeypatch)
     from starlette.requests import ClientDisconnect, Request as StarletteRequest
 
     async def gone(self):
+        yield b'{"session_id":"s1",'
         raise ClientDisconnect()
-        yield b""  # pragma: no cover — makes this an async generator
 
     monkeypatch.setattr(StarletteRequest, "stream", gone)
     answer = _client().post(f"{BASE}/side-question", json={"session_id": "s1", "question": "why?"})
