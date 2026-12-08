@@ -13,11 +13,17 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.242.2 (2026-12-07)
+## 0.242.3 (2026-12-07)
 
 ### Fixes
 
 - A workstream started on a model with its reasoning turned off now says "(reasoning off)" in the start note, the started note, the work list and the workstream card, matching the start-failure note, instead of "(none reasoning)".
+
+## 0.242.1 (2026-12-07)
+
+### Fixes
+
+- Artifacts of a profile whose files are on its SSH machine, or inside a sandbox, are no longer all reported missing: the list and Saved ask the host where that profile keeps its files, so a real file stays listed, keeps its thumbnail and editor, and opens, and `missing=hide` no longer empties the screen. A file on an SSH machine shows no size, since the host that runs the dashboard isn't where it is.
 
 ## 0.242.0 (2026-12-07)
 

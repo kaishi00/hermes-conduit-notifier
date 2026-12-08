@@ -9,6 +9,7 @@ import importlib.util
 import math
 import os
 import sqlite3
+import stat
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -30,7 +31,9 @@ router = core.router
 # reads every chat (no session_id) and a chat's own sheet reads one (each id
 # it's known by as a session_id, with the sessions it continues). Paged by
 # message id: pass the previous page's next_before as before. missing=hide
-# leaves out files no longer on the host (an older plugin ignores it).
+# leaves out files no longer on the host (an older plugin ignores it). A
+# profile whose files are on its SSH machine lists them without exists/size:
+# this host can't say, and Conduit reads a row without exists as present.
 
 ARTIFACTS_LIMIT = 60
 ARTIFACTS_WINDOW_S = 60.0
@@ -51,6 +54,9 @@ _artifacts_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="cond
 _artifacts_slots = threading.BoundedSemaphore(2)
 _artifacts_module: Any = None
 _artifacts_module_lock = threading.Lock()
+# A Hermes without workspace file routing can't map a sandbox's paths; say
+# so once rather than on every read.
+_artifacts_unrouted_logged = False
 
 
 def _artifacts_index() -> Any:
@@ -78,9 +84,59 @@ def _workstreams(home: Any) -> List[str]:
         return []
 
 
+def _artifact_stat(profile: Optional[str]) -> Optional[Callable[[str], Optional[int]]]:
+    """How /artifacts and Saved read whether a file is still there and its
+    size: on this host, through Hermes' own mapping of a sandbox's container
+    paths (``_agent_fs_path``), as the Folder's routes do. None for a profile
+    whose files are on its SSH machine: this host isn't where they are, so a
+    row says nothing rather than calling a real file gone (notifier#1362)."""
+    try:
+        from hermes_cli.web_routers.files import _fs_backend, _fs_profile_home
+    except Exception:
+        # An older Hermes has no remote routing: every path is this host's,
+        # and a sandbox's container path can't be mapped, so a Docker
+        # profile's files still read as gone here.
+        global _artifacts_unrouted_logged
+        if not _artifacts_unrouted_logged:
+            _artifacts_unrouted_logged = True
+            logger.warning("Conduit artifacts: Hermes has no workspace file routing; "
+                           "a sandbox profile's files may read as missing")
+        home, _agent_fs_path = None, None
+    else:
+        try:
+            remote = _fs_backend(profile) is not None
+            home = None if remote else _fs_profile_home(profile)
+        except Exception:
+            # Which machine owns the files can't be told: say nothing.
+            logger.debug("Conduit artifacts: couldn't tell where the profile's files are", exc_info=True)
+            return None
+        if remote:
+            return None
+        try:
+            from hermes_cli.web_server_files import _agent_fs_path
+        except Exception:
+            # An older Hermes without Docker path mapping: paths are this host's.
+            _agent_fs_path = None
+
+    def file_size(path: str) -> Optional[int]:
+        try:
+            target = str(_agent_fs_path(path, profile_home=home)) if _agent_fs_path is not None else path
+        except Exception:
+            # Hermes refuses a path it can't place (a container path with no
+            # mount): not a file on this host, so it isn't there.
+            return None
+        try:
+            info = os.stat(os.path.expanduser(target))
+        except (OSError, ValueError):
+            return None
+        return info.st_size if stat.S_ISREG(info.st_mode) else None
+
+    return file_size
+
+
 def list_artifacts(before: Optional[int] = None, session_ids: Optional[List[str]] = None,
                    kind: Optional[str] = None, q: str = "", limit: Optional[int] = None,
-                   missing: Optional[str] = None) -> Dict[str, Any]:
+                   missing: Optional[str] = None, profile: Optional[str] = None) -> Dict[str, Any]:
     """One page of the profile's artifacts (called inside the profile scope)."""
     from hermes_constants import get_hermes_home
 
@@ -103,6 +159,7 @@ def list_artifacts(before: Optional[int] = None, session_ids: Optional[List[str]
         return index.list_artifacts(conn, before=before, session_ids=ids, group=kind or None,
                                     query=q or "", limit=index.DEFAULT_LIMIT if limit is None else limit,
                                     include_missing=missing != "hide",
+                                    stat=_artifact_stat(profile),
                                     workstreams=[] if ids else _workstreams(get_hermes_home()))
     finally:
         conn.close()
@@ -125,7 +182,7 @@ async def get_artifacts(response: Response, profile: Optional[str] = None, befor
                 return {"items": [], "next_before": None}
             state["started"] = True
         try:
-            return list_artifacts(before, session_id, kind, q or "", limit, missing)
+            return list_artifacts(before, session_id, kind, q or "", limit, missing, profile)
         finally:
             _artifacts_slots.release()
 
@@ -197,8 +254,11 @@ def _artifact_pins() -> Any:
 def artifact_pins(action: str, body: Any = None, profile: Optional[str] = None) -> Dict[str, Any]:
     """Runs inside the profile scope: the pins are the profile's."""
     module = _artifact_pins()
+    # Only a row this answers is described, so only those need the stat.
+    stat = _artifact_stat(profile) if action in ("save", "view") else None
     store = module.PinStore(core._calls_home(), sensitive=_secret_path,
-                            source=_pin_source(profile) if action == "save" else (lambda path: (None, "unreadable")))
+                            source=_pin_source(profile) if action == "save" else (lambda path: (None, "unreadable")),
+                            stat=stat)
     try:
         if action == "save":
             return store.save(body)
@@ -364,7 +424,7 @@ async def _artifact_pins_route(profile: Optional[str], run: Callable[[], Dict[st
 @router.get("/artifacts/pins")
 async def get_artifact_pins(response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
-    return await _artifact_pins_route(profile, lambda: artifact_pins("view"))
+    return await _artifact_pins_route(profile, lambda: artifact_pins("view", profile=profile))
 
 
 @router.post("/artifacts/pins")
