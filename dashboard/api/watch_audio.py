@@ -1289,8 +1289,10 @@ class _WatchAudioBridge:
             try:
                 socket = await self.connect(url, self.grant.credential)
             except WatchAudioRelayRefused as exc:
-                if exc.status in (401, 403, 404, 410):
-                    # Closed or expired on the relay, or not an audio grant there.
+                if exc.status in (401, 403, 404, 410) or 300 <= exc.status < 400:
+                    # Closed or expired on the relay, or not an audio grant
+                    # there; or a redirect that wasn't followed, which the
+                    # next try would only get again.
                     logger.info("The relay closed the Watch audio bridge (HTTP %s)", exc.status)
                     return
                 logger.info("The relay refused the Watch audio bridge (HTTP %s); retrying in %ss", exc.status, backoff)
