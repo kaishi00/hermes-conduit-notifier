@@ -786,6 +786,8 @@ def test_no_push_shows_a_desktop_directive():
         "Rents below. 🗂 hermes-rich-ui card 📎 chart.html"
     board = plain_text('Your plan:\n::conduit-board{id="cb-0123456789ab"}')
     assert push_event("response.ready", identifier="b", body=board)["body"] == "Your plan: 🗂 Board"
+    page = plain_text('Your tracker:\n::page{id="habits-3f2a9c" v="2"}')
+    assert push_event("response.ready", identifier="g", body=page)["body"] == "Your tracker: 📄 Page"
     approval = push_event("approval.needed", identifier="a", body="Show ::widget{name='x'} now?")
     assert approval["body"] == "Show 🗂 widget card now?"
     # Prose, code and CSS stay as written.

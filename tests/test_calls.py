@@ -903,7 +903,7 @@ def test_register_adds_the_tool_and_its_skill():
     plugin.register(ctx)
     assert [tool["name"] for tool in tools] == ["conduit_call_user", "conduit_call_watch", "conduit_watch_report",
                                                   "conduit_settings", "conduit_present", "conduit_show", "conduit_notify", "conduit_health",
-                                                  "conduit_inbox", "conduit_chat_done", "conduit_pulse_add", "conduit_react", "conduit_location", "conduit_user_computer", "conduit_maps", "conduit_calendar",
+                                                  "conduit_inbox", "conduit_chat_done", "page_publish", "page_list", "page_read", "page_data", "conduit_pulse_add", "conduit_react", "conduit_location", "conduit_user_computer", "conduit_maps", "conduit_calendar",
                                                   "conduit_phone", "conduit_contacts", "conduit_photos", "conduit_room",
                                                   "conduit_ask_owner", "conduit_free_busy", "conduit_ask_linked",
                                                       "work_list", "work_start", "work_send", "work_stop", "work_read",
@@ -943,7 +943,7 @@ def test_a_hermes_without_the_display_fields_still_gets_the_tool(home, paired):
                                 register_cli_command=lambda **kwargs: None, register_tool=register_tool)
     plugin.register(ctx)
     assert [name for name, _ in tools] == ["conduit_call_user", "conduit_call_watch", "conduit_watch_report", "conduit_settings",
-                                           "conduit_present", "conduit_show", "conduit_notify", "conduit_health", "conduit_inbox", "conduit_chat_done", "conduit_pulse_add", "conduit_react", "conduit_location", "conduit_user_computer", "conduit_maps", "conduit_calendar", "conduit_phone",
+                                           "conduit_present", "conduit_show", "conduit_notify", "conduit_health", "conduit_inbox", "conduit_chat_done", "page_publish", "page_list", "page_read", "page_data", "conduit_pulse_add", "conduit_react", "conduit_location", "conduit_user_computer", "conduit_maps", "conduit_calendar", "conduit_phone",
                                            "conduit_contacts", "conduit_photos", "conduit_room", "conduit_ask_owner",
                                            "conduit_free_busy", "conduit_ask_linked", "work_list", "work_start",
                                            "work_send", "work_stop", "work_read", "work_close", "work_ask",
