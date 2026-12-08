@@ -320,7 +320,7 @@ _DATED = re.compile(
     r"\b(?:today|tonight|tomorrow|tmrw|tmr|yesterday|weekend|noon|midnight|deadline|due|eod|eow"
     r"|monday|tuesday|tues|wednesday|thursday|thurs|friday|saturday|sunday"
     r"|january|february|march|april|june|july|august|september|october|november|december"
-    r"|(?:jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.?\s+\d{1,2}"
+    r"|(?:jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.?\s+\d{1,2}(?:st|nd|rd|th)?"
     r"|may\s+(?:the\s+)?\d{1,2}(?:st|nd|rd|th)?"
     r"|\d{1,2}(?:st|nd|rd|th)(?:\s+of)?\s+may|\d{1,2}\s+of\s+may|\d{1,2}\s+(?-i:May)"
     r"|\d{1,2}(?:st|nd|rd|th)?(?:\s+of)?\s+(?:jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.?"

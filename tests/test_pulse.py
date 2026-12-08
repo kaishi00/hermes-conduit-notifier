@@ -3007,7 +3007,7 @@ def test_days_and_times_that_hurry_a_read():
                  "dinner 12/18", "call at 3 p.m.", "remind me in 2 weeks", "end of the month", "this weekend", "next week",
                  "Dec 3 works", "I have the dentist May 12", "wrap up on May 30", "dentist on May 3rd",
                  "the dentist is on 12 May", "the 12th of May", "12th May", "12 of May", "May the 12th", "3rd of may",
-                 "see you 12 Dec", "the 3rd of jan", "due 5 Mar.",
+                 "see you 12 Dec", "Dec 3rd works", "the 3rd of jan", "due 5 Mar.",
                  "明天下午开会", "周五交报告", "12月20日出发", "来週の月曜日"):
         assert memory.dated(said), said
     for said in ("how was the movie?", "I sat on the couch", "Mark my words", "write a function", "it may rain later",
