@@ -22,6 +22,12 @@ workstream turn is retired (acceptance test 6), and a live sibling's marker kept
 Hermes' turn stopper, which a clean shutdown runs, is watched on both its
 paths, and the gateway's stop where its listener runs the workstreams, so a
 workstream either stops is recovered rather than taken for a user's stop.
+
+A standalone dashboard now hands its chats to an on-demand gateway
+(``dashboard.sessions: gateway``, Hermes' default): the socket is bound to the
+launch home, so every request names the bot's profile the way Conduit does, and
+a timeout prints that gateway's log and the bot's work book beside the
+dashboard's own.
 """
 
 from __future__ import annotations
@@ -247,6 +253,18 @@ async def _drive(port: int, run: Run, script: List[tuple]) -> None:
                 raise AssertionError(f"{profile} session.create failed for {params['title']!r}: {response!r}")
             return created
 
+        def profile_params(profile: str) -> Dict[str, Any]:
+            """How Conduit names the bot's profile on every request.
+
+            A standalone dashboard now hands its chats to a gateway that serves
+            the launch home's socket (`dashboard.sessions: gateway`); a chat on
+            a secondary profile is found only by the profile its request names,
+            so a prompt without one is answered by the launch authority, which
+            doesn't hold that chat's subscription (permission_denied,
+            field=subscription, detail=resume required). "launch" is this
+            harness's name for the default home, not a Hermes profile name."""
+            return {"profile": profile} if profile != "launch" else {}
+
         task = asyncio.create_task(reader())
         try:
             for profile in PROFILES[1:]:
@@ -255,14 +273,14 @@ async def _drive(port: int, run: Run, script: List[tuple]) -> None:
                 # on the 2026-10-31 canary; the next one has them). A throwaway
                 # session takes that first build, so the ones under test are
                 # ordinary.
-                warm = await create_session(profile, {"cols": 96, "source": "desktop", "title": "Warm-up", "profile": profile})
+                warm = await create_session(profile, {"cols": 96, "source": "desktop", "title": "Warm-up",
+                                                      **profile_params(profile)})
                 run.warm.append(warm["session_id"])
                 await asyncio.sleep(2)
             for profile in PROFILES:
                 for title, into in (("Bot Chat", run.chats), (f"Another chat {profile}", run.others)):
-                    params: Dict[str, Any] = {"cols": 96, "source": "desktop", "title": title}
-                    if profile != "launch":
-                        params["profile"] = profile
+                    params: Dict[str, Any] = {"cols": 96, "source": "desktop", "title": title,
+                                              **profile_params(profile)}
                     created = await create_session(profile, params)
                     into[profile] = created["session_id"]
                     if title == "Bot Chat":
@@ -270,7 +288,7 @@ async def _drive(port: int, run: Run, script: List[tuple]) -> None:
             for profile, which, text, done in script:
                 target = (run.chats if which == "chat" else run.others)[profile]
                 before = len(run.completions(target))
-                response = await call("prompt.submit", {"session_id": target, "text": text})
+                response = await call("prompt.submit", {"session_id": target, "text": text, **profile_params(profile)})
                 if "error" in response:
                     raise AssertionError(f"{profile} {which} rejected {text!r}: {response['error']!r}")
                 deadline = time.monotonic() + DONE_TIMEOUT_S
@@ -289,6 +307,60 @@ async def _drive(port: int, run: Run, script: List[tuple]) -> None:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
+
+
+def _tail(path: Path, chars: int) -> str:
+    try:
+        return path.read_text(errors="replace")[-chars:]
+    except OSError:
+        return ""
+
+
+def _plugin_lines(path: Path, limit: int = 20) -> List[str]:
+    """The lines a failed start needs from one of Hermes' logs: the plugin's
+    own words and the refusals around them, newest last."""
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return []
+    wanted = [line for line in lines
+              if any(word in line.lower() for word in ("conduit", "work watch", "work update", "refused"))]
+    return [line[-400:] for line in wanted[-limit:]]
+
+
+def _where_it_went(run: Run) -> str:
+    """What a timed-out start needs to be read: the relayed gateway's log and
+    the bot's work book.
+
+    A standalone dashboard now runs its chats in a gateway process of its own
+    (``dashboard.sessions: gateway``, Hermes' default): the turn, the plugin's
+    watch and the authority's refusals are in that process's log, not the
+    dashboard's.
+    """
+    parts: List[str] = []
+    for profile in PROFILES:
+        home = run.profile_home(profile)
+        gateway = _tail(home / "logs" / "gateway.log", 2500)
+        if gateway:
+            parts.append(f"{profile} gateway.log:\n{gateway}")
+        for name in ("errors.log", "agent.log"):
+            lines = _plugin_lines(home / "logs" / name)
+            if lines:
+                parts.append(f"{profile} {name} (plugin lines):\n" + "\n".join(lines))
+        try:
+            store = _work_store().Store(home)
+            events = store.ledger(limit=20)
+            pending = store.outbox_pending()
+        except Exception:  # noqa: BLE001 — a diagnostic never hides the failure
+            events, pending = [], []
+        if events:
+            parts.append(f"{profile} work ledger:\n" + "\n".join(
+                f"{event['id']} {int(event['at'])} {event['ref']} {event['kind']} {event['who']}: "
+                f"{str(event.get('text') or '')[:160]}" for event in events))
+        if pending:
+            parts.append(f"{profile} work updates never sent:\n" + "\n".join(
+                f"{row.get('ref') or '-'} {row.get('kind')} {str(row.get('text') or '')[:160]}" for row in pending))
+    return "\n".join(parts)
 
 
 def _run_dashboard(tmp: Path, isolation: str, script: List[tuple],
@@ -340,8 +412,11 @@ def _run_dashboard(tmp: Path, isolation: str, script: List[tuple],
             asyncio.run(_drive(port, run, script))
             time.sleep(1)
         except Exception as error:
-            # report.py keeps the last 3000 characters of the pytest failure detail.
-            error.add_note(f"Dashboard log tail:\n{log_path.read_text(errors='replace')[-1200:]}")
+            # report.py keeps the last 3000 characters of the pytest failure detail,
+            # so the dashboard's own tail comes first and what the relayed gateway
+            # and the plugin did comes last.
+            error.add_note(f"Dashboard log tail:\n{_tail(log_path, 1200)}")
+            error.add_note(f"Where the chats and the plugin went:\n{_where_it_went(run)}")
             raise
         finally:
             with contextlib.suppress(ProcessLookupError):

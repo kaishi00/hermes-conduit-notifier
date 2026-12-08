@@ -974,8 +974,12 @@ def test_reload_mcp_and_skills_run_in_conduits_shapes_on_the_listener(listener):
 
 
 def test_reload_mcp_and_skills_run_in_conduits_shapes_on_the_dashboard(dashboard):
-    """The same two on ``hermes dashboard``, whose ``reload.mcp`` follows
-    approvals.mcp_reload_confirm and takes ``always`` to turn that off."""
+    """The same two on ``hermes dashboard``: its chat socket runs on the TUI
+    gateway (``dashboard.sessions: legacy``) or, as Hermes now defaults, on
+    the session authority behind the dashboard's relay. Either asks first and
+    reloads with ``confirm``; the authority's words name no slash hint (a
+    client sends its own confirmation), so any message Conduit can show will
+    do."""
     from conftest import TOKEN
 
     async def script() -> None:
@@ -1006,9 +1010,9 @@ def test_reload_mcp_and_skills_run_in_conduits_shapes_on_the_dashboard(dashboard
                 names = _reload_names(await result("commands.catalog", {"session_id": sid}))
                 assert _lists_the_reloads(names), sorted(names)
                 asked = await result("reload.mcp", {"session_id": sid})
-                # Its words say how to go ahead, in either spelling (Conduit runs both).
-                assert asked["status"] == "confirm_required" and any(
-                    words in asked["message"] for words in ("/reload-mcp now", "/reload mcp now")), asked
+                # Asked, with words for the user (the TUI gateway names a slash
+                # hint; the authority says what the reload refreshes instead).
+                assert asked["status"] == "confirm_required" and asked.get("message"), asked
                 assert (await result("reload.mcp", {"session_id": sid, "confirm": True}))["status"] == "reloaded"
                 rescanned = await result("skills.reload", {"session_id": sid})
                 assert "skill(s) available" in rescanned["output"], rescanned

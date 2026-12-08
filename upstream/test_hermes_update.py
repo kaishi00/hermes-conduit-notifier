@@ -39,6 +39,9 @@ class Proc:
     pid = 4242
     def poll(self):
         return None
+    # Hermes reaps a detached action child in a daemon thread blocked in wait().
+    def wait(self, timeout=None):
+        return 0
 
 def popen(cmd, **kwargs):
     spawned.append(list(cmd))
