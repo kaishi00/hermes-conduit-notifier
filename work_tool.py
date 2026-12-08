@@ -7808,11 +7808,12 @@ def _related(store: work_store.Store, title: str, instructions: str, cwd: str) -
         if len(shared) >= need and len(shared) / max(1, min(len(task), len(theirs))) >= RELATED_SHARE:
             found.append((2, -work.updated_at, work,
                           f"its task shares {words}" + (", in the same folder" if same_place else "")))
-        elif (work.status in _REPORTED and work.updated_at >= now - FOLLOW_ON_S and not apart
-              and len(shared) >= FOLLOW_ON_WORDS):
+        elif (work.status in _REPORTED and not apart and len(shared) >= FOLLOW_ON_WORDS
+              and (ended := _ended_at(store, work)) >= now - FOLLOW_ON_S):
             # Idle, with the job's context: the next step of it goes there.
-            found.append((3, -work.updated_at, work,
-                          f"it finished {_ago(work.updated_at)} and still holds that job's context; "
+            verb = "finished" if work.status in ("ready", "done", "failed") else "stopped"
+            found.append((3, -ended, work,
+                          f"it {verb} {_ago(ended)} and still holds that job's context; "
                           f"its task shares {words}"))
     found.sort(key=lambda item: item[:2])
     return [(work, why) for _, _, work, why in found]
@@ -7847,6 +7848,20 @@ def _similar(a: set[str], b: set[str]) -> bool:
 def _cut(value: Any, limit: int) -> str:
     text = " ".join(str(value or "").split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _ended_at(store: work_store.Store, work: work_store.Work) -> float:
+    """When settled work last did anything. An interrupted row's updated_at is
+    when a restart's sweep (or the settlement after it) found it stopped, maybe
+    days after its last turn: its own latest turn or step says when it really
+    ended (issue 1338). Any other settled row's is when it finished or was stopped."""
+    if work.status != "interrupted":
+        return work.updated_at
+    # Its last step's start, never its end: recovery closes a step a restart
+    # cut off with the restart's time (close_open_steps).
+    last = store.steps(work.ref, limit=1)
+    step_at = float(last[0].get("started_at") or 0) if last else 0.0
+    return min(work.updated_at, max(work.turn_at, step_at, work.created_at))
 
 
 def _ago(when: float) -> str:

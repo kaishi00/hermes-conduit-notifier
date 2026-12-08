@@ -1566,6 +1566,33 @@ def test_a_resumed_call_continues_under_the_row_it_was_saved_to(client, hermes, 
     assert [(e["call_id"], e["chat_id"], e["ended_at"]) for e in listed] == [("call-1", "seg-2", 1_780_000_001)]
 
 
+def test_a_resumed_save_asks_again_when_the_compressions_cant_be_read_for_now(client, hermes, tmp_path, monkeypatch):
+    chat(hermes, "seg-1")
+    save(client, chat_id="seg-1", turns=turns(("user", "a")))
+    store = compressed(hermes, tmp_path, "seg-1", "seg-2")
+    real = api.session_usage._chain
+
+    def busy(conn, start):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(api.session_usage, "_chain", busy)
+    # Retryable, not "another chat's": Conduit keeps the turns and saves again.
+    assert save(client, chat_id="seg-2", turns=turns(("user", "a"), ("user", "b"))).status_code == 409
+    assert len(json.loads(store.meta["conduit.voice.chat_call:call-1"])["turns"]) == 1
+    # The list still answers, each call under the id it was saved to.
+    assert [e["chat_id"] for e in client.get(f"{BASE}/voice/tags").json()["chat_calls"]] == ["seg-1"]
+    monkeypatch.setattr(api.session_usage, "_chain", real)
+    assert save(client, chat_id="seg-2", turns=turns(("user", "a"), ("user", "b"))).json()["appended"] == 1
+
+
+def test_a_long_chain_names_its_newest_ids(client, hermes, tmp_path, monkeypatch):
+    chat(hermes, "seg-1")
+    save(client, chat_id="seg-1", turns=turns(("user", "a")))
+    compressed(hermes, tmp_path, "seg-1", "seg-2", "seg-3", "seg-4")
+    monkeypatch.setattr(api.voice_calls, "VOICE_MAX_CHAT_CHAIN", 2)
+    assert client.get(f"{BASE}/voice/tags").json()["chat_chains"] == {"seg-4": ["seg-3", "seg-4"]}
+
+
 def test_a_store_whose_compressions_cant_be_read_lists_calls_as_saved(client, hermes, tmp_path):
     chat(hermes, "seg-1")
     save(client, chat_id="seg-1", turns=turns(("user", "a")))
@@ -2180,6 +2207,17 @@ def test_an_unnamed_save_with_a_bad_side_chat_recaps_nothing(client, hermes, han
          turns=turns(*later, start=4))
     assert handed == [("chat-1", later, "side-3")]
     assert _stored_row_recap(store)["first"] == 4
+
+
+def test_an_unnamed_save_with_a_bad_side_chat_and_no_recap_warns_nothing(client, hermes, handed, caplog):
+    # Issue 1385: with no recap record there is no recap to stop, so the bad id isn't one to report.
+    chat(hermes)
+    row = _standalone_row(client)
+    with caplog.at_level("WARNING"):
+        response = save(client, session_id=row, call_id="call-2", side_chat_id="not a chat id!",
+                        turns=turns(("user", "Make it nine"), ("assistant", "Nine it is.")))
+    assert response.status_code == 200 and handed == []
+    assert "isn't one" not in caplog.text
 
 
 def test_an_unnamed_save_with_an_empty_side_chat_uses_the_record(client, hermes, handed):

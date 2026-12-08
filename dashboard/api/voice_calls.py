@@ -525,11 +525,13 @@ def save_voice_turns(body: Dict[str, Any],
                 if not created and body.get("chat_id") is None:
                     record = _row_recap(db, call_id)
                     raw_side = body.get("side_chat_id")
-                    supplied_side = _side_chat_id(raw_side)
                     # A save that names a side chat must name a usable one: a
                     # malformed id still stores its turns but recaps nothing,
                     # as a save that names its home does. An empty one names
-                    # none, like the record's own side chat already does.
+                    # none, like the record's own side chat already does. Read
+                    # only for a call with a recap: without one there was
+                    # nothing to stop, so nothing to warn about (issue 1385).
+                    supplied_side = _side_chat_id(raw_side) if record is not None else None
                     if record is not None and (raw_side in (None, "") or supplied_side):
                         recap_chat = record["chat_id"]
                         recap_side = supplied_side or _call_side_chat(record)
@@ -780,7 +782,7 @@ def _chat_call_index(db) -> list:
     return entries
 
 
-def _chat_chains(chat_ids) -> Dict[str, list]:
+def _chat_chains(chat_ids, strict: bool = False) -> Dict[str, list]:
     """Each chat's rows through its compressions, first to newest. A
     compression continues a chat under a new session id (Hermes'
     ``compression.in_place: false``), and a call stays filed under the row it
@@ -809,15 +811,20 @@ def _chat_chains(chat_ids) -> Dict[str, list]:
                         chains[row_id] = chain
         finally:
             conn.close()
-    except sqlite3.Error:
-        # An older Hermes' columns, or a busy store: each id stands for itself.
+    except sqlite3.Error as exc:
+        # An older Hermes' columns, or a busy store: the ids not read yet
+        # stand for themselves.
         logger.debug("Conduit voice: couldn't read the chats' compressions", exc_info=True)
-        return {}
+        # A store without the columns never will answer; a busy one may.
+        if strict and "no such" not in str(exc):
+            raise
     return chains
 
 
-def _chat_chain(chat_id: str) -> list:
-    return _chat_chains([chat_id]).get(chat_id, [chat_id])
+def _chat_chain(chat_id: str, strict: bool = False) -> list:
+    """The chat's rows, or the id alone. With *strict*, a store that can't be
+    read raises ``sqlite3.Error`` instead of leaving the id to stand alone."""
+    return _chat_chains([chat_id], strict=strict).get(chat_id, [chat_id])
 
 
 def _drop_chat_calls(db, chat_id: str) -> None:
@@ -1251,7 +1258,13 @@ def _save_chat_call_turns(chat_id: str, call_id: str, engine: str, turns: list,
             # chat named.
             kept = chat_id
             if call is not None and call["chat_id"] != chat_id:
-                if call["chat_id"] not in _chat_chain(chat_id):
+                try:
+                    chain = _chat_chain(chat_id, strict=True)
+                except sqlite3.Error:
+                    # Busy, perhaps with the compression itself: Conduit keeps
+                    # the turns and saves again, where a 400 would drop them.
+                    raise core.TokenError(409, "The chat's history is busy; save the call again shortly")
+                if call["chat_id"] not in chain:
                     raise core.TokenError(400, "That call belongs to another chat")
                 kept = call["chat_id"]
             stored = call["turns"] if call else []
