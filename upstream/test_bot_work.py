@@ -351,8 +351,18 @@ def _where_it_went(run: Run) -> str:
             store = _work_store().Store(home)
             events = store.ledger(limit=20)
             pending = store.outbox_pending()
+            rows = store.list(limit=-1, include_closed=True)
+            state = {"coordination": store.coordination(), "watch_at": store.get_meta("watch_at")}
         except Exception:  # noqa: BLE001 — a diagnostic never hides the failure
-            events, pending = [], []
+            events, pending, rows, state = [], [], [], {}
+        if state:
+            parts.append(f"{profile} work state: {state}")
+        reads = sum(1 for record in run.servers[profile].requests
+                    if "You watch one assistant's workstreams" in json.dumps(record.get("body") or {}))
+        parts.append(f"{profile} watch helper requests: {reads}")
+        if rows:
+            parts.append(f"{profile} work rows:\n" + "\n".join(
+                f"{row.ref} {row.kind} {row.status} coordinator={row.coordinator!r}" for row in rows))
         if events:
             parts.append(f"{profile} work ledger:\n" + "\n".join(
                 f"{event['id']} {int(event['at'])} {event['ref']} {event['kind']} {event['who']}: "
@@ -459,7 +469,11 @@ def test_a_bot_chat_starts_a_workstream_on_its_own_profile(coordinated: Run, pro
     sessions = {s["id"]: s for s in coordinated.sessions(profile)}
     worker = sessions.get(row.session_id)
     assert worker is not None, f"{row.session_id} isn't in {profile}'s state.db: {sorted(sessions)}"
-    assert worker.get("hidden") in (1, True) and worker.get("title") == f"Probe on {profile}"
+    title = str(worker.get("title") or "")
+    # A create on the session authority tags the title with its request id, so a
+    # later workstream with the same title gets its own chat (issue 2521); the
+    # workstream's own row keeps the untagged name.
+    assert worker.get("hidden") in (1, True) and title.startswith(f"Probe on {profile}"), worker
     if "model" in worker:
         assert worker["model"] == f"fake-{profile}"
     other = "second" if profile == "launch" else "launch"
