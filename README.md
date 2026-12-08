@@ -1664,10 +1664,11 @@ start the agent or call a model. A resumed call appends to the same session.
   the same reason (a resumed chat call's recap then names the new one, and
   recaps from that turn on: a call that ran in its chat first was heard
   there). A save that names no home (a reconnect, or an outbox save that
-  arrives first) adds its turns to that call's record under the home and side
-  chat the record already has, so the recap goes on.
-  A record that finds a gap restarts at that save rather than stopping; the
-  skipped turns stay in the row and the host logs them. Each resumed call has
+  arrives first) adds its turns to that call's record under the home it
+  already names and the side chat the save supplies or the record already
+  has, so the recap goes on. A record that finds a gap restarts at that save
+  rather than stopping; the skipped turns stay in the row and the host logs
+  the skipped range, not its contents. Each resumed call has
   its own record, so a second resume recaps only its turns
   and a replay hands nothing again; a save naming a chat that isn't one, or a
   malformed side chat id, still stores its turns and recaps nothing. The
