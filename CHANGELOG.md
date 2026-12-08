@@ -19,6 +19,16 @@ checks it). The format is fixed, because Conduit reads it:
 
 - Pages: Hermes can publish an HTML page, such as a tracker, a checklist or a calculator, with the new `conduit_page_publish` tool, and publish it again to update it. Each publish keeps a version, the last 50 per page, within 512 MB of pages per profile. Conduit lists your pages and shows one in a chat, and a page can save what you enter on the host, which Hermes reads with `conduit_page_data`. The plugin reports the new `pages` capability.
 
+## 0.243.7 (2026-12-08)
+
+### Fixes
+
+- After a restart, work whose last long step finished just before it is offered again for the next step, dated by when that step ended.
+
+### New and improved
+
+- Artifacts and Saved show the size of a file on a profile's SSH machine and whether it is still there, checked on that machine once per page; Hide missing files now leaves out files deleted there.
+
 ## 0.243.6 (2026-12-08)
 
 ### Fixes
