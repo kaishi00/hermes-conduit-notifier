@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.243.1 (2026-12-07)
+
+### Fixes
+
+- A resumed call stopped recapping its new turns to its home for the rest of the call when one save arrived without the home chat, as a reconnect or a retried save does. Its recap now follows every save, and a call that had already stopped picks up again at the next one.
+
 ## 0.243.0 (2026-12-07)
 
 ### New and improved

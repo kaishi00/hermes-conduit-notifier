@@ -1857,6 +1857,23 @@ def _standalone_row(client) -> str:
     return save(client, turns=turns(("user", "The call before"))).json()["session_id"]
 
 
+def _frozen_row_recap(client, store, call_id="call-2"):
+    """A resumed call whose row holds turns 0-3, but whose record stopped at 1.
+
+    The shape 0.242.0/0.242.1 left when a save named no home: the unnamed
+    save's turns reached the row and never the record.
+    """
+    row = _standalone_row(client)
+    save(client, session_id=row, call_id=call_id, chat_id="chat-1", side_chat_id="side-2",
+         turns=turns(("user", "one"), ("assistant", "two"), ("user", "three"), ("assistant", "four")))
+    store.meta[api.voice_calls.VOICE_ROW_RECAP_KEY.format(call_id=call_id)] = json.dumps({
+        "session_id": row, "chat_id": "chat-1", "engine": "gemini-live", "first": 0,
+        "turns": [{"role": "user", "content": "one"}, {"role": "assistant", "content": "two"}],
+        "handed": 2, "side_chat": "side-2",
+    })
+    return row
+
+
 def test_a_resumed_calls_new_turns_recap_to_its_home(client, hermes, handed):
     store = chat(hermes)
     row = _standalone_row(client)
@@ -1959,6 +1976,86 @@ def test_a_row_recap_starting_mid_call_recaps_from_its_first_turn(client, hermes
     save(client, session_id=row, call_id="call-2", chat_id="chat-1", side_chat_id="side-2",
          turns=turns(("user", "three"), ("assistant", "four"), start=2))
     assert handed == [("chat-1", [("user", "three"), ("assistant", "four")], "side-2")]
+
+
+def test_an_unnamed_save_keeps_a_resumed_calls_recap_going(client, hermes, handed):
+    store = chat(hermes)
+    row = _standalone_row(client)
+    first = [("user", "Book the table for eight"), ("assistant", "Booked it.")]
+    save(client, session_id=row, call_id="call-2", chat_id="chat-1", side_chat_id="side-2",
+         turns=turns(*first))
+    assert handed == [("chat-1", first, "side-2")]
+    # A reconnect's save names only the row, not the home or a side chat.
+    second = [("user", "Make it nine"), ("assistant", "Nine it is.")]
+    save(client, session_id=row, call_id="call-2", turns=turns(*second, start=2))
+    assert handed == [("chat-1", first, "side-2"), ("chat-1", second, "side-2")]
+    # The next save names a new side chat; its turns continue the row and record.
+    third = [("user", "And a high chair"), ("assistant", "Added.")]
+    save(client, session_id=row, call_id="call-2", chat_id="chat-1", side_chat_id="side-3",
+         turns=turns(*third, start=4))
+    assert handed == [("chat-1", first, "side-2"), ("chat-1", second, "side-2"),
+                      ("chat-1", third, "side-3")]
+    record = _stored_row_recap(store)
+    assert record["side_chat"] == "side-3" and record["handed"] == 6
+    assert [t["content"] for t in record["turns"]] == [text for _, text in first + second + third]
+
+
+def test_a_frozen_row_recap_continues_on_an_unnamed_save(client, hermes, handed):
+    store = chat(hermes)
+    row = _frozen_row_recap(client, store)
+    handed.clear()
+    later = [("user", "five"), ("assistant", "six")]
+    # The row already holds turns 2-3; an unnamed save starting at 4 used to
+    # freeze the record for good. It now restarts it there.
+    save(client, session_id=row, call_id="call-2", turns=turns(*later, start=4))
+    assert handed == [("chat-1", later, "side-2")]
+    record = _stored_row_recap(store)
+    assert record["first"] == 4 and record["handed"] == 6
+    assert record["side_chat"] == "side-2"
+    assert [t["content"] for t in record["turns"]] == [text for _, text in later]
+
+
+def test_a_frozen_row_recap_restarts_at_a_named_save(client, hermes, handed, caplog):
+    store = chat(hermes)
+    row = _frozen_row_recap(client, store)
+    handed.clear()
+    later = [("user", "five"), ("assistant", "six")]
+    with caplog.at_level("WARNING"):
+        save(client, session_id=row, call_id="call-2", chat_id="chat-1", side_chat_id="side-3",
+             turns=turns(*later, start=4))
+    assert handed == [("chat-1", later, "side-3")]
+    assert "restarting it at turn 4 (turns 2-3 stay in the row)" in caplog.text
+    record = _stored_row_recap(store)
+    assert record["first"] == 4 and record["handed"] == 6
+    assert record["side_chat"] == "side-3"
+    assert [t["content"] for t in record["turns"]] == [text for _, text in later]
+
+
+def test_an_unnamed_save_joins_a_row_recaps_hand_off(client, hermes, handed):
+    chat(hermes)
+    row = _standalone_row(client)
+    handed.taken["ok"] = None
+    first = [("user", "Book it"), ("assistant", "Booked.")]
+    save(client, session_id=row, call_id="call-2", chat_id="chat-1", side_chat_id="side-2",
+         turns=turns(*first))
+    second = [("user", "Make it nine"), ("assistant", "Nine it is.")]
+    save(client, session_id=row, call_id="call-2", turns=turns(*second, start=2))
+    assert handed == [] and len(handed.pending) == 1
+    handed.taken["ok"] = True
+    handed.flush()
+    assert handed == [("chat-1", first + second, "side-2")]
+
+
+def test_an_unnamed_save_with_no_turns_hands_nothing_again(client, hermes, handed):
+    store = chat(hermes)
+    row = _standalone_row(client)
+    first = [("user", "Book it"), ("assistant", "Booked.")]
+    save(client, session_id=row, call_id="call-2", chat_id="chat-1", side_chat_id="side-2",
+         turns=turns(*first))
+    handed.clear()
+    save(client, session_id=row, call_id="call-2", turns=[])
+    assert handed == []
+    assert [t["content"] for t in _stored_row_recap(store)["turns"]] == [text for _, text in first]
 
 
 def test_a_resumed_chat_call_names_its_new_side_chat(client, hermes, handed):
