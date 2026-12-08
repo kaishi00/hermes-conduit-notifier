@@ -728,7 +728,7 @@ def test_a_plugin_host_pull_with_nothing_new_finishes_done(monkeypatch, tmp_path
     api.self_update._self_update_thread.join(5)
     final = json.loads(path.read_text())
     assert final["step"] == "done" and final["loaded_version"] == api.capabilities.LOADED_VERSION
-    assert "code" not in final
+    assert "code" not in final and "restarts_skipped" not in final
 
 
 def test_pull_only_steps_need_only_plugins_cmd(monkeypatch):

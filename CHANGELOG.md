@@ -21,6 +21,16 @@ checks it). The format is fixed, because Conduit reads it:
 - When you move an appointment in your phone's calendar, Pulse now moves what it remembered about it and puts away the cards that still said the old day. Before, a card could keep saying "Monday at 9" after the appointment moved.
 - A card about a calendar entry that was cancelled or deleted is put away, and so is a card about a day you changed later in a chat.
 
+## 0.243.7 (2026-12-08)
+
+### Fixes
+
+- After a restart, work whose last long step finished just before it is offered again for the next step, dated by when that step ended.
+
+### New and improved
+
+- Artifacts and Saved show the size of a file on a profile's SSH machine and whether it is still there, checked on that machine once per page; Hide missing files now leaves out files deleted there.
+
 ## 0.243.6 (2026-12-08)
 
 ### Fixes

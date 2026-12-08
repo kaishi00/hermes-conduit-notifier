@@ -3150,9 +3150,11 @@ with `@file:`, `link` for a web link in a reply), a `name`, the chat's
 `session_id` and `session_title`, the `message_id` it came from and its
 `timestamp`; a file has its `path`, whether it still `exists` and its `size`,
 a link its `url` and `host`. A file on a profile whose files are on its SSH
-machine has neither `exists` nor `size`: the host that runs the dashboard
-isn't where the file is, so it says nothing rather than calling the file gone
-(plugin 0.242.1+). A sandbox's container path is read on the host mount Hermes
+machine is checked there, once per page in one step bounded like the
+Folder's (plugin 0.243.7+): its `exists` and `size` are that machine's, and
+`missing=hide` drops only what it says is gone, so such a page can come back
+short. When the machine doesn't answer (or before 0.243.7) the row has
+neither, rather than calling the file gone (plugin 0.242.1+). A sandbox's container path is read on the host mount Hermes
 maps it to; a Hermes from before that file routing maps nothing, so a
 sandboxed profile's files still read as gone there. Within a page one path or
 URL is listed once, at
@@ -3193,8 +3195,9 @@ up to 200 MB, every copy together up to 2 GB), and the row names the copy as
 `not_a_file`, `unreadable`, `changing` for a file still being written, `sensitive` for a secret the Folder hides, such as `.env`,
 `outside` for a path past a hosted install's folder, `remote` for a profile whose files are on its SSH machine).
 A file on such a machine, or in a sandbox, keeps its real `size` and `exists`
-where the host can check it; a remote original has neither, since the host
-isn't where it is (plugin 0.242.1+).
+where the host can check it; a remote original's are read on its machine in
+one step for the whole list (plugin 0.243.7+), and it has neither when that
+machine doesn't answer (plugin 0.242.1+).
 Only a file the Folder would open is copied. Unsaving removes the copy. A link keeps its row
 only. Capability `artifact-pins`.
 
@@ -6529,9 +6532,9 @@ while it runs:
   `waiting_for_chats` (with `running_chats`), `restarting_dashboard`, `done`
   or `failed` (with `detail`, `failed_step` naming the step it failed in,
   and `code` for `consent_required`, `scan_blocked`, `pull_stalled` or
-  `restart_needed`; `restarts_skipped: true` (0.243.6+) when the host
-  restarted neither the gateway nor the dashboard, so both still run the
-  old plugin). `pull_stalled` (0.192.1+): Hermes' pull hadn't come
+  `restart_needed`; a `restart_needed` job also has `restarts_skipped:
+  true` (0.243.6+) when the host restarted neither the gateway nor the
+  dashboard, so both still run the old plugin). `pull_stalled` (0.192.1+): Hermes' pull hadn't come
   back 16 minutes after it began, so the job stops reading as
   `downloading`.
   A `scan_blocked` job also has `scan_verdict` (`caution` can be accepted
