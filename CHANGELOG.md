@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.243.3 (2026-12-08)
+
+### Fixes
+
+- Updating the Conduit plugin on a Hermes plugin host or Hermes Desktop no longer falls back to a synchronous pull that Conduit cannot follow if the connection drops; it now runs the pull inside a tracked update job and asks you to restart Hermes when ready.
+
 ## 0.243.2 (2026-12-08)
 
 ### Fixes

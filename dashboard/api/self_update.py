@@ -294,8 +294,10 @@ async def post_self_restart(response: Response) -> Dict[str, Any]:
 # re-execs once no chat turn runs here, as /self/restart does. The job lives in
 # a file in the Hermes root, so the restarted dashboard can finish it: it
 # records how the update ended and notifies the profile that asked, through
-# that profile's relay pairing. A Hermes without those calls, or a dashboard
-# that can't restart itself, answers 501 and Conduit runs the steps itself.
+# that profile's relay pairing. A Hermes without those calls answers 501 and
+# Conduit runs the steps itself. A host that cannot restart itself (a plugin
+# host, Hermes Desktop, or no sys.orig_argv) still opens the job to pull and
+# link profiles, skips both restarts, and ends with code "restart_needed".
 
 SELF_UPDATE_FILE = "conduit-self-update.json"
 SELF_UPDATE_GATEWAY_LIMIT_S = 180.0
@@ -771,30 +773,24 @@ def _detached_restart(spawn_restart: Callable[..., Any], restart_kwargs: Dict[st
     return detached
 
 
-def _hermes_update_steps(force: bool = False) -> Tuple[Callable[[], Dict[str, Any]], Callable[..., int]]:
+def _hermes_update_steps(force: bool = False, *,
+                         pull_only: bool = False) -> Tuple[Callable[[], Dict[str, Any]], Callable[..., int]]:
     """Hermes' own plugin pull and gateway restart, or 501 when this Hermes lacks them.
     force: the user accepted a caution verdict of Hermes' install scan (a dangerous one
-    Hermes refuses even so)."""
+    Hermes refuses even so). pull_only: skip loading the gateway restart (for a host that
+    cannot restart itself or the gateway)."""
     try:
         plugins_cmd = importlib.import_module("hermes_cli.plugins_cmd")
-        web_server = importlib.import_module("hermes_cli.web_server")
+        web_server = None if pull_only else importlib.import_module("hermes_cli.web_server")
     except ImportError as exc:
         # Only a Hermes without these modules; a broken import inside Hermes is a real failure.
         if exc.name not in ("hermes_cli", "hermes_cli.plugins_cmd", "hermes_cli.web_server"):
             raise
         raise core.TokenError(501, "This Hermes can't run the plugin update on its own")
     dashboard_update_user_plugin = getattr(plugins_cmd, "dashboard_update_user_plugin", None)
-    _spawn_gateway_restart = getattr(web_server, "_spawn_gateway_restart", None)
-    if not callable(dashboard_update_user_plugin) or not callable(_spawn_gateway_restart):
+    _spawn_gateway_restart = None if pull_only else getattr(web_server, "_spawn_gateway_restart", None)
+    if not callable(dashboard_update_user_plugin) or (not pull_only and not callable(_spawn_gateway_restart)):
         raise core.TokenError(501, "This Hermes can't run the plugin update on its own")
-    # interrupt arrived with the drain refusal (Hermes 2026-10-20); before it
-    # nothing refused a restart, so an older Hermes restarts without it.
-    try:
-        inspect.signature(_spawn_gateway_restart).bind(None, interrupt=True)
-    except (TypeError, ValueError):
-        restart_kwargs: Dict[str, Any] = {}
-    else:
-        restart_kwargs = {"interrupt": True}
 
     def pull() -> Dict[str, Any]:
         # A dashboard still running the Hermes it started with, after Hermes was updated
@@ -810,6 +806,20 @@ def _hermes_update_steps(force: bool = False) -> Tuple[Callable[[], Dict[str, An
         if not _takes_force(dashboard_update_user_plugin):
             return {"ok": False, "error": SCAN_FORCE_UNSUPPORTED}
         return dashboard_update_user_plugin(core.PLUGIN_NAME, force=True)
+
+    if pull_only:
+        def no_restart(draining: Callable[[], None] = lambda: None) -> int:
+            return 0
+        return pull, no_restart
+
+    # interrupt arrived with the drain refusal (Hermes 2026-10-20); before it
+    # nothing refused a restart, so an older Hermes restarts without it.
+    try:
+        inspect.signature(_spawn_gateway_restart).bind(None, interrupt=True)
+    except (TypeError, ValueError):
+        restart_kwargs: Dict[str, Any] = {}
+    else:
+        restart_kwargs = {"interrupt": True}
 
     spawn_restart = _detached_restart(_spawn_gateway_restart, restart_kwargs)
 
@@ -993,7 +1003,8 @@ def _run_self_update(job: Dict[str, Any], path: Path, pull: Callable[[], Dict[st
                      homes: Callable[[], List[Path]], notify: Callable[[Dict[str, Any]], None],
                      sleep: Callable[[float], None] = time.sleep,
                      point_profiles: Callable[[], Any] = lambda: _point_profiles(),
-                     gateway_work: Callable[[], int] = lambda: _gateway_work()) -> None:
+                     gateway_work: Callable[[], int] = lambda: _gateway_work(),
+                     restart_refusal: Optional[str] = None) -> None:
     global _self_restart_scheduled
     claimed_restart = False
     try:
@@ -1013,6 +1024,19 @@ def _run_self_update(job: Dict[str, Any], path: Path, pull: Callable[[], Dict[st
         version = capabilities._plugin_version()
         if version is None:
             _self_update_failed(job, "The update left a plugin.yaml without a readable version on the host")
+            return
+        if restart_refusal is not None:
+            # Out of "downloading" on disk first (issue 1103) and without version yet (#1110)
+            # while profiles are pointed. A plugin host or Desktop backend skips both restarts
+            # and ends restart_needed so Conduit can follow the pull and show the restart ask.
+            job["step"] = "restarting_dashboard"
+            _write_self_update(path, job)
+            _bounded(point_profiles, SELF_UPDATE_POINT_PROFILES_S, "pointing profiles at the update")
+            job["version"] = version
+            if capabilities.LOADED_VERSION is not None and version == capabilities.LOADED_VERSION:
+                job.update(step="done", loaded_version=capabilities.LOADED_VERSION, finished_at=time.time())
+                return
+            _self_update_failed(job, restart_refusal, "restart_needed")
             return
         # Out of "downloading" on disk first: a stall marked on that step can't free the slot of
         # a pull that came back, so a later step holding the thread must not read as one (issue 1103).
@@ -1134,10 +1158,14 @@ def start_self_update(profile: Optional[str], schedule: Callable[[float, Callabl
     if managed and capabilities._plugin_version() in (capabilities.LOADED_VERSION, None):
         raise core.TokenError(409, "The host manages the Conduit plugin, so it updates with the host, not from Conduit")
     refusal = _self_restart_refusal()
-    if refusal is not None:
-        raise core.TokenError(*refusal)
+    restart_refusal = refusal[1] if refusal is not None else None
     # force only ever reaches Hermes' pull, which refuses a dangerous verdict even so.
-    pull, restart_gateway = steps or (_hermes_update_steps(force=True) if force else _hermes_update_steps())
+    if steps is not None:
+        pull, restart_gateway = steps
+    elif restart_refusal is not None:
+        pull, restart_gateway = _hermes_update_steps(force=force, pull_only=True)
+    else:
+        pull, restart_gateway = _hermes_update_steps(force=True) if force else _hermes_update_steps()
     if managed:
         def pull() -> Dict[str, Any]:
             return {"ok": True}
@@ -1166,7 +1194,8 @@ def start_self_update(profile: Optional[str], schedule: Callable[[float, Callabl
             _forget_restart_now()
             thread = threading.Thread(
                 target=_run_self_update, name="conduit-self-update", daemon=True,
-                args=(job, path, pull, restart_gateway, schedule, homes or _hermes_homes, notify or _notify_self_update))
+                args=(job, path, pull, restart_gateway, schedule, homes or _hermes_homes, notify or _notify_self_update),
+                kwargs={"restart_refusal": restart_refusal})
             thread.start()
         except BaseException:
             # Nothing started: the attempt doesn't count against the limit.

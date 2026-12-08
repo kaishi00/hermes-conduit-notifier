@@ -653,10 +653,71 @@ def test_another_process_loading_the_file_leaves_a_live_job_alone(tmp_path):
     assert api.self_update.finish_self_update_after_restart(path, lambda job: None, delay=0)["step"] == "failed"
 
 
-def test_a_dashboard_that_cant_restart_itself_refuses(monkeypatch, tmp_path):
+def test_a_plugin_host_runs_a_pull_only_update_and_ends_restart_needed(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_PLUGIN_HOST_PROCESS", "1")
+    monkeypatch.setattr(api.capabilities, "_plugin_version", lambda: "9.9.9")
+    pointed, pulled, notified = [], [], []
+    monkeypatch.setattr(api.self_update, "_point_profiles", lambda: pointed.append(1))
+    path = tmp_path / "job.json"
+
+    def pull():
+        pulled.append(1)
+        return {"ok": True}
+
+    started = api.self_update.start_self_update(
+        "gamer", lambda *a: pytest.fail("a plugin host scheduled a dashboard restart"), path=path,
+        steps=(pull, lambda draining=None: pytest.fail("a plugin host restarted the gateway")),
+        homes=lambda: [tmp_path], notify=notified.append)
+    api.self_update._self_update_thread.join(5)
+    final = json.loads(path.read_text())
+    assert started["step"] == "downloading" and pulled == [1] and pointed == [1]
+    assert final["step"] == "failed" and final["code"] == "restart_needed"
+    assert final["failed_step"] == "restarting_dashboard" and final["version"] == "9.9.9"
+    assert "restart Hermes to finish the update" in final["detail"]
+    assert len(notified) == 1 and notified[0]["code"] == "restart_needed"
+
+
+def test_hermes_desktop_runs_a_pull_only_update_and_ends_restart_needed(monkeypatch, tmp_path):
+    monkeypatch.setitem(sys.modules, "hermes_cli.anon_auth", None)
+    monkeypatch.setenv("HERMES_DESKTOP_CHILD_PID", "123")
+    monkeypatch.setattr(api.capabilities, "_plugin_version", lambda: "9.9.9")
+    monkeypatch.setattr(api.self_update, "_point_profiles", lambda: [])
+    path = tmp_path / "job.json"
+    api.self_update.start_self_update(
+        None, lambda *a: pytest.fail("Desktop scheduled a dashboard restart"), path=path,
+        steps=(lambda: {"ok": True}, lambda draining=None: pytest.fail("Desktop restarted the gateway")),
+        homes=lambda: [tmp_path], notify=lambda job: None)
+    api.self_update._self_update_thread.join(5)
+    final = json.loads(path.read_text())
+    assert final["step"] == "failed" and final["code"] == "restart_needed"
+    assert "restart Hermes Desktop to finish the update" in final["detail"]
+
+
+def test_a_plugin_host_pull_with_nothing_new_finishes_done(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_PLUGIN_HOST_PROCESS", "1")
+    monkeypatch.setattr(api.capabilities, "_plugin_version", lambda: api.capabilities.LOADED_VERSION)
+    monkeypatch.setattr(api.self_update, "_point_profiles", lambda: [])
+    path = tmp_path / "job.json"
+    api.self_update.start_self_update(
+        None, lambda *a: pytest.fail("no restart needed"), path=path,
+        steps=(lambda: {"ok": True}, lambda draining=None: pytest.fail("no gateway restart")),
+        homes=lambda: [tmp_path], notify=lambda job: None)
+    api.self_update._self_update_thread.join(5)
+    final = json.loads(path.read_text())
+    assert final["step"] == "done" and final["loaded_version"] == api.capabilities.LOADED_VERSION
+    assert "code" not in final
+
+
+def test_pull_only_steps_need_only_plugins_cmd(monkeypatch):
+    plugins_cmd = types.ModuleType("hermes_cli.plugins_cmd")
+    plugins_cmd.dashboard_update_user_plugin = lambda name: {"ok": True, "name": name}
+    monkeypatch.setitem(sys.modules, "hermes_cli", types.ModuleType("hermes_cli"))
+    monkeypatch.setitem(sys.modules, "hermes_cli.plugins_cmd", plugins_cmd)
+    monkeypatch.setitem(sys.modules, "hermes_cli.web_server", None)
+    pull, _ = api.self_update._hermes_update_steps(pull_only=True)
+    assert pull() == {"ok": True, "name": "conduit_push"}
     with pytest.raises(api.core.TokenError) as raised:
-        api.self_update.start_self_update(None, lambda *a: None, path=tmp_path / "job.json", steps=(dict, _restarted))
+        api.self_update._hermes_update_steps()
     assert raised.value.status == 501
 
 
