@@ -35,7 +35,8 @@ FOLLOWS_CHATS = {
     ("GET", "/watch-audio/status"), ("POST", "/watch-audio/prepare"),
     ("GET", "/workstreams"), ("GET", "/workstreams/settings"), ("POST", "/workstreams/settings"),
     ("POST", "/workstreams/adopt"), ("POST", "/workstreams/call-ended"), ("POST", "/workstreams/{ref}/{action}"),
-    ("POST", "/voice/sessions"),
+    ("POST", "/voice/sessions"), ("GET", "/voice/chat-calls"), ("GET", "/voice/tags"), ("POST", "/voice/tags"),
+    ("POST", "/voice/archive"), ("GET", "/voice/summary"), ("POST", "/voice/summary"),
 }
 
 
@@ -184,6 +185,45 @@ def test_a_large_body_is_refused_before_it_goes(relaying, monkeypatch):
     answer = _client().post(f"{BASE}/side-question", json={"session_id": "s1", "question": "why?"})
     assert answer.status_code == 413
     assert relaying.calls == []
+
+
+def test_a_large_chunked_body_is_refused_without_reading_it_all(relaying, monkeypatch):
+    monkeypatch.setattr(core, "CHATS_GATEWAY_MAX_BODY_BYTES", 10)
+    sent = []
+
+    def chunks():
+        for _ in range(100):
+            sent.append(1)
+            yield b"x" * 8
+
+    answer = _client().post(f"{BASE}/side-question", content=chunks(),
+                            headers={"Content-Type": "application/json"})
+    assert answer.status_code == 413
+    assert relaying.calls == []
+
+
+def test_a_large_declared_body_is_refused_before_it_is_read(relaying, monkeypatch):
+    monkeypatch.setattr(core, "CHATS_GATEWAY_MAX_BODY_BYTES", 10)
+    answer = _client().post(f"{BASE}/side-question", content=b"{}",
+                            headers={"Content-Type": "application/json", "Content-Length": "999"})
+    assert answer.status_code in (400, 413)
+    assert relaying.calls == []
+
+
+def test_two_dashboards_making_the_key_at_once_keep_one(monkeypatch, tmp_path):
+    path = tmp_path / "plugin-data" / "dashboard-forward.key"
+    monkeypatch.setattr(core, "_forward_key_path", lambda: path)
+    real_link = core.os.link
+
+    def first_won(src, dst):
+        # Another dashboard published its key between our read and our link.
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("theirs", encoding="utf-8")
+        return real_link(src, dst)
+
+    monkeypatch.setattr(core.os, "link", first_won)
+    assert core._forward_key(create=True) == "theirs"
+    assert [p.name for p in path.parent.iterdir()] == ["dashboard-forward.key"]
 
 
 class _State:

@@ -2319,7 +2319,9 @@ routes that read or drive a chat are answered there: Predictions
 outcome (`/browser/closed`), Desktop views (`/sessions/desktop-views`),
 takeover (`/sessions/takeover`), the Watch (`/watch-tools/grant`,
 `/watch-tools/revoke`, `/watch-audio/status`, `/watch-audio/prepare`), the
-Work panel (`/workstreams…`) and a saved call's hand-off (`/voice/sessions`).
+Work panel (`/workstreams…`) and the voice routes (`/voice/…`: a saved call's
+hand-off, its tags, archive and summary), which share their writes and their
+lock with the Watch's, so they stay in one process.
 The dashboard forwards each to the gateway's own listener, which mounts the
 same dashboard and plugin, on a one-use ticket from the gateway's control
 socket (the grant Hermes Desktop calls a plugin's routes with), after its own

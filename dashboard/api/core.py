@@ -732,17 +732,27 @@ def _forward_key(create: bool) -> Optional[str]:
             return key or None
         import secrets
         key = secrets.token_urlsafe(32)
+        spare = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}")
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            spare = path.with_name(f".{path.name}.{os.getpid()}")
-            fd = os.open(spare, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            fd = os.open(spare, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(key)
-            os.replace(spare, path)
+            # Published only where no key is yet: a second dashboard on this
+            # host that made one at the same moment keeps the first one's.
+            try:
+                os.link(spare, path)
+            except FileExistsError:
+                pass
+            return path.read_text(encoding="utf-8").strip() or None
         except OSError:
             logger.warning("Conduit: couldn't keep the dashboard's forward key", exc_info=True)
             return None
-        return key
+        finally:
+            try:
+                os.unlink(spare)
+            except OSError:
+                pass
 
 
 def _forwarded_by_dashboard(request: Any) -> bool:
@@ -834,10 +844,6 @@ async def _forward_to_chats_gateway(request: Request) -> Optional[Response]:
     home = _chats_gateway_home()
     # The request is Conduit's whichever process answers it ("Link status").
     link_status._note_app_request(request)
-    body = await request.body()
-    if len(body) > CHATS_GATEWAY_MAX_BODY_BYTES:
-        return JSONResponse(status_code=413, content={"detail": "Request body is too large"},
-                            headers={"Cache-Control": "no-store"})
     try:
         origin, ticket = await asyncio.to_thread(_chats_gateway_ticket, home)
     except Exception as exc:  # noqa: BLE001 — a refused ticket, a changed Hermes: said, not a 500
@@ -845,6 +851,23 @@ async def _forward_to_chats_gateway(request: Request) -> Optional[Response]:
         return _gateway_unreachable(type(exc).__name__)
     if origin is None:
         return None if ticket is None else _gateway_unreachable(ticket)
+    # Read once the request is known to go, so the home's own chat owner
+    # still has its body; with a hard cap, as _read_json_body does, so an
+    # oversized body is refused without buffering it.
+    too_large = JSONResponse(status_code=413, content={"detail": "Request body is too large"},
+                             headers={"Cache-Control": "no-store"})
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        declared = 0
+    if declared > CHATS_GATEWAY_MAX_BODY_BYTES:
+        return too_large
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw) > CHATS_GATEWAY_MAX_BODY_BYTES:
+            return too_large
+    body = bytes(raw)
     headers = {name: request.headers[name] for name in _FORWARDED_HEADERS if name in request.headers}
     headers.update({name: value for name, value in request.headers.items() if name.startswith("x-conduit-") and name != FORWARD_KEY_HEADER})
     headers["x-hermes-gateway-ticket"] = ticket
