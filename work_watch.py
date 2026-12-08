@@ -23,6 +23,7 @@ Chat's next turn is told so.
 from __future__ import annotations
 
 import contextvars
+import functools
 import json
 import logging
 import threading
@@ -161,11 +162,37 @@ def noticed(home: Path, ref: str, *, words: bool = False) -> None:
                 _start_timer(Path(home), state)
 
 
-def _start_timer(home: Path, state: dict, delay: float = BATCH_S) -> None:
-    timer = threading.Timer(delay, _run, args=(home,))
+def _start_timer(home: Path, state: dict, delay: Optional[float] = None) -> None:
+    # Read BATCH_S now, not at definition: a test that shortens the batch
+    # (monkeypatch) must reach the timer `noticed` starts too.
+    timer = threading.Timer(BATCH_S if delay is None else delay, _run, args=(home,))
     timer.daemon = True
     state["timer"] = timer
     timer.start()
+
+
+def catch_up(home: Path) -> bool:
+    """Asks for a read of lines nothing has read yet, and says whether one is
+    now waiting or running.
+
+    A plugin reload forgets a pending read, and a turn-end notice can be lost
+    with an error: either leaves a report unread until the next one arrives.
+    The work update a report goes out as asks for the read before it is sent
+    (work_tool's ``_send_wake`` holds for it), so its flag rides that update;
+    a plugin load asks too, so a reload picks up where the last copy left off."""
+    home = Path(home)
+    try:
+        store = work_store.Store(home)
+        if work_coord.mode(store) == "off":
+            return False
+        cursor = int(store.get_meta(_CURSOR) or 0)
+        unread = store.ledger(after_id=cursor, since=time.time() - NEW_AGE_S, kinds=KINDS, limit=1, oldest=True)
+    except Exception:  # noqa: BLE001 — the next report asks again
+        logger.debug("conduit_push: couldn't look for work the watch hasn't read", exc_info=True)
+        return False
+    if unread:
+        noticed(home, "")
+    return reading(home)
 
 
 def _run(home: Path) -> None:
@@ -198,13 +225,15 @@ def _run(home: Path) -> None:
                 _start_timer(home, state, BATCH_S if state["again"] else retry)
 
 
-def _ask(instructions: str, text: str) -> tuple[Any, int]:
-    """One read by the watch's helper model, as this profile."""
+def _ask(home: Path, instructions: str, text: str) -> tuple[Any, int]:
+    """One read by the watch's helper model, under the bot's own profile
+    (inside the read's copied context, so a gateway serving several profiles
+    doesn't answer it as the launch one)."""
     llm = getattr(_ctx, "llm", None)
     if llm is None:
         raise RuntimeError("this Hermes gives plugins no model access")
     from .pulse import closed_schema  # a failure's text is logged by _run
-    with _profile_scope():
+    with _profile_scope(home):
         result = llm.complete_structured(
             instructions=instructions, input=[{"type": "text", "text": text}], json_schema=closed_schema(SCHEMA),
             task=TASK if _task else None, purpose="conduit work watch", timeout=CALL_TIMEOUT_S,
@@ -213,12 +242,27 @@ def _ask(instructions: str, text: str) -> tuple[Any, int]:
     return getattr(result, "parsed", None), int(getattr(usage, "total_tokens", 0) or 0)
 
 
-def _profile_scope() -> Any:
+def _profile_scope(home: Path) -> Any:
+    """The bot's own home, config and secrets for a read.
+
+    A gateway can serve several profiles: an unscoped model call there is
+    answered as the process's launch profile, so a second bot's watch read
+    would use the launch model (its words came back in the canary,
+    notifier#1375). The launch home, named or custom, keeps the process's own
+    scope. A Hermes before per-profile scopes reads unscoped, as it did."""
     try:
-        from .pulse import _own_profile_scope
-    except Exception:  # noqa: BLE001 — read unscoped, as a single-profile host does
-        return nullcontext()
-    return _own_profile_scope()
+        from hermes_cli.web_server_profiles import _config_profile_scope
+    except ImportError as exc:
+        if exc.name not in ("hermes_cli", "hermes_cli.web_server_profiles"):
+            raise
+        try:
+            from .pulse import _own_profile_scope
+        except Exception:  # noqa: BLE001 — read unscoped, as a single-profile host does
+            return nullcontext()
+        return _own_profile_scope()
+    from . import work_broker
+    profile = work_broker.profile_of(Path(home))
+    return _config_profile_scope(None if profile == "default" else profile)
 
 
 def check(home: Path, words: Any = (), ask: Optional[Callable[[str, str], tuple[Any, int]]] = None) -> Optional[dict]:
@@ -274,7 +318,7 @@ def check(home: Path, words: Any = (), ask: Optional[Callable[[str, str], tuple[
             noticed(home, "")
         return None
     flags = store.ledger(since=now - 3600.0, kinds=("flag",), limit=FLAGS_COUNTED)
-    parsed, tokens = (ask or _ask)(INSTRUCTIONS, _page(store, new, opened, works, flags, now))
+    parsed, tokens = (ask or functools.partial(_ask, home))(INSTRUCTIONS, _page(store, new, opened, works, flags, now))
     parsed = parsed if isinstance(parsed, dict) else {}
     why = work_coord._short(parsed.get("why"), WHY_CHARS)
     between = []
