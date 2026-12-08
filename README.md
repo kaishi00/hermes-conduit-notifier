@@ -3141,7 +3141,8 @@ run past `limit`); the rest of a message naming more than that isn't listed. Wit
 of other chats, cron runs say, lists in one request. `missing=hide` (plugin
 0.51.8+) leaves out files the host checked and found gone, so a history of
 deleted files doesn't leave pages mostly empty; a file it couldn't check (an
-SSH machine that didn't answer, or a plugin before 0.243.7) stays, links always stay, and an older plugin
+SSH machine that didn't answer, a path in another account's home there
+(`~name/…`), or a plugin before 0.243.7) stays, links always stay, and an older plugin
 ignores it and lists them. Hidden chats (a group room member's turns, say)
 aren't listed, except a bot's Bot Chat, the hidden session titled "Bot Chat"
 in its profile, and the sessions continuing it; a chat asked for by

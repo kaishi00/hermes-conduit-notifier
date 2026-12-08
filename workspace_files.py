@@ -886,7 +886,9 @@ class SshWorkspace:
         """Each path's size on the SSH machine, None for one that isn't a file
         there, in one bounded step (notifier issue 1372): the paths go base64
         on stdin, one a line, so any name survives. None when the machine
-        doesn't answer, so the caller leaves its rows as they were."""
+        doesn't answer, so the caller leaves its rows as they were. A path the
+        answer leaves out (another account's ~name/..., a name that isn't
+        UTF-8) is unknown, not gone."""
         wanted = list(dict.fromkeys(path for path in paths if path))
         if not wanted:
             return {}
