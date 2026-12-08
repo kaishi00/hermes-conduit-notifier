@@ -1463,6 +1463,7 @@ def revoke_watch_grant(body: Any, *, profile: Optional[str], ticket_home: Option
 
 
 @router.post("/watch-tools/grant")
+@core.follows_chats
 async def post_watch_tool_grant(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
     # The body carries the grant's keys: never cached on the way back.
     response.headers["Cache-Control"] = "no-store"
@@ -1486,6 +1487,7 @@ async def post_watch_tool_grant(request: Request, response: Response, profile: O
 
 
 @router.post("/watch-tools/revoke")
+@core.follows_chats
 async def post_watch_tool_revoke(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     profile = await core._conduit_route_profile_no_store(request, profile)

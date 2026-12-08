@@ -13,11 +13,17 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.243.9 (2026-12-08)
+## 0.243.10 (2026-12-08)
 
 ### Fixes
 
 - Artifacts no longer fail to load over one file whose name isn't valid text (that file is left out), and on a profile's SSH machine a file in another account's home (~name/…) is no longer hidden as missing.
+
+## 0.243.9 (2026-12-08)
+
+### Fixes
+
+- On a dashboard that hands its chats to the Hermes gateway (the new default), Predictions, step summaries, the Watch, the Work panel's buttons and a call's summary into its chat now find the chat again, instead of saying it isn't open on the host.
 
 ## 0.243.8 (2026-12-08)
 

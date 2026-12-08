@@ -2315,6 +2315,28 @@ in Conduit, and its next send claims it again, or meets the usual refusal and
 is Conduit count; a chat Desktop or the web dashboard also has open in this
 process, and Bot Chats, keep their claim.
 
+## A dashboard that relays its chats to the gateway (plugin 0.243.9+)
+
+Since Hermes' 2026-12-03 canary, a standalone `hermes dashboard` with
+`dashboard.sessions` unset (or `gateway`) hands every chat socket to its
+gateway, starting a sessions-only `gateway run` when none runs, so the chats
+and their agents live in that process, not the dashboard's. The plugin's
+routes that read or drive a chat are answered there: Predictions
+(`/predict`), side questions (`/side-question`), where a message was sent
+(`/turn-surface`, `/turn-surface/discard`), the shared browser's close
+outcome (`/browser/closed`), Desktop views (`/sessions/desktop-views`),
+takeover (`/sessions/takeover`), the Watch (`/watch-tools/grant`,
+`/watch-tools/revoke`, `/watch-audio/status`, `/watch-audio/prepare`), the
+Work panel (`/workstreams…`) and the voice routes (`/voice/…`: a saved call's
+hand-off, its tags, archive and summary), which share their writes and their
+lock with the Watch's, so they stay in one process.
+The dashboard forwards each to the gateway's own listener, which mounts the
+same dashboard and plugin, on a one-use ticket from the gateway's control
+socket (the grant Hermes Desktop calls a plugin's routes with), after its own
+auth has passed. A gateway that can't be reached answers `503` saying so.
+`dashboard.sessions: legacy` keeps the chats, and these routes, in the
+dashboard.
+
 ## Chat history pages (plugin 0.121+)
 
 Conduit opens a chat with Hermes' page of its newest rows. On a slow link most
@@ -3134,7 +3156,7 @@ Folder's (plugin 0.243.7+): its `exists` and `size` are that machine's, and
 short. When the machine doesn't answer (or before 0.243.7) the row has
 neither, rather than calling the file gone (plugin 0.242.1+). A file whose name
 isn't valid UTF-8 (a lone `\udcXX` in a tool's result) is left out of the
-list, since no answer can carry it (plugin 0.243.9+). A sandbox's container path is read on the host mount Hermes
+list, since no answer can carry it (plugin 0.243.10+). A sandbox's container path is read on the host mount Hermes
 maps it to; a Hermes from before that file routing maps nothing, so a
 sandboxed profile's files still read as gone there. Within a page one path or
 URL is listed once, at

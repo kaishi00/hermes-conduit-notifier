@@ -130,6 +130,7 @@ def _take_over_scoped(session_ids: list, abandoned: Optional[threading.Event] = 
 
 
 @router.post("/sessions/takeover")
+@core.follows_chats
 async def post_session_takeover(request: Request, response: Response,
                                 profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
@@ -278,6 +279,7 @@ def record_turn_surface(body: Any) -> bool:
 
 
 @router.post("/turn-surface")
+@core.follows_chats
 async def post_turn_surface(request: Request, response: Response) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     no_store = {"Cache-Control": "no-store"}
@@ -306,6 +308,7 @@ def discard_turn_surface(body: Any) -> bool:
 
 
 @router.post("/turn-surface/discard")
+@core.follows_chats
 async def post_turn_surface_discard(request: Request, response: Response) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     no_store = {"Cache-Control": "no-store"}
@@ -328,6 +331,7 @@ def record_browser_closed(body: Any) -> None:
 
 
 @router.post("/browser/closed")
+@core.follows_chats
 async def post_browser_closed(request: Request, response: Response) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     no_store = {"Cache-Control": "no-store"}
@@ -573,6 +577,7 @@ def prediction_status() -> Dict[str, Any]:
 
 
 @router.get("/predict")
+@core.follows_chats
 async def get_predict(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     profile = await core._conduit_route_profile_no_store(request, profile)
@@ -589,6 +594,7 @@ async def get_predict(request: Request, response: Response, profile: Optional[st
 
 
 @router.post("/predict")
+@core.follows_chats
 async def post_predict(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     no_store = {"Cache-Control": "no-store"}
@@ -745,6 +751,7 @@ def start_side_question(session_id: str, question: str) -> "concurrent.futures.F
 
 
 @router.post("/side-question")
+@core.follows_chats
 async def post_side_question(request: Request, response: Response,
                              profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"

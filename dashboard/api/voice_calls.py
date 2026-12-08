@@ -1581,6 +1581,7 @@ def _call_left_chat(chat_id: str) -> None:
 
 
 @router.post("/voice/sessions")
+@core.follows_chats
 async def post_voice_session(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     _voice_limit(write=True)
@@ -1604,6 +1605,7 @@ async def post_voice_session(request: Request, response: Response, profile: Opti
 
 
 @router.get("/voice/chat-calls")
+@core.follows_chats
 async def get_voice_chat_calls(response: Response, chat_id: Optional[str] = None,
                                call_id: Optional[str] = None,
                                profile: Optional[str] = None) -> Dict[str, Any]:
@@ -1613,6 +1615,7 @@ async def get_voice_chat_calls(response: Response, chat_id: Optional[str] = None
 
 
 @router.get("/voice/tags")
+@core.follows_chats
 async def get_voice_tags(response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     _voice_limit(write=False)
@@ -1620,6 +1623,7 @@ async def get_voice_tags(response: Response, profile: Optional[str] = None) -> D
 
 
 @router.post("/voice/tags")
+@core.follows_chats
 async def post_voice_tag(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     _voice_limit(write=True)
@@ -1628,6 +1632,7 @@ async def post_voice_tag(request: Request, response: Response, profile: Optional
 
 
 @router.post("/voice/archive")
+@core.follows_chats
 async def post_voice_archive(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     _voice_limit(write=True)
@@ -1636,6 +1641,7 @@ async def post_voice_archive(request: Request, response: Response, profile: Opti
 
 
 @router.get("/voice/summary")
+@core.follows_chats
 async def get_voice_summary(response: Response, session_id: Optional[str] = None,
                             profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
@@ -1644,6 +1650,7 @@ async def get_voice_summary(response: Response, session_id: Optional[str] = None
 
 
 @router.post("/voice/summary")
+@core.follows_chats
 async def post_voice_summary(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     _voice_limit(write=True)
