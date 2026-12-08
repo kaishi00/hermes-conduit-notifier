@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.243.5 (2026-12-08)
+
+### Fixes
+
+- On a call, when one choice is marked Recommended and another is called "Recommended", saying "the recommended option" now picks the marked one, and "the one called Recommended" picks the one by that name.
+
 ## 0.243.4 (2026-12-08)
 
 ### Fixes
