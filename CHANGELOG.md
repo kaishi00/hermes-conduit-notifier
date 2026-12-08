@@ -17,7 +17,7 @@ checks it). The format is fixed, because Conduit reads it:
 
 ### Fixes
 
-- A workstream started on a model with its reasoning turned off now says "(reasoning off)" in the start note, the started note, the work list and the workstream card, matching the start-failure note, instead of "(none reasoning)".
+- A workstream started on a model with its reasoning turned off now says "(reasoning off)" in the start note, the started note and the work list, matching the start-failure note, instead of "(none reasoning)".
 
 ## 0.242.1 (2026-12-07)
 
