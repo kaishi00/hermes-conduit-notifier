@@ -50,7 +50,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from . import profile_sharing, sealing, voice_readers
+from . import profile_sharing, sealing, sqlite_journal, voice_readers
 
 logger = logging.getLogger(__name__)
 
@@ -569,7 +569,7 @@ class HealthStore:
             os.chmod(self.path, 0o600)
             connection = sqlite3.connect(self.path, timeout=15, isolation_level=None)
             try:
-                connection.execute("PRAGMA journal_mode=WAL")
+                sqlite_journal.apply(connection, self.path)
                 connection.execute("PRAGMA synchronous=FULL")
                 connection.execute("PRAGMA foreign_keys=ON")
                 connection.execute("BEGIN IMMEDIATE")
