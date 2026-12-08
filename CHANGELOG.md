@@ -17,7 +17,7 @@ checks it). The format is fixed, because Conduit reads it:
 
 ### Fixes
 
-- Artifacts on a profile's SSH machine no longer fail to load over one file whose name isn't valid text, and a file in another account's home (~name/…) is no longer hidden as missing.
+- Artifacts no longer fail to load over one file whose name isn't valid text (that file is left out), and on a profile's SSH machine a file in another account's home (~name/…) is no longer hidden as missing.
 
 ## 0.243.7 (2026-12-08)
 

@@ -893,12 +893,11 @@ class SshWorkspace:
         lines_in = []
         for path in wanted:
             # ~user/... is another account's home, which this step doesn't
-            # resolve: left unknown, not gone, as is a name no bytes can spell.
+            # resolve: left unknown, not gone, as is a name that isn't UTF-8.
             if path.startswith("~") and path != "~" and not path.startswith("~/"):
                 continue
             try:
-                # surrogateescape gives back the bytes of a name that wasn't UTF-8.
-                lines_in.append(base64.b64encode(path.encode("utf-8", "surrogateescape")).decode("ascii") + "\n")
+                lines_in.append(base64.b64encode(path.encode("utf-8")).decode("ascii") + "\n")
             except UnicodeEncodeError:
                 continue
         if not lines_in:
@@ -920,7 +919,7 @@ class SshWorkspace:
         for line in lines:
             encoded, _, size = line.partition("\t")
             try:
-                path = base64.b64decode(encoded, validate=True).decode("utf-8", "surrogateescape")
+                path = base64.b64decode(encoded, validate=True).decode("utf-8")
             except (ValueError, binascii.Error):
                 continue
             if path in wanted:

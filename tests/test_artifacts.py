@@ -1212,3 +1212,16 @@ def test_an_ssh_machine_that_doesnt_answer_leaves_the_rows_listed(tmp_path, monk
         items = client.get(f"{BASE}/artifacts{query}").json()["items"]
         assert [i["name"] for i in items] == ["report.pdf"]
         assert "exists" not in items[0] and "size" not in items[0]
+
+
+def test_a_name_that_isnt_utf8_leaves_its_row_out_not_the_page(tmp_path, monkeypatch):
+    # #1408 review: a tool's JSON can spell a lone \udcXX, which no JSON answer can carry.
+    _no_gateway(monkeypatch)
+    _db(tmp_path, [("s1", "tool", '{"file_path": "/root/caf\\udce9.pdf"}', None, "export_report"),
+                   ("s1", "assistant", "MEDIA:/root/map.png")]).close()
+    monkeypatch.setattr(sys.modules["hermes_constants"], "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(api.workspace, "_artifacts_index", lambda: index)
+    app = FastAPI()
+    app.include_router(api.router, prefix=BASE)
+    answer = TestClient(app).get(f"{BASE}/artifacts")
+    assert answer.status_code == 200 and [i["name"] for i in answer.json()["items"]] == ["map.png"]
