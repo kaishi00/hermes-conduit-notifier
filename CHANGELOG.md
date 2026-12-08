@@ -24,6 +24,12 @@ checks it). The format is fixed, because Conduit reads it:
 
 - A scheduled job can add to your calendar, reminders, alarms, contacts or photos asks with `receipt_only` and get only its own change's id and status, and check that one change with `pending` and its `change_id`, leaving other chats' results unread for them.
 
+## 0.243.9 (2026-12-08)
+
+### Fixes
+
+- On a dashboard that hands its chats to the Hermes gateway (the new default), Predictions, step summaries, the Watch, the Work panel's buttons and a call's summary into its chat now find the chat again, instead of saying it isn't open on the host.
+
 ## 0.243.8 (2026-12-08)
 
 ### Fixes

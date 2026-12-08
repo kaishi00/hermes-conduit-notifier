@@ -90,6 +90,7 @@ async def _workstreams_route(route: str, profile: Optional[str], fn: Any, limite
 
 
 @router.get("/workstreams")
+@core.follows_chats
 async def get_workstreams(request: Request, response: Response, profile: Optional[str] = None,
                           resolved: bool = False, before: Optional[float] = None) -> Any:
     """The bot's work: ``work``, every open row, active first then by when
@@ -111,6 +112,7 @@ async def get_workstreams(request: Request, response: Response, profile: Optiona
 
 
 @router.get("/workstreams/settings")
+@core.follows_chats
 async def get_workstreams_settings(request: Request, response: Response, profile: Optional[str] = None) -> Any:
     """The bot's work settings for Edit Bot > Work: ``policy`` (off, strict,
     lookups or open), ``policies`` (the ones this plugin takes, so an app
@@ -129,6 +131,7 @@ async def get_workstreams_settings(request: Request, response: Response, profile
 
 
 @router.post("/workstreams/settings")
+@core.follows_chats
 async def post_workstreams_settings(request: Request, response: Response, profile: Optional[str] = None) -> Any:
     """The user's change from Edit Bot > Work: any of ``policy``,
     ``quick_steps``, ``coordination``, ``max_running``, ``after_restart``, ``workstream_approvals`` and
@@ -145,6 +148,7 @@ async def post_workstreams_settings(request: Request, response: Response, profil
 
 
 @router.post("/workstreams/adopt")
+@core.follows_chats
 async def post_workstreams_adopt(request: Request, response: Response, profile: Optional[str] = None) -> Any:
     """A voice call's job, kept in its bot's registry (M5): {"session_id",
     "title", "via": "phone" or "watch", "goal"?, "chat"?, "result"?, "call"?
@@ -168,6 +172,7 @@ async def post_workstreams_adopt(request: Request, response: Response, profile: 
 
 
 @router.post("/workstreams/call-ended")
+@core.follows_chats
 async def post_workstreams_call_ended(request: Request, response: Response, profile: Optional[str] = None) -> Any:
     """A call kept with a chat ended ({"chat", "call"?}), in any voice mode: when the
     chat is the Bot Chat, what the call's workstreams held goes out after
@@ -192,6 +197,7 @@ async def post_workstreams_call_ended(request: Request, response: Response, prof
 
 
 @router.post("/workstreams/{ref}/{action}")
+@core.follows_chats
 async def post_workstream_action(ref: str, action: str, request: Request, response: Response,
                                  profile: Optional[str] = None) -> Any:
     """The user's action on workstream ``ref``: ``send`` ({"text", "how"?}:

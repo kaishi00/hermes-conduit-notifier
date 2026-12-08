@@ -1585,6 +1585,7 @@ def _watch_audio_grant_engines(runtime: Optional[_WatchAudioRuntime] = None, pro
 
 
 @router.get("/watch-audio/status")
+@core.follows_chats
 async def get_watch_audio_status(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     profile = await core._conduit_route_profile_no_store(request, profile)
@@ -1601,6 +1602,7 @@ async def get_watch_audio_status(request: Request, response: Response, profile: 
 
 
 @router.post("/watch-audio/prepare")
+@core.follows_chats
 async def post_watch_audio_prepare(response: Response) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     try:
