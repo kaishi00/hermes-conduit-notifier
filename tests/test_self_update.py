@@ -674,6 +674,7 @@ def test_a_plugin_host_runs_a_pull_only_update_and_ends_restart_needed(monkeypat
     assert final["step"] == "failed" and final["code"] == "restart_needed"
     assert final["failed_step"] == "restarting_dashboard" and final["version"] == "9.9.9"
     assert "restart Hermes to finish the update" in final["detail"]
+    assert final["restarts_skipped"] is True
     assert len(notified) == 1 and notified[0]["code"] == "restart_needed"
 
 

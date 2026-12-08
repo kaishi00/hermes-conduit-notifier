@@ -1033,7 +1033,9 @@ def _run_self_update(job: Dict[str, Any], path: Path, pull: Callable[[], Dict[st
             # Out of "downloading" on disk first (issue 1103) and without version yet (#1110)
             # while profiles are pointed. A plugin host or Desktop backend skips both restarts
             # and ends restart_needed so Conduit can follow the pull and show the restart ask.
-            job["step"] = "restarting_dashboard"
+            # restarts_skipped: neither restart ran, so the apps don't say the gateway did
+            # (notifier issue 774's words are for a re-exec refused after the gateway restart).
+            job.update(step="restarting_dashboard", restarts_skipped=True)
             _write_self_update(path, job)
             _bounded(point_profiles, SELF_UPDATE_POINT_PROFILES_S, "pointing profiles at the update")
             job["version"] = version
