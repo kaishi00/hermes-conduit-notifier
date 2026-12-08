@@ -505,10 +505,16 @@ notes:
     the launch home, so a request for a secondary profile's chat must name that profile (the
     profile param on session.create and every later verb, as Conduit and work_broker._dispatch do);
     without it the launch authority answers permission_denied field=subscription detail=resume
-    required. The plugin's turn-side features run in that gateway on gateway_chats' authority path;
-    the dashboard-side routes (approvals, Predictions, the Work panel) read the dashboard's own TUI
-    registry, which holds no chats there (upstream/test_bot_work.py runs the workstreams and the
-    watch this way). dashboard.sessions: legacy keeps the in-process path.
+    required. The plugin's turn-side features run in that gateway on gateway_chats' authority path
+    (upstream/test_bot_work.py runs the workstreams and the watch this way). The dashboard-side
+    routes that read or drive a chat (core.follows_chats: Predictions, side questions, the turn
+    surface, the Watch, the Work panel, a call's hand-off, Desktop views, takeover) are answered by
+    that gateway's own listener, which mounts this dashboard too: core._forward_to_chats_gateway
+    finds it as the relay does (web_server_session_relay._resolve_gateway, starting a sessions-only
+    one when none runs), mints a native-http ticket for the launch home on its control socket
+    (gateway_client._session_ticket, purpose native-http, the grant Desktop calls a plugin's routes
+    with) and forwards the request (notifier#1394; upstream/test_chats_gateway.py checks it landed in
+    the gateway). dashboard.sessions: legacy keeps the in-process path.
   hidden turns after a compaction: >-
     Pulse's reports, briefs and follow-ups and a bot's wake are hidden turns (prompt.submit with
     display_kind "hidden"; feature map "Pulse"). When Hermes compacts the chat during one,
@@ -798,7 +804,7 @@ imports:
     required: ["warning_notifications_enabled"]
   hermes_cli:
     required: ["tools_config"]
-    optional: ["__version__", "_launchers", "active_sessions", "config", "kanban_db", "lifecycle", "plugin_catalog", "projects_db", "providers", "web_server_config"]
+    optional: ["__version__", "_launchers", "active_sessions", "config", "kanban_db", "lifecycle", "plugin_catalog", "projects_db", "providers", "web_server_config", "web_server_session_relay"]
   hermes_cli._launchers:
     optional: ["runtime_command"]
   hermes_cli.active_sessions:
@@ -822,8 +828,12 @@ imports:
     required: ["DashboardAuthProvider", "TokenPrincipal"]
   hermes_cli.gateway:
     optional: ["_installed_service_kind_for", "_select_systemd_scope", "_systemctl_cmd", "get_service_name", "supports_systemd_services"]
+  hermes_cli.gateway_client:
+    optional: ["_session_ticket"]
   hermes_cli.gateway_lifecycle_guards:
     optional: ["_candidate_homes", "live_work"]
+  hermes_cli.gateway_runtime:
+    optional: ["attachable", "gateway_profile_home"]
   hermes_cli.gateway_runtime_start:
     optional: ["start_detached_replacement"]
   hermes_cli.inventory:
@@ -960,7 +970,9 @@ module_paths:
   - hermes_cli/dashboard_auth
   - hermes_cli/dashboard_auth/base
   - hermes_cli/gateway
+  - hermes_cli/gateway_client
   - hermes_cli/gateway_lifecycle_guards
+  - hermes_cli/gateway_runtime
   - hermes_cli/gateway_runtime_start
   - hermes_cli/inventory
   - hermes_cli/model_switch

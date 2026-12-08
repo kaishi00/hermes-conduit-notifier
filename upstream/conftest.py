@@ -236,11 +236,19 @@ def _set_config(path: Path, enabled: bool, speech_url: str) -> None:
     path.write_text(yaml.safe_dump(config))
 
 
+def own_host(home: Path) -> Dict[str, str]:
+    """Env that makes a dashboard started here a host of its own. Hermes (v1.0+) keeps one
+    backend per OS user and refuses a second one's typed --port while the first answers, so
+    without it the shared dashboard would stop every test's own dashboard from starting."""
+    return {"HERMES_GATEWAY_LOCK_DIR": str(home / ".host-state")}
+
+
 @pytest.fixture(scope="session")
 def dashboard(tmp_path_factory: pytest.TempPathFactory):
     hermes = _hermes_bin()
     home = tmp_path_factory.mktemp("hermes-home")
-    env = {**os.environ, "HERMES_HOME": str(home), "HERMES_DASHBOARD_SESSION_TOKEN": TOKEN, "NO_COLOR": "1"}
+    env = {**os.environ, "HERMES_HOME": str(home), "HERMES_DASHBOARD_SESSION_TOKEN": TOKEN, "NO_COLOR": "1",
+           **own_host(home)}
     for name in ("second", "disabled"):
         subprocess.run([hermes, "profile", "create", name], env=env, check=True, capture_output=True, timeout=120)
 

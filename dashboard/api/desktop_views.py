@@ -643,6 +643,7 @@ if "hermes_cli.web_server" in sys.modules:
 
 
 @router.get("/sessions/desktop-views")
+@core.follows_chats
 async def get_desktop_views(request: Request, response: Response, profile: Optional[str] = None,
                             since: Optional[float] = None) -> Dict[str, Any]:
     """Chats Desktop or the web dashboard opened in ``profile``: per stored id,
