@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.244.0 (2026-12-08)
+
+### New and improved
+
+- Pages: Hermes can publish an HTML page, such as a tracker, a checklist or a calculator, with the new `page_publish` tool, and publish it again to update it. Each publish keeps a version, the last 50 per page. Conduit lists your pages and shows one in a chat, and a page can save what you enter on the host, which Hermes reads with `page_data`. The plugin reports the new `pages` capability.
+
 ## 0.243.4 (2026-12-08)
 
 ### Fixes
