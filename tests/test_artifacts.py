@@ -1157,3 +1157,58 @@ def test_the_ssh_folder_check_ends_well_inside_the_resolve_requests_limit(tmp_pa
     assert body["isDirectory"] is True
     assert asked and asked[-1] == workspace_files.SSH_FOLDER_CHECK_TIMEOUT_S
     assert workspace_files.SSH_FOLDER_CHECK_TIMEOUT_S + 5 <= workspace_files.SSH_STEP_TIMEOUT_S
+
+
+def _ssh_artifacts_client(tmp_path, monkeypatch, backend, rows):
+    _no_gateway(monkeypatch)
+    _hermes_file_routes(monkeypatch)
+    monkeypatch.setattr(sys.modules["hermes_cli.web_routers.files"], "_fs_backend", lambda profile: backend)
+    _db(tmp_path, rows).close()
+    monkeypatch.setattr(sys.modules["hermes_constants"], "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(api.workspace, "_artifacts_index", lambda: index)
+    app = FastAPI()
+    app.include_router(api.router, prefix=BASE)
+    return TestClient(app)
+
+
+def test_an_ssh_profiles_page_asks_its_machine_once_for_every_size(tmp_path, monkeypatch):
+    # notifier issue 1372: an SSH profile's rows say the size on its machine, and missing=hide
+    # drops only what that machine says is gone, in one round trip per page.
+    machine = tmp_path / "machine"
+    machine.mkdir()
+    (machine / "report.pdf").write_bytes(b"12345")
+    (machine / "notes.png").write_bytes(b"123")
+    asked = []
+
+    class Machine(_SshShell):
+        def _execute(self, command, *, stdin_data=None, timeout=None):
+            asked.append(timeout)
+            return super()._execute(command, stdin_data=stdin_data, timeout=timeout)
+
+    client = _ssh_artifacts_client(tmp_path / "home", monkeypatch, Machine(), [
+        ("s1", "assistant", f"MEDIA:{machine}/report.pdf"),
+        ("s1", "assistant", f"MEDIA:{machine}/gone.pdf"),
+        ("s1", "assistant", f"MEDIA:{machine}/notes.png"),
+        ("s1", "assistant", "See https://example.com/a")])
+    import workspace_files
+    rows = {i["name"]: i for i in client.get(f"{BASE}/artifacts").json()["items"]}
+    assert set(rows) == {"report.pdf", "gone.pdf", "notes.png", "example.com/a"}, rows
+    assert rows["report.pdf"]["exists"] is True and rows["report.pdf"]["size"] == 5
+    assert rows["notes.png"]["size"] == 3
+    assert rows["gone.pdf"]["exists"] is False and "size" not in rows["gone.pdf"]
+    assert "exists" not in rows["example.com/a"]
+    assert asked == [workspace_files.SSH_FOLDER_CHECK_TIMEOUT_S]
+    hidden = [i["name"] for i in client.get(f"{BASE}/artifacts?missing=hide").json()["items"]]
+    assert sorted(hidden) == ["example.com/a", "notes.png", "report.pdf"]
+
+
+def test_an_ssh_machine_that_doesnt_answer_leaves_the_rows_listed(tmp_path, monkeypatch):
+    class Down(_SshShell):
+        def _execute(self, command, *, stdin_data=None, timeout=None):
+            raise TimeoutError("no answer")
+
+    client = _ssh_artifacts_client(tmp_path, monkeypatch, Down(), [("s1", "assistant", "MEDIA:/srv/app/report.pdf")])
+    for query in ("", "?missing=hide"):
+        items = client.get(f"{BASE}/artifacts{query}").json()["items"]
+        assert [i["name"] for i in items] == ["report.pdf"]
+        assert "exists" not in items[0] and "size" not in items[0]
