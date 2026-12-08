@@ -119,6 +119,14 @@ def test_a_time_read_wrong_falls_back_to_the_morning(live):
     assert (item["text"], item["due"]) == ("Call Sam", "2026-12-04")
 
 
+def test_a_day_too_far_off_is_refused_not_moved_to_the_morning(live):
+    on(live)
+    tag.start(CHAT, "t1", said(live, "@pulse renew passport 2028-01-01"))
+    out = finish(live, ask=reader(asks=True, what="Renew passport", when="2028-01-01"))
+    assert out == 'Sure.\n\n::conduit-pulse{error="too_far"}'
+    assert live.store.open_items("commitment") == []
+
+
 def test_a_message_that_only_talks_about_the_tag_adds_nothing(live):
     on(live)
     tag.start(CHAT, "t1", said(live, "what does @pulse do?"))
@@ -207,6 +215,7 @@ def hooked(live, monkeypatch, draws=True):
     monkeypatch.setattr(plugin.calls, "in_call", lambda: False)
     monkeypatch.setattr(plugin.PresentStore, "has_feature_everywhere",
                         lambda self, feature: draws and feature == "pulse-added")
+    monkeypatch.setattr(plugin.turn_surface, "from_conduit", lambda session_id: True)
     monkeypatch.setattr(live_pulse, "tag_reader", lambda: None)
     return plugin, pulse_tag
 
@@ -239,6 +248,28 @@ def test_a_workstreams_or_an_automations_message_is_never_read_for_the_tag(live,
     monkeypatch.setattr(plugin, "_automation_turn", lambda platform=None, session_id=None: True)
     assert plugin._pulse_tag_note(CHAT, "t1", "@pulse call Sam", "cron") is None
     assert pulse_tag._turns == {}
+
+
+def test_a_turn_no_conduit_sent_gets_the_sentence(live, monkeypatch):
+    """Hermes' terminal or its own dashboard, with a Conduit that draws the line signed in."""
+    on(live)
+    plugin, _ = hooked(live, monkeypatch)
+    monkeypatch.setattr(plugin.turn_surface, "from_conduit", lambda session_id: False)
+    said(live, "@pulse water the plants")
+    plugin._pulse_tag_note(CHAT, "t1", "@pulse water the plants", "tui")
+    out = plugin._transform_llm_output(response_text="Will do.", session_id=CHAT, model="m", platform="tui",
+                                       turn_id="t1")
+    assert out.startswith("Will do.\n\nAdded to Pulse: it comes up ")
+
+
+def test_only_a_turn_a_conduit_sent_counts_as_from_conduit():
+    from conduit_push import turn_surface
+    turn_surface.start_turn("s-conduit")
+    assert turn_surface.from_conduit("s-conduit") is False
+    turn_surface._keep_entry("s-conduit", None, conduit=True)   # a surface with no typed or spoken said
+    assert turn_surface.from_conduit("s-conduit") is True and turn_surface.turn_entry("s-conduit") is None
+    turn_surface.start_turn("s-conduit")                        # the next turn, from the terminal
+    assert turn_surface.from_conduit("s-conduit") is False
 
 
 def test_a_messaging_chat_gets_the_sentence(live, monkeypatch):

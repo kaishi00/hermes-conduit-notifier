@@ -218,6 +218,9 @@ def _items(pulse_store: store.PulseStore, phone: Any, db: Any, device: dict, win
                 _call_off(pulse_store, item, "was cancelled or declined", now)
             elif event["start"] != link["start_utc"] or bool(event["all_day"]) != bool(link["all_day"]):
                 _move(pulse_store, item, event, device["id"], zone, now)
+            elif _fold(event["title"]) != _fold(link["title"]):
+                # Renamed where it stands: a later move is looked for by its name now.
+                pulse_store.link_event(item["id"], device=device["id"], event=event, now=now)
             continue
         if not window[0] <= link["start_utc"] < window[1]:
             pulse_store.unlink_events([item["id"]])  # out of what the phone shares: it can't tell

@@ -269,6 +269,21 @@ def test_a_moved_entry_is_found_past_the_first_five_hundred(live, handset):
     assert live.store.item(moved)["status"] == "open"
 
 
+def test_an_entry_renamed_then_moved_is_still_followed(live, handset):
+    handset.share([entry()])
+    item_id = remembered(live)
+    run(live)
+    handset.share([entry(title="Dr Smith")])
+    run(live)
+    assert live.store.event_links()[item_id]["title"] == "Dr Smith"
+    handset.share([entry("e_appt2", "Dr Smith", "2026-11-18T10:00")], delete=["e_appt"])
+    run(live, NOW + calendar.MISSING_S + 1)
+    run(live, NOW + 2 * calendar.MISSING_S + 2)
+    moved = live.store.current_item(item_id)
+    assert moved != item_id and live.store.item(moved)["due"] == "2026-11-18T10:00"
+    assert live.store.item(moved)["status"] == "open"
+
+
 def test_moved_to_a_time_already_over_calls_it_off(live, handset):
     handset.share([entry()])
     item_id = remembered(live)

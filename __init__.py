@@ -2094,8 +2094,11 @@ def _pulse_lined(text: str, session_id: str, turn_id: Any, platform: Any) -> str
 
         def draws() -> bool:
             # Where a reply is spoken, the model's words say it; a messaging
-            # platform or an older Conduit shows the line as text.
-            return (turn_surface.turn_entry(session_id) != "spoken" and not calls.in_call()
+            # platform or an older Conduit shows the line as text, and so
+            # does Hermes' terminal or its own dashboard, whose turn no
+            # Conduit sent, even with a Conduit that draws it signed in.
+            return (turn_surface.from_conduit(session_id)
+                    and turn_surface.turn_entry(session_id) != "spoken" and not calls.in_call()
                     and not reply_sources.is_messaging(str(platform or ""))
                     and PresentStore(get_hermes_home()).has_feature_everywhere(pulse_tag.FEATURE))
 

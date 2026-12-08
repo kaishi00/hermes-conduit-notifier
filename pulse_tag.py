@@ -16,7 +16,8 @@ Now the plugin reads the tag itself:
 - either way the reply ends with one line saying it was taken and when it
   comes up, or why it wasn't: ``::conduit-pulse{id="…" at="…"}``, which
   Conduit draws in the user's language where every Conduit in use says
-  ``pulse-added``, and a plain sentence anywhere else (an older Conduit, a
+  ``pulse-added`` and a Conduit sent the turn, and a plain sentence anywhere
+  else (an older Conduit, Hermes' terminal or its own dashboard, a
   messaging platform), there only when the plugin did the adding, since
   the model that called the tool says so itself.
 
@@ -257,8 +258,9 @@ def add_from(message: str, *, session_id: str, home: Path, ask: Optional[Callabl
                                   evidence=said or message, now=now, zone=zone), ""
         except pulse_asks.Refused as no:
             # A time the model read wrong (past, malformed) falls back to none
-            # given; anything else is Pulse's answer.
-            if when is None or no.code not in ("invalid", "past", "too_far"):
+            # given; anything else is Pulse's answer, a day too far off too:
+            # asked for 2028, tomorrow morning isn't what they meant.
+            if when is None or no.code not in ("invalid", "past"):
                 return None, no.code
     return None, "unavailable"
 
