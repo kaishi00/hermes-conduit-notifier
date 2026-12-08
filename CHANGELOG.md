@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.243.8 (2026-12-08)
+
+### Fixes
+
+- Artifacts on a profile's SSH machine no longer fail to load over one file whose name isn't valid text, and a file in another account's home (~name/…) is no longer hidden as missing.
+
 ## 0.243.7 (2026-12-08)
 
 ### Fixes

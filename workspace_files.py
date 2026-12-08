@@ -890,11 +890,24 @@ class SshWorkspace:
         wanted = list(dict.fromkeys(path for path in paths if path))
         if not wanted:
             return {}
-        stdin = "".join(base64.b64encode(path.encode("utf-8")).decode("ascii") + "\n" for path in wanted)
+        lines_in = []
+        for path in wanted:
+            # ~user/... is another account's home, which this step doesn't
+            # resolve: left unknown, not gone, as is a name no bytes can spell.
+            if path.startswith("~") and path != "~" and not path.startswith("~/"):
+                continue
+            try:
+                # surrogateescape gives back the bytes of a name that wasn't UTF-8.
+                lines_in.append(base64.b64encode(path.encode("utf-8", "surrogateescape")).decode("ascii") + "\n")
+            except UnicodeEncodeError:
+                continue
+        if not lines_in:
+            return {}
+        stdin = "".join(lines_in)
         try:
             # The x keeps a name's trailing newlines through $(...); ~ is
-            # the SSH machine's home; -L
-            # sizes a link's file, as os.stat does on this host.
+            # the SSH machine's home; -L sizes a link's file, as os.stat
+            # does on this host.
             lines = self._run('while IFS= read -r l; do [ -n "$l" ] || continue;'
                               ' p=$(printf \'%s\' "$l" | { base64 -d 2>/dev/null || base64 -D; } && printf x) || continue;'
                               ' p=${p%x}; case $p in "~") p=$HOME;; "~/"*) p=$HOME/${p#"~/"};; esac;'
@@ -907,7 +920,7 @@ class SshWorkspace:
         for line in lines:
             encoded, _, size = line.partition("\t")
             try:
-                path = base64.b64decode(encoded, validate=True).decode("utf-8")
+                path = base64.b64decode(encoded, validate=True).decode("utf-8", "surrogateescape")
             except (ValueError, binascii.Error):
                 continue
             if path in wanted:
