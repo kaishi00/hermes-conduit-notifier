@@ -13,11 +13,23 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.243.3 (2026-12-07)
+## 0.243.3 (2026-12-08)
 
 ### Fixes
 
 - Pulse now reads a chat sooner when you say a date in May, like "the dentist May 12", "the 12th of May" or "12 May": it was the only month that waited the full twenty minutes for its Remind me or Add to calendar card. A short month name with its day on either side ("3 Dec", "Dec 3rd") hurries it too. The word "may" on its own still doesn't.
+
+## 0.243.2 (2026-12-08)
+
+### Fixes
+
+- A workstream started on a model with its reasoning turned off now says "(reasoning off)" in the start note, the started note, the work list and the digest of work the bot reads, matching the start-failure note, instead of "(none reasoning)".
+
+## 0.243.1 (2026-12-07)
+
+### Fixes
+
+- A resumed call stopped recapping its new turns to its home for the rest of the call when one save arrived without the home chat, as a reconnect or a retried save does. Its recap now follows every save, and a call that had already stopped picks up again at the next one.
 
 ## 0.243.0 (2026-12-07)
 

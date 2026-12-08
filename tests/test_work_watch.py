@@ -183,7 +183,7 @@ def test_a_report_and_a_turns_start_ask_for_a_read(on, hermes, home, monkeypatch
 
 
 
-def test_the_watch_sends_its_answers_shape_never_json_mode(monkeypatch):
+def test_the_watch_sends_its_answers_shape_never_json_mode(home, monkeypatch):
     # Hermes sends json_mode as json_object, which the Claude subscription
     # provider refuses before calling Claude: every read failed (issue 848).
     calls = []
@@ -194,7 +194,7 @@ def test_the_watch_sends_its_answers_shape_never_json_mode(monkeypatch):
             return type("Result", (), {"parsed": {"flag": False}, "usage": None})()
 
     monkeypatch.setattr(watch, "_ctx", type("Ctx", (), {"llm": Llm()})())
-    assert watch._ask("instructions", "page") == ({"flag": False}, 0)
+    assert watch._ask(home, "instructions", "page") == ({"flag": False}, 0)
     [asked] = calls
     # Closed, which Claude's structured output requires (issue 1001).
     assert asked["json_schema"] == {**watch.SCHEMA, "additionalProperties": False} and "json_mode" not in asked
@@ -664,3 +664,138 @@ def test_a_work_update_waits_for_the_watchs_read_so_its_flag_goes_with_it(on, he
     work._send_wake(on.home, BOT_CHAT)
     assert len(on.outbox_rows("", "wake")) == 2
     batched()
+
+def test_lines_nothing_asked_about_are_read_by_the_update_that_carries_them(on, hermes, home, told, monkeypatch):
+    """A lost turn-end notice (an error in the hook) or a plugin reload leaves
+    a report in the ledger with nothing reading it: the work update asks for
+    the read before it goes, and the flag rides that update."""
+    two(on)
+    # The lines are in the ledger but no notice asked for a read.
+    on.event_add("W1", "ended", "worker", "the sync test fails")
+    on.event_add("W2", "found", "worker", "the v1 users API is gone")
+    asked = []
+    monkeypatch.setattr(watch, "noticed", lambda where, ref, words=False: asked.append((ref, words)))
+    assert watch.catch_up(home) is False  # the notice, not a read, is what ran
+    assert asked == [("", False)]
+    # Read them: the cursor moves past, and nothing is left to ask for.
+    last = on.ledger(limit=1)[-1]["id"]
+    on.set_meta(watch._CURSOR, str(last))
+    asked.clear()
+    assert watch.catch_up(home) is False and asked == []
+
+
+def test_a_work_update_asks_for_the_read_of_lines_nothing_has_read(on, hermes, home, told, monkeypatch):
+    """The update a report goes out as catches up for it (a lost notice, a
+    reload), so the watch's read is on its way before the update is sent."""
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    monkeypatch.setattr(work, "_coordinator_busy", lambda home, chat: False)
+    monkeypatch.setattr(watch, "reading", lambda home: False)
+    asked = []
+    monkeypatch.setattr(watch, "catch_up", lambda where: asked.append(where))
+    start()
+    work._queue_wake(on.home, BOT_CHAT, "- W1 “Login bug” finished. In short: the sync test fails")
+    work._send_wake(on.home, BOT_CHAT)
+    assert asked == [home]
+    sent, = on.outbox_rows("", "wake")
+    assert "the sync test fails" in sent["text"]
+
+
+def test_a_plugin_load_catches_up_from_the_ledger(on, hermes, monkeypatch):
+    """A reload starts with no pending read: registering the plugin asks for
+    whatever the last copy had not read, so the report isn't lost."""
+    import types
+
+    monkeypatch.setattr(work, "_pinned_home", work._pinned_home)
+    monkeypatch.setattr(work, "_is_child", work._is_child)
+    monkeypatch.setattr(watch, "_ctx", watch._ctx)
+    monkeypatch.setattr(watch, "_tell", watch._tell)
+    seen = []
+    monkeypatch.setattr(watch, "catch_up", lambda where: seen.append(where))
+    ctx = types.SimpleNamespace(register_tool=lambda **tool: None)
+    work.register(ctx, is_child=lambda session_id: False)
+    assert seen == [work._pinned_home] and work._pinned_home is not None
+
+def test_a_read_runs_inside_the_scope_of_the_home_it_reads(monkeypatch, home):
+    """A gateway serving several profiles answers an unscoped model call as its
+    launch profile: the read runs under the home it reads for."""
+    entered = []
+
+    class Scope:
+        def __init__(self, where):
+            self.where = where
+
+        def __enter__(self):
+            entered.append(self.where)
+
+        def __exit__(self, *exc):
+            return False
+
+    class Llm:
+        def complete_structured(self, **kwargs):
+            return type("Result", (), {"parsed": {"flag": False}, "usage": None})()
+
+    class Ctx:
+        llm = Llm()
+
+    monkeypatch.setattr(watch, "_profile_scope", lambda where: Scope(where))
+    monkeypatch.setattr(watch, "_ctx", Ctx())
+    assert watch._ask(home, "instructions", "page") == ({"flag": False}, 0)
+    assert entered == [home]
+
+
+def test_the_read_is_scoped_to_a_secondary_profiles_name(monkeypatch, home):
+    """The bot's home names its profile; the launch home keeps the process's
+    own scope (a custom HERMES_HOME included)."""
+    import sys
+    import types
+    from contextlib import nullcontext
+
+    calls = []
+    profiles = types.ModuleType("hermes_cli.web_server_profiles")
+    profiles._config_profile_scope = lambda profile, **_: (calls.append(profile), nullcontext())[1]
+    monkeypatch.setitem(sys.modules, "hermes_cli", types.ModuleType("hermes_cli"))
+    monkeypatch.setitem(sys.modules, "hermes_cli.web_server_profiles", profiles)
+    monkeypatch.setattr(work.work_broker, "profile_of",
+                        lambda where: "second" if "second" in str(where) else "default")
+    with watch._profile_scope(home / "profiles" / "second"):
+        pass
+    with watch._profile_scope(home):
+        pass
+    assert calls == ["second", None]
+
+def test_the_model_call_sees_the_scope_the_read_enters(on, hermes, home, monkeypatch):
+    """The scope must be set inside the read's copied context: a var set
+    around ``context.run`` is invisible to it (the canary's unscoped read)."""
+    import contextvars
+
+    seen = {}
+    scoped = contextvars.ContextVar("watch_scope", default="none")
+
+    class Scope:
+        def __enter__(self):
+            self.token = scoped.set("bot")
+
+        def __exit__(self, *exc):
+            scoped.reset(self.token)
+            return False
+
+    class Llm:
+        def complete_structured(self, **kwargs):
+            seen["scope"] = scoped.get()
+            return type("Result", (), {"parsed": {"flag": False}, "usage": None})()
+
+    class Ctx:
+        llm = Llm()
+
+    monkeypatch.setattr(watch, "_profile_scope", lambda where: Scope())
+    monkeypatch.setattr(watch, "_ctx", Ctx())
+    monkeypatch.setattr(watch, "_tell", lambda *args: None)
+    monkeypatch.setattr(watch, "BATCH_S", 0.01)
+    two(on)
+    call("work_progress", {"found": "the v1 users API is gone"}, session_id=WORKER)
+    watch.noticed(home, "W1")
+    deadline = time.time() + 5
+    while "scope" not in seen and time.time() < deadline:
+        time.sleep(0.01)
+    watch.stop()
+    assert seen["scope"] == "bot"

@@ -22,6 +22,12 @@ workstream turn is retired (acceptance test 6), and a live sibling's marker kept
 Hermes' turn stopper, which a clean shutdown runs, is watched on both its
 paths, and the gateway's stop where its listener runs the workstreams, so a
 workstream either stops is recovered rather than taken for a user's stop.
+
+A standalone dashboard now hands its chats to an on-demand gateway
+(``dashboard.sessions: gateway``, Hermes' default): the socket is bound to the
+launch home, so every request names the bot's profile the way Conduit does, and
+a timeout prints that gateway's log and the bot's work book beside the
+dashboard's own.
 """
 
 from __future__ import annotations
@@ -247,6 +253,18 @@ async def _drive(port: int, run: Run, script: List[tuple]) -> None:
                 raise AssertionError(f"{profile} session.create failed for {params['title']!r}: {response!r}")
             return created
 
+        def profile_params(profile: str) -> Dict[str, Any]:
+            """How Conduit names the bot's profile on every request.
+
+            A standalone dashboard now hands its chats to a gateway that serves
+            the launch home's socket (`dashboard.sessions: gateway`); a chat on
+            a secondary profile is found only by the profile its request names,
+            so a prompt without one is answered by the launch authority, which
+            doesn't hold that chat's subscription (permission_denied,
+            field=subscription, detail=resume required). "launch" is this
+            harness's name for the default home, not a Hermes profile name."""
+            return {"profile": profile} if profile != "launch" else {}
+
         task = asyncio.create_task(reader())
         try:
             for profile in PROFILES[1:]:
@@ -255,14 +273,14 @@ async def _drive(port: int, run: Run, script: List[tuple]) -> None:
                 # on the 2026-10-31 canary; the next one has them). A throwaway
                 # session takes that first build, so the ones under test are
                 # ordinary.
-                warm = await create_session(profile, {"cols": 96, "source": "desktop", "title": "Warm-up", "profile": profile})
+                warm = await create_session(profile, {"cols": 96, "source": "desktop", "title": "Warm-up",
+                                                      **profile_params(profile)})
                 run.warm.append(warm["session_id"])
                 await asyncio.sleep(2)
             for profile in PROFILES:
                 for title, into in (("Bot Chat", run.chats), (f"Another chat {profile}", run.others)):
-                    params: Dict[str, Any] = {"cols": 96, "source": "desktop", "title": title}
-                    if profile != "launch":
-                        params["profile"] = profile
+                    params: Dict[str, Any] = {"cols": 96, "source": "desktop", "title": title,
+                                              **profile_params(profile)}
                     created = await create_session(profile, params)
                     into[profile] = created["session_id"]
                     if title == "Bot Chat":
@@ -270,7 +288,7 @@ async def _drive(port: int, run: Run, script: List[tuple]) -> None:
             for profile, which, text, done in script:
                 target = (run.chats if which == "chat" else run.others)[profile]
                 before = len(run.completions(target))
-                response = await call("prompt.submit", {"session_id": target, "text": text})
+                response = await call("prompt.submit", {"session_id": target, "text": text, **profile_params(profile)})
                 if "error" in response:
                     raise AssertionError(f"{profile} {which} rejected {text!r}: {response['error']!r}")
                 deadline = time.monotonic() + DONE_TIMEOUT_S
@@ -289,6 +307,85 @@ async def _drive(port: int, run: Run, script: List[tuple]) -> None:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
+
+
+def _focus_profile(message: str) -> str:
+    """The profile a harness failure starts with (``launch chat timed out``,
+    ``second session.create failed``), so its diagnostics are printed last."""
+    return next((profile for profile in PROFILES if message.startswith(f"{profile} ")), "")
+
+
+def _tail(path: Path, chars: int) -> str:
+    try:
+        return path.read_text(errors="replace")[-chars:]
+    except OSError:
+        return ""
+
+
+def _plugin_lines(path: Path, limit: int = 20) -> List[str]:
+    """The lines a failed start needs from one of Hermes' logs: the plugin's
+    own words and the refusals around them, newest last."""
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return []
+    wanted = [line for line in lines
+              if any(word in line.lower() for word in ("conduit", "work watch", "work update", "refused"))]
+    return [line[-400:] for line in wanted[-limit:]]
+
+
+def _where_it_went(run: Run, focus: str = "") -> str:
+    """What a timed-out start needs to be read: the relayed gateway's log and
+    each bot's work book.
+
+    A standalone dashboard now runs its chats in a gateway process of its own
+    (``dashboard.sessions: gateway``, Hermes' default): the turn, the plugin's
+    watch and the authority's refusals are in that process's ``gateway.log``,
+    which only the launch home has (secondary profiles are served by the same
+    process, their own logs under their homes). The profile that timed out is
+    printed last and the whole note kept under report.py's 3000-character
+    window, so the reader sees the one that failed.
+    """
+    profiles = [profile for profile in PROFILES if profile != focus] + [focus if focus in PROFILES else ""]
+    sections: List[str] = []
+    gateway = _tail(run.home / "logs" / "gateway.log", 1600)
+    for profile in profiles:
+        if not profile:
+            continue
+        home = run.profile_home(profile)
+        parts: List[str] = []
+        for name in ("errors.log", "agent.log"):
+            lines = _plugin_lines(home / "logs" / name, limit=12)
+            if lines:
+                parts.append(f"{profile} {name} (plugin lines):\n" + "\n".join(lines))
+        try:
+            store = _work_store().Store(home)
+            events = store.ledger(limit=12)
+            pending = store.outbox_pending()
+            rows = store.list(limit=-1, include_closed=True)
+            state = {"coordination": store.coordination(), "watch_at": store.get_meta("watch_at")}
+        except Exception:  # noqa: BLE001 — a diagnostic never hides the failure
+            events, pending, rows, state = [], [], [], {}
+        if state:
+            parts.append(f"{profile} work state: {state}")
+        reads = sum(1 for record in run.servers[profile].requests
+                    if "You watch one assistant's workstreams" in json.dumps(record.get("body") or {}))
+        parts.append(f"{profile} watch helper requests: {reads}")
+        if rows:
+            parts.append(f"{profile} work rows:\n" + "\n".join(
+                f"{row.ref} {row.kind} {row.status} coordinator={row.coordinator!r}" for row in rows))
+        if events:
+            parts.append(f"{profile} work ledger:\n" + "\n".join(
+                f"{event['id']} {int(event['at'])} {event['ref']} {event['kind']} {event['who']}: "
+                f"{str(event.get('text') or '')[:160]}" for event in events))
+        if pending:
+            parts.append(f"{profile} work updates never sent:\n" + "\n".join(
+                f"{row.get('ref') or '-'} {row.get('kind')} {str(row.get('text') or '')[:160]}" for row in pending))
+        sections.append("\n".join(parts))
+    if gateway:
+        # The one process log, ahead of the profiles' books (and inside the cap).
+        sections.insert(0, f"gateway.log:\n{gateway}")
+    return "\n".join(sections)[-2800:]
 
 
 def _run_dashboard(tmp: Path, isolation: str, script: List[tuple],
@@ -340,8 +437,12 @@ def _run_dashboard(tmp: Path, isolation: str, script: List[tuple],
             asyncio.run(_drive(port, run, script))
             time.sleep(1)
         except Exception as error:
-            # report.py keeps the last 3000 characters of the pytest failure detail.
-            error.add_note(f"Dashboard log tail:\n{log_path.read_text(errors='replace')[-1200:]}")
+            # report.py keeps the last 3000 characters of the pytest failure detail,
+            # so the dashboard's own tail comes first and what the relayed gateway
+            # and the plugin did comes last, with the profile that failed nearest it.
+            error.add_note(f"Dashboard log tail:\n{_tail(log_path, 900)}")
+            error.add_note(f"Where the chats and the plugin went:\n"
+                           f"{_where_it_went(run, _focus_profile(str(error)))}")
             raise
         finally:
             with contextlib.suppress(ProcessLookupError):
@@ -384,7 +485,11 @@ def test_a_bot_chat_starts_a_workstream_on_its_own_profile(coordinated: Run, pro
     sessions = {s["id"]: s for s in coordinated.sessions(profile)}
     worker = sessions.get(row.session_id)
     assert worker is not None, f"{row.session_id} isn't in {profile}'s state.db: {sorted(sessions)}"
-    assert worker.get("hidden") in (1, True) and worker.get("title") == f"Probe on {profile}"
+    title = str(worker.get("title") or "")
+    # A create on the session authority tags the title with its request id, so a
+    # later workstream with the same title gets its own chat (issue 2521); the
+    # workstream's own row keeps the untagged name.
+    assert worker.get("hidden") in (1, True) and title.startswith(f"Probe on {profile}"), worker
     if "model" in worker:
         assert worker["model"] == f"fake-{profile}"
     other = "second" if profile == "launch" else "launch"

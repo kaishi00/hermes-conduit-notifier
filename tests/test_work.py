@@ -1287,6 +1287,13 @@ def test_a_workstream_runs_on_the_model_the_users_words_named(on, home, hermes, 
     # The object shape a model guesses, with its provider.
     assert start("Logs", "Read the logs.", model={"model": "gpt-5.5", "provider": "openai-codex"})["ok"]
     assert checked[-1] == ("default", "gpt-5.5", "openai-codex")
+    # A level of none reads as reasoning off here too, as in the start-failure note, never "none reasoning".
+    answer = start("Parcels", "Tally the parcels.", model="opus", reasoning_effort="none")
+    assert answer["ok"] and answer["model"] == "claude-opus-5-5 (reasoning off)" and "none reasoning" not in answer["note"]
+    listed = {row.get("model", "") for row in call("work_list")["work"]}
+    assert "claude-opus-5-5 (reasoning off)" in listed and not any("none reasoning" in model for model in listed)
+    assert "on claude-opus-5-5 (reasoning off), the model you named for it" in work.digest(BOT_CHAT)
+    assert work_models.label({"model": "m", "reasoning_effort": "high"}) == "m (high reasoning)"
 
 
 def test_a_model_hermes_cant_run_starts_nothing(on, home, hermes, monkeypatch):
@@ -8799,7 +8806,7 @@ def _finished_w1(on, sid="20261205_144600_w53abc"):
 def _read(monkeypatch, answer):
     read = []
 
-    def claims_start(ask, reply, linked):
+    def claims_start(home, ask, reply, linked):
         read.append((ask, reply, linked))
         return answer
 
@@ -8946,7 +8953,7 @@ def test_the_check_reads_in_the_turns_context(on, hermes, monkeypatch):
     ref, sid = _finished_w1(on)
     profile = contextvars.ContextVar("profile", default="launch")
     seen = []
-    monkeypatch.setattr(work.work_claims, "claims_start", lambda ask, reply, linked: seen.append(profile.get()) or False)
+    monkeypatch.setattr(work.work_claims, "claims_start", lambda home, ask, reply, linked: seen.append(profile.get()) or False)
     work.note_turn_ask(BOT_CHAT, "t1", RAIDEN_ASK)
     profile.set("raiden")
     work.check_reply(BOT_CHAT, "t1", f"On it: [Open {ref}](conduit://session/{sid})").join(5)
@@ -8956,7 +8963,7 @@ def test_the_check_reads_in_the_turns_context(on, hermes, monkeypatch):
 def test_a_check_that_keeps_failing_to_read_stops_waking_until_one_reads(on, hermes, monkeypatch):
     ref, sid = _finished_w1(on)
     answers = [None] * (work.UNREAD_MAX + 1) + [False, None]
-    monkeypatch.setattr(work.work_claims, "claims_start", lambda ask, reply, linked: answers.pop(0))
+    monkeypatch.setattr(work.work_claims, "claims_start", lambda home, ask, reply, linked: answers.pop(0))
     monkeypatch.setattr(work, "_queue_wake", lambda *args, **kwargs: woken.append(args))
     woken = []
     for turn in range(len(answers)):
@@ -8964,3 +8971,28 @@ def test_a_check_that_keeps_failing_to_read_stops_waking_until_one_reads(on, her
         work.check_reply(BOT_CHAT, f"t{turn}", f"On it: [Open {ref}](conduit://session/{sid})").join(5)
     # Three woke, the fourth unread didn't, a read reset the count, and the next unread woke again.
     assert len(woken) == work.UNREAD_MAX + 1
+
+def test_the_reply_check_is_scoped_to_the_bots_own_profile(on, hermes, home, monkeypatch):
+    """The reply check reads as the bot's profile too (work_watch's scope):
+    a gateway serving several profiles must not answer it as the launch one."""
+    seen = []
+
+    class Llm:
+        def complete_structured(self, **kwargs):
+            return types.SimpleNamespace(parsed={"claims": False}, usage=None)
+
+    class Scope:
+        def __init__(self, where):
+            self.where = where
+
+        def __enter__(self):
+            seen.append(self.where)
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(work.work_claims, "_ctx", types.SimpleNamespace(llm=Llm()))
+    monkeypatch.setattr(work.work_claims, "_task", False)
+    monkeypatch.setattr(work.work_watch, "_profile_scope", lambda where: Scope(where))
+    assert work.work_claims.claims_start(home, "ask", "reply", ["- W1"]) is False
+    assert seen == [home]
