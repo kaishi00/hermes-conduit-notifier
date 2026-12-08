@@ -1040,6 +1040,8 @@ def _run_self_update(job: Dict[str, Any], path: Path, pull: Callable[[], Dict[st
             _bounded(point_profiles, SELF_UPDATE_POINT_PROFILES_S, "pointing profiles at the update")
             job["version"] = version
             if capabilities.LOADED_VERSION is not None and version == capabilities.LOADED_VERSION:
+                # Nothing new to load: no restart is owed, skipped or not.
+                job.pop("restarts_skipped", None)
                 job.update(step="done", loaded_version=capabilities.LOADED_VERSION, finished_at=time.time())
                 return
             _self_update_failed(job, restart_refusal, "restart_needed")

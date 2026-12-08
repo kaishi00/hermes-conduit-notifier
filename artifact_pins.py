@@ -108,7 +108,8 @@ class PinStore:
     def __init__(self, home: Path, clock: Callable[[], float] = time.time,
                  sensitive: Callable[[str], bool] = lambda path: False,
                  source: Callable[[str], tuple] = lambda path: (path, None),
-                 stat: Optional[Callable[[str], Optional[int]]] = _file_size) -> None:
+                 stat: Optional[Callable[[str], Optional[int]]] = _file_size,
+                 sizes: Optional[Callable[[list], Optional[dict]]] = None) -> None:
         self.home = Path(home)
         self.path = self.home / FILE_NAME
         self.copies = self.home / COPY_DIR
@@ -119,12 +120,20 @@ class PinStore:
         # this host isn't where the profile's files are, so a row says
         # nothing rather than calling a saved file gone (notifier#1362).
         self.stat = stat
+        # With stat None: the profile's machine asked once for every saved
+        # original (view only, never under the file's lock), as /artifacts
+        # asks it for a page (notifier issue 1372).
+        self.sizes = sizes
 
     def view(self) -> dict[str, Any]:
         """Every saved artifact, the one saved last first, each saying whether
         its original and its copy are still on the host."""
         pins = self._load()["pins"]
-        return {"pins": [self._described(pin) for pin in sorted(pins, key=lambda p: -p["pinned_at"])]}
+        known = None
+        if self.stat is None and self.sizes is not None:
+            paths = [pin["path"] for pin in pins if "path" in pin]
+            known = self.sizes(paths) if paths else None
+        return {"pins": [self._described(pin, known) for pin in sorted(pins, key=lambda p: -p["pinned_at"])]}
 
     def save(self, body: Any) -> dict[str, Any]:
         """Saves the artifact ``body["item"]`` names (its path, or a link's
@@ -275,12 +284,12 @@ class PinStore:
         if folder.parent == self.copies:
             shutil.rmtree(folder, ignore_errors=True)
 
-    def _described(self, pin: dict) -> dict:
+    def _described(self, pin: dict, known: Optional[dict] = None) -> dict:
         row = {key: value for key, value in pin.items() if value is not None and key != "copy_reason"}
         row.pop("copy", None)
         if "path" in pin:
-            if self.stat is not None:
-                size = self.stat(pin["path"])
+            if self.stat is not None or (known is not None and pin["path"] in known):
+                size = self.stat(pin["path"]) if self.stat is not None else known[pin["path"]]
                 row["exists"] = size is not None
                 if size is not None:
                     row["size"] = size
