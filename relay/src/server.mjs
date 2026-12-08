@@ -1235,6 +1235,7 @@ function notificationFor(event, preferences, gateway = undefined) {
     ...(sound ? { sound: 'default' } : {}),
     ...(event.type === 'call.requested' ? { category: CALL_CATEGORY } : {}),
     ...(event.type === 'phone.changes' ? { category: PHONE_CHANGE_CATEGORY } : {}),
+    ...(event.type === 'response.ready' ? { 'content-available': 1 } : {}),
     ...(event.type === 'response.ready' && event.sessionId && !room ? { category: CHAT_REPLY_CATEGORY } : {}),
     ...levelAps(event),
     // A turn's reply, failure or task from a group room runs through
@@ -1557,6 +1558,7 @@ function encryptedNotificationFor(event, preferences, { gatewayId, dashboardId, 
     ...(event.type === 'call.requested' ? { category: CALL_CATEGORY } : {}),
     ...(event.type === 'phone.changes' ? { category: PHONE_CHANGE_CATEGORY } : {}),
     ...levelAps(event),
+    ...(event.type === 'response.ready' ? { 'content-available': 1 } : {}),
     'mutable-content': 1,
     'thread-id': threadId,
   };
