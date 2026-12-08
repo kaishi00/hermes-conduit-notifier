@@ -1302,14 +1302,15 @@ class PhoneStore:
     def event_times(self, db: sqlite3.Connection, device: str, *, ids: Sequence[str] | None = None,
                     start: int | None = None, end: int | None = None, limit: int = 500) -> list[dict[str, Any]]:
         """Entries as Pulse follows them (pulse_calendar): each one's id,
-        title, start and end (epoch seconds), its local start, and whether
-        it's all day, repeating, cancelled or declined. Those with ``ids``,
-        or those starting from ``start`` to before ``end``, soonest first."""
-        sql = ("SELECT id, title, start_utc, end_utc, start_local, all_day, recurring, status, my_status"
+        title, start and end (epoch seconds), its local start, its
+        calendar, and whether it's all day, repeating, cancelled or
+        declined. Those with ``ids``, or those starting from ``start`` to
+        before ``end``, soonest first, ``limit`` at most (-1 for all)."""
+        sql = ("SELECT id, title, start_utc, end_utc, start_local, all_day, recurring, status, my_status, calendar_id"
                " FROM events WHERE device=?")
         args: list[Any] = [device]
         if ids is not None:
-            ids = list(dict.fromkeys(str(i) for i in ids))[:limit]
+            ids = list(dict.fromkeys(str(i) for i in ids))[:limit if limit >= 0 else None]
             if not ids:
                 return []
             sql += f" AND id IN ({','.join('?' * len(ids))})"
@@ -1324,7 +1325,12 @@ class PhoneStore:
         args.append(limit)
         return [{"id": row[0], "title": row[1] or "", "start": int(row[2]), "end": int(row[3]),
                  "start_local": row[4] or "", "all_day": bool(row[5]), "recurring": bool(row[6]),
-                 "off": row[7] == "canceled" or row[8] == "declined"} for row in db.execute(sql, args)]
+                 "off": row[7] == "canceled" or row[8] == "declined", "calendar": row[9] or ""}
+                for row in db.execute(sql, args)]
+
+    def event_calendar_ids(self, db: sqlite3.Connection, device: str) -> set[str]:
+        """The calendars ``device`` shares events from now."""
+        return {row[0] for row in db.execute("SELECT id FROM calendars WHERE device=? AND kind='event'", (device,))}
 
     def events_known(self, db: sqlite3.Connection, ids: Sequence[str]) -> set[str]:
         """Which of ``ids`` any device's calendar here still holds."""

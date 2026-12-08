@@ -182,8 +182,18 @@ def _call_off(pulse_store: store.PulseStore, item: dict, why: str, now: float) -
                 item["id"], why, retired)
 
 
+def _was_deleted(pulse_store: store.PulseStore, ref: str, shared: set[str]) -> bool:
+    """Whether an entry no longer synced can be read as deleted: only one
+    last seen on a calendar the phone still shares. One on a calendar the
+    user stopped sharing, or never seen with its calendar, just can't be
+    seen any more, and what's built on it stays as said."""
+    calendar = pulse_store.seen_calendar(ref)
+    return bool(calendar) and calendar in shared
+
+
 def _items(pulse_store: store.PulseStore, phone: Any, db: Any, device: dict, window: tuple[float, float],
            zone: tzinfo, now: float) -> None:
+    shared = phone.event_calendar_ids(db, device["id"])
     links = pulse_store.event_links()
     items = pulse_store.dated_items(KINDS, now - PAST_S)
     taken = {link["event_id"] for link in links.values()}
@@ -203,6 +213,7 @@ def _items(pulse_store: store.PulseStore, phone: Any, db: Any, device: dict, win
         [event] = phone.event_times(db, device["id"], ids=[link["event_id"]]) or [None]
         if event is not None:
             pulse_store.found_again([ref])
+            pulse_store.seen_on({ref: event["calendar"]})
             if event["off"]:
                 _call_off(pulse_store, item, "was cancelled or declined", now)
             elif event["start"] != link["start_utc"] or bool(event["all_day"]) != bool(link["all_day"]):
@@ -213,13 +224,17 @@ def _items(pulse_store: store.PulseStore, phone: Any, db: Any, device: dict, win
             continue
         # Gone by its id: moved (its id changed with its start), or removed.
         title = _fold(link["title"])
-        elsewhere = [found for found in phone.event_times(db, device["id"], start=int(window[0]), end=int(window[1]))
+        # The whole window, however many it holds: a moved entry past a cut
+        # would read as gone.
+        elsewhere = [found for found in phone.event_times(db, device["id"], start=int(window[0]), end=int(window[1]),
+                                                          limit=-1)
                      if title and _fold(found["title"]) == title and not found["recurring"] and not found["off"]
                      and found["id"] not in taken]
         if len(elsewhere) == 1:
             taken.add(elsewhere[0]["id"])
             _move(pulse_store, item, elsewhere[0], device["id"], zone, now)
-        elif not elsewhere and now - pulse_store.missing_since(ref, now) >= MISSING_S:
+        elif not elsewhere and _was_deleted(pulse_store, ref, shared) \
+                and now - pulse_store.missing_since(ref, now) >= MISSING_S:
             _call_off(pulse_store, item, "is gone", now)
         # Several with its title: it can't tell which, and the item stays as said.
     pulse_store.unlink_events()
@@ -249,6 +264,9 @@ def _event_cards(pulse_store: store.PulseStore, phone: Any, db: Any, device: dic
     ids = [event_id for _, event_id, _ in cards.values()]
     here = {event["id"]: event for event in phone.event_times(db, device["id"], ids=ids)}
     known = phone.events_known(db, ids)
+    shared = phone.event_calendar_ids(db, device["id"])
+    pulse_store.seen_on({f"card:{card['id']}": here[event_id]["calendar"]
+                         for card, event_id, _ in cards.values() if event_id in here})
     for card, event_id, day in cards.values():
         ref = f"card:{card['id']}"
         event = here.get(event_id)
@@ -258,7 +276,8 @@ def _event_cards(pulse_store: store.PulseStore, phone: Any, db: Any, device: dic
             pulse_store.found_again([ref])
         else:
             start = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=zone).timestamp()
-            if window[0] <= start < window[1] and now - pulse_store.missing_since(ref, now) >= MISSING_S:
+            if window[0] <= start < window[1] and _was_deleted(pulse_store, ref, shared) \
+                    and now - pulse_store.missing_since(ref, now) >= MISSING_S:
                 _retire(pulse_store, [card], store.OFF_CALENDAR, now)
                 logger.info("conduit_push: Pulse: calendar card %s put away, its entry is gone", card["id"])
 

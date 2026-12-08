@@ -38,8 +38,10 @@ def handset(live):
     device.accept(phone_store.register_key(device.key_request()))
     calls = itertools.count(1)
 
-    def share(upsert=(), delete=(), **sharing):
+    def share(upsert=(), delete=(), calendars=None, **sharing):
         events = {"events": {"full": False, "upsert": list(upsert), "delete": list(delete)}} if upsert or delete else {}
+        if calendars is not None:
+            events["calendars"] = calendars
         phone_store.ingest(device.seal(_batch(f"batch-{next(calls):04d}", sharing=_sharing(**sharing), **events)))
 
     share()
@@ -233,6 +235,38 @@ def test_gone_with_two_of_its_title_or_out_of_the_shared_days_changes_nothing(li
     handset.share(calendar="off")
     assert run(live, NOW + 3 * calendar.MISSING_S) is False
     assert live.store.item(item_id)["status"] == "open"
+
+
+FAMILY = [{"id": "c_family", "title": "Family", "kind": "event", "writable": True, "shared": True, "default": True}]
+
+
+def test_an_entry_on_a_calendar_no_longer_shared_isnt_read_as_deleted(live, handset):
+    handset.share([entry()])  # on Personal
+    item_id = remembered(live)
+    appointment = live.store.add_card({"kind": "noticed", "level": "screen", "news": "Dermatologist on Monday at 9.",
+                                       "subject": "event:e_appt:2026-11-16", "created_at": NOW - 600})
+    run(live)
+    card_id = card_for(live, item_id)
+    # Personal is unpicked on the phone: its entries go, Family's stay shared.
+    handset.share(delete=["e_appt"], calendars=FAMILY)
+    run(live)
+    run(live, NOW + calendar.MISSING_S + 1)
+    assert live.store.item(item_id)["status"] == "open"
+    assert done_by(live, card_id) is None and done_by(live, appointment) is None
+
+
+def test_a_moved_entry_is_found_past_the_first_five_hundred(live, handset):
+    handset.share([entry()])
+    item_id = remembered(live)
+    run(live)
+    filler = [entry(f"e_fill{n}", f"Filler {n}", f"2026-10-{10 + n // 30:02d}T{8 + n % 10:02d}:{(n % 30) * 2:02d}")
+              for n in range(520)]
+    handset.share(filler + [entry("e_appt_moved", start="2026-11-18T10:00")], delete=["e_appt"])
+    run(live, NOW + calendar.MISSING_S + 1)
+    run(live, NOW + 2 * calendar.MISSING_S + 2)
+    moved = live.store.current_item(item_id)
+    assert moved != item_id and live.store.item(moved)["due"] == "2026-11-18T10:00"
+    assert live.store.item(moved)["status"] == "open"
 
 
 def test_moved_to_a_time_already_over_calls_it_off(live, handset):
