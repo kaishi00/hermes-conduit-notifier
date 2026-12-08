@@ -15,12 +15,9 @@ import sys
 import threading
 import time
 import types
-<<<<<<< HEAD
-import urllib.parse
-=======
 import urllib.error
+import urllib.parse
 import urllib.request
->>>>>>> origin/main
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
