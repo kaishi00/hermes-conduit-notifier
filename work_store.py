@@ -35,6 +35,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
+try:
+    from . import sqlite_journal
+except ImportError:  # this file loaded on its own, by path (tests, the upstream contract)
+    import importlib.util as _util
+    import pathlib as _pathlib
+
+    _spec = _util.spec_from_file_location("conduit_push_sqlite_journal",
+                                          _pathlib.Path(__file__).with_name("sqlite_journal.py"))
+    sqlite_journal = _util.module_from_spec(_spec)
+    _spec.loader.exec_module(sqlite_journal)
+
 DIRECTORY = "conduit"
 FILE_NAME = "workstreams.db"
 SCHEMA_VERSION = 1
@@ -309,7 +320,7 @@ class Store:
             con.row_factory = sqlite3.Row
             con.execute("PRAGMA busy_timeout=10000")
             if write:
-                con.execute("PRAGMA journal_mode=WAL")
+                sqlite_journal.apply(con, self.path)
                 con.executescript(_SCHEMA)
             else:
                 con.execute("PRAGMA query_only=1")
