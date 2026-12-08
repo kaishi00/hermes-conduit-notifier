@@ -1737,7 +1737,7 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
     was sent from (with the phone's state, when the user lets it go with
     each message), the voice persona hint, and which of the user's data
     Conduit shares here, to use before other routes."""
-    started = time.monotonic()
+    started = _monotonic()
     session_id = _text(kwargs.get("session_id"))
     child = _is_child(session_id)
     if not forks.inside():
