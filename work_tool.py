@@ -7857,8 +7857,10 @@ def _ended_at(store: work_store.Store, work: work_store.Work) -> float:
     ended (issue 1338). Any other settled row's is when it finished or was stopped."""
     if work.status != "interrupted":
         return work.updated_at
+    # Its last step's start, never its end: recovery closes a step a restart
+    # cut off with the restart's time (close_open_steps).
     last = store.steps(work.ref, limit=1)
-    step_at = max((float(last[0].get("ended_at") or 0), float(last[0].get("started_at") or 0))) if last else 0.0
+    step_at = float(last[0].get("started_at") or 0) if last else 0.0
     return min(work.updated_at, max(work.turn_at, step_at, work.created_at))
 
 

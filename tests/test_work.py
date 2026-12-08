@@ -3633,7 +3633,11 @@ def test_a_restart_doesnt_make_old_work_the_next_step_of_a_new_task(on, hermes):
     with on._db() as con:
         con.execute("UPDATE work SET status = 'running', created_at = ?, updated_at = ?, turn_at = ? WHERE ref = 'W1'",
                     (days_ago, days_ago, days_ago))
+        # A tool call the restart cut off: recovery closes it with the restart's time.
+        con.execute("INSERT INTO steps (ref, session_id, tool, started_at, ended_at) VALUES ('W1', 's', 'terminal', ?, 0)",
+                    (days_ago,))
     assert on.interrupt_running(set(), before=_time.time() + 60) == ["W1"]
+    assert on.close_open_steps("W1", "interrupted") == 1
     assert on.get("W1").status == "interrupted"
     assert start("Publish 1.1.9", "Run gh release edit v1.1.9 --draft=false, then confirm it's live.")["ok"]
 

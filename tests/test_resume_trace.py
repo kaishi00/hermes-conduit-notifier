@@ -217,8 +217,15 @@ def test_threads_at_one_place_count_once_per_sample(trace):
     for thread in threads:
         thread.start()
     try:
-        time.sleep(0.1)
-        frames = sys._current_frames()
+        # Every thread at its holding point before the samples, however busy the runner.
+        deadline = time.monotonic() + 5
+        while True:
+            frames = sys._current_frames()
+            held = [frames.get(thread.ident) for thread in threads]
+            if all(frame is not None and frame.f_code.co_name == "wait" for frame in held):
+                break
+            assert time.monotonic() < deadline, "the threads never reached their wait"
+            time.sleep(0.01)
         resume = trace._Resume(None, loop_thread=0)
         for _ in range(10):
             trace._sample(resume, frames, [thread.ident for thread in threads])
