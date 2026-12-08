@@ -1326,6 +1326,13 @@ def test_pending_refuses_a_change_id_it_does_not_have(home):
         assert missing["ok"] is False and missing["error"] == "not_found" and "changes" not in missing
 
 
+def test_every_tools_pending_refuses_a_change_id_it_does_not_have(home):
+    _shared(home)
+    asks = {"action": "pending", "change_id": "ch_AAAAAAAAAAAAAAAA"}
+    for handle in (tool.handle_calendar, tool.handle_phone, tool.handle_contacts, tool.handle_photos):
+        assert json.loads(handle(dict(asks)))["error"] == "not_found", handle.__name__
+
+
 def test_pending_by_change_id_keeps_to_the_devices_this_profile_reads(home):
     store, _ = _shared(home)
     added = _cal({"action": "add_reminder", "title": "Milk"})

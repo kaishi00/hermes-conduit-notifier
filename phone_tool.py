@@ -1164,7 +1164,7 @@ def _photos(args: dict[str, Any], store: PhoneStore | None = None, *, session_id
     store = store or _store()
     if action == "pending":
         answer = _pending(store, args)
-        if answer["changes"]:
+        if answer.get("changes"):
             answer["note"] += (" A sent photo's result is its path here: look with vision_analyze, or show it with "
                                f"MEDIA:<path>. Sent photos are kept {PHOTO_KEPT_S // 86400} days.")
         return answer
