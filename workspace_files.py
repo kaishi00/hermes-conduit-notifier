@@ -892,9 +892,13 @@ class SshWorkspace:
             return {}
         stdin = "".join(base64.b64encode(path.encode("utf-8")).decode("ascii") + "\n" for path in wanted)
         try:
+            # The x keeps a name's trailing newlines through $(...); ~ is
+            # the SSH machine's home; -L
+            # sizes a link's file, as os.stat does on this host.
             lines = self._run('while IFS= read -r l; do [ -n "$l" ] || continue;'
-                              ' p=$(printf \'%s\' "$l" | { base64 -d 2>/dev/null || base64 -D; }) || continue;'
-                              ' if [ -f "$p" ]; then s=$(stat -c %s -- "$p" 2>/dev/null || stat -f %z -- "$p" 2>/dev/null);'
+                              ' p=$(printf \'%s\' "$l" | { base64 -d 2>/dev/null || base64 -D; } && printf x) || continue;'
+                              ' p=${p%x}; case $p in "~") p=$HOME;; "~/"*) p=$HOME/${p#"~/"};; esac;'
+                              ' if [ -f "$p" ]; then s=$(stat -L -c %s -- "$p" 2>/dev/null || stat -L -f %z -- "$p" 2>/dev/null);'
                               ' else s=-; fi; printf \'%s\\t%s\\n\' "$l" "${s:--}"; done',
                               timeout=SSH_FOLDER_CHECK_TIMEOUT_S, stdin=stdin)
         except Exception:  # noqa: BLE001 - no answer: nothing is known, nothing is gone

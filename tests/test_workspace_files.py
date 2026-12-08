@@ -1151,3 +1151,16 @@ def test_ssh_sizes_answers_a_whole_page_in_one_step(tree):
             return {"output": "", "returncode": 255}
 
     assert wf.SshWorkspace(Down()).sizes([str(odd)]) is None
+
+
+def test_ssh_sizes_reads_home_paths_links_and_trailing_newlines_as_the_host_would(tree, monkeypatch):
+    # #1406 review: ~ is the SSH machine's home, a link answers its file's size (os.stat
+    # follows it too), and a name ending in a newline is checked as itself.
+    monkeypatch.setenv("HOME", str(tree))
+    (tree / "report.pdf").write_bytes(b"123456")
+    (tree / "link.pdf").symlink_to(tree / "report.pdf")
+    (tree / "ends\n").write_bytes(b"12")
+    sizes = ssh(tree).sizes(["~/report.pdf", str(tree / "link.pdf"), str(tree / "ends\n"),
+                             str(tree / "report.pdf\n")])
+    assert sizes == {"~/report.pdf": 6, str(tree / "link.pdf"): 6, str(tree / "ends\n"): 2,
+                     str(tree / "report.pdf\n"): None}

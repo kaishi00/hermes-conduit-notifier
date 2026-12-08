@@ -398,6 +398,26 @@ def test_saves_past_both_copy_slots_are_turned_away_and_slots_come_back(client, 
         slots.release()
 
 
+def test_views_run_on_workers_of_their_own_and_a_fifth_at_once_is_turned_away(client):
+    # #1406 review: a view can wait on a profile's SSH machine, so it never holds the shared workers.
+    slots = api.workspace._artifact_pins_view_slots
+    for _ in range(4):
+        assert slots.acquire(blocking=False)
+    try:
+        answer = client.get(f"{BASE}/artifacts/pins")
+        assert answer.status_code == 503 and "reading saved" in answer.json()["detail"]
+    finally:
+        for _ in range(4):
+            slots.release()
+    assert client.get(f"{BASE}/artifacts/pins").status_code == 200
+    for _ in range(4):
+        assert slots.acquire(blocking=False)
+    for _ in range(4):
+        slots.release()
+    with pytest.raises(ValueError):
+        slots.release()
+
+
 def test_a_file_that_grows_while_it_copies_is_not_kept(tmp_path, monkeypatch):
     original = tmp_path / "log.txt"
     original.write_bytes(b"x" * 20)

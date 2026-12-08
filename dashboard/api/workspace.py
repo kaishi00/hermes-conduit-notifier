@@ -253,6 +253,11 @@ _artifact_pins_module: Any = None
 # never holds the shared workers; a third is turned away rather than queued.
 _artifact_pins_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="conduit-artifact-pins")
 _artifact_pins_slots = threading.BoundedSemaphore(2)
+# A view may wait on a profile's SSH machine (notifier issue 1372): views get
+# workers of their own too, so an unreachable machine never holds the
+# shared ones, and a fifth at once is turned away.
+_artifact_pins_view_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="conduit-artifact-pins-view")
+_artifact_pins_view_slots = threading.BoundedSemaphore(4)
 
 
 def _artifact_pins() -> Any:
@@ -396,18 +401,21 @@ def _secret_path(path: str) -> bool:
 
 
 async def _artifact_pins_route(profile: Optional[str], run: Callable[[], Dict[str, Any]],
-                               copies: bool = False) -> Dict[str, Any]:
+                               copies: bool = False, views: bool = False) -> Dict[str, Any]:
     job = core._limited(_artifact_pins_limiter, profile, run)
     executor = None
-    # A save holds its slot until its copy ends, as /artifacts holds its
+    # A save (or a view) holds its slot until it ends, as /artifacts holds its
     # reader: freed by the job once it started, else by this request.
     state = {"started": False, "abandoned": False}
     state_lock = threading.Lock()
-    if copies:
-        if not _artifact_pins_slots.acquire(blocking=False):
-            raise HTTPException(status_code=503, detail="Hermes is still saving artifacts; try again shortly",
+    bounded = copies or views
+    slots = _artifact_pins_slots if copies else _artifact_pins_view_slots
+    if bounded:
+        if not slots.acquire(blocking=False):
+            raise HTTPException(status_code=503, detail=("Hermes is still saving artifacts; try again shortly" if copies
+                                                         else "Hermes is still reading saved artifacts; try again shortly"),
                                 headers={"Cache-Control": "no-store"})
-        executor = _artifact_pins_executor
+        executor = _artifact_pins_executor if copies else _artifact_pins_view_executor
         limited = job
 
         def job() -> Dict[str, Any]:
@@ -420,16 +428,16 @@ async def _artifact_pins_route(profile: Optional[str], run: Callable[[], Dict[st
             try:
                 return limited()
             finally:
-                _artifact_pins_slots.release()
+                slots.release()
 
     try:
         return {"ok": True, **(await core._run_scoped(profile, job, executor))}
     except BaseException as exc:
-        if copies:
+        if bounded:
             with state_lock:
                 if not state["started"]:
                     state["abandoned"] = True
-                    _artifact_pins_slots.release()
+                    slots.release()
         if isinstance(exc, core.TokenError):
             raise HTTPException(status_code=exc.status, detail=str(exc), headers={"Cache-Control": "no-store"})
         if isinstance(exc, HTTPException):
@@ -443,7 +451,7 @@ async def _artifact_pins_route(profile: Optional[str], run: Callable[[], Dict[st
 @router.get("/artifacts/pins")
 async def get_artifact_pins(response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
-    return await _artifact_pins_route(profile, lambda: artifact_pins("view", profile=profile))
+    return await _artifact_pins_route(profile, lambda: artifact_pins("view", profile=profile), views=True)
 
 
 @router.post("/artifacts/pins")
