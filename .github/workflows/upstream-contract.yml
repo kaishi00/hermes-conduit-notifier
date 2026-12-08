@@ -138,8 +138,10 @@ jobs:
     needs: [refs, contract]
     # Not on a cancelled run: a newer run on the same branch cancels this one
     # mid-test, and its versions would look as if Hermes never installed
-    # (notifier #572 and #573). A version that timed out still reports.
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.refs.result == 'success' }}
+    # (notifier #572 and #573). Not off main: a manual workflow_dispatch run on
+    # a feature branch shouldn't file upstream-break issues (#1383-#1387). A
+    # version that timed out still reports.
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.refs.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
