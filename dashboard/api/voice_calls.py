@@ -815,8 +815,9 @@ def _chat_chains(chat_ids, strict: bool = False) -> Dict[str, list]:
         # An older Hermes' columns, or a busy store: the ids not read yet
         # stand for themselves.
         logger.debug("Conduit voice: couldn't read the chats' compressions", exc_info=True)
-        # A store without the columns never will answer; a busy one may.
-        if strict and "no such" not in str(exc):
+        # Only a busy store may answer on another try; one that never
+        # will (no such columns, not a database) isn't worth asking again.
+        if strict and any(word in str(exc) for word in ("locked", "busy")):
             raise
     return chains
 

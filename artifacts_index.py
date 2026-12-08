@@ -522,7 +522,37 @@ def _titles(conn: sqlite3.Connection, has_parent: bool) -> Callable[[str, Any], 
     return title
 
 
-def list_artifacts(conn: sqlite3.Connection, *, before: Optional[int] = None,
+def list_artifacts(conn: sqlite3.Connection, *, include_missing: bool = True,
+                   stat: Optional[Callable[[str], Optional[int]]] = _file_size,
+                   sizes: Optional[Callable[[list], Optional[dict]]] = None, **page: Any) -> dict:
+    """One page of artifacts (``_page``). ``sizes``, with ``stat`` None: one
+    call for the whole page that answers each file's size on the machine
+    where the profile keeps its files (an SSH profile's), None for one gone
+    there; or None when that machine didn't answer, and the rows say nothing
+    as before (notifier issue 1372). Without ``include_missing`` it drops
+    only the files that machine says are gone, so the page can come back
+    shorter than ``limit``."""
+    result = _page(conn, include_missing=include_missing, stat=stat, **page)
+    if stat is not None or sizes is None:
+        return result
+    files = [item for item in result["items"] if "path" in item]
+    if not files:
+        return result
+    answer = sizes([item["path"] for item in files])
+    if answer is None:
+        return result
+    for item in files:
+        if item["path"] in answer:
+            size = answer[item["path"]]
+            item["exists"] = size is not None
+            if size is not None:
+                item["size"] = size
+    if not include_missing:
+        result["items"] = [item for item in result["items"] if item.get("exists") is not False]
+    return result
+
+
+def _page(conn: sqlite3.Connection, *, before: Optional[int] = None,
                    session_id: Optional[str] = None, session_ids: Iterable[str] = (),
                    group: Optional[str] = None,
                    query: str = "", limit: int = DEFAULT_LIMIT,

@@ -3642,6 +3642,23 @@ def test_a_restart_doesnt_make_old_work_the_next_step_of_a_new_task(on, hermes):
     assert start("Publish 1.1.9", "Run gh release edit v1.1.9 --draft=false, then confirm it's live.")["ok"]
 
 
+def test_interrupted_work_whose_last_step_just_ended_is_still_the_next_step(on, hermes):
+    # A long step that started hours ago and finished just before the restart: its end dates the work.
+    import time as _time
+    on.set_max_running(6)
+    start("Desktop 1.1.9 release", "Build the desktop app 1.1.9 and draft the GitHub release with its notes.")
+    hours_ago, now = _time.time() - 5 * 3600, _time.time()
+    with on._db() as con:
+        con.execute("UPDATE work SET status = 'running', created_at = ?, updated_at = ?, turn_at = ? WHERE ref = 'W1'",
+                    (hours_ago, hours_ago, hours_ago))
+        con.execute("INSERT INTO steps (ref, session_id, tool, started_at, ended_at, outcome) "
+                    "VALUES ('W1', 's', 'terminal', ?, ?, 'ok')", (hours_ago, now - 60))
+    assert on.interrupt_running(set(), before=now + 60) == ["W1"]
+    publish = start("Publish 1.1.9", "Run gh release edit v1.1.9 --draft=false, then confirm it's live.")
+    assert publish["error"] == "similar_work" and publish["similar"][0]["ref"] == "W1"
+    assert publish["similar"][0]["why"].startswith("it stopped 1 min ago")
+
+
 def test_stopped_work_is_offered_as_stopped_not_finished(on, hermes):
     on.set_max_running(6)
     start("Desktop 1.1.9 release", "Build the desktop app 1.1.9 and draft the GitHub release with its notes.")
