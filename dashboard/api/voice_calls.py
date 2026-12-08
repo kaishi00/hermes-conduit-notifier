@@ -19,7 +19,7 @@ from typing import Any, Callable, Dict, Optional
 
 from fastapi import HTTPException, Request, Response
 
-from . import chats, core, gemini_qwen_live, memory
+from . import chats, core, gemini_qwen_live, memory, session_usage
 
 logger = core.logger
 router = core.router
@@ -68,6 +68,9 @@ VOICE_MAX_CALLS = 500
 VOICE_SUMMARY_KEY = "conduit.voice.summary:{session_id}"
 VOICE_CHAT_CALL_KEY = "conduit.voice.chat_call:{call_id}"
 VOICE_CHAT_CALLS_KEY = "conduit.voice.chat_calls:{chat_id}"
+# The ids of a compressed chat that the tags answer names, newest kept: far
+# more than a chat compresses, it only bounds the answer.
+VOICE_MAX_CHAT_CHAIN = 200
 # A resumed call appends to its row, but when it runs its requests in a side
 # chat (hermes-conduit issue 3916) its saves name the home chat and the side
 # chat, and the host recaps those turns to the home. One record per resumed
@@ -777,6 +780,46 @@ def _chat_call_index(db) -> list:
     return entries
 
 
+def _chat_chains(chat_ids) -> Dict[str, list]:
+    """Each chat's rows through its compressions, first to newest. A
+    compression continues a chat under a new session id (Hermes'
+    ``compression.in_place: false``), and a call stays filed under the row it
+    was saved to, so the chat is every row of its chain (hermes-conduit issue
+    4015). A chat never compressed, one the store doesn't hold and a store
+    that can't be read are left out: the id stands for itself."""
+    from hermes_constants import get_hermes_home
+    path = get_hermes_home() / "state.db"
+    wanted = [c for c in dict.fromkeys(chat_ids) if isinstance(c, str) and c]
+    if not wanted or not path.exists():
+        return {}
+    chains: Dict[str, list] = {}
+    try:
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=1.0)
+        try:
+            conn.row_factory = sqlite3.Row
+            for chat_id in wanted:
+                if chat_id in chains:
+                    continue
+                start = session_usage._row(conn, chat_id)
+                if start is None:
+                    continue
+                chain = [row["id"] for row in session_usage._chain(conn, start)]
+                if len(chain) > 1:
+                    for row_id in chain:
+                        chains[row_id] = chain
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        # An older Hermes' columns, or a busy store: each id stands for itself.
+        logger.debug("Conduit voice: couldn't read the chats' compressions", exc_info=True)
+        return {}
+    return chains
+
+
+def _chat_chain(chat_id: str) -> list:
+    return _chat_chains([chat_id]).get(chat_id, [chat_id])
+
+
 def _drop_chat_calls(db, chat_id: str) -> None:
     """A gone chat's calls and list (Hermes has no meta delete)."""
     ids = _chat_call_ids(db, chat_id)
@@ -1202,8 +1245,15 @@ def _save_chat_call_turns(chat_id: str, call_id: str, engine: str, turns: list,
             if _is_voice_row(db, chat_id, row):
                 raise core.TokenError(422, "That is a saved call, not a chat; save the call on its own")
             call = _chat_call(db, call_id)
+            # The row the call is filed under: the one it was first saved to,
+            # which a compression since may have continued as the chat named
+            # here (a resumed call; issue 4015). Its words still go to the
+            # chat named.
+            kept = chat_id
             if call is not None and call["chat_id"] != chat_id:
-                raise core.TokenError(400, "That call belongs to another chat")
+                if call["chat_id"] not in _chat_chain(chat_id):
+                    raise core.TokenError(400, "That call belongs to another chat")
+                kept = call["chat_id"]
             stored = call["turns"] if call else []
             placed = placed or bool((call or {}).get("placed"))
             # A placed call hands its words; it never ran in a side chat. A
@@ -1254,12 +1304,12 @@ def _save_chat_call_turns(chat_id: str, call_id: str, engine: str, turns: list,
             if messages or call is not None:
                 # The chat's list first, and on every save of a stored call: a
                 # failure between the two writes never hides the call from it.
-                ids = _chat_call_ids(db, chat_id)
+                ids = _chat_call_ids(db, kept)
                 if call_id not in ids:
                     ids.append(call_id)
                     evicted = ids[:-VOICE_MAX_CHAT_CALLS] if len(ids) > VOICE_MAX_CHAT_CALLS else []
                     ids = ids[len(evicted):]
-                    db.set_meta(VOICE_CHAT_CALLS_KEY.format(chat_id=chat_id), json.dumps(ids, separators=(",", ":")))
+                    db.set_meta(VOICE_CHAT_CALLS_KEY.format(chat_id=kept), json.dumps(ids, separators=(",", ":")))
                     # Only once the list no longer names them.
                     for old in evicted:
                         db.set_meta(VOICE_CHAT_CALL_KEY.format(call_id=old), "")
@@ -1267,19 +1317,19 @@ def _save_chat_call_turns(chat_id: str, call_id: str, engine: str, turns: list,
                         _unindex_chat_calls(db, lambda entry: entry["call_id"] in evicted)
             if messages or (call is not None and hand_off) or (side_chat and call is not None and not call.get("side_chat")):
                 db.set_meta(VOICE_CHAT_CALL_KEY.format(call_id=call_id), json.dumps(
-                    {"chat_id": chat_id, "engine": engine, "turns": stored + messages,
+                    {"chat_id": kept, "engine": engine, "turns": stored + messages,
                      **({"placed": True, "handed": handed} if placed else {}),
                      **({"side_chat": side_chat, "handed": handed} if side_chat else {}),
                      **({"handing": handing} if recaps and handing else {})},
                     separators=(",", ":")))
             if messages:
-                _index_chat_call(db, call_id, chat_id, engine, stored + messages)
+                _index_chat_call(db, call_id, kept, engine, stored + messages)
             elif call is not None:
                 # A retry after a failed list write: the turns are stored, so
                 # the call is listed now.
                 listed = _stored_chat_call_index(db)
                 if listed is None or all(e["call_id"] != call_id for e in listed):
-                    _index_chat_call(db, call_id, chat_id, engine, stored)
+                    _index_chat_call(db, call_id, kept, engine, stored)
             result = {"session_id": None, "chat_id": chat_id, "written": last + 1, "appended": len(messages),
                       "skipped": len(turns) - len(fresh), "created": False}
             if hand_off:
@@ -1300,16 +1350,20 @@ def voice_chat_calls(chat_id: Any, only: Any = None) -> Dict[str, Any]:
     db = _open_voice_db(("get_meta", "get_session"))
     try:
         calls = []
-        for call_id in _chat_call_ids(db, chat_id) if db.get_session(chat_id) else []:
-            if only is not None and call_id != only:
-                continue
-            call = _chat_call(db, call_id)
-            if call is None or call["chat_id"] != chat_id:
-                continue
-            entry = {"call_id": call_id, "engine": call.get("engine")}
-            if only is not None:
-                entry["turns"] = [_chat_call_turn(t) for t in call["turns"] if isinstance(t, dict)]
-            calls.append(entry)
+        # A compressed chat's calls are filed under the rows it was before,
+        # oldest first (issue 4015).
+        rows = _chat_chain(chat_id) if db.get_session(chat_id) else []
+        for row_id in rows:
+            for call_id in _chat_call_ids(db, row_id) if row_id == chat_id or db.get_session(row_id) else []:
+                if only is not None and call_id != only:
+                    continue
+                call = _chat_call(db, call_id)
+                if call is None or call["chat_id"] != row_id:
+                    continue
+                entry = {"call_id": call_id, "engine": call.get("engine")}
+                if only is not None:
+                    entry["turns"] = [_chat_call_turn(t) for t in call["turns"] if isinstance(t, dict)]
+                calls.append(entry)
     finally:
         db.close()
     return {"chat_id": chat_id, "calls": calls}
@@ -1395,7 +1449,17 @@ def voice_tags() -> Dict[str, Any]:
         db.close()
     if gone:
         _drop_gone_chats_calls(gone)
-    return {"tags": tags, "chat_calls": [e for e in calls if e["chat_id"] not in gone]}
+    calls = [e for e in calls if e["chat_id"] not in gone]
+    # A call is listed with its chat as it is now: a compression since the
+    # call gave the chat a new id, and that is the one a device opens it by
+    # (issue 4015). The call stays filed under the row it was saved to.
+    # ``chat_chains`` names every id each such chat has had, under its newest:
+    # a device may hold the chat by an earlier one (a Bot Chat's registry row,
+    # or the row a gateway's resume answers as).
+    chains = _chat_chains(e["chat_id"] for e in calls)
+    listed = [{**e, "chat_id": chains[e["chat_id"]][-1]} if e["chat_id"] in chains else e for e in calls]
+    return {"tags": tags, "chat_calls": listed,
+            "chat_chains": {chain[-1]: chain[-VOICE_MAX_CHAT_CHAIN:] for chain in chains.values()}}
 
 
 def _drop_gone_chats_calls(chat_ids: set) -> None:

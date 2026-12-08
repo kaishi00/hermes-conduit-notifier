@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.243.7 (2026-12-08)
+
+### Fixes
+
+- Voice call cards went missing from a long chat once Hermes compressed it, a Bot Chat most of all: the calls stayed saved, but under the id the chat had before. A chat now keeps the calls from before its compressions, and Resume Call on one of them saves to the same call.
+
 ## 0.243.5 (2026-12-08)
 
 ### Fixes
