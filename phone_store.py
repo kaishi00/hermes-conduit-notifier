@@ -1033,20 +1033,27 @@ class PhoneStore:
         return {"state": state, "note": row[1], "item_id": row[2], "finished_at": row[3], "kind": row[5],
                 "fields": _decode(row[6], {}), "result": row[7]}
 
-    def changes(self, limit: int = 20, *, mark_reported: bool = True) -> list[dict[str, Any]]:
+    def changes(self, limit: int = 20, *, mark_reported: bool = True,
+                change_id: Any = None) -> list[dict[str, Any]]:
         """Recent changes, newest first, with their outcomes (the agent's
         ``pending`` action). Outcomes not yet shown to the agent carry
-        ``new: true`` once."""
+        ``new: true`` once. ``change_id``: only that change (none when this
+        profile has no such change), so only its outcome counts as shown."""
         if not self.path.exists():
             return []
+        one, one_args = "", ()
+        if change_id is not None:
+            if not isinstance(change_id, str) or not _CHANGE_ID.match(change_id):
+                return []
+            one, one_args = " AND changes.id=?", (change_id,)
         now = int(self.clock())
         with self._write() as db:
             _expire(db, now)
             only, only_args = self._shared_devices(db)
             rows = db.execute(
                 f"SELECT {_CHANGE_COLUMNS}, devices.name FROM changes LEFT JOIN devices ON devices.id=changes.device"
-                f" WHERE 1{only} ORDER BY changes.created_at DESC, changes.rowid DESC LIMIT ?",
-                (*only_args, max(1, min(int(limit), 50)))).fetchall()
+                f" WHERE 1{only}{one} ORDER BY changes.created_at DESC, changes.rowid DESC LIMIT ?",
+                (*only_args, *one_args, max(1, min(int(limit), 50)))).fetchall()
             found = [_change_view(row) for row in rows]
             # Only the outcomes shown here count as seen; older ones past the
             # window stay new for the next call.

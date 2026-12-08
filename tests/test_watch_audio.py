@@ -1434,3 +1434,22 @@ def test_a_provider_or_helper_frame_too_deep_to_parse_is_dropped_and_the_session
 
     helper = asyncio.run(helper_exit())
     assert helper.ended.is_set() and helper.reason == "GPT-Live ended the call"
+
+
+def test_a_relay_that_redirects_elsewhere_ends_the_bridge():
+    # The bearer isn't sent after a redirect to another origin, and asking
+    # the same relay again gets the same redirect (notifier issue 1392).
+    bridge = _bridge()
+    calls = []
+
+    async def connect(url, credential):
+        calls.append(url)
+        raise api.watch_audio.WatchAudioRelayRefused(302)
+
+    async def sleep(delay):
+        raise AssertionError("retried after a redirect")
+
+    bridge.connect = connect
+    bridge._sleep = sleep
+    asyncio.run(bridge._bridge())
+    assert len(calls) == 1
