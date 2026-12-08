@@ -40,15 +40,16 @@ PUBLISH_DESCRIPTION = (
     "reply, so the page shows in the chat."
 )
 LIST_DESCRIPTION = (
-    "List the pages in Conduit's Pages: each one's id, title, description, when it was last updated and how many "
-    "versions it has, the one updated last first."
+    "List the pages in Conduit's Pages, the one updated last first. Each has its id, title, description, when it "
+    "was last updated and how many versions it has."
 )
 READ_DESCRIPTION = (
-    "Read a page's HTML source, the current version unless version is given, with its title and the versions it "
-    "has. Read it before publishing a change with conduit_page_publish."
+    "Read a page's HTML source, with its title and its versions. It reads the current version unless version is "
+    "given. Read it before publishing a change with conduit_page_publish."
 )
 DATA_DESCRIPTION = (
-    "Read what a page saved through window.hermes.storage: the user's input, key by key. Read-only."
+    "Read the data a page saved, key by key. It is what the user entered, kept through window.hermes.storage. "
+    "Read-only."
 )
 
 _PAGE_ID = {"type": "string", "description": "The page's id, from conduit_page_list or conduit_page_publish."}
