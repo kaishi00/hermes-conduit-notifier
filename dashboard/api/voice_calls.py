@@ -1503,6 +1503,7 @@ def _call_left_chat(chat_id: str) -> None:
 
 
 @router.post("/voice/sessions")
+@core.follows_chats
 async def post_voice_session(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     _voice_limit(write=True)

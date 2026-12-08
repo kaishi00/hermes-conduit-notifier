@@ -15,6 +15,8 @@ import sys
 import threading
 import time
 import types
+import urllib.error
+import urllib.request
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -22,6 +24,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.routing import APIRoute
+from starlette.responses import JSONResponse, Response
 from starlette.requests import HTTPConnection
 
 from . import bot_toolsets, link_status, session_route
@@ -54,7 +58,33 @@ async def _note_conduit_request(connection: HTTPConnection) -> None:
     bot_toolsets.ensure_installed()
 
 
-router = APIRouter(dependencies=[Depends(_note_conduit_request)])
+def follows_chats(endpoint: Callable[..., Any]) -> Callable[..., Any]:
+    """Marks a route that reads or drives the chats themselves (a live agent, a
+    chat's record, the plugin's own chats, or state the turns read). On a
+    standalone dashboard that relays its chats to its gateway, it answers from
+    there (see "Chats in the gateway a dashboard relays to" below). Goes under
+    the ``@router`` line, so the mark is there when the route is added."""
+    endpoint._conduit_follows_chats = True  # type: ignore[attr-defined]
+    return endpoint
+
+
+class _ConduitRoute(APIRoute):
+    """Every route's class: one marked ``follows_chats`` is answered by the
+    gateway a standalone dashboard relays its chats to, whenever it does."""
+
+    def get_route_handler(self) -> Callable[..., Any]:
+        handler = super().get_route_handler()
+        if not getattr(self.endpoint, "_conduit_follows_chats", False):
+            return handler
+
+        async def follow_chats(request: Request) -> Any:
+            forwarded = await _forward_to_chats_gateway(request)
+            return forwarded if forwarded is not None else await handler(request)
+
+        return follow_chats
+
+
+router = APIRouter(dependencies=[Depends(_note_conduit_request)], route_class=_ConduitRoute)
 
 
 # --- Errors, rate limits and a profile's scope --------------------------------
@@ -551,6 +581,10 @@ def _native_ticket_home(request: Any) -> Optional[str]:
     grant = getattr(request.state, "native_http_principal", _NO_PRINCIPAL)
     if grant is _NO_PRINCIPAL:
         return None
+    if _forwarded_by_dashboard(request):
+        # The dashboard's own request, forwarded to the gateway with its chats
+        # (_forward_to_chats_gateway): the dashboard's owner, as it was there.
+        return None
     if not isinstance(grant, dict):
         # A stamp this plugin can't read is still a ticket: name nothing.
         return ""
@@ -643,3 +677,186 @@ def _authority_session_api() -> Any:
 def _release_authority_link(transport: Any) -> None:
     if getattr(transport, "_conduit_authority_link", None) is not None:
         _gateway_chats().release(transport)
+
+
+# --- Chats in the gateway a dashboard relays to (notifier#1394) ---------------
+#
+# With dashboard.sessions unset or "gateway" (Hermes' default since its
+# 2026-12-03 canary), a standalone `hermes dashboard` pipes every /api/ws socket
+# to its gateway (a sessions-only `gateway run` it starts when none runs), so the
+# chats, their agents and the plugin's own chats are that process's session
+# authority's; this process holds none of them. A route marked follows_chats is
+# answered there instead: the gateway's own listener mounts this same dashboard,
+# plugin included, and its routes find the chats on the authority. The request
+# goes as the host's owner on a one-use native-http ticket from the gateway's
+# control socket, the way Hermes Desktop calls a plugin's routes on a local
+# gateway, with a key that says it is this dashboard's (FORWARD_KEY_HEADER).
+# This process already authenticated the request.
+
+# A forwarded request's answer may take a side question's whole wait (110 s).
+CHATS_GATEWAY_TIMEOUT_S = 130.0
+# How long finding (or starting) the gateway may take, as a relayed socket's dial waits less than a minute.
+CHATS_GATEWAY_SETTLE_S = 20.0
+# Every marked route takes a small body; nothing larger is forwarded.
+CHATS_GATEWAY_MAX_BODY_BYTES = 1024 * 1024
+_FORWARDED_HEADERS = ("content-type", "accept", "user-agent")
+_ANSWER_HEADERS = ("content-type", "cache-control", "retry-after")
+
+
+# The forwarded request says it is the dashboard's own with a key only this
+# host's Hermes user can read, so the gateway's plugin reads it as the
+# dashboard's owner rather than as a Hermes Desktop ticket's one profile.
+FORWARD_KEY_HEADER = "x-conduit-dashboard-forward"
+_forward_key_lock = threading.Lock()
+
+
+def _forward_key_path() -> Path:
+    try:
+        from hermes_constants import get_default_hermes_root
+        root = Path(get_default_hermes_root())
+    except (ImportError, AttributeError):
+        from hermes_constants import get_hermes_home
+        root = Path(get_hermes_home())
+    return root / "plugin-data" / PLUGIN_NAME / "dashboard-forward.key"
+
+
+def _forward_key(create: bool) -> Optional[str]:
+    """This host's forward key; made (owner-only) when ``create`` and none is there."""
+    path = _forward_key_path()
+    with _forward_key_lock:
+        try:
+            key = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            key = ""
+        if key or not create:
+            return key or None
+        import secrets
+        key = secrets.token_urlsafe(32)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            spare = path.with_name(f".{path.name}.{os.getpid()}")
+            fd = os.open(spare, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(key)
+            os.replace(spare, path)
+        except OSError:
+            logger.warning("Conduit: couldn't keep the dashboard's forward key", exc_info=True)
+            return None
+        return key
+
+
+def _forwarded_by_dashboard(request: Any) -> bool:
+    sent = request.headers.get(FORWARD_KEY_HEADER) if request is not None else None
+    if not sent:
+        return False
+    key = _forward_key(create=False)
+    import hmac
+    return bool(key) and hmac.compare_digest(sent.encode(), key.encode())
+
+
+def _relays_chats() -> bool:
+    """Whether this process is a standalone dashboard that relays its chats to
+    its gateway: Hermes started its session relay here (only with no session
+    authority of its own, dashboard.sessions "gateway")."""
+    if _gateway_runner() is not None:
+        return False
+    web_server = sys.modules.get("hermes_cli.web_server")
+    state = getattr(getattr(web_server, "app", None), "state", None)
+    return getattr(state, "session_relay", None) is not None
+
+
+def _chats_gateway_home() -> Path:
+    """The home whose gateway the request goes to: the one the dashboard
+    started with, whose socket the relay dials. Its ticket is for that home,
+    so the gateway's own process answers (a ticket for another profile would
+    send the request to that profile's plugin host, which holds no chats);
+    the profile the request names (?conduit_profile=) goes with it, and the
+    gateway's plugin scopes itself to that, as here."""
+    from hermes_constants import get_hermes_home
+    return Path(get_hermes_home())
+
+
+def _chats_gateway_ticket(home: Path) -> tuple:
+    """``(api origin, native-http ticket)`` for ``home``'s gateway, started as
+    the relay starts it when none runs; ``(None, reason)`` when it can't be
+    reached, or ``(None, None)`` when this process is the home's chat owner
+    after all (an attach-only host with no gateway: the relay keeps the chats
+    here too)."""
+    try:
+        from hermes_cli import web_server_session_relay as relay
+        from hermes_cli.gateway_client import _session_ticket
+        from hermes_cli.gateway_runtime import attachable, gateway_profile_home
+    except ImportError:  # a Hermes that moved them: said, never a guess
+        logger.warning("Conduit: this Hermes moved how a dashboard reaches its gateway", exc_info=True)
+        return None, "hermes_changed"
+    found = relay._resolve_gateway(home, CHATS_GATEWAY_SETTLE_S)
+    if not attachable(found):
+        if relay._local_owner(found):
+            return None, None
+        return None, f"{found.state}:{found.reason_code or 'not_ready'}"
+    ticket = _session_ticket(gateway_profile_home(home), found.endpoint, purpose="native-http")
+    return found.endpoint.api_origin, ticket
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+# The gateway is a loopback peer: never through the user's proxy.
+_chats_gateway_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+
+
+def _chats_gateway_call(url: str, method: str, body: bytes, headers: Dict[str, str]) -> tuple:
+    request = urllib.request.Request(url, data=body if body or method not in ("GET", "HEAD") else None,
+                                     method=method, headers=headers)
+    try:
+        with _chats_gateway_opener.open(request, timeout=CHATS_GATEWAY_TIMEOUT_S) as answer:
+            return answer.status, dict(answer.headers.items()), answer.read()
+    except urllib.error.HTTPError as answer:
+        with answer:
+            return answer.code, dict(answer.headers.items()), answer.read()
+
+
+def _gateway_unreachable(reason: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=503, headers={"Cache-Control": "no-store"},
+        content={"detail": f"This dashboard's chats run in its Hermes gateway, which couldn't be reached ({reason})"})
+
+
+async def _forward_to_chats_gateway(request: Request) -> Optional[Response]:
+    """The gateway's answer to a follows_chats request, or None when this
+    process answers it itself (it isn't a relaying dashboard, or it is the
+    home's chat owner after all)."""
+    if not _relays_chats():
+        return None
+    home = _chats_gateway_home()
+    # The request is Conduit's whichever process answers it ("Link status").
+    link_status._note_app_request(request)
+    body = await request.body()
+    if len(body) > CHATS_GATEWAY_MAX_BODY_BYTES:
+        return JSONResponse(status_code=413, content={"detail": "Request body is too large"},
+                            headers={"Cache-Control": "no-store"})
+    try:
+        origin, ticket = await asyncio.to_thread(_chats_gateway_ticket, home)
+    except Exception as exc:  # noqa: BLE001 — a refused ticket, a changed Hermes: said, not a 500
+        logger.warning("Conduit: couldn't get a ticket for this dashboard's gateway", exc_info=True)
+        return _gateway_unreachable(type(exc).__name__)
+    if origin is None:
+        return None if ticket is None else _gateway_unreachable(ticket)
+    headers = {name: request.headers[name] for name in _FORWARDED_HEADERS if name in request.headers}
+    headers.update({name: value for name, value in request.headers.items() if name.startswith("x-conduit-") and name != FORWARD_KEY_HEADER})
+    headers["x-hermes-gateway-ticket"] = ticket
+    key = await asyncio.to_thread(_forward_key, True)
+    if key:
+        headers[FORWARD_KEY_HEADER] = key
+    url = origin + request.url.path + (f"?{request.url.query}" if request.url.query else "")
+    try:
+        status, answer_headers, content = await asyncio.to_thread(
+            _chats_gateway_call, url, request.method, body, headers)
+    except Exception as exc:  # noqa: BLE001 — the gateway went away mid-request
+        logger.warning("Conduit: this dashboard's gateway didn't answer %s %s: %s",
+                       request.method, request.url.path, type(exc).__name__)
+        return _gateway_unreachable(type(exc).__name__)
+    kept = {name: value for name, value in answer_headers.items() if name.lower() in _ANSWER_HEADERS}
+    return Response(content=content, status_code=status, headers=kept)

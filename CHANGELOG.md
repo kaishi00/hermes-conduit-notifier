@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.243.6 (2026-12-08)
+
+### Fixes
+
+- On a dashboard that hands its chats to the Hermes gateway (the new default), Predictions, step summaries, the Watch, the Work panel's buttons and a call's summary into its chat now find the chat again, instead of saying it isn't open on the host.
+
 ## 0.243.5 (2026-12-08)
 
 ### Fixes
