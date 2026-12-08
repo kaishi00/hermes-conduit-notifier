@@ -112,3 +112,10 @@ def test_a_cancelled_run_reports_nothing():
     report_job = workflow.split("\n  report:\n", 1)[1]
     condition = next(line for line in report_job.splitlines() if line.strip().startswith("if:"))
     assert "!cancelled()" in condition and "always()" not in condition
+
+
+def test_a_non_main_dispatch_reports_nothing():
+    workflow = (ROOT / ".github" / "workflows" / "upstream-contract.yml").read_text()
+    report_job = workflow.split("\n  report:\n", 1)[1]
+    condition = next(line for line in report_job.splitlines() if line.strip().startswith("if:"))
+    assert "github.ref == 'refs/heads/main'" in condition
