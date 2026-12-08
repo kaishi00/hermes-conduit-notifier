@@ -820,6 +820,10 @@ test("a chat's reply offers Reply outside rooms and says up to 1000 characters, 
   const readyBody = { ...callBody, type: 'response.ready', call: undefined };
   const ready = notificationFor(validateEvent(readyBody), { show_previews: true }, { id: 'gw-1' }).payload;
   assert.equal(ready.aps.category, 'CHAT_REPLY');
+  assert.equal(ready.aps['content-available'], 1);
+  const sealed = notificationFor(validateEvent(encryptedEvent({ type: 'response.ready' })), {}, { id: 'gw-1' }).payload;
+  assert.equal(sealed.aps['content-available'], 1);
+  assert.equal(sealed.aps['mutable-content'], 1);
   const inRoom = notificationFor({ ...validateEvent(readyBody), room: { id: 'conduit-1' } }, { show_previews: true }, { id: 'gw-1' }).payload;
   assert.equal(inRoom.aps.category, undefined);
   const long = notificationFor(validateEvent({ ...readyBody, body: 'word '.repeat(400) }), { show_previews: true }, { id: 'gw-1' }).payload;

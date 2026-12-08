@@ -890,6 +890,14 @@ request whose deadline lapsed before it started is a 504 and uses no quota. The 
 formatting. A client must leave space for any framing it adds itself—for
 example, GPT-Live's 500-byte append limit applies to the whole appended text.
 
+A bounded request may also include a `voice_turn` object. Its `call_id` and
+`turn_id` are lowercase UUIDv4 strings. Its `revision` is an increasing positive
+integer up to 2^53 − 1. Include the optional `previous_revision` only when the
+client queued the preceding utterance's complete memory block in the same call.
+A provider declaring the `voice_turn` keyword receives this object and the session
+ID `conduit-voice:<call_id>`. Other providers keep the existing recall behavior.
+The Dashboard profile and memory-sharing settings still determine access.
+
 The short deadline starts before the executor/profile queue and includes
 provider initialization and waiting for its call lock. A timeout returns 504
 (the HTTP backstop allows 50 ms for delivery). It stops waiting, not the
