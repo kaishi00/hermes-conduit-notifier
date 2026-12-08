@@ -263,6 +263,15 @@ def test_the_dashboards_forward_acts_as_the_owner_not_as_a_ticket(monkeypatch, t
     assert core._native_ticket_home(_Request(grant, {core.FORWARD_KEY_HEADER: key + "x"})) == home
 
 
+def test_a_damaged_key_file_reads_as_no_key(monkeypatch, tmp_path):
+    path = tmp_path / "dashboard-forward.key"
+    path.write_bytes(b"\xff\xfe\x00")
+    monkeypatch.setattr(core, "_forward_key_path", lambda: path)
+    assert core._forward_key(create=False) is None
+    assert core._forward_key(create=True) is None
+    assert core._forwarded_by_dashboard(_Request({}, {core.FORWARD_KEY_HEADER: "x"})) is False
+
+
 def test_a_forward_key_alone_is_no_principal(monkeypatch, tmp_path):
     # Without Hermes' own same-user ticket the key changes nothing: no principal, no owner reach.
     monkeypatch.setattr(core, "_forward_key_path", lambda: tmp_path / "k")

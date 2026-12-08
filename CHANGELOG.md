@@ -13,11 +13,28 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.243.7 (2026-12-08)
+## 0.243.9 (2026-12-08)
 
 ### Fixes
 
 - On a dashboard that hands its chats to the Hermes gateway (the new default), Predictions, step summaries, the Watch, the Work panel's buttons and a call's summary into its chat now find the chat again, instead of saying it isn't open on the host.
+
+## 0.243.8 (2026-12-08)
+
+### Fixes
+
+- Voice call cards went missing from a long chat once Hermes compressed it, a Bot Chat most of all: the calls stayed saved, but under the id the chat had before. A chat now keeps the calls from before its compressions, and Resume Call on one of them saves to the same call.
+- Resume Call on a call from before a compression no longer loses its save when Hermes' chat store is busy at that moment: the save is asked for again.
+
+## 0.243.7 (2026-12-08)
+
+### Fixes
+
+- After a restart, work whose last long step finished just before it is offered again for the next step, dated by when that step ended.
+
+### New and improved
+
+- Artifacts and Saved show the size of a file on a profile's SSH machine and whether it is still there, checked on that machine once per page; Hide missing files now leaves out files deleted there.
 
 ## 0.243.6 (2026-12-08)
 
