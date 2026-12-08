@@ -309,6 +309,12 @@ async def _drive(port: int, run: Run, script: List[tuple]) -> None:
                 await task
 
 
+def _focus_profile(message: str) -> str:
+    """The profile a harness failure starts with (``launch chat timed out``,
+    ``second session.create failed``), so its diagnostics are printed last."""
+    return next((profile for profile in PROFILES if message.startswith(f"{profile} ")), "")
+
+
 def _tail(path: Path, chars: int) -> str:
     try:
         return path.read_text(errors="replace")[-chars:]
@@ -328,28 +334,33 @@ def _plugin_lines(path: Path, limit: int = 20) -> List[str]:
     return [line[-400:] for line in wanted[-limit:]]
 
 
-def _where_it_went(run: Run) -> str:
+def _where_it_went(run: Run, focus: str = "") -> str:
     """What a timed-out start needs to be read: the relayed gateway's log and
-    the bot's work book.
+    each bot's work book.
 
     A standalone dashboard now runs its chats in a gateway process of its own
     (``dashboard.sessions: gateway``, Hermes' default): the turn, the plugin's
-    watch and the authority's refusals are in that process's log, not the
-    dashboard's.
+    watch and the authority's refusals are in that process's ``gateway.log``,
+    which only the launch home has (secondary profiles are served by the same
+    process, their own logs under their homes). The profile that timed out is
+    printed last and the whole note kept under report.py's 3000-character
+    window, so the reader sees the one that failed.
     """
-    parts: List[str] = []
-    for profile in PROFILES:
+    profiles = [profile for profile in PROFILES if profile != focus] + [focus if focus in PROFILES else ""]
+    sections: List[str] = []
+    gateway = _tail(run.home / "logs" / "gateway.log", 1600)
+    for profile in profiles:
+        if not profile:
+            continue
         home = run.profile_home(profile)
-        gateway = _tail(home / "logs" / "gateway.log", 2500)
-        if gateway:
-            parts.append(f"{profile} gateway.log:\n{gateway}")
+        parts: List[str] = []
         for name in ("errors.log", "agent.log"):
-            lines = _plugin_lines(home / "logs" / name)
+            lines = _plugin_lines(home / "logs" / name, limit=12)
             if lines:
                 parts.append(f"{profile} {name} (plugin lines):\n" + "\n".join(lines))
         try:
             store = _work_store().Store(home)
-            events = store.ledger(limit=20)
+            events = store.ledger(limit=12)
             pending = store.outbox_pending()
             rows = store.list(limit=-1, include_closed=True)
             state = {"coordination": store.coordination(), "watch_at": store.get_meta("watch_at")}
@@ -370,7 +381,11 @@ def _where_it_went(run: Run) -> str:
         if pending:
             parts.append(f"{profile} work updates never sent:\n" + "\n".join(
                 f"{row.get('ref') or '-'} {row.get('kind')} {str(row.get('text') or '')[:160]}" for row in pending))
-    return "\n".join(parts)
+        sections.append("\n".join(parts))
+    if gateway:
+        # The one process log, ahead of the profiles' books (and inside the cap).
+        sections.insert(0, f"gateway.log:\n{gateway}")
+    return "\n".join(sections)[-2800:]
 
 
 def _run_dashboard(tmp: Path, isolation: str, script: List[tuple],
@@ -424,9 +439,10 @@ def _run_dashboard(tmp: Path, isolation: str, script: List[tuple],
         except Exception as error:
             # report.py keeps the last 3000 characters of the pytest failure detail,
             # so the dashboard's own tail comes first and what the relayed gateway
-            # and the plugin did comes last.
-            error.add_note(f"Dashboard log tail:\n{_tail(log_path, 1200)}")
-            error.add_note(f"Where the chats and the plugin went:\n{_where_it_went(run)}")
+            # and the plugin did comes last, with the profile that failed nearest it.
+            error.add_note(f"Dashboard log tail:\n{_tail(log_path, 900)}")
+            error.add_note(f"Where the chats and the plugin went:\n"
+                           f"{_where_it_went(run, _focus_profile(str(error)))}")
             raise
         finally:
             with contextlib.suppress(ProcessLookupError):

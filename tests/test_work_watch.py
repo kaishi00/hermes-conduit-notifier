@@ -762,3 +762,40 @@ def test_the_read_is_scoped_to_a_secondary_profiles_name(monkeypatch, home):
     with watch._profile_scope(home):
         pass
     assert calls == ["second", None]
+
+def test_the_model_call_sees_the_scope_the_read_enters(on, hermes, home, monkeypatch):
+    """The scope must be set inside the read's copied context: a var set
+    around ``context.run`` is invisible to it (the canary's unscoped read)."""
+    import contextvars
+
+    seen = {}
+    scoped = contextvars.ContextVar("watch_scope", default="none")
+
+    class Scope:
+        def __enter__(self):
+            self.token = scoped.set("bot")
+
+        def __exit__(self, *exc):
+            scoped.reset(self.token)
+            return False
+
+    class Llm:
+        def complete_structured(self, **kwargs):
+            seen["scope"] = scoped.get()
+            return type("Result", (), {"parsed": {"flag": False}, "usage": None})()
+
+    class Ctx:
+        llm = Llm()
+
+    monkeypatch.setattr(watch, "_profile_scope", lambda where: Scope())
+    monkeypatch.setattr(watch, "_ctx", Ctx())
+    monkeypatch.setattr(watch, "_tell", lambda *args: None)
+    monkeypatch.setattr(watch, "BATCH_S", 0.01)
+    two(on)
+    call("work_progress", {"found": "the v1 users API is gone"}, session_id=WORKER)
+    watch.noticed(home, "W1")
+    deadline = time.time() + 5
+    while "scope" not in seen and time.time() < deadline:
+        time.sleep(0.01)
+    watch.stop()
+    assert seen["scope"] == "bot"

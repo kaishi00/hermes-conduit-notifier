@@ -23,6 +23,7 @@ start costs a Bot Chat turn, so it's only for a reply the read flags.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any, Optional
 
 logger = logging.getLogger("hermes.plugins.conduit_push")
@@ -75,7 +76,7 @@ def page(ask: str, reply: str, linked: list[str]) -> str:
             + "\n".join(linked))
 
 
-def claims_start(ask: str, reply: str, linked: list[str]) -> Optional[bool]:
+def claims_start(home: Path, ask: str, reply: str, linked: list[str]) -> Optional[bool]:
     """Whether the reply says work started or was sent; None when it
     couldn't be read (no model access, a failure, an answer of no shape)."""
     llm = getattr(_ctx, "llm", None)
@@ -85,7 +86,7 @@ def claims_start(ask: str, reply: str, linked: list[str]) -> Optional[bool]:
     from .work_watch import _profile_scope
 
     try:
-        with _profile_scope():
+        with _profile_scope(home):
             result = llm.complete_structured(
                 instructions=INSTRUCTIONS, input=[{"type": "text", "text": page(ask, reply, linked)}],
                 json_schema=closed_schema(SCHEMA), task=TASK if _task else None, purpose="conduit reply check",

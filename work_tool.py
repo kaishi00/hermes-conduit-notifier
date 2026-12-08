@@ -4407,7 +4407,7 @@ def _check_claim(home: Path, coordinator: str, ask: str, reply: str, works: list
             live = work.status in ("starting", "running", "needs_you", "waiting")
             state = "running" if live else f"{work.status} {_ago(work.updated_at)}"
             lines.append(f"- {work.ref} “{_cut(work.title, 80)}”: {state}")
-        claims = work_claims.claims_start(ask, reply, lines)
+        claims = work_claims.claims_start(home, ask, reply, lines)
         logger.info("conduit_push: a Bot Chat reply linked %s from a turn with no work call; the reply check "
                     "read %s", ", ".join(work.ref for work in works),
                     {True: "a claimed start", False: "a pointer", None: "nothing"}[claims])
