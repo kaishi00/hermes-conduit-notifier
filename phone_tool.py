@@ -93,7 +93,7 @@ CALENDAR_SCHEMA: dict[str, Any] = {
         "each on the phone, by tap or by saying "
         "yes or no in a voice chat as their very next words after the reply that queued it, unless they let Hermes add "
         "without asking (updates, deletes and completions always ask), so "
-        "never say a change is done until pending shows it applied. pending: recent changes and how they went. Read results are as of the phone's last sync. "
+        "never say a change is done until pending shows it applied. pending: recent changes and how they went, or one change by change_id. A scheduled job passes receipt_only on its writes and checks its own change_id, so it never reads another chat's changes. Read results are as of the phone's last sync. "
         f"Before setting up a scheduled job or standing rule around the calendar, load "
         f"skill_view(\"conduit_push:{SKILL_NAME}\"). {CALENDAR_FIRST}"
     ),
@@ -148,6 +148,11 @@ CALENDAR_SCHEMA: dict[str, Any] = {
             "completed": {"type": "boolean", "description": "complete_reminder: false reopens it (default true)."},
             "reason": {"type": "string", "description": "Writes: why, in a few words, shown to the user on the "
                                                         "phone (\"You asked me to book the dentist\")."},
+            "receipt_only": {"type": "boolean", "description": "Writes: answer with this change's change_id and "
+                                                               "status alone, leaving earlier changes' outcomes "
+                                                               "unread. For a scheduled job."},
+            "change_id": {"type": "string", "description": "pending: only this change, by the change_id its write "
+                                                           "returned."},
             "device": {"type": "string", "description": "Which device, by id or name from overview. Leave out for "
                                                         "the one that synced last."},
         },
@@ -203,6 +208,11 @@ PHONE_SCHEMA: dict[str, Any] = {
                                                         "it, when what you'd do depends on it now and its age is "
                                                         "more than a few minutes. It wakes the phone, so not for "
                                                         "every check."},
+            "receipt_only": {"type": "boolean", "description": "Writes: answer with this change's change_id and "
+                                                               "status alone, leaving earlier changes' outcomes "
+                                                               "unread. For a scheduled job."},
+            "change_id": {"type": "string", "description": "pending: only this change, by the change_id its write "
+                                                           "returned."},
             "device": {"type": "string", "description": "Which device, by id or name. Leave out for the one that "
                                                         "synced last."},
         },
@@ -250,6 +260,11 @@ CONTACTS_SCHEMA: dict[str, Any] = {
                                                                    "label": {"type": "string"}}}},
             "birthday": {"type": "string", "description": "YYYY-MM-DD, or --MM-DD without a year."},
             "reason": {"type": "string", "description": "add, update, delete: one line the card shows, why."},
+            "receipt_only": {"type": "boolean", "description": "Writes: answer with this change's change_id and "
+                                                               "status alone, leaving earlier changes' outcomes "
+                                                               "unread. For a scheduled job."},
+            "change_id": {"type": "string", "description": "pending: only this change, by the change_id its write "
+                                                           "returned."},
             "device": {"type": "string", "description": "Which device, by id or name. Leave out for the one that "
                                                         "synced last."},
         },
@@ -289,6 +304,11 @@ PHOTOS_SCHEMA: dict[str, Any] = {
                   "description": "search: how many, at most (default 10)."},
             "photo_id": {"type": "string", "description": "send: the photo's id from search."},
             "reason": {"type": "string", "description": "send: one line the card shows, why you want it."},
+            "receipt_only": {"type": "boolean", "description": "Writes: answer with this change's change_id and "
+                                                               "status alone, leaving earlier changes' outcomes "
+                                                               "unread. For a scheduled job."},
+            "change_id": {"type": "string", "description": "pending: only this change, by the change_id its write "
+                                                           "returned."},
             "device": {"type": "string", "description": "Which device, by id or name. Leave out for the one that "
                                                         "synced last."},
         },
@@ -431,7 +451,7 @@ def handle_contacts(args: Any, *, session_id: Any = None, is_child: Callable[[An
         if args.get("action") == "pending":
             # How the changes asked for went, here too: conduit_phone may not
             # be offered when only contacts are shared.
-            return _answer(**_pending(_store()))
+            return _answer(**_pending(_store(), args))
         return _answer(**_contacts(args))
     except PhoneError as error:
         return _answer(ok=False, error=error.code, note=_error_note(error))
@@ -485,7 +505,7 @@ def _calendar(args: dict[str, Any], session_id: Any, profile: str,
     if action == "overview":
         return _overview(store)
     if action == "pending":
-        return _pending(store)
+        return _pending(store, args)
     if action in WRITE_ACTIONS:
         return _write(store, action, args, session_id, profile)
     if action not in READ_ACTIONS:
@@ -609,11 +629,14 @@ _AUTO_TITLES = {"add_event": "Hermes is adding an event", "add_reminder": "Herme
                 "run_shortcut": "Hermes is running a shortcut"}
 
 
-def _queued(store: PhoneStore, change: dict[str, Any], profile: str) -> tuple[str, str, list[dict[str, Any]]]:
+def _queued(store: PhoneStore, change: dict[str, Any], profile: str,
+            args: dict[str, Any]) -> tuple[str, str, list[dict[str, Any]]]:
     """Nudges the phone about a queued change: (status, note, outcomes the
-    agent hasn't seen yet)."""
+    agent hasn't seen yet). None of those for a ``receipt_only`` write: a
+    scheduled job gets its own change's receipt, and what other chats asked
+    for stays unread for them (notifier issue 1367)."""
     # Only once the change is queued, so a refused write leaves them for later.
-    earlier = store.unreported_outcomes()
+    earlier = [] if args.get("receipt_only") is True else store.unreported_outcomes()
     nudge(change, profile)
     if change["auto"]:
         return "queued", ("Will apply on the phone's next wake (the user lets Hermes add without asking); the phone "
@@ -708,7 +731,7 @@ def _write(store: PhoneStore, kind: str, args: dict[str, Any], session_id: Any, 
     change = store.add_change(kind, fields, target or None, reason=args.get("reason"),
                               session_title=session_titles.title(session) if session else None,
                               device=device["id"])
-    status, note, earlier = _queued(store, change, profile)
+    status, note, earlier = _queued(store, change, profile, args)
     if kind not in ("add_event", "add_reminder"):
         note += " Updates, deletes and completions always need the user's approval."
     if change["shared_calendar"]:
@@ -755,7 +778,7 @@ def _phone(args: dict[str, Any], store: PhoneStore | None = None, exact: bool = 
         return {"ok": False, "error": "invalid", "note": f"action is one of {', '.join(PHONE_ACTIONS)}."}
     store = store or _store()
     if action == "pending":
-        return _pending(store)
+        return _pending(store, args)
     if action in ALARM_CHANGE_KINDS:
         return _alarm_write(store, action, args, session_id, profile)
     if action == "alarms":
@@ -952,8 +975,17 @@ def _refresh(store: PhoneStore, device: Any, exact: bool, profile: str,
                          "This is the latest it sent.")
 
 
-def _pending(store: PhoneStore) -> dict[str, Any]:
-    changes = store.changes(20)
+def _pending(store: PhoneStore, args: dict[str, Any]) -> dict[str, Any]:
+    change_id = args.get("change_id")
+    if change_id is not None and change_id != "":
+        # One change, by the id its write returned: the others stay unread.
+        changes = store.changes(1, change_id=change_id)
+        if not changes:
+            return {"ok": False, "error": "not_found",
+                    "note": "No change has that change_id here. It's the change_id a write returned; leave it out "
+                            "to list the recent changes."}
+    else:
+        changes = store.changes(20)
     return {"ok": True, "changes": changes,
             "note": "waiting: the phone hasn't answered yet (offered_to_phone says whether it was sent to the phone, "
                     "offered_at when first, not that it arrived: only one of the outcomes below means the phone "
@@ -982,7 +1014,8 @@ def _alarm_write(store: PhoneStore, kind: str, args: dict[str, Any], session_id:
     # Another kind's fields, or another tool's (a title for the label), mean
     # the model mixed them up: say so, don't drop them. Empty values are a
     # model filling every parameter, not a field.
-    allowed = {*keys, "action", "device", "reason"} | ({"alarm_id"} if kind == "cancel_alarm" else set())
+    allowed = {*keys, "action", "device", "reason", "receipt_only"} | (
+        {"alarm_id"} if kind == "cancel_alarm" else set())
     stray = sorted(key for key, value in args.items() if key not in allowed and value not in (None, "", [], {}))
     if stray:
         return {"ok": False, "error": "invalid", "note": f"{kind} doesn't take {', '.join(stray)}."}
@@ -996,7 +1029,7 @@ def _alarm_write(store: PhoneStore, kind: str, args: dict[str, Any], session_id:
     change = store.add_change(kind, fields, target, reason=args.get("reason"),
                               session_title=session_titles.title(session) if session else None,
                               device=device["id"])
-    status, note, earlier = _queued(store, change, profile)
+    status, note, earlier = _queued(store, change, profile, args)
     if kind == "set_timer":
         note += " The timer starts when the phone applies it, not now."
     elif kind == "cancel_alarm":
@@ -1023,7 +1056,7 @@ def _shortcuts(store: PhoneStore, args: dict[str, Any], exact: bool) -> dict[str
 
 
 def _shortcut_write(store: PhoneStore, args: dict[str, Any], session_id: Any, profile: str) -> dict[str, Any]:
-    allowed = {"action", "device", "reason", "shortcut", "input"}
+    allowed = {"action", "device", "reason", "shortcut", "input", "receipt_only"}
     stray = sorted(key for key, value in args.items() if key not in allowed and value not in (None, "", [], {}))
     if stray:
         return {"ok": False, "error": "invalid", "note": f"run_shortcut doesn't take {', '.join(stray)}."}
@@ -1037,7 +1070,7 @@ def _shortcut_write(store: PhoneStore, args: dict[str, Any], session_id: Any, pr
     change = store.add_change("run_shortcut", fields, None, reason=args.get("reason"),
                               session_title=session_titles.title(session) if session else None,
                               device=device["id"])
-    status, note, earlier = _queued(store, change, profile)
+    status, note, earlier = _queued(store, change, profile, args)
     if change["auto"]:
         status, note = "queued", ("Sent to the phone: it runs as soon as the user opens Conduit (they let Hermes run "
                                   "Shortcuts without asking; a notification asks them to open it). Don't say it ran "
@@ -1063,7 +1096,8 @@ _CONTACT_ARGS = ("given_name", "family_name", "nickname", "organization", "relat
 def _contact_write(store: PhoneStore, args: dict[str, Any], session_id: Any, profile: str) -> dict[str, Any]:
     action = args["action"]
     kind = CONTACT_WRITE_ACTIONS[action]
-    allowed = {"action", "device", "reason", "contact_id", *(_CONTACT_ARGS if action != "delete" else ())}
+    allowed = {"action", "device", "reason", "contact_id", "receipt_only",
+               *(_CONTACT_ARGS if action != "delete" else ())}
     stray = sorted(key for key, value in args.items() if key not in allowed and value not in (None, "", [], {}))
     if stray:
         return {"ok": False, "error": "invalid", "note": f"{action} doesn't take {', '.join(stray)}."}
@@ -1079,7 +1113,7 @@ def _contact_write(store: PhoneStore, args: dict[str, Any], session_id: Any, pro
     session = session_id.strip() if isinstance(session_id, str) else ""
     change = store.add_change(kind, fields, target, reason=args.get("reason"),
                               session_title=session_titles.title(session) if session else None, device=device["id"])
-    status, note, earlier = _queued(store, change, profile)
+    status, note, earlier = _queued(store, change, profile, args)
     answer: dict[str, Any] = {"ok": True, "change_id": change["id"], "status": status, "device": change["device_name"],
                               "summary": change["summary"], "expires_at": change["expires_at"], "note": note}
     if earlier:
@@ -1114,7 +1148,8 @@ def _contacts(args: dict[str, Any], store: PhoneStore | None = None, exact: bool
 
 
 MAX_PHOTO_QUERY_CHARS = 100
-_PHOTO_ARGS = {"search": {"query", "from", "to", "favorites", "n"}, "send": {"photo_id", "reason"}, "pending": set()}
+_PHOTO_ARGS = {"search": {"query", "from", "to", "favorites", "n"}, "send": {"photo_id", "reason", "receipt_only"},
+               "pending": {"change_id"}}
 
 
 def _photos(args: dict[str, Any], store: PhoneStore | None = None, *, session_id: Any = None,
@@ -1128,7 +1163,7 @@ def _photos(args: dict[str, Any], store: PhoneStore | None = None, *, session_id
         return {"ok": False, "error": "invalid", "note": f"{action} doesn't take {', '.join(stray)}."}
     store = store or _store()
     if action == "pending":
-        answer = _pending(store)
+        answer = _pending(store, args)
         if answer["changes"]:
             answer["note"] += (" A sent photo's result is its path here: look with vision_analyze, or show it with "
                                f"MEDIA:<path>. Sent photos are kept {PHOTO_KEPT_S // 86400} days.")
@@ -1195,7 +1230,7 @@ def _photo_send(store: PhoneStore, args: dict[str, Any], session_id: Any, profil
     session = session_id.strip() if isinstance(session_id, str) else ""
     change = store.add_change("send_photo", {}, {"photo_id": photo_id}, reason=args.get("reason"),
                               session_title=session_titles.title(session) if session else None, device=device["id"])
-    status, _, earlier = _queued(store, change, profile)
+    status, _, earlier = _queued(store, change, profile, args)
     # Only its card: the user sees the picture there before it goes, so a
     # spoken yes doesn't send it.
     note = ("Sent to the phone: the user sees the picture on a card there and decides (only by tapping it, not by "

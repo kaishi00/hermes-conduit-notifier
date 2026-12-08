@@ -13,6 +13,17 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.244.0 (2026-12-08)
+
+### Security
+
+- Voice sockets to xAI, your speech server and the Watch audio relay no longer follow a redirect to another server, which on Hermes' websockets version would have carried the key along.
+- A socket that hasn't signed in to the dashboard no longer counts as Conduit being seen and no longer sets up the plugin's model and tool hooks.
+
+### New and improved
+
+- A scheduled job can add to your calendar, reminders, alarms, contacts or photos asks with `receipt_only` and get only its own change's id and status, and check that one change with `pending` and its `change_id`, leaving other chats' results unread for them.
+
 ## 0.243.5 (2026-12-08)
 
 ### Fixes

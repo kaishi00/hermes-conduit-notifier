@@ -4462,7 +4462,10 @@ whether notes and attendees are included (off by default).
   `delete_reminder` (Conduit builds before it leave that one waiting until
   it expires; deletes and completions carry the item's title and time so
   the phone's card names it);
-  `pending` for how changes went) and `conduit_phone` (`status`), with the
+  `pending` for how changes went, or with `change_id` for one change
+  alone; a write with `receipt_only` answers with its own change id and
+  status and leaves earlier changes' outcomes unread, for a scheduled job,
+  plugin 0.244+) and `conduit_phone` (`status`), with the
   skill `conduit_push:using-calendar`. Each shows only once a phone shares
   what it reads; subagents can't use them. Reads say how fresh the copy is
   ("as of" the last sync). What they return goes to your agent's model like

@@ -137,6 +137,13 @@ when they want it gone.
   result says so. Mention it when you tell the user.
 - With "add only" sharing you can add events but can't read the calendar:
   say so if they ask what's on it.
+- A write's result may carry `earlier_changes`: how changes asked for
+  before went, shown once. In a chat with the user, tell them. A scheduled
+  job that only adds its own things passes `receipt_only: true` on the
+  write, so it gets its own `change_id` and status and leaves those for
+  the chat that asked, and checks its change with `pending` and that
+  `change_id` rather than the whole list. The same goes for
+  `conduit_phone`, `conduit_contacts` and `conduit_photos`.
 
 In a live voice call the phone adds things itself and reads changes
 waiting for the user out loud, so the same rules hold: ask, then let them
