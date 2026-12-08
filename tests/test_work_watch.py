@@ -664,3 +664,53 @@ def test_a_work_update_waits_for_the_watchs_read_so_its_flag_goes_with_it(on, he
     work._send_wake(on.home, BOT_CHAT)
     assert len(on.outbox_rows("", "wake")) == 2
     batched()
+
+def test_lines_nothing_asked_about_are_read_by_the_update_that_carries_them(on, hermes, home, told, monkeypatch):
+    """A lost turn-end notice (an error in the hook) or a plugin reload leaves
+    a report in the ledger with nothing reading it: the work update asks for
+    the read before it goes, and the flag rides that update."""
+    two(on)
+    # The lines are in the ledger but no notice asked for a read.
+    on.event_add("W1", "ended", "worker", "the sync test fails")
+    on.event_add("W2", "found", "worker", "the v1 users API is gone")
+    asked = []
+    monkeypatch.setattr(watch, "noticed", lambda where, ref, words=False: asked.append((ref, words)))
+    assert watch.catch_up(home) is False  # the notice, not a read, is what ran
+    assert asked == [("", False)]
+    # Read them: the cursor moves past, and nothing is left to ask for.
+    last = on.ledger(limit=1)[-1]["id"]
+    on.set_meta(watch._CURSOR, str(last))
+    asked.clear()
+    assert watch.catch_up(home) is False and asked == []
+
+
+def test_a_work_update_asks_for_the_read_of_lines_nothing_has_read(on, hermes, home, told, monkeypatch):
+    """The update a report goes out as catches up for it (a lost notice, a
+    reload), so the watch's read is on its way before the update is sent."""
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    monkeypatch.setattr(work, "_coordinator_busy", lambda home, chat: False)
+    monkeypatch.setattr(watch, "reading", lambda home: False)
+    asked = []
+    monkeypatch.setattr(watch, "catch_up", lambda where: asked.append(where))
+    start()
+    work._queue_wake(on.home, BOT_CHAT, "- W1 “Login bug” finished. In short: the sync test fails")
+    work._send_wake(on.home, BOT_CHAT)
+    assert asked == [home]
+    sent, = on.outbox_rows("", "wake")
+    assert "the sync test fails" in sent["text"]
+
+
+def test_a_plugin_load_catches_up_from_the_ledger(on, hermes, monkeypatch):
+    """A reload starts with no pending read: registering the plugin asks for
+    whatever the last copy had not read, so the report isn't lost."""
+    import types
+
+    monkeypatch.setattr(work, "_pinned_home", work._pinned_home)
+    monkeypatch.setattr(work, "_is_child", work._is_child)
+    monkeypatch.setattr(watch, "_ctx", watch._ctx)
+    monkeypatch.setattr(watch, "_tell", watch._tell)
+    seen = []
+    monkeypatch.setattr(watch, "catch_up", lambda where: seen.append(where))
+    ctx = types.SimpleNamespace(register_tool=lambda **tool: None)
+    work.register(ctx, is_child=lambda session_id: False)
+    assert seen == [work._pinned_home] and work._pinned_home is not None

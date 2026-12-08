@@ -751,6 +751,11 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool]) -> None:
     work_watch.register(ctx, tell=_watch_tell, ago=_ago, watched=_watched)
     work_claims.register(ctx)
     start_recovery(_pinned_home)
+    if _pinned_home is not None:
+        # A reload starts with no pending read: anything the last copy hadn't
+        # read is read now, so a report doesn't wait for the next one
+        # (work_watch.catch_up).
+        work_watch.catch_up(_pinned_home)
 
 
 # Each profile's loaded copy of this module, by its home, kept outside any
@@ -7267,6 +7272,11 @@ def _send_wake(home: Path, coordinator: str) -> None:
         items = _wake_items.pop(key, [])
     if not lines:
         return
+    # The report this update carries may be ahead of the watch's read (a lost
+    # turn-end notice, a plugin reload): ask for the read first, then hold for
+    # it below, so its flag rides this update instead of a turn after
+    # (work_watch.catch_up).
+    work_watch.catch_up(home)
     now = time.monotonic()
     holding = now - (held_since or now) < WAKE_BUSY_MAX_S
     if holding and _coordinator_busy(home, coordinator):

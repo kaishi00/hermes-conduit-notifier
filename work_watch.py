@@ -168,6 +168,30 @@ def _start_timer(home: Path, state: dict, delay: float = BATCH_S) -> None:
     timer.start()
 
 
+def catch_up(home: Path) -> bool:
+    """Asks for a read of lines nothing has read yet, and says whether one is
+    now waiting or running.
+
+    A plugin reload forgets a pending read, and a turn-end notice can be lost
+    with an error: either leaves a report unread until the next one arrives.
+    The work update a report goes out as asks for the read before it is sent
+    (work_tool's ``_send_wake`` holds for it), so its flag rides that update;
+    a plugin load asks too, so a reload picks up where the last copy left off."""
+    home = Path(home)
+    try:
+        store = work_store.Store(home)
+        if work_coord.mode(store) == "off":
+            return False
+        cursor = int(store.get_meta(_CURSOR) or 0)
+        unread = store.ledger(after_id=cursor, since=time.time() - NEW_AGE_S, kinds=KINDS, limit=1, oldest=True)
+    except Exception:  # noqa: BLE001 — the next report asks again
+        logger.debug("conduit_push: couldn't look for work the watch hasn't read", exc_info=True)
+        return False
+    if unread:
+        noticed(home, "")
+    return reading(home)
+
+
 def _run(home: Path) -> None:
     with _lock:
         state = _pending.get(str(home))
