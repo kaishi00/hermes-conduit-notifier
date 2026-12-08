@@ -222,6 +222,19 @@ def test_a_large_declared_body_is_refused_before_it_is_read(relaying, monkeypatc
     assert relaying.calls == []
 
 
+def test_a_sender_gone_mid_body_is_a_400_and_nothing_goes(relaying, monkeypatch):
+    from starlette.requests import ClientDisconnect, Request as StarletteRequest
+
+    async def gone(self):
+        raise ClientDisconnect()
+        yield b""  # pragma: no cover — makes this an async generator
+
+    monkeypatch.setattr(StarletteRequest, "stream", gone)
+    answer = _client().post(f"{BASE}/side-question", json={"session_id": "s1", "question": "why?"})
+    assert answer.status_code == 400
+    assert relaying.calls == []
+
+
 def test_two_dashboards_making_the_key_at_once_keep_one(monkeypatch, tmp_path):
     path = tmp_path / "plugin-data" / "dashboard-forward.key"
     monkeypatch.setattr(core, "_forward_key_path", lambda: path)
