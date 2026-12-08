@@ -202,7 +202,8 @@ def _run(home: Path) -> None:
         context = state["context"]
     retry = None
     try:
-        context.run(check, home, words)
+        with _profile_scope(home):
+            context.run(check, home, words)
         with _lock:
             state["fails"] = 0
     except Exception as error:  # noqa: BLE001 — the board still has every line
@@ -223,26 +224,41 @@ def _run(home: Path) -> None:
 
 
 def _ask(instructions: str, text: str) -> tuple[Any, int]:
-    """One read by the watch's helper model, as this profile."""
+    """One read by the watch's helper model, under the bot's own profile
+    (``_run`` scopes the whole read to its home)."""
     llm = getattr(_ctx, "llm", None)
     if llm is None:
         raise RuntimeError("this Hermes gives plugins no model access")
     from .pulse import closed_schema  # a failure's text is logged by _run
-    with _profile_scope():
-        result = llm.complete_structured(
-            instructions=instructions, input=[{"type": "text", "text": text}], json_schema=closed_schema(SCHEMA),
-            task=TASK if _task else None, purpose="conduit work watch", timeout=CALL_TIMEOUT_S,
-            max_tokens=MAX_TOKENS)
+    result = llm.complete_structured(
+        instructions=instructions, input=[{"type": "text", "text": text}], json_schema=closed_schema(SCHEMA),
+        task=TASK if _task else None, purpose="conduit work watch", timeout=CALL_TIMEOUT_S,
+        max_tokens=MAX_TOKENS)
     usage = getattr(result, "usage", None)
     return getattr(result, "parsed", None), int(getattr(usage, "total_tokens", 0) or 0)
 
 
-def _profile_scope() -> Any:
+def _profile_scope(home: Path) -> Any:
+    """The bot's own home, config and secrets for a read.
+
+    A gateway can serve several profiles: an unscoped model call there is
+    answered as the process's launch profile, so a second bot's watch read
+    would use the launch model (its words came back in the canary,
+    notifier#1375). The launch home, named or custom, keeps the process's own
+    scope. A Hermes before per-profile scopes reads unscoped, as it did."""
     try:
-        from .pulse import _own_profile_scope
-    except Exception:  # noqa: BLE001 — read unscoped, as a single-profile host does
-        return nullcontext()
-    return _own_profile_scope()
+        from hermes_cli.web_server_profiles import _config_profile_scope
+    except ImportError as exc:
+        if exc.name not in ("hermes_cli", "hermes_cli.web_server_profiles"):
+            raise
+        try:
+            from .pulse import _own_profile_scope
+        except Exception:  # noqa: BLE001 — read unscoped, as a single-profile host does
+            return nullcontext()
+        return _own_profile_scope()
+    from . import work_broker
+    profile = work_broker.profile_of(Path(home))
+    return _config_profile_scope(None if profile == "default" else profile)
 
 
 def check(home: Path, words: Any = (), ask: Optional[Callable[[str, str], tuple[Any, int]]] = None) -> Optional[dict]:

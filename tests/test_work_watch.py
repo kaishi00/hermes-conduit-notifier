@@ -714,3 +714,54 @@ def test_a_plugin_load_catches_up_from_the_ledger(on, hermes, monkeypatch):
     ctx = types.SimpleNamespace(register_tool=lambda **tool: None)
     work.register(ctx, is_child=lambda session_id: False)
     assert seen == [work._pinned_home] and work._pinned_home is not None
+
+def test_a_read_runs_inside_the_scope_of_the_home_it_reads(monkeypatch, home):
+    """A gateway serving several profiles answers an unscoped model call as its
+    launch profile: the read runs under the home it reads for."""
+    entered = []
+
+    class Scope:
+        def __init__(self, where):
+            self.where = where
+
+        def __enter__(self):
+            entered.append(self.where)
+
+        def __exit__(self, *exc):
+            return False
+
+    class Ctx:
+        llm = object()
+
+    monkeypatch.setattr(watch, "_profile_scope", lambda where: Scope(where))
+    monkeypatch.setattr(watch, "_ctx", Ctx())
+    monkeypatch.setattr(watch, "_tell", lambda *args: None)
+    monkeypatch.setattr(watch, "BATCH_S", 0.01)
+    monkeypatch.setattr(watch, "check", lambda where, words=(): None)
+    watch.noticed(home, "W1")
+    deadline = time.time() + 5
+    while not entered and time.time() < deadline:
+        time.sleep(0.01)
+    watch.stop()
+    assert entered == [home]
+
+
+def test_the_read_is_scoped_to_a_secondary_profiles_name(monkeypatch, home):
+    """The bot's home names its profile; the launch home keeps the process's
+    own scope (a custom HERMES_HOME included)."""
+    import sys
+    import types
+    from contextlib import nullcontext
+
+    calls = []
+    profiles = types.ModuleType("hermes_cli.web_server_profiles")
+    profiles._config_profile_scope = lambda profile, **_: (calls.append(profile), nullcontext())[1]
+    monkeypatch.setitem(sys.modules, "hermes_cli", types.ModuleType("hermes_cli"))
+    monkeypatch.setitem(sys.modules, "hermes_cli.web_server_profiles", profiles)
+    monkeypatch.setattr(work.work_broker, "profile_of",
+                        lambda where: "second" if "second" in str(where) else "default")
+    with watch._profile_scope(home / "profiles" / "second"):
+        pass
+    with watch._profile_scope(home):
+        pass
+    assert calls == ["second", None]
