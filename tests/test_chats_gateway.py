@@ -162,6 +162,21 @@ def test_a_ticket_that_fails_is_a_503_not_a_500(relaying, monkeypatch):
     assert "PermissionError" in answer.json()["detail"]
 
 
+def test_an_answer_past_the_cap_is_a_502(relaying, monkeypatch):
+    monkeypatch.setattr(core, "CHATS_GATEWAY_MAX_ANSWER_BYTES", 4)
+
+    class Answer:
+        def read(self, n):
+            return b"0123456789"[:n]
+
+    def too_much(url, method, body, headers):
+        return 200, {}, core._capped_answer(Answer())
+
+    monkeypatch.setattr(core, "_chats_gateway_call", too_much)
+    answer = _client().post(f"{BASE}/turn-surface", json={"session_id": "s1", "text_sha256": "a" * 64})
+    assert answer.status_code == 502
+
+
 def test_a_gateway_gone_mid_request_is_a_503(relaying, monkeypatch):
     def gone(*args):
         raise ConnectionResetError()
@@ -189,11 +204,8 @@ def test_a_large_body_is_refused_before_it_goes(relaying, monkeypatch):
 
 def test_a_large_chunked_body_is_refused_without_reading_it_all(relaying, monkeypatch):
     monkeypatch.setattr(core, "CHATS_GATEWAY_MAX_BODY_BYTES", 10)
-    sent = []
-
     def chunks():
         for _ in range(100):
-            sent.append(1)
             yield b"x" * 8
 
     answer = _client().post(f"{BASE}/side-question", content=chunks(),
@@ -206,7 +218,7 @@ def test_a_large_declared_body_is_refused_before_it_is_read(relaying, monkeypatc
     monkeypatch.setattr(core, "CHATS_GATEWAY_MAX_BODY_BYTES", 10)
     answer = _client().post(f"{BASE}/side-question", content=b"{}",
                             headers={"Content-Type": "application/json", "Content-Length": "999"})
-    assert answer.status_code in (400, 413)
+    assert answer.status_code == 413
     assert relaying.calls == []
 
 

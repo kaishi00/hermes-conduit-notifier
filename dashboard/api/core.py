@@ -699,6 +699,11 @@ CHATS_GATEWAY_TIMEOUT_S = 130.0
 CHATS_GATEWAY_SETTLE_S = 20.0
 # Every marked route takes a small body; nothing larger is forwarded.
 CHATS_GATEWAY_MAX_BODY_BYTES = 1024 * 1024
+# The answers are the plugin's own routes' (a Work panel list is the largest).
+CHATS_GATEWAY_MAX_ANSWER_BYTES = 8 * 1024 * 1024
+# Its own threads: a forward can wait out CHATS_GATEWAY_TIMEOUT_S on a stalled
+# gateway, which mustn't crowd the default pool other to_thread callers share.
+_chats_gateway_executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="conduit-chats-gateway")
 _FORWARDED_HEADERS = ("content-type", "accept", "user-agent")
 _ANSWER_HEADERS = ("content-type", "cache-control", "retry-after")
 
@@ -823,10 +828,21 @@ def _chats_gateway_call(url: str, method: str, body: bytes, headers: Dict[str, s
                                      method=method, headers=headers)
     try:
         with _chats_gateway_opener.open(request, timeout=CHATS_GATEWAY_TIMEOUT_S) as answer:
-            return answer.status, dict(answer.headers.items()), answer.read()
+            return answer.status, dict(answer.headers.items()), _capped_answer(answer)
     except urllib.error.HTTPError as answer:
         with answer:
-            return answer.code, dict(answer.headers.items()), answer.read()
+            return answer.code, dict(answer.headers.items()), _capped_answer(answer)
+
+
+class AnswerTooLarge(Exception):
+    pass
+
+
+def _capped_answer(answer: Any) -> bytes:
+    content = answer.read(CHATS_GATEWAY_MAX_ANSWER_BYTES + 1)
+    if len(content) > CHATS_GATEWAY_MAX_ANSWER_BYTES:
+        raise AnswerTooLarge()
+    return content
 
 
 def _gateway_unreachable(reason: str) -> JSONResponse:
@@ -841,11 +857,15 @@ async def _forward_to_chats_gateway(request: Request) -> Optional[Response]:
     home's chat owner after all)."""
     if not _relays_chats():
         return None
+    loop = asyncio.get_running_loop()
+
+    def off_loop(fn, *args):
+        return loop.run_in_executor(_chats_gateway_executor, fn, *args)
     home = _chats_gateway_home()
     # The request is Conduit's whichever process answers it ("Link status").
     link_status._note_app_request(request)
     try:
-        origin, ticket = await asyncio.to_thread(_chats_gateway_ticket, home)
+        origin, ticket = await off_loop(_chats_gateway_ticket, home)
     except Exception as exc:  # noqa: BLE001 — a refused ticket, a changed Hermes: said, not a 500
         logger.warning("Conduit: couldn't get a ticket for this dashboard's gateway", exc_info=True)
         return _gateway_unreachable(type(exc).__name__)
@@ -871,13 +891,18 @@ async def _forward_to_chats_gateway(request: Request) -> Optional[Response]:
     headers = {name: request.headers[name] for name in _FORWARDED_HEADERS if name in request.headers}
     headers.update({name: value for name, value in request.headers.items() if name.startswith("x-conduit-") and name != FORWARD_KEY_HEADER})
     headers["x-hermes-gateway-ticket"] = ticket
-    key = await asyncio.to_thread(_forward_key, True)
+    key = await off_loop(_forward_key, True)
     if key:
         headers[FORWARD_KEY_HEADER] = key
     url = origin + request.url.path + (f"?{request.url.query}" if request.url.query else "")
     try:
-        status, answer_headers, content = await asyncio.to_thread(
+        status, answer_headers, content = await off_loop(
             _chats_gateway_call, url, request.method, body, headers)
+    except AnswerTooLarge:
+        logger.warning("Conduit: this dashboard's gateway answered %s %s with more than %d bytes",
+                       request.method, request.url.path, CHATS_GATEWAY_MAX_ANSWER_BYTES)
+        return JSONResponse(status_code=502, headers={"Cache-Control": "no-store"},
+                            content={"detail": "This dashboard's gateway answered with too much"})
     except Exception as exc:  # noqa: BLE001 — the gateway went away mid-request
         logger.warning("Conduit: this dashboard's gateway didn't answer %s %s: %s",
                        request.method, request.url.path, type(exc).__name__)
