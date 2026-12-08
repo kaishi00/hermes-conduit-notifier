@@ -2058,6 +2058,28 @@ def test_an_unnamed_save_with_no_turns_hands_nothing_again(client, hermes, hande
     assert [t["content"] for t in _stored_row_recap(store)["turns"]] == [text for _, text in first]
 
 
+def test_an_unnamed_save_with_a_bad_side_chat_recaps_nothing(client, hermes, handed):
+    store = chat(hermes)
+    row = _standalone_row(client)
+    first = [("user", "Book it"), ("assistant", "Booked.")]
+    save(client, session_id=row, call_id="call-2", chat_id="chat-1", side_chat_id="side-2",
+         turns=turns(*first))
+    handed.clear()
+    # A malformed side chat still stores the row's turns but recaps nothing.
+    save(client, session_id=row, call_id="call-2", side_chat_id="not a chat id!",
+         turns=turns(("user", "Make it nine"), ("assistant", "Nine it is."), start=2))
+    assert handed == []
+    record = _stored_row_recap(store)
+    assert [t["content"] for t in record["turns"]] == [text for _, text in first]
+    assert record["handed"] == 2
+    # A later usable save restarts it from there; the malformed run stays in the row.
+    later = [("user", "five"), ("assistant", "six")]
+    save(client, session_id=row, call_id="call-2", chat_id="chat-1", side_chat_id="side-3",
+         turns=turns(*later, start=4))
+    assert handed == [("chat-1", later, "side-3")]
+    assert _stored_row_recap(store)["first"] == 4
+
+
 def test_a_resumed_chat_call_names_its_new_side_chat(client, hermes, handed):
     chat(hermes)
     said = [("user", "The call before")]
