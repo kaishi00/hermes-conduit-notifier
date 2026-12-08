@@ -13,11 +13,17 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.242.3 (2026-12-07)
+## 0.242.4 (2026-12-07)
 
 ### Fixes
 
 - Pulse now reads a chat sooner when you say a date in May, like "the dentist May 12" or "wrap up on May 30": it was the only month that waited the full twenty minutes for its Remind me or Add to calendar card.
+
+## 0.242.1 (2026-12-07)
+
+### Fixes
+
+- Artifacts of a profile whose files are on its SSH machine, or inside a sandbox, are no longer all reported missing: the list and Saved ask the host where that profile keeps its files, so a real file stays listed, keeps its thumbnail and editor, and opens, and `missing=hide` no longer empties the screen. A file on an SSH machine shows no size, since the host that runs the dashboard isn't where it is.
 
 ## 0.242.0 (2026-12-07)
 
