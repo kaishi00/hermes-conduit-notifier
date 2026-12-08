@@ -164,7 +164,9 @@ def _running_turns(pid: int, homes: List[Path], start_time: Optional[float] = No
     return running
 
 
-def _self_restart_refusal() -> Optional[Tuple[int, str]]:
+def _self_restart_refusal(update: bool = False) -> Optional[Tuple[int, str]]:
+    """Why this dashboard can't restart itself, or None. update: the words for an update,
+    which skips the gateway's restart too where the dashboard can't re-exec (issue 1397)."""
     if os.environ.get("HERMES_PLUGIN_HOST_PROCESS") == "1":
         return 501, "This plugin runs in a Hermes plugin host; restart Hermes to finish the update"
     try:
@@ -175,6 +177,8 @@ def _self_restart_refusal() -> Optional[Tuple[int, str]]:
     if desktop:
         return 501, "This dashboard belongs to Hermes Desktop; restart Hermes Desktop to finish the update"
     if not getattr(sys, "orig_argv", None):
+        if update:
+            return 501, "Restart the Hermes gateway and dashboard on this host to finish the update"
         return 501, "Restart the Hermes dashboard on this host to finish the update"
     return None
 
@@ -1029,7 +1033,9 @@ def _run_self_update(job: Dict[str, Any], path: Path, pull: Callable[[], Dict[st
             # Out of "downloading" on disk first (issue 1103) and without version yet (#1110)
             # while profiles are pointed. A plugin host or Desktop backend skips both restarts
             # and ends restart_needed so Conduit can follow the pull and show the restart ask.
-            job["step"] = "restarting_dashboard"
+            # restarts_skipped: neither restart ran, so the apps don't say the gateway did
+            # (notifier issue 774's words are for a re-exec refused after the gateway restart).
+            job.update(step="restarting_dashboard", restarts_skipped=True)
             _write_self_update(path, job)
             _bounded(point_profiles, SELF_UPDATE_POINT_PROFILES_S, "pointing profiles at the update")
             job["version"] = version
@@ -1157,7 +1163,7 @@ def start_self_update(profile: Optional[str], schedule: Callable[[float, Callabl
     # An unreadable copy on disk reads as nothing waiting: no job, no failure push.
     if managed and capabilities._plugin_version() in (capabilities.LOADED_VERSION, None):
         raise core.TokenError(409, "The host manages the Conduit plugin, so it updates with the host, not from Conduit")
-    refusal = _self_restart_refusal()
+    refusal = _self_restart_refusal(update=True)
     restart_refusal = refusal[1] if refusal is not None else None
     # force only ever reaches Hermes' pull, which refuses a dangerous verdict even so.
     if steps is not None:
