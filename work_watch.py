@@ -162,8 +162,10 @@ def noticed(home: Path, ref: str, *, words: bool = False) -> None:
                 _start_timer(Path(home), state)
 
 
-def _start_timer(home: Path, state: dict, delay: float = BATCH_S) -> None:
-    timer = threading.Timer(delay, _run, args=(home,))
+def _start_timer(home: Path, state: dict, delay: Optional[float] = None) -> None:
+    # Read BATCH_S now, not at definition: a test that shortens the batch
+    # (monkeypatch) must reach the timer `noticed` starts too.
+    timer = threading.Timer(BATCH_S if delay is None else delay, _run, args=(home,))
     timer.daemon = True
     state["timer"] = timer
     timer.start()
