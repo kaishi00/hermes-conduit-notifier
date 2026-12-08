@@ -13,7 +13,7 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.243.5 (2026-12-08)
+## 0.243.6 (2026-12-08)
 
 ### Fixes
 
@@ -21,6 +21,12 @@ checks it). The format is fixed, because Conduit reads it:
 - After a restart, work a bot's workstream did days ago is no longer offered for a new task as if it had just finished, and work you stopped is offered as stopped, not finished.
 - The log line for a slow chat resume no longer credits a place with more time than the resume took when several threads waited there at once; it says how many did instead.
 - A resumed call's save with a bad side chat no longer logs a recap warning when the call had no recap to stop.
+
+## 0.243.5 (2026-12-08)
+
+### Fixes
+
+- On a call, when one choice is marked Recommended and another is called "Recommended", saying "the recommended option" now picks the marked one, and "the one called Recommended" picks the one by that name.
 
 ## 0.243.4 (2026-12-08)
 

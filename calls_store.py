@@ -212,6 +212,11 @@ APPROVAL_DELIVERY_WAIT_S = 10.0
 RECOMMENDED_LABEL = "(Recommended)"
 # Words a spoken answer is read with, as Conduit reads them
 # (HermesCallWaiting.pickedChoices): the two move together.
+# Words beside "recommended" that ask for the marked choice, and words that say
+# a label by name: Conduit's HermesCallWaiting.recommendationAsks and
+# namingWords. The two move together.
+_RECOMMENDATION_ASKS = frozenset({"one", "your", "suggestion", "option", "choice"})
+_NAMING_WORDS = frozenset({"called", "named", "labeled", "labelled", "titled"})
 _NEGATIONS = frozenset({"not", "no", "don", "dont", "never", "without", "except", "neither", "nor", "instead"})
 _NUMBER_WORDS = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
@@ -1883,8 +1888,13 @@ def _picked_choices(text: str, choices: list[str], multi_select: bool) -> list[i
     def recommend_word(word: str) -> bool:
         return word.startswith("recommend") or word == "suggested"
     # A label that is only the word ("Recommended") is said by name unless the
-    # words ask for the recommendation ("the recommended one", "your recommendation").
-    asks_for_it = any(word in ("one", "your", "suggestion") or word.startswith("recommendation") for word in said)
+    # words ask for the recommendation ("the recommended one", "your recommendation",
+    # "the recommended option").
+    # Words that name a label ("the one called Recommended") say it by name
+    # (Conduit issue 3993).
+    names_a_label = any(word in _NAMING_WORDS for word in said)
+    asks_for_it = not names_a_label and any(word in _RECOMMENDATION_ASKS or word.startswith("recommendation")
+                                            for word in said)
     says_a_recommend_label = any(any(map(recommend_word, label)) and _contains(said, label)
                                  and not (all(map(recommend_word, label)) and asks_for_it) for label in labels)
     if not says_a_recommend_label and any(map(recommend_word, said)):

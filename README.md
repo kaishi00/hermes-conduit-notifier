@@ -6499,7 +6499,7 @@ while it runs:
   `waiting_for_chats` (with `running_chats`), `restarting_dashboard`, `done`
   or `failed` (with `detail`, `failed_step` naming the step it failed in,
   and `code` for `consent_required`, `scan_blocked`, `pull_stalled` or
-  `restart_needed`; `restarts_skipped: true` (0.243.5+) when the host
+  `restart_needed`; `restarts_skipped: true` (0.243.6+) when the host
   restarted neither the gateway nor the dashboard, so both still run the
   old plugin). `pull_stalled` (0.192.1+): Hermes' pull hadn't come
   back 16 minutes after it began, so the job stops reading as
