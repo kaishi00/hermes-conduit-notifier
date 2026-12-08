@@ -3015,6 +3015,24 @@ turns and may write `MEMORY.md`, `USER.md` or a skill) doesn't run on its own
 in a guarded room either (plugin 0.214.0+, hermes-conduit#3515); a review you
 ask for there yourself still runs.
 
+## Pulse follows the phone's calendar (plugin 0.244.0+)
+
+A dated thing Pulse remembers from a chat ("the dermatologist Dec 7 at 9")
+is matched to the one entry on the phone's calendar it is about: on its day,
+near its time, sharing its title's words, and not a repeating entry. When
+you move that entry, the item takes the new time, so its reminder comes by
+it, and the cards made from the old day go to Done and cleared as "The day
+changed" (Undo still puts one back). A cancelled or declined entry, or one
+that is gone from the calendar, calls the item off, and a calendar card
+whose entry is cancelled or gone is put away the same way. A card about a
+day a later chat line changed goes too (notifier issue 1334).
+
+It does nothing when it can't tell: two entries that could be the one, an
+entry outside the days the phone shares, a phone that stopped sharing its
+calendar. An entry counts as gone only after it has stayed away fifteen
+minutes, since a sync can land in parts. What you asked Pulse to bring up
+at a time of your own ("@pulse … Friday") keeps that time.
+
 ## Adding to Pulse yourself (plugin 0.227.0+)
 
 Pulse finds what you forgot to follow up on; when you already know what's
@@ -3024,6 +3042,18 @@ adds it with the `conduit_pulse_add` tool (`what`, in your words, and `when`:
 `YYYY-MM-DD` for that morning, `YYYY-MM-DDTHH:MM` for a time, in Pulse's time
 zone; none for tomorrow morning). Conduit's + on the Pulse screen does the
 same.
+
+A typed "@pulse" never depends on the model alone (plugin 0.244.0+,
+hermes-conduit issue 4193). The plugin reads the tag itself and tells that
+turn to add it; a turn that ends without adding it gets it added by the
+plugin, with Pulse's own model reading what and when out of your message
+(tomorrow morning when it can't be asked). The reply then ends with one line
+saying it was added and when it comes up, or why it wasn't: Conduit draws it
+(`::conduit-pulse{id="…" at="…"}` in the stored reply), and an older Conduit
+or a messaging chat gets a plain sentence. A tag inside code or a quoted
+line is an example and adds nothing, and so does a message that only asks
+about the tag. A message that steers a turn already running is the model's
+to act on, as before.
 
 It's kept as one of Pulse's reminders, said outright: at the time you gave,
 Pulse reads the chat you asked in and brings it up (a turn in the Pulse chat,

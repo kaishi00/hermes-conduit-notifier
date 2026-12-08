@@ -208,11 +208,11 @@ def _asked_row(home: Path, chat_id: str) -> tuple[int, str]:
 
 def handle(args: Any, *, session_id: Any = None, is_child: Callable[[Any], bool] = lambda _: False,
            home: Optional[Path] = None, now: Optional[float] = None, zone: Any = None) -> str:
-    from . import pulse
+    from . import pulse, pulse_tag
 
+    session = session_id.strip() if isinstance(session_id, str) else ""
     try:
         args = args if isinstance(args, dict) else {}
-        session = session_id.strip() if isinstance(session_id, str) else ""
         if session and is_child(session):
             return _answer(ok=False, error="subagent",
                            note="Only the main conversation can add to Pulse. Report back instead.")
@@ -221,11 +221,14 @@ def handle(args: Any, *, session_id: Any = None, is_child: Callable[[Any], bool]
         message_id, said = _asked_row(here, session) if session else (0, "")
         item = add(pulse.open_store(root), root, what=args.get("what"), when=args.get("when"), source=CHAT,
                    chat_id=session, profile=profile, message_id=message_id, evidence=said, now=now, zone=zone)
+        # The reply's line says it was taken and when it comes (pulse_tag).
+        pulse_tag.added(session, item)
         return _answer(ok=True, id=item["id"], comes_at=item["at_local"],
                        note=(f"Added to Pulse: it comes up {item['at_local']}, unless this chat shows it done "
                              "by then. Tell the user when in a few words. They can take it back in Settings > "
                              "Pulse > What Pulse remembers."))
     except Refused as refused:
+        pulse_tag.refused(session, refused.code)
         if refused.code == "invalid":
             field = refused.data.get("field")
             note = (f"what is the thing to bring up, 1 to {TEXT_LIMIT} characters." if field == "what"
@@ -234,4 +237,5 @@ def handle(args: Any, *, session_id: Any = None, is_child: Callable[[Any], bool]
         return _answer(ok=False, error=refused.code, note=_NOTES.get(refused.code, "Tell the user it wasn't added."))
     except Exception:  # noqa: BLE001 — a tool must never raise
         logger.warning("conduit_pulse_add failed", exc_info=True)
+        pulse_tag.refused(session, "unavailable")
         return _answer(ok=False, error="unavailable", note="Pulse couldn't add it. Tell the user.")

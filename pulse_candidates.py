@@ -206,6 +206,11 @@ def _local(epoch: float, zone: tzinfo) -> str:
 
 # Asking ----------------------------------------------------------------------
 
+_CLOSED_WORDS = {store.INCIDENT: " (closed: that occurrence ended)",
+                 store.MOVED: " (put away: its day or time changed since, so what it says is out of date)",
+                 store.OFF_CALENDAR: " (put away: it's no longer on the calendar)"}
+
+
 def recent_section(pulse_store: store.PulseStore, zone: tzinfo, now: float) -> str:
     """What Pulse brought up in the last RECENT_S (report items,
     follow-ups and morning briefs), newest first, and what the user did with
@@ -241,7 +246,9 @@ def recent_section(pulse_store: store.PulseStore, zone: tzinfo, now: float) -> s
                else " (rated not useful)" if card["rating"] == "down" else "")
         # One a pick closed is over, not done by the user: the same thing
         # happening again is new (pulse_picks).
-        did += ((" (closed: that occurrence ended)" if marks[card["id"]]["done_by"] == store.INCIDENT else " (done)")
+        # One put away because its day changed says an old day: what it's
+        # about isn't done (pulse_calendar).
+        did += ((_CLOSED_WORDS.get(marks[card["id"]]["done_by"], " (done)"))
                 if card["id"] in marks else " (put away)" if card["dismissed_at"] else "")
         ref = f" (remembered #{card['item_id']})" if card["item_id"] is not None else ""
         # Each card by its permanent id, so a pick can update or close it (pulse_picks).

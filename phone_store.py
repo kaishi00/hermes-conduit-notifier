@@ -77,7 +77,7 @@ import time
 import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Sequence
 
 from . import profile_sharing, sealing, voice_readers
 
@@ -1298,6 +1298,41 @@ class PhoneStore:
         rows = db.execute(f"SELECT {_EVENT_COLUMNS} FROM events WHERE device=? AND id IN ({','.join('?' * len(ids))})",
                           (device, *ids))
         return {row[0]: _event_view(row, titles) for row in rows}
+
+    def event_times(self, db: sqlite3.Connection, device: str, *, ids: Sequence[str] | None = None,
+                    start: int | None = None, end: int | None = None, limit: int = 500) -> list[dict[str, Any]]:
+        """Entries as Pulse follows them (pulse_calendar): each one's id,
+        title, start and end (epoch seconds), its local start, and whether
+        it's all day, repeating, cancelled or declined. Those with ``ids``,
+        or those starting from ``start`` to before ``end``, soonest first."""
+        sql = ("SELECT id, title, start_utc, end_utc, start_local, all_day, recurring, status, my_status"
+               " FROM events WHERE device=?")
+        args: list[Any] = [device]
+        if ids is not None:
+            ids = list(dict.fromkeys(str(i) for i in ids))[:limit]
+            if not ids:
+                return []
+            sql += f" AND id IN ({','.join('?' * len(ids))})"
+            args.extend(ids)
+        if start is not None:
+            sql += " AND start_utc>=?"
+            args.append(int(start))
+        if end is not None:
+            sql += " AND start_utc<?"
+            args.append(int(end))
+        sql += " ORDER BY start_utc, id LIMIT ?"
+        args.append(limit)
+        return [{"id": row[0], "title": row[1] or "", "start": int(row[2]), "end": int(row[3]),
+                 "start_local": row[4] or "", "all_day": bool(row[5]), "recurring": bool(row[6]),
+                 "off": row[7] == "canceled" or row[8] == "declined"} for row in db.execute(sql, args)]
+
+    def events_known(self, db: sqlite3.Connection, ids: Sequence[str]) -> set[str]:
+        """Which of ``ids`` any device's calendar here still holds."""
+        ids = list(dict.fromkeys(str(i) for i in ids))[:500]
+        if not ids:
+            return set()
+        return {row[0] for row in db.execute(
+            f"SELECT DISTINCT id FROM events WHERE id IN ({','.join('?' * len(ids))})", ids)}
 
     def next_events(self, db: sqlite3.Connection, device: str, now: int, count: int) -> list[dict[str, Any]]:
         titles = {row[0]: row[1] for row in db.execute("SELECT id, title FROM calendars WHERE device=?", (device,))}
