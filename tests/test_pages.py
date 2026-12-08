@@ -356,6 +356,50 @@ def test_a_profile_keeps_a_total_allowance_and_a_page_gives_up_its_oldest_versio
     assert store.used() == 0 and store.publish("Two", body)["current"] == 1
 
 
+def test_saved_data_counts_against_the_profiles_allowance(store, monkeypatch):
+    first = store.publish("One", "x" * 1000)["id"]
+    store.set_data(first, "small", "v")
+    monkeypatch.setattr(pages, "MAX_TOTAL_BYTES", store.used() + 100)
+    with pytest.raises(pages.PageError) as refused:
+        store.set_data(first, "big", "y" * 200)
+    assert refused.value.code == "full" and store.data(first) == {"small": "v"}
+    # Replacing a value counts what it replaces, and removing one always fits.
+    store.set_data(first, "small", "w" * 50)
+    assert store.remove_data(first, "small") is True and store.used() <= pages.MAX_TOTAL_BYTES
+
+
+def test_the_allowance_counts_the_meta_a_publish_grows(store, monkeypatch):
+    first = store.publish("One", "x" * 1000)["id"]
+    # Room for the next version's HTML, not for the entry its meta gains.
+    monkeypatch.setattr(pages, "MAX_TOTAL_BYTES", store.used() + 1000 + 10)
+    meta = store.publish("One", "x" * 1000, page_id=first, note="n" * 200)
+    assert [v["n"] for v in meta["versions"]] == [2] and store.used() <= pages.MAX_TOTAL_BYTES
+
+
+def test_a_version_whose_meta_never_saved_leaves_no_file(store, monkeypatch):
+    first = store.publish("One", HTML)["id"]
+    write = pages._write
+
+    def failing(path, body):
+        if path.name == pages.META_NAME:
+            raise OSError("disk full")
+        write(path, body)
+
+    monkeypatch.setattr(pages, "_write", failing)
+    with pytest.raises(OSError):
+        store.publish("One", HTML, page_id=first)
+    monkeypatch.setattr(pages, "_write", write)
+    assert sorted(entry.name for entry in (store.root / first).iterdir() if entry.name.endswith(".html")) == ["v1.html"]
+    assert [v["n"] for v in store.page(first)["versions"]] == [1]
+    assert store.publish("One", HTML, page_id=first)["current"] == 2
+
+
+def test_a_version_that_isnt_a_whole_number_is_refused(store):
+    first = store.publish("One", HTML)["id"]
+    assert _call("conduit_page_read", {"page_id": first, "version": 1.5}, store)["error"] == "invalid"
+    assert _call("conduit_page_read", {"page_id": first, "version": 1.0}, store)["ok"] is True
+
+
 def test_the_tools_register_in_the_conduit_toolset():
     registered = []
     ctx = types.SimpleNamespace(register_tool=lambda **kwargs: registered.append(kwargs))

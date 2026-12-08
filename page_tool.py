@@ -126,7 +126,7 @@ def _when(at: float) -> str:
 def _version(value: Any) -> Optional[int]:
     if value is None:
         return None
-    if isinstance(value, bool):
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
         raise PageError("invalid", "version is a version number")
     try:
         return int(value)

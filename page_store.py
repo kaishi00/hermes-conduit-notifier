@@ -132,22 +132,39 @@ class PageStore:
         kept = meta["versions"][-(MAX_VERSIONS - 1):] if MAX_VERSIONS > 1 else []
         # The profile's allowance: this page's oldest versions give way
         # first, and the publish is refused when even that leaves no room.
+        entry = {"n": number, "created_at": now, "size": len(body), "session_id": session, "note": note}
+
+        def meta_bytes(versions: list[dict[str, Any]]) -> int:
+            return len(_encoded({**meta, "versions": versions, "current": number, "updated_at": now}))
+
+        # What the folder holds now, less the files that go, plus the ones written: the meta grows too.
         over = self.used() - sum(v["size"] for v in meta["versions"]) + sum(v["size"] for v in kept) \
-            + len(body) - MAX_TOTAL_BYTES
+            + len(body) - self._size(folder / META_NAME) + meta_bytes([*kept, entry]) - MAX_TOTAL_BYTES
         while over > 0 and kept:
-            over -= kept.pop(0)["size"]
+            before = meta_bytes([*kept, entry])
+            over -= kept.pop(0)["size"] + before - meta_bytes([*kept, entry])
         if over > 0:
             raise PageError("full", f"This profile's pages hold {MAX_TOTAL_BYTES // (1024 * 1024)} MB, the most "
                                     f"they keep, and this version needs {over:,} bytes more. Ask the user to "
                                     f"delete a page they no longer use in Conduit's Pages.")
         _write(folder / f"v{number}.html", body)
-        versions = [*kept, {"n": number, "created_at": now, "size": len(body),
-                            "session_id": session, "note": note}]
-        updated = {**meta, "versions": versions, "current": number, "updated_at": now}
-        _write(folder / META_NAME, _encoded(updated))
+        updated = {**meta, "versions": [*kept, entry], "current": number, "updated_at": now}
+        try:
+            _write(folder / META_NAME, _encoded(updated))
+        except BaseException:
+            # No meta names it: left there, it would count against the allowance and never be listed.
+            _unlink(folder / f"v{number}.html")
+            raise
         dropped = [v for v in meta["versions"] if v not in kept]
         meta.update(updated)
         return dropped
+
+    @staticmethod
+    def _size(path: Path) -> int:
+        try:
+            return path.stat().st_size
+        except OSError:
+            return 0
 
     def used(self) -> int:
         """The bytes the profile's pages keep: every file in every page's folder."""
@@ -213,7 +230,12 @@ class PageStore:
             if len(encoded) > MAX_DATA_BYTES:
                 raise PageError("too_large", f"A page keeps at most {MAX_DATA_BYTES:,} bytes of data (256 KB); "
                                              f"this would make it {len(encoded):,}")
-            _write(self.root / meta["id"] / DATA_NAME, encoded)
+            path = self.root / meta["id"] / DATA_NAME
+            over = self.used() - self._size(path) + len(encoded) - MAX_TOTAL_BYTES
+            if over > 0:
+                raise PageError("full", f"This profile's pages hold {MAX_TOTAL_BYTES // (1024 * 1024)} MB, the most "
+                                        f"they keep, and saving this needs {over:,} bytes more.")
+            _write(path, encoded)
 
     def remove_data(self, page_id: Any, key: Any) -> bool:
         """Removes ``key``; answers whether it was there."""
