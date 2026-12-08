@@ -309,14 +309,22 @@ def due_chats(pulse_store: store.PulseStore, sources: Sequence[tuple[str, Path, 
             yield Chat(profile, home, row["chat_id"], 0, start, start, until, table, since if window else 0.0)
 
 
-# Words that name a day or a time, in English and Chinese or Japanese. A
-# miss only means the chat waits IDLE_S, as before; a false match only reads
-# it sooner.
+# Words that name a day or a time, in English and Chinese or Japanese. May
+# counts only with its day, so the modal verb never wakes a chat: month-first
+# ("May 12", "May the 12th") or day-first ("12th of May", "12 May" when the
+# month is capitalised, with or without an ordinal, since "3 may be enough" and
+# "the 1st may be late" are the modal). The other
+# months' full names match alone, and an abbreviation counts with its day on
+# either side ("Dec 3", "3 Dec"). A miss only means the chat waits IDLE_S, as
+# before; a false match only reads it sooner.
 _DATED = re.compile(
     r"\b(?:today|tonight|tomorrow|tmrw|tmr|yesterday|weekend|noon|midnight|deadline|due|eod|eow"
     r"|monday|tuesday|tues|wednesday|thursday|thurs|friday|saturday|sunday"
     r"|january|february|march|april|june|july|august|september|october|november|december"
-    r"|(?:jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.?\s+\d{1,2}"
+    r"|(?:jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.?\s+\d{1,2}(?:st|nd|rd|th)?"
+    r"|may\s+(?:the\s+)?\d{1,2}(?:st|nd|rd|th)?"
+    r"|\d{1,2}(?:st|nd|rd|th)?\s+of\s+may|\d{1,2}(?:st|nd|rd|th)?\s+(?-i:May)"
+    r"|\d{1,2}(?:st|nd|rd|th)?(?:\s+of)?\s+(?:jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.?"
     r"|(?:next|this|coming)\s+(?:week|month|year|morning|afternoon|evening|night)"
     r"|end\s+of\s+(?:the\s+)?(?:day|week|month|year)"
     r"|in\s+(?:a|an|\d+)\s+(?:minutes?|hours?|days?|weeks?|months?)"

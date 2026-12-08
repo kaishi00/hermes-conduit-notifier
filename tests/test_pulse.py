@@ -3005,9 +3005,13 @@ def test_memory_keeps_a_calendar_title_only_for_somewhere_to_be_at_a_time(rememb
 def test_days_and_times_that_hurry_a_read():
     for said in ("I'll renew my passport by Friday", "call mum at 6pm", "standup 09:30", "flight on 2026-12-20",
                  "dinner 12/18", "call at 3 p.m.", "remind me in 2 weeks", "end of the month", "this weekend", "next week",
-                 "Dec 3 works", "明天下午开会", "周五交报告", "12月20日出发", "来週の月曜日"):
+                 "Dec 3 works", "I have the dentist May 12", "wrap up on May 30", "dentist on May 3rd",
+                 "the dentist is on 12 May", "the 12th of May", "12th May", "12 of May", "May the 12th", "3rd of may",
+                 "see you 12 Dec", "Dec 3rd works", "the 3rd of jan", "due 5 Mar.",
+                 "明天下午开会", "周五交报告", "12月20日出发", "来週の月曜日"):
         assert memory.dated(said), said
-    for said in ("how was the movie?", "I sat on the couch", "Mark my words", "write a function", ""):
+    for said in ("how was the movie?", "I sat on the couch", "Mark my words", "write a function", "it may rain later",
+                 "I may be late", "in May I will", "3 may be enough", "the 1st may be late", "the 3rd may be enough", "I have 12 may or may not", "5 mayors", ""):
         assert not memory.dated(said), said
 
 
