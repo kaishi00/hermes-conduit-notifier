@@ -513,6 +513,23 @@ def save_voice_turns(body: Dict[str, Any],
                     archived = _archive_ended_voice_row(db, session_id)
                     _set_voice_tag(db, session_id, {"kind": "call", "engine": engine,
                                                     **({"archived": True} if archived else {})})
+                # A save that names no home (a reconnect, or a save whose turns
+                # came through the outbox first) still belongs to a call whose
+                # recap record names one: keep the record in step with the row,
+                # using the home and side chat it already has. The next save
+                # that names a home then continues the recap instead of finding
+                # a gap (notifier issue 1373).
+                if not created and body.get("chat_id") is None:
+                    record = _row_recap(db, call_id)
+                    raw_side = body.get("side_chat_id")
+                    supplied_side = _side_chat_id(raw_side)
+                    # A save that names a side chat must name a usable one: a
+                    # malformed id still stores its turns but recaps nothing,
+                    # as a save that names its home does. An empty one names
+                    # none, like the record's own side chat already does.
+                    if record is not None and (raw_side in (None, "") or supplied_side):
+                        recap_chat = record["chat_id"]
+                        recap_side = supplied_side or _call_side_chat(record)
                 if recap_chat and recap_side and not created:
                     row_hand_off = _recap_resumed_row(db, session_id, call_id, engine, turns,
                                                       recap_chat, recap_side)
@@ -1077,9 +1094,11 @@ def _recap_resumed_row(db: Any, session_id: str, call_id: str, engine: str, turn
 
     A resumed call appends to its row; when its home chat is long its requests
     run in a side chat instead, and its saves name both, so the home hears what
-    was said and done after the resume. None when the save names no usable
-    home chat or side chat, when the home is gone, or when the turns don't
-    continue the record: the row's turns are already stored either way.
+    was said and done after the resume. A save that names no home continues the
+    record the call already has. None when the save names no usable home chat
+    or side chat, when the home is gone, or when the record belongs to another
+    row or chat. A turn that doesn't continue the record restarts it at that
+    turn; the skipped turns stay in the row.
     """
     if not chat_id or not side_chat or chat_id == session_id:
         return None
@@ -1120,9 +1139,18 @@ def _recap_resumed_row(db: Any, session_id: str, call_id: str, engine: str, turn
         if turn["index"] <= last:
             continue
         if turn["index"] != last + 1:
+            # The row already holds the turns between the record and this save
+            # (a save that named no home before this rule, or one this record
+            # never saw). The call goes on: restart the recap at this save,
+            # leave the skipped run in the row, and say so in the log.
             logger.warning("Conduit voice: resumed call %s's turns don't continue its recap; "
-                           "not recapping its call", call_id)
-            return None
+                           "restarting it at turn %d (turns %d-%d stay in the row)",
+                           call_id, turn["index"], last + 1, turn["index"] - 1)
+            record["first"] = turn["index"]
+            stored.clear()
+            record["handed"] = max(_handed_count(record), turn["index"])
+            last = turn["index"] - 1
+            first = turn["index"]
         message = {"role": turn["role"], "content": turn["content"]}
         if turn.get("timestamp") is not None:
             message["timestamp"] = turn["timestamp"]

@@ -496,6 +496,18 @@ notes:
     (runner._gateway_loop), translating the TUI gateway's shapes both ways (approval.settled reads
     as approval.cancelled). Each is checked with listener_driver/'s test-only routes.
     Desktop views report not observing there: the authority has no Desktop selection to read.
+  a dashboard's chats in its gateway: >-
+    Since Hermes' 2026-12-03 canary, dashboard.sessions unset means "gateway": a standalone
+    `hermes dashboard` pipes each /api/ws socket to a sessions-only gateway process it starts
+    (gateway run --idle-exit --sessions-only), and the chats are the session authorities' there,
+    not the dashboard's TUI gateway. The dashboard gate makes the socket host-scoped but bound to
+    the launch home, so a request for a secondary profile's chat must name that profile (the
+    profile param on session.create and every later verb, as Conduit and work_broker._dispatch do);
+    without it the launch authority answers permission_denied field=subscription detail=resume
+    required. The plugin's turn-side features run in that gateway on gateway_chats' authority path;
+    the dashboard-side routes (approvals, Predictions, the Work panel) read the dashboard's own TUI
+    registry, which holds no chats there (upstream/test_bot_work.py runs the workstreams and the
+    watch this way). dashboard.sessions: legacy keeps the in-process path.
   hidden turns after a compaction: >-
     Pulse's reports, briefs and follow-ups and a bot's wake are hidden turns (prompt.submit with
     display_kind "hidden"; feature map "Pulse"). When Hermes compacts the chat during one,
