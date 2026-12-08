@@ -916,6 +916,9 @@ def _desktop_directive(match: re.Match) -> str:
     if name == "conduit-board":
         # conduit_show's board in a Desktop chat (show_tool), one of ours.
         return "🗂 Board"
+    if name == "page":
+        # A page conduit_page_publish keeps (page_tool), one of ours.
+        return "📄 Page"
     plugin = "hermes-rich-ui" if name == "richui" else name
     return f"🗂 {plugin} card"
 

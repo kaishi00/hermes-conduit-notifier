@@ -18,7 +18,7 @@ from hermes_constants import get_hermes_home
 
 from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, call_tool, carried_display, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, cron_bot_chat, cron_recovery_scope, cron_runs,
                desktop_selected, forks, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
-               location_tool, maps_tool, memory_scan, notify_tool, pc_control_tool, phone_tool, present_tool, profile_copies, pulse,
+               location_tool, maps_tool, memory_scan, notify_tool, page_tool, pc_control_tool, phone_tool, present_tool, profile_copies, pulse,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
                room_memory, room_planner, room_posts, room_rules, room_tool,
@@ -237,6 +237,9 @@ def register(ctx: Any) -> None:
     # The agent marks its chat done in Conduit's Sessions list, when the user
     # or their own instructions ask (hermes-conduit: Done chats).
     chat_done_tool.register(ctx, is_child=_is_child)
+    # Pages: HTML documents Hermes publishes and keeps updating, which the
+    # user opens in Conduit's Pages and in a chat (hermes-conduit: Pages).
+    page_tool.register(ctx, is_child=_is_child)
     pulse_asks.register(ctx, is_child=_is_child)
     reactions.register(ctx, is_child=_is_child)
     # Where the user is, as Conduit shares it, with place rules and its skill.
