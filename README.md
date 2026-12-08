@@ -3108,7 +3108,13 @@ for a document or media file a tool wrote, including a picture
 with `@file:`, `link` for a web link in a reply), a `name`, the chat's
 `session_id` and `session_title`, the `message_id` it came from and its
 `timestamp`; a file has its `path`, whether it still `exists` and its `size`,
-a link its `url` and `host`. Within a page one path or URL is listed once, at
+a link its `url` and `host`. A file on a profile whose files are on its SSH
+machine has neither `exists` nor `size`: the host that runs the dashboard
+isn't where the file is, so it says nothing rather than calling the file gone
+(plugin 0.242.1+). A sandbox's container path is read on the host mount Hermes
+maps it to; a Hermes from before that file routing maps nothing, so a
+sandboxed profile's files still read as gone there. Within a page one path or
+URL is listed once, at
 its newest mention (a later page can list it again at an older one). Query: `session_id` (one chat; repeat it for each id the chat is
 known by, and the sessions it continues from or spawned are read too), `kind` (`images`, `videos`, `audios`, `pages`, `files` or
 `links`; `videos` and `audios` plugin 0.241.3+, the older groups kept for
@@ -3120,8 +3126,9 @@ artifacts to a page (a page ends after the message that fills it, so it can
 run past `limit`); the rest of a message naming more than that isn't listed. With `session_id` (plugin
 0.43.2+) only that chat's own rows are read, so a chat under a long history
 of other chats, cron runs say, lists in one request. `missing=hide` (plugin
-0.51.8+) leaves out files no longer on the host, so a history of deleted files
-doesn't leave pages mostly empty; links always stay, and an older plugin
+0.51.8+) leaves out files the host checked and found gone, so a history of
+deleted files doesn't leave pages mostly empty; a file it couldn't check (on
+an SSH profile's machine) stays, links always stay, and an older plugin
 ignores it and lists them. Hidden chats (a group room member's turns, say)
 aren't listed, except a bot's Bot Chat, the hidden session titled "Bot Chat"
 in its profile, and the sessions continuing it; a chat asked for by
@@ -3144,6 +3151,9 @@ up to 200 MB, every copy together up to 2 GB), and the row names the copy as
 `not_kept` says why a file has none (`too_large`, `no_room`, `missing`,
 `not_a_file`, `unreadable`, `changing` for a file still being written, `sensitive` for a secret the Folder hides, such as `.env`,
 `outside` for a path past a hosted install's folder, `remote` for a profile whose files are on its SSH machine).
+A file on such a machine, or in a sandbox, keeps its real `size` and `exists`
+where the host can check it; a remote original has neither, since the host
+isn't where it is (plugin 0.242.1+).
 Only a file the Folder would open is copied. Unsaving removes the copy. A link keeps its row
 only. Capability `artifact-pins`.
 

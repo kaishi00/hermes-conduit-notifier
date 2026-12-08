@@ -13,11 +13,17 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.242.1 (2026-12-07)
+## 0.242.2 (2026-12-07)
 
 ### Fixes
 
 - Finished work your bot never heard about no longer drops out of its note after a quiet day. When more than six workstreams finished while the bot was busy, the extras were lost if the next message came a day later; now they are listed over the following turns, oldest first, for up to 30 days.
+
+## 0.242.1 (2026-12-07)
+
+### Fixes
+
+- Artifacts of a profile whose files are on its SSH machine, or inside a sandbox, are no longer all reported missing: the list and Saved ask the host where that profile keeps its files, so a real file stays listed, keeps its thumbnail and editor, and opens, and `missing=hide` no longer empties the screen. A file on an SSH machine shows no size, since the host that runs the dashboard isn't where it is.
 
 ## 0.242.0 (2026-12-07)
 
