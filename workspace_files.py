@@ -882,6 +882,35 @@ class SshWorkspace:
                             "size": None if is_dir else size, "mtime": mtime})
         return entries
 
+    def sizes(self, paths: List[str]) -> Optional[Dict[str, Optional[int]]]:
+        """Each path's size on the SSH machine, None for one that isn't a file
+        there, in one bounded step (notifier issue 1372): the paths go base64
+        on stdin, one a line, so any name survives. None when the machine
+        doesn't answer, so the caller leaves its rows as they were."""
+        wanted = list(dict.fromkeys(path for path in paths if path))
+        if not wanted:
+            return {}
+        stdin = "".join(base64.b64encode(path.encode("utf-8")).decode("ascii") + "\n" for path in wanted)
+        try:
+            lines = self._run('while IFS= read -r l; do [ -n "$l" ] || continue;'
+                              ' p=$(printf \'%s\' "$l" | { base64 -d 2>/dev/null || base64 -D; }) || continue;'
+                              ' if [ -f "$p" ]; then s=$(stat -c %s -- "$p" 2>/dev/null || stat -f %z -- "$p" 2>/dev/null);'
+                              ' else s=-; fi; printf \'%s\\t%s\\n\' "$l" "${s:--}"; done',
+                              timeout=SSH_FOLDER_CHECK_TIMEOUT_S, stdin=stdin)
+        except Exception:  # noqa: BLE001 - no answer: nothing is known, nothing is gone
+            return None
+        found: Dict[str, Optional[int]] = {}
+        for line in lines:
+            encoded, _, size = line.partition("\t")
+            try:
+                path = base64.b64decode(encoded, validate=True).decode("utf-8")
+            except (ValueError, binascii.Error):
+                continue
+            if path in wanted:
+                found[path] = int(size) if size.isdigit() else None
+        # A path the answer left out (a line lost on the way) stays unknown.
+        return found
+
     def _entry(self, path: str) -> Optional[Dict[str, Any]]:
         lines = self._run(_STAT + f'rec {shlex.quote(path)}')
         found = self._records(lines)

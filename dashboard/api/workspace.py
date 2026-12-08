@@ -134,6 +134,24 @@ def _artifact_stat(profile: Optional[str]) -> Optional[Callable[[str], Optional[
     return file_size
 
 
+def _artifact_sizes(profile: Optional[str]) -> Optional[Callable[[List[str]], Optional[Dict[str, Optional[int]]]]]:
+    """For a profile whose files are on its SSH machine: one bounded step
+    there per page, answering each file's size or that it's gone, or None
+    when the machine doesn't answer (notifier issue 1372). None for any
+    other profile, which ``_artifact_stat`` reads on this host."""
+    try:
+        from hermes_cli.web_routers.files import _fs_backend
+        remote = _fs_backend(profile)
+    except Exception:
+        return None
+    if remote is None:
+        return None
+    try:
+        return _workspace_files().SshWorkspace(remote).sizes
+    except Exception:  # noqa: BLE001 - no workspace module: the rows say nothing, as before
+        return None
+
+
 def list_artifacts(before: Optional[int] = None, session_ids: Optional[List[str]] = None,
                    kind: Optional[str] = None, q: str = "", limit: Optional[int] = None,
                    missing: Optional[str] = None, profile: Optional[str] = None) -> Dict[str, Any]:
@@ -159,7 +177,8 @@ def list_artifacts(before: Optional[int] = None, session_ids: Optional[List[str]
         return index.list_artifacts(conn, before=before, session_ids=ids, group=kind or None,
                                     query=q or "", limit=index.DEFAULT_LIMIT if limit is None else limit,
                                     include_missing=missing != "hide",
-                                    stat=_artifact_stat(profile),
+                                    stat=(stat := _artifact_stat(profile)),
+                                    sizes=_artifact_sizes(profile) if stat is None else None,
                                     workstreams=[] if ids else _workstreams(get_hermes_home()))
     finally:
         conn.close()
@@ -258,7 +277,7 @@ def artifact_pins(action: str, body: Any = None, profile: Optional[str] = None) 
     stat = _artifact_stat(profile) if action in ("save", "view") else None
     store = module.PinStore(core._calls_home(), sensitive=_secret_path,
                             source=_pin_source(profile) if action == "save" else (lambda path: (None, "unreadable")),
-                            stat=stat)
+                            stat=stat, sizes=_artifact_sizes(profile) if action == "view" and stat is None else None)
     try:
         if action == "save":
             return store.save(body)

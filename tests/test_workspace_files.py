@@ -1122,3 +1122,32 @@ def test_a_search_that_never_ran_gives_its_slot_back(tree, client, monkeypatch):
     for _ in range(3):
         answer = client.get(f"{BASE}/workspace/search", params={"root": str(tree), "q": "x"})
         assert answer.status_code == 503 and "installed" in answer.json()["detail"]
+
+
+def test_ssh_sizes_answers_a_whole_page_in_one_step(tree):
+    # notifier issue 1372: any name survives (spaces, quotes, non-ASCII), a folder or a missing
+    # path answers None, and a machine that doesn't answer gives None for the whole page.
+    odd = tree / "it's a résumé.pdf"
+    odd.write_bytes(b"1234")
+    calls = []
+    shell = _LocalShell(tree)
+
+    class Counting:
+        normalize = shell.normalize
+
+        def _execute(self, command, **kwargs):
+            calls.append(kwargs.get("timeout"))
+            return shell._execute(command, **kwargs)
+
+    sizes = wf.SshWorkspace(Counting()).sizes([str(odd), str(tree / "docs"), str(tree / "gone.txt"), str(odd)])
+    assert sizes == {str(odd): 4, str(tree / "docs"): None, str(tree / "gone.txt"): None}
+    assert calls == [wf.SSH_FOLDER_CHECK_TIMEOUT_S]
+    assert wf.SshWorkspace(Counting()).sizes([]) == {} and len(calls) == 1
+
+    class Down:
+        normalize = shell.normalize
+
+        def _execute(self, command, **kwargs):
+            return {"output": "", "returncode": 255}
+
+    assert wf.SshWorkspace(Down()).sizes([str(odd)]) is None

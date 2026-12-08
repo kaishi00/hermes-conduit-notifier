@@ -516,3 +516,42 @@ def test_a_path_that_cannot_be_resolved_is_outside_not_unreadable(tmp_path, monk
 
     monkeypatch.setattr(os.path, "realpath", realpath)
     assert source(str(root / "odd.md")) == (None, "outside")
+
+
+def test_a_saved_ssh_profiles_original_is_checked_on_its_machine(tmp_path, monkeypatch):
+    # notifier issue 1372: the Saved list asks the profile's machine once for every original.
+    import subprocess
+
+    class Machine:
+        calls = 0
+        down = False
+
+        def normalize(self, text):
+            return text
+
+        def _execute(self, command, *, stdin_data=None, timeout=None):
+            Machine.calls += 1
+            if Machine.down:
+                raise TimeoutError("no answer")
+            done = subprocess.run(["sh", "-c", command], input=stdin_data, capture_output=True, text=True,
+                                  timeout=timeout or 30)
+            return {"output": done.stdout + done.stderr, "returncode": done.returncode}
+
+    machine = tmp_path / "machine"
+    machine.mkdir()
+    (machine / "report.pdf").write_bytes(b"12345")
+    _hermes_file_routes(monkeypatch, backend=Machine())
+    monkeypatch.setattr(api.core, "_calls_home", lambda: tmp_path / "home")
+    app = FastAPI()
+    app.include_router(api.router, prefix=BASE)
+    client = TestClient(app)
+    for name in ("report.pdf", "gone.pdf"):
+        assert client.post(f"{BASE}/artifacts/pins", json={"item": _file_row(str(machine / name))}).status_code == 200
+    Machine.calls = 0
+    pins = {pin["name"]: pin for pin in client.get(f"{BASE}/artifacts/pins").json()["pins"]}
+    assert Machine.calls == 1
+    assert pins["report.pdf"]["exists"] is True and pins["report.pdf"]["size"] == 5
+    assert pins["gone.pdf"]["exists"] is False
+    Machine.down = True
+    pins = client.get(f"{BASE}/artifacts/pins").json()["pins"]
+    assert all("exists" not in pin and "size" not in pin for pin in pins)
