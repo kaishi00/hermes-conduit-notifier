@@ -3011,7 +3011,7 @@ def test_days_and_times_that_hurry_a_read():
                  "明天下午开会", "周五交报告", "12月20日出发", "来週の月曜日"):
         assert memory.dated(said), said
     for said in ("how was the movie?", "I sat on the couch", "Mark my words", "write a function", "it may rain later",
-                 "I may be late", "in May I will", "3 may be enough", "I have 12 may or may not", "5 mayors", ""):
+                 "I may be late", "in May I will", "3 may be enough", "the 1st may be late", "the 3rd may be enough", "I have 12 may or may not", "5 mayors", ""):
         assert not memory.dated(said), said
 
 
