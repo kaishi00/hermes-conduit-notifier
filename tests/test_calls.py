@@ -1238,8 +1238,14 @@ def test_a_slow_step_skips_the_steps_after_it_and_the_hook_still_returns_what_ca
     # is still there on the next turn.
     monkeypatch.setattr(plugin, "HOOK_BUDGET_S", 0.05)
     calls._store(home).record_outcome(CALL_ID, ["rt-1"], "missed", age_s=0)
-    slow = [True]
-    monkeypatch.setattr(plugin.conduit_first, "note", lambda: time.sleep(0.1) if slow[0] else None)
+    now = 1000.0
+    monkeypatch.setattr(plugin, "_monotonic", lambda: now)
+
+    def slow_note():
+        nonlocal now
+        now += 0.1
+
+    monkeypatch.setattr(plugin.conduit_first, "note", slow_note)
     asked = []
     monkeypatch.setattr(plugin, "_computer_note", lambda: asked.append("computer") or "computer line")
     monkeypatch.setattr(plugin.reactions, "note", lambda session_id: asked.append("reactions") or "reactions line")
@@ -1252,7 +1258,7 @@ def test_a_slow_step_skips_the_steps_after_it_and_the_hook_still_returns_what_ca
     assert asked == []
     assert "over 0.05 s; skipped computer," in caplog.text and "reactions" in caplog.text
 
-    slow[0] = False  # the next turn is not slow: what was left out comes now
+    monkeypatch.setattr(plugin.conduit_first, "note", lambda: None)
     second = plugin._pre_llm_call(session_id="rt-1", turn_id="t2")["context"]
     assert second.endswith("computer line\n\nreactions line")
     assert asked == ["computer", "reactions"]

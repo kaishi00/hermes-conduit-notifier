@@ -13,11 +13,17 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.242.4 (2026-12-07)
+## 0.243.3 (2026-12-07)
 
 ### Fixes
 
 - Pulse now reads a chat sooner when you say a date in May, like "the dentist May 12", "the 12th of May" or "12 May": it was the only month that waited the full twenty minutes for its Remind me or Add to calendar card. A short month name with its day on either side ("3 Dec", "Dec 3rd") hurries it too. The word "may" on its own still doesn't.
+
+## 0.243.0 (2026-12-07)
+
+### New and improved
+
+- With a compatible memory provider and phone client, GPT-Live can recall the same fact when you ask a short follow-up in the same call.
 
 ## 0.242.1 (2026-12-07)
 
