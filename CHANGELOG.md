@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.243.0 (2026-12-07)
+
+### New and improved
+
+- With a compatible memory provider and phone client, GPT-Live can recall the same fact when you ask a short follow-up in the same call.
+
 ## 0.242.1 (2026-12-07)
 
 ### Fixes
