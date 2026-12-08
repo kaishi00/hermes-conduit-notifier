@@ -209,4 +209,6 @@ def label(picked: Optional[dict]) -> str:
     if not picked or not picked.get("model"):
         return ""
     effort = picked.get("reasoning_effort")
+    if effort == "none":
+        return f"{picked['model']} (reasoning off)"
     return picked["model"] + (f" ({effort} reasoning)" if effort else "")

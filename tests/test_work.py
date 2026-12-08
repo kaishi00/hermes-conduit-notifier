@@ -1287,6 +1287,13 @@ def test_a_workstream_runs_on_the_model_the_users_words_named(on, home, hermes, 
     # The object shape a model guesses, with its provider.
     assert start("Logs", "Read the logs.", model={"model": "gpt-5.5", "provider": "openai-codex"})["ok"]
     assert checked[-1] == ("default", "gpt-5.5", "openai-codex")
+    # A level of none reads as reasoning off here too, as in the start-failure note, never "none reasoning".
+    answer = start("Parcels", "Tally the parcels.", model="opus", reasoning_effort="none")
+    assert answer["ok"] and answer["model"] == "claude-opus-5-5 (reasoning off)" and "none reasoning" not in answer["note"]
+    listed = {row.get("model", "") for row in call("work_list")["work"]}
+    assert "claude-opus-5-5 (reasoning off)" in listed and not any("none reasoning" in model for model in listed)
+    assert "on claude-opus-5-5 (reasoning off), the model you named for it" in work.digest(BOT_CHAT)
+    assert work_models.label({"model": "m", "reasoning_effort": "high"}) == "m (high reasoning)"
 
 
 def test_a_model_hermes_cant_run_starts_nothing(on, home, hermes, monkeypatch):
