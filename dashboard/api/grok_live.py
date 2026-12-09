@@ -239,10 +239,13 @@ async def _ws_authorized(ws: WebSocket) -> bool:
                 result = await result
             if not result:
                 return False
-        return True
     except Exception as exc:
         logger.warning("Grok Live socket auth check failed: %s", type(exc).__name__)
         return False
+    # Signed in: now the socket counts as the app being seen (the routes'
+    # dependency leaves a socket alone until here).
+    core._note_signed_in(ws)
+    return True
 
 
 class RealtimeUpstreamRefused(Exception):
@@ -281,7 +284,11 @@ async def _connect_realtime(url: str, headers: Dict[str, str], max_size: int, op
         InvalidStatusCode = None  # type: ignore[assignment]
     try:
         kwargs.update(core._proxy_websocket_kwargs(url, connect))
-        return await connect(url, max_size=max_size, open_timeout=open_timeout, **kwargs)
+        # The headers hold a key, which stays on the origin it was for.
+        return await core._same_origin_websocket_connect(connect)(
+            url, max_size=max_size, open_timeout=open_timeout, **kwargs)
+    except core.WebSocketRedirectRefused as exc:
+        raise RealtimeUpstreamRefused(exc.status)
     except Exception as exc:
         if InvalidStatus is not None and isinstance(exc, InvalidStatus):
             raise RealtimeUpstreamRefused(int(getattr(exc.response, "status_code", 0) or 0))

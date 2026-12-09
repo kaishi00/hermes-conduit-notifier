@@ -1117,8 +1117,13 @@ async def _connect_watch_audio_relay(url: str, credential: str) -> Any:
             return int(getattr(exc, "status_code", 0) or 0)
     kwargs.update(core._proxy_websocket_kwargs(url, connect))
     try:
-        return await connect(url, max_size=WATCH_AUDIO_MAX_MESSAGE_BYTES, open_timeout=WATCH_AUDIO_RELAY_TIMEOUT_S,
-                             compression=None, **kwargs)
+        # The bearer stays on the relay the grant named: the grant's origin
+        # was checked when it was made, and a redirect would leave it.
+        return await core._same_origin_websocket_connect(connect)(
+            url, max_size=WATCH_AUDIO_MAX_MESSAGE_BYTES, open_timeout=WATCH_AUDIO_RELAY_TIMEOUT_S,
+            compression=None, **kwargs)
+    except core.WebSocketRedirectRefused as exc:
+        raise WatchAudioRelayRefused(exc.status)
     except Refused as exc:
         raise WatchAudioRelayRefused(status_of(exc))
 
@@ -1284,8 +1289,10 @@ class _WatchAudioBridge:
             try:
                 socket = await self.connect(url, self.grant.credential)
             except WatchAudioRelayRefused as exc:
-                if exc.status in (401, 403, 404, 410):
-                    # Closed or expired on the relay, or not an audio grant there.
+                if exc.status in (401, 403, 404, 410) or 300 <= exc.status < 400:
+                    # Closed or expired on the relay, or not an audio grant
+                    # there; or a redirect that wasn't followed, which the
+                    # next try would only get again.
                     logger.info("The relay closed the Watch audio bridge (HTTP %s)", exc.status)
                     return
                 logger.info("The relay refused the Watch audio bridge (HTTP %s); retrying in %ss", exc.status, backoff)

@@ -3156,7 +3156,7 @@ Folder's (plugin 0.243.7+): its `exists` and `size` are that machine's, and
 short. When the machine doesn't answer (or before 0.243.7) the row has
 neither, rather than calling the file gone (plugin 0.242.1+). A file whose name
 isn't valid UTF-8 (a lone `\udcXX` in a tool's result) is left out of the
-list, since no answer can carry it (plugin 0.243.10+). A sandbox's container path is read on the host mount Hermes
+list, since no answer can carry it (plugin 0.244.1+). A sandbox's container path is read on the host mount Hermes
 maps it to; a Hermes from before that file routing maps nothing, so a
 sandboxed profile's files still read as gone there. Within a page one path or
 URL is listed once, at
@@ -4498,7 +4498,10 @@ whether notes and attendees are included (off by default).
   `delete_reminder` (Conduit builds before it leave that one waiting until
   it expires; deletes and completions carry the item's title and time so
   the phone's card names it);
-  `pending` for how changes went) and `conduit_phone` (`status`), with the
+  `pending` for how changes went, or with `change_id` for one change
+  alone; a write with `receipt_only` answers with its own change id and
+  status and leaves earlier changes' outcomes unread, for a scheduled job,
+  plugin 0.244+) and `conduit_phone` (`status`), with the
   skill `conduit_push:using-calendar`. Each shows only once a phone shares
   what it reads; subagents can't use them. Reads say how fresh the copy is
   ("as of" the last sync). What they return goes to your agent's model like
