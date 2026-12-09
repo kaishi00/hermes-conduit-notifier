@@ -117,3 +117,18 @@ def test_a_file_past_16_mb_is_refused_whole(home, client, monkeypatch):
 
 def test_the_capability_is_listed():
     assert "desktop-plugins" in api.capabilities.ROUTE_CAPABILITIES
+
+
+def test_an_unreadable_plugin_gives_its_place_to_the_next(home, client, monkeypatch):
+    for name in ("a", "b", "c"):
+        _plugin(home / "desktop-plugins" / name)
+    monkeypatch.setattr(api.desktop_plugins, "MAX_PLUGINS", 2)
+    real = os.stat
+
+    def stat(path, *args, **kwargs):
+        if str(path).endswith(os.path.join("a", "plugin.js")):
+            raise OSError("gone")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(api.desktop_plugins.os, "stat", stat)
+    assert set(_names(client)) == {"b", "c"}
