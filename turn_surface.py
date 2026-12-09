@@ -914,6 +914,8 @@ def _take_for_authority(session_id: Any, message: Any, clock: Callable[[], float
 # writes it and the turn's tools read it, both in the agent's process.
 _turn_entries: "dict[str, Optional[str]]" = {}
 _turn_entries_lock = threading.Lock()
+# Chats whose running turn a Conduit sent (from_conduit), newest last.
+_conduit_turns: "dict[str, bool]" = {}
 MAX_TURN_ENTRIES = 256
 
 
@@ -1037,10 +1039,26 @@ def turn_entry(session_id: Any) -> Optional[str]:
         return _turn_entries.get(session_id)
 
 
-def _keep_entry(session_id: Any, entry: Optional[str]) -> None:
+def from_conduit(session_id: Any) -> bool:
+    """Whether the message of ``session_id``'s running turn came from a
+    Conduit that said where it was sent (any surface, typed or not): a turn
+    from Hermes' terminal or its own dashboard never does, and what only
+    Conduit draws stays out of its reply."""
+    if not isinstance(session_id, str) or not session_id:
+        return False
+    with _turn_entries_lock:
+        return session_id in _conduit_turns
+
+
+def _keep_entry(session_id: Any, entry: Optional[str], conduit: bool = False) -> None:
     if not isinstance(session_id, str) or not session_id:
         return
     with _turn_entries_lock:
+        _conduit_turns.pop(session_id, None)
+        if conduit:
+            _conduit_turns[session_id] = True
+            while len(_conduit_turns) > MAX_TURN_ENTRIES:
+                _conduit_turns.pop(next(iter(_conduit_turns)))
         _turn_entries.pop(session_id, None)
         if entry in INPUTS:
             _turn_entries[session_id] = entry
@@ -1079,7 +1097,7 @@ def note(from_conduit: bool, message: Any, transport: Any = None,
         if kept is None:
             return None
         surface, entry, heard = kept
-        _keep_entry(session_id, entry)
+        _keep_entry(session_id, entry, conduit=True)
         said = line(surface, entry if entry in INPUTS else None, heard)
         return f"{said}\n{browser_line(browser[0], desktop_chat(platform))}" if browser else said
     except Exception:  # noqa: BLE001

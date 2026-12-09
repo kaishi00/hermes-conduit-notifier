@@ -59,6 +59,7 @@ from . import compaction_skip, stamps
 from . import pulse_delivery as delivery
 from . import pulse_ahead as ahead
 from . import pulse_brief as brief
+from . import pulse_calendar as calendar
 from . import pulse_candidates as candidates
 from . import pulse_claims as claims
 from . import pulse_followup as followup
@@ -811,6 +812,12 @@ def tick(now: Optional[float] = None) -> None:
             proposals.from_memory(pulse_store, home, now, report_zone(pulse_store, home, now))
         except Exception:  # noqa: BLE001 — a suggestion is never worth a tick
             logger.exception("Pulse couldn't make suggestions from memory")
+    # What a moved or cancelled calendar entry changes: the item said for its
+    # old time, and the cards made from that (notifier issue 1334).
+    try:
+        calendar.reconcile(pulse_store, home, now, report_zone(pulse_store, home, now))
+    except Exception:  # noqa: BLE001 — the cards stay as they were until the next pass
+        logger.exception("Pulse couldn't follow the phone's calendar")
     # A look ahead's card held for a brief that didn't take it that day (it
     # failed, or Pulse went quiet) goes to the screen at midnight, so a later
     # brief doesn't say "tomorrow" about today.
@@ -1571,9 +1578,24 @@ def _leads(pulse_store: store.PulseStore) -> bool:
             and bool(pulse_store.get("memory")))
 
 
+def tag_reader() -> Optional[Callable[[str, str], tuple[Any, int]]]:
+    """Pulse's model for reading what and when out of a message tagged
+    "@pulse" (pulse_tag), as a call the reply waits on: short, and on the
+    slot's own model. None when this Hermes gives plugins no model access."""
+    if getattr(_ctx, "llm", None) is None:
+        return None
+    from . import pulse_tag
+
+    def ask(instructions: str, text: str) -> tuple[Any, int]:
+        return _memory_llm(instructions, text, purpose="pulse tag", max_tokens=pulse_tag.READ_MAX_TOKENS,
+                           schema=pulse_tag.READ_SCHEMA, timeout=pulse_tag.READ_TIMEOUT_S)
+    return ask
+
+
 def _memory_llm(instructions: str, text: str, purpose: str = "pulse memory",
                 max_tokens: int = memory.MAX_TOKENS, route: Optional[dict[str, str]] = None,
-                schema: Optional[dict] = None, cut_off: Optional[type[Exception]] = None) -> tuple[Any, int]:
+                schema: Optional[dict] = None, cut_off: Optional[type[Exception]] = None,
+                timeout: float = memory.CALL_TIMEOUT_S) -> tuple[Any, int]:
     """One Pulse model call, on Hermes's "Pulse memory" slot. ``route`` is
     the Pulse chat's model (``lent_route``), which that slot left on "auto"
     then means, as Settings > Pulse's "Default" (and the model it names) says.
@@ -1587,7 +1609,7 @@ def _memory_llm(instructions: str, text: str, purpose: str = "pulse memory",
         with _own_profile_scope(), _on_route(route):
             result = llm.complete_structured(
                 instructions=instructions, input=[{"type": "text", "text": text}], **structured_args(schema),
-                task=memory.TASK if _memory_task else None, purpose=purpose, timeout=memory.CALL_TIMEOUT_S,
+                task=memory.TASK if _memory_task else None, purpose=purpose, timeout=timeout,
                 max_tokens=max_tokens)
     except Exception as error:
         # Callers record only the class; the provider's own words tell why (issue 1001).
