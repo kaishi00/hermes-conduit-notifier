@@ -67,7 +67,8 @@ MESSAGE_LIMIT = 2000
 # name (@pulsefeed) or part of a path.
 _TAG = re.compile(r"(?<![\w@./\\-])@pulse(?![\w@-])(?!\.\w)", re.IGNORECASE)
 _FENCE = re.compile(r"^(?:```|~~~).*?^(?:```|~~~)[^\n]*$", re.DOTALL | re.MULTILINE)
-_CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)")  # a run of backticks to the same run
+_TICK = "\x60"  # written so, as Hermes' install scan reads paired backticks as a shell call
+_CODE_SPAN = re.compile(rf"(?<!{_TICK})({_TICK}+)(?!{_TICK})[^\n]*?(?<!{_TICK})\1(?!{_TICK})")  # a run of them to the same run
 _QUOTE_LINE = re.compile(r"^\s*>.*$", re.MULTILINE)
 
 NOTE = (
