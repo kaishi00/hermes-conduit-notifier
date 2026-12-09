@@ -114,8 +114,8 @@ _WATCH_AAD_TAG = "conduit-watch-tools/1"
 _WATCH_ID = re.compile(r"^[A-Za-z0-9_-]{22}\Z")
 _WATCH_NONCE = re.compile(r"^[A-Za-z0-9_-]{16}\Z")
 _WATCH_CT = re.compile(r"^[A-Za-z0-9_-]{22,}\Z")
-# The relay keys travel to it: HTTPS only (tests widen this for a local relay).
-_WATCH_RELAY_SCHEMES: Tuple[str, ...] = ("https://",)
+# The relay keys travel to it: HTTPS, or HTTP only to this machine
+# (relay_urls.check_request_url enforces it for both the grant and the device).
 _watch_grant_limiter = core._MintLimiter(WATCH_GRANT_LIMIT, WATCH_GRANT_WINDOW_S,
                                     message="Too many Watch tool grants; try again shortly")
 
@@ -1255,8 +1255,8 @@ def open_watch_grant(body: Any, *, profile: Optional[str], ticket_home: Optional
     credential = str((state or {}).get("credential") or "")
     if not state or not state.get("gateway_id") or not credential:
         raise core.TokenError(409, "This Hermes profile isn't paired with Conduit notifications")
-    if not relay_url.startswith(_WATCH_RELAY_SCHEMES):
-        raise core.TokenError(409, "The push relay must use HTTPS")
+    if not relay_url:
+        raise core.TokenError(409, "The push relay has no URL for this profile")
     relay_urls = pairing._relay_urls()
     try:
         # CONDUIT_RELAY_ALLOWLIST (notifier issue 156): the grant's polls,
@@ -1346,10 +1346,14 @@ def open_watch_grant(body: Any, *, profile: Optional[str], ticket_home: Optional
         "expires_at": gemini_qwen_live._timestamp(expires_at),
         "tools": list(tools),
         "max_calls": max_calls,
+        # Only present when the caller named it: a device carries the phone's
+        # setting, since no iPhone is there to set voiceApprovals client-side.
+        **({"voice_approvals": body.get("voice_approvals") is True}
+           if isinstance(body.get("voice_approvals"), bool) else {}),
         "max_jobs": grant.jobs.max_jobs if grant.jobs is not None else 0,
         # Present, even empty, where jobs can run on another profile: an
         # older plugin's Watch sends those jobs through the iPhone.
-        **({"job_profiles": list(grant.jobs.profiles)} if grant.jobs is not None else {}),
+        **({"host_job_profiles": list(grant.jobs.profiles)} if grant.jobs is not None else {}),
         **({"jobs_carried_from": carried_from.grant_id} if carried_from is not None else {}),
         **({"audio": {"url": grant.audio.watch_url(), "version": watch_audio.WATCH_AUDIO_VERSION,
                       "engines": watch_audio._watch_audio_grant_engines(grant.audio.runtime, profile)}} if grant.audio is not None else {}),

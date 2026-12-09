@@ -310,7 +310,7 @@ def test_a_grant_keeps_the_other_profiles_its_jobs_may_run_on(tmp_path):
         {"tools": ["start_job"], "job_profiles": ["Fam", "coder", "fam", "current", "writer"]}, profile="Coder",
         path=write_pairing(tmp_path), relay=FakeRelay(), start=started.append, session_api=FakeHermes)
     # The grant's own profile ("current" too) needs no naming; a name counts once.
-    assert grant["job_profiles"] == ["Fam", "writer"]
+    assert grant["host_job_profiles"] == ["Fam", "writer"]
     assert started[0].jobs.profiles == ("Fam", "writer")
 
 
@@ -494,7 +494,7 @@ def test_a_renewal_without_a_cap_options_or_profiles_keeps_the_calls(tmp_path):
     renewed = api.watch_tools.open_watch_grant({"tools": ["start_job"], "carry_jobs_from": old.grant_id}, profile="coder",
                                    path=write_pairing(tmp_path), relay=relay, start=lambda g: None,
                                    session_api=lambda: server)
-    assert (renewed["jobs_carried_from"], renewed["max_jobs"], renewed["job_profiles"]) == (old.grant_id, 3, ["fam"])
+    assert (renewed["jobs_carried_from"], renewed["max_jobs"], renewed["host_job_profiles"]) == (old.grant_id, 3, ["fam"])
     assert (old.jobs.max_jobs, old.jobs.options) == (3, {"reasoning_effort": "low"})
 
 
@@ -502,7 +502,7 @@ def test_a_renewal_naming_profiles_replaces_the_calls(tmp_path):
     server, relay = FakeHermes(), RenewingRelay()
     _, old = open_jobs_grant(tmp_path, server, relay, job_profiles=["fam"])
     renewed, new = open_jobs_grant(tmp_path, server, relay, carry_jobs_from=old.grant_id, job_profiles=["work"])
-    assert renewed["job_profiles"] == ["work"]
+    assert renewed["host_job_profiles"] == ["work"]
     assert new.jobs.profiles == ("work",)
 
 
@@ -603,7 +603,7 @@ def test_a_tickets_renewal_doesnt_carry_an_owner_grants_other_homes(tmp_path, mo
                                    ticket_home=str(coder), path=write_pairing(tmp_path), relay=relay,
                                    start=lambda g: None, session_api=lambda: server)
     new = api.watch_tools._watch_grants.get(renewed["grant_id"])
-    assert "jobs_carried_from" not in renewed and renewed["job_profiles"] == []
+    assert "jobs_carried_from" not in renewed and renewed["host_job_profiles"] == []
     assert new.jobs is not old.jobs and new.jobs.jobs == {} and new.jobs.profiles == ()
     assert old.jobs.grant is old and old.jobs.profiles == ("fam",)
 

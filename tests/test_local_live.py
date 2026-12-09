@@ -2123,12 +2123,15 @@ def test_dashboard_profiles_is_a_capability():
     assert "dashboard-profiles" in api.capabilities.ROUTE_CAPABILITIES
 
 
-def test_in_a_plugin_host_local_live_says_so(hermes, monkeypatch):
+def test_in_a_plugin_host_local_live_no_longer_says_so(hermes, monkeypatch):
     monkeypatch.delitem(sys.modules, "hermes_cli.web_server", raising=False)
     monkeypatch.setitem(sys.modules, "hermes_cli.plugin_host_child", types.ModuleType("hermes_cli.plugin_host_child"))
     api.local_live._local_live_auth_state.update(ready=False, started=False)
     api.local_live._local_live_start_auth()
-    assert api.local_live._local_live_auth_state["reason"] == api.local_live.LOCAL_LIVE_PLUGIN_HOST_REASON
+    # The plugin host never imports web_server, so waiting on it left Local
+    # Live unready forever and every Watch device call was refused.
+    assert api.local_live._local_live_auth_state["started"] is True
+    assert api.local_live._local_live_auth_state["reason"] != api.local_live.LOCAL_LIVE_PLUGIN_HOST_REASON
 
 
 @pytest.mark.parametrize("method,route", [

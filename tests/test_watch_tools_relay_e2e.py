@@ -126,7 +126,6 @@ def paired(relay, tmp_path, monkeypatch):
         "gateway_id": claimed["gateway_id"],
         "relay_url": relay,
     }), encoding="utf-8")
-    monkeypatch.setattr(api.watch_tools, "_WATCH_RELAY_SCHEMES", ("https://", "http://127.0.0.1"))
     monkeypatch.setattr(api.watch_tools, "_watch_grants", api.watch_tools._WatchGrants())
     return path
 

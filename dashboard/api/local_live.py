@@ -431,13 +431,20 @@ def _local_live_start_auth() -> None:
         if _local_live_auth_state["started"]:
             return
         if "hermes_cli.web_server" not in sys.modules:
-            # Not the dashboard yet (tests, a plugin host process, or imported
-            # before it): a later status or socket call tries again.
-            _local_live_auth_state.update(ready=False, reason=(
-                LOCAL_LIVE_PLUGIN_HOST_REASON if "hermes_cli.plugin_host_child" in sys.modules
-                else "Local Live runs in the Hermes dashboard"))
-            return
-        _local_live_auth_state["started"] = True
+            if "hermes_cli.plugin_host_child" in sys.modules:
+                # The plugin host never imports web_server — waiting for it
+                # would keep Local Live unready forever. Go on and let
+                # _local_live_register_auth decide, with the speech server as
+                # the real gate.
+                _local_live_auth_state["started"] = True
+            else:
+                # Not the dashboard yet (tests, or imported before it):
+                # a later status or socket call tries again.
+                _local_live_auth_state.update(
+                    ready=False, reason="Local Live runs in the Hermes dashboard")
+                return
+        else:
+            _local_live_auth_state["started"] = True
     try:
         threading.Thread(target=_local_live_register_auth_thread, name="conduit-local-live-auth", daemon=True).start()
     except RuntimeError as exc:  # no thread to spare: try again on the next call

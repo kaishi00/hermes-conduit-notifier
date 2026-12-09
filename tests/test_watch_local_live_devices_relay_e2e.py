@@ -136,7 +136,6 @@ def paired_device(relay, tmp_path, monkeypatch):
     }), encoding="utf-8")
     monkeypatch.setattr(api.core, "_pairing_state_path", lambda: path)
     monkeypatch.setattr(api.core, "_load_pairing_state", lambda *a, **k: json.loads(path.read_text(encoding="utf-8")))
-    monkeypatch.setattr(api.watch_tools, "_WATCH_RELAY_SCHEMES", ("https://", "http://127.0.0.1"))
     devices = api.watch_local_live_devices
     for existing in list(devices._DEVICES):  # noqa: SLF001 — a clean slate between tests
         devices._DEVICES[existing].closed.set()  # noqa: SLF001

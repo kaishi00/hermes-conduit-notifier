@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from . import core, gemini_qwen_live, pairing, watch_tools, watch_local_live
+from . import core, gemini_qwen_live, local_live, pairing, watch_tools, watch_jobs, watch_local_live
 
 logger = core.logger
 
@@ -198,6 +198,10 @@ def _clean_device_body(body: Any) -> Dict[str, Any]:
         value = body.get(key)
         if isinstance(value, (dict, list)) and value:
             cleaned[key] = value
+    # The phone's own voice-approval setting, carried so a device call answers
+    # approvals the way an iPhone-started call would (there is no iPhone).
+    if isinstance(body.get("voice_approvals"), bool):
+        cleaned["voice_approvals"] = body["voice_approvals"]
     return cleaned
 
 
@@ -216,10 +220,6 @@ def _read_device_state(profile: Optional[str], relay_override: str = "") -> Tupl
         relay_url = relay_override.rstrip("/")
     if not state or not state.get("gateway_id") or not credential:
         raise WatchDeviceError("This Hermes profile isn't paired with Conduit notifications")
-    is_loopback = relay_url[7:].split("/")[0].split(":")[0] in ("localhost", "127.0.0.1", "0.0.0.0", "[::1]")
-    if not relay_url.startswith(watch_tools._WATCH_RELAY_SCHEMES) and not (
-            relay_url.startswith("http://") and is_loopback):
-        raise WatchDeviceError("The push relay must use HTTPS")
     relay_urls = pairing._relay_urls()
     try:
         relay_urls.check_request_url(relay_url)
@@ -383,10 +383,16 @@ def _device_session(device: _WatchDevice, payload: Dict[str, Any],
     body = dict(device.grant_body)
     profile = device.profile
     # A call may name another of the user's profiles (Home's other bots).
+    # Only a well-formed name counts: a leaked device key then reaches the
+    # profiles on this home, never a path or a name Hermes can't resolve.
     named = payload.get("profile")
-    if isinstance(named, str) and named.strip():
+    if isinstance(named, str) and watch_jobs._WATCH_PROFILE_NAME.fullmatch(named.strip()):
         profile = named.strip()
     try:
+        # The iPhone refuses a second call the same way; with no iPhone in
+        # the loop the host must notice it, or two sessions open at once.
+        if local_live._local_live_active_call(profile or "") is not None:
+            return {"ok": False, "status": 409, "error": "A Local Live call is already running"}
         grant = open_grant(body, profile=profile)
         return {"ok": True, "grant": grant, "greeting": device.greeting, "end_phrases": list(device.end_phrases)}
     except core.TokenError as exc:
