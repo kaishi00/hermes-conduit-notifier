@@ -63,7 +63,8 @@ MAX_SESSION_CHARS = 200
 MAX_SLUG_CHARS = 40
 
 PAGE_ID = re.compile(r"[a-z0-9-]{3,64}")
-DATA_KEY = re.compile(r"[A-Za-z0-9._-]{1,128}")
+# Not "." or "..": a client's URL library reads those as path steps, so `data/..` is the page's own route.
+DATA_KEY = re.compile(r"(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}")
 
 _lock = threading.Lock()
 
@@ -329,7 +330,7 @@ def summary(meta: dict[str, Any]) -> dict[str, Any]:
 
 def data_key(value: Any) -> str:
     if not isinstance(value, str) or not DATA_KEY.fullmatch(value):
-        raise PageError("bad_key", "A data key is 1 to 128 letters, digits, dots, dashes or underscores")
+        raise PageError("bad_key", "A data key is 1 to 128 letters, digits, dots, dashes or underscores, and not . or ..")
     return value
 
 

@@ -106,8 +106,12 @@ def _call_helper(conn: sqlite3.Connection, label: str) -> Optional[str]:
         return None
     try:
         return helper(conn, db_label=label)
-    except Exception:  # noqa: BLE001 - a Hermes/config failure must not break a store
-        _warn_once("helper", "couldn't apply Hermes' SQLite journal policy; leaving the journal mode as it is")
+    except Exception as exc:  # noqa: BLE001 - a Hermes/config failure must not break a store
+        _warn_once(
+            "helper",
+            "couldn't apply Hermes' SQLite journal policy (%s: %s); leaving the journal mode as it is"
+            % (type(exc).__name__, exc),
+        )
         return None
 
 

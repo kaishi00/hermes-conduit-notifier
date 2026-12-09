@@ -193,7 +193,7 @@ def test_data_is_kept_per_page(store):
 
 def test_data_keys_and_values_are_checked(store, monkeypatch):
     page_id = store.publish("Tracker", HTML)["id"]
-    for key in ("", "a/b", "a b", "x" * 129, None, 3, "ключ"):
+    for key in ("", "a/b", "a b", "x" * 129, None, 3, "ключ", ".", ".."):
         with pytest.raises(pages.PageError) as error:
             store.set_data(page_id, key, 1)
         assert error.value.code == "bad_key"
