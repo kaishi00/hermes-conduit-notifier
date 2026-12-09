@@ -339,6 +339,18 @@ def test_the_phones_state_follows_the_line_only_on_a_turn_conduit_sent(gateway, 
     assert gateway.turn(DESKTOP, "same words") == ""
 
 
+def test_the_chat_knows_whether_its_running_turn_came_from_conduit(gateway, client):
+    """What only Conduit draws goes by it (pulse_tag's line, issue 1415): the real note() keeps it."""
+    assert surfaces.from_conduit("stored-1") is False
+    client.post(f"{BASE}/turn-surface", json=_report("iphone", "Add it", "typed"))
+    assert gateway.turn(CONDUIT, "Add it") == surfaces.line("iphone", "typed")
+    assert surfaces.from_conduit("stored-1") is True
+    # The chat's next turn, sent from Hermes' own dashboard, isn't.
+    assert gateway.turn(DESKTOP, "And this") == ""
+    assert surfaces.from_conduit("stored-1") is False
+    assert surfaces.from_conduit("another") is False and surfaces.from_conduit(None) is False
+
+
 def test_a_report_never_labels_another_messages_turn(gateway, client):
     # Say a spoken correction steered a running turn: no turn of its own took it.
     client.post(f"{BASE}/turn-surface", json=_report("carplay", "Actually, the closer one", "spoken"))

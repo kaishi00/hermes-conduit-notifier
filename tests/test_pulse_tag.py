@@ -199,6 +199,15 @@ def test_a_line_the_model_wrote_out_itself_is_taken_out():
     assert tag.clean(fenced) is None
     assert tag.clean("Plain.") is None
     assert tag.clean('It writes `::conduit-pulse{id="3" at="1"}` after it.') is None
+    # Among a line's words Conduit reads it too (issue 1415); an example in a code span on that line stays.
+    assert tag.clean('Added! ::conduit-pulse{id="3" at="1"} Anything else?') == "Added! Anything else?"
+    assert tag.clean('Done. ::conduit-pulse{id="3" at="1"}\n\nMore.') == "Done.\n\nMore."
+    assert tag.clean('Like `::conduit-pulse{error="past"}`: ::conduit-pulse{id="3" at="1"}') == \
+        'Like `::conduit-pulse{error="past"}`:'
+    assert tag.clean('a::conduit-pulse{id="3" at="1"}') is None
+    # A span of two backticks is an example too, and only the line that lost a directive loses its end spaces.
+    assert tag.clean('Write ``::conduit-pulse{error="past"}`` for a past time.') is None
+    assert tag.clean('One  \ntwo ::conduit-pulse{id="3" at="1"}  \nthree  \nfour') == "One  \ntwo\nthree  \nfour"
 
 
 def hooked(live, monkeypatch, draws=True):
@@ -238,6 +247,16 @@ def test_the_hooks_tell_the_turn_and_line_its_reply(live, monkeypatch):
     plugin._pulse_tag_note(CHAT, "t3", "@pulse feed the cat", "tui")
     out = plugin._transform_llm_output(response_text="", session_id=CHAT, model="m", platform="tui", turn_id="t3")
     assert out.startswith("::conduit-pulse{id=")
+
+
+def test_a_room_reply_loses_a_line_the_model_wrote_out(live, monkeypatch):
+    """No line is added in a room, and a copied one is taken out there too (issue 1415)."""
+    plugin, _ = hooked(live, monkeypatch)
+    monkeypatch.setattr(plugin, "_in_room_with_others", lambda session_id, platform=None: True)
+    out = plugin._transform_llm_output(response_text='Added!\n\n::conduit-pulse{id="9" at="1"}', session_id=CHAT,
+                                       model="m", platform="tui")
+    assert out == "Added!"
+    assert plugin._transform_llm_output(response_text="Plain.", session_id=CHAT, model="m", platform="tui") is None
 
 
 def test_a_workstreams_or_an_automations_message_is_never_read_for_the_tag(live, monkeypatch):
