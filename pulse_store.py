@@ -265,6 +265,13 @@ CREATE TABLE IF NOT EXISTS calendar_seen (
     -- A calendar card's entry title, to tell one that moved from one gone.
     title TEXT NOT NULL DEFAULT ''
 );
+-- When a pass first found each calendar entry in the shared days (0 for
+-- those there when the list began): an entry that came as another went is
+-- where that one moved, one there before isn't (issue 1415).
+CREATE TABLE IF NOT EXISTS calendar_known (
+    event_id TEXT PRIMARY KEY,
+    first_seen REAL NOT NULL
+);
 -- What Pulse brought the user (pulse_learning), for Conduit's Pulse screen,
 -- with the user's rating of each.
 CREATE TABLE IF NOT EXISTS cards (
@@ -1517,6 +1524,20 @@ class PulseStore:
         with _lock, self._connect() as conn:
             conn.execute("INSERT OR IGNORE INTO calendar_missing(ref, since) VALUES(?,?)", (ref, now))
             return float(conn.execute("SELECT since FROM calendar_missing WHERE ref=?", (ref,)).fetchone()[0])
+
+    def know_events(self, ids: Sequence[str], now: float) -> dict[str, float]:
+        """Keeps when each of the calendar's entries was first found, and
+        answers it by id. The entries there when nothing was kept yet were
+        there before (0), and one no longer listed is forgotten."""
+        ids = list(dict.fromkeys(str(i) for i in ids))
+        with _lock, self._connect() as conn:
+            known = {row[0]: float(row[1]) for row in conn.execute("SELECT event_id, first_seen FROM calendar_known")}
+            first = 0.0 if not known else now
+            new = [(event_id, first) for event_id in ids if event_id not in known]
+            gone = [(event_id,) for event_id in known.keys() - set(ids)]
+            conn.executemany("INSERT OR IGNORE INTO calendar_known(event_id, first_seen) VALUES(?,?)", new)
+            conn.executemany("DELETE FROM calendar_known WHERE event_id=?", gone)
+        return {event_id: known.get(event_id, first) for event_id in ids}
 
     def found_again(self, refs: Sequence[str]) -> None:
         refs = list(dict.fromkeys(refs))

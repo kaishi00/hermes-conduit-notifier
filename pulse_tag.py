@@ -67,7 +67,7 @@ MESSAGE_LIMIT = 2000
 # name (@pulsefeed) or part of a path.
 _TAG = re.compile(r"(?<![\w@./\\-])@pulse(?![\w@-])(?!\.\w)", re.IGNORECASE)
 _FENCE = re.compile(r"^(?:```|~~~).*?^(?:```|~~~)[^\n]*$", re.DOTALL | re.MULTILINE)
-_CODE_SPAN = re.compile(r"`[^`\n]*`")
+_CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)")  # a run of backticks to the same run
 _QUOTE_LINE = re.compile(r"^\s*>.*$", re.MULTILINE)
 
 NOTE = (
@@ -270,6 +270,21 @@ _WRITTEN = re.compile(r"^[ \t]*::" + DIRECTIVE + r"\{[^{}\n]*\}[ \t]*\n?", re.MU
 _WRITTEN_AMONG = re.compile(r"(?<![^\s])::" + DIRECTIVE + r"\{[^{}\n]*\}[ \t]*")
 
 
+def _without_among(line: str) -> str:
+    """``line`` without the directives among its words; one in a code span
+    is an example and stays. Only a line that lost one loses the spaces
+    left at its end, so another line's hard break stays."""
+    if f"::{DIRECTIVE}{{" not in line:
+        return line
+    parts, at = [], 0
+    for span in _CODE_SPAN.finditer(line):
+        parts += [_WRITTEN_AMONG.sub("", line[at:span.start()]), span.group(0)]
+        at = span.end()
+    parts.append(_WRITTEN_AMONG.sub("", line[at:]))
+    cut = "".join(parts)
+    return line if cut == line else cut.rstrip(" \t")
+
+
 def clean(text: str) -> Optional[str]:
     """``text`` without the lines a model wrote out itself, alone on a line
     or among its words, outside fenced code and code spans; None when it
@@ -279,12 +294,7 @@ def clean(text: str) -> Optional[str]:
     def without(piece: str) -> str:
         cut = _WRITTEN.sub("", piece)
         if f"::{DIRECTIVE}{{" in cut:
-            # Among a line's words; one in a code span is an example and stays.
-            spans = _CODE_SPAN.split(cut)
-            kept = _CODE_SPAN.findall(cut)
-            cut = "".join(_WRITTEN_AMONG.sub("", span) + (kept[i] if i < len(kept) else "")
-                          for i, span in enumerate(spans))
-            cut = re.sub(r"[ \t]+$", "", cut, flags=re.MULTILINE)
+            cut = "\n".join(_without_among(line) for line in cut.split("\n"))
         # The blank lines either side of a line taken out are one break now.
         return cut if cut == piece else re.sub(r"\n{3,}", "\n\n", cut)
 

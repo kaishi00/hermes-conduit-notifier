@@ -44,8 +44,14 @@ def handset(live):
             events["calendars"] = calendars
         phone_store.ingest(device.seal(_batch(f"batch-{next(calls):04d}", sharing=_sharing(**sharing), **events)))
 
+    def full(upsert):
+        """Every entry again, as the phone sends after it shares anew."""
+        phone_store.ingest(device.seal(_batch(f"batch-{next(calls):04d}", sharing=_sharing(),
+                                              events={"full": True, "from": "2026-10-07T00:00:00+01:00", "to": "2026-12-13T00:00:00+00:00",
+                                                      "upsert": list(upsert), "delete": []})))
+
     share()
-    return types.SimpleNamespace(store=phone_store, share=share)
+    return types.SimpleNamespace(store=phone_store, share=share, full=full)
 
 
 def entry(event_id="e_appt", title="Dermatologist", start="2026-11-16T09:00", **changes):
@@ -310,17 +316,28 @@ def test_gone_with_two_that_could_be_it_changes_nothing(live, handset):
     run(live, NOW + calendar.MISSING_S + 1)
     assert live.store.current_item(item_id) == item_id and live.store.item(item_id)["status"] == "open"
 
-def test_gone_beside_one_of_its_words_that_was_there_before_is_still_gone(live, handset, monkeypatch):
-    """Only an entry a sync brought since the link was kept can be where it went."""
-    monkeypatch.setattr(handset.store, "clock", lambda: NOW - 7200)
+def test_gone_beside_one_of_its_words_that_was_there_before_is_still_gone(live, handset):
+    """Only an entry first found as the old one went can be where it went,
+    and a full sync, which sends every entry again, makes none of them new."""
     handset.share([entry("e_dentist", "Dentist", "2026-11-23T09:00"), entry("e_checkup", "Dentist check-up", "2026-11-27T10:00")])
     item_id = remembered(live, "The user has the dentist on the 23rd at 9am.", "2026-11-23T09:00", "dentist on the 23rd at 9")
     run(live)
     assert live.store.event_links()[item_id]["event_id"] == "e_dentist"
-    handset.share(delete=["e_dentist"])
+    handset.full([entry("e_checkup", "Dentist check-up", "2026-11-27T10:00")])
     run(live)
     run(live, NOW + calendar.MISSING_S + 1)
     assert live.store.item(item_id)["closed_by"] == "calendar: is gone"
+
+
+def test_a_calendar_card_whose_entry_is_gone_beside_an_older_one_of_its_title_is_off_the_calendar(live, handset):
+    handset.share([entry("e_gym", "Gym", "2026-11-16T09:00"), entry("e_gym2", "Gym", "2026-11-20T09:00")])
+    card = live.store.add_card({"kind": "noticed", "level": "screen", "news": "Gym on Monday at 9.",
+                                "subject": "event:e_gym:2026-11-16", "created_at": NOW - 600})
+    run(live)
+    handset.share(delete=["e_gym"])
+    run(live)
+    run(live, NOW + calendar.MISSING_S)
+    assert done_by(live, card) == "calendar"
 
 
 def test_a_calendar_card_whose_entry_moved_says_the_day_changed(live, handset):

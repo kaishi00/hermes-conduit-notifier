@@ -205,6 +205,9 @@ def test_a_line_the_model_wrote_out_itself_is_taken_out():
     assert tag.clean('Like `::conduit-pulse{error="past"}`: ::conduit-pulse{id="3" at="1"}') == \
         'Like `::conduit-pulse{error="past"}`:'
     assert tag.clean('a::conduit-pulse{id="3" at="1"}') is None
+    # A span of two backticks is an example too, and only the line that lost a directive loses its end spaces.
+    assert tag.clean('Write ``::conduit-pulse{error="past"}`` for a past time.') is None
+    assert tag.clean('One  \ntwo ::conduit-pulse{id="3" at="1"}  \nthree  \nfour') == "One  \ntwo\nthree  \nfour"
 
 
 def hooked(live, monkeypatch, draws=True):
