@@ -41,6 +41,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from . import sqlite_journal
+
 FOLDER = "conduit-directory"
 FILE = "directory.db"
 
@@ -208,7 +210,7 @@ class Directory:
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA busy_timeout=10000")
         try:
-            con.execute("PRAGMA journal_mode=WAL")
+            sqlite_journal.apply(con, self.path)
         except sqlite3.DatabaseError:
             pass
         con.executescript(_SCHEMA)

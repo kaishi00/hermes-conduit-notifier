@@ -13,12 +13,18 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.246.2 (2026-12-09)
+## 0.246.3 (2026-12-09)
 
 ### Fixes
 
 - Pulse no longer calls off an appointment you renamed and moved in one edit of the calendar: it follows the entry to its new time. A calendar card whose entry moved is put away as "The day changed" rather than "No longer on the calendar".
 - A "::conduit-pulse" line a model writes out itself is now taken out when it sits among a line's words, and in a group room's reply.
+
+## 0.246.2 (2026-12-09)
+
+### Fixes
+
+- Conduit no longer crashes the Hermes gateway when Hermes' data lives on a Docker Desktop, OrbStack or Lima bind mount on macOS. Its databases used to force SQLite's write-ahead log, whose shared-memory file those mounts can't share safely; a new Conduit database now uses SQLite's rollback journal there instead. A database already in write-ahead-log mode is left as it is, because switching a live one back can lose commits; Hermes' log names the command that converts it while Hermes is stopped.
 
 ## 0.246.1 (2026-12-09)
 

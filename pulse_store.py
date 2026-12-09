@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
-from . import pulse_prefs as prefs
+from . import pulse_prefs as prefs, sqlite_journal
 
 DB_NAME = "conduit-pulse.db"
 # How long the store waits on another process's write before giving up.
@@ -785,7 +785,7 @@ class PulseStore:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.path), timeout=self.busy_timeout_s, isolation_level=None)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
+        sqlite_journal.apply(conn, self.path)
         return _Closing(conn)
 
     # Settings ---------------------------------------------------------------
