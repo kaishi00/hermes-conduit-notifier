@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.246.1 (2026-12-09)
+
+### Fixes
+
+- Pages: a page can no longer save data under the key "." or "..". A page that removed the key ".." could delete itself, because the request reached the page instead of its data.
+
 ## 0.246.0 (2026-12-09)
 
 ### New and improved
