@@ -3252,7 +3252,7 @@ prompts: `window.hermes.send` answers `undelivered`. Pages live in the
 profile's `conduit-pages/<page_id>/` folder: `meta.json`, `v<N>.html` per
 version and `data.json`. A version holds up to 2 MB of HTML, a page's data
 up to 256 KB of JSON under keys of 1 to 128 letters, digits, `.`, `_` or
-`-`, and a profile up to 500 pages and 512 MB of pages in all: a publish
+`-` (never just `.` or `..`), and a profile up to 500 pages and 512 MB of pages in all: a publish
 past that drops the page's own oldest versions to make room, or is refused
 (`full`) when that isn't enough. A subagent reads pages but can't publish
 one (`subagent`): it hands the HTML back to the conversation that asked.

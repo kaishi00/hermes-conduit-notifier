@@ -20,6 +20,12 @@ checks it). The format is fixed, because Conduit reads it:
 - Pulse no longer calls off an appointment you renamed and moved in one edit of the calendar: it follows the entry to its new time. A calendar card whose entry moved is put away as "The day changed" rather than "No longer on the calendar".
 - A "::conduit-pulse" line a model writes out itself is now taken out when it sits among a line's words, and in a group room's reply.
 
+## 0.246.1 (2026-12-09)
+
+### Fixes
+
+- Pages: a page can no longer save data under the key "." or "..". A page that removed the key ".." could delete itself, because the request reached the page instead of its data.
+
 ## 0.246.0 (2026-12-09)
 
 ### New and improved
