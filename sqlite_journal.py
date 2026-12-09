@@ -70,11 +70,14 @@ _deciding: dict[str, threading.Lock] = {}
 
 
 def reset() -> None:
-    """Forget every cached decision and warning (tests, and a moved home)."""
+    """Forget every cached decision and warning (the tests' fixture).
+
+    The per-path locks stay: one dropped while its path's decision is in
+    flight would let a second connection take a new lock and ask Hermes too.
+    """
     with _lock:
         _decisions.clear()
         _warned.clear()
-        _deciding.clear()
 
 
 def _key(path: Any) -> str:
