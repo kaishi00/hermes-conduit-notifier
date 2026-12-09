@@ -3737,14 +3737,19 @@ def test_pulse_reads_its_chats_model_from_the_gateways_session_authority(remembe
     assert pulse.chat_route(tmp_path, SID) == {"provider": "volcengine", "model": VOLCENGINE["model"]}
     hosted["base_url"] = "https://ark.example/v3"
     assert pulse.chat_route(tmp_path, SID)["base_url"] == "https://ark.example/v3"
+    # What Settings > Pulse and `pulse status` show is the same read, not the stored row's.
+    db.model(model="kimi-k2.6", config={"provider": "moonshot"})
+    assert pulse.chat_model(tmp_path, SID) == {"provider": "volcengine", "model": VOLCENGINE["model"]}
     hosted["own"] = False  # on Hermes's main model
     assert pulse.chat_route(tmp_path, SID) is None and routes.read == []
+    assert pulse.chat_model(tmp_path, SID) is None
     hosted.update(own=True, provider="")  # no provider to lend
     assert pulse.chat_route(tmp_path, SID) is None
     monkeypatch.setattr(chats, "chat_model", lambda chat_id: 1 / 0)
     with caplog.at_level(logging.WARNING, logger=pulse.logger.name):
         assert pulse.chat_route(tmp_path, SID) is None
     assert "from the gateway's session authority" in caplog.text
+    assert pulse.chat_model(tmp_path, SID) == {"provider": "moonshot", "model": "kimi-k2.6"}  # as stored
 
 
 def test_pulse_stays_on_hermess_main_model_when_the_chat_has_no_model_to_lend(remembering, db, tmp_path,

@@ -1023,8 +1023,20 @@ def lent_route(home: Path, chat_id: str) -> Optional[dict[str, str]]:
 
 
 def chat_model(home: Path, chat_id: str) -> Optional[dict[str, str]]:
-    """The model the Pulse chat is set to, as stored: {"provider", "model"}.
-    None when it runs on Hermes's main model, or state.db can't say."""
+    """The model the Pulse chat is set to, for Settings > Pulse and ``pulse
+    status`` to show: {"provider", "model"}. From the gateway's session
+    authority where one hosts the chat in this process, as ``chat_route``
+    reads it, else as stored. None when it runs on Hermes's main model, or
+    neither can say."""
+    try:
+        from . import gateway_chats
+        hosted = gateway_chats.chat_model(chat_id)
+    except Exception:  # noqa: BLE001 — shown as stored, below
+        logger.warning("conduit_push: Pulse couldn't read its chat's model from the gateway's session authority",
+                       exc_info=True)
+        hosted = None
+    if hosted is not None:
+        return {"provider": hosted["provider"], "model": hosted["model"]} if hosted["own"] else None
     try:
         row = hermes.chat_model_row(home, chat_id)
     except hermes.HermesUnreadable:

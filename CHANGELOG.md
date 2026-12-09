@@ -17,7 +17,7 @@ checks it). The format is fixed, because Conduit reads it:
 
 ### Fixes
 
-- With a bot's Workstream Model on Same as Bot Chat, workstreams stayed on the bot's own model after you switched its Bot Chat to another one, on the Hermes Webapp. They now start on the model the Bot Chat is on. Pulse reads its chat's model the same way.
+- With a bot's Workstream Model on Same as Bot Chat, workstreams stayed on the bot's own model after you switched its Bot Chat to another one, on the Hermes Webapp. They now start on the model the Bot Chat is on. Pulse reads its chat's model the same way, and Settings > Pulse shows it.
 
 ## 0.247.1 (2026-12-09)
 
