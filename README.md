@@ -3234,7 +3234,7 @@ machine doesn't answer (plugin 0.242.1+).
 Only a file the Folder would open is copied. Unsaving removes the copy. A link keeps its row
 only. Capability `artifact-pins`.
 
-## Pages (plugin 0.244+)
+## Pages (plugin 0.246+)
 
 A page is a self-contained HTML document Hermes publishes with the
 `conduit_page_publish` tool (a tracker, a checklist, a calculator, a document the
