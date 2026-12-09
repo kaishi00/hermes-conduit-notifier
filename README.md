@@ -6662,6 +6662,25 @@ while it runs:
 Every version is listed in [CHANGELOG.md](CHANGELOG.md), which Conduit's update
 notice reads.
 
+## Hermes Desktop plugins for Conduit for desktop (plugin 0.247+)
+
+Conduit for desktop can run the plugins made for the Hermes desktop app
+(`desktop-plugins/<name>/plugin.js`, or the `desktop/` half of a plugin in
+`plugins/<name>/`), each one off until you turn it on in Conduit's Settings >
+Skills & tools > Plugins. The plugin lists them and hands Conduit the file:
+
+- `GET /api/plugins/conduit_push/desktop-plugins` answers
+  `{"plugins": [{"name", "package", "bytes"}]}`: `package` names the agent
+  plugin a desktop half belongs to and is null for a standalone one.
+- `GET /api/plugins/conduit_push/desktop-plugins/source?name=<name>` answers
+  that plugin's `plugin.js` as `text`, whole or not at all (16 MB at most).
+
+Both only read. A half that Hermes Desktop or Hermes' Webapp already copied
+into `desktop-plugins/` is read from there; otherwise it is read from the
+package, the default profile's first. A `plugin.js` that is a link is never
+read, and the Conduit plugin's own half (boards drawn in Hermes Desktop) is
+left out, since Conduit draws boards itself. Capability `desktop-plugins`.
+
 ## Conduit support and privacy
 
 The repository also hosts the public Hermes Conduit support and privacy pages:

@@ -71,6 +71,7 @@ MODULES = (
     "pc_control",
     "plugin_catalog",
     "directory",
+    "desktop_plugins",
 )
 
 

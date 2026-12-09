@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.247.0 (2026-12-09)
+
+### New and improved
+
+- Conduit for desktop can list the plugins made for the Hermes desktop app that are on this host, so you can turn them on there and see their pages in Conduit. Nothing runs until you turn a plugin on.
+
 ## 0.246.4 (2026-12-09)
 
 ### Fixes
