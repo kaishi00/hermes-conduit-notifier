@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.247.1 (2026-12-09)
+
+### Fixes
+
+- The list of Hermes Desktop plugins for Conduit for desktop still holds 200 when one of the first 200 can't be read.
+
 ## 0.247.0 (2026-12-09)
 
 ### New and improved

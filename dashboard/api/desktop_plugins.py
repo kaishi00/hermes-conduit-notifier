@@ -28,7 +28,6 @@ from fastapi import HTTPException, Response
 from . import core
 
 router = core.router
-logger = core.logger
 
 DESKTOP_PLUGINS_DIR = "desktop-plugins"
 PACKAGE_MARKER = ".hermes-package.json"
@@ -99,7 +98,10 @@ def find_plugins() -> Dict[str, Tuple[Path, Optional[str]]]:
 
 def list_plugins() -> Dict[str, Any]:
     plugins = []
-    for name, (entry, package) in sorted(find_plugins().items())[:MAX_PLUGINS]:
+    # The cap counts the rows listed: one that can't be read gives its place to the next.
+    for name, (entry, package) in sorted(find_plugins().items()):
+        if len(plugins) >= MAX_PLUGINS:
+            break
         try:
             size = os.stat(entry).st_size
         except OSError:
