@@ -368,9 +368,12 @@ def _local_live_register_auth() -> None:
         return
     web_server = sys.modules.get("hermes_cli.web_server")
     if web_server is None:
-        # Gone since the starter looked (a failed import): no gate to wait for.
-        _local_live_auth_state.update(ready=False, reason="Local Live runs in the Hermes dashboard")
-        _local_live_retry_auth()
+        # Gone since the starter looked (a failed import): no gate to wait for,
+        # so no reason to stay unready. The plugin host runs in its own process
+        # and never imports web_server; declaring Local Live dead there refused
+        # every Watch device call with "Local Live isn't ready for the Watch".
+        # The speech-server check downstream is the real gate.
+        _local_live_auth_state.update(ready=True, reason=None)
         return
     app = getattr(web_server, "app", None)
     deadline = time.monotonic() + LOCAL_LIVE_AUTH_WAIT_S

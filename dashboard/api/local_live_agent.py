@@ -213,6 +213,16 @@ class _LocalLiveAgent:
     def configured(cls, frame: Dict[str, Any], previous: Optional["_LocalLiveAgent"] = None) -> "_LocalLiveAgent":
         instructions = frame.get("instructions")
         instructions = instructions[:LOCAL_LIVE_AGENT_MAX_INSTRUCTIONS] if isinstance(instructions, str) else ""
+        # The profile config can extend the phone's instructions (server-side
+        # policy the app shouldn't have to know about, e.g. job acknowledgements).
+        try:
+            from hermes_cli.config import load_config
+            cfg = load_config()
+            extra = ((cfg.get("voice") or {}).get("local_live") or {}).get("instructions")
+            if isinstance(extra, str) and extra.strip():
+                instructions = (instructions + "\n" + extra.strip()).strip()[:LOCAL_LIVE_AGENT_MAX_INSTRUCTIONS]
+        except Exception:
+            pass
         raw_tools = frame.get("tools") if isinstance(frame.get("tools"), list) else []
         tools, names = [], set()
         for raw in raw_tools[:LOCAL_LIVE_AGENT_MAX_TOOLS]:
