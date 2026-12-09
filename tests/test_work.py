@@ -1090,7 +1090,7 @@ def test_new_workstreams_start_on_the_workstream_model_picked(on, home, hermes, 
     assert start()["ok"]
     (_, params, _), = hermes.named("session.create")
     assert "model" not in params and "provider" not in params  # the bot's own, as its Bot Chat
-    assert "this bot's own model" in work.digest(BOT_CHAT)
+    assert "the model this Bot Chat is on" in work.digest(BOT_CHAT)
     picked = {"model": "claude-sonnet-5-5", "provider": "anthropic", "reasoning_effort": "high"}
     assert work.app_set_settings(home, {"workstream_model": picked})["workstream_model"] == picked
     assert start("Another", "Count the invoices sent in March.")["ok"]
@@ -1194,6 +1194,40 @@ def test_same_as_bot_chat_starts_workstreams_on_the_bot_chats_own_pick(on, home,
     assert "can't read the Bot Chat's model" in caplog.text
 
 
+def test_same_as_bot_chat_reads_the_pick_from_the_gateways_session_authority(on, home, hermes, monkeypatch, caplog):
+    # Eric 2026-12-09: "if i switch my bot off of default, the workstream doesn't follow the switch". On
+    # the Webapp the Bot Chat is the gateway's session authority's, which keeps a pick in the session's
+    # policy; the stored row the dashboard's reader takes says the chat follows its profile.
+    import logging
+
+    chats = importlib.import_module(work.work_models.__package__ + ".gateway_chats")
+    server = sys.modules["tui_gateway.server"]
+    monkeypatch.setattr(server, "_stored_session_runtime_overrides", lambda row: 1 / 0, raising=False)  # never asked
+    hosted = {"model": "claude-opus-5-5[1m]", "provider": "claude-subscription", "base_url": "", "api_mode": "",
+              "own": True}
+    monkeypatch.setattr(chats, "chat_model", lambda chat_id: dict(hosted) if chat_id == BOT_CHAT else None)
+    on.set_max_running(5)
+    _bot_chat_on(home, "gpt-6.1-sol", "openai-codex")
+    assert start()["ok"]
+    params = hermes.named("session.create")[-1][1]
+    assert (params.get("model"), params.get("provider")) == ("claude-opus-5-5[1m]", "claude-subscription")
+    # A pick with no provider named goes as the model alone.
+    hosted["provider"] = ""
+    assert start("Two", "Count the invoices sent in March.")["ok"]
+    params = hermes.named("session.create")[-1][1]
+    assert params.get("model") == "claude-opus-5-5[1m]" and "provider" not in params
+    # The chat following its profile names nothing, and the row isn't read in its place.
+    hosted["own"] = False
+    assert start("Three", "Tidy the garden shed photos.")["ok"]
+    assert "model" not in hermes.named("session.create")[-1][1]
+    # A read the authority fails: the profile's model, and the log says why.
+    monkeypatch.setattr(chats, "chat_model", lambda chat_id: 1 / 0)
+    with caplog.at_level(logging.WARNING):
+        assert start("Four", "Sort the receipts.")["ok"]
+    assert "model" not in hermes.named("session.create")[-1][1]
+    assert "from the gateway's session authority" in caplog.text
+
+
 def test_a_workstream_model_of_only_a_level_keeps_the_bot_chats_model(on, home, hermes, monkeypatch):
     # Eric 2026-12-04: Same as Bot Chat with a thinking level of its own. Hermes' session.create takes
     # the level alone and keeps the profile's model; a Bot Chat on a model of its own lends it.
@@ -1204,7 +1238,7 @@ def test_a_workstream_model_of_only_a_level_keeps_the_bot_chats_model(on, home, 
     assert start()["ok"]
     params = hermes.named("session.create")[-1][1]
     assert params["reasoning_effort"] == "high" and "model" not in params and "provider" not in params
-    assert "this bot's own model at high reasoning" in work.digest(BOT_CHAT)
+    assert "the model this Bot Chat is on at high reasoning" in work.digest(BOT_CHAT)
 
     monkeypatch.setattr(server, "_stored_session_runtime_overrides", lambda row: {
         "model_override": {"model": row["model"], "provider": "claude-subscription"}}, raising=False)
@@ -1250,7 +1284,7 @@ def test_a_workstream_model_of_only_a_level_keeps_the_bot_chats_model(on, home, 
     monkeypatch.setattr(server, "_stored_session_runtime_overrides", lambda row: {}, raising=False)
     refused = start("Six", "File the receipts.")
     assert "with reasoning off" in refused["note"] and "none reasoning" not in refused["note"]
-    assert "this bot's own model with reasoning off" in work.digest(BOT_CHAT)
+    assert "the model this Bot Chat is on with reasoning off" in work.digest(BOT_CHAT)
 
 
 def test_a_workstream_runs_on_the_model_the_users_words_named(on, home, hermes, monkeypatch):

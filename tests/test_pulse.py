@@ -3724,6 +3724,34 @@ def test_pulses_model_calls_run_on_the_pulse_chats_model(remembering, db, tmp_pa
     assert pulse.chat_route(tmp_path, SID) == {"provider": "volcengine", "model": VOLCENGINE["model"]}
 
 
+def test_pulse_reads_its_chats_model_from_the_gateways_session_authority(remembering, db, tmp_path, monkeypatch,
+                                                                          caplog):
+    # On the Webapp the Pulse chat is the gateway's session authority's, which keeps the chat's pick in
+    # the session's policy: the stored row isn't read in its place.
+    import importlib
+
+    routes = Routes(monkeypatch)
+    chats = importlib.import_module(pulse.__package__ + ".gateway_chats")
+    hosted = {"model": VOLCENGINE["model"], "provider": "volcengine", "base_url": "", "api_mode": "", "own": True}
+    monkeypatch.setattr(chats, "chat_model", lambda chat_id: dict(hosted) if chat_id == SID else None)
+    assert pulse.chat_route(tmp_path, SID) == {"provider": "volcengine", "model": VOLCENGINE["model"]}
+    hosted["base_url"] = "https://ark.example/v3"
+    assert pulse.chat_route(tmp_path, SID)["base_url"] == "https://ark.example/v3"
+    # What Settings > Pulse and `pulse status` show is the same read, not the stored row's.
+    db.model(model="kimi-k2.6", config={"provider": "moonshot"})
+    assert pulse.chat_model(tmp_path, SID) == {"provider": "volcengine", "model": VOLCENGINE["model"]}
+    hosted["own"] = False  # on Hermes's main model
+    assert pulse.chat_route(tmp_path, SID) is None and routes.read == []
+    assert pulse.chat_model(tmp_path, SID) is None
+    hosted.update(own=True, provider="")  # no provider to lend
+    assert pulse.chat_route(tmp_path, SID) is None
+    monkeypatch.setattr(chats, "chat_model", lambda chat_id: 1 / 0)
+    with caplog.at_level(logging.WARNING, logger=pulse.logger.name):
+        assert pulse.chat_route(tmp_path, SID) is None
+    assert "from the gateway's session authority" in caplog.text
+    assert pulse.chat_model(tmp_path, SID) == {"provider": "moonshot", "model": "kimi-k2.6"}  # as stored
+
+
 def test_pulse_stays_on_hermess_main_model_when_the_chat_has_no_model_to_lend(remembering, db, tmp_path,
                                                                                 monkeypatch, caplog):
     routes = Routes(monkeypatch, dropped={"volcengine"})

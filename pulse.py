@@ -978,9 +978,23 @@ def chat_route(home: Path, chat_id: str) -> Optional[dict[str, str]]:
     "base_url" and "api_mode" when Hermes has them. None when the chat runs on
     Hermes's main model, or outside the process that hosts the chat, which
     can't tell."""
+    if not chat_id:
+        return None
+    # On a gateway's session authority (the Webapp) the chat's pick is in its policy, not its stored row.
+    try:
+        from . import gateway_chats
+        hosted = gateway_chats.chat_model(chat_id)
+    except Exception:  # noqa: BLE001 — Pulse's model calls stay on Hermes's main model
+        logger.warning("conduit_push: Pulse couldn't read its chat's model from the gateway's session authority; "
+                       "its memory, report lists and follow-up checks stay on Hermes's main model", exc_info=True)
+        return None
+    if hosted is not None:
+        if not hosted["own"] or not hosted["provider"]:
+            return None
+        return {key: hosted[key] for key in ("provider", "model", "base_url", "api_mode") if hosted[key]}
     server = sys.modules.get("tui_gateway.server")
     read_back = getattr(server, "_stored_session_runtime_overrides", None)
-    if not chat_id or not callable(read_back):
+    if not callable(read_back):
         return None
     try:
         row = hermes.chat_model_row(home, chat_id)
@@ -1009,8 +1023,20 @@ def lent_route(home: Path, chat_id: str) -> Optional[dict[str, str]]:
 
 
 def chat_model(home: Path, chat_id: str) -> Optional[dict[str, str]]:
-    """The model the Pulse chat is set to, as stored: {"provider", "model"}.
-    None when it runs on Hermes's main model, or state.db can't say."""
+    """The model the Pulse chat is set to, for Settings > Pulse and ``pulse
+    status`` to show: {"provider", "model"}. From the gateway's session
+    authority where one hosts the chat in this process, as ``chat_route``
+    reads it, else as stored. None when it runs on Hermes's main model, or
+    neither can say."""
+    try:
+        from . import gateway_chats
+        hosted = gateway_chats.chat_model(chat_id)
+    except Exception:  # noqa: BLE001 — shown as stored, below
+        logger.warning("conduit_push: Pulse couldn't read its chat's model from the gateway's session authority",
+                       exc_info=True)
+        hosted = None
+    if hosted is not None:
+        return {"provider": hosted["provider"], "model": hosted["model"]} if hosted["own"] else None
     try:
         row = hermes.chat_model_row(home, chat_id)
     except hermes.HermesUnreadable:

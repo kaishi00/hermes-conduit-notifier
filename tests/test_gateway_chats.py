@@ -305,6 +305,75 @@ def test_no_gateway_no_authority():
     assert gateway_chats.authority_session("s1") is None
 
 
+class _Policy:
+    """A session's policy as the authority keeps it: ``effective`` is the config and model its next
+    turn runs, ``read_profile`` the owning profile's config while the session follows it."""
+
+    def __init__(self, model, block, profile):
+        self.model, self.block, self.profile, self.asked = model, block, profile, []
+
+    def effective(self, authority=None, *, secrets=True):
+        self.asked.append(secrets)
+        return {"model": self.block}, self.model
+
+    def read_profile(self, authority):
+        return self.profile
+
+
+def _hosted(monkeypatch, policy):
+    """A gateway whose one authority has the chat "bot-chat" open, on ``policy``."""
+    live = types.SimpleNamespace(source="its-source")
+    authority = types.SimpleNamespace(sessions={"bot-chat": live})
+    runner = types.SimpleNamespace(session_authority=authority)
+    run_api = types.ModuleType("gateway.run_api")
+    run_api._ACTIVE_RUNNER = runner
+    policies = types.ModuleType("gateway.session_policy")
+    policies.policy_for_source = lambda gateway, source: policy if (gateway, source) == (runner, "its-source") else None
+    policies.profile_target = lambda config: (config["model"]["default"], config["model"].get("provider", ""))
+    monkeypatch.setitem(sys.modules, "gateway.run_api", run_api)
+    monkeypatch.setitem(sys.modules, "gateway.session_policy", policies)
+    return policies
+
+
+def test_a_chats_model_is_read_from_its_authoritys_policy(monkeypatch):
+    # Eric 2026-12-09: Same as Bot Chat ran workstreams on the bot's default model after he switched the
+    # Bot Chat to another. On an authority the pick is in the session's policy, never in the stored row.
+    profile = {"model": {"default": "gpt-6.1-sol", "provider": "openai-codex"}}
+    picked = _Policy("claude-opus-5-5", {"provider": "anthropic", "base_url": "https://a.example/v1"}, profile)
+    _hosted(monkeypatch, picked)
+    assert gateway_chats.chat_model("bot-chat") == {
+        "model": "claude-opus-5-5", "provider": "anthropic", "base_url": "https://a.example/v1", "api_mode": "",
+        "own": True}
+    assert picked.asked == [False]  # no secret is recovered for a read of the model's name
+    # Following its profile: the profile's model, not its own.
+    _hosted(monkeypatch, _Policy("gpt-6.1-sol", {"provider": "openai-codex"}, profile))
+    assert gateway_chats.chat_model("bot-chat")["own"] is False
+    # "auto" names no provider, as Hermes reads a profile's.
+    auto = {"model": {"default": "gpt-6.1-sol", "provider": ""}}
+    _hosted(monkeypatch, _Policy("gpt-6.1-sol", {"provider": "auto"}, auto))
+    assert gateway_chats.chat_model("bot-chat") == {
+        "model": "gpt-6.1-sol", "provider": "", "base_url": "", "api_mode": "", "own": False}
+    # A chat that follows no profile runs what it was made with.
+    _hosted(monkeypatch, _Policy("glm-5.3", {"provider": "zai"}, None))
+    assert gateway_chats.chat_model("bot-chat")["own"] is True
+    # Not open on an authority here, no policy for it, or a Hermes without the reader: can't say.
+    assert gateway_chats.chat_model("another-chat") is None
+    policies = _hosted(monkeypatch, None)
+    assert gateway_chats.chat_model("bot-chat") is None
+    del policies.policy_for_source
+    assert gateway_chats.chat_model("bot-chat") is None
+
+
+def test_a_policy_read_that_fails_raises_to_the_caller(monkeypatch):
+    class Broken(_Policy):
+        def effective(self, authority=None, *, secrets=True):
+            raise RuntimeError("the profile's config can't be read")
+
+    _hosted(monkeypatch, Broken("m", {}, None))
+    with pytest.raises(RuntimeError):
+        gateway_chats.chat_model("bot-chat")
+
+
 def test_an_authority_chats_report_is_taken_by_its_turn_only():
     report = turn_surface.Report("auth-1", turn_surface.text_sha256("hello"), "carplay", "spoken")
     turn_surface.record_for_authority(report)
