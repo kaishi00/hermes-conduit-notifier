@@ -46,6 +46,7 @@ MODULES = (
     "watch_jobs",
     "watch_audio",
     "watch_local_live",
+    "watch_local_live_devices",
     "link_status",
     "desktop_views",
     "session_route",

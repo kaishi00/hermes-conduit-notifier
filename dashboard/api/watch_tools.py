@@ -31,7 +31,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 from fastapi import HTTPException, Request, Response
 
-from . import capabilities, core, gemini_qwen_live, hermes_calls, memory, pairing, voice_calls, watch_audio, watch_jobs
+from . import capabilities, core, gemini_qwen_live, hermes_calls, memory, pairing, voice_calls, watch_audio, watch_jobs, watch_local_live_devices
 
 logger = core.logger
 router = core.router
@@ -1500,3 +1500,57 @@ async def post_watch_tool_revoke(request: Request, response: Response, profile: 
         raise HTTPException(status_code=exc.status, detail=str(exc), headers={"Cache-Control": "no-store"})
     except Exception as exc:
         raise core._unexpected("revoke", exc, feature="Watch tools")
+
+
+# --- Watch devices (Watch-started Local Live calls) ---------------------------
+#
+# A registered device is one Watch this profile answers on its own: the
+# iPhone registers it with a device key (kept here, its SHA-256 on the relay)
+# and the Watch dials the push relay directly. Each sealed call is answered by
+# this profile's poller with the call's whole grant — the same session the
+# iPhone's localLiveStart answer carries — so the Watch starts a call without
+# waking the iPhone (watch_local_live_devices.py).
+
+DEVICE_REGISTER_MAX_BODY_BYTES = 8 * 1024
+
+
+@router.post("/watch-devices/register")
+@core.follows_chats
+async def post_watch_device_register(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
+    # The body carries the device key: never cached on the way back.
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    no_store = {"Cache-Control": "no-store"}
+    profile = await core._conduit_route_profile_no_store(request, profile)
+    body = await core._read_json_body(request, DEVICE_REGISTER_MAX_BODY_BYTES)
+    try:
+        return {"ok": True, **(await core._run_scoped(
+            profile, lambda: watch_local_live_devices.register_device(body, profile=profile)))}
+    except watch_local_live_devices.WatchDeviceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc), headers=no_store)
+    except core.TokenError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc), headers=no_store)
+    except Exception as exc:
+        raise core._unexpected("register", exc, feature="Watch devices")
+
+
+@router.post("/watch-devices/revoke")
+@core.follows_chats
+async def post_watch_device_revoke(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    profile = await core._conduit_route_profile_no_store(request, profile)
+    body = await core._read_json_body(request, DEVICE_REGISTER_MAX_BODY_BYTES)
+    try:
+        return {"ok": True, **(await core._run_scoped(
+            profile, lambda: watch_local_live_devices.revoke_device(body.get("device_id"))))}
+    except watch_local_live_devices.WatchDeviceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc), headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        raise core._unexpected("revoke", exc, feature="Watch devices")
+
+
+@router.get("/watch-devices/status")
+@core.follows_chats
+async def get_watch_device_status(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return {"ok": True, "devices": watch_local_live_devices.device_count()}

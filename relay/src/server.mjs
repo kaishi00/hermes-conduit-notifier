@@ -15,10 +15,11 @@ import { normalizeDashboardId, preferenceDefault, RelayStore, sanitizeBatchQuest
 import { TOKEN_PROOF_CAPABILITY, TokenChallenges, tokenChallengePush, tokenProofModeFromEnv } from './token-proof.mjs';
 import { CLOSE_GRANT_CLOSED, WATCH_AUDIO_CAPABILITY, WatchAudioBridges, watchAudioUpgrade } from './watch-audio.mjs';
 import { WATCH_TOOLS_CAPABILITY, WatchToolGrants, watchToolRoutes } from './watch-tools.mjs';
+import { WATCH_LOCAL_LIVE_CAPABILITY, WatchLocalLiveDevices, watchLocalLiveRoutes } from './watch-local-live.mjs';
 
 // Self-reported relay version/capabilities, surfaced via GET /v1/meta so the
 // app can show compatibility state (keep the version in sync with package.json).
-const RELAY_CAPABILITIES = ['decisions', 'decision-cards', 'meta', 'e2e-v1', WATCH_TOOLS_CAPABILITY, WATCH_AUDIO_CAPABILITY, 'calls', 'voip-calls', 'watch-calls', 'ring-sessions', 'ring-controls', 'location-push', 'phone-changes', MAPS_TOKENS_CAPABILITY, LIVE_ACTIVITIES_CAPABILITY, TOKEN_PROOF_CAPABILITY, 'clarify-skip', 'push-levels', 'room-invites', 'device-gateway-removal'];
+const RELAY_CAPABILITIES = ['decisions', 'decision-cards', 'meta', 'e2e-v1', WATCH_TOOLS_CAPABILITY, WATCH_AUDIO_CAPABILITY, WATCH_LOCAL_LIVE_CAPABILITY, 'calls', 'voip-calls', 'watch-calls', 'ring-sessions', 'ring-controls', 'location-push', 'phone-changes', MAPS_TOKENS_CAPABILITY, LIVE_ACTIVITIES_CAPABILITY, TOKEN_PROOF_CAPABILITY, 'clarify-skip', 'push-levels', 'room-invites', 'device-gateway-removal'];
 const RELAY_INFO = (() => {
   try {
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -34,8 +35,10 @@ let apns;
 let limits;
 let apnsSend;
 let watchTools;
+let watchLocalLive;
 let crashReports;
 let watchGrants;
+let watchLocalLiveDevices;
 let rings;
 let liveActivities;
 let mapsTokens;
@@ -206,6 +209,7 @@ function main() {
   setInterval(() => {
     watchGrants.sweep();
     audioBridges.sweep();
+    watchLocalLiveDevices.sweep();
   }, 30_000).unref();
   const watchAudio = watchAudioUpgrade({
     bridges: audioBridges,
@@ -223,6 +227,21 @@ function main() {
     setInterval(() => crashReportStore.reports.prune(), 86_400_000).unref();
   }
   crashReports = crashReportRoutes({ ...crashReportStore, readJson, enforceRateLimit, clientAddress });
+  // Devices that start their own Local Live calls (watch-local-live.mjs):
+  // long-lived Watch credentials, one sealed call each.
+  watchLocalLiveDevices = new WatchLocalLiveDevices({
+    maxDevices: config.watchLimits.maxDevices,
+    maxPerGateway: config.watchLimits.maxDevicesPerGateway,
+  });
+  watchLocalLive = watchLocalLiveRoutes({
+    devices: watchLocalLiveDevices,
+    readJson,
+    enforceRateLimit,
+    enforceCallBudget: () => enforceRateLimit('watch-call-global', config.budgets.watchCallsPerMinute, 60_000),
+    authenticateGateway: authenticatedGateway,
+    clientAddress,
+    warn: (message, fields) => console.warn(JSON.stringify({ ...fields, level: 'warn', message })),
+  });
   watchTools = watchToolRoutes({
     grants: watchGrants,
     readJson,
@@ -521,7 +540,7 @@ async function route(request, response) {
     enforceRevocationBudget();
     const gatewayId = gatewayMatch[2].toLowerCase();
     // The Watch's PushKit token stays, as an unpair from the host keeps it.
-    if (store.removeGateway(installation.id, gatewayId)) watchGrants.closeOwned(installation.id, gatewayId, 'revoked');
+    if (store.removeGateway(installation.id, gatewayId)) { watchGrants.closeOwned(installation.id, gatewayId, 'revoked'); watchLocalLiveDevices.closeOwned(installation.id, gatewayId, 'revoked'); }
     response.writeHead(204).end();
     return;
   }
@@ -1007,6 +1026,7 @@ async function route(request, response) {
     enforceRevocationBudget();
     store.removeGateway(credential.installationId, credential.gatewayId);
     watchGrants.closeOwned(credential.installationId, credential.gatewayId, 'revoked');
+        watchLocalLiveDevices.closeOwned(credential.installationId, credential.gatewayId, 'revoked');
     // A host that paired this profile with another phone names it, so the
     // Watch's ring can follow the pairing there (a new iPhone, same Watch).
     const replacedBy = url.searchParams.get('replaced_by');
@@ -1056,6 +1076,10 @@ async function route(request, response) {
   // Watch and its host (watch-tools.mjs).
   if (await watchTools(request, response, url)) return;
 
+  // A device's own Local Live call, answered by its host the same way
+  // (watch-local-live.mjs).
+  if (await watchLocalLive(request, response, url)) return;
+
   if (await crashReports(request, response, url, sendJson)) return;
 
   sendJson(response, 404, { error: 'not_found' });
@@ -1101,6 +1125,7 @@ function deactivateInstallationForToken(installation, sentToken) {
 function releaseInstallation(id) {
   liveActivities?.removeInstallation(id);
   watchGrants?.closeOwned(id, undefined, 'revoked');
+  watchLocalLiveDevices?.closeOwned(id, undefined, 'revoked');
 }
 
 // A PushKit or location token another active installation registered is
@@ -2128,7 +2153,8 @@ function readConfig() {
   const required = ['PUBLIC_URL', 'DATA_PATH', 'APNS_KEY_PATH', 'APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_TOPIC'];
   for (const name of required) if (!process.env[name]) throw new Error(`${name} is required.`);
   const publicUrl = new URL(process.env.PUBLIC_URL);
-  if (publicUrl.protocol !== 'https:') throw new Error('PUBLIC_URL must use HTTPS.');
+  const isLoopback = /^(localhost|127(\.\d+){3}|0\.0\.0\.0|\[::1\])$/.test(publicUrl.hostname);
+  if (publicUrl.protocol !== 'https:' && !isLoopback) throw new Error('PUBLIC_URL must use HTTPS.');
   // The APNs test seams fake delivery (and the capture writes every payload
   // to disk), so a relay refuses to start with them unless the test suite
   // says it's a test.

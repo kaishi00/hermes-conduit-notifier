@@ -26,6 +26,10 @@ export const DEFAULT_STORE_LIMITS = Object.freeze({
 export const DEFAULT_WATCH_LIMITS = Object.freeze({
   maxGrants: 2_048,
   maxGrantsPerGateway: 4,
+  // Devices that start their own Local Live calls (watch-local-live.mjs):
+  // long-lived, one per Watch that asked; a refresh reuses its id.
+  maxDevices: 1_024,
+  maxDevicesPerGateway: 2,
   // Live audio bridges (watch-audio.mjs): each carries one Watch call's
   // audio, about 0.3 Mbps up and 0.4 Mbps down.
   maxAudioBridges: 200,
@@ -80,6 +84,8 @@ const STORE_LIMIT_VARIABLES = Object.freeze({
 const WATCH_LIMIT_VARIABLES = Object.freeze({
   maxGrants: 'RELAY_MAX_WATCH_GRANTS',
   maxGrantsPerGateway: 'RELAY_MAX_WATCH_GRANTS_PER_GATEWAY',
+  maxDevices: 'RELAY_MAX_WATCH_DEVICES',
+  maxDevicesPerGateway: 'RELAY_MAX_WATCH_DEVICES_PER_GATEWAY',
   maxAudioBridges: 'RELAY_MAX_WATCH_AUDIO_BRIDGES',
   maxAudioBridgesPerGateway: 'RELAY_MAX_WATCH_AUDIO_BRIDGES_PER_GATEWAY',
 });

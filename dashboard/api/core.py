@@ -107,6 +107,13 @@ LIMITER_MAX_KEYS = 256
 SEARCH_MAX_BODY_BYTES = 16 * 1024
 
 
+def follows_chats(endpoint: Callable[..., Any]) -> Callable[..., Any]:
+    """Marks a route that reads or drives the chats themselves. Goes under the
+    ``@router`` line, so the mark is there when the route is added."""
+    endpoint._conduit_follows_chats = True  # type: ignore[attr-defined]
+    return endpoint
+
+
 class TokenError(Exception):
     """A token request failed. ``status`` is the HTTP status to return to Conduit;
     ``code``, when set, is the store's short machine word for the refusal."""
