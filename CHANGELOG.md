@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.247.3 (2026-12-09)
+
+### Fixes
+
+- While Hermes was slow to say how one of Conduit's databases should be journaled, every other Conduit store on the host waited behind it, dashboard requests included. Each database now waits only for its own answer.
+
 ## 0.247.2 (2026-12-09)
 
 ### Fixes

@@ -25,14 +25,17 @@ def _helper():
         helper = getattr(module, "apply_wal_with_fallback", None)
         if callable(helper):
             return module, helper
-    pytest.skip("this Hermes has no apply_wal_with_fallback")
+    pytest.skip("this Hermes has no apply_wal_with_fallback (before v0.21.6)")
 
 
 def test_hermes_refuses_to_enable_wal_on_a_cross_vm_path(tmp_path, monkeypatch):
     module, helper = _helper()
-    detect = getattr(module, "_detect_cross_vm_fs", None)
-    if not callable(detect):
-        pytest.skip(f"{module.__name__} has no cross-VM detection")
+    # Every Hermes that ships the helper (v0.21.6 on) ships this check beside
+    # it. A rename must fail here, not skip: this is the only test of the
+    # real refusal, and the patch below would otherwise patch nothing.
+    assert callable(getattr(module, "_detect_cross_vm_fs", None)), (
+        f"{module.__name__} has apply_wal_with_fallback but no _detect_cross_vm_fs: "
+        "find where Hermes' cross-VM check went and point this test at it")
     # Detection reads Linux's mountinfo; report this temp directory as
     # virtiofs so the helper's own refusal branch runs on any host.
     monkeypatch.setattr(module, "_detect_cross_vm_fs", lambda directory, *args, **kwargs: True)

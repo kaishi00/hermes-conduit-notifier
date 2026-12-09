@@ -225,8 +225,105 @@ def test_a_helper_that_fails_leaves_the_mode_alone_instead_of_forcing_wal(tmp_pa
         conn.close()
 
 
+def test_a_slow_helper_on_one_path_does_not_hold_up_another_store(tmp_path, monkeypatch):
+    """#1421: the helper used to run under the one module lock."""
+    import threading
+
+    slow, quick = tmp_path / "slow.db", tmp_path / "quick.db"
+    entered, release = threading.Event(), threading.Event()
+
+    def helper(conn, *, db_label="state.db", require_wal=False):
+        if db_label == "slow.db":
+            entered.set()
+            assert release.wait(10), "the slow helper was never released"
+        return conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+
+    monkeypatch.setattr(journal, "_hermes_apply_wal", helper)
+    done = []
+
+    def first_connection(path):
+        conn = sqlite3.connect(path, isolation_level=None)
+        try:
+            journal.apply(conn, path)
+            done.append(path.name)
+        finally:
+            conn.close()
+
+    held = threading.Thread(target=first_connection, args=(slow,), daemon=True)
+    held.start()
+    try:
+        assert entered.wait(10)
+        other = threading.Thread(target=first_connection, args=(quick,), daemon=True)
+        other.start()
+        other.join(10)
+        assert done == ["quick.db"], "another store's first connection waited on the slow helper"
+    finally:
+        release.set()
+        held.join(10)
+    assert sorted(done) == ["quick.db", "slow.db"]
+    assert _mode(slow) == _mode(quick) == "wal"
+
+
+def test_connections_racing_for_one_path_share_one_helper_call(tmp_path, monkeypatch):
+    import threading
+
+    db = tmp_path / "shared.db"
+    sqlite3.connect(db).close()
+    calls, entered, release = [], threading.Event(), threading.Event()
+
+    def helper(conn, *, db_label="state.db", require_wal=False):
+        calls.append(db_label)
+        entered.set()
+        assert release.wait(10)
+        return conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+
+    monkeypatch.setattr(journal, "_hermes_apply_wal", helper)
+
+    def connect():
+        conn = sqlite3.connect(db, isolation_level=None, timeout=10)
+        try:
+            journal.apply(conn, db)
+        finally:
+            conn.close()
+
+    threads = [threading.Thread(target=connect, daemon=True) for _ in range(4)]
+    threads[0].start()
+    assert entered.wait(10)
+    for thread in threads[1:]:
+        thread.start()
+    release.set()
+    for thread in threads:
+        thread.join(10)
+    assert calls == ["shared.db"]
+    assert _mode(db) == "wal"
+
+
+def test_a_by_path_load_of_the_work_store_reuses_one_journal_module(monkeypatch):
+    """#1421: each by-path load used to build a journal module with its own cache."""
+    import importlib.util
+    import sys
+
+    monkeypatch.delitem(sys.modules, "conduit_push_sqlite_journal", raising=False)
+    loaded = []
+    for name in ("work_store_alone_a", "work_store_alone_b"):
+        spec = importlib.util.spec_from_file_location(name, ROOT / "work_store.py")
+        module = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, name, module)  # its dataclasses look themselves up
+        spec.loader.exec_module(module)
+        loaded.append(module.sqlite_journal)
+    assert loaded[0] is loaded[1] is sys.modules["conduit_push_sqlite_journal"]
+    monkeypatch.delitem(sys.modules, "conduit_push_sqlite_journal", raising=False)
+
+
 # The guard: a future store must not reintroduce the raw pragma.
-RAW_WAL = re.compile(r"journal_mode\s*=\s*wal", re.IGNORECASE)
+RAW_WAL = re.compile(r"journal_mode\s*=\s*['\"]?wal\b", re.IGNORECASE)
+
+
+def test_the_guard_reads_a_quoted_wal_pragma():
+    for text in ("PRAGMA journal_mode=WAL", "pragma journal_mode = 'wal'", 'PRAGMA journal_mode="WAL"'):
+        assert RAW_WAL.search(text), text
+    assert not RAW_WAL.search("PRAGMA journal_mode=DELETE")
+
 SKIP_DIRS = {".git", "tests", "probes", "scripts", "upstream", "relay", "mailbox", "node_modules", "__pycache__"}
 
 
