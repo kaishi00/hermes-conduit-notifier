@@ -261,7 +261,9 @@ CREATE TABLE IF NOT EXISTS calendar_missing (
 -- entry gone from a calendar the phone stopped sharing wasn't deleted.
 CREATE TABLE IF NOT EXISTS calendar_seen (
     ref TEXT PRIMARY KEY,
-    calendar_id TEXT NOT NULL
+    calendar_id TEXT NOT NULL,
+    -- A calendar card's entry title, to tell one that moved from one gone.
+    title TEXT NOT NULL DEFAULT ''
 );
 -- What Pulse brought the user (pulse_learning), for Conduit's Pulse screen,
 -- with the user's rating of each.
@@ -584,7 +586,7 @@ CARD_COLUMNS = ("kind", "item_id", "level", "title", "quote", "news", "why", "pr
 _PROPOSAL_MOVES = ("state", "change_id", "undo_id", "decided_at", "asked_at", "undo_at")
 # Card columns added after the first build, oldest first, with their types.
 # Columns a table gained after stores existed, added to a store from before.
-_ADDED_COLUMNS = (("cards", "topic", "TEXT NOT NULL DEFAULT ''"), ("cards", "brief", "TEXT NOT NULL DEFAULT ''"),
+_ADDED_COLUMNS = (("calendar_seen", "title", "TEXT NOT NULL DEFAULT ''"), ("cards", "topic", "TEXT NOT NULL DEFAULT ''"), ("cards", "brief", "TEXT NOT NULL DEFAULT ''"),
                   ("cards", "dismissed_at", "REAL"), ("cards", "rest_until", "REAL"),
                   ("candidates", "why", "TEXT NOT NULL DEFAULT ''"), ("candidates", "asked", "INTEGER"),
                   ("candidates", "band", "TEXT NOT NULL DEFAULT ''"), ("candidates", "place", "TEXT NOT NULL DEFAULT ''"),
@@ -1523,18 +1525,26 @@ class PulseStore:
         with _lock, self._connect() as conn:
             conn.execute(f"DELETE FROM calendar_missing WHERE ref IN ({','.join('?' * len(refs))})", refs)
 
-    def seen_on(self, seen: dict[str, str]) -> None:
-        """Keeps the calendar each ref's entry is on (``ref`` to calendar id)."""
+    def seen_on(self, seen: dict[str, str], titles: Optional[dict[str, str]] = None) -> None:
+        """Keeps the calendar each ref's entry is on (``ref`` to calendar
+        id), and its title where ``titles`` has one."""
         if not seen:
             return
+        titles = titles or {}
         with _lock, self._connect() as conn:
-            conn.executemany("INSERT OR REPLACE INTO calendar_seen(ref, calendar_id) VALUES(?,?)",
-                             [(ref, str(calendar or "")) for ref, calendar in seen.items()])
+            conn.executemany("INSERT OR REPLACE INTO calendar_seen(ref, calendar_id, title) VALUES(?,?,?)",
+                             [(ref, str(calendar or ""), str(titles.get(ref) or "")) for ref, calendar in seen.items()])
 
     def seen_calendar(self, ref: str) -> str:
         """The calendar ``ref``'s entry was last seen on; "" when never seen."""
         with self._connect() as conn:
             row = conn.execute("SELECT calendar_id FROM calendar_seen WHERE ref=?", (ref,)).fetchone()
+        return str(row[0]) if row else ""
+
+    def seen_title(self, ref: str) -> str:
+        """The title ``ref``'s entry last had; "" when never kept."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT title FROM calendar_seen WHERE ref=?", (ref,)).fetchone()
         return str(row[0]) if row else ""
 
     def prune_missing(self, before: float) -> int:

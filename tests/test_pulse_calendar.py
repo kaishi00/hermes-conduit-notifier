@@ -284,6 +284,57 @@ def test_an_entry_renamed_then_moved_is_still_followed(live, handset):
     assert live.store.item(moved)["status"] == "open"
 
 
+def test_an_entry_renamed_and_moved_in_one_edit_is_still_followed(live, handset):
+    """Between two passes (issue 1415): nothing has its old title, and the
+    one entry a sync brought since, whose title still names the item, is it."""
+    handset.share([entry(), entry("e_lunch", "Lunch with Sam", "2026-11-17T12:00")])
+    item_id = remembered(live)
+    run(live)
+    card_id = card_for(live, item_id)
+    handset.share([entry("e_appt2", "Dermatologist (Dr Smith)", "2026-11-18T10:00")], delete=["e_appt"])
+    run(live)
+    moved = live.store.current_item(item_id)
+    assert moved != item_id and live.store.item(moved)["due"] == "2026-11-18T10:00"
+    assert live.store.item(moved)["status"] == "open" and done_by(live, card_id) == "moved"
+    run(live, NOW + calendar.MISSING_S + 1)
+    assert live.store.item(moved)["status"] == "open"
+
+
+def test_gone_with_two_that_could_be_it_changes_nothing(live, handset):
+    handset.share([entry()])
+    item_id = remembered(live)
+    run(live)
+    handset.share([entry("e_a", "Dermatologist follow-up", "2026-11-18T10:00"),
+                   entry("e_b", "Dermatologist check", "2026-11-19T10:00")], delete=["e_appt"])
+    run(live)
+    run(live, NOW + calendar.MISSING_S + 1)
+    assert live.store.current_item(item_id) == item_id and live.store.item(item_id)["status"] == "open"
+
+def test_gone_beside_one_of_its_words_that_was_there_before_is_still_gone(live, handset, monkeypatch):
+    """Only an entry a sync brought since the link was kept can be where it went."""
+    monkeypatch.setattr(handset.store, "clock", lambda: NOW - 7200)
+    handset.share([entry("e_dentist", "Dentist", "2026-11-23T09:00"), entry("e_checkup", "Dentist check-up", "2026-11-27T10:00")])
+    item_id = remembered(live, "The user has the dentist on the 23rd at 9am.", "2026-11-23T09:00", "dentist on the 23rd at 9")
+    run(live)
+    assert live.store.event_links()[item_id]["event_id"] == "e_dentist"
+    handset.share(delete=["e_dentist"])
+    run(live)
+    run(live, NOW + calendar.MISSING_S + 1)
+    assert live.store.item(item_id)["closed_by"] == "calendar: is gone"
+
+
+def test_a_calendar_card_whose_entry_moved_says_the_day_changed(live, handset):
+    handset.share([entry()])
+    card = live.store.add_card({"kind": "noticed", "level": "screen", "news": "Dermatologist on Monday at 9.",
+                                "subject": "event:e_appt:2026-11-16", "created_at": NOW - 600})
+    run(live)
+    handset.share([entry("e_appt2", "Dermatologist", "2026-11-18T10:00")], delete=["e_appt"])
+    run(live)
+    assert done_by(live, card) is None  # a sync can land in parts
+    run(live, NOW + calendar.MISSING_S)
+    assert done_by(live, card) == "moved"
+
+
 def test_moved_to_a_time_already_over_calls_it_off(live, handset):
     handset.share([entry()])
     item_id = remembered(live)

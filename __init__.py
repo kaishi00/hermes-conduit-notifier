@@ -2070,6 +2070,13 @@ def _transform_llm_output(**kwargs: Any) -> str | None:
         lined = _pulse_lined(reply, session_id, kwargs.get("turn_id"), kwargs.get("platform"))
         reply = lined if lined is not None else reply
         return reply if reply != text else None
+    # A room's reply gets no Pulse line (the tag is one person's, in their own
+    # chat), and one the model wrote out itself means nothing there either.
+    try:
+        cleaned = pulse_tag.clean(reply)
+    except Exception:  # noqa: BLE001 — a hook must never break the turn
+        cleaned = None
+    reply = cleaned if cleaned is not None else reply
     scrubbed = room_rules.scrub(reply)
     return scrubbed if scrubbed != text else None
 

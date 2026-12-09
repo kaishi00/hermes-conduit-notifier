@@ -1310,11 +1310,11 @@ class PhoneStore:
                     start: int | None = None, end: int | None = None, limit: int = 500) -> list[dict[str, Any]]:
         """Entries as Pulse follows them (pulse_calendar): each one's id,
         title, start and end (epoch seconds), its local start, its
-        calendar, and whether it's all day, repeating, cancelled or
-        declined. Those with ``ids``, or those starting from ``start`` to
+        calendar, when a sync last brought it (``received``), and whether
+        it's all day, repeating, cancelled or declined. Those with ``ids``, or those starting from ``start`` to
         before ``end``, soonest first, ``limit`` at most (-1 for all)."""
-        sql = ("SELECT id, title, start_utc, end_utc, start_local, all_day, recurring, status, my_status, calendar_id"
-               " FROM events WHERE device=?")
+        sql = ("SELECT id, title, start_utc, end_utc, start_local, all_day, recurring, status, my_status, calendar_id,"
+               " received_at FROM events WHERE device=?")
         args: list[Any] = [device]
         if ids is not None:
             ids = list(dict.fromkeys(str(i) for i in ids))[:limit if limit >= 0 else None]
@@ -1332,7 +1332,8 @@ class PhoneStore:
         args.append(limit)
         return [{"id": row[0], "title": row[1] or "", "start": int(row[2]), "end": int(row[3]),
                  "start_local": row[4] or "", "all_day": bool(row[5]), "recurring": bool(row[6]),
-                 "off": row[7] == "canceled" or row[8] == "declined", "calendar": row[9] or ""}
+                 "off": row[7] == "canceled" or row[8] == "declined", "calendar": row[9] or "",
+                 "received": int(row[10] or 0)}
                 for row in db.execute(sql, args)]
 
     def event_calendar_ids(self, db: sqlite3.Connection, device: str) -> set[str]:

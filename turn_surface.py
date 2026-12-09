@@ -1077,7 +1077,7 @@ def current_session() -> Any:
         return None
 
 
-def note(from_conduit: bool, message: Any, transport: Any = None,
+def note(conduit_sent: bool, message: Any, transport: Any = None,
          clock: Callable[[], float] = time.monotonic, session_id: Any = None, platform: Any = None) -> Optional[str]:
     """The line for this turn, or None. Never raises: a hook calls this. *platform* is the one Hermes
     runs the turn on: what the turn hears of the shared browser depends on it (``desktop_chat``)."""
@@ -1086,7 +1086,7 @@ def note(from_conduit: bool, message: Any, transport: Any = None,
         browser: list = []
         kept = _take_for_authority(session_id, message, clock, browser)
         _mark_authority_turn(session_id, kept is not None)
-        if kept is None and not from_conduit:
+        if kept is None and not conduit_sent:
             return None
         if kept is None:
             kept = take(current_session(), message, clock, browser=browser)

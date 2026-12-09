@@ -266,15 +266,25 @@ def add_from(message: str, *, session_id: str, home: Path, ask: Optional[Callabl
 
 
 _WRITTEN = re.compile(r"^[ \t]*::" + DIRECTIVE + r"\{[^{}\n]*\}[ \t]*\n?", re.MULTILINE)
+# One among a line's words, where Conduit reads a directive too: at a word's start.
+_WRITTEN_AMONG = re.compile(r"(?<![^\s])::" + DIRECTIVE + r"\{[^{}\n]*\}[ \t]*")
 
 
 def clean(text: str) -> Optional[str]:
-    """``text`` without the lines a model wrote out itself, outside fenced
-    code; None when it wrote none."""
+    """``text`` without the lines a model wrote out itself, alone on a line
+    or among its words, outside fenced code and code spans; None when it
+    wrote none."""
     if f"::{DIRECTIVE}{{" not in text:
         return None
     def without(piece: str) -> str:
         cut = _WRITTEN.sub("", piece)
+        if f"::{DIRECTIVE}{{" in cut:
+            # Among a line's words; one in a code span is an example and stays.
+            spans = _CODE_SPAN.split(cut)
+            kept = _CODE_SPAN.findall(cut)
+            cut = "".join(_WRITTEN_AMONG.sub("", span) + (kept[i] if i < len(kept) else "")
+                          for i, span in enumerate(spans))
+            cut = re.sub(r"[ \t]+$", "", cut, flags=re.MULTILINE)
         # The blank lines either side of a line taken out are one break now.
         return cut if cut == piece else re.sub(r"\n{3,}", "\n\n", cut)
 

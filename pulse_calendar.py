@@ -19,14 +19,17 @@ Each pass (``reconcile``, from the tick, at most every ``EVERY_S``):
   go by the new time. The phone's id for an entry changes when it moves
   (Conduit hashes its start into it), so a linked entry that is gone is
   looked for by its title: the one other entry with that title is where
-  it went;
+  it went. With none of that title (renamed in the same edit), the one
+  entry a sync brought since, on its calendar, whose title still names
+  what the item is about or keeps the old one's words;
 - a linked entry that is cancelled or declined, or gone with no entry of
   its title anywhere, calls the item off: an open one closes;
 - the cards made from the old day go to Done and cleared, marked
   ``moved`` or ``calendar`` (never done by the user, and nothing learned),
   where Undo still puts one back. The same goes for a card whose item a
   later chat line re-dated, and for a calendar card (pulse_ahead's, by its
-  "event:<id>:<day>" subject) whose entry is cancelled or gone.
+  "event:<id>:<day>" subject) whose entry is cancelled or gone, ``moved``
+  when an entry of its title stands elsewhere.
 
 Fewer, better cards (Eric, 2026-11-10): when it can't tell, it does
 nothing. An entry is only read as gone when the phone still shares its
@@ -105,6 +108,13 @@ def same_thing(item: dict, title: Any) -> bool:
         return len(titled & proposals._words(about)) >= min(2, len(titled))
     folded = _fold(title)
     return len(folded) >= 2 and folded in _fold(about)
+
+
+def _renamed(was: Any, title: Any) -> bool:
+    """Whether ``title`` is ``was`` with words added or dropped
+    ("Dermatologist" to "Dermatologist (Dr Smith)")."""
+    before, after = proposals._words(was), proposals._words(title)
+    return bool(before and after) and (before <= after or after <= before)
 
 
 def match(item: dict, events: list[dict], zone: tzinfo) -> Optional[dict]:
@@ -229,17 +239,28 @@ def _items(pulse_store: store.PulseStore, phone: Any, db: Any, device: dict, win
         title = _fold(link["title"])
         # The whole window, however many it holds: a moved entry past a cut
         # would read as gone.
-        elsewhere = [found for found in phone.event_times(db, device["id"], start=int(window[0]), end=int(window[1]),
-                                                          limit=-1)
+        everywhere = phone.event_times(db, device["id"], start=int(window[0]), end=int(window[1]), limit=-1)
+        elsewhere = [found for found in everywhere
                      if title and _fold(found["title"]) == title and not found["recurring"] and not found["off"]
                      and found["id"] not in taken]
+        if not elsewhere:
+            # None with its title: renamed and moved in one edit, between two
+            # passes (issue 1415). The entry it became came with a sync since
+            # the link was kept, on the calendar the old one was on, and its
+            # new title still names what the item is about, or is the old
+            # one with words added or dropped.
+            calendar = pulse_store.seen_calendar(ref)
+            elsewhere = [found for found in everywhere
+                         if calendar and found["calendar"] == calendar and found["received"] >= link["linked_at"]
+                         and not found["recurring"] and not found["off"] and found["id"] not in taken
+                         and (same_thing(item, found["title"]) or _renamed(link["title"], found["title"]))]
         if len(elsewhere) == 1:
             taken.add(elsewhere[0]["id"])
             _move(pulse_store, item, elsewhere[0], device["id"], zone, now)
         elif not elsewhere and _was_deleted(pulse_store, ref, shared) \
                 and now - pulse_store.missing_since(ref, now) >= MISSING_S:
             _call_off(pulse_store, item, "is gone", now)
-        # Several with its title: it can't tell which, and the item stays as said.
+        # Several that could be it: it can't tell which, and the item stays as said.
     pulse_store.unlink_events()
 
 
@@ -269,7 +290,10 @@ def _event_cards(pulse_store: store.PulseStore, phone: Any, db: Any, device: dic
     known = phone.events_known(db, ids)
     shared = phone.event_calendar_ids(db, device["id"])
     pulse_store.seen_on({f"card:{card['id']}": here[event_id]["calendar"]
-                         for card, event_id, _ in cards.values() if event_id in here})
+                         for card, event_id, _ in cards.values() if event_id in here},
+                        titles={f"card:{card['id']}": here[event_id]["title"]
+                                for card, event_id, _ in cards.values() if event_id in here})
+    everywhere: Optional[list[dict]] = None
     for card, event_id, day in cards.values():
         ref = f"card:{card['id']}"
         event = here.get(event_id)
@@ -281,8 +305,19 @@ def _event_cards(pulse_store: store.PulseStore, phone: Any, db: Any, device: dic
             start = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=zone).timestamp()
             if window[0] <= start < window[1] and _was_deleted(pulse_store, ref, shared) \
                     and now - pulse_store.missing_since(ref, now) >= MISSING_S:
-                _retire(pulse_store, [card], store.OFF_CALENDAR, now)
-                logger.info("conduit_push: Pulse: calendar card %s put away, its entry is gone", card["id"])
+                # Gone by its id, which changes with its start: an entry of its
+                # title elsewhere is where it moved, and the card says so, as
+                # an item's does (issue 1415). The card for the new day is
+                # pulse_ahead's to make.
+                title = _fold(pulse_store.seen_title(ref))
+                if title and everywhere is None:
+                    everywhere = phone.event_times(db, device["id"], start=int(window[0]), end=int(window[1]), limit=-1)
+                moved = bool(title) and any(_fold(found["title"]) == title and not found["recurring"]
+                                            and not found["off"] and found["id"] != event_id
+                                            for found in everywhere or [])
+                _retire(pulse_store, [card], store.MOVED if moved else store.OFF_CALENDAR, now)
+                logger.info("conduit_push: Pulse: calendar card %s put away, its entry %s", card["id"],
+                            "moved" if moved else "is gone")
 
 
 def reconcile(pulse_store: store.PulseStore, home: Path, now: float, zone: tzinfo, *, force: bool = False) -> bool:
