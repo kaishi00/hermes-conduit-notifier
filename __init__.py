@@ -18,7 +18,7 @@ from hermes_constants import get_hermes_home
 
 from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, call_tool, carried_display, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, cron_bot_chat, cron_recovery_scope, cron_runs,
                desktop_selected, forks, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
-               location_tool, maps_tool, memory_scan, notify_tool, pc_control_tool, phone_tool, present_tool, profile_copies, pulse,
+               location_tool, maps_tool, memory_scan, notify_tool, pc_control_tool, phone_tool, present_tool, profile_copies, pulse, pulse_tag,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
                room_memory, room_planner, room_posts, room_rules, room_tool,
@@ -1812,6 +1812,9 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         ("checklist", None if child else (lambda: _checklist_note(session_id))),
         # A card's tap button the user tapped, with their message about it (card_actions), once.
         ("tap", None if child else (lambda: _tap_note(session_id, kwargs.get("user_message")))),
+        # "@pulse" typed in this message: its turn adds it to Pulse, or the plugin does (pulse_tag).
+        ("pulse_tag", None if child or forks.inside() else (
+            lambda: _pulse_tag_note(session_id, kwargs.get("turn_id"), kwargs.get("user_message"), kwargs.get("platform")))),
         # Reviews this chat showed that still wait on a round or the user's marks (show_tool), by id.
         ("review", None if child else (lambda: _review_note(session_id))),
         # When to draw a board instead of writing it out (show_tool).
@@ -1832,7 +1835,7 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
 # where they did in the context. They read memory and small files; the surface
 # line's phone state is one read of the phone store (as it was before, it waits
 # on that store's own busy timeout at most).
-UNREPEATABLE_STEPS = ("turn_surface", "voice", "tap", "watch_run")
+UNREPEATABLE_STEPS = ("turn_surface", "voice", "tap", "pulse_tag", "watch_run")
 
 
 _monotonic = time.monotonic  # the clock _run_notes reads; tests patch this, not the process-wide time module
@@ -2039,11 +2042,18 @@ def _transform_tool_result(**kwargs: Any) -> str | None:
 
 def _transform_llm_output(**kwargs: Any) -> str | None:
     """A reply with its work links as the plugin writes them (work_tool.
-    mend_links), and a room reply with credential-shaped text replaced; None
-    leaves the reply as it is."""
+    mend_links), the line for what its turn added to Pulse (pulse_tag), and
+    a room reply with credential-shaped text replaced; None leaves the reply
+    as it is."""
     text = kwargs.get("response_text")
-    if not isinstance(text, str) or not text:
+    if not isinstance(text, str):
         return None
+    if not text:
+        # A turn that said nothing still gets its Pulse line (pulse_tag).
+        session_id = _text(kwargs.get("session_id"))
+        if _in_room_with_others(session_id, kwargs.get("platform")):
+            return None
+        return _pulse_lined("", session_id, kwargs.get("turn_id"), kwargs.get("platform")) or None
     try:
         mended = work_tool.mend_links(text)
     except Exception:  # noqa: BLE001 — a hook must never break the turn
@@ -2053,9 +2063,51 @@ def _transform_llm_output(**kwargs: Any) -> str | None:
     session_id = _text(kwargs.get("session_id"))
     if not _in_room_with_others(session_id, kwargs.get("platform")):
         rescued = _rescued_shows(reply, session_id, kwargs.get("turn_id"))
-        return rescued if rescued is not None else mended
+        reply = rescued if rescued is not None else reply
+        lined = _pulse_lined(reply, session_id, kwargs.get("turn_id"), kwargs.get("platform"))
+        reply = lined if lined is not None else reply
+        return reply if reply != text else None
     scrubbed = room_rules.scrub(reply)
     return scrubbed if scrubbed != text else None
+
+
+def _pulse_tag_note(session_id: str, turn_id: Any, message: Any, platform: Any) -> str | None:
+    """What a turn whose message holds "@pulse" is told (pulse_tag.start),
+    and the tag kept for the reply's line. Not a workstream's turn or an
+    automation's: their messages are written for them, and one that quotes
+    the user's tag would add it twice."""
+    if _automation_turn(platform, session_id) or work_tool.is_workstream(session_id):
+        return None
+    return pulse_tag.start(session_id, turn_id, message)
+
+
+def _pulse_lined(text: str, session_id: str, turn_id: Any, platform: Any) -> str | None:
+    """The reply with the line for what its turn added to Pulse (pulse_tag.
+    finish), a tagged message the model added nothing for added here first;
+    and without any such line the model wrote out itself. None when the
+    reply stays as it is."""
+    if forks.inside() or _is_child(session_id):
+        return None
+    try:
+        cleaned = pulse_tag.clean(text)
+        reply = text if cleaned is None else cleaned
+
+        def draws() -> bool:
+            # Where a reply is spoken, the model's words say it; a messaging
+            # platform or an older Conduit shows the line as text, and so
+            # does Hermes' terminal or its own dashboard, whose turn no
+            # Conduit sent, even with a Conduit that draws it signed in.
+            return (turn_surface.from_conduit(session_id)
+                    and turn_surface.turn_entry(session_id) != "spoken" and not calls.in_call()
+                    and not reply_sources.is_messaging(str(platform or ""))
+                    and PresentStore(get_hermes_home()).has_feature_everywhere(pulse_tag.FEATURE))
+
+        lined = pulse_tag.finish(reply, session_id, turn_id, home=Path(get_hermes_home()), draws=draws,
+                                 ask=pulse.tag_reader())
+        return lined if lined is not None else cleaned
+    except Exception:  # noqa: BLE001 — a hook must never break the turn
+        logger.debug("conduit_push: couldn't add a reply's Pulse line", exc_info=True)
+        return None
 
 
 def _rescued_shows(text: str, session_id: str, turn_id: Any = None) -> str | None:
