@@ -329,6 +329,10 @@ def test_each_phones_entries_are_known_on_their_own(live):
     assert live.store.know_events("a", ["e1", "e3"], 500) == {"e1": 0, "e3": 300}
     assert live.store.know_events("a", ["e2"], 550) == {"e2": 550}  # forgotten once others were listed without it
     assert live.store.know_events("b", ["x1", "x2"], 600) == {"x1": 0, "x2": 600}
+    # A phone's list begins with the first pass that lists something.
+    assert live.store.know_events("c", [], 700) == {}
+    assert live.store.know_events("c", ["y1"], 800) == {"y1": 0}
+    assert live.store.know_events("c", ["y1", "y2"], 900) == {"y1": 0, "y2": 900}
 
 
 def test_gone_with_two_that_could_be_it_changes_nothing(live, handset):
@@ -375,6 +379,19 @@ def test_a_calendar_card_whose_entry_moved_says_the_day_changed(live, handset):
     assert done_by(live, card) is None  # a sync can land in parts
     run(live, NOW + calendar.MISSING_S)
     assert done_by(live, card) == "moved"
+
+
+def test_a_same_titled_entry_arriving_on_another_calendar_isnt_the_cards_move(live, handset):
+    both = [{"id": "c_personal", "title": "Personal", "kind": "event", "writable": True, "shared": True, "default": True},
+            {**FAMILY[0], "default": False}]
+    handset.share([entry()], calendars=both)
+    card = live.store.add_card({"kind": "noticed", "level": "screen", "news": "Dermatologist on Monday at 9.",
+                                "subject": "event:e_appt:2026-11-16", "created_at": NOW - 600})
+    run(live)
+    handset.share([entry("e_appt2", "Dermatologist", "2026-11-18T10:00", calendar_id="c_family")], delete=["e_appt"])
+    run(live)
+    run(live, NOW + calendar.MISSING_S)
+    assert done_by(live, card) == "calendar"
 
 
 def test_moved_to_a_time_already_over_calls_it_off(live, handset):
