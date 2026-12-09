@@ -11,7 +11,6 @@ import importlib.util
 import re
 import sqlite3
 import sys
-import time
 import types
 from pathlib import Path
 
@@ -272,7 +271,23 @@ def test_connections_racing_for_one_path_share_one_helper_call(tmp_path, monkeyp
     db = tmp_path / "shared.db"
     sqlite3.connect(db).close()
     calls, entered, release = [], threading.Event(), threading.Event()
-    waiting = threading.Semaphore(0)
+
+    class CountingLock:
+        """The path's lock, saying each time a connection comes to take it."""
+
+        def __init__(self):
+            self.lock = threading.Lock()
+            self.asked = threading.Semaphore(0)
+
+        def __enter__(self):
+            self.asked.release()
+            self.lock.acquire()
+
+        def __exit__(self, *exc):
+            self.lock.release()
+
+    path_lock = CountingLock()
+    journal._deciding[journal._key(db)] = path_lock
 
     def helper(conn, *, db_label="state.db", require_wal=False):
         calls.append(db_label)
@@ -282,24 +297,21 @@ def test_connections_racing_for_one_path_share_one_helper_call(tmp_path, monkeyp
 
     monkeypatch.setattr(journal, "_hermes_apply_wal", helper)
 
-    def connect(first):
+    def connect():
         conn = sqlite3.connect(db, isolation_level=None, timeout=10)
         try:
-            if not first:
-                waiting.release()  # about to ask, while the first still holds the path
             return journal.apply(conn, db)
         finally:
             conn.close()
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        held = pool.submit(connect, True)
+        held = pool.submit(connect)
         assert entered.wait(10)
-        others = [pool.submit(connect, False) for _ in range(3)]
-        for _ in others:
-            assert waiting.acquire(timeout=10)
-        # Each has passed its signal; a moment for it to reach the path's
-        # lock, where it must wait rather than ask Hermes itself.
-        time.sleep(0.2)
+        others = [pool.submit(connect) for _ in range(3)]
+        # The first took the lock; the other three have each come to it
+        # while the helper is still held, so they wait there.
+        for _ in range(4):
+            assert path_lock.asked.acquire(timeout=10)
         assert calls == ["shared.db"]
         assert not any(other.done() for other in others), "a connection didn't wait for the path's decision"
         release.set()
