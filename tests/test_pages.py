@@ -218,6 +218,12 @@ def test_hand_edited_files_are_read_safely(store, tmp_path):
     assert store.data(page_id) == {}
     (folder / "data.json").write_text(json.dumps({"ok": 1, "bad key": 2}))
     assert store.data(page_id) == {"ok": 1}
+    # "." and ".." pass the character class but name no key (#1419): a read
+    # leaves them out, and the next write drops them from the file.
+    (folder / "data.json").write_text(json.dumps({"ok": 1, ".": 2, "..": 3}))
+    assert store.data(page_id) == {"ok": 1}
+    store.set_data(page_id, "more", 4)
+    assert json.loads((folder / "data.json").read_text()) == {"ok": 1, "more": 4}
     meta = json.loads((folder / "meta.json").read_text())
     (folder / "meta.json").write_text(json.dumps({**meta, "current": 99, "versions": meta["versions"] + ["junk"]}))
     assert store.page(page_id)["current"] == 1

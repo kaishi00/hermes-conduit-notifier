@@ -58,8 +58,15 @@ _LEAVE = "leave"
 _KEEP = "keep"
 
 _decisions: dict[str, str] = {}
+# Guards the three tables here and nothing slower: no helper call and no
+# pragma runs while it is held.
 _lock = threading.RLock()
 _warned: set[str] = set()
+# One lock per database path, held while that path's first decision is made.
+# Hermes' helper reads the file header and resolves config, and a failure is
+# asked again on the next connection, so a slow or failing helper holds up
+# its own path's connections only, never every store's (#1421).
+_deciding: dict[str, threading.Lock] = {}
 
 
 def reset() -> None:
@@ -67,6 +74,7 @@ def reset() -> None:
     with _lock:
         _decisions.clear()
         _warned.clear()
+        _deciding.clear()
 
 
 def _key(path: Any) -> str:
@@ -115,8 +123,13 @@ def _call_helper(conn: sqlite3.Connection, label: str) -> Optional[str]:
         return None
 
 
+def _remember(key: str, decision: str) -> None:
+    with _lock:
+        _decisions[key] = decision
+
+
 def _decide(conn: sqlite3.Connection, key: str, label: str) -> str:
-    """Make and cache ``key``'s decision; the caller holds the lock.
+    """Make and cache ``key``'s decision; the caller holds that path's lock.
 
     Returns the action for this connection: ``"wal"`` to set WAL now,
     ``"applied"`` when the helper already left it WAL, or ``""`` for none.
@@ -130,7 +143,7 @@ def _decide(conn: sqlite3.Connection, key: str, label: str) -> str:
         # invariant), so this cannot downgrade the file. Ask once only: a
         # failure here leaves it WAL, and later connections do not retry.
         _call_helper(conn, label)
-        _decisions[key] = _KEEP
+        _remember(key, _KEEP)
         return ""
     result = _call_helper(conn, label)
     if result is None:
@@ -140,7 +153,7 @@ def _decide(conn: sqlite3.Connection, key: str, label: str) -> str:
         # A known non-WAL file the helper put in WAL: WAL is safe here, so a
         # new file after a wipe may be set to WAL too. An unreadable "before"
         # proves nothing, so keep deciding only if the file stops being WAL.
-        _decisions[key] = _WAL if before is not None else _KEEP
+        _remember(key, _WAL if before is not None else _KEEP)
         return "applied" if before is not None else ""
     if str(result).strip().lower() == "wal":
         # The helper answered "wal" but left the file non-WAL: it could not
@@ -148,7 +161,7 @@ def _decide(conn: sqlite3.Connection, key: str, label: str) -> str:
         # touching it. Don't turn that into a lasting "no WAL"; ask again on
         # the next connection, when the probe may succeed.
         return ""
-    _decisions[key] = _LEAVE
+    _remember(key, _LEAVE)
     return ""
 
 
@@ -174,9 +187,13 @@ def apply(conn: sqlite3.Connection, path: Any, *, db_label: Optional[str] = None
     if decision == _KEEP and _mode(conn) == "wal":
         return ""
     # Undecided, or a KEEP file that stopped being WAL (a wipe): decide once,
-    # under the lock so concurrent connections share one helper call.
+    # under this path's own lock so its concurrent connections share one
+    # helper call and no other store waits on it.
     with _lock:
-        decision = _decisions.get(key)
+        deciding = _deciding.setdefault(key, threading.Lock())
+    with deciding:
+        with _lock:
+            decision = _decisions.get(key)
         if decision == _LEAVE:
             return ""
         if decision == _WAL:
@@ -185,7 +202,7 @@ def apply(conn: sqlite3.Connection, path: Any, *, db_label: Optional[str] = None
             return ""
         elif _hermes_apply_wal is None:
             # No Hermes helper: the stores' behaviour before this module.
-            _decisions[key] = _WAL
+            _remember(key, _WAL)
             action = "wal"
         else:
             action = _decide(conn, key, label)

@@ -40,11 +40,21 @@ try:
 except ImportError:  # this file loaded on its own, by path (tests, the upstream contract)
     import importlib.util as _util
     import pathlib as _pathlib
+    import sys as _sys
 
-    _spec = _util.spec_from_file_location("conduit_push_sqlite_journal",
-                                          _pathlib.Path(__file__).with_name("sqlite_journal.py"))
-    sqlite_journal = _util.module_from_spec(_spec)
-    _spec.loader.exec_module(sqlite_journal)
+    # One module under one name, so every by-path load of this file shares
+    # its decisions instead of asking Hermes again from a cache of its own.
+    _JOURNAL = "conduit_push_sqlite_journal"
+    sqlite_journal = _sys.modules.get(_JOURNAL)
+    if sqlite_journal is None:
+        _spec = _util.spec_from_file_location(_JOURNAL, _pathlib.Path(__file__).with_name("sqlite_journal.py"))
+        sqlite_journal = _util.module_from_spec(_spec)
+        _sys.modules[_JOURNAL] = sqlite_journal
+        try:
+            _spec.loader.exec_module(sqlite_journal)
+        except BaseException:
+            _sys.modules.pop(_JOURNAL, None)
+            raise
 
 DIRECTORY = "conduit"
 FILE_NAME = "workstreams.db"
