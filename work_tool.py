@@ -3002,7 +3002,8 @@ def _sweep_once(home: Path, store: work_store.Store, broker: Optional[work_broke
 # one that changes things.
 READ_TOOLS = frozenset({"read_file", "search_files", "web_search", "web_extract", "session_search", "skills_list",
                         "skill_view", "conduit_health", "conduit_location", "conduit_inbox", "clarify", "todo",
-                        "work_progress", "work_list", "work_read", "tool_search", "tool_describe"})
+                        "work_progress", "work_list", "work_read", "tool_search", "tool_describe",
+                        "conduit_page_list", "conduit_page_read", "conduit_page_data"})
 # A bridged step's journal name: this, then the tools its tool_call calls.
 BRIDGED = "tool_call:"
 

@@ -1111,6 +1111,13 @@ routes:
   - GET /notifications/quiet-turns
   - GET /notifications/reply-sources
   - PUT /notifications/reply-sources
+  - GET /pages
+  - DELETE /pages/{page_id}
+  - GET /pages/{page_id}
+  - GET /pages/{page_id}/data
+  - DELETE /pages/{page_id}/data/{key}
+  - PUT /pages/{page_id}/data/{key}
+  - GET /pages/{page_id}/html
   - POST /pair
   - POST /pair/main
   - POST /pair/remove

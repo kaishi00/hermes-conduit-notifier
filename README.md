@@ -11,7 +11,7 @@ Hermes Conduit Notifier is the open-source Hermes plugin that connects a Hermes 
 - **Live voice**: single-use Gemini Live tokens, temporary Qwen Live credentials, GPT-Live sessions on the host's ChatGPT subscription or API key, Grok Live relayed with the host's xAI sign-in, Local Live and Classic voice through your own speech server, voice web lookups, memory and personality for voice, and saved call transcripts.
 - **Apple Watch**: short-lived grants that let a Watch call run lookups and Hermes jobs, answer what Hermes waits on in a call from Hermes, and stream GPT-Live, Grok and Local Live audio, through the relay, sealed end to end.
 - **Phone data the user opts into**: Apple Health, location, maps, calendar, reminders, Focus, phone status, contacts, alarms and the Shortcuts Hermes may run, sent by the phone straight to this host and sealed end to end, with the `conduit_health`, `conduit_location`, `conduit_maps`, `conduit_calendar`, `conduit_phone` and `conduit_contacts` tools for the agent, and events from the user's Shortcuts automations through `conduit_inbox`.
-- **Conduit extras**: rich cards and on-screen cards during calls, Artifacts and the chat's Folder, group pictures, chat takeover, cron notification settings, Conduit settings the agent can change, and one-tap pairing and updates from the app.
+- **Conduit extras**: rich cards and on-screen cards during calls, Artifacts and the chat's Folder, Pages Hermes publishes and keeps updating (`conduit_page_publish`), group pictures, chat takeover, cron notification settings, Conduit settings the agent can change, and one-tap pairing and updates from the app.
 
 Every route sits behind the Hermes dashboard's own auth. The plugin holds no Apple Push Notification service key and no dashboard credentials: Apple credentials stay on the push relay, so self-hosted users never need to copy a shared signing key onto their gateway, and provider keys and sign-ins never leave this host. What each party can see is in the [privacy policy](https://kaishi00.github.io/hermes-conduit-notifier/privacy/).
 
@@ -3233,6 +3233,49 @@ one step for the whole list (plugin 0.243.7+), and it has neither when that
 machine doesn't answer (plugin 0.242.1+).
 Only a file the Folder would open is copied. Unsaving removes the copy. A link keeps its row
 only. Capability `artifact-pins`.
+
+## Pages (plugin 0.244+)
+
+A page is a self-contained HTML document Hermes publishes with the
+`conduit_page_publish` tool (a tracker, a checklist, a calculator, a document the
+user comes back to) and updates by publishing it again with its `page_id`.
+Each publish adds a version; the last 50 are kept, the oldest going first,
+never the current one. `conduit_page_list`, `conduit_page_read` (a version's source, so
+Hermes changes the page from what it is) and `conduit_page_data` (what the page
+saved, read-only) are its other tools. A reply shows a page with
+`::page{id="<page_id>"}` on its own line (`v="<N>"` for an older version),
+which `conduit_page_publish`'s result gives; a push shows it as 📄 Page.
+
+A page keeps a small store of its own, which Conduit's viewer gives it as
+`window.hermes.storage` (`get`, `set`, `remove`, `keys`). It can't send
+prompts: `window.hermes.send` answers `undelivered`. Pages live in the
+profile's `conduit-pages/<page_id>/` folder: `meta.json`, `v<N>.html` per
+version and `data.json`. A version holds up to 2 MB of HTML, a page's data
+up to 256 KB of JSON under keys of 1 to 128 letters, digits, `.`, `_` or
+`-`, and a profile up to 500 pages and 512 MB of pages in all: a publish
+past that drops the page's own oldest versions to make room, or is refused
+(`full`) when that isn't enough. A subagent reads pages but can't publish
+one (`subagent`): it hands the HTML back to the conversation that asked.
+
+| Method | Route | Body | Returns |
+| --- | --- | --- | --- |
+| GET | `/api/plugins/conduit_push/pages?profile=` | | `{pages: [{id, title, description, created_at, updated_at, current, version_count}]}`, updated last first |
+| GET | `/api/plugins/conduit_push/pages/{id}?profile=` | | `{page: {id, title, description, created_at, updated_at, current, versions: [{n, created_at, size, session_id, note}]}}` |
+| GET | `/api/plugins/conduit_push/pages/{id}/html?v=&profile=` | | The version's HTML (the current one without `v`), `text/html` |
+| DELETE | `/api/plugins/conduit_push/pages/{id}?profile=` | | `{deleted: id}` |
+| GET | `/api/plugins/conduit_push/pages/{id}/data?profile=` | | `{data: {key: value}}` |
+| PUT | `/api/plugins/conduit_push/pages/{id}/data/{key}?profile=` | `{value: <any JSON>}` | `{key, value}` |
+| DELETE | `/api/plugins/conduit_push/pages/{id}/data/{key}?profile=` | | `{key, removed}` |
+
+- 404 for a page or version that isn't there, 413 past a limit, 400 for a
+  bad key or body, 429 past 600 requests a minute per profile. Times are
+  seconds since 1970. Every answer is `Cache-Control: no-store`.
+- The HTML route answers with `Content-Security-Policy: sandbox
+  allow-scripts …` (no `allow-same-origin`), so a page opened straight from
+  it in a browser never runs as the dashboard's origin. Conduit loads the
+  HTML it read into its own viewer. `X-Conduit-Page-Version` names the
+  version served.
+- Conduit shows Pages only on a plugin that reports the `pages` capability.
 
 ## Workspace files (plugin 0.109+)
 
