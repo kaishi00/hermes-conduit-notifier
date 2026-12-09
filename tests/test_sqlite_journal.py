@@ -11,6 +11,7 @@ import importlib.util
 import re
 import sqlite3
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -266,34 +267,45 @@ def test_a_slow_helper_on_one_path_does_not_hold_up_another_store(tmp_path, monk
 
 def test_connections_racing_for_one_path_share_one_helper_call(tmp_path, monkeypatch):
     import threading
+    from concurrent.futures import ThreadPoolExecutor
 
     db = tmp_path / "shared.db"
     sqlite3.connect(db).close()
     calls, entered, release = [], threading.Event(), threading.Event()
+    waiting = threading.Semaphore(0)
 
     def helper(conn, *, db_label="state.db", require_wal=False):
         calls.append(db_label)
         entered.set()
-        assert release.wait(10)
+        assert release.wait(10), "the helper was never released"
         return conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
 
     monkeypatch.setattr(journal, "_hermes_apply_wal", helper)
 
-    def connect():
+    def connect(first):
         conn = sqlite3.connect(db, isolation_level=None, timeout=10)
         try:
-            journal.apply(conn, db)
+            if not first:
+                waiting.release()  # about to ask, while the first still holds the path
+            return journal.apply(conn, db)
         finally:
             conn.close()
 
-    threads = [threading.Thread(target=connect, daemon=True) for _ in range(4)]
-    threads[0].start()
-    assert entered.wait(10)
-    for thread in threads[1:]:
-        thread.start()
-    release.set()
-    for thread in threads:
-        thread.join(10)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        held = pool.submit(connect, True)
+        assert entered.wait(10)
+        others = [pool.submit(connect, False) for _ in range(3)]
+        for _ in others:
+            assert waiting.acquire(timeout=10)
+        # Each has passed its signal; a moment for it to reach the path's
+        # lock, where it must wait rather than ask Hermes itself.
+        time.sleep(0.2)
+        assert calls == ["shared.db"]
+        assert not any(other.done() for other in others), "a connection didn't wait for the path's decision"
+        release.set()
+        # .result() raises what a connection raised: none may fail.
+        assert held.result(10) == ""
+        assert [other.result(10) for other in others] == ["wal", "wal", "wal"]
     assert calls == ["shared.db"]
     assert _mode(db) == "wal"
 
@@ -303,7 +315,7 @@ def test_a_by_path_load_of_the_work_store_reuses_one_journal_module(monkeypatch)
     import importlib.util
     import sys
 
-    monkeypatch.delitem(sys.modules, "conduit_push_sqlite_journal", raising=False)
+    sys.modules.pop("conduit_push_sqlite_journal", None)
     loaded = []
     for name in ("work_store_alone_a", "work_store_alone_b"):
         spec = importlib.util.spec_from_file_location(name, ROOT / "work_store.py")
@@ -312,7 +324,9 @@ def test_a_by_path_load_of_the_work_store_reuses_one_journal_module(monkeypatch)
         spec.loader.exec_module(module)
         loaded.append(module.sqlite_journal)
     assert loaded[0] is loaded[1] is sys.modules["conduit_push_sqlite_journal"]
-    monkeypatch.delitem(sys.modules, "conduit_push_sqlite_journal", raising=False)
+    # Popped, not monkeypatch.delitem, which would put this test's module
+    # back at teardown for a later by-path load to reuse.
+    sys.modules.pop("conduit_push_sqlite_journal", None)
 
 
 # The guard: a future store must not reintroduce the raw pragma.
