@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.246.2 (2026-12-09)
+
+### Fixes
+
+- Conduit no longer crashes the Hermes gateway when Hermes' data lives on a Docker Desktop, OrbStack or Lima bind mount on macOS. Its databases used to force SQLite's write-ahead log, whose shared-memory file those mounts can't share safely; a new Conduit database now uses SQLite's rollback journal there instead. A database already in write-ahead-log mode is left as it is, because switching a live one back can lose commits; Hermes' log names the command that converts it while Hermes is stopped.
+
 ## 0.246.1 (2026-12-09)
 
 ### Fixes

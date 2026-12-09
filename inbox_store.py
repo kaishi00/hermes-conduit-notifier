@@ -44,7 +44,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from . import sealing
+from . import sealing, sqlite_journal
 
 try:
     import fcntl
@@ -285,7 +285,7 @@ class InboxStore:
             os.chmod(self.path, 0o600)
             connection = sqlite3.connect(self.path, timeout=15, isolation_level=None)
             try:
-                connection.execute("PRAGMA journal_mode=WAL")
+                sqlite_journal.apply(connection, self.path)
                 connection.execute("PRAGMA synchronous=FULL")
                 connection.execute("BEGIN IMMEDIATE")
                 try:

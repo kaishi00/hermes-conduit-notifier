@@ -639,6 +639,14 @@ notes:
     the saved list expanded (desktop issue 1110). Rows come from
     hermes_cli.tools_config._get_effective_configurable_toolsets and _toolset_allowed_for_platform;
     _CONFIG_ONLY_TOOLSETS keep Hermes' answer. upstream/test_bot_toolsets.py holds it.
+  sqlite journal: >-
+    sqlite_journal.py hands every Conduit store's journal mode to
+    apply_wal_with_fallback (sqlite_support since v0.23.6, hermes_state_wal
+    before), with the store's file name as db_label. That helper refuses to
+    ENABLE WAL on a cross-VM virtiofs/9p mount (Docker Desktop, OrbStack, Lima),
+    where WAL's shared-memory file makes the gateway die with SIGBUS; if the
+    helper moves or its signature changes, the stores must not quietly return
+    to a raw WAL pragma.
 # Hermes modules that moved: old home -> new home, with the release that moved
 # them. The plugin tries the new home first and the old one after, so an
 # optional import counts as there when either home has it
@@ -650,6 +658,7 @@ moved_modules:
   tools.xai_http: hermes_cli.auth_xai  # v0.23.6
   tools.interrupt: tools.context  # v0.23.6
   toolsets: tools.toolsets  # v0.23.6
+  hermes_state_wal: sqlite_support  # v0.23.6
 
 # Upstream behaviors we know are broken, keyed by test and failure signature.
 # A listed test xfails while it fails with this signature, and fails when it
@@ -873,6 +882,8 @@ imports:
   hermes_constants:
     required: ["*", "get_hermes_home"]
     optional: ["get_default_hermes_root", "hermes_home_key", "reset_hermes_home_override", "set_hermes_home_override"]
+  hermes_state_wal:
+    optional: ["apply_wal_with_fallback"]
   hermes_time:
     optional: ["now"]
   hermes_yaml:
@@ -883,6 +894,8 @@ imports:
     optional: ["live"]
   speech.voice.live:
     optional: ["LIVE_PERSONA", "VOICE_LIVE_TURN_NOTE"]
+  sqlite_support:
+    optional: ["apply_wal_with_fallback"]
   tools:
     required: ["vision_tools"]
     optional: ["drive_preview_tool", "subagent_worktree", "toolsets", "voice_live"]
@@ -991,11 +1004,13 @@ module_paths:
   - hermes_cli/web_server_files
   - hermes_cli/web_server_profiles
   - hermes_constants
+  - hermes_state_wal
   - hermes_time
   - hermes_yaml
   - plugins/memory
   - speech/voice
   - speech/voice/live
+  - sqlite_support
   - tools
   - tools/approval
   - tools/approval_context
