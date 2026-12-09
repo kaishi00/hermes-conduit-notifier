@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.248.0 (2026-12-09)
+
+### New and improved
+
+- A chat's usage now says whether its prompt cache is still warm: `prompt_cache` on the chat usage route, in Hermes' own three words (`warm`, `cold`, `unknown`), so Conduit can show whether the next message reuses the cached prompt or re-processes the whole thing.
+
 ## 0.247.3 (2026-12-09)
 
 ### Fixes

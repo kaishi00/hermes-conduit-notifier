@@ -2378,12 +2378,22 @@ started. A branch is a chat of its own and isn't counted.
 
 | Method | Route | Returns |
 | --- | --- | --- |
-| GET | `/api/plugins/conduit_push/sessions/usage?session_id=&profile=` | `{session_id, newest_session_id, model, started_at, compressions, subagent_runs, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, api_call_count, tool_call_count, cost_usd, cost_status}` |
+| GET | `/api/plugins/conduit_push/sessions/usage?session_id=&profile=` | `{session_id, newest_session_id, model, started_at, compressions, subagent_runs, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, api_call_count, tool_call_count, cost_usd, cost_status, prompt_cache}` |
 
 - `cost_status` follows Hermes' own per row: `actual` (billed), `estimated`
   (Hermes' pricing table), `included` (a plan that doesn't bill per token),
   `partial` (some calls priced, so `cost_usd` is a floor) or `unknown` (no
   call priced: `cost_usd` is null, never 0, though Hermes stores 0).
+- `prompt_cache` (plugin 0.248.0+) is whether the chat's prompt cache is
+  still warm: `{state, tier, confidence, reason, guaranteed_until,
+  estimated_until, refreshed_at, session_id}`, in the three words Hermes' own
+  `/context` line uses. `warm` before the window's guaranteed end, so the
+  next message reuses the cached prompt and costs less; `cold` past its
+  estimated end; `unknown` in between, where it may still be warm. It is read
+  from the newest row of the chat's chain whose saved clock still describes
+  this chat's route, so a compressed chat answers with the row it continued
+  into and a chat whose model changed answers with nothing; `state` never
+  claims a state Hermes can't prove, and `null` means no window at all.
 - 404 when Hermes has no row for the chat, 501 when its sessions table
   predates the cost columns, 504 past 10 seconds, 429 past 120 reads a minute
   per profile. Every answer is `Cache-Control: no-store`.

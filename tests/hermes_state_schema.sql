@@ -1,7 +1,8 @@
--- Hermes's SCHEMA_SQL (hermes_state_common.py, SCHEMA_VERSION 32), copied from
--- NousResearch/hermes-agent main at 04f52d6bed on 2026-10-25. The Pulse tests run
--- against it where no Hermes is importable (CI); where one is, test_pulse.py checks
--- this copy still matches it. Refresh it when that check fails.
+-- Hermes's SCHEMA_SQL (persistence/sqlite/_schema_ddl.py, SCHEMA_VERSION 33), copied from
+-- NousResearch/hermes-agent at db7db6c6558 on 2026-12-09 (it moved out of
+-- hermes_state_common.py). The Pulse tests run against it where no Hermes is
+-- importable (CI); where one is, test_pulse.py checks this copy still matches it.
+-- Refresh it when that check fails.
 
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER NOT NULL
@@ -78,6 +79,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     last_read_at REAL,
     tool_names TEXT,
     transcript_revision INTEGER NOT NULL DEFAULT 0,
+    prompt_cache_clock TEXT,
     FOREIGN KEY (parent_session_id) REFERENCES sessions(id),
     FOREIGN KEY (system_prompt_hash) REFERENCES system_prompts(hash)
 );
@@ -299,6 +301,21 @@ CREATE TABLE IF NOT EXISTS async_delegations (
     -- ever run, breaking rebuild/replay pipelines that reconstruct state.db
     -- from the canonical schema (#94691).
     origin_session_id TEXT NOT NULL DEFAULT ''
+);
+
+-- Durable subagent records (persistence.authority.subagents): what delegate_task(action='continue') rebuilds a
+-- child from after a restart or crash, and the worktree pin the startup sweep honours (``pinned``).
+CREATE TABLE IF NOT EXISTS resumable_subagents (
+    subagent_id TEXT PRIMARY KEY,
+    state TEXT NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    stop_cause TEXT,
+    owner_pid INTEGER,
+    owner_started_at INTEGER,
+    record_json TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    expires_at REAL
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_source ON sessions(source);

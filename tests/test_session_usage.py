@@ -2,10 +2,12 @@
 continuations and its subagent runs, read from Hermes' sessions table."""
 
 import importlib.util
+import json
 import os
 import pathlib
 import sqlite3
 import sys
+import time
 import types
 
 import pytest
@@ -43,6 +45,8 @@ def _add(conn, sid, *, source="conduit", parent=None, started=1.0, ended=None, e
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (sid, source, parent, started, ended, end_reason, model, model_config, calls, input_tokens, output_tokens,
          cache_read, reasoning, tools, estimated, actual, status))
+    # The route reads its own connection, so a row it must see has to be committed here.
+    conn.commit()
 
 
 @pytest.fixture
@@ -197,3 +201,82 @@ def test_refusals(db):
 
 def test_the_capability_is_listed():
     assert "session-usage" in api.capabilities.ROUTE_CAPABILITIES
+
+
+# --- Whether the chat's prompt cache is warm (warm / cold) --------------------
+
+
+def _clock_event(*, session="a", model_config=None, seconds=250, estimated=None, tier="5m", confidence="proven",
+                 route=None):
+    """A saved prompt-cache clock as Hermes writes it: the route it was sent on,
+    one deadline per covered tier, and the two ends."""
+    now = time.time()
+    route = route or ["anthropic", "https://api.anthropic.com", "m"]
+    return json.dumps({
+        "route": route, "destination": route, "route_class": "anthropic_spec", "requested_ttl": tier,
+        "sent_at": now, "read_tokens": 100, "write_tokens": 0, "tier": tier, "confidence": confidence,
+        "reason": "read", "coverage": {tier: now + seconds}, "guaranteed_until": now + seconds,
+        "estimated_until": now + (estimated if estimated is not None else seconds + 60),
+        "session_id": session, "generation": 0,
+    })
+
+
+def _set_clock(db, session, raw):
+    db.execute("UPDATE sessions SET prompt_cache_clock = ? WHERE id = ?", (raw, session))
+    db.commit()
+
+
+def test_a_chat_whose_cache_is_certainly_warm_says_warm(db):
+    _add(db, "a", model_config='{"provider": "anthropic", "base_url": "https://api.anthropic.com"}')
+    _set_clock(db, "a", _clock_event())
+    body = _get("?session_id=a").json()
+    assert body["prompt_cache"]["state"] == "warm"
+    assert body["prompt_cache"]["tier"] == "5m"
+    assert body["prompt_cache"]["session_id"] == "a"
+    assert body["prompt_cache"]["confidence"] == "proven"
+
+
+def test_a_chat_past_its_estimated_end_says_cold(db):
+    _add(db, "a", model_config='{"provider": "anthropic", "base_url": "https://api.anthropic.com"}')
+    _set_clock(db, "a", _clock_event(seconds=-500, estimated=-100))
+    assert _get("?session_id=a").json()["prompt_cache"]["state"] == "cold"
+
+
+def test_between_the_two_ends_nothing_is_claimed(db):
+    # Guarantee over, expiry estimate not reached: the cache MAY still be warm, which is neither word.
+    _add(db, "a", model_config='{"provider": "anthropic", "base_url": "https://api.anthropic.com"}')
+    _set_clock(db, "a", _clock_event(seconds=-10, estimated=100))
+    assert _get("?session_id=a").json()["prompt_cache"]["state"] == "unknown"
+
+
+def test_a_chat_whose_model_changed_has_no_window(db):
+    # Hermes drops a saved clock saved on another route: the new one never saw this prefix.
+    _add(db, "a", model="switched", model_config='{"provider": "anthropic", "base_url": "https://api.anthropic.com"}')
+    _set_clock(db, "a", _clock_event())
+    assert _get("?session_id=a").json()["prompt_cache"] is None
+
+
+def test_a_compressed_chat_reports_its_newest_rows_window(db):
+    # A compression continues the chat into a new row; that row's clock is the chat's.
+    _add(db, "old", started=1, ended=5, end_reason="compression",
+         model_config='{"provider": "anthropic", "base_url": "https://api.anthropic.com"}')
+    _add(db, "new", parent="old", started=6,
+         model_config='{"provider": "anthropic", "base_url": "https://api.anthropic.com"}')
+    _set_clock(db, "old", _clock_event(session="old", seconds=-900, estimated=-800))
+    _set_clock(db, "new", _clock_event(session="new"))
+    body = _get("?session_id=old").json()
+    assert body["prompt_cache"]["state"] == "warm" and body["prompt_cache"]["session_id"] == "new"
+
+
+def test_a_chat_that_never_touched_a_cache_has_no_window(db):
+    _add(db, "a")
+    assert _get("?session_id=a").json()["prompt_cache"] is None
+
+
+def test_a_hermes_without_the_cache_columns_still_answers_usage(db):
+    # The clock column came after the cost columns: its absence costs the cache line, not the route.
+    db.execute("ALTER TABLE sessions DROP COLUMN prompt_cache_clock")
+    _add(db, "a", input_tokens=42)
+    body = _get("?session_id=a").json()
+    assert body["input_tokens"] == 42
+    assert body["prompt_cache"] is None

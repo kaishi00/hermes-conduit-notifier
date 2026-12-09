@@ -105,6 +105,9 @@ watch_paths:
   - cron/scheduler.py
   # helper_holds.py wraps _emit_feasibility_notice and rewords its no-provider warning, loaded with importlib.
   - agent/conversation_compression.py
+  # dashboard/api/session_usage.py reads a chat's saved prompt-cache clock with Hermes' own
+  # readers (stored_cache_window, cache_certainly_warm/cold), loaded with importlib.
+  - agent/prompt_cache_clock*.py
   # Conduit for desktop's shared browser answers Hermes' in-app browser tools (desktop_preview,
   # drive_preview, annotate_preview) on the chat's socket: upstream/test_shared_browser.py.
   - tools/preview_tool.py
@@ -122,6 +125,12 @@ keywords: [websocket, profile, plugin_api, isolation, consent, refused, ticket, 
 # What each integration point feeds in Conduit, for whoever reads an alert.
 # Feature map entries are in hermes-conduit docs/FEATURE_MAP.md.
 notes:
+  chat usage cache: >-
+    dashboard/api/session_usage.py says whether a chat's prompt cache is warm (feature map: "Prompt
+    cache live or cold"): the saved clock on the newest row of the chat's compression chain, read with
+    agent.prompt_cache_clock's stored_cache_window (the session, route and generation checks Hermes'
+    own /context makes) and judged by its cache_certainly_warm / cache_certainly_cold, both loaded with
+    importlib. A change to those names leaves a chat's prompt_cache null, never the usage route broken.
   hand-off titles: >-
     work_tool._model_title names a workstream the plugin starts for a Bot Chat turn's rest with
     agent.title_generator.generate_title(text, timeout=8), the ask and the steps taken, before it starts

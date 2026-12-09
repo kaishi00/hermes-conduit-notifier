@@ -5,11 +5,13 @@ the reply row's Show reply speed (reply_speed.py)."""
 from __future__ import annotations
 
 import asyncio
+import importlib
 import importlib.util
 import json
 import os
 import sqlite3
 import threading
+import time
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException, Request, Response
@@ -41,21 +43,80 @@ NO_STORE = {"Cache-Control": "no-store"}
 
 _usage_limiter = core._MintLimiter(120, 60.0, message="Too many chat usage reads; try again shortly")
 
-_COLUMNS = (
+_BASE_COLUMNS = (
     "id", "source", "parent_session_id", "started_at", "ended_at", "end_reason", "model", "model_config",
     "tool_call_count", "api_call_count", "input_tokens", "output_tokens",
     "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "estimated_cost_usd",
     "actual_cost_usd", "cost_status",
 )
+#: The prompt-cache clock, on the sessions row. It arrived with Hermes' prompt-cache
+#: clock; a Hermes without the column reports no cache and no error. (``compacted`` is
+#: not read here: it is a column of the messages table, so asking the sessions table for
+#: it made every read look like a Hermes that has no clock at all.)
+_CACHE_COLUMNS = ("prompt_cache_clock",)
+_COLUMNS = _BASE_COLUMNS + _CACHE_COLUMNS
+
+
+def _clock() -> Any:
+    """Hermes' prompt-cache clock (``agent.prompt_cache_clock``), or None on a
+    Hermes that predates it.
+
+    Brought in through importlib and not ``from agent.prompt_cache_clock
+    import ...``: only a Hermes new enough to keep a saved cache window has the
+    module, and an import at the top of this file would break the usage route
+    itself on an older one."""
+    try:
+        return importlib.import_module("agent.prompt_cache_clock")
+    except Exception:
+        return None
+
+
+def _sweep_window(stored: Dict[str, Any], session_id: str, saved_route: tuple,
+                  generation: Optional[int]) -> Optional[Dict[str, Any]]:
+    """Hermes' own reading of one stored window, or the stored dict when this
+    Hermes has no clock to check it with.
+
+    Hermes' ``stored_cache_window`` is the one owner of "is this saved window
+    still about this chat": the session it names, its route against the row's
+    persisted model and ``model_config``, and the session's context generation.
+    Borrowing it keeps the answer the same one its ``/context`` line gives."""
+    clock = _clock()
+    reader = getattr(clock, "stored_cache_window", None) if clock else None
+    if not callable(reader):
+        return stored
+    try:
+        window = reader(json.dumps(stored), session_id=session_id, generation=generation, saved_route=saved_route)
+    except Exception:
+        logger.debug("chat usage: Hermes could not read a stored cache clock; using it as saved", exc_info=True)
+        return stored
+    return window if isinstance(window, dict) else None
+
+
+def _has_columns(conn: sqlite3.Connection, names: tuple) -> bool:
+    """Whether this Hermes' sessions table carries every column in *names*.
+
+    ``prompt_cache_clock`` arrived with the prompt-cache clock and is absent on
+    an older Hermes; asking for a column a table lacks is a hard SQL error, so
+    the read is asked for separately and the chat's cache is simply not reported
+    where it can't be. Only session columns go in *names*: ``compacted`` is one
+    of the messages table, and asking the sessions table for it made every chat
+    look like one with no clock."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+    return all(name in columns for name in names)
 
 
 def _row(conn: sqlite3.Connection, session_id: str) -> Optional[Dict[str, Any]]:
-    found = conn.execute(f"SELECT {', '.join(_COLUMNS)} FROM sessions WHERE id = ?", (session_id,)).fetchone()
+    found = conn.execute(f"SELECT {', '.join(_columns(conn))} FROM sessions WHERE id = ?", (session_id,)).fetchone()
     return dict(found) if found else None
 
 
+def _columns(conn: sqlite3.Connection) -> tuple:
+    """The columns to read: the cache ones only where the table has them."""
+    return _COLUMNS if _has_columns(conn, _CACHE_COLUMNS) else _BASE_COLUMNS
+
+
 def _children(conn: sqlite3.Connection, parent_id: str) -> List[Dict[str, Any]]:
-    rows = conn.execute(f"SELECT {', '.join(_COLUMNS)} FROM sessions WHERE parent_session_id = ? "
+    rows = conn.execute(f"SELECT {', '.join(_columns(conn))} FROM sessions WHERE parent_session_id = ? "
                         "ORDER BY started_at", (parent_id,)).fetchall()
     return [dict(row) for row in rows]
 
@@ -158,6 +219,82 @@ def _row_cost(row: Dict[str, Any]) -> tuple:
     return None, "unknown"
 
 
+def _freshness(window: Optional[Dict[str, Any]], now: float) -> str:
+    """How warm the chat's prompt cache is, in the three words Hermes' own
+    ``/context`` line uses: ``warm`` (before the window's guaranteed end),
+    ``cold`` (past its estimated end) and ``unknown`` (no window, a window that
+    says nothing, or the ground between the two, where the cache MAY still be
+    warm).
+
+    Hermes' ``cache_certainly_warm`` / ``cache_certainly_cold`` are the only
+    readers of those two ends; this calls them rather than comparing the
+    numbers itself, so a change to what "certainly" means changes both."""
+    clock = _clock()
+    if not window or not window.get("confidence") or window.get("confidence") == "unknown":
+        return "unknown"
+    if callable(getattr(clock, "cache_certainly_warm", None)) and clock.cache_certainly_warm(window, now=now):
+        return "warm"
+    if callable(getattr(clock, "cache_certainly_cold", None)) and clock.cache_certainly_cold(window, now=now):
+        return "cold"
+    return "unknown"
+
+
+def _sweep(chain: List[Dict[str, Any]], now: float) -> Optional[Dict[str, Any]]:
+    """The chat's prompt cache, read from the newest row of its chain whose
+    saved clock still describes the cache, or None when no row has one worth
+    reporting.
+
+    Hermes saves the clock on every row that read or wrote the cache, and a row
+    an in-place compaction archived keeps the clock it had before the prompt was
+    rewritten, so the newest trusted row is the chat's own latest word. A clock
+    Hermes itself calls unknown (another route, a compaction, a rotated session)
+    is skipped and the walk goes on: only a window Hermes can vouch for is
+    reported, and none at all is an answer no app has to guess at. Only save
+    times go in, so deciding on one row and then the next still lands on one
+    answer made of one chat's facts."""
+    for row in reversed(chain):
+        saved = _saved_window(row)
+        if saved is None:
+            continue
+        window = _sweep_window(saved, row["id"], _saved_route(row), None)
+        if window is None or (window.get("confidence") or "unknown") == "unknown":
+            # Hermes' way of saying this row's clock is no longer about this chat's
+            # prompt: another route, a compaction, a rotated session. An older row of
+            # the chain may still describe it, so keep walking; with nothing usable the
+            # answer is no window at all, never a made-up state.
+            continue
+        return {"state": _freshness(window, now), "tier": window.get("tier") or None,
+                "confidence": window.get("confidence"), "reason": window.get("reason"),
+                "guaranteed_until": window.get("guaranteed_until"),
+                "estimated_until": window.get("estimated_until"),
+                "refreshed_at": window.get("refreshed_at"), "session_id": row["id"]}
+    return None
+
+
+def _saved_route(row: Dict[str, Any]) -> tuple:
+    """``(provider, base_url, model)`` as the row persists them: ``model`` on
+    the row and the provider/base URL in its ``model_config`` (the same two
+    places Hermes' own session storage reads)."""
+    try:
+        config = json.loads(row.get("model_config") or "{}")
+    except ValueError:
+        config = {}
+    if not isinstance(config, dict):
+        config = {}
+    return config.get("provider"), config.get("base_url"), row.get("model")
+
+
+def _saved_window(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The row's saved clock as a dict, or None. A malformed one is skipped
+    rather than failing the whole usage read: the route is a diagnosis, not a
+    contract."""
+    try:
+        event = json.loads(row.get("prompt_cache_clock") or "null")
+    except ValueError:
+        return None
+    return event if isinstance(event, dict) else None
+
+
 def chat_usage(conn: sqlite3.Connection, session_id: str) -> Optional[Dict[str, Any]]:
     """The chat's usage, or None when Hermes has no row for ``session_id``."""
     start = _row(conn, session_id)
@@ -197,6 +334,7 @@ def chat_usage(conn: sqlite3.Connection, session_id: str) -> Optional[Dict[str, 
         **totals,
         "cost_usd": cost_usd,
         "cost_status": cost_status,
+        "prompt_cache": _sweep(chain, time.time()),
     }
 
 
