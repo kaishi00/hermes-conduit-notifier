@@ -343,6 +343,13 @@ def row_items(role: str, content: Any, tool_calls: Any, tool_name: Any) -> list:
 
 def _describe(source: str, kind: str, target: str, label: str, row: sqlite3.Row, title: str,
               stat: Optional[Callable[[str], Optional[int]]]) -> Optional[dict]:
+    try:
+        # A tool's JSON can spell a name that wasn't UTF-8 (a lone \udcXX):
+        # no answer can carry it, so the row is left out, not the page failed.
+        target.encode("utf-8")
+        label.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
     item: dict = {
         "kind": kind,
         "source": source,

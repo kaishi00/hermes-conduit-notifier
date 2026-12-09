@@ -238,6 +238,31 @@ CREATE TABLE IF NOT EXISTS followups (
     timing TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS followups_due ON followups(next_check_at);
+-- The phone's calendar entry an open dated item is about (pulse_calendar),
+-- as it stood when Pulse last looked: which device's, its id (which changes
+-- when the entry moves), its title and its start. One per item.
+CREATE TABLE IF NOT EXISTS item_events (
+    item_id INTEGER PRIMARY KEY,
+    device TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    start_utc INTEGER NOT NULL,
+    all_day INTEGER NOT NULL DEFAULT 0,
+    linked_at REAL NOT NULL
+);
+-- A calendar entry a pass no longer found, and since when ("item:<id>" for
+-- an item's entry, "card:<id>" for a calendar card's): acted on only once
+-- it has stayed away, since a sync can land in parts.
+CREATE TABLE IF NOT EXISTS calendar_missing (
+    ref TEXT PRIMARY KEY,
+    since REAL NOT NULL
+);
+-- The calendar a followed entry was last seen on, by the same refs: an
+-- entry gone from a calendar the phone stopped sharing wasn't deleted.
+CREATE TABLE IF NOT EXISTS calendar_seen (
+    ref TEXT PRIMARY KEY,
+    calendar_id TEXT NOT NULL
+);
 -- What Pulse brought the user (pulse_learning), for Conduit's Pulse screen,
 -- with the user's rating of each.
 CREATE TABLE IF NOT EXISTS cards (
@@ -363,7 +388,10 @@ CREATE TABLE IF NOT EXISTS lessons (
 CREATE TABLE IF NOT EXISTS card_done (
     card_id INTEGER PRIMARY KEY,
     done_at REAL NOT NULL,
-    -- "user" (Done on the screen) or "pulse" (it saw the chat get it done after Do it).
+    -- "user" (Done on the screen), "pulse" (it saw the chat get it done after
+    -- Do it), "incident" (a later pick said it was over), or pulse_calendar's:
+    -- "moved" (the day or time it was about changed) or "calendar" (its
+    -- calendar entry was cancelled or is gone).
     done_by TEXT NOT NULL DEFAULT 'user',
     prior_json TEXT NOT NULL DEFAULT '{}'
 );
@@ -614,6 +642,12 @@ PULSE = "pulse"
 # the job recovered, the parcel came): not the user's Done, and not a sign
 # the same words are dealt with, so the next incident's card can say them.
 INCIDENT = "incident"
+# Who put a card away when what it said about a day stopped being true
+# (pulse_calendar): MOVED, the thing's day or time changed (its calendar entry
+# moved, or a later chat line re-dated it), and OFF_CALENDAR, its calendar
+# entry was cancelled or is gone. Never a sign it got done.
+MOVED = "moved"
+OFF_CALENDAR = "calendar"
 
 
 def _listed(conn: Any, key: str) -> list[str]:
@@ -1425,6 +1459,157 @@ class PulseStore:
                 (status, closed_by, time.time(), item_id)).rowcount
         return bool(changed)
 
+    # The phone's calendar (pulse_calendar) ------------------------------------
+
+    def dated_items(self, kinds: Sequence[str], since: float) -> list[dict]:
+        """The items of ``kinds`` with a day or a time from ``since`` on that
+        still stand (open, or reminded of already) and came from a chat on
+        memory's own reading: not a yearly fact, a deadline from the
+        Shortcuts inbox, something waiting for a place, or what the user
+        asked Pulse to bring up at a time they chose; soonest first."""
+        if not kinds:
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM items WHERE kind IN ({','.join('?' * len(kinds))}) AND status IN ('open', 'reminded') "
+                "AND superseded_at IS NULL AND due_at IS NOT NULL AND due_at >= ? AND every_year='' "
+                "AND from_inbox='' AND place_words='' AND asked='' ORDER BY due_at, id", (*kinds, since)).fetchall()
+        return [dict(row) for row in rows]
+
+    def event_links(self) -> dict[int, dict]:
+        """Each item's calendar entry as Pulse last saw it, by item."""
+        with self._connect() as conn:
+            return {row["item_id"]: dict(row) for row in conn.execute("SELECT * FROM item_events")}
+
+    def link_event(self, item_id: int, *, device: str, event: dict[str, Any], now: float) -> None:
+        """Keeps ``event`` (phone_store.event_times) as the entry ``item_id``
+        is about, in place of any before."""
+        with _lock, self._connect() as conn:
+            conn.execute("INSERT OR REPLACE INTO item_events(item_id, device, event_id, title, start_utc, all_day, "
+                         "linked_at) VALUES(?,?,?,?,?,?,?)",
+                         (item_id, device, str(event["id"]), str(event.get("title") or ""), int(event["start"]),
+                          1 if event.get("all_day") else 0, now))
+            conn.execute("DELETE FROM calendar_missing WHERE ref=?", (f"item:{item_id}",))
+            conn.execute("INSERT OR REPLACE INTO calendar_seen(ref, calendar_id) VALUES(?,?)",
+                         (f"item:{item_id}", str(event.get("calendar") or "")))
+
+    def unlink_events(self, item_ids: Optional[Sequence[int]] = None) -> int:
+        """Forgets the entries of ``item_ids``; with none, those of items
+        that no longer stand."""
+        with _lock, self._connect() as conn:
+            if item_ids is None:
+                gone = [row[0] for row in conn.execute(
+                    "SELECT item_id FROM item_events WHERE item_id NOT IN (SELECT id FROM items WHERE "
+                    "status IN ('open', 'reminded') AND superseded_at IS NULL)")]
+            else:
+                gone = list(dict.fromkeys(item_ids))
+            for item_id in gone:
+                conn.execute("DELETE FROM item_events WHERE item_id=?", (item_id,))
+                conn.execute("DELETE FROM calendar_missing WHERE ref=?", (f"item:{item_id}",))
+                conn.execute("DELETE FROM calendar_seen WHERE ref=?", (f"item:{item_id}",))
+        return len(gone)
+
+    def missing_since(self, ref: str, now: float) -> float:
+        """Since when ``ref``'s calendar entry has been away: now, the first
+        time it's asked."""
+        with _lock, self._connect() as conn:
+            conn.execute("INSERT OR IGNORE INTO calendar_missing(ref, since) VALUES(?,?)", (ref, now))
+            return float(conn.execute("SELECT since FROM calendar_missing WHERE ref=?", (ref,)).fetchone()[0])
+
+    def found_again(self, refs: Sequence[str]) -> None:
+        refs = list(dict.fromkeys(refs))
+        if not refs:
+            return
+        with _lock, self._connect() as conn:
+            conn.execute(f"DELETE FROM calendar_missing WHERE ref IN ({','.join('?' * len(refs))})", refs)
+
+    def seen_on(self, seen: dict[str, str]) -> None:
+        """Keeps the calendar each ref's entry is on (``ref`` to calendar id)."""
+        if not seen:
+            return
+        with _lock, self._connect() as conn:
+            conn.executemany("INSERT OR REPLACE INTO calendar_seen(ref, calendar_id) VALUES(?,?)",
+                             [(ref, str(calendar or "")) for ref, calendar in seen.items()])
+
+    def seen_calendar(self, ref: str) -> str:
+        """The calendar ``ref``'s entry was last seen on; "" when never seen."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT calendar_id FROM calendar_seen WHERE ref=?", (ref,)).fetchone()
+        return str(row[0]) if row else ""
+
+    def prune_missing(self, before: float) -> int:
+        with _lock, self._connect() as conn:
+            # Cards long put away keep no calendar: the newest few thousand refs are plenty.
+            conn.execute("DELETE FROM calendar_seen WHERE ref LIKE 'card:%' AND rowid NOT IN "
+                         "(SELECT rowid FROM calendar_seen ORDER BY rowid DESC LIMIT 2000)")
+            return conn.execute("DELETE FROM calendar_missing WHERE since < ?", (before,)).rowcount
+
+    def move_item(self, item_id: int, *, due: str, due_at: float, text: str, now: float) -> Optional[int]:
+        """Replaces a standing item with the same one at another day or
+        time, the way a later chat line does (``_keep``'s ``replaces``): a
+        new open item said now, the old one superseded by it, and its
+        checks stopped (the schedule gives the new one its own). Its id;
+        None when the item no longer stands."""
+        with _lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute("SELECT * FROM items WHERE id=? AND status IN ('open', 'reminded') "
+                                   "AND superseded_at IS NULL", (item_id,)).fetchone()
+                if row is None:
+                    conn.execute("ROLLBACK")
+                    return None
+                moved = {**dict(row), "text": text, "due": due, "due_at": due_at, "mentioned_at": now,
+                         "recorded_at": now, "valid_from": now}
+                new_id = int(conn.execute(
+                    f"INSERT INTO items({', '.join(ITEM_COLUMNS)}) VALUES({','.join('?' * len(ITEM_COLUMNS))})",
+                    tuple(moved[column] for column in ITEM_COLUMNS)).lastrowid)
+                conn.execute("UPDATE items SET superseded_at=?, superseded_by=?, valid_to=? WHERE id=?",
+                             (now, new_id, now, item_id))
+                conn.execute("UPDATE followups SET next_check_at=NULL, decision='closed', updated_at=? "
+                             "WHERE item_id=? AND next_check_at IS NOT NULL", (now, item_id))
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+        return new_id
+
+    def open_item_cards(self, item_ids: Sequence[int]) -> list[dict]:
+        """The cards about any of ``item_ids`` that are still up or will be
+        (open as ``open_cards_about`` counts it, held for the brief or
+        resting until a time), but one the user put back with Undo."""
+        item_ids = list(dict.fromkeys(item_ids))
+        if not item_ids:
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM cards WHERE item_id IN ({','.join('?' * len(item_ids))}) AND {_STILL_UP} "
+                "ORDER BY id", item_ids).fetchall()
+        return [dict(row) for row in rows]
+
+    def open_event_cards(self) -> list[dict]:
+        """The cards about a calendar entry ("event:<id>:<day>" subjects,
+        pulse_picks) that are still up or will be."""
+        with self._connect() as conn:
+            rows = conn.execute(f"SELECT * FROM cards WHERE subject LIKE 'event:%' AND {_STILL_UP} ORDER BY id").fetchall()
+        return [dict(row) for row in rows]
+
+    def redated_cards(self) -> list[dict]:
+        """The cards still up whose item was replaced since, each with the
+        day it was about (``was_due_at``) and the one its item's successor
+        has now (``now_due_at``, None once that closed or lost its day)."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT cards.*, items.due_at AS was_due_at FROM cards JOIN items ON items.id=cards.item_id "
+                f"WHERE items.superseded_by IS NOT NULL AND items.due_at IS NOT NULL AND {_STILL_UP} "
+                "ORDER BY cards.id").fetchall()
+            found = []
+            for row in rows:
+                current = _current(conn, row["item_id"], reminded=True)
+                due = conn.execute("SELECT due_at FROM items WHERE id=?", (current,)).fetchone() \
+                    if current is not None else None
+                found.append({**dict(row), "now_due_at": due["due_at"] if due is not None else None})
+        return found
+
     def current_item(self, item_id: int) -> Optional[int]:
         """The open item standing for ``item_id`` now: itself, or what
         replaced it; None once it's closed."""
@@ -1906,7 +2091,7 @@ class PulseStore:
                 conn.execute("ROLLBACK")
                 return False
             conn.execute("DELETE FROM card_done WHERE card_id=?", (card_id,))
-            if row["done_by"] in (PULSE, INCIDENT):
+            if row["done_by"] in (PULSE, INCIDENT, MOVED, OFF_CALENDAR):
                 conn.execute("UPDATE cards SET put_back_at=? WHERE id=?", (now, card_id))
             conn.execute("DELETE FROM signals WHERE card_id=? AND what=?", (card_id, prefs.DONE))
             conn.execute("UPDATE signals SET weight=MIN(weight, ?) WHERE card_id=? AND what=?",
@@ -2519,7 +2704,8 @@ class PulseStore:
                 "SELECT cards.*, candidates.ref AS ref FROM cards LEFT JOIN candidates ON candidates.card_id=cards.id "
                 "WHERE cards.kind=? "
                 f"AND cards.topic IN ({','.join('?' * len(topics))}) "
-                "AND (cards.id IN (SELECT card_id FROM card_done WHERE done_at>=? AND done_by!='incident') "
+                "AND (cards.id IN (SELECT card_id FROM card_done WHERE done_at>=? "
+                "AND done_by NOT IN ('incident', 'moved', 'calendar')) "
                 "OR (cards.dismissed_at IS NOT NULL AND cards.rest_until IS NULL AND cards.dismissed_at>=?) "
                 "OR (coalesce(cards.rating, '')='down' AND coalesce(cards.reason, '')!='wrong_time' "
                 "AND coalesce(cards.rated_at, cards.created_at)>=?))",
@@ -2938,6 +3124,14 @@ def _prior(conn: sqlite3.Connection, item_id: int) -> dict[str, Any]:
     item = conn.execute("SELECT status, closed_by, closed_at FROM items WHERE id=?", (item_id,)).fetchone()
     check = conn.execute("SELECT decision, next_check_at FROM followups WHERE item_id=?", (item_id,)).fetchone()
     return {**(dict(item) if item else {}), **(dict(check) if check else {})}
+
+
+# A card that is up or will be again, and not one the user put back with Undo
+# after Pulse put it away (cards' columns, unqualified).
+_STILL_UP = ("cards.id NOT IN (SELECT card_id FROM card_done) "
+             "AND (cards.dismissed_at IS NULL OR cards.rest_until IS NOT NULL) "
+             "AND NOT (coalesce(cards.rating, '')='down' AND coalesce(cards.reason, '')!='wrong_time') "
+             "AND cards.put_back_at IS NULL")
 
 
 def _card_open(conn: sqlite3.Connection, card_id: int) -> bool:

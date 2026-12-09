@@ -1164,3 +1164,12 @@ def test_ssh_sizes_reads_home_paths_links_and_trailing_newlines_as_the_host_woul
                              str(tree / "report.pdf\n")])
     assert sizes == {"~/report.pdf": 6, str(tree / "link.pdf"): 6, str(tree / "ends\n"): 2,
                      str(tree / "report.pdf\n"): None}
+
+
+def test_ssh_sizes_leaves_what_it_cant_resolve_unknown(tree):
+    # #1406 review: a name that isn't UTF-8, or another account's ~name/..., is left out
+    # (unknown) instead of failing the page or reading as gone.
+    (tree / "ok.pdf").write_bytes(b"123")
+    sizes = ssh(tree).sizes([str(tree / "ok.pdf"), str(tree / "caf\udce9.pdf"), "~nobody/report.pdf"])
+    assert sizes == {str(tree / "ok.pdf"): 3}
+    assert ssh(tree).sizes(["~nobody/report.pdf"]) == {}

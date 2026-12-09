@@ -788,6 +788,10 @@ def test_no_push_shows_a_desktop_directive():
     assert push_event("response.ready", identifier="b", body=board)["body"] == "Your plan: 🗂 Board"
     page = plain_text('Your tracker:\n::page{id="habits-3f2a9c" v="2"}')
     assert push_event("response.ready", identifier="g", body=page)["body"] == "Your tracker: 📄 Page"
+    added = plain_text('Friday it is.\n\n::conduit-pulse{id="12" at="1796374800"}')
+    assert push_event("response.ready", identifier="p", body=added)["body"] == "Friday it is. Added to Pulse"
+    refused = plain_text('Hm.\n\n::conduit-pulse{error="pulse_off"}')
+    assert push_event("response.ready", identifier="q", body=refused)["body"] == "Hm. Not added to Pulse"
     approval = push_event("approval.needed", identifier="a", body="Show ::widget{name='x'} now?")
     assert approval["body"] == "Show 🗂 widget card now?"
     # Prose, code and CSS stay as written.

@@ -886,15 +886,29 @@ class SshWorkspace:
         """Each path's size on the SSH machine, None for one that isn't a file
         there, in one bounded step (notifier issue 1372): the paths go base64
         on stdin, one a line, so any name survives. None when the machine
-        doesn't answer, so the caller leaves its rows as they were."""
+        doesn't answer, so the caller leaves its rows as they were. A path the
+        answer leaves out (another account's ~name/..., a name that isn't
+        UTF-8) is unknown, not gone."""
         wanted = list(dict.fromkeys(path for path in paths if path))
         if not wanted:
             return {}
-        stdin = "".join(base64.b64encode(path.encode("utf-8")).decode("ascii") + "\n" for path in wanted)
+        lines_in = []
+        for path in wanted:
+            # ~user/... is another account's home, which this step doesn't
+            # resolve: left unknown, not gone, as is a name that isn't UTF-8.
+            if path.startswith("~") and path != "~" and not path.startswith("~/"):
+                continue
+            try:
+                lines_in.append(base64.b64encode(path.encode("utf-8")).decode("ascii") + "\n")
+            except UnicodeEncodeError:
+                continue
+        if not lines_in:
+            return {}
+        stdin = "".join(lines_in)
         try:
             # The x keeps a name's trailing newlines through $(...); ~ is
-            # the SSH machine's home; -L
-            # sizes a link's file, as os.stat does on this host.
+            # the SSH machine's home; -L sizes a link's file, as os.stat
+            # does on this host.
             lines = self._run('while IFS= read -r l; do [ -n "$l" ] || continue;'
                               ' p=$(printf \'%s\' "$l" | { base64 -d 2>/dev/null || base64 -D; } && printf x) || continue;'
                               ' p=${p%x}; case $p in "~") p=$HOME;; "~/"*) p=$HOME/${p#"~/"};; esac;'

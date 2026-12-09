@@ -1290,6 +1290,58 @@ def test_a_refused_write_leaves_earlier_outcomes_for_later(home):
     assert [item["state"] for item in later["earlier_changes"]] == ["applied"]
 
 
+def test_a_receipt_only_write_leaves_other_outcomes_alone(home):
+    # A scheduled job adding to one calendar gets its own receipt, and what
+    # the user's chat asked for stays new for that chat (notifier issue 1367).
+    store, handset = _shared(home, auto_add=True)
+    milk = _cal({"action": "add_reminder", "title": "Milk"})
+    handset.changes(store, [{"id": milk["change_id"], "outcome": "applied", "item_id": "r_milk"}])
+    receipt = _cal({"action": "add_event", "title": "Standup", "start": "2026-10-15T09:00:00+01:00",
+                    "end": "2026-10-15T09:15:00+01:00", "receipt_only": True})
+    assert receipt["ok"] is True and receipt["status"] == "queued" and receipt["change_id"].startswith("ch_")
+    assert "earlier_changes" not in receipt
+    later = _cal({"action": "add_reminder", "title": "Eggs"})
+    assert [item["id"] for item in later["earlier_changes"]] == [milk["change_id"]]
+
+
+def test_pending_by_change_id_shows_that_change_alone(home):
+    store, handset = _shared(home, auto_add=True)
+    milk = _cal({"action": "add_reminder", "title": "Milk"})
+    eggs = _cal({"action": "add_reminder", "title": "Eggs", "receipt_only": True})
+    handset.changes(store, [{"id": milk["change_id"], "outcome": "applied", "item_id": "r_milk"},
+                            {"id": eggs["change_id"], "outcome": "applied", "item_id": "r_eggs"}])
+    mine = _cal({"action": "pending", "change_id": eggs["change_id"]})
+    assert [(item["id"], item["state"], item.get("new")) for item in mine["changes"]] == [
+        (eggs["change_id"], "applied", True)]
+    # Seen once; the other change's outcome is still new to whoever asked for it.
+    assert "new" not in _cal({"action": "pending", "change_id": eggs["change_id"]})["changes"][0]
+    everything = {item["id"]: item.get("new") for item in _cal({"action": "pending"})["changes"]}
+    assert everything == {milk["change_id"]: True, eggs["change_id"]: None}
+
+
+def test_pending_refuses_a_change_id_it_does_not_have(home):
+    _shared(home)
+    for change_id in ("ch_AAAAAAAAAAAAAAAA", "nonsense", 7):
+        missing = _cal({"action": "pending", "change_id": change_id})
+        assert missing["ok"] is False and missing["error"] == "not_found" and "changes" not in missing
+
+
+def test_every_tools_pending_refuses_a_change_id_it_does_not_have(home):
+    _shared(home)
+    asks = {"action": "pending", "change_id": "ch_AAAAAAAAAAAAAAAA"}
+    for handle in (tool.handle_calendar, tool.handle_phone, tool.handle_contacts, tool.handle_photos):
+        assert json.loads(handle(dict(asks)))["error"] == "not_found", handle.__name__
+
+
+def test_pending_by_change_id_keeps_to_the_devices_this_profile_reads(home):
+    store, _ = _shared(home)
+    added = _cal({"action": "add_reminder", "title": "Milk"})
+    other = phone.PhoneStore(home.path, clock=lambda: NOW)
+    other.shared_only = True  # another profile, which this device doesn't share with
+    assert other.changes(change_id=added["change_id"]) == []
+    assert [item["id"] for item in store.changes(change_id=added["change_id"])] == [added["change_id"]]
+
+
 def test_an_auto_add_goes_as_a_background_wake(home):
     _shared(home, auto_add=True)
     added = _cal({"action": "add_reminder", "title": "Call mum", "due": "2026-10-15T18:00:00+01:00"})
@@ -2068,6 +2120,21 @@ def test_the_phone_tool_sets_alarms_and_timers(home):
     assert misnamed["error"] == "invalid" and "title" in misnamed["note"], "Not dropped into an unlabelled alarm"
     assert _phone_tool({"action": "set_alarm", "time": "06:45", "title": "", "seconds": None})["ok"] is True
     assert _phone_tool({"action": "add_event"})["error"] == "invalid"
+
+
+def test_an_alarm_write_can_be_receipt_only_too(home):
+    # The phone tool reads the real clock, so the phone's answers do too.
+    store = phone.PhoneStore(home.path)
+    handset = Phone()
+    handset.accept(store.register_key(handset.key_request()))
+    store.ingest(handset.seal(_batch(sharing=_sharing(alarms=True), alarms=ALARMS)))
+    first = _phone_tool({"action": "set_timer", "seconds": 600})
+    handset.changes(store, [{"id": first["change_id"], "outcome": "applied", "item_id": "a_1"}])
+    receipt = _phone_tool({"action": "set_timer", "seconds": 60, "receipt_only": True})
+    assert receipt["ok"] is True and "earlier_changes" not in receipt
+    assert [item["id"] for item in _phone_tool({"action": "pending", "change_id": receipt["change_id"]})["changes"]] == [
+        receipt["change_id"]]
+    assert _phone_tool({"action": "set_timer", "seconds": 61})["earlier_changes"][0]["id"] == first["change_id"]
 
 
 def test_an_alarm_without_asking_goes_as_a_background_wake(home):

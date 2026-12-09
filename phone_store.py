@@ -77,7 +77,7 @@ import time
 import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Sequence
 
 from . import profile_sharing, sealing, voice_readers
 
@@ -1033,20 +1033,27 @@ class PhoneStore:
         return {"state": state, "note": row[1], "item_id": row[2], "finished_at": row[3], "kind": row[5],
                 "fields": _decode(row[6], {}), "result": row[7]}
 
-    def changes(self, limit: int = 20, *, mark_reported: bool = True) -> list[dict[str, Any]]:
+    def changes(self, limit: int = 20, *, mark_reported: bool = True,
+                change_id: Any = None) -> list[dict[str, Any]]:
         """Recent changes, newest first, with their outcomes (the agent's
         ``pending`` action). Outcomes not yet shown to the agent carry
-        ``new: true`` once."""
+        ``new: true`` once. ``change_id``: only that change (none when this
+        profile has no such change), so only its outcome counts as shown."""
         if not self.path.exists():
             return []
+        one, one_args = "", ()
+        if change_id is not None:
+            if not isinstance(change_id, str) or not _CHANGE_ID.match(change_id):
+                return []
+            one, one_args = " AND changes.id=?", (change_id,)
         now = int(self.clock())
         with self._write() as db:
             _expire(db, now)
             only, only_args = self._shared_devices(db)
             rows = db.execute(
                 f"SELECT {_CHANGE_COLUMNS}, devices.name FROM changes LEFT JOIN devices ON devices.id=changes.device"
-                f" WHERE 1{only} ORDER BY changes.created_at DESC, changes.rowid DESC LIMIT ?",
-                (*only_args, max(1, min(int(limit), 50)))).fetchall()
+                f" WHERE 1{only}{one} ORDER BY changes.created_at DESC, changes.rowid DESC LIMIT ?",
+                (*only_args, *one_args, max(1, min(int(limit), 50)))).fetchall()
             found = [_change_view(row) for row in rows]
             # Only the outcomes shown here count as seen; older ones past the
             # window stay new for the next call.
@@ -1298,6 +1305,47 @@ class PhoneStore:
         rows = db.execute(f"SELECT {_EVENT_COLUMNS} FROM events WHERE device=? AND id IN ({','.join('?' * len(ids))})",
                           (device, *ids))
         return {row[0]: _event_view(row, titles) for row in rows}
+
+    def event_times(self, db: sqlite3.Connection, device: str, *, ids: Sequence[str] | None = None,
+                    start: int | None = None, end: int | None = None, limit: int = 500) -> list[dict[str, Any]]:
+        """Entries as Pulse follows them (pulse_calendar): each one's id,
+        title, start and end (epoch seconds), its local start, its
+        calendar, and whether it's all day, repeating, cancelled or
+        declined. Those with ``ids``, or those starting from ``start`` to
+        before ``end``, soonest first, ``limit`` at most (-1 for all)."""
+        sql = ("SELECT id, title, start_utc, end_utc, start_local, all_day, recurring, status, my_status, calendar_id"
+               " FROM events WHERE device=?")
+        args: list[Any] = [device]
+        if ids is not None:
+            ids = list(dict.fromkeys(str(i) for i in ids))[:limit if limit >= 0 else None]
+            if not ids:
+                return []
+            sql += f" AND id IN ({','.join('?' * len(ids))})"
+            args.extend(ids)
+        if start is not None:
+            sql += " AND start_utc>=?"
+            args.append(int(start))
+        if end is not None:
+            sql += " AND start_utc<?"
+            args.append(int(end))
+        sql += " ORDER BY start_utc, id LIMIT ?"
+        args.append(limit)
+        return [{"id": row[0], "title": row[1] or "", "start": int(row[2]), "end": int(row[3]),
+                 "start_local": row[4] or "", "all_day": bool(row[5]), "recurring": bool(row[6]),
+                 "off": row[7] == "canceled" or row[8] == "declined", "calendar": row[9] or ""}
+                for row in db.execute(sql, args)]
+
+    def event_calendar_ids(self, db: sqlite3.Connection, device: str) -> set[str]:
+        """The calendars ``device`` shares events from now."""
+        return {row[0] for row in db.execute("SELECT id FROM calendars WHERE device=? AND kind='event'", (device,))}
+
+    def events_known(self, db: sqlite3.Connection, ids: Sequence[str]) -> set[str]:
+        """Which of ``ids`` any device's calendar here still holds."""
+        ids = list(dict.fromkeys(str(i) for i in ids))[:500]
+        if not ids:
+            return set()
+        return {row[0] for row in db.execute(
+            f"SELECT DISTINCT id FROM events WHERE id IN ({','.join('?' * len(ids))})", ids)}
 
     def next_events(self, db: sqlite3.Connection, device: str, now: int, count: int) -> list[dict[str, Any]]:
         titles = {row[0]: row[1] for row in db.execute("SELECT id, title FROM calendars WHERE device=?", (device,))}

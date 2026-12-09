@@ -2315,6 +2315,28 @@ in Conduit, and its next send claims it again, or meets the usual refusal and
 is Conduit count; a chat Desktop or the web dashboard also has open in this
 process, and Bot Chats, keep their claim.
 
+## A dashboard that relays its chats to the gateway (plugin 0.243.9+)
+
+Since Hermes' 2026-12-03 canary, a standalone `hermes dashboard` with
+`dashboard.sessions` unset (or `gateway`) hands every chat socket to its
+gateway, starting a sessions-only `gateway run` when none runs, so the chats
+and their agents live in that process, not the dashboard's. The plugin's
+routes that read or drive a chat are answered there: Predictions
+(`/predict`), side questions (`/side-question`), where a message was sent
+(`/turn-surface`, `/turn-surface/discard`), the shared browser's close
+outcome (`/browser/closed`), Desktop views (`/sessions/desktop-views`),
+takeover (`/sessions/takeover`), the Watch (`/watch-tools/grant`,
+`/watch-tools/revoke`, `/watch-audio/status`, `/watch-audio/prepare`), the
+Work panel (`/workstreams…`) and the voice routes (`/voice/…`: a saved call's
+hand-off, its tags, archive and summary), which share their writes and their
+lock with the Watch's, so they stay in one process.
+The dashboard forwards each to the gateway's own listener, which mounts the
+same dashboard and plugin, on a one-use ticket from the gateway's control
+socket (the grant Hermes Desktop calls a plugin's routes with), after its own
+auth has passed. A gateway that can't be reached answers `503` saying so.
+`dashboard.sessions: legacy` keeps the chats, and these routes, in the
+dashboard.
+
 ## Chat history pages (plugin 0.121+)
 
 Conduit opens a chat with Hermes' page of its newest rows. On a slow link most
@@ -3023,6 +3045,24 @@ turns and may write `MEMORY.md`, `USER.md` or a skill) doesn't run on its own
 in a guarded room either (plugin 0.214.0+, hermes-conduit#3515); a review you
 ask for there yourself still runs.
 
+## Pulse follows the phone's calendar (plugin 0.245.0+)
+
+A dated thing Pulse remembers from a chat ("the dermatologist Dec 7 at 9")
+is matched to the one entry on the phone's calendar it is about: on its day,
+near its time, sharing its title's words, and not a repeating entry. When
+you move that entry, the item takes the new time, so its reminder comes by
+it, and the cards made from the old day go to Done and cleared as "The day
+changed" (Undo still puts one back). A cancelled or declined entry, or one
+that is gone from the calendar, calls the item off, and a calendar card
+whose entry is cancelled or gone is put away the same way. A card about a
+day a later chat line changed goes too (notifier issue 1334).
+
+It does nothing when it can't tell: two entries that could be the one, an
+entry outside the days the phone shares, a phone that stopped sharing its
+calendar. An entry counts as gone only after it has stayed away fifteen
+minutes, since a sync can land in parts. What you asked Pulse to bring up
+at a time of your own ("@pulse … Friday") keeps that time.
+
 ## Adding to Pulse yourself (plugin 0.227.0+)
 
 Pulse finds what you forgot to follow up on; when you already know what's
@@ -3032,6 +3072,18 @@ adds it with the `conduit_pulse_add` tool (`what`, in your words, and `when`:
 `YYYY-MM-DD` for that morning, `YYYY-MM-DDTHH:MM` for a time, in Pulse's time
 zone; none for tomorrow morning). Conduit's + on the Pulse screen does the
 same.
+
+A typed "@pulse" never depends on the model alone (plugin 0.245.0+,
+hermes-conduit issue 4193). The plugin reads the tag itself and tells that
+turn to add it; a turn that ends without adding it gets it added by the
+plugin, with Pulse's own model reading what and when out of your message
+(tomorrow morning when it can't be asked). The reply then ends with one line
+saying it was added and when it comes up, or why it wasn't: Conduit draws it
+(`::conduit-pulse{id="…" at="…"}` in the stored reply), and an older Conduit
+or a messaging chat gets a plain sentence. A tag inside code or a quoted
+line is an example and adds nothing, and so does a message that only asks
+about the tag. A message that steers a turn already running is the model's
+to act on, as before.
 
 It's kept as one of Pulse's reminders, said outright: at the time you gave,
 Pulse reads the chat you asked in and brings it up (a turn in the Pulse chat,
@@ -3132,7 +3184,9 @@ machine is checked there, once per page in one step bounded like the
 Folder's (plugin 0.243.7+): its `exists` and `size` are that machine's, and
 `missing=hide` drops only what it says is gone, so such a page can come back
 short. When the machine doesn't answer (or before 0.243.7) the row has
-neither, rather than calling the file gone (plugin 0.242.1+). A sandbox's container path is read on the host mount Hermes
+neither, rather than calling the file gone (plugin 0.242.1+). A file whose name
+isn't valid UTF-8 (a lone `\udcXX` in a tool's result) is left out of the
+list, since no answer can carry it (plugin 0.245.1+). A sandbox's container path is read on the host mount Hermes
 maps it to; a Hermes from before that file routing maps nothing, so a
 sandboxed profile's files still read as gone there. Within a page one path or
 URL is listed once, at
@@ -3148,8 +3202,9 @@ run past `limit`); the rest of a message naming more than that isn't listed. Wit
 0.43.2+) only that chat's own rows are read, so a chat under a long history
 of other chats, cron runs say, lists in one request. `missing=hide` (plugin
 0.51.8+) leaves out files the host checked and found gone, so a history of
-deleted files doesn't leave pages mostly empty; a file it couldn't check (on
-an SSH profile's machine) stays, links always stay, and an older plugin
+deleted files doesn't leave pages mostly empty; a file it couldn't check (an
+SSH machine that didn't answer, a path in another account's home there
+(`~name/…`), or a plugin before 0.243.7) stays, links always stay, and an older plugin
 ignores it and lists them. Hidden chats (a group room member's turns, say)
 aren't listed, except a bot's Bot Chat, the hidden session titled "Bot Chat"
 in its profile, and the sessions continuing it; a chat asked for by
@@ -4516,7 +4571,10 @@ whether notes and attendees are included (off by default).
   `delete_reminder` (Conduit builds before it leave that one waiting until
   it expires; deletes and completions carry the item's title and time so
   the phone's card names it);
-  `pending` for how changes went) and `conduit_phone` (`status`), with the
+  `pending` for how changes went, or with `change_id` for one change
+  alone; a write with `receipt_only` answers with its own change id and
+  status and leaves earlier changes' outcomes unread, for a scheduled job,
+  plugin 0.244+) and `conduit_phone` (`status`), with the
   skill `conduit_push:using-calendar`. Each shows only once a phone shares
   what it reads; subagents can't use them. Reads say how fresh the copy is
   ("as of" the last sync). What they return goes to your agent's model like
