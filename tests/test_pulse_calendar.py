@@ -306,6 +306,31 @@ def test_an_entry_renamed_and_moved_in_one_edit_is_still_followed(live, handset)
     assert live.store.item(moved)["status"] == "open"
 
 
+def test_an_entry_renamed_and_moved_whose_sync_landed_in_parts_is_still_followed(live, handset):
+    """The new entry a pass before the old one goes."""
+    handset.share([entry()])
+    item_id = remembered(live)
+    run(live)
+    handset.share([entry("e_appt2", "Dermatologist (Dr Smith)", "2026-11-18T10:00")])
+    run(live, NOW + 300)
+    handset.share(delete=["e_appt"])
+    run(live, NOW + 600)
+    moved = live.store.current_item(item_id)
+    assert moved != item_id and live.store.item(moved)["due"] == "2026-11-18T10:00"
+
+
+def test_each_phones_entries_are_known_on_their_own(live):
+    """Reading another phone, or a pass that lists nothing, makes none of a
+    phone's long-standing entries new."""
+    assert live.store.know_events("a", ["e1", "e2"], 100) == {"e1": 0, "e2": 0}
+    assert live.store.know_events("b", ["x1"], 200) == {"x1": 0}
+    assert live.store.know_events("a", ["e1", "e2", "e3"], 300) == {"e1": 0, "e2": 0, "e3": 300}
+    assert live.store.know_events("a", [], 400) == {}
+    assert live.store.know_events("a", ["e1", "e3"], 500) == {"e1": 0, "e3": 300}
+    assert live.store.know_events("a", ["e2"], 550) == {"e2": 550}  # forgotten once others were listed without it
+    assert live.store.know_events("b", ["x1", "x2"], 600) == {"x1": 0, "x2": 600}
+
+
 def test_gone_with_two_that_could_be_it_changes_nothing(live, handset):
     handset.share([entry()])
     item_id = remembered(live)

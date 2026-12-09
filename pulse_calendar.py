@@ -20,7 +20,7 @@ Each pass (``reconcile``, from the tick, at most every ``EVERY_S``):
   (Conduit hashes its start into it), so a linked entry that is gone is
   looked for by its title: the one other entry with that title is where
   it went. With none of that title (renamed in the same edit), the one
-  entry a sync brought since, on its calendar, whose title still names
+  entry first found as the old one went, on its calendar, whose title still names
   what the item is about or keeps the old one's words;
 - a linked entry that is cancelled or declined, or gone with no entry of
   its title anywhere, calls the item off: an open one closes;
@@ -201,6 +201,15 @@ def _was_deleted(pulse_store: store.PulseStore, ref: str, shared: set[str]) -> b
     return bool(calendar) and calendar in shared
 
 
+def _came_as_it_went(first_seen: dict[str, float], found: dict, since: float) -> bool:
+    """Whether ``found`` was first there as the entry missing ``since`` went:
+    from then on, or within the wait before it, since a sync can land in
+    parts and bring the new entry a pass before it takes the old one away.
+    One there when the phone's list began (0) was there before."""
+    first = first_seen.get(found["id"], 0)
+    return first > 0 and first >= since - MISSING_S
+
+
 def _items(pulse_store: store.PulseStore, phone: Any, db: Any, device: dict, window: tuple[float, float],
            zone: tzinfo, now: float, everywhere: list[dict], first_seen: dict[str, float]) -> None:
     shared = phone.event_calendar_ids(db, device["id"])
@@ -252,7 +261,7 @@ def _items(pulse_store: store.PulseStore, phone: Any, db: Any, device: dict, win
             calendar = pulse_store.seen_calendar(ref)
             since = pulse_store.missing_since(ref, now) if calendar else now
             elsewhere = [found for found in everywhere
-                         if calendar and found["calendar"] == calendar and 0 < first_seen.get(found["id"], 0) >= since
+                         if calendar and found["calendar"] == calendar and _came_as_it_went(first_seen, found, since)
                          and not found["recurring"] and not found["off"] and found["id"] not in taken
                          and (same_thing(item, found["title"]) or _renamed(link["title"], found["title"]))]
         if len(elsewhere) == 1:
@@ -311,10 +320,12 @@ def _event_cards(pulse_store: store.PulseStore, phone: Any, db: Any, device: dic
                 # One of its title that was there before is another
                 # appointment. The card for the new day is pulse_ahead's to make.
                 title = _fold(pulse_store.seen_title(ref))
+                calendar = pulse_store.seen_calendar(ref)
                 since = pulse_store.missing_since(ref, now)
                 moved = bool(title) and any(_fold(found["title"]) == title and not found["recurring"]
                                             and not found["off"] and found["id"] != event_id
-                                            and 0 < first_seen.get(found["id"], 0) >= since
+                                            and found["calendar"] == calendar
+                                            and _came_as_it_went(first_seen, found, since)
                                             for found in everywhere)
                 _retire(pulse_store, [card], store.MOVED if moved else store.OFF_CALENDAR, now)
                 logger.info("conduit_push: Pulse: calendar card %s put away, its entry %s", card["id"],
@@ -347,7 +358,7 @@ def reconcile(pulse_store: store.PulseStore, home: Path, now: float, zone: tzinf
             return False
         # The whole window once a pass, and when each entry was first in it.
         everywhere = phone.event_times(db, device["id"], start=int(window[0]), end=int(window[1]), limit=-1)
-        first_seen = pulse_store.know_events([found["id"] for found in everywhere], now)
+        first_seen = pulse_store.know_events(device["id"], [found["id"] for found in everywhere], now)
         _items(pulse_store, phone, db, device, window, zone, now, everywhere, first_seen)
         _redated(pulse_store, now)
         _event_cards(pulse_store, phone, db, device, window, zone, now, everywhere, first_seen)
