@@ -1807,7 +1807,11 @@ question or a small task doesn't start a workstream. Change it in Conduit
   work.
 - New workstreams run on the Workstream Model (Edit Bot > Work, or `work on
   --model`), with its reasoning level; Same as Bot Chat can take a level of
-  its own, which runs the Bot Chat's model at it (plugin 0.229.0+). When your own words name another model for a task (what you
+  its own, which runs the Bot Chat's model at it (plugin 0.229.0+). Same as
+  Bot Chat is the model the Bot Chat is on now: switch the chat to another
+  model and the workstreams started after that run on it too, on the Webapp
+  as well from plugin 0.247.2 (there they stayed on the bot's own model).
+  When your own words name another model for a task (what you
   said, the bot's SOUL.md, its notes), `work_start` takes `model` (as
   Hermes' `/model` takes it: `claude-opus-5-5`, `anthropic:claude-opus-5-5`)
   and `reasoning_effort` for that one workstream; the Workstream Model stays

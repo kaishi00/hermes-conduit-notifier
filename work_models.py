@@ -164,8 +164,10 @@ def bot_chat(home: Path, profile: str, chat_id: str) -> dict:
     """The model a Workstream Model of "Same as bot chat" means: the one the
     Bot Chat ``chat_id`` runs on now, when that's a pick of its own (Hermes
     Desktop's model picker, ``/model``) rather than the profile's model.
-    Read as Hermes reads it back when it reopens the chat (Pulse's
-    ``chat_route`` reads its chat the same way): {"model", "provider"}.
+    Read from the gateway's session authority where one hosts the chat
+    here (``gateway_chats.chat_model``), else as a dashboard's Hermes reads
+    it back when it reopens the chat (Pulse's ``chat_route`` reads its chat
+    the same two ways): {"model", "provider"}.
 
     {} when the chat follows the profile's model, or its pick is the
     profile's model anyway, or Hermes dropped its provider, or this process
@@ -173,10 +175,23 @@ def bot_chat(home: Path, profile: str, chat_id: str) -> dict:
     reader): the workstream then starts on the profile's model, as before.
     Unset, ``session.create`` alone ran every workstream on the profile's
     ``model.default`` while the Bot Chat was on its own pick."""
-    server = sys.modules.get("tui_gateway.server")
-    read_back = getattr(server, "_stored_session_runtime_overrides", None)
     if not chat_id:
         return {}
+    # Where a gateway's session authority hosts the chat (the Webapp), the pick is in the session's
+    # policy, never in the stored row read below: the row said every Bot Chat there followed its profile.
+    try:
+        from . import gateway_chats
+        hosted = gateway_chats.chat_model(chat_id)
+    except Exception:  # noqa: BLE001 — the workstream starts on the profile's model, as before
+        logger.warning("conduit_push: couldn't read the Bot Chat's model from the gateway's session authority; "
+                       "the workstream starts on the profile's model", exc_info=True)
+        return {}
+    if hosted is not None:
+        if not hosted["own"]:
+            return {}
+        return {key: hosted[key] for key in ("model", "provider") if hosted[key]}
+    server = sys.modules.get("tui_gateway.server")
+    read_back = getattr(server, "_stored_session_runtime_overrides", None)
     if not callable(read_back):
         # Not silent: on a Webapp whose TUI gateway module isn't loaded, Same as Bot Chat runs the profile's model.
         logger.info("conduit_push: this process can't read the Bot Chat's model (no Hermes session host here); "

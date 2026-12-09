@@ -74,7 +74,7 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
     work.add_argument("--model", default=None, metavar="[PROVIDER:]MODEL",
                       help="for on: the model new workstreams start on, like anthropic:claude-sonnet-5-5; the "
                            "first colon ends the provider, so a model with one of its own is ollama:qwen3:8b "
-                           "(\"bot\": the bot's own, the one its Bot Chat uses, the default)")
+                           "(\"bot\": the model its Bot Chat is on, the default)")
     pulse = commands.add_parser("pulse", help="Pulse, the proactivity experiment: on, off, status, probe, report, home, outcomes, memory, followups, "
                                                  "cards, rate, done, learned, nudge, budget, candidates, note, quiet, night, "
                                                  "dates, ahead, inbox, look, where, private, claims, spots, picks")
@@ -487,7 +487,7 @@ def _work(args: argparse.Namespace) -> int:
         return 1
 
 
-OWN_MODEL = "the bot's own"
+OWN_MODEL = "the model its Bot Chat is on"
 
 
 def _workstream_model_line(picked: dict) -> str:
@@ -509,7 +509,7 @@ def _work_on_registry(store: Any, args: argparse.Namespace, action: str) -> int:
     chosen = {"model": model.strip(), "provider": provider.strip()}
     if picked and picked.lower() != "bot" and not work_store.model_pick_ok(chosen):
         print("Bot workstreams: --model takes [provider:]model, like anthropic:claude-sonnet-5-5, "
-              "or bot for the bot's own. Nothing changed.")
+              "or bot for the model its Bot Chat is on. Nothing changed.")
         return 2
     if action == "on":
         store.set_policy(args.policy or (store.policy() if store.policy() != "off" else work_store.DEFAULT_POLICY))

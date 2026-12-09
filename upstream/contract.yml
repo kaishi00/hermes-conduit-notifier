@@ -161,6 +161,16 @@ notes:
     a _multimodal result for a main model that sees images, the auxiliary vision model's words otherwise. A
     drive_preview laid out differently is left alone (no look); a rename of those vision functions makes every
     look tell the bot it couldn't be seen. upstream/test_shared_browser.py checks the look end to end.
+  a chat's model on a session authority: >-
+    gateway_chats.chat_model reads the model a chat's next turn runs on from the gateway's session
+    authority hosting it (through sys.modules, which the scanner can't see):
+    gateway.session_policy.policy_for_source(runner, live.source), then the policy's
+    effective(authority, secrets=False), its (config, model), and read_profile(authority) against
+    gateway.session_policy.profile_target. work_models.bot_chat (a Workstream Model of Same as Bot Chat)
+    and pulse.chat_route (Pulse's calls outside its chat) take the chat's pick from it. A rename of any of
+    those, or a pick kept somewhere else, starts every workstream on the bot's profile model again while its
+    Bot Chat is on another (feature map: "Bot workstreams"). upstream/test_bot_work.py checks it against a
+    real authority.
   old bot chat on the desktop surface: >-
     bot_chat_desktop.py wraps gateway.session_local_migration.follow_bot_chat, which
     gateway.session_policy_refresh._prepare takes off the module at each session.resume of a local chat: for

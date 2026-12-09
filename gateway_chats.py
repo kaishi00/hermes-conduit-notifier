@@ -190,6 +190,42 @@ def authority_agent(session_id: Any) -> Optional[tuple]:
     return (authority, agent) if agent is not None else None
 
 
+def chat_model(session_id: Any) -> Optional[dict]:
+    """The model the chat's next turn runs on, where a session authority in
+    this process hosts it: {"model", "provider", "base_url", "api_mode"
+    (each "" when unset), "own"}. ``own`` is whether that's the chat's own
+    pick (its model picker, ``/model``, a model its create named) rather
+    than its profile's model. None when no authority here has the chat open
+    or this Hermes can't say.
+
+    An authority keeps a chat's pick in the session's policy, held while the
+    profile still names the model the pick left (``selection_profile``), and
+    never in the stored row's ``composer_override_profile`` a dashboard's TUI
+    gateway writes: read off the row, a Bot Chat on the Webapp always looked
+    as if it followed its profile. A scope or read that fails raises."""
+    found = authority_session(session_id)
+    policies = sys.modules.get("gateway.session_policy")
+    of_source, target = getattr(policies, "policy_for_source", None), getattr(policies, "profile_target", None)
+    if found is None or not callable(of_source) or not callable(target):
+        return None
+    gateway, authority, live = found
+    policy = of_source(gateway, live.source)
+    if policy is None:
+        return None
+    with authority_scope(authority):
+        config, model = policy.effective(authority, secrets=False)
+        profile = policy.read_profile(authority)
+    block = config.get("model") if isinstance(config, dict) else None
+    block = block if isinstance(block, dict) else {}
+    route = {key: str(block.get(key) or "").strip() for key in ("provider", "base_url", "api_mode")}
+    if route["provider"].lower() == "auto":  # no provider named, as Hermes' profile_target reads it
+        route["provider"] = ""
+    model = str(model or "").strip()
+    # A chat that doesn't follow a profile runs what it was made with: its own.
+    own = not profile or (model, route["provider"]) != tuple(target(profile))
+    return {"model": model, **route, "own": bool(model) and own}
+
+
 _TURN_CONTROLS = ("session.steer", "session.redirect", "session.interrupt")
 # What every submission id the plugin's own chats send starts with: a turn of
 # theirs a gateway restart lost is theirs to discard (``_settle_lost``), a

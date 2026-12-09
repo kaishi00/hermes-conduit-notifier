@@ -935,6 +935,105 @@ def test_a_model_the_bot_names_is_checked_as_hermes_model_command_checks_it(tmp_
     assert "no-such-provider" in seen["unknown_provider"]
 
 
+BOT_CHAT_MODEL_PROBE = r"""
+import asyncio, importlib.util, json, sys
+from pathlib import Path
+from types import SimpleNamespace
+
+root, home, out = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+spec = importlib.util.spec_from_file_location("conduit_push", root / "__init__.py",
+                                              submodule_search_locations=[str(root)])
+package = importlib.util.module_from_spec(spec)
+sys.modules["conduit_push"] = package
+spec.loader.exec_module(package)
+from conduit_push import gateway_chats, work_models
+
+from gateway import run, run_api
+from gateway.config import GatewayConfig
+from gateway.session import SessionStore
+from gateway.session_authority import SessionAuthority
+from gateway.session_controls import AuthorityConnection
+from persistence_assembly import open_persistence, profile_scope
+
+run._hermes_home = home
+
+
+def profile(model):
+    (home / "config.yaml").write_text(json.dumps({
+        "model": {"default": model, "provider": "custom:fake"},
+        "custom_providers": [{"name": "fake", "base_url": "http://127.0.0.1:9/v1", "api_key": "x",
+                              "models": {"fake-default": {}, "fake-big": {}, "fake-other": {}}}]}))
+
+
+async def main():
+    profile("fake-default")
+    store = SessionStore(home / "sessions", GatewayConfig())
+    db = store.persistence
+    runner = SimpleNamespace(session_store=store, _session_db=db, adapters={}, _draining=False,
+                             _evict_cached_agent=lambda route: None, _cached_agent_for=lambda route: None,
+                             _handle_message=None)
+    runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
+    handle = open_persistence(profile_scope(home=db.scope.profile_dir))
+    authority = SessionAuthority(runner, profile_id=str(home), instance_id="owner", persistence=handle,
+                                 epoch=db.runtime.begin_epoch(instance_id="owner"))
+    runner.session_authority = authority
+    run_api._ACTIVE_RUNNER = runner  # as the gateway's listener has it: the plugin finds the authority by it
+    owner = AuthorityConnection(authority, object(), {"user_id": "human"})
+    seen = {}
+
+    async def create(rid, **extra):
+        response = await owner.dispatch({"id": rid, "method": "session.create", "params": dict(
+            request_id=rid, source="gui", cwd=str(home), toolsets=[], follow_profile_config=True, **extra)})
+        assert "result" in response, response
+        return response["result"]["session_id"]
+
+    def read(sid):  # off the gateway's loop, as a tool's call is
+        return asyncio.to_thread(work_models.bot_chat, home, "default", sid)
+
+    try:
+        follows = await create("follows")
+        picked = await create("picked", model="fake-big")
+        seen["follows"] = await read(follows)
+        seen["picked"] = await read(picked)
+        seen["route"] = await asyncio.to_thread(gateway_chats.chat_model, picked)
+        profile("fake-other")  # the profile's model moved after the pick: Hermes drops the pick
+        seen["superseded"] = await read(picked)
+        seen["not_open"] = await asyncio.to_thread(gateway_chats.chat_model, "no-such-chat")
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+        handle.close()
+    out.write_text(json.dumps(seen))
+
+
+asyncio.run(main())
+"""
+
+
+def test_same_as_bot_chat_reads_a_bot_chats_pick_off_its_session_authority(tmp_path: Path) -> None:
+    """Eric 2026-12-09: with the Workstream Model on Same as Bot Chat, a Bot
+    Chat switched to another model still started its workstreams on the bot's
+    default. Where the gateway's session authority hosts the chat (the Webapp,
+    and a dashboard handing its chats to a gateway), a pick is kept in the
+    session's policy, held while the profile still names the model the pick
+    left, and the stored row the plugin read said the chat followed its
+    profile. A real authority, session.create and profile config: a chat with
+    a pick names it, one following its profile names nothing, and a pick the
+    profile's own change superseded names nothing, as Hermes runs them."""
+    home = tmp_path / "home"
+    home.mkdir()
+    python = Path(_hermes_bin()).with_name("python")
+    out = tmp_path / "seen.json"
+    done = subprocess.run([str(python), "-c", BOT_CHAT_MODEL_PROBE, str(ROOT), str(home), str(out)],
+                          capture_output=True, text=True, timeout=120, env={**os.environ, "HERMES_HOME": str(home)},
+                          cwd=str(tmp_path))
+    assert done.returncode == 0 and out.is_file(), done.stderr[-2000:]
+    seen = json.loads(out.read_text())
+    assert seen["picked"] == {"model": "fake-big", "provider": "custom:fake"}
+    assert seen["route"]["own"] is True and seen["route"]["model"] == "fake-big"
+    assert seen["follows"] == {} and seen["superseded"] == {} and seen["not_open"] is None
+
+
 def test_on_an_aggregator_a_vendor_colon_name_is_hermes_slug_not_a_provider_switch(tmp_path: Path) -> None:
     """Notifier issue 1055: on an aggregator profile Hermes' /model reads
     ``vendor:model`` as the slug ``vendor/model`` on that same provider
