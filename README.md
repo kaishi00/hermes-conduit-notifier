@@ -3184,7 +3184,9 @@ machine is checked there, once per page in one step bounded like the
 Folder's (plugin 0.243.7+): its `exists` and `size` are that machine's, and
 `missing=hide` drops only what it says is gone, so such a page can come back
 short. When the machine doesn't answer (or before 0.243.7) the row has
-neither, rather than calling the file gone (plugin 0.242.1+). A sandbox's container path is read on the host mount Hermes
+neither, rather than calling the file gone (plugin 0.242.1+). A file whose name
+isn't valid UTF-8 (a lone `\udcXX` in a tool's result) is left out of the
+list, since no answer can carry it (plugin 0.245.1+). A sandbox's container path is read on the host mount Hermes
 maps it to; a Hermes from before that file routing maps nothing, so a
 sandboxed profile's files still read as gone there. Within a page one path or
 URL is listed once, at
@@ -3200,8 +3202,9 @@ run past `limit`); the rest of a message naming more than that isn't listed. Wit
 0.43.2+) only that chat's own rows are read, so a chat under a long history
 of other chats, cron runs say, lists in one request. `missing=hide` (plugin
 0.51.8+) leaves out files the host checked and found gone, so a history of
-deleted files doesn't leave pages mostly empty; a file it couldn't check (on
-an SSH profile's machine) stays, links always stay, and an older plugin
+deleted files doesn't leave pages mostly empty; a file it couldn't check (an
+SSH machine that didn't answer, a path in another account's home there
+(`~name/…`), or a plugin before 0.243.7) stays, links always stay, and an older plugin
 ignores it and lists them. Hidden chats (a group room member's turns, say)
 aren't listed, except a bot's Bot Chat, the hidden session titled "Bot Chat"
 in its profile, and the sessions continuing it; a chat asked for by

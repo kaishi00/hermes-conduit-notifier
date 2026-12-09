@@ -278,7 +278,10 @@ def test_route_deadline_includes_time_waiting_in_the_shared_executor(client, her
     release, occupied = threading.Event(), threading.Event()
     def block():
         occupied.set()
-        assert release.wait(2)
+        # Held until the request has answered (the finally below): a cap of a
+        # few seconds freed the worker on a loaded runner before the deadline
+        # was checked, and the queued recall then answered 200.
+        assert release.wait(60)
     with ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(block)
         assert occupied.wait(1)
