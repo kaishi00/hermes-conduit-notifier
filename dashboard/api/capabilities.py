@@ -495,6 +495,9 @@ ROUTE_CAPABILITIES = (
     # GET /plugin-catalog: the plugin catalog built once and kept, slimmed to
     # the fields the apps read (hermes-conduit #3545).
     "plugin-catalog",
+    # GET /desktop-plugins and /desktop-plugins/source: the host's Hermes
+    # Desktop plugins, for Conduit for desktop to run (notifier issue 1409).
+    "desktop-plugins",
 )
 
 

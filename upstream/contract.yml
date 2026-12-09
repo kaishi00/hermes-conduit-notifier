@@ -1071,6 +1071,8 @@ routes:
   - GET /context/baseline
   - GET /cron/notifications
   - PUT /cron/notifications
+  - GET /desktop-plugins
+  - GET /desktop-plugins/source
   - GET /directory/holds
   - POST /directory/holds/remove
   - POST /directory/holds/visibility
