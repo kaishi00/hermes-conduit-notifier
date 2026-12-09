@@ -1538,9 +1538,10 @@ class PulseStore:
             known = {row[0]: float(row[1]) for row in conn.execute(
                 "SELECT event_id, first_seen FROM calendar_known WHERE device=?", (device,))}
             first = now if "" in known else 0.0
-            new = [(device, event_id, first) for event_id in ["", *ids] if event_id not in known]
             # A pass that lists nothing (sharing paused, the days not sent yet)
-            # forgets nothing, or every entry would be new when they are back.
+            # isn't the list beginning, and forgets nothing: either would make
+            # every entry new when they are there.
+            new = [(device, event_id, first) for event_id in (["", *ids] if ids else []) if event_id not in known]
             gone = [(device, event_id) for event_id in known.keys() - set(ids) - {""}] if ids else []
             conn.executemany("INSERT OR IGNORE INTO calendar_known(device, event_id, first_seen) VALUES(?,?,?)", new)
             conn.executemany("DELETE FROM calendar_known WHERE device=? AND event_id=?", gone)

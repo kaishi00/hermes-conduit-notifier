@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.246.4 (2026-12-09)
+
+### Fixes
+
+- Pulse no longer takes an old appointment for the new time of one you deleted or moved in the first minutes after a phone starts sharing its calendar.
+
 ## 0.246.3 (2026-12-09)
 
 ### Fixes
