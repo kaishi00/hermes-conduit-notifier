@@ -1617,9 +1617,26 @@ def test_the_work_strip_counts_background_processes_by_the_chat_that_started_the
     # A row an action replies with reads the registry itself, so the card it replaces keeps its count.
     store = work.work_store.Store(on.home)
     assert work._app_row(store, store.get("W1"))["processes"] == 2
+    # The Resolved list's strip counts them too.
+    assert work.app_list(on.home, resolved=True)["counts"]["background"] == 3
     (on.home / "processes.json").write_text("not json")
     listed = work.app_list(on.home)
     assert listed["work"][0]["processes"] == 0 and listed["counts"]["background"] == 0
+
+
+def test_a_process_started_before_a_compaction_still_counts_for_its_chat(on, hermes):
+    import json as _json
+    start()
+    (on.home / "processes.json").write_text(_json.dumps([
+        {"session_id": "proc_1", "command": "npm run dev", "parent_session_id": "20261031_work_0"}]))
+    # Not yet known as the workstream's ancestor: it counts for none of the bot's chats.
+    assert work.app_list(on.home)["work"][0]["processes"] == 0
+    _state_db(on.home, [("20261031_work_0", None, "compression"), ("20261031_work_1", "20261031_work_0", None)])
+    listed = work.app_list(on.home)
+    assert listed["work"][0]["processes"] == 1 and listed["counts"]["background"] == 1
+    # A branch (an ancestor that ended for another reason) isn't the same chat.
+    _state_db(on.home, [("20261031_work_0", None, "branched")])
+    assert work.app_list(on.home)["work"][0]["processes"] == 0
 
 
 # A workstream that hands part of its work to delegate agents: Hermes runs them in the background and gives it

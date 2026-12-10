@@ -5992,8 +5992,8 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
     # Bot Chat's and its open workstreams'. A Bot Chat that never started a
     # workstream can run one too.
     background = background_processes(home)
-    if out["bot_chat"] and not resolved:
-        out["counts"]["background"] = background.get(out["bot_chat"], 0)
+    if out["bot_chat"]:
+        out["counts"]["background"] = chat_processes(home, [out["bot_chat"]], background)[out["bot_chat"]]
     if not work_store.exists(home):
         return out
     store = work_store.Store(home)
@@ -6023,6 +6023,12 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
             counts["ready"] += 1
         elif work.kind == "ask_out" and work.status == "waiting":
             counts["waiting"] += 1
+    if background:
+        # The open workstreams' too, on the Resolved list as well, so its strip agrees with the open one's.
+        chats = {work.session_id for work in open_rows if work.kind == "workstream" and work.session_id}
+        if out["bot_chat"]:
+            chats.add(out["bot_chat"])
+        counts["background"] = sum(chat_processes(home, chats, background).values())
     asked: Optional[list] = None
     if mode != "off" and work_coord.mode(store) != "off":
         # What the Bot Chat asked the user and waits on: theirs to answer,
@@ -6036,11 +6042,6 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
                        for work in rows[:APP_RESOLVED_ROWS]]
         return out
 
-    if background:
-        chats = {work.session_id for work in open_rows if work.kind == "workstream" and work.session_id}
-        if out["bot_chat"]:
-            chats.add(out["bot_chat"])
-        counts["background"] = sum(background.get(chat, 0) for chat in chats)
     # Every open row: active work and work cut off first, then the rest
     # by when it last changed.
     rows = sorted(open_rows, key=lambda work: (not work.active and work.status != "interrupted", -work.updated_at))
@@ -6083,9 +6084,47 @@ def background_processes(home: Path) -> dict[str, int]:
     by_chat: dict[str, int] = {}
     for entry in running:
         parent = entry.get("parent_session_id")
-        if isinstance(parent, str) and parent.strip():
-            by_chat[parent.strip()] = by_chat.get(parent.strip(), 0) + 1
+        key = parent.strip() if isinstance(parent, str) else ""
+        if key:
+            by_chat[key] = by_chat.get(key, 0) + 1
     return by_chat
+
+
+def chat_processes(home: Path, chats, background: dict[str, int]) -> dict[str, int]:
+    """Each chat's running background processes, the ones started before a
+    compaction moved it to its current session included: the registry keeps
+    the id a process was started under, so a chat counts its compression
+    ancestors' too, read from the bot's own state.db."""
+    import sqlite3
+
+    chats = [chat for chat in chats if chat]
+    out = {chat: background.get(chat, 0) for chat in chats}
+    path = Path(home) / "state.db"
+    # Only a process filed under a chat no longer current can be an ancestor's.
+    if not background or not path.exists() or not set(background) - set(chats):
+        return out
+    try:
+        db = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=1.0)
+    except sqlite3.Error:
+        return out
+    try:
+        for chat in chats:
+            current = chat
+            for _ in range(_LINEAGE_HOPS):
+                row = db.execute("SELECT parent_session_id FROM sessions WHERE id = ?", (current,)).fetchone()
+                parent = row[0] if row else None
+                if not parent:
+                    break
+                ended = db.execute("SELECT end_reason FROM sessions WHERE id = ?", (parent,)).fetchone()
+                if not ended or ended[0] != "compression":
+                    break
+                out[chat] += background.get(parent, 0)
+                current = parent
+    except sqlite3.Error:
+        logger.debug("conduit_push: couldn't read a chat's compactions for its processes", exc_info=True)
+    finally:
+        db.close()
+    return out
 
 
 def _app_row(store: work_store.Store, work: work_store.Work, *, on: bool = True,
@@ -6122,7 +6161,8 @@ def _app_row(store: work_store.Store, work: work_store.Work, *, on: bool = True,
     if not work.session_id:
         row["processes"] = 0
     else:
-        row["processes"] = (background if background is not None else background_processes(store.home)).get(work.session_id, 0)
+        running = background if background is not None else background_processes(store.home)
+        row["processes"] = chat_processes(store.home, [work.session_id], running)[work.session_id]
     tree = _worktree_of(store, work.ref)
     # Its own branch, for the user to merge (M4); "" when it has none.
     row["branch"] = str(tree.get("branch") or "") if tree else ""
