@@ -347,8 +347,12 @@ def host_default_policy(home: Path) -> Optional[str]:
         return hit[1]
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         data = None
+    except (OSError, ValueError):
+        # There but unreadable: no default this time, read again next time,
+        # so a default of off never lapses for a while because one read failed.
+        return None
     value = data.get("workstreams") if isinstance(data, dict) else None
     if value is not None and value not in POLICIES:
         value = "strict"

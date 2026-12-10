@@ -131,3 +131,19 @@ def test_another_processs_change_shows_once_the_read_is_two_seconds_old(host, mo
     assert work_store.default_policy(nahida) == "off"
     clock[0] += 1.5
     assert work_store.default_policy(nahida) == "open"
+
+
+def test_a_read_that_fails_is_tried_again_next_time(host, monkeypatch):
+    (host / work_store.HOST_DEFAULTS_FILE).write_text('{"workstreams": "off"}')
+    real = pathlib.Path.read_text
+    fail = [True]
+
+    def read_text(self, *a, **k):
+        if self.name == work_store.HOST_DEFAULTS_FILE and fail[0]:
+            raise PermissionError("busy")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", read_text)
+    assert work_store.default_policy(host) == work_store.DEFAULT_POLICY
+    fail[0] = False
+    assert work_store.default_policy(host) == "off", "the failed read wasn't kept"
