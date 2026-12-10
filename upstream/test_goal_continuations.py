@@ -18,10 +18,13 @@ continuation with other words still queues.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from conftest import ROOT
 
@@ -77,6 +80,9 @@ asyncio.run(main())
 
 
 def _queues(tmp_path: Path, *guard: str) -> dict:
+    for module in ("gateway.session_automation", "gateway.session_authority", "gateway.run_goals"):
+        if importlib.util.find_spec(module) is None:
+            pytest.skip(f"this Hermes has no {module} (standing goals' queued continuations came later)")
     home = tmp_path / "home"
     home.mkdir()
     (home / "config.yaml").write_text("{}\n")

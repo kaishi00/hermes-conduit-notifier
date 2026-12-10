@@ -95,9 +95,10 @@ def test_a_turn_running_in_the_gateway_shows_its_step_agents_and_the_messages_be
                                "tool": "terminal", "since": 13.0, "started": 12.0}]
     assert body["queued"] == [
         {"admission_id": "adm-2", "input_id": "sub-2", "text": "did you actually start subagents?",
-         "status": "queued", "sequence": 2},
+         "status": "queued", "sequence": 2, "automation": False},
         # Only the words: never the envelope's routing.
-        {"admission_id": "adm-3", "input_id": "adm-3", "text": "from the phone", "status": "queued", "sequence": 3}]
+        {"admission_id": "adm-3", "input_id": "adm-3", "text": "from the phone", "status": "queued", "sequence": 3,
+         "automation": False}]
     assert body["queued_count"] == 2
     # The turn running now: a message that left the queue for it started.
     assert body["started"] == ["adm-1"]
@@ -148,6 +149,19 @@ def test_a_hermes_without_a_queue_says_so(host):
     state.commit()
     body = _get("?session_id=s-1").json()
     assert body["supported"] is False and body["running"] is False and body["queued"] == []
+
+
+def test_messages_hermes_queued_itself_say_so(host):
+    state, _ = host
+    _session(state, "s-1")
+    _admission(state, "adm-1", "s-1", "queued", {"text": "[Continuing toward your standing goal]",
+                                                 "local_automation_v1": {"identity": '["goal-continuation","k","u"]'}})
+    _admission(state, "adm-2", "s-1", "queued",
+               {"native_text_v1": {"event": {"text": "[IMPORTANT: background results]"},
+                                   "automation": {"identity": '["background","k","u"]'}}})
+    _admission(state, "adm-3", "s-1", "queued", {"text": "mine", "local_automation_v1": {}})
+    rows = _get("?session_id=s-1").json()["queued"]
+    assert [row["automation"] for row in rows] == [True, True, False]
 
 
 def test_a_long_message_is_cut(host):
