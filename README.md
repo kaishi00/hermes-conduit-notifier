@@ -1229,7 +1229,7 @@ fixed line, so the server's warmup request succeeds.
 
 | Method | Path | Returns |
 |--------|------|---------|
-| GET | `/api/plugins/conduit_push/local-live/status` | `{ok, available, reason, model_path, model_name, api_key, speech_server, in_call, last_request_at, answers_alone}`; `api_key` is null, and no key is made, until the profile has a speech server set (0.248.0) |
+| GET | `/api/plugins/conduit_push/local-live/status` | `{ok, available, reason, model_path, model_name, api_key, speech_server, in_call, last_request_at, answers_alone}`; `api_key` is null, and no key is made, until the profile has a speech server set (0.249.0) |
 | POST | `/api/plugins/conduit_push/local-live/key` | `{ok, api_key}`: a new key; 409 until the profile has a speech server set |
 | WebSocket | `/api/plugins/conduit_push/local-live/socket` | the speech server relay, plus turn frames |
 | POST | `/api/plugins/conduit_push/local-live/v1/chat/completions` | OpenAI chat completions (streaming or not), key auth |
@@ -1774,7 +1774,7 @@ question or a small task doesn't start a workstream. Change it in Conduit
     hermes -p <bot> conduit-push work on --model anthropic:claude-sonnet-5-5   # new workstreams' model (bot: her own)
     hermes -p <bot> conduit-push work status
 
-For every bot at once, this host has a default of its own (plugin 0.248.0+,
+For every bot at once, this host has a default of its own (plugin 0.249.0+,
 notifier#1251): a bot that never picked a setting runs it, a profile made
 later included, and a bot's own setting still wins. `--all` sets that default
 and every bot's own setting too:
@@ -3585,7 +3585,7 @@ with a `reason` (one spoken sentence, up to 200 characters) and
   `how` a run checks it, `for_minutes` it must last, and optional `hours`
   (HH:MM-HH:MM) and `unless`. The plugin writes the cron job as a
   `cronjob_manage` tool call through Hermes' dispatch, so a host's own
-  `pre_tool_call` guards on cron jobs see it and can refuse it (0.248.0,
+  `pre_tool_call` guards on cron jobs see it and can refuse it (0.249.0,
   notifier#1389): named "Call watch: <what>", checked every
   few minutes (picked from `for_minutes`), with a fixed run prompt. A
   one-time event ("call me when the results are certified") or a time ("call
@@ -3603,7 +3603,7 @@ with a `reason` (one spoken sentence, up to 200 characters) and
   match and lists the ones the note no longer mentions, which Hermes asks
   about before removing. With calls off, or Call when I ask off, no watch is
   set up (listing and removing still work), since its call could never ring
-  (0.248.0).
+  (0.249.0).
 - **A watch's runs:** each run checks and calls `conduit_watch_report` with
   whether it's happening. The plugin keeps the incident per job in
   `conduit-call-watches.json`, waits out `for_minutes` and the allowed hours,

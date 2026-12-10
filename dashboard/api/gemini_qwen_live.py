@@ -262,12 +262,11 @@ def _hermes_web_search(query: str, limit: int) -> Any:
     (Pulse, the work policy) step aside: the call belongs to no chat."""
     from tools.web_tools import web_search_tool  # noqa: F401 — a Hermes without it: run_web_search's 503
 
-    try:
-        return core._plugin_package_module("tool_dispatch").run(
-            "web_search", {"query": query, "limit": limit}, own_rules=False)
-    except LookupError:
+    dispatch = core._plugin_package_module("tool_dispatch")
+    if dispatch.dispatcher() is None:
         # A Hermes without the dispatcher can't run the tool for us.
-        raise core.TokenError(503, "This Hermes version has no web search tool") from None
+        raise core.TokenError(503, "This Hermes version has no web search tool")
+    return dispatch.run("web_search", {"query": query, "limit": limit}, own_rules=False)
 
 
 def _is_missing_web_tools(exc: ModuleNotFoundError) -> bool:
