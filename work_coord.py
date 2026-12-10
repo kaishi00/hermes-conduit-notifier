@@ -41,6 +41,7 @@ EVENT_CHARS = 220
 BOARD_CHARS = 3200
 BOARD_EVENTS_PER_WORK = 6  # room for the newest of each kind
 BOARD_AGE_S = 24 * 3600.0
+UNHEARD_AGE_S = 30 * 24 * 3600.0  # finished work the bot never heard of stays news this long
 PROPOSAL_CHARS = 300
 PROPOSALS_SHOWN = 12  # open ones first; work_propose is told they stay
 PROPOSAL_CLOSED_AGE_S = 24 * 3600.0

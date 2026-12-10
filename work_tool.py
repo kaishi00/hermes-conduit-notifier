@@ -6656,12 +6656,20 @@ def digest(session_id: Any) -> Optional[str]:
     # lines' slots on a busy bot. One with news the board had no room for
     # (it finished while open work filled the list) is picked here too, so
     # it is listed once with its news and heard from then on.
+    # Unheard finished rows don't age out of the day: a surplus that a quiet
+    # day left behind still gets its slots, oldest first (the next to leave
+    # the day's lines), up to UNHEARD_AGE_S, after which it is stale news.
+    stale = time.time() - work_coord.UNHEARD_AGE_S
+    news = sorted((work for work in store.list(active_or_changed=True, limit=-1, calls=False, by_change=True)
+                   if work.ref not in have and work.kind == "workstream" and not work.active
+                   and work.changed_since_seen and work.updated_at >= stale), key=lambda work: work.updated_at)
     more = [work for work in store.list(limit=-1, calls=False, by_change=True, changed_since=recent)
-            if work.ref not in have and work.kind == "workstream" and not work.active and work.updated_at >= recent]
+            if work.ref not in have and work.kind == "workstream" and not work.active and work.updated_at >= recent
+            and not work.changed_since_seen]
     # News first, then heard lines: hearing a row doesn't move it in the day's
     # order, so heard rows must not hold the slots against the ones still unheard.
-    pick = [work for work in more if work.changed_since_seen][:DIGEST_HEARD_ITEMS]
-    pick += [work for work in more if not work.changed_since_seen][:DIGEST_HEARD_ITEMS - len(pick)]
+    pick = news[:DIGEST_HEARD_ITEMS]
+    pick += more[:DIGEST_HEARD_ITEMS - len(pick)]
     heard = {work.ref for work in pick if not work.changed_since_seen}
     rows = rows + pick
     # While a call kept with this Bot Chat is on, what its workstreams
