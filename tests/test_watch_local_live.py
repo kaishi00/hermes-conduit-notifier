@@ -173,6 +173,7 @@ class Hermes:
         self.bot_chat_running = False
         # Another device's turn ends after the resume's snapshot, before its answer.
         self.bot_chat_ends_in_resume = False
+        self.bot_chat_pending = None
 
     def dispatch(self, request, transport=None):
         self.transport = transport
@@ -184,8 +185,10 @@ class Hermes:
         if method == "session.resume" and self.bot_chat:
             if self.bot_chat_ends_in_resume:
                 self.emit("message.complete", {"text": "Typed reply."}, sid="bot-run")
-            return {"id": request["id"], "result": {"session_id": "bot-run", "stored_session_id": "bot-tip",
-                                                    "running": self.bot_chat_running}}
+            result = {"session_id": "bot-run", "stored_session_id": "bot-tip", "running": self.bot_chat_running}
+            if self.bot_chat_pending is not None:
+                result["pending"] = self.bot_chat_pending
+            return {"id": request["id"], "result": result}
         if method == "session.create":
             self.sessions += 1
             return {"id": request["id"], "result": {"session_id": f"s{self.sessions}",
@@ -598,6 +601,34 @@ def test_on_the_authority_a_send_behind_another_devices_turn_is_said_queued(auth
         assert await _frames(turn) == api.watch_local_live.LOCAL_LIVE_WATCH_QUEUED_LINE
         # Once that turn ends, the next send is a turn of its own.
         call.hermes.emit("message.complete", {"text": "Typed reply."}, sid="bot-run")
+        turn = await bridge.session.call.start_turn("Now this")
+        await _until(lambda: len(call.hermes.prompts()) == 2)
+        call.hermes.emit("message.complete", {"text": "Done."}, sid="bot-run")
+        assert await _frames(turn) == "Done."
+        await bridge._end_session("test")
+
+    _run(scenario())
+
+
+def test_on_the_authority_a_send_behind_another_devices_queued_turn_is_said_queued(authority_call):
+    """A turn typed on the phone waits behind the running one: once that ends,
+    the queued one runs next, so the call's send is still behind a turn."""
+    call = authority_call
+    call.hermes.bot_chat = {"id": "bot-tip", "title": "Bot Chat"}
+    call.hermes.bot_chat_running = True
+    call.hermes.bot_chat_pending = [{"admission_id": "adm-2", "status": "queued", "text": "and the logs?"}]
+
+    async def scenario():
+        bridge = _bridge()
+        socket = await _attach(bridge)
+        await _start(bridge, socket, Watch())
+        call.hermes.emit("message.complete", {"text": "Typed reply."}, sid="bot-run")
+        turn = await bridge.session.call.start_turn("And then?")
+        assert await _frames(turn) == api.watch_local_live.LOCAL_LIVE_WATCH_QUEUED_LINE
+        # The queued turn starts and ends; the line is empty again.
+        call.hermes.emit("message.start", {}, sid="bot-run")
+        call.hermes.emit("session.info", {"pending": [], "running": True}, sid="bot-run")
+        call.hermes.emit("message.complete", {"text": "Logs are clean."}, sid="bot-run")
         turn = await bridge.session.call.start_turn("Now this")
         await _until(lambda: len(call.hermes.prompts()) == 2)
         call.hermes.emit("message.complete", {"text": "Done."}, sid="bot-run")

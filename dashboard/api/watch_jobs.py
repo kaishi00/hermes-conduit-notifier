@@ -179,6 +179,18 @@ def turn_runs(kind: str) -> Optional[bool]:
     return None
 
 
+def queued_turns(info: Any) -> Optional[int]:
+    """The turns waiting in a chat's line, from a session authority's snapshot
+    or ``session.info`` (its ``pending`` admissions); None when it doesn't list
+    them (the TUI gateway). Another device's queued turn starts the moment the
+    running one ends, so a Bot Chat isn't free while one waits (issue 4309)."""
+    pending = info.get("pending") if isinstance(info, dict) else None
+    if not isinstance(pending, list):
+        return None
+    return sum(1 for row in pending if isinstance(row, dict) and row.get("status") == "queued"
+               and row.get("steering") is not True)
+
+
 def watch_request_without_context_sent(instructions: str, sent: Set[str]) -> Tuple[str, Set[str]]:
     """``instructions`` for the call's chat with the lines of its recent
     conversation that ``sent`` holds left out, and the block itself when none
@@ -586,6 +598,8 @@ class _WatchJobs:
         # from its snapshot and its events.
         self.call_chat_shared = False
         self.chat_running: Dict[str, bool] = {}
+        # And the turns waiting in its line, from its snapshot and session.info.
+        self.chat_queued: Dict[str, int] = {}
 
     # Hermes' session API
 
@@ -641,6 +655,12 @@ class _WatchJobs:
             if runs:
                 # A turn runs: no waiting request takes the chat from here on.
                 self._note_running(sid, True)
+            queued = queued_turns(payload) if kind == "session.info" else None
+            if sid and queued is not None:
+                with self.changed:
+                    if self.chat_queued.get(sid, 0) != queued:
+                        self.chat_queued[sid] = queued
+                        self.changed.notify_all()
             if kind == "approval.request":
                 # The event form: the same fields, in the payload, with no
                 # server request for a request.cancel to name.
@@ -664,6 +684,11 @@ class _WatchJobs:
             if self.chat_running.get(sid) != runs:
                 self.chat_running[sid] = runs
                 self.changed.notify_all()
+
+    def _bot_chat_taken(self, sid: str) -> bool:
+        """Whether another device's turn runs or waits in the Bot Chat. Called
+        with the lock held."""
+        return bool(self.chat_running.get(sid)) or self.chat_queued.get(sid, 0) > 0
 
     def _job_for(self, sid: str) -> Optional[_WatchJob]:
         if not sid:
@@ -1078,18 +1103,23 @@ class _WatchJobs:
         with self.changed:
             # Its events since the resume know better than the snapshot.
             self.chat_running.setdefault(sid, resumed.get("running") is True)
-            while self.chat_running.get(sid) and job.status == "starting":
+            self.chat_queued.setdefault(sid, queued_turns(resumed) or 0)
+            while self._bot_chat_taken(sid) and job.status == "starting":
                 left = deadline - time.monotonic()
                 if left <= 0:
                     break
                 self.changed.wait(min(left, WATCH_JOB_CHAT_WAIT_S))
-            busy = self.chat_running.get(sid) and job.status == "starting"
+            busy = self._bot_chat_taken(sid) and job.status == "starting"
         if busy:
             self._close_resumed(sid)
             raise WatchJobError("the bot's chat stayed busy with another turn")
         return sid, stored
 
     def _close_resumed(self, sid: str) -> None:
+        with self.changed:
+            # No events come once the view is gone: a later resume reads afresh.
+            self.chat_running.pop(sid, None)
+            self.chat_queued.pop(sid, None)
         try:
             self.rpc("session.close", {"session_id": sid})
         except Exception as exc:  # noqa: BLE001 — Hermes' reaper closes it once our transport closes
@@ -1105,8 +1135,9 @@ class _WatchJobs:
     def _chat_busy(self, chat: _WatchJob, job: _WatchJob) -> bool:
         """Whether another request still runs in the call's chat. Called with
         the lock held."""
-        if self.call_chat_shared and chat is self.call_chat and self.chat_running.get(chat.session_id):
-            # The Bot Chat runs a turn of another device's: its end isn't this request's.
+        if self.call_chat_shared and chat is self.call_chat and self._bot_chat_taken(chat.session_id):
+            # The Bot Chat runs (or has waiting) a turn of another device's: its
+            # end isn't this request's.
             return True
         now = time.monotonic()
         return any(other is not job and other.session_id == chat.session_id

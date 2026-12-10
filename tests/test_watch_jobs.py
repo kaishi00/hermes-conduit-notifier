@@ -2405,9 +2405,10 @@ class BotChatHermes(FakeHermes):
     """A Hermes whose bot has a Bot Chat: an exact-title session.list finds its
     tip, and a resume gives this transport a runtime of it."""
 
-    def __init__(self, running=False):
+    def __init__(self, running=False, pending=None):
         super().__init__()
         self.running = running
+        self.pending = pending
 
     def dispatch(self, req, transport=None):
         method, params = req["method"], req["params"]
@@ -2420,8 +2421,10 @@ class BotChatHermes(FakeHermes):
             with self.lock:
                 self.calls.append((method, dict(params)))
             self._sessions["bot-run"] = {"transport": transport}
-            return {"jsonrpc": "2.0", "id": req["id"],
-                    "result": {"session_id": "bot-run", "stored_session_id": "bot-tip", "running": self.running}}
+            result = {"session_id": "bot-run", "stored_session_id": "bot-tip", "running": self.running}
+            if self.pending is not None:
+                result["pending"] = self.pending
+            return {"jsonrpc": "2.0", "id": req["id"], "result": result}
         return super().dispatch(req, transport)
 
 
@@ -2481,10 +2484,10 @@ def test_a_request_waits_for_another_devices_turn_in_the_bot_chat_to_end():
     # chat, however slowly it's handled: it never settles that request.
     handle = grant.jobs._event
 
-    def slow_event(kind, sid, payload):
+    def slow_event(kind, sid, payload, *rest):
         if kind == "message.complete":
             time.sleep(0.2)
-        handle(kind, sid, payload)
+        handle(kind, sid, payload, *rest)
 
     grant.jobs._event = slow_event
     server.emit("bot-run", "message.complete", {"text": "Another typed reply.", "status": "complete"})
@@ -2502,3 +2505,32 @@ def test_a_bot_chat_that_stays_busy_fails_the_request(monkeypatch):
     assert answer["status"] == "not_started" and "stayed busy" in answer["message"]
     assert server.methods("prompt.submit") == []
     assert server.methods("session.close") == [{"session_id": "bot-run"}]
+    # With its view gone no events come: the next resume reads the chat afresh.
+    assert grant.jobs.chat_running == {} and grant.jobs.chat_queued == {}
+
+
+def test_a_request_waits_for_another_devices_turn_queued_in_the_bot_chat():
+    """A turn typed on the phone that waits behind the running one starts the
+    moment it ends: the request waits for that one too, never sent behind it."""
+    queued = {"admission_id": "adm-2", "status": "queued", "text": "and the logs?"}
+    server = BotChatHermes(running=True, pending=[{"admission_id": "adm-1", "status": "started"}, queued])
+    grant = make_jobs(server)
+    answers = []
+    thread = threading.Thread(target=lambda: answers.append(start_joining(grant, "check the deploy")))
+    thread.start()
+    deadline = time.monotonic() + 5
+    while not server.methods("session.resume") and time.monotonic() < deadline:
+        time.sleep(0.01)
+    server.emit("bot-run", "message.complete", {"text": "Typed reply.", "status": "complete"})
+    time.sleep(0.2)
+    assert server.methods("prompt.submit") == []
+    # The queued turn starts, and leaves the line.
+    server.emit("bot-run", "message.start", {})
+    server.emit("bot-run", "session.info", {"pending": [{**queued, "status": "started"}], "running": True})
+    time.sleep(0.1)
+    assert server.methods("prompt.submit") == []
+    server.emit("bot-run", "message.complete", {"text": "Logs are clean.", "status": "complete"})
+    thread.join(5)
+    assert answers and answers[0]["status"] == "started" and len(server.methods("prompt.submit")) == 1
+    job = grant.jobs.jobs["watch-1"]
+    assert job.status == "running" and job.result == ""
