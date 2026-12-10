@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.247.4 (2026-12-10)
+
+### Fixes
+
+- GPT-Live on some ChatGPT plans (Go, for one) failed with a bare "HTTP 404". The plugin now tries ChatGPT's newer voice endpoint after that 404 too, and when ChatGPT turns the account away there as well, it says ChatGPT didn't offer GPT-Live to the account instead of only a number.
+
 ## 0.247.3 (2026-12-09)
 
 ### Fixes

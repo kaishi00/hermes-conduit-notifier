@@ -57,8 +57,10 @@ GPT_LIVE_URL = "https://chatgpt.com/backend-api/codex/realtime/calls?intent=quic
 # Codex's GA Live endpoint (Conduit issue 2236). ChatGPT moves accounts to it
 # one at a time: for a moved account the URL above refuses with "GA Live
 # requests must use /backend-api/codex/live/sessions", while others still use
-# it. So the plugin tries the old URL first and, only on that refusal, starts
-# the call here. A GA session speaks the GA Live events (as the API key's
+# it. So the plugin tries the old URL first and, on that refusal, starts the
+# call here. A bare 404 from the old URL (no refusal sentence, seen on a ChatGPT
+# Go account, notifier issue 1426) tries here too: when this endpoint turns the
+# account away as well, the error says so plainly instead of a bare status. A GA session speaks the GA Live events (as the API key's
 # does) and replaces the request's instructions with its own, so the answer
 # says `events: "ga"` and `briefing_applied: false`, and Conduit sends the
 # briefing with session.instructions.append once the call starts.
@@ -89,6 +91,12 @@ GPT_LIVE_MAX_ANSWER_BYTES = 64 * 1024
 # blocks the readiness check.
 GPT_LIVE_REQUEST_TIMEOUT_S = GPT_LIVE_TIMEOUT_S + 2
 GPT_LIVE_NO_FALLBACK = "No API fallback was used."
+# Both of Codex's endpoints turned the account away, the old one with a bare 404
+# (notifier issue 1426). Nothing says why, so this names the likeliest reason
+# without claiming it.
+GPT_LIVE_NOT_OFFERED = ("ChatGPT didn't offer GPT-Live to this account: Codex's voice endpoint answered "
+                        "HTTP {old}, and its newer one HTTP {ga}. The account's ChatGPT plan may not include "
+                        "GPT-Live voice, or ChatGPT changed its voice endpoints.")
 _GPT_LIVE_VOICE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 _GPT_LIVE_CALL_ID = re.compile(r"rtc_[A-Za-z0-9_-]+|[0-9a-fA-F-]{36}")
 
@@ -480,6 +488,12 @@ def _plugin_gpt_live_session(sdp: str, config: Dict[str, Any], post: Callable[..
     status, answer, location = post(GPT_LIVE_URL, headers, {"sdp": sdp, "session": config})
     if 400 <= status < 500 and _GPT_LIVE_GA_REFUSAL in answer:
         return _plugin_gpt_live_ga_session(sdp, ga_config if ga_config is not None else config, post, headers)
+    if status == 404:
+        # No refusal sentence, only a 404: the account may have moved past the
+        # refusal, or the refusal changed shape. The GA endpoint decides.
+        logger.info("GPT-Live: the old endpoint answered 404 without the GA refusal; trying the GA endpoint")
+        return _plugin_gpt_live_ga_session(sdp, ga_config if ga_config is not None else config, post, headers,
+                                           old_status=status)
     if not 200 <= status < 300:
         logger.warning("GPT-Live session was rejected: HTTP %s", status)
         raise core.TokenError(502, f"GPT-Live session was rejected (HTTP {status}); check the Codex sign-in "
@@ -491,15 +505,23 @@ def _plugin_gpt_live_session(sdp: str, config: Dict[str, Any], post: Callable[..
 
 
 def _plugin_gpt_live_ga_session(sdp: str, config: Dict[str, Any], post: Callable[..., tuple],
-                                headers: Dict[str, str]) -> Dict[str, Any]:
-    """The call on Codex's GA endpoint, for an account the old URL turned away."""
-    logger.info("GPT-Live: this account is on Codex's GA endpoint")
+                                headers: Dict[str, str], old_status: Optional[int] = None) -> Dict[str, Any]:
+    """The call on Codex's GA endpoint, for an account the old URL turned away
+    (with the GA refusal, or ``old_status``, a bare 404)."""
+    if old_status is None:
+        logger.info("GPT-Live: this account is on Codex's GA endpoint")
     status, text, location = post(GPT_LIVE_GA_URL, headers,
                                   {"session": config, "transport": {"type": "webrtc", "sdp": sdp}})
     if not 200 <= status < 300:
         logger.warning("GPT-Live GA session was rejected: HTTP %s", status)
+        if old_status is not None:
+            # Neither endpoint knows the account: said as that, not as a bare status.
+            raise core.TokenError(502, GPT_LIVE_NOT_OFFERED.format(old=old_status, ga=status)
+                                  + " " + GPT_LIVE_NO_FALLBACK)
         raise core.TokenError(502, f"GPT-Live session was rejected (HTTP {status}); check the Codex sign-in "
                               "and the account's voice access. " + GPT_LIVE_NO_FALLBACK)
+    if old_status is not None:
+        logger.info("GPT-Live: this account is on Codex's GA endpoint (the old one answered %s)", old_status)
     # The public GA API answers JSON with the session and its SDP; an answer that is the SDP
     # itself, with the call in Location, as the old endpoint's, is read too.
     if text.startswith("v=0"):
