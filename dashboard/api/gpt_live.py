@@ -514,8 +514,9 @@ def _plugin_gpt_live_ga_session(sdp: str, config: Dict[str, Any], post: Callable
                                   {"session": config, "transport": {"type": "webrtc", "sdp": sdp}})
     if not 200 <= status < 300:
         logger.warning("GPT-Live GA session was rejected: HTTP %s", status)
-        if old_status is not None:
+        if old_status is not None and 400 <= status < 500 and status not in (408, 429):
             # Neither endpoint knows the account: said as that, not as a bare status.
+            # A limit or an outage (408, 429, 5xx) isn't, and keeps the wording below.
             raise core.TokenError(502, GPT_LIVE_NOT_OFFERED.format(old=old_status, ga=status)
                                   + " " + GPT_LIVE_NO_FALLBACK)
         raise core.TokenError(502, f"GPT-Live session was rejected (HTTP {status}); check the Codex sign-in "
