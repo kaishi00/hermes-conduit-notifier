@@ -337,9 +337,19 @@ HOST_DEFAULT_CACHE_S = 2.0
 _host_default_cache: dict[str, tuple[float, Optional[str]]] = {}
 
 
-def host_default_policy(home: Path) -> Optional[str]:
+class HostDefaultUnreadable(OSError):
+    """The host's defaults file is there but couldn't be read this time."""
+
+
+def host_default_policy(home: Path, *, raise_unreadable: bool = False) -> Optional[str]:
     """The host's default setting, or None when it has none. A value this
-    version doesn't know reads as strict, as a bot's own does."""
+    version doesn't know reads as strict, as a bot's own does. A file that
+    is there but can't be read is no default this time and is read again
+    next time, so a default of off never lapses for a while because one
+    read failed; with ``raise_unreadable`` it raises HostDefaultUnreadable
+    instead, for a caller that keeps what it answers (work_tool.policy).
+    A file that isn't JSON is no default, kept like any read: reading it on
+    every call wouldn't help."""
     path = host_root(home) / HOST_DEFAULTS_FILE
     now = time.monotonic()
     hit = _host_default_cache.get(str(path))
@@ -349,9 +359,11 @@ def host_default_policy(home: Path) -> Optional[str]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         data = None
-    except (OSError, ValueError):
-        # There but unreadable: no default this time, read again next time,
-        # so a default of off never lapses for a while because one read failed.
+    except (ValueError, RecursionError):
+        data = None
+    except OSError as error:
+        if raise_unreadable:
+            raise HostDefaultUnreadable(str(error)) from error
         return None
     value = data.get("workstreams") if isinstance(data, dict) else None
     if value is not None and value not in POLICIES:
@@ -360,10 +372,10 @@ def host_default_policy(home: Path) -> Optional[str]:
     return value
 
 
-def default_policy(home: Path) -> str:
+def default_policy(home: Path, *, raise_unreadable: bool = False) -> str:
     """What a bot that never picked a setting runs: the host's default, else
     DEFAULT_POLICY (workstreams on)."""
-    return host_default_policy(home) or DEFAULT_POLICY
+    return host_default_policy(home, raise_unreadable=raise_unreadable) or DEFAULT_POLICY
 
 
 def set_host_default_policy(home: Path, policy: Optional[str]) -> None:
@@ -447,10 +459,10 @@ class Store:
             con.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?",
                         (key, value, value))
 
-    def policy(self) -> str:
+    def policy(self, *, raise_unreadable: bool = False) -> str:
         value = self.get_meta("policy", None)
         if value is None:
-            return default_policy(self.home)
+            return default_policy(self.home, raise_unreadable=raise_unreadable)
         # A value this version doesn't know holds the Bot Chat to strict.
         return value if value in POLICIES else "strict"
 

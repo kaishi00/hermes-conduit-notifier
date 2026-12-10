@@ -3617,7 +3617,10 @@ with a `reason` (one spoken sentence, up to 200 characters) and
   whether it's happening. The plugin keeps the incident per job in
   `conduit-call-watches.json`, waits out `for_minutes` and the allowed hours,
   calls once per incident with the run's sentence as the reason, and tells
-  the run what to reply (`[SILENT]` while there's nothing to send). Hermes
+  the run what to reply (`[SILENT]` while there's nothing to send). A
+  recurring watch's call refused because Call when I ask is off is told once
+  and leaves the incident open, so a run after it's turned back on rings if
+  it's still happening (0.249.6). Hermes
   defers plugin tools behind `tool_search`, so a run reaches the report
   through `tool_call` when it isn't listed, and the run prompt shows that
   call whole, both arguments filled in, with the report before the reply

@@ -306,6 +306,56 @@ def test_the_hosts_default_holds_for_a_bot_that_never_picked(home, hermes, monke
     assert work.policy(home) == "lookups"
 
 
+def test_a_host_default_read_that_fails_is_strict_for_now_and_not_kept(home, hermes, monkeypatch):
+    """notifier#1442: a registry with no pick of its own, its host default
+    unreadable for a moment, is held to strict and read again next call,
+    so a default of off doesn't lapse for the policy cache's time."""
+    monkeypatch.setattr(store_mod, "host_root", lambda h: home)
+    monkeypatch.setattr(store_mod, "_host_default_cache", {})
+    store_mod.Store(home).set_max_running(2)  # a registry, no policy picked
+    assert store_mod.exists(home)
+    (home / store_mod.HOST_DEFAULTS_FILE).mkdir()  # there, but can't be read
+    assert work.policy(home) == "strict"
+    assert str(home) not in work._policy_cache
+    (home / store_mod.HOST_DEFAULTS_FILE).rmdir()
+    store_mod.set_host_default_policy(home, "off")
+    assert work.policy(home) == "off", "read again at once"
+
+
+def test_a_host_default_read_that_fails_is_strict_for_a_bot_with_no_registry(home, hermes, monkeypatch):
+    """The same hold where the bot has no registry yet: the default holds
+    there too, so an unreadable read can't lapse it either."""
+    monkeypatch.setattr(store_mod, "host_root", lambda h: home)
+    monkeypatch.setattr(store_mod, "_host_default_cache", {})
+    home.mkdir(parents=True, exist_ok=True)
+    assert not store_mod.exists(home)
+    (home / store_mod.HOST_DEFAULTS_FILE).mkdir()  # there, but can't be read
+    assert work.policy(home) == "strict"
+    (home / store_mod.HOST_DEFAULTS_FILE).rmdir()
+    store_mod.set_host_default_policy(home, "off")
+    assert work.policy(home) == "off", "read again at once"
+
+
+def test_a_host_default_that_isnt_json_is_kept_as_no_default(home, monkeypatch):
+    monkeypatch.setattr(store_mod, "host_root", lambda h: home)
+    monkeypatch.setattr(store_mod, "_host_default_cache", {})
+    home.mkdir(parents=True, exist_ok=True)
+    path = home / store_mod.HOST_DEFAULTS_FILE
+    path.write_text("{not json")
+    reads = []
+    real = type(path).read_text
+
+    def counted(self, *args, **kwargs):
+        if self == path:
+            reads.append(1)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(path), "read_text", counted)
+    assert store_mod.host_default_policy(home) is None
+    assert store_mod.host_default_policy(home, raise_unreadable=True) is None
+    assert len(reads) == 1, "read once per cache window, not on every call"
+
+
 def test_the_default_leaves_a_bot_chat_as_it_was_where_workstreams_cant_run(home, monkeypatch):
     monkeypatch.setattr(titles, "_read", lambda h, key: "Bot Chat")
     monkeypatch.setattr(titles, "read_or_raise", lambda h, key: "Bot Chat")
