@@ -61,6 +61,21 @@ LOCAL_LIVE_WATCH_RATE = 24_000
 # What the Watch's readiness check asks with (LocalLiveProtocol.readinessMarker):
 # that ask goes to the Watch, never to Hermes.
 LOCAL_LIVE_MARKER_PREFIX = "conduit-ready-"
+
+
+def _local_live_extra_instructions() -> Optional[str]:
+    """The profile's own addition to the agent's instructions. Read through
+    _run_scoped: load_config() answers for whichever profile the thread is
+    scoped to, and a Watch call runs outside that scope."""
+    try:
+        from hermes_cli.config import load_config
+        cfg = load_config()
+        extra = ((cfg.get("voice") or {}).get("local_live") or {}).get("instructions")
+        return extra if isinstance(extra, str) else None
+    except Exception:
+        return None
+
+
 LOCAL_LIVE_WATCH_TITLE = "Watch call"
 
 
@@ -72,7 +87,7 @@ def _watch_call_title(profile: Optional[str] = "") -> str:
     named = str(profile or "").strip()
     if named and named.lower() != "default":
         parts.append(named)
-    parts.append(datetime.now().strftime("%H:%M"))
+    parts.append(datetime.now().strftime("%H:%M:%S"))
     return " · ".join(parts)
 
 
@@ -1122,18 +1137,30 @@ class _LocalLiveWatchSession(watch_audio._WatchAudioSession):
             # the iPhone's. Without it, Hermes answers its own turns.
             agent = self.request.get("agent")
             if isinstance(agent, dict) and agent:
-                call.agent = local_live_agent._LocalLiveAgent.configured(agent)
-            if not local_live._local_live_register(call, self._rejoins):
+                # Scoped: this call runs outside the request's profile scope,
+                # so load_config() alone would hand a Fam call the default
+                # profile's instructions.
+                extra = await core._run_scoped(profile, _local_live_extra_instructions,
+                                               speech_server._speech_server_executor)
+                call.agent = local_live_agent._LocalLiveAgent.configured(agent, extra_instructions=extra)
+            registered = local_live._local_live_register(call, self._rejoins)
+            # The call now owns the profile: the grant's reservation is spent.
+            local_live._local_live_release(profile or "")
+            if not registered:
                 raise watch_audio.WatchAudioFailure("busy", "A Local Live call is already running on this Hermes profile")
             pacer = self.pacer = watch_audio._WatchAudioPacer(self.send, LOCAL_LIVE_WATCH_RATE)
-            read_back = self.read_back = local_live_read_back._LocalLiveReadBack(call, self._to_watch_event, self._fail,
-                                                                                    drive=drive)
-            read_back.attach(upstream.send)
+            read_back = local_live_read_back._LocalLiveReadBack(call, self._to_watch_event, self._fail,
+                                                                drive=drive)
+            self.read_back = read_back
             # Same as the iPhone: a server whose own model answers runs the
             # front model, and the read-back stays for a turn it isn't.
             if getattr(drive, "answers", False):
                 self.read_back = local_live_own_model._LocalLiveOwnModel(
                     call, self._to_watch_event, read_back, drive)
+            # Attach whatever ended up live. Attaching the inner read-back
+            # before the swap left the wrap's to_server None, so every send
+            # was a silent no-op and the speech server got nothing at all.
+            self.read_back.attach(upstream.send)
             # Set first: the Watch answers "started" with its session.update.
             self.upstream = upstream
             await self.bridge.control(self.stream, {

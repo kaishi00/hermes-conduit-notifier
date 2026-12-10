@@ -52,9 +52,13 @@ DEVICE_KEY_BYTES = 32
 # refreshes it on every launch.
 DEVICE_TTL_S = 24 * 3600
 DEVICE_MAX_CALLS = 200
-# Calls one device may hold waiting; a second tap before the first answers
-# gets 429 and goes through the iPhone.
-DEVICE_MAX_PENDING = 1
+# A register body carries the whole agent, and instructions alone can run to
+# 64,000 chars. Truncated rather than rejected: a 413 would cost the Watch
+# its registration every time the persona grows.
+DEVICE_AGENT_MAX_INSTRUCTIONS_CHARS = 18_000
+DEVICE_AGENT_MAX_TOOLS = 64
+# One pending call per device: the relay enforces it (a second tap gets 429
+# and routes through the iPhone), so no Python counter duplicates it here.
 # The plugin's own wait for one call's answer, kept under the relay's 15 s.
 DEVICE_CALL_ANSWER_TIMEOUT_S = 12.0
 DEVICE_POLL_WAIT_MS = 25_000
@@ -169,6 +173,9 @@ class _WatchDevice:
     credential: str
     expires_at: float
     closed: threading.Event = field(default_factory=threading.Event)
+    # True when a refresh installed a new device under this same id: the
+    # id belongs to the newcomer, so this one must not delete it.
+    replaced: bool = False
 
     @property
     def keys(self) -> Dict[str, bytes]:
@@ -194,10 +201,31 @@ def _clean_device_body(body: Any) -> Dict[str, Any]:
     max_jobs = body.get("max_jobs")
     if isinstance(max_jobs, int) and max_jobs > 0:
         cleaned["max_jobs"] = max_jobs
-    for key in ("job_options", "job_profiles", "agent"):
+    for key in ("job_options", "job_profiles"):
         value = body.get(key)
         if isinstance(value, (dict, list)) and value:
             cleaned[key] = value
+    # The agent is not opaque like the others: its instructions run to
+    # 64,000 chars and up to 64 tool schemas travel beside them, so the body
+    # is truncated rather than rejected — a persona edit must not cost the
+    # Watch its registration.
+    agent = body.get("agent")
+    if isinstance(agent, dict) and agent:
+        cleaned_agent: Dict[str, Any] = {}
+        instructions = agent.get("instructions")
+        if isinstance(instructions, str) and instructions.strip():
+            cleaned_agent["instructions"] = instructions[:DEVICE_AGENT_MAX_INSTRUCTIONS_CHARS]
+        tools_setup = agent.get("tools")
+        if isinstance(tools_setup, list):
+            schemas = [t for t in tools_setup if isinstance(t, dict) and t]
+            if schemas:
+                cleaned_agent["tools"] = schemas[:DEVICE_AGENT_MAX_TOOLS]
+        # A type is kept, not dropped, so a later reader sees the agent was
+        # offered rather than never sent.
+        if agent.get("type"):
+            cleaned_agent["type"] = str(agent["type"])
+        if cleaned_agent:
+            cleaned["agent"] = cleaned_agent
     # The phone's own voice-approval setting, carried so a device call answers
     # approvals the way an iPhone-started call would (there is no iPhone).
     if isinstance(body.get("voice_approvals"), bool):
@@ -256,9 +284,10 @@ def register_device(body: Any, *, profile: Optional[str],
         raise WatchDeviceError("end_phrases must be a list of strings")
     relay_url, credential = _read_device_state(profile, str(body.get("relay_url") or ""))
     with _DEVICES_LOCK:
-        old = _DEVICES.pop(device_id, None)
-    if old is not None:
-        old.closed.set()
+        old = _DEVICES.get(device_id)
+    # Deliberately not popped or closed yet: a failed POST would otherwise
+    # destroy a device that was working fine and leave the Watch calling a
+    # record the relay no longer has.
     ttl = int(body.get("ttl_s") or ttl_s)
     try:
         status, response = relay(f"{relay_url}/v1/watch-local-live/devices", "POST", credential, {
@@ -284,7 +313,14 @@ def register_device(body: Any, *, profile: Optional[str],
         relay_url=relay_url, credential=credential, expires_at=expires_at,
     )
     with _DEVICES_LOCK:
+        replaced = _DEVICES.pop(device_id, None)
         _DEVICES[device_id] = device
+    if replaced is not None:
+        # The relay's own create() already closed the old record, so the old
+        # poller must not DELETE it on exit: that id belongs to this device
+        # now, and a late delete would close the fresh one.
+        replaced.replaced = True
+        replaced.closed.set()
     try:
         start(device)
     except Exception as exc:  # noqa: BLE001 — no thread to spare
@@ -391,9 +427,18 @@ def _device_session(device: _WatchDevice, payload: Dict[str, Any],
     try:
         # The iPhone refuses a second call the same way; with no iPhone in
         # the loop the host must notice it, or two sessions open at once.
-        if local_live._local_live_active_call(profile or "") is not None:
+        # A reservation counts too: this Watch's call hasn't registered yet,
+        # and a second one would meet "busy" rather than a clean 409.
+        if (local_live._local_live_active_call(profile or "") is not None
+                or local_live._local_live_reserved(profile or "")):
             return {"ok": False, "status": 409, "error": "A Local Live call is already running"}
-        grant = open_grant(body, profile=profile)
+        local_live._local_live_reserve(profile or "")
+        try:
+            grant = open_grant(body, profile=profile)
+        except Exception:
+            # No call is coming to claim it.
+            local_live._local_live_release(profile or "")
+            raise
         return {"ok": True, "grant": grant, "greeting": device.greeting, "end_phrases": list(device.end_phrases)}
     except core.TokenError as exc:
         return {"ok": False, "status": exc.status, "error": str(exc)}
@@ -434,7 +479,9 @@ def poll_watch_device(device: _WatchDevice,
             for call in calls if isinstance(calls, list) else []:
                 submit(lambda call=call: answer_device_call(device, call, relay, open_grant))
     finally:
-        if tell_relay:
+        # A replaced device's id now belongs to its successor on the relay,
+        # so this poller leaving must not delete it.
+        if tell_relay and not device.replaced:
             _close_device_on_relay(device, relay)
 
 

@@ -1518,7 +1518,9 @@ async def post_watch_tool_revoke(request: Request, response: Response, profile: 
 # iPhone's localLiveStart answer carries — so the Watch starts a call without
 # waking the iPhone (watch_local_live_devices.py).
 
-DEVICE_REGISTER_MAX_BODY_BYTES = 8 * 1024
+# The agent travels in the register body, and a fully configured one (persona
+# + clock + host tools + host context) is routinely several KB — 8 KB 413'd it.
+DEVICE_REGISTER_MAX_BODY_BYTES = 32 * 1024
 
 
 @router.post("/watch-devices/register")

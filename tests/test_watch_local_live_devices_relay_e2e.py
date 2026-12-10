@@ -117,6 +117,10 @@ def relay():
 @pytest.fixture()
 def paired_device(relay, tmp_path, monkeypatch):
     """A paired gateway with one Watch registered as a device on it."""
+    # These are module globals: an earlier test's live call or open grant
+    # would otherwise answer this one's request with 409.
+    monkeypatch.setattr(api.local_live, "_local_live_calls", {})
+    monkeypatch.setattr(api.local_live, "_local_live_reservations", {})
     status, registered = _request(relay, "/v1/installations", method="POST", body={
         "bundle_id": "com.milim.relay", "device_token": "c" * 64, "environment": "production"})
     assert status == 201

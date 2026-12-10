@@ -208,6 +208,7 @@ def call(monkeypatch):
     monkeypatch.setattr(api.speech_server, "_speech_server_limiter", api.core._MintLimiter(100, 60.0))
     monkeypatch.setattr(api.speech_server, "_speech_server_open", {})
     monkeypatch.setattr(api.local_live, "_local_live_calls", {})
+    monkeypatch.setattr(api.local_live, "_local_live_reservations", {})
     return types.SimpleNamespace(speech=speech, hermes=hermes)
 
 
@@ -1571,3 +1572,44 @@ def test_an_answer_that_arrives_while_its_event_is_still_sending_pays_it():
         assert session.owed_since is None
 
     _run(scenario())
+
+
+def test_the_own_model_receives_the_watch_frames(call, monkeypatch):
+    """The wrap replaces the read-back, so the wrap is what must be attached
+    to the speech server. Attaching the inner read-back before the swap left
+    the wrap's to_server None: every send was a silent no-op and the server
+    got nothing at all (issue: agent-mode Watch calls looked alive and never
+    answered)."""
+    # A stand-in for SpeechServerSetup: answers the call and owns the
+    # session.update the wrap rewrites with the agent's instructions.
+    def _own_update(frame, instructions, tools):
+        session = dict(frame.get("session") or {})
+        if instructions:
+            session["instructions"] = instructions
+        if tools:
+            session["tools"] = tools
+        return {"type": "session.update", "session": session}
+
+    drive = types.SimpleNamespace(answers=True, own_update=_own_update)
+    monkeypatch.setattr(api.speech_server, "_speech_server_call_setup",
+                        lambda profile: ("ws://10.0.0.5:8765/v1/realtime", "tok", drive))
+    # Auth is settled here: start_auth's thread would otherwise flip the
+    # state after the session had already read it.
+    monkeypatch.setattr(api.local_live, "_local_live_start_auth", lambda *a, **k: None)
+    monkeypatch.setattr(api.local_live, "_local_live_auth_state",
+                        {"ready": True, "reason": None, "started": True})
+
+    async def scenario():
+        bridge = _bridge()
+        socket = await _attach(bridge)
+        watch = Watch()
+        await _start(bridge, socket, watch,
+                     agent={"type": "conduit.agent", "instructions": "Be brief.", "tools": []})
+        await bridge._handle(watch.event({"type": "session.update",
+                                         "session": {"instructions": "Talk like a pirate."}}))
+        await _until(lambda: call.speech.sockets[0].received)
+        return call.speech.sockets[0].received
+
+    received = asyncio.run(scenario())
+    assert received, "the speech server received nothing; the wrap was never attached"
+    assert any("session.update" in json.dumps(frame) for frame in received)

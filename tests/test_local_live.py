@@ -117,6 +117,7 @@ def hermes(monkeypatch, tmp_path):
                         api.core._MintLimiter(api.speech_server.SPEECH_SERVER_LIMIT, api.speech_server.SPEECH_SERVER_WINDOW_S))
     monkeypatch.setattr(api.local_live, "_local_live_auth_state", {"ready": True, "reason": None, "started": True})
     monkeypatch.setattr(api.local_live, "_local_live_calls", {})
+    monkeypatch.setattr(api.local_live, "_local_live_reservations", {})
     monkeypatch.setattr(api.local_live, "_local_live_last_request", {})
     monkeypatch.setattr(api.local_live, "_local_live_answered_alone", {})
     state.home = home

@@ -210,17 +210,22 @@ class _LocalLiveAgent:
         self.numbers = itertools.count(1)
 
     @classmethod
-    def configured(cls, frame: Dict[str, Any], previous: Optional["_LocalLiveAgent"] = None) -> "_LocalLiveAgent":
+    def configured(cls, frame: Dict[str, Any], previous: Optional["_LocalLiveAgent"] = None,
+                   extra_instructions: Optional[str] = None) -> "_LocalLiveAgent":
         instructions = frame.get("instructions")
         instructions = instructions[:LOCAL_LIVE_AGENT_MAX_INSTRUCTIONS] if isinstance(instructions, str) else ""
         # The profile config can extend the phone's instructions (server-side
         # policy the app shouldn't have to know about, e.g. job acknowledgements).
+        # A caller that already knows the profile — a Watch call, which runs
+        # outside the request's scope — passes it in rather than letting
+        # load_config() answer with the default profile's text.
         try:
-            from hermes_cli.config import load_config
-            cfg = load_config()
-            extra = ((cfg.get("voice") or {}).get("local_live") or {}).get("instructions")
-            if isinstance(extra, str) and extra.strip():
-                instructions = (instructions + "\n" + extra.strip()).strip()[:LOCAL_LIVE_AGENT_MAX_INSTRUCTIONS]
+            if extra_instructions is None:
+                from hermes_cli.config import load_config
+                cfg = load_config()
+                extra_instructions = ((cfg.get("voice") or {}).get("local_live") or {}).get("instructions")
+            if isinstance(extra_instructions, str) and extra_instructions.strip():
+                instructions = (instructions + "\n" + extra_instructions.strip()).strip()[:LOCAL_LIVE_AGENT_MAX_INSTRUCTIONS]
         except Exception:
             pass
         raw_tools = frame.get("tools") if isinstance(frame.get("tools"), list) else []

@@ -703,6 +703,34 @@ def _local_live_active_call(profile: str) -> Optional[_LocalLiveAnyCall]:
     return calls[-1] if calls else None
 
 
+# A grant can be minted seconds before its call registers: the Watch asks for
+# one and only then sends its start frame. Counting these keeps a second
+# Watch from getting a grant for a profile that is already spoken for and
+# meeting "busy" mid-startup instead of a clean 409.
+_local_live_reservations: Dict[str, int] = {}
+
+
+def _local_live_reserve(profile: str) -> None:
+    key = _local_live_profile_key(profile)
+    with _local_live_calls_lock:
+        _local_live_reservations[key] = _local_live_reservations.get(key, 0) + 1
+
+
+def _local_live_release(profile: str) -> None:
+    key = _local_live_profile_key(profile)
+    with _local_live_calls_lock:
+        left = _local_live_reservations.get(key, 0) - 1
+        if left > 0:
+            _local_live_reservations[key] = left
+        else:
+            _local_live_reservations.pop(key, None)
+
+
+def _local_live_reserved(profile: str) -> bool:
+    with _local_live_calls_lock:
+        return _local_live_reservations.get(_local_live_profile_key(profile), 0) > 0
+
+
 def _local_live_route(profile: str, text: str) -> Tuple[Optional[_LocalLiveAnyCall], bool]:
     """Who answers a request: (call, read back). Words a speak socket sent are
     read back; anything else is a live call's turn. With no live call but a
