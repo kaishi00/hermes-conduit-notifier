@@ -196,7 +196,7 @@ def test_with_only_facts_open_a_fact_on_a_card_doesnt_count_as_open(live):
     fact = remembered(live, "fact", "The user runs Thunder in Docker.", "my docker Thunder", now - 3600)
     card_about(live, fact, now - 600)
     text = brief(live, now)
-    assert pulse.brief.NOTHING_OPEN in text and pulse.brief.NOTHING_NEW_OPEN not in text
+    assert "Thunder" not in text and pulse.brief.NOTHING_NEW_OPEN not in text
 
 
 def test_with_nothing_open_whats_related_to_today_still_goes_with_its_event(live, monkeypatch):

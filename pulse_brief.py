@@ -109,7 +109,9 @@ def context(home: Path, pulse_store: store.PulseStore, cards: list[dict], *, hom
     listed, later, related = "", "", ""
     # What a card still says stays out (candidates.on_cards); on its day one more may come.
     left_out: list[int] = []
-    if pulse_store.get("memory"):
+    open_items: list[dict] = []
+    memory = bool(pulse_store.get("memory"))
+    if memory:
         # Every open item, so none past the report's first ones slips into "Related to today's events".
         open_items = [item for item, _ in places.memories(pulse_store, now).items]
         left_out = sorted(candidates.on_cards(pulse_store, now, zone, items=open_items))
@@ -129,10 +131,9 @@ def context(home: Path, pulse_store: store.PulseStore, cards: list[dict], *, hom
     start = datetime.fromtimestamp(since, zone).strftime("%a %d %b %H:%M")
     logged = report.inbox_context(home, since, title=LOGGED_TITLE.format(start=start))
     # On cards counts only what would be still open: never a fact or an interest.
-    on_cards = any(item["id"] in left_out and item["kind"] not in report.UNDONE_KINDS
-                   for item in (open_items if pulse_store.get("memory") else []))
+    on_cards = any(item["id"] in left_out and item["kind"] not in report.UNDONE_KINDS for item in open_items)
     nothing = ("" if held or listed or logged
-               else _nothing(bool(pulse_store.get("memory")), _logs(home), start, on_cards=on_cards,
+               else _nothing(memory, _logs(home), start, on_cards=on_cards,
                              related=bool(related)))
     sections = [f"## Now\n{datetime.fromtimestamp(now, zone).strftime('%A %d %B %Y, %H:%M')}", nothing,
                 phone, listed, later, logged, related, held]
