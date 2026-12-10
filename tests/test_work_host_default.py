@@ -114,3 +114,20 @@ def test_the_host_default_is_read_once_in_a_while_not_on_every_tool_call(host, m
     assert reads == [work_store.HOST_DEFAULTS_FILE], "a missing file is remembered too"
     work_store.set_host_default_policy(host, "off")
     assert work_store.default_policy(host / "profiles" / "zhongli") == "off", "this process's change shows at once"
+
+
+def test_another_processs_change_shows_once_the_read_is_two_seconds_old(host, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(work_store.time, "monotonic", lambda: clock[0])
+    nahida = host / "profiles" / "nahida"
+    assert work_store.default_policy(nahida) == work_store.DEFAULT_POLICY  # no file yet, remembered
+    (host / work_store.HOST_DEFAULTS_FILE).write_text('{"workstreams": "off"}')  # another process
+    clock[0] += 1.9
+    assert work_store.default_policy(nahida) == work_store.DEFAULT_POLICY, "still the read it kept"
+    clock[0] += 0.2
+    assert work_store.default_policy(nahida) == "off", "a file made later shows once that read expires"
+    (host / work_store.HOST_DEFAULTS_FILE).write_text('{"workstreams": "open"}')
+    clock[0] += 1.0
+    assert work_store.default_policy(nahida) == "off"
+    clock[0] += 1.5
+    assert work_store.default_policy(nahida) == "open"
