@@ -515,7 +515,10 @@ def _work_host(home: Path, args: argparse.Namespace, action: str) -> int:
               "for each bot. Nothing changed.")
         return 2
     if action != "status":
-        mode = "off" if action == "off" else (args.policy or work_store.DEFAULT_POLICY)
+        current = work_store.host_default_policy(home)
+        # `on` keeps a host default that's already on, as a bot's own `on` does.
+        mode = "off" if action == "off" else (
+            args.policy or (current if current not in (None, "off") else work_store.DEFAULT_POLICY))
         work_store.set_host_default_policy(home, mode)
         if getattr(args, "every_bot", False):
             changed = []

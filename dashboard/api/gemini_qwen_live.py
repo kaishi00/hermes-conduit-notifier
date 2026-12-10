@@ -258,17 +258,16 @@ def mint_qwen_live_token(get_env: Optional[Callable[[str], Optional[str]]] = Non
 def _hermes_web_search(query: str, limit: int) -> Any:
     """Hermes' web_search as a tool call, through its dispatch: every
     plugin's pre_tool_call guard sees it and may refuse it, which reads as
-    the backend failing (notifier#1390). tools.calls since v0.23.6,
-    model_tools before."""
+    the backend failing (notifier#1390). The plugin's own per-chat rules
+    (Pulse, the work policy) step aside: the call belongs to no chat."""
     from tools.web_tools import web_search_tool  # noqa: F401 — a Hermes without it: run_web_search's 503
 
     try:
-        from tools.calls import handle_function_call
-    except ModuleNotFoundError as exc:
-        if exc.name not in ("tools", "tools.calls"):
-            raise
-        from model_tools import handle_function_call
-    return handle_function_call("web_search", {"query": query, "limit": limit})
+        return core._plugin_package_module("tool_dispatch").run(
+            "web_search", {"query": query, "limit": limit}, own_rules=False)
+    except LookupError:
+        # A Hermes without the dispatcher can't run the tool for us.
+        raise core.TokenError(503, "This Hermes version has no web search tool") from None
 
 
 def _is_missing_web_tools(exc: ModuleNotFoundError) -> bool:

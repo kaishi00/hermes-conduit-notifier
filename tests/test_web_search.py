@@ -207,6 +207,9 @@ def test_the_search_is_a_tool_call_another_plugin_can_refuse(monkeypatch):
 
     def handle_function_call(name, args, **kwargs):
         seen.append((name, args))
+        # The plugin's own per-chat hooks step aside: the lookup is no chat's.
+        dispatch = sys.modules[api.core.DASHBOARD_PACKAGE + ".tool_dispatch"]
+        assert dispatch.inner() and kwargs == {}, kwargs
         if "secret" in args["query"]:
             return json.dumps({"error": "Blocked by search-policy: not on this host."})
         return hermes_reply([{"title": "T", "url": "https://e.com", "description": "d"}])
@@ -225,3 +228,19 @@ def test_the_search_is_a_tool_call_another_plugin_can_refuse(monkeypatch):
         api.gemini_qwen_live.run_web_search("secret plans", 2)
     assert err.value.status == 502 and "Hermes log" in str(err.value)
     assert seen == [("web_search", {"query": "weather", "limit": 2}), ("web_search", {"query": "secret plans", "limit": 2})]
+
+
+def test_a_hermes_without_the_dispatcher_says_it_has_no_web_search(monkeypatch):
+    import sys
+    import types
+
+    tools = types.ModuleType("tools")
+    web_tools = types.ModuleType("tools.web_tools")
+    web_tools.web_search_tool = lambda *a, **k: pytest.fail("never called directly")
+    tools.web_tools = web_tools
+    for name, module in (("tools", tools), ("tools.web_tools", web_tools), ("tools.calls", None),
+                         ("model_tools", None)):
+        monkeypatch.setitem(sys.modules, name, module)
+    with pytest.raises(api.core.TokenError) as err:
+        api.gemini_qwen_live.run_web_search("weather", 2)
+    assert err.value.status == 503 and "no web search tool" in str(err.value)

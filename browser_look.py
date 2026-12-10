@@ -34,6 +34,7 @@ except ImportError:  # this file loaded on its own, by path (tests, the upstream
     import importlib.util as _util
     import pathlib as _pathlib
 
+    # The inner-call flag is shared by every copy (tool_dispatch._shared_flag).
     _spec = _util.spec_from_file_location("conduit_push_tool_dispatch", _pathlib.Path(__file__).with_name("tool_dispatch.py"))
     tool_dispatch = _util.module_from_spec(_spec)
     _spec.loader.exec_module(tool_dispatch)

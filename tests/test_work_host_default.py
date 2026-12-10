@@ -80,6 +80,14 @@ def test_all_sets_every_bots_own_setting_too(host, capsys):
     assert work_store.Store(zhongli).policy() == "strict" and work_store.default_policy(host) == "strict"
 
 
+def test_on_keeps_a_host_default_thats_already_on(host):
+    assert _work("on", "--default", "--policy", "strict") == 0
+    assert _work("on", "--default") == 0
+    assert work_store.host_default_policy(host) == "strict", "on doesn't loosen strict to lookups"
+    assert _work("off", "--default") == 0 and _work("on", "--default") == 0
+    assert work_store.host_default_policy(host) == work_store.DEFAULT_POLICY
+
+
 def test_per_bot_options_are_refused_with_the_host_default(host, capsys):
     assert _work("on", "--default", "--max-running", "2") == 2
     assert "Nothing changed" in capsys.readouterr().out
