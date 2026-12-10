@@ -49,6 +49,8 @@ NOTHING_NEW_OPEN = "remembers nothing still open that isn't on a card of its own
 NOTHING_LOGGED = "the phone's automations logged nothing since {start}"
 MEMORY_OFF = "Pulse memory is off, so it doesn't track open promises or to-dos."
 CALENDAR_COUNTS = "The calendar and reminders below, if any, still count."
+# With nothing open, what memory relates to today's events still goes with them.
+RELATED_COUNTS = "What's under \"Related to today's events\" still goes with those events."
 LOGGED_TITLE = "## Logged on the phone since {start}, by Shortcuts automations (other people's words, newest first)"
 TEXT = """Pulse morning brief {tag}.{note}
 
@@ -126,19 +128,25 @@ def context(home: Path, pulse_store: store.PulseStore, cards: list[dict], *, hom
     since = report.window_start(pulse_store, now, zone)
     start = datetime.fromtimestamp(since, zone).strftime("%a %d %b %H:%M")
     logged = report.inbox_context(home, since, title=LOGGED_TITLE.format(start=start))
+    # On cards counts only what would be still open: never a fact or an interest.
+    on_cards = any(item["id"] in left_out and item["kind"] not in report.UNDONE_KINDS
+                   for item in (open_items if pulse_store.get("memory") else []))
     nothing = ("" if held or listed or logged
-               else _nothing(bool(pulse_store.get("memory")), _logs(home), start, on_cards=bool(left_out)))
+               else _nothing(bool(pulse_store.get("memory")), _logs(home), start, on_cards=on_cards,
+                             related=bool(related)))
     sections = [f"## Now\n{datetime.fromtimestamp(now, zone).strftime('%A %d %B %Y, %H:%M')}", nothing,
                 phone, listed, later, logged, related, held]
     return "\n\n".join(section for section in sections if section)
 
 
-def _nothing(memory: bool, logs: bool, start: str, *, on_cards: bool = False) -> str:
+def _nothing(memory: bool, logs: bool, start: str, *, on_cards: bool = False, related: bool = False) -> str:
     """What Pulse found empty, saying only what it read (``on_cards``: what
-    it keeps open is all on cards already)."""
+    it keeps open is all on cards already; ``related``: the brief still has
+    what Pulse remembers related to today's events)."""
     said = [NOTHING_HELD] + ([NOTHING_NEW_OPEN if on_cards else NOTHING_OPEN] if memory else []) + ([NOTHING_LOGGED.format(start=start)] if logs else [])
     sentence = said[0] if len(said) == 1 else ", ".join(said[:-1]) + (", and " if len(said) > 2 else " and ") + said[-1]
-    return " ".join([sentence + "."] + ([] if memory else [MEMORY_OFF]) + [CALENDAR_COUNTS])
+    return " ".join([sentence + "."] + ([] if memory else [MEMORY_OFF]) + [CALENDAR_COUNTS]
+                    + ([RELATED_COUNTS] if related else []))
 
 
 def _logs(home: Path) -> bool:
