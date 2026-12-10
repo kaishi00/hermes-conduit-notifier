@@ -1590,6 +1590,28 @@ def test_a_finished_turn_takes_the_result_and_wakes_the_bot_chat(on, hermes):
     assert transport is None
 
 
+# Background processes a bot's chats started (app issue 4125): the Work strip counts the live ones, attributed by the
+# chat that started them, and each workstream's row says how many of its own still run.
+
+def test_the_work_strip_counts_background_processes_by_the_chat_that_started_them(on, hermes):
+    start()
+    import json as _json
+    (on.home / "processes.json").write_text(_json.dumps([
+        {"session_id": "proc_1", "command": "npm run dev", "parent_session_id": "20261031_work_1"},
+        {"session_id": "proc_2", "command": "pytest -x", "parent_session_id": "20261031_work_1"},
+        {"session_id": "proc_3", "command": "tail -f log", "parent_session_id": "someone_elses_chat"},
+        {"session_id": "proc_4", "command": "orphan.sh"},
+    ]))
+    listed = work.app_list(on.home)
+    assert listed["work"][0]["processes"] == 2
+    # Another chat's process and one naming no chat count for none of the bot's.
+    assert listed["counts"]["background"] == 2
+    assert work.background_processes(on.home) == {"20261031_work_1": 2, "someone_elses_chat": 1}
+    (on.home / "processes.json").write_text("not json")
+    listed = work.app_list(on.home)
+    assert listed["work"][0]["processes"] == 0 and listed["counts"]["background"] == 0
+
+
 # A workstream that hands part of its work to delegate agents: Hermes runs them in the background and gives it
 # their results as a new turn, so its own turn ends while they work (app issue 2142).
 
@@ -5390,7 +5412,7 @@ def test_the_work_panel_lists_work_with_its_counts_and_actions(on, hermes):
     on.update("W2", status="ready", last_result="The NAS has 12% free.")
     listed = work.app_list(on.home)
     assert listed["policy"] == "strict" and listed["bot"] == "Furina"
-    assert listed["counts"] == {"working": 1, "needs_you": 0, "ready": 1, "waiting": 0, "questions": 0}
+    assert listed["counts"] == {"working": 1, "needs_you": 0, "ready": 1, "waiting": 0, "questions": 0, "background": 0}
     rows = {row["ref"]: row for row in listed["work"]}
     assert rows["W1"]["step"] == "terminal: command: dig login.example.com"
     assert rows["W1"]["checklist"][1] == {"step": "Time the DNS lookup", "state": "doing"}
