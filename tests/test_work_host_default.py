@@ -38,6 +38,7 @@ cli = _load("conduit_push.cli", ROOT / "cli.py")
 def host(tmp_path, monkeypatch):
     """A root home with two profiles; the CLI runs as the ``nahida`` profile."""
     monkeypatch.delattr(sys.modules["hermes_constants"], "get_default_hermes_root", raising=False)
+    monkeypatch.setattr(work_store, "_host_default_cache", {})
     for name in ("nahida", "zhongli"):
         (tmp_path / "profiles" / name).mkdir(parents=True)
     monkeypatch.setattr(sys.modules["hermes_constants"], "get_hermes_home", lambda: tmp_path / "profiles" / "nahida")
@@ -98,4 +99,35 @@ def test_a_value_this_version_doesnt_know_holds_bots_to_strict(host):
     (host / work_store.HOST_DEFAULTS_FILE).write_text('{"workstreams": "someday"}')
     assert work_store.default_policy(host / "profiles" / "nahida") == "strict"
     (host / work_store.HOST_DEFAULTS_FILE).write_text("not json")
+    work_store._host_default_cache.clear()
     assert work_store.default_policy(host) == work_store.DEFAULT_POLICY
+
+
+def test_the_host_default_is_read_once_in_a_while_not_on_every_tool_call(host, monkeypatch):
+    """A bot with no registry asks for it on each tool call (#1437's review)."""
+    reads = []
+    real = pathlib.Path.read_text
+    monkeypatch.setattr(pathlib.Path, "read_text", lambda self, *a, **k: (
+        reads.append(self.name) if self.name == work_store.HOST_DEFAULTS_FILE else None) or real(self, *a, **k))
+    for _ in range(5):
+        assert work_store.default_policy(host / "profiles" / "nahida") == work_store.DEFAULT_POLICY
+    assert reads == [work_store.HOST_DEFAULTS_FILE], "a missing file is remembered too"
+    work_store.set_host_default_policy(host, "off")
+    assert work_store.default_policy(host / "profiles" / "zhongli") == "off", "this process's change shows at once"
+
+
+def test_another_processs_change_shows_once_the_read_is_two_seconds_old(host, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(work_store.time, "monotonic", lambda: clock[0])
+    nahida = host / "profiles" / "nahida"
+    assert work_store.default_policy(nahida) == work_store.DEFAULT_POLICY  # no file yet, remembered
+    (host / work_store.HOST_DEFAULTS_FILE).write_text('{"workstreams": "off"}')  # another process
+    clock[0] += 1.9
+    assert work_store.default_policy(nahida) == work_store.DEFAULT_POLICY, "still the read it kept"
+    clock[0] += 0.2
+    assert work_store.default_policy(nahida) == "off", "a file made later shows once that read expires"
+    (host / work_store.HOST_DEFAULTS_FILE).write_text('{"workstreams": "open"}')
+    clock[0] += 1.0
+    assert work_store.default_policy(nahida) == "off"
+    clock[0] += 1.5
+    assert work_store.default_policy(nahida) == "open"
