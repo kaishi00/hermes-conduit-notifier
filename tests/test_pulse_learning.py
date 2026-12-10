@@ -52,6 +52,79 @@ def test_a_delivered_follow_up_becomes_a_card_linked_to_its_chat(live):
         live.store.add_card({"kind": "followup", "level": "push", "created_at": 1, "rating) VALUES(1); --": 1})
 
 
+def open_card_about(live, item_id, *, created_at, look=None, band="today"):
+    [made] = live.store.add_cards([{"kind": store.NOTICED, "item_id": item_id, "level": "screen", "topic": "promise",
+                                    "title": "x", "news": "The deploy is due today.", "why": "Due today.",
+                                    "created_at": created_at, "subject": f"item:{item_id}", "band": band,
+                                    "look": pulse.pulse_picks.dumps(look)}])
+    return made
+
+
+def test_a_follow_up_takes_the_open_card_about_its_item(live):
+    """Issue 4310: a remembered item's report card stayed open beside the
+    follow-up's card for it, the same thing under today and overdue. One
+    open card per thing: the follow-up's news goes on that card, at the top
+    as new, its heading kept."""
+    item_id = promise(live)
+    made = time.time() - 86400
+    noticed = open_card_about(live, item_id, created_at=made)
+    control.see(live.store, [noticed])
+    check_now(live, llm_saying(decision="tell", news="The deploy finished and everything is green.",
+                               why="the chat shows it finished"), now=time.time() + followup.FIRST_CHECK_S + 1)
+    delivered(live)
+    [card] = live.store.cards()
+    assert card["id"] == noticed and card["kind"] == store.NOTICED and card["topic"] == "promise"
+    assert card["news"] == "The deploy finished and everything is green." and card["why"] != "Due today."
+    assert card["level"] == "push" and card["seen_at"] is None and card["created_at"] > made
+    assert card["updated_at"] is not None and card["band"] != "today"
+    feed = control.feed(live.store)
+    assert [entry["id"] for entry in feed["cards"]] == [noticed] and feed["unseen"] == 1
+    assert live.store.item(item_id)["status"] == "done"  # the promise closes as it did with a card of its own
+
+
+def test_a_card_resting_or_held_comes_back_with_its_follow_up(live):
+    item_id = promise(live)
+    now = time.time()
+    resting = open_card_about(live, item_id, created_at=now - 86400)
+    live.store.dismiss_card(resting, True, now - 60, rest_until=now + 86400)
+    found = live.store.card(resting)
+    assert found["dismissed_at"] is not None
+    card_id = learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="screen",
+                                news="Still waiting on the deploy.", why="", chat_title="Deploy", now=now)
+    back = live.store.card(card_id)
+    assert card_id == resting and back["dismissed_at"] is None and back["rest_until"] is None
+    assert back["created_at"] == now and back["news"] == "Still waiting on the deploy."
+    # Told again (a crash between the card and the promise's close): the same card.
+    assert learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="screen",
+                             news="Still waiting on the deploy.", why="", chat_title="Deploy", now=now) == resting
+    assert len(live.store.cards()) == 1
+
+
+def test_a_follow_up_held_for_the_brief_leaves_its_open_card_where_it_is(live):
+    item_id = promise(live)
+    now = time.time()
+    countdown = {"line": "The deploy is due today", "shape": "due", "facts": {"due": "2026-12-10"},
+                 "subject": f"#{item_id}", "actions": [], "incident": {"card": "new"}}
+    noticed = open_card_about(live, item_id, created_at=now - 3600, look=countdown)
+    card_id = learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="brief",
+                                news="Did the deploy go out?", why="", chat_title="Deploy", now=now)
+    card = live.store.card(card_id)
+    assert card_id == noticed and card["level"] == "screen" and card["created_at"] == now - 3600
+    assert card["news"] == "Did the deploy go out?" and card["updated_at"] == now
+    assert card["look"] == ""  # no pick behind the follow-up's words: they draw plain
+    assert live.store.held_cards(10) == []
+
+
+def test_a_card_put_away_for_good_doesnt_take_the_follow_up(live):
+    item_id = promise(live)
+    now = time.time()
+    away = open_card_about(live, item_id, created_at=now - 86400)
+    live.store.dismiss_card(away, True, now - 60)
+    card_id = learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="screen",
+                                news="Still waiting on the deploy.", why="", chat_title="Deploy", now=now)
+    assert card_id != away and live.store.card(card_id)["kind"] == "followup"
+
+
 def test_thumbs_teach_without_setting_a_level(live):
     """Thumbs are signals (pulse_prefs), not steps on the ladder: two down
     on a chat's follow-ups leave the level the user set, but that chat's

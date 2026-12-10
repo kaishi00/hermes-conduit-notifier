@@ -95,7 +95,9 @@ DONE_TITLE = "## Done since the last report"
 ENDED_TITLE = "## Events that ended since the last report"
 MAX_DONE = 10
 MAX_ENDED = 10
-UNDONE_KINDS = ("fact", "interest")  # Done on one puts it away (done_items)
+# Nothing to do about these: Done on one puts it away (done_items), and the
+# morning brief leaves them out of what's still open (notifier issue 1447).
+UNDONE_KINDS = ("fact", "interest")
 DONE_BUDGET = 1_500
 # What the chat each was done in said after the line that showed it done, its
 # newest lines (notifier issue 532): memory has read that chat, so it's out of
@@ -847,20 +849,21 @@ RATED = "rated"
 PUT_AWAY = "put away"
 
 
-def remembered_items(pulse_store: store.PulseStore, now: float,
-                     leave_out: Collection[int] = ()) -> tuple[list[dict], list[tuple[dict, str]]]:
+def remembered_items(pulse_store: store.PulseStore, now: float, leave_out: Collection[int] = (), *,
+                     skip_kinds: Collection[str] = ()) -> tuple[list[dict], list[tuple[dict, str]]]:
     """Pulse memory's open items, dated ones soonest first, then by kind
     and how recently they came up, none of ``leave_out`` (the brief's, on
-    cards already); and the ones resting, with why: rated "no" (RATED), or
-    swiped away with Not now and resting still (PUT_AWAY), until the user
-    brings one up again."""
+    cards already) or of ``skip_kinds`` (the brief's UNDONE_KINDS); and the
+    ones resting, with why: rated "no" (RATED), or swiped away with Not now
+    and resting still (PUT_AWAY), until the user brings one up again."""
     rated = rated_not_useful(pulse_store)
     # Swiped away lately: it rests a while, like a "no" that wears off.
     put_away = pulse_store.resting_items(now, DISMISS_REST_S)
     items, resting, leave_out = [], [], set(leave_out)
     # Not what memory's next run expires either.
     for item in pulse_store.open_items(limit=MAX_REPORT_ITEMS * 3 + len(rated) + len(put_away) + len(leave_out),
-                                       soonest=True, stale_before=now - pulse_memory.EXPIRE_S):
+                                       soonest=True, stale_before=now - pulse_memory.EXPIRE_S,
+                                       skip_kinds=tuple(skip_kinds)):
         why = (RATED if item["mentioned_at"] <= rated.get(item["id"], -1.0)
                else PUT_AWAY if item["mentioned_at"] <= put_away.get(item["id"], -1.0) else "")
         if why:

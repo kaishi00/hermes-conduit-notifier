@@ -13,6 +13,13 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.249.7 (2026-12-10)
+
+### Fixes
+
+- A reminder for something Pulse already had a card about no longer adds a second card beside it, the same thing under Today and Overdue. The reminder now goes on that card, at the top as new.
+- The morning brief's Still open no longer lists things Pulse remembers about you, or things you're interested in, as if they were unfinished. Only promises, things you said you'd do, watches and plans are listed there.
+
 ## 0.249.6 (2026-12-10)
 
 ### Fixes

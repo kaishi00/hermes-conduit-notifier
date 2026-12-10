@@ -146,3 +146,44 @@ def test_a_remembered_item_whose_refless_card_is_open_stays_out_by_its_words(liv
                            "news": "Get the RAPIDS ID card on Tuesday 20 October.", "created_at": now - 86400}])
     text = brief(live, now)
     assert "RAPIDS" not in text and "renew their passport" in text
+
+
+def remembered(live, kind, text, words, said_at):
+    message_id = live.db.message("user", words, sid="chat-x", at=said_at)
+    mark = live.store.watermark("", "chat-x")
+    [item_id] = live.store.advance("", "chat-x", message_id=message_id, at=said_at,
+                                   after_id=mark["message_id"] if mark else 0, items=[{
+        "kind": kind, "text": text, "evidence": words, "explicit": 1, "due": "", "due_at": None,
+        "message_id": message_id, "mentioned_at": said_at}])
+    return item_id
+
+
+def test_facts_and_interests_stay_out_of_whats_still_open(live, monkeypatch):
+    """Notifier issue 1447: 32 of 37 open items were facts and interests, and
+    the brief listed them as still open, with nothing to do and no way to
+    clear them. Only what the user can act on is still open."""
+    live.store.set("memory", True)
+    now = time.time()
+    remembered(live, "fact", "The user runs Thunder in Docker.", "my docker Thunder", now - 3 * 3600)
+    remembered(live, "interest", "The user is weighing agent-browser.", "looking at agent-browser", now - 2 * 3600)
+    remembered(live, "intention", "The user means to wire up the Obsidian vault.", "I want my Obsidian vault in",
+               now - 3600)
+    passport = commitment(live, said_at=now - 600)
+    text = brief(live, now)
+    assert "Obsidian" in text and "renew their passport" in text
+    assert "Thunder" not in text and "agent-browser" not in text
+    # The report still reads every kind, and the facts the brief leaves out there still help with today's events.
+    listed = pulse.report.remembered_items(live.store, now)[0]
+    assert {item["kind"] for item in listed} == {"fact", "interest", "intention", "commitment"}
+    monkeypatch.setattr(pulse.places, "today_events", lambda *a: [{"title": "Thunder in Docker upgrade", "start": ""}])
+    text = brief(live, now)
+    assert pulse.places.RELATED_TITLE in text and "Thunder" in text
+    assert passport
+
+
+def test_with_only_facts_open_the_brief_says_nothing_is_still_open(live):
+    live.store.set("memory", True)
+    now = time.time()
+    remembered(live, "fact", "The user runs Thunder in Docker.", "my docker Thunder", now - 3600)
+    text = brief(live, now)
+    assert "Thunder" not in text and pulse.brief.NOTHING_OPEN in text
