@@ -1860,7 +1860,9 @@ and every bot's own setting too:
   line for a day (up to six), under every coordination setting; finished
   work with news that open work left no room for is listed once with its
   result first, then heard from, and a seventh is listed on the next turn
-  rather than waiting behind rows already heard. The note
+  rather than waiting behind rows already heard. Work never heard from keeps
+  its place after the day passes (a quiet day only delays it, oldest first,
+  up to 30 days). The note
   says to send the next step of a job to the workstream that did the earlier
   part, finished or idle, since it keeps the job's context. `work_start`
   holds a new task against that before it starts anything: a title that is
@@ -3618,7 +3620,7 @@ with a `reason` (one spoken sentence, up to 200 characters) and
   the run what to reply (`[SILENT]` while there's nothing to send). A
   recurring watch's call refused because Call when I ask is off is told once
   and leaves the incident open, so a run after it's turned back on rings if
-  it's still happening (0.249.5). Hermes
+  it's still happening (0.249.6). Hermes
   defers plugin tools behind `tool_search`, so a run reaches the report
   through `tool_call` when it isn't listed, and the run prompt shows that
   call whole, both arguments filled in, with the report before the reply
