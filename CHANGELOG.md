@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.248.1 (2026-12-10)
+
+### Fixes
+
+- A workstream's background processes started before its chat was compacted were left out of its count, and the Resolved list's Work strip showed none.
+
 ## 0.248.0 (2026-12-10)
 
 ### New and improved
