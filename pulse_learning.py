@@ -227,8 +227,9 @@ def add_card(pulse_store: store.PulseStore, *, kind: str, item: dict, level_name
     app to draw; its subject is the item.
 
     One open card per thing (pulse_picks.resolve's rule, issue 4310): an
-    open card about the item already, a report's or an earlier follow-up's,
-    takes the news instead of a second card beside it (``retold``)."""
+    open card about the item already (by its subject, or by its id on a card
+    with none), a report's or an earlier follow-up's, takes the news instead
+    of a second card beside it (``retold``)."""
     existing = pulse_store.card_for(kind, item["id"], news)
     if existing is not None:
         return existing
@@ -239,7 +240,7 @@ def add_card(pulse_store: store.PulseStore, *, kind: str, item: dict, level_name
         "chat_id": item["chat_id"], "chat_title": _clip(chat_title, 120), "message_id": item["message_id"],
         "created_at": now, "learned": factor_json(learned), "place": place, "band": band,
         "looked": looked_json(looked), "look": picks.dumps(pick), "subject": subject}
-    for card in pulse_store.open_cards_with([subject], 0.0):
+    for card in pulse_store.open_item_cards(item["id"], subject):
         if pulse_store.retell_card(int(card["id"]), retold(card, row, pick), now, out=level_name in OUT_LEVELS):
             return int(card["id"])
     return pulse_store.add_card(row)
@@ -257,7 +258,11 @@ def retold(card: dict, row: dict[str, Any], pick: Optional[dict]) -> dict[str, A
     it also takes the follow-up's level and stands on its own, out of any
     brief that brought it, as the follow-up's card would have."""
     change = {key: row[key] for key in ("news", "why", "learned", "place", "band", "looked")}
-    change.update(picks.updated_card(card, pick) if pick is not None else {"look": ""})
+    change.update(picks.updated_card(card, pick, row["subject"]) if pick is not None else {"look": ""})
+    if not card.get("subject"):
+        # One with no subject yet (from before picks, or a report line with
+        # no pick) takes the item's, so a later pick about it is held for it.
+        change["subject"] = row["subject"]
     # A pick's words are its news; the follow-up's own (a week-old ask's included) say it best.
     change["news"] = row["news"]
     if row["level"] in OUT_LEVELS:

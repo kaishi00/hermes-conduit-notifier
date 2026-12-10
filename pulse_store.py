@@ -2730,6 +2730,21 @@ class PulseStore:
                 (NOTICED, *subjects, since)).fetchall()
         return [dict(row) for row in rows]
 
+    def open_item_cards(self, item_id: int, subject: str) -> list[dict]:
+        """The open cards (follow-ups and report items) about an item: by its
+        ``subject``, or by its id on a card with no subject (one from before
+        picks, or a report line with no pick), newest first."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM cards WHERE kind IN ('followup', ?) "
+                "AND (subject=? OR (item_id=? AND coalesce(subject, '')='')) "
+                "AND id NOT IN (SELECT card_id FROM card_done) "
+                "AND (dismissed_at IS NULL OR rest_until IS NOT NULL) "
+                "AND NOT (coalesce(rating, '')='down' AND coalesce(reason, '')!='wrong_time') "
+                "ORDER BY max(coalesce(updated_at, 0), created_at) DESC, id DESC",
+                (NOTICED, subject, item_id)).fetchall()
+        return [dict(row) for row in rows]
+
     def bump_counts(self, key: str, day: str, names: Sequence[str], keep_days: int = 14) -> None:
         """Adds one to each of ``names`` under ``day`` in the setting ``key``
         ({day: {name: n}}), in one write, keeping the newest ``keep_days`` days."""

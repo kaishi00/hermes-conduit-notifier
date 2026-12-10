@@ -115,6 +115,18 @@ def test_a_follow_up_held_for_the_brief_leaves_its_open_card_where_it_is(live):
     assert live.store.held_cards(10) == []
 
 
+def test_a_card_with_no_subject_takes_the_follow_up_by_its_item(live):
+    # A report line with no pick, or a card from before picks, has no subject.
+    item_id = promise(live)
+    now = time.time()
+    [plain] = live.store.add_cards([{"kind": store.NOTICED, "item_id": item_id, "level": "screen", "title": "x",
+                                     "news": "The deploy is due today.", "created_at": now - 3600}])
+    card_id = learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="screen",
+                                news="Still waiting on the deploy.", why="", chat_title="Deploy", now=now)
+    assert card_id == plain and len(live.store.cards()) == 1
+    assert live.store.card(plain)["subject"] == f"item:{item_id}"  # so a later pick is held for it
+
+
 def test_a_card_put_away_for_good_doesnt_take_the_follow_up(live):
     item_id = promise(live)
     now = time.time()
