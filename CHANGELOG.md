@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.249.2 (2026-12-10)
+
+### Fixes
+
+- A host workstreams default that couldn't be read once was remembered as no default for a couple of seconds. It's now read again on the next call.
+
 ## 0.249.1 (2026-12-10)
 
 ### Fixes
