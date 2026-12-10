@@ -111,7 +111,9 @@ def context(home: Path, pulse_store: store.PulseStore, cards: list[dict], *, hom
         # Every open item, so none past the report's first ones slips into "Related to today's events".
         open_items = [item for item, _ in places.memories(pulse_store, now).items]
         left_out = sorted(candidates.on_cards(pulse_store, now, zone, items=open_items))
-        listed, shown = report.remembered_lines(report.remembered_items(pulse_store, now, left_out)[0], zone)
+        # Only what the user can act on is still open: never a fact or an interest (notifier issue 1447).
+        listed, shown = report.remembered_lines(
+            report.remembered_items(pulse_store, now, left_out, skip_kinds=report.UNDONE_KINDS)[0], zone)
         later = report.later_lines(home, shown, home_chat_id=home_chat_id, zone=zone) if shown else ""
         related = places.today_related(pulse_store, home, zone, now, leave_out=left_out)
 

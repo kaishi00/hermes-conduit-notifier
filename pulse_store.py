@@ -1342,11 +1342,15 @@ class PulseStore:
         return failures
 
     def open_items(self, kind: str = "", limit: int = -1, *, profile: Optional[str] = None,
-                   soonest: bool = False, stale_before: Optional[float] = None) -> list[dict]:
+                   soonest: bool = False, stale_before: Optional[float] = None,
+                   skip_kinds: Sequence[str] = ()) -> list[dict]:
         """Open items, most recently mentioned first, or with ``soonest``
         dated ones soonest due first and then the rest. With ``stale_before``,
-        not the ones ``expire_items(due_before=stale_before)`` would close."""
+        not the ones ``expire_items(due_before=stale_before)`` would close;
+        none of ``skip_kinds``."""
         where, params = "", []
+        if skip_kinds:
+            where, params = where + f"AND kind NOT IN ({','.join('?' * len(skip_kinds))}) ", params + list(skip_kinds)
         if stale_before is not None:
             where, params = where + "AND NOT (due_at IS NOT NULL AND due_at < ? AND mentioned_at < ?) ", \
                 params + [stale_before, stale_before]
@@ -2008,6 +2012,33 @@ class PulseStore:
             row = conn.execute("SELECT id FROM cards WHERE kind=? AND item_id=? AND news=?",
                                (kind, item_id, news)).fetchone()
         return int(row["id"]) if row else None
+
+    def retell_card(self, card_id: int, change: dict[str, Any], now: float, *, out: bool) -> bool:
+        """Rewrites an open card with a follow-up's news (``change``: card
+        columns, pulse_learning.retold), unseen and updated now. ``out``:
+        the follow-up reached the user now (a push or the screen), so the card
+        comes to the top as new, out of a Not now's rest or a wait for a
+        moment, as its own card would have. A came-back mark
+        (pulse_followup.come_back) goes: the card says the follow-up now.
+        Whether it was still open."""
+        _check_columns(change, CARD_COLUMNS)
+        fields = {key: value for key, value in change.items() if key != "created_at"}
+        if out:
+            fields.update(created_at=now, moment="")
+        with _lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                if not _card_open(conn, card_id):
+                    conn.execute("ROLLBACK")
+                    return False
+                rest = ", dismissed_at=NULL, rest_until=NULL" if out else ""
+                conn.execute(f"UPDATE cards SET {', '.join(f'{k}=?' for k in fields)}, updated_at=?, seen_at=NULL, "
+                             f"back='', back_acted_at=NULL{rest} WHERE id=?", (*fields.values(), now, card_id))
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+        return True
 
     def card_for_message(self, kind: str, chat_id: str, message_id: int) -> Optional[int]:
         with self._connect() as conn:
@@ -2699,6 +2730,21 @@ class PulseStore:
                 "AND NOT (coalesce(rating, '')='down' AND coalesce(reason, '')!='wrong_time') "
                 "ORDER BY max(coalesce(updated_at, 0), created_at) DESC, id DESC",
                 (NOTICED, *subjects, since)).fetchall()
+        return [dict(row) for row in rows]
+
+    def open_cards_for_item(self, item_id: int, subject: str) -> list[dict]:
+        """The open cards (follow-ups and report items) about an item: by its
+        ``subject``, or by its id on a card with no subject (one from before
+        picks, or a report line with no pick), newest first."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM cards WHERE kind IN ('followup', ?) "
+                "AND (subject=? OR (item_id=? AND coalesce(subject, '')='')) "
+                "AND id NOT IN (SELECT card_id FROM card_done) "
+                "AND (dismissed_at IS NULL OR rest_until IS NOT NULL) "
+                "AND NOT (coalesce(rating, '')='down' AND coalesce(reason, '')!='wrong_time') "
+                "ORDER BY max(coalesce(updated_at, 0), created_at) DESC, id DESC",
+                (NOTICED, subject, item_id)).fetchall()
         return [dict(row) for row in rows]
 
     def bump_counts(self, key: str, day: str, names: Sequence[str], keep_days: int = 14) -> None:

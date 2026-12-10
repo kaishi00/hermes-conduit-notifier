@@ -5166,11 +5166,20 @@ for as long as it's open. From plugin 0.120.2:
   remembered item comes back as before.
 - **Put away for good or rated not useful**, a reminder or calendar entry
   stays away while it's open.
+- **A follow-up** (0.249.7+) about a remembered item whose card is still
+  open goes on that card: its words, look and Why? brought up to date,
+  its heading kept. Told by a push or on the screen, the card comes to
+  the top as new, back from Not now or a wait for a place if it was
+  resting; held for the morning brief, it stays where it is. Before, the
+  follow-up's card stood beside the report's, the same commitment under
+  today and overdue.
 - **The morning brief** (0.122.1+) follows the same rules: it leaves out
   of what it reads the remembered items, reminders and calendar entries
   an open card already says, and those put away for good, so it doesn't
   sum up again what's on the Pulse screen. On the day one is due it may
-  come in the brief once.
+  come in the brief once. From 0.249.7 its Still open never lists a
+  remembered fact or interest, which have nothing to do; they still help
+  with today's events.
 
 How Pulse knows what a card is about:
 
