@@ -5992,9 +5992,9 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
     # Bot Chat's and its open workstreams'. A Bot Chat that never started a
     # workstream can run one too.
     background = background_processes(home)
-    if out["bot_chat"]:
-        out["counts"]["background"] = chat_processes(home, [out["bot_chat"]], background)[out["bot_chat"]]
     if not work_store.exists(home):
+        if out["bot_chat"] and background:
+            out["counts"]["background"] = chat_processes(home, [out["bot_chat"]], background)[out["bot_chat"]]
         return out
     store = work_store.Store(home)
     if mode != "off" and copy_for(home) is sys.modules[__name__]:
