@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.249.1 (2026-12-10)
+
+### Fixes
+
+- A bot with no Work settings of its own read the host's workstreams default from disk on every tool call. It's now read every couple of seconds at most.
+
 ## 0.249.0 (2026-12-10)
 
 ### Security
