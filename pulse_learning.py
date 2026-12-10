@@ -240,7 +240,7 @@ def add_card(pulse_store: store.PulseStore, *, kind: str, item: dict, level_name
         "chat_id": item["chat_id"], "chat_title": _clip(chat_title, 120), "message_id": item["message_id"],
         "created_at": now, "learned": factor_json(learned), "place": place, "band": band,
         "looked": looked_json(looked), "look": picks.dumps(pick), "subject": subject}
-    for card in pulse_store.open_item_cards(item["id"], subject):
+    for card in pulse_store.open_cards_for_item(item["id"], subject):
         if pulse_store.retell_card(int(card["id"]), retold(card, row, pick), now, out=level_name in OUT_LEVELS):
             return int(card["id"])
     return pulse_store.add_card(row)

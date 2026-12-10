@@ -87,6 +87,8 @@ def test_a_card_resting_or_held_comes_back_with_its_follow_up(live):
     now = time.time()
     resting = open_card_about(live, item_id, created_at=now - 86400)
     live.store.dismiss_card(resting, True, now - 60, rest_until=now + 86400)
+    with sqlite3.connect(live.store.path) as conn:  # back after a Do it that stalled, then put off
+        conn.execute("UPDATE cards SET back='unsent', back_acted_at=? WHERE id=?", (now - 7200, resting))
     found = live.store.card(resting)
     assert found["dismissed_at"] is not None
     card_id = learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="screen",
@@ -94,6 +96,7 @@ def test_a_card_resting_or_held_comes_back_with_its_follow_up(live):
     back = live.store.card(card_id)
     assert card_id == resting and back["dismissed_at"] is None and back["rest_until"] is None
     assert back["created_at"] == now and back["news"] == "Still waiting on the deploy."
+    assert back["back"] == "" and back["back_acted_at"] is None
     # Told again (a crash between the card and the promise's close): the same card.
     assert learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="screen",
                              news="Still waiting on the deploy.", why="", chat_title="Deploy", now=now) == resting

@@ -2018,7 +2018,9 @@ class PulseStore:
         columns, pulse_learning.retold), unseen and updated now. ``out``:
         the follow-up reached the user now (a push or the screen), so the card
         comes to the top as new, out of a Not now's rest or a wait for a
-        moment, as its own card would have. Whether it was still open."""
+        moment, as its own card would have. A came-back mark
+        (pulse_followup.come_back) goes: the card says the follow-up now.
+        Whether it was still open."""
         _check_columns(change, CARD_COLUMNS)
         fields = {key: value for key, value in change.items() if key != "created_at"}
         if out:
@@ -2030,8 +2032,8 @@ class PulseStore:
                     conn.execute("ROLLBACK")
                     return False
                 rest = ", dismissed_at=NULL, rest_until=NULL" if out else ""
-                conn.execute(f"UPDATE cards SET {', '.join(f'{k}=?' for k in fields)}, updated_at=?, seen_at=NULL"
-                             f"{rest} WHERE id=?", (*fields.values(), now, card_id))
+                conn.execute(f"UPDATE cards SET {', '.join(f'{k}=?' for k in fields)}, updated_at=?, seen_at=NULL, "
+                             f"back='', back_acted_at=NULL{rest} WHERE id=?", (*fields.values(), now, card_id))
                 conn.execute("COMMIT")
             except BaseException:
                 conn.execute("ROLLBACK")
@@ -2730,7 +2732,7 @@ class PulseStore:
                 (NOTICED, *subjects, since)).fetchall()
         return [dict(row) for row in rows]
 
-    def open_item_cards(self, item_id: int, subject: str) -> list[dict]:
+    def open_cards_for_item(self, item_id: int, subject: str) -> list[dict]:
         """The open cards (follow-ups and report items) about an item: by its
         ``subject``, or by its id on a card with no subject (one from before
         picks, or a report line with no pick), newest first."""
