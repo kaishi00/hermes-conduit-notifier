@@ -194,7 +194,7 @@ def _clean_device_body(body: Any) -> Dict[str, Any]:
     max_jobs = body.get("max_jobs")
     if isinstance(max_jobs, int) and max_jobs > 0:
         cleaned["max_jobs"] = max_jobs
-    for key in ("job_options", "job_profiles"):
+    for key in ("job_options", "job_profiles", "agent"):
         value = body.get(key)
         if isinstance(value, (dict, list)) and value:
             cleaned[key] = value

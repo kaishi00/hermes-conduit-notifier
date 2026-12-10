@@ -280,7 +280,7 @@ def test_the_watch_runs_its_local_live_session_through_the_bridge(call):
                            "output_rate": 24000, "session_id": "stored1", "resumed": False}
         assert call.speech.connects == [("ws://10.0.0.5:8765/v1/realtime", {"Authorization": "Bearer tok"})]
         [created] = [params for method, params in call.hermes.calls if method == "session.create"]
-        assert created["title"] == "Watch call" and created["source"] == "desktop"
+        assert str(created["title"]).startswith("Watch call · ") and created["source"] == "desktop"
         upstream = call.speech.sockets[0]
 
         # The Watch's own session.update goes to the server unchanged, its

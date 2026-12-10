@@ -1345,6 +1345,9 @@ def open_watch_grant(body: Any, *, profile: Optional[str], ticket_home: Optional
         "watch_key": watch_key,
         "expires_at": gemini_qwen_live._timestamp(expires_at),
         "tools": list(tools),
+        # The agent the iPhone would send as conduit.agent, so a Watch call
+        # runs the front model exactly as the iPhone's does.
+        **({"agent": body["agent"]} if isinstance(body.get("agent"), dict) and body["agent"] else {}),
         "max_calls": max_calls,
         # Only present when the caller named it: a device carries the phone's
         # setting, since no iPhone is there to set voiceApprovals client-side.

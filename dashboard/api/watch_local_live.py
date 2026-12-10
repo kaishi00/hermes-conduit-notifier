@@ -16,9 +16,10 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import core, grok_live, hermes_calls, local_live, local_live_read_back, speech_server, watch_audio, watch_jobs, watch_tools
+from . import core, grok_live, hermes_calls, local_live, local_live_agent, local_live_own_model, local_live_read_back, speech_server, watch_audio, watch_jobs, watch_tools
 
 logger = core.logger
 
@@ -61,6 +62,20 @@ LOCAL_LIVE_WATCH_RATE = 24_000
 # that ask goes to the Watch, never to Hermes.
 LOCAL_LIVE_MARKER_PREFIX = "conduit-ready-"
 LOCAL_LIVE_WATCH_TITLE = "Watch call"
+
+
+def _watch_call_title(profile: Optional[str] = "") -> str:
+    """A name that tells one call from the next: the fixed "Watch call"
+    makes every call identical, so the UI disambiguates them by appending
+    the session id (\"Watch call - 3f9a2c\")."""
+    parts = [LOCAL_LIVE_WATCH_TITLE]
+    named = str(profile or "").strip()
+    if named and named.lower() != "default":
+        parts.append(named)
+    parts.append(datetime.now().strftime("%H:%M"))
+    return " · ".join(parts)
+
+
 LOCAL_LIVE_WATCH_CHAT_TIMEOUT_S = 25.0
 # Chats one grant may open: a call, and calls after it on the same grant.
 LOCAL_LIVE_WATCH_CHATS_PER_GRANT = 8
@@ -464,7 +479,7 @@ class _WatchCallChat:
             return None
 
     def open(self) -> None:
-        params: Dict[str, Any] = {"cols": 96, "source": "desktop", "title": LOCAL_LIVE_WATCH_TITLE}
+        params: Dict[str, Any] = {"cols": 96, "source": "desktop", "title": _watch_call_title(self.profile)}
         if self.profile:
             params["profile"] = self.profile
         created = self.rpc("session.create", params)
@@ -924,6 +939,9 @@ class _LocalLiveWatchCall:
         self.turns: Dict[str, Tuple[local_live._LocalLiveTurn, asyncio.AbstractEventLoop, bool]] = {}
         self.numbers = itertools.count(1)
         self.closed = False
+        # The call's agent, from the grant (conduit.agent on the iPhone):
+        # nil until set, and the own model answers only once it is.
+        self.agent: Optional[local_live_agent._LocalLiveAgent] = None
         # As _LocalLiveCall's: turns never overlap. Used on the loop the
         # turns start on: the dashboard's for the model address, the
         # bridge's for a read-back server (which never calls the model
@@ -1039,7 +1057,7 @@ class _LocalLiveWatchSession(watch_audio._WatchAudioSession):
         # asked, and Hermes waits for an answer (a timeout above 0).
         self.cards = False
         # The call's turns, should its server only read text back.
-        self.read_back: Optional[local_live_read_back._LocalLiveReadBack] = None
+        self.read_back: Optional[Any] = None
         # Why read-back ended the call: a refusal, so the Watch doesn't redial.
         self.read_back_failure: Optional[watch_audio.WatchAudioFailure] = None
 
@@ -1099,12 +1117,23 @@ class _LocalLiveWatchSession(watch_audio._WatchAudioSession):
             # where its approvals go.
             chat.listener = runner.observe
             call = self.call = _LocalLiveWatchCall(self, local_live._local_live_profile_key(profile))
+            # The grant carries the agent the iPhone would have sent as
+            # conduit.agent: with it, this call answers in agent mode like
+            # the iPhone's. Without it, Hermes answers its own turns.
+            agent = self.request.get("agent")
+            if isinstance(agent, dict) and agent:
+                call.agent = local_live_agent._LocalLiveAgent.configured(agent)
             if not local_live._local_live_register(call, self._rejoins):
                 raise watch_audio.WatchAudioFailure("busy", "A Local Live call is already running on this Hermes profile")
             pacer = self.pacer = watch_audio._WatchAudioPacer(self.send, LOCAL_LIVE_WATCH_RATE)
             read_back = self.read_back = local_live_read_back._LocalLiveReadBack(call, self._to_watch_event, self._fail,
                                                                                     drive=drive)
             read_back.attach(upstream.send)
+            # Same as the iPhone: a server whose own model answers runs the
+            # front model, and the read-back stays for a turn it isn't.
+            if getattr(drive, "answers", False):
+                self.read_back = local_live_own_model._LocalLiveOwnModel(
+                    call, self._to_watch_event, read_back, drive)
             # Set first: the Watch answers "started" with its session.update.
             self.upstream = upstream
             await self.bridge.control(self.stream, {
