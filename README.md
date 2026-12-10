@@ -993,7 +993,10 @@ the call on the GA endpoint instead, with the history alone: a GA session
 replaces the request's instructions with its own, so the answer says
 `events: "ga"` and `briefing_applied: false`, and Conduit speaks the GA events
 and sends the briefing as `session.instructions.append` once the call starts
-(Conduit issue 2236). Status only checks that a
+(Conduit issue 2236). A bare HTTP 404 from the old endpoint, with no such
+sentence, tries the GA endpoint too (0.248.2, notifier issue 1426); when that
+one turns the account away as well, the error says ChatGPT didn't offer
+GPT-Live to the account and names both statuses. Status only checks that a
 sign-in exists; the account's voice entitlement is checked when a call starts.
 A sign-in, quota or connection failure is an error: **it never falls back to
 API billing**. Sessions are capped at 10 per minute per profile.
