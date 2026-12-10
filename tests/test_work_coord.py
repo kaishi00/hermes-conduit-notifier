@@ -1358,3 +1358,28 @@ def test_more_finishers_than_heard_slots_on_a_full_board_are_each_listed_within_
         note = work.digest(BOT_CHAT)
         told |= {f"Result number {n}." for n in range(len(finishers)) if f"Result number {n}." in note}
     assert len(told) == len(finishers)
+
+
+def test_surplus_finishers_still_reach_the_note_after_a_quiet_day(on, hermes, monkeypatch):
+    # Notifier #1360: the surplus past the heard slots expired unheard when the next turn came a day later.
+    on.set_coordination("off")
+    start()
+    fillers = []
+    for n in range(work.DIGEST_ITEMS):
+        ref = on.add("workstream", title=f"Task {n}", goal=f"Do the separate thing number {n}.",
+                     coordinator=BOT_CHAT).ref
+        on.update(ref, status="ready")
+        fillers.append(ref)
+    on.mark_seen(fillers)
+    count = work.DIGEST_HEARD_ITEMS + 2
+    for n in range(count):
+        ref = on.add("workstream", title=f"Finisher {n}", goal=f"Do the finishing thing number {n}.",
+                     coordinator=BOT_CHAT).ref
+        on.update(ref, status="done", last_result=f"Result number {n}.")
+    later = time.time() + 25 * 3600
+    monkeypatch.setattr(time, "time", lambda: later)
+    told = set()
+    for _ in range(3):
+        note = work.digest(BOT_CHAT)
+        told |= {n for n in range(count) if f"Result number {n}." in note}
+    assert len(told) == count

@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.249.5 (2026-12-10)
+
+### Fixes
+
+- Finished work your bot never heard about no longer drops out of its note after a quiet day. When more than six workstreams finished while the bot was busy, the extras were lost if the next message came a day later; now they are listed over the following turns, oldest first, for up to 30 days.
+
 ## 0.249.4 (2026-12-10)
 
 ### New and improved
