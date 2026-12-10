@@ -994,7 +994,7 @@ replaces the request's instructions with its own, so the answer says
 `events: "ga"` and `briefing_applied: false`, and Conduit speaks the GA events
 and sends the briefing as `session.instructions.append` once the call starts
 (Conduit issue 2236). A bare HTTP 404 from the old endpoint, with no such
-sentence, tries the GA endpoint too (0.248.1, notifier issue 1426); when that
+sentence, tries the GA endpoint too (0.248.2, notifier issue 1426); when that
 one turns the account away as well, the error says ChatGPT didn't offer
 GPT-Live to the account and names both statuses. Status only checks that a
 sign-in exists; the account's voice entitlement is checked when a call starts.
@@ -2221,7 +2221,9 @@ its next digest. A secondary bot is named with `?conduit_profile=`.
   which says nothing about now) and `screen_ask` (what it waits on you to do
   on the screen, or ""), and `agents`: how many background agents it started
   that it's still waiting for, once its own turn has ended. Stopping it stops
-  those agents too (plugin 0.164.14+).
+  those agents too (plugin 0.164.14+). And `processes`: how many background processes its chat
+  started still run (a dev server, a build), whatever its status, the ones
+  started before a compaction included (plugin 0.248.0+).
 - `bot_chat_agents` counts the background agents the Bot Chat itself started
   that still run (it delegates on Everything Here, or with its workstreams
   off), whatever the policy; Bots Home shows them on the bot's portrait.
@@ -2235,7 +2237,9 @@ its next digest. A secondary bot is named with `?conduit_profile=`.
 - `workstream_sessions` names every workstream's chat, resolved ones too, so
   Conduit keeps them out of its chat lists (not a call's jobs, which stay
   under Voice Jobs). `counts` has `working`, `needs_you` (approvals, questions and work a
-  restart left for you, and screen asks), `ready` and `waiting` (asks to other bots).
+  restart left for you, and screen asks), `ready`, `waiting` (asks to other bots) and `background`: the
+  background processes the Bot Chat and its open workstreams' chats started
+  that still run, on the Resolved list too (plugin 0.248.0+).
 - `screen` says who holds the bot's screen now (`controlling`, null when
   nobody), who used it last (`last`) and who waits for it (`waiting`), each
   with `session_id`, `kind` (`workstream`, `bot_chat` or `chat`), `ref`,
