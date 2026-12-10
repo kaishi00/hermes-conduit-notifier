@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.248.0 (2026-12-10)
+
+### New and improved
+
+- A bot's Work panel counts the background processes its Bot Chat and workstreams started that still run, and each workstream says how many of its own are running.
+
 ## 0.247.3 (2026-12-09)
 
 ### Fixes

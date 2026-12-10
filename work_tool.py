@@ -5979,7 +5979,7 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
     mode = policy(home)
     out = {"policy": mode, "bot": _bot_name(home), "bot_chat": _bot_chat_of(home),
            "bot_chat_agents": bot_chat_agents(home), "work": [],
-           "counts": {"working": 0, "needs_you": 0, "ready": 0, "waiting": 0, "questions": 0},
+           "counts": {"working": 0, "needs_you": 0, "ready": 0, "waiting": 0, "questions": 0, "background": 0},
            "max_running": work_store.DEFAULT_MAX_RUNNING, "resolved_count": 0,
            "workstream_sessions": []}
     # Who drives the bot's screen now, apart from who used it last
@@ -5987,6 +5987,13 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
     out["screen"] = _screen_snapshot(home)
     if resolved:
         out["more"] = False
+    # Background processes Hermes runs for the bot's chats now (app issue
+    # 4125): each workstream's on its row, and the Work strip counts the
+    # Bot Chat's and its open workstreams'. A Bot Chat that never started a
+    # workstream can run one too.
+    background = background_processes(home)
+    if out["bot_chat"] and not resolved:
+        out["counts"]["background"] = background.get(out["bot_chat"], 0)
     if not work_store.exists(home):
         return out
     store = work_store.Store(home)
@@ -6025,9 +6032,15 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
     if resolved:
         rows = store.resolved(before=before, limit=APP_RESOLVED_ROWS + 1)
         out["more"] = len(rows) > APP_RESOLVED_ROWS
-        out["work"] = [_app_row(store, work, on=mode != "off", screen=screen) for work in rows[:APP_RESOLVED_ROWS]]
+        out["work"] = [_app_row(store, work, on=mode != "off", screen=screen, background=background)
+                       for work in rows[:APP_RESOLVED_ROWS]]
         return out
 
+    if background:
+        chats = {work.session_id for work in open_rows if work.kind == "workstream" and work.session_id}
+        if out["bot_chat"]:
+            chats.add(out["bot_chat"])
+        counts["background"] = sum(background.get(chat, 0) for chat in chats)
     # Every open row: active work and work cut off first, then the rest
     # by when it last changed.
     rows = sorted(open_rows, key=lambda work: (not work.active and work.status != "interrupted", -work.updated_at))
@@ -6036,7 +6049,8 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
     broker = None
     if mode != "off" and not work_broker.unavailable_reason() and any(work.status == "needs_you" for work in rows):
         broker = work_broker.Broker(home)
-    out["work"] = [_app_row(store, work, on=mode != "off", broker=broker, screen=screen) for work in rows]
+    out["work"] = [_app_row(store, work, on=mode != "off", broker=broker, screen=screen, background=background)
+                   for work in rows]
     # What the Bot Chat did to keep the work in step, with why (work_coord).
     setting = work_coord.mode(store)
     out["coordination"] = {"mode": setting, "items": []}
@@ -6054,8 +6068,29 @@ def _app_model(work: work_store.Work) -> Optional[dict]:
     return dict(picked) if isinstance(picked, dict) and picked.get("model") else None
 
 
+def background_processes(home: Path) -> dict[str, int]:
+    """How many background processes Hermes runs now for each chat, by the
+    chat that started them (its process registry's ``parent_session_id``,
+    read live as Pulse reads it). A process naming no chat counts for none,
+    never for every chat; an unreadable registry is none."""
+    from . import pulse_evidence
+
+    try:
+        running = pulse_evidence.processes(Path(home))
+    except Exception:  # noqa: BLE001 — the panel still shows the work
+        logger.debug("conduit_push: couldn't read the process registry", exc_info=True)
+        return {}
+    by_chat: dict[str, int] = {}
+    for entry in running:
+        parent = entry.get("parent_session_id")
+        if isinstance(parent, str) and parent.strip():
+            by_chat[parent.strip()] = by_chat.get(parent.strip(), 0) + 1
+    return by_chat
+
+
 def _app_row(store: work_store.Store, work: work_store.Work, *, on: bool = True,
-             broker: Optional[work_broker.Broker] = None, screen: Optional[dict] = None) -> dict:
+             broker: Optional[work_broker.Broker] = None, screen: Optional[dict] = None,
+             background: Optional[dict] = None) -> dict:
     row = {"ref": work.ref, "kind": work.kind, "status": work.status, "title": work.title,
            "goal": _cut(work.goal, APP_GOAL_CHARS), "session_id": work.session_id,
            "profile": str((work.executor or {}).get("bot") or "") if work.kind == "workstream" else "",
@@ -6081,6 +6116,13 @@ def _app_row(store: work_store.Store, work: work_store.Work, *, on: bool = True,
     # Its own turn has ended and this many delegate agents it started still
     # run: its card says it waits for them (app issue 2142).
     row["agents"] = awaited_agents(store.home, work.ref) if work.status in _RUNNING_STATES else 0
+    # Background processes its chat started that still run (app issue 4125),
+    # whatever its status: a finished workstream can leave a server running.
+    # An action's reply reads the registry itself, so a replaced row keeps its count.
+    if not work.session_id:
+        row["processes"] = 0
+    else:
+        row["processes"] = (background if background is not None else background_processes(store.home)).get(work.session_id, 0)
     tree = _worktree_of(store, work.ref)
     # Its own branch, for the user to merge (M4); "" when it has none.
     row["branch"] = str(tree.get("branch") or "") if tree else ""
