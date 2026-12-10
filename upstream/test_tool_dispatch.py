@@ -6,8 +6,10 @@ pre_tool_call hook writes down every call it sees and refuses cron jobs being cr
 conduit_show. In a child process, after Hermes loads both:
 
 - a call watch's cron changes (call_watches._cronjob) go through Hermes' dispatch: the guard sees
-  the list and refuses the create, and the plugin's own hook lets them through (they're made
+  the list and refuses one create, and the plugin's own hook lets them through (they're made
   inside its conduit_call_watch call);
+- a job the guard lets through is created, changed, paused, resumed and removed with the fields
+  call_watches sends, so Hermes' cronjob_manage takes every one of them;
 - a conduit_show the model wrote out in its reply (transform_llm_output, as Hermes runs the hook)
   is a real call the guard refuses, and the reply keeps the cards' text, with no board line.
 """
@@ -33,7 +35,8 @@ def _guard(**kwargs):
         log.write(json.dumps({"tool": kwargs.get("tool_name"), "action": (kwargs.get("args") or {}).get("action"),
                               "session_id": kwargs.get("session_id")}) + "\n")
     args = kwargs.get("args") or {}
-    if kwargs.get("tool_name") == "cronjob_manage" and args.get("action") == "create":
+    if kwargs.get("tool_name") == "cronjob_manage" and args.get("action") == "create" \
+            and "blocked" in str(args.get("name")):
         return {"action": "block", "message": "guard_probe: no new cron jobs here."}
     if kwargs.get("tool_name") == "conduit_show":
         return {"action": "block", "message": "guard_probe: no cards here."}
@@ -56,14 +59,25 @@ def module(suffix):
 watches = module(".call_watches")
 cronjob = watches._cronjob("chat-1389")
 listed = watches._call(cronjob, action="list", include_disabled=True)
-created = watches._call(cronjob, action="create", name="Call watch: probe", prompt="probe",
+created = watches._call(cronjob, action="create", name="Call watch: blocked", prompt="probe",
                         schedule="every 15m")
+# The whole life of a watch's job, with the fields call_watches and location_tool send.
+fields = {"name": watches.NAME_PREFIX + "probe", "prompt": "probe", "schedule": "every 15m"}
+made = watches._call(cronjob, action="create", **fields)
+job_id = str(made.get("job_id") or "")
+life = {"create": made}
+life["update"] = watches._call(cronjob, action="update", job_id=job_id, skills=[], script="",
+                               monitor_script="", monitor_url="", **fields)
+life["pause"] = watches._call(cronjob, action="pause", job_id=job_id, reason="Its one-time call is done.")
+life["resume"] = watches._call(cronjob, action="resume", job_id=job_id)
+life["remove"] = watches._call(cronjob, action="remove", job_id=job_id)
+after = watches._call(cronjob, action="list", include_disabled=True)
 cards = '[{"type": "table", "title": "Dinner", "table": {"columns": ["Dish"], "rows": [["Ramen"]]}}]'
 reply = ("Here you go.<tool_call>\n<function=conduit_show>\n<parameter=title>Dinner</parameter>\n"
          "<parameter=cards>" + cards + "</parameter>\n</function>\n</tool_call>")
 outs = invoke_hook("transform_llm_output", response_text=reply, session_id="chat-1388", turn_id="turn-1388",
                    model="m", platform="api_server")
-print(json.dumps({"listed": listed, "created": created, "outs": [o for o in outs if isinstance(o, str)]}))
+print(json.dumps({"listed": listed, "created": created, "life": life, "after": after, "outs": [o for o in outs if isinstance(o, str)]}))
 """
 
 
@@ -91,8 +105,14 @@ def test_another_plugins_guard_sees_and_can_refuse_conduits_tool_calls(tmp_path:
     assert result["listed"].get("success") is True, result["listed"]
     assert result["created"].get("success") is not True, result["created"]
     assert "no new cron jobs" in json.dumps(result["created"]), result["created"]
+    # A job the guard allows goes through its whole life with call_watches' fields.
+    for step, answer in result["life"].items():
+        assert answer.get("success") is True, (step, answer)
+    assert not [job for job in result["after"].get("jobs") or [] if "probe" in str(job.get("name"))], result["after"]
     crons = [(entry["action"], entry["session_id"]) for entry in seen if entry["tool"] == "cronjob_manage"]
-    assert crons == [("list", "chat-1389"), ("create", "chat-1389")], seen
+    assert crons == [("list", "chat-1389"), ("create", "chat-1389"), ("create", "chat-1389"),
+                     ("update", "chat-1389"), ("pause", "chat-1389"), ("resume", "chat-1389"),
+                     ("remove", "chat-1389"), ("list", "chat-1389")], seen
     # A written-out conduit_show: a real call the guard refused, its cards left as the reply's text.
     assert [entry["session_id"] for entry in seen if entry["tool"] == "conduit_show"] == ["chat-1388"], seen
     [reply] = result["outs"]
