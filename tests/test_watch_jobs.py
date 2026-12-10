@@ -2509,6 +2509,27 @@ def test_a_bot_chat_that_stays_busy_fails_the_request(monkeypatch):
     assert grant.jobs.chat_running == {} and grant.jobs.chat_queued == {}
 
 
+def test_a_request_cancelled_while_the_bot_chat_was_busy_leaves_no_stale_wait(monkeypatch):
+    """Cancelled while another device's turn ran: its view closes, and with it
+    what the call knew of the chat, so the next request reads it afresh."""
+    server = BotChatHermes(running=True)
+    grant = make_jobs(server)
+    answers = []
+    thread = threading.Thread(target=lambda: answers.append(start_joining(grant, "check the deploy")))
+    thread.start()
+    deadline = time.monotonic() + 5
+    while not server.methods("session.resume") and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.05)
+    grant.jobs.cancel({"job_id": "watch-1"})
+    thread.join(5)
+    assert server.methods("prompt.submit") == []
+    assert grant.jobs.chat_running == {} and grant.jobs.chat_queued == {}
+    server.running = False
+    assert start_joining(grant, "then tag it")["status"] == "started"
+    assert len(server.methods("prompt.submit")) == 1
+
+
 def test_a_request_waits_for_another_devices_turn_queued_in_the_bot_chat():
     """A turn typed on the phone that waits behind the running one starts the
     moment it ends: the request waits for that one too, never sent behind it."""

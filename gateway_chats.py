@@ -761,8 +761,10 @@ class _AuthorityLink:
                     self.subscriptions.setdefault(params.get("session_id"), subscription)
         if not error and method in ("session.create", "session.resume"):
             made = response.get("result") if isinstance(response.get("result"), dict) else {}
-            if (method == "session.create" and isinstance(made.get("session_id"), str)
-                    and isinstance(params.get("profile"), str) and params["profile"]):
+            if isinstance(made.get("session_id"), str) and isinstance(params.get("profile"), str) and params["profile"]:
+                # A resume can answer with another id than the one asked for (a
+                # Bot Chat resumed by its tip): its later requests name the
+                # profile too (notifier 1443).
                 with self.lock:
                     self.profiles[made["session_id"]] = params["profile"]
             self._note_snapshot(made, asked_at)

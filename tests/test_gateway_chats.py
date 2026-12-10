@@ -707,6 +707,20 @@ def test_a_sibling_profiles_chat_is_read_and_answered_by_its_profile(gateway):
     assert connections[0].requests[-1]["params"]["profile"] == "manager"
 
 
+def test_a_chat_resumed_under_another_id_is_sent_to_by_its_profile(gateway):
+    """A Bot Chat resumed by its tip can answer with another id: the requests
+    sent to that one name the profile the resume did (notifier 1443)."""
+    chats, answers, connections = gateway
+    answers["session.resume"] = {"result": {"session_id": "bot-run", "stored_session_id": "bot-tip",
+                                            "execution_generation": 2, "subscription_id": "sub"}}
+    transport = Transport()
+    _call(chats, transport, "session.resume", {"session_id": "bot-tip", "omit_messages": True, "profile": "manager"})
+    for method in ("prompt.submit", "session.steer", "session.redirect", "session.interrupt"):
+        _call(chats, transport, method, {"session_id": "bot-run", "text": "go"})
+        sent = next(r for r in reversed(connections[0].requests) if r["method"] == method)
+        assert sent["params"]["profile"] == "manager", method
+
+
 def test_a_views_own_record_answers_which_approvals_a_chat_waits_on(gateway, monkeypatch):
     """The Work panel asks every poll which approval each waiting workstream
     shows: the broker's view of the chat answers from the prompts it heard

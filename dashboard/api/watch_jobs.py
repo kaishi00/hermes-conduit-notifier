@@ -1710,6 +1710,9 @@ class _WatchJobs:
             for other in sharing:
                 other.closed = True
             job.closed = True
+            # No events come once the view is gone: a later resume reads afresh.
+            self.chat_running.pop(job.session_id, None)
+            self.chat_queued.pop(job.session_id, None)
         record = self.server._sessions.get(job.session_id)
         if isinstance(record, dict) and record.get("transport") is self.transport:
             try:
