@@ -1634,6 +1634,14 @@ def test_a_process_started_before_a_compaction_still_counts_for_its_chat(on, her
     _state_db(on.home, [("20261031_work_0", None, "compression"), ("20261031_work_1", "20261031_work_0", None)])
     listed = work.app_list(on.home)
     assert listed["work"][0]["processes"] == 1 and listed["counts"]["background"] == 1
+    # However many compactions back it started.
+    chain = [f"20261031_work_old{i}" for i in range(12)] + ["20261031_work_0"]
+    _state_db(on.home, [(chain[0], None, "compression")] + [(chain[i], chain[i - 1], "compression") for i in range(1, len(chain))])
+    (on.home / "processes.json").write_text(_json.dumps([
+        {"session_id": "proc_1", "command": "npm run dev", "parent_session_id": chain[0]}]))
+    assert work.app_list(on.home)["work"][0]["processes"] == 1
+    (on.home / "processes.json").write_text(_json.dumps([
+        {"session_id": "proc_1", "command": "npm run dev", "parent_session_id": "20261031_work_0"}]))
     # A branch (an ancestor that ended for another reason) isn't the same chat.
     _state_db(on.home, [("20261031_work_0", None, "branched")])
     assert work.app_list(on.home)["work"][0]["processes"] == 0
