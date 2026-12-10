@@ -912,11 +912,18 @@ def _place_call(store: "WatchStore", job_id: str, session_id: Any, saw: str, *, 
         calls.tool_watch(session_id, saw, asked=True)
     except Exception as error:  # noqa: BLE001 — the run still tells the user in its reply
         if isinstance(error, ValueError) and str(error) == "calls_off":
+            # A recurring watch keeps its incident open: told once, it rings
+            # on a later run if calls are back on while it's still happening
+            # (notifier #1444). A one-time watch stops here (its caller).
+            if not once and store.held_by_calls_off(job_id):
+                return {"ok": True, "status": "calls_off", "reply": "[SILENT]", "note": (
+                    "It's time to call, but calls the user asks for are still off in Conduit, and an earlier run "
+                    f"already told them. Don't tell them again. {SILENT}")}
             return {"ok": True, "status": "calls_off", "note": (
                 "It's time to call, but calls the user asks for are off in Conduit. End with what you found in a "
                 f"few short lines, and that they turn on Call when I ask in {SETTINGS_LINK} "
                 + ("and then ask you to set this watch up again if it still matters." if once
-                   else "for this watch to ring."))}
+                   else "for this watch to ring on a later run while it's still happening."))}
         if isinstance(error, ValueError) and str(error) == "too_many":
             # Other calls fill the queue for now: the next run calls.
             store.uncall(job_id)
@@ -1021,6 +1028,21 @@ class WatchStore:
             if incident is not None and not entry.get("done"):
                 incident["called"] = False
 
+    def held_by_calls_off(self, job_id: str) -> bool:
+        """A recurring watch's call was refused because calls are off: the
+        incident stays open (not called), so a run after they're turned back
+        on rings for it. Whether an earlier run of this incident was already
+        refused the same way, and so told the user."""
+        with self._locked() as state:
+            entry = state["watches"].get(job_id) or {}
+            incident = entry.get("incident")
+            if incident is None or entry.get("done"):
+                return False
+            told = bool(incident.get("calls_off_told"))
+            incident["called"] = False
+            incident["calls_off_told"] = True
+            return told
+
     def finish(self, job_id: str) -> None:
         """A one-time watch had its call (or its run told the user why not)."""
         with self._locked() as state:
@@ -1060,7 +1082,9 @@ class WatchStore:
                 return {"status": "done"}
             if not happening:
                 entry["incident"] = None
-                return {"status": "cleared" if incident and incident["called"] else "quiet"}
+                # Told about, whether it rang or calls were off: say it's over.
+                told = incident is not None and (incident["called"] or incident.get("calls_off_told"))
+                return {"status": "cleared" if told else "quiet"}
             every_s = int(config["every_minutes"]) * 60
             if incident is not None and not incident["called"] and now - incident["last_seen"] > max(3 * every_s, STALE_S):
                 # No run saw it for a long while (Hermes was down, the job
@@ -1152,7 +1176,10 @@ def _stored_incident(value: Any) -> dict[str, Any] | None:
     if not all(isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at)
                for at in (since, last_seen)):
         return None
-    return {"since": float(since), "last_seen": float(last_seen), "called": value.get("called") is True}
+    incident = {"since": float(since), "last_seen": float(last_seen), "called": value.get("called") is True}
+    if value.get("calls_off_told") is True:
+        incident["calls_off_told"] = True
+    return incident
 
 
 def _answer(**fields: Any) -> str:

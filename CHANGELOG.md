@@ -13,6 +13,13 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.249.5 (2026-12-10)
+
+### Fixes
+
+- A recurring call watch whose call came while Call when I ask was off now rings on a later run once you turn it back on, if what it watches is still happening. Before, it stayed silent until the event ended and came back.
+- A host default of off for bot workstreams no longer lapses for a moment when its file can't be read; a defaults file that isn't valid JSON is no longer read again on every call.
+
 ## 0.249.4 (2026-12-10)
 
 ### New and improved

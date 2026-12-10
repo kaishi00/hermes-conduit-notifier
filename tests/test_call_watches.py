@@ -479,13 +479,36 @@ def test_an_incident_no_run_saw_for_a_long_while_starts_over(home, hermes, clock
     assert _report(job_id, True)["status"] == "waiting"
 
 
-def test_calls_off_is_told_once_and_counts_as_the_call(home, hermes, clock):
+def test_calls_off_is_told_once_and_rings_once_calls_are_back_on(home, hermes, clock):
+    """notifier #1444: the note says turning calls back on lets this watch
+    ring, so the refused call leaves the incident open."""
     job_id = _homelab(hermes, for_minutes=0)
     CallStore(home).update_settings({"when_asked": False})
     answer = _report(job_id, True)
     assert answer["status"] == "calls_off" and "conduit://settings/calls" in answer["note"]
+    assert "reply" not in answer and "later run" in answer["note"]
     assert _rang(home) == []
-    assert _report(job_id, True)["status"] == "already_called", "no message every run"
+    clock.now[0] += 5 * 60
+    again = _report(job_id, True)
+    assert again["status"] == "calls_off" and again["reply"] == "[SILENT]", "no message every run"
+    assert "already told" in again["note"]
+
+    # Turned back on while it's still happening, as the note says: the
+    # next run rings, once.
+    CallStore(home).update_settings({"when_asked": True})
+    clock.now[0] += 5 * 60
+    assert _report(job_id, True)["status"] == "calling"
+    clock.now[0] += 5 * 60
+    assert _report(job_id, True)["status"] == "already_called"
+
+
+def test_calls_off_told_is_kept_for_the_incident_only(home, hermes, clock):
+    job_id = _homelab(hermes, for_minutes=0)
+    CallStore(home).update_settings({"when_asked": False})
+    assert "reply" not in _report(job_id, True)
+    assert _report(job_id, False)["status"] == "cleared", "the user heard of it, so they hear it's over"
+    clock.now[0] += 5 * 60
+    assert "reply" not in _report(job_id, True), "a new incident tells the user again"
 
 
 def test_report_outside_a_watch_run(home, hermes, clock):

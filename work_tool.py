@@ -821,7 +821,13 @@ def policy(home: Optional[Path] = None) -> str:
     if hit and now - hit[0] < POLICY_CACHE_S:
         return hit[1]
     try:
-        value = work_store.Store(home).policy()
+        value = work_store.Store(home).policy(raise_unreadable=True)
+    except work_store.HostDefaultUnreadable:
+        # The host's default couldn't be read this time: strict for now, and
+        # not kept, so a default of off doesn't lapse while it would be.
+        logger.warning("conduit_push: couldn't read the host's work default; holding the Bot Chat to strict",
+                       exc_info=True)
+        return "strict"
     except Exception:  # noqa: BLE001 — unreadable: held to strict, read again next time
         logger.warning("conduit_push: couldn't read the work registry; holding the Bot Chat to strict",
                        exc_info=True)
