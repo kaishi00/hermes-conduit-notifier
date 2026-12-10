@@ -1593,20 +1593,30 @@ def test_a_finished_turn_takes_the_result_and_wakes_the_bot_chat(on, hermes):
 # Background processes a bot's chats started (app issue 4125): the Work strip counts the live ones, attributed by the
 # chat that started them, and each workstream's row says how many of its own still run.
 
-def test_the_work_strip_counts_background_processes_by_the_chat_that_started_them(on, hermes):
-    start()
+def test_the_work_strip_counts_background_processes_by_the_chat_that_started_them(on, hermes, monkeypatch, tmp_path):
+    monkeypatch.setattr(work, "_bot_chat_of", lambda home: BOT_CHAT)
     import json as _json
+    # A Bot Chat that never started a workstream can run one too.
+    (tmp_path / "processes.json").write_text(_json.dumps([
+        {"session_id": "proc_0", "command": "npm run dev", "parent_session_id": BOT_CHAT}]))
+    assert work.app_list(tmp_path)["counts"]["background"] == 1
+    start()
     (on.home / "processes.json").write_text(_json.dumps([
         {"session_id": "proc_1", "command": "npm run dev", "parent_session_id": "20261031_work_1"},
         {"session_id": "proc_2", "command": "pytest -x", "parent_session_id": "20261031_work_1"},
         {"session_id": "proc_3", "command": "tail -f log", "parent_session_id": "someone_elses_chat"},
         {"session_id": "proc_4", "command": "orphan.sh"},
+        {"session_id": "proc_5", "command": "python -m http.server", "parent_session_id": BOT_CHAT},
     ]))
     listed = work.app_list(on.home)
+    assert listed["bot_chat"] == BOT_CHAT
     assert listed["work"][0]["processes"] == 2
-    # Another chat's process and one naming no chat count for none of the bot's.
-    assert listed["counts"]["background"] == 2
-    assert work.background_processes(on.home) == {"20261031_work_1": 2, "someone_elses_chat": 1}
+    # The Bot Chat's own counts too; another chat's process and one naming no chat count for none of the bot's.
+    assert listed["counts"]["background"] == 3
+    assert work.background_processes(on.home) == {"20261031_work_1": 2, "someone_elses_chat": 1, BOT_CHAT: 1}
+    # A row an action replies with reads the registry itself, so the card it replaces keeps its count.
+    store = work.work_store.Store(on.home)
+    assert work._app_row(store, store.get("W1"))["processes"] == 2
     (on.home / "processes.json").write_text("not json")
     listed = work.app_list(on.home)
     assert listed["work"][0]["processes"] == 0 and listed["counts"]["background"] == 0

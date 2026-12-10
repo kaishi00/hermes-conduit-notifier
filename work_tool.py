@@ -5987,6 +5987,13 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
     out["screen"] = _screen_snapshot(home)
     if resolved:
         out["more"] = False
+    # Background processes Hermes runs for the bot's chats now (app issue
+    # 4125): each workstream's on its row, and the Work strip counts the
+    # Bot Chat's and its open workstreams'. A Bot Chat that never started a
+    # workstream can run one too.
+    background = background_processes(home)
+    if out["bot_chat"] and not resolved:
+        out["counts"]["background"] = background.get(out["bot_chat"], 0)
     if not work_store.exists(home):
         return out
     store = work_store.Store(home)
@@ -6025,13 +6032,10 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
     if resolved:
         rows = store.resolved(before=before, limit=APP_RESOLVED_ROWS + 1)
         out["more"] = len(rows) > APP_RESOLVED_ROWS
-        out["work"] = [_app_row(store, work, on=mode != "off", screen=screen) for work in rows[:APP_RESOLVED_ROWS]]
+        out["work"] = [_app_row(store, work, on=mode != "off", screen=screen, background=background)
+                       for work in rows[:APP_RESOLVED_ROWS]]
         return out
 
-    # Background processes Hermes runs for the bot's chats now (app issue
-    # 4125): each workstream's on its row, and the Work strip counts the
-    # Bot Chat's and its open workstreams'.
-    background = background_processes(home)
     if background:
         chats = {work.session_id for work in open_rows if work.kind == "workstream" and work.session_id}
         if out["bot_chat"]:
@@ -6114,7 +6118,11 @@ def _app_row(store: work_store.Store, work: work_store.Work, *, on: bool = True,
     row["agents"] = awaited_agents(store.home, work.ref) if work.status in _RUNNING_STATES else 0
     # Background processes its chat started that still run (app issue 4125),
     # whatever its status: a finished workstream can leave a server running.
-    row["processes"] = (background or {}).get(work.session_id, 0) if work.session_id else 0
+    # An action's reply reads the registry itself, so a replaced row keeps its count.
+    if not work.session_id:
+        row["processes"] = 0
+    else:
+        row["processes"] = (background if background is not None else background_processes(store.home)).get(work.session_id, 0)
     tree = _worktree_of(store, work.ref)
     # Its own branch, for the user to merge (M4); "" when it has none.
     row["branch"] = str(tree.get("branch") or "") if tree else ""
