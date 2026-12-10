@@ -29,6 +29,18 @@ checks it). The format is fixed, because Conduit reads it:
 
 - Bot workstreams can be turned off, or set, for every bot on a host at once: `hermes conduit-push work off --default` covers each bot that never picked a setting, new profiles included, and `--all` sets every bot's own setting too. Workstreams stay on by default.
 
+## 0.248.2 (2026-12-10)
+
+### Fixes
+
+- GPT-Live on some ChatGPT plans (Go, for one) failed with a bare "HTTP 404". The plugin now tries ChatGPT's newer voice endpoint after that 404 too, and when ChatGPT turns the account away there as well, it says ChatGPT didn't offer GPT-Live to the account instead of only a number.
+
+## 0.248.1 (2026-12-10)
+
+### Fixes
+
+- A workstream's background processes started before its chat was compacted were left out of its count, and the Resolved list's Work strip showed none.
+
 ## 0.248.0 (2026-12-10)
 
 ### New and improved

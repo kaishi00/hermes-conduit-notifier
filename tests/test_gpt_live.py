@@ -1142,6 +1142,66 @@ def test_another_refusal_from_the_old_url_never_tries_the_ga_endpoint(client, op
     assert [url for url, _, _ in openai.calls] == [api.gpt_live.GPT_LIVE_URL]
 
 
+def _bare_404(monkeypatch, ga_status=201, ga_answer=None):
+    calls = []
+
+    def post(url, headers, body):
+        calls.append(url)
+        if url == api.gpt_live.GPT_LIVE_URL:
+            return 404, '{"detail":"Not Found"}', ""
+        answer = ga_answer if ga_answer is not None else json.dumps(
+            {"session": {"id": "sess_ga404"}, "transport": {"type": "webrtc", "sdp": ANSWER}})
+        return ga_status, answer, ""
+
+    monkeypatch.setattr(api.gpt_live, "_post_sdp", post)
+    return calls
+
+
+def test_a_bare_404_from_the_old_url_gets_the_call_on_the_ga_endpoint(client, monkeypatch):
+    # Notifier issue 1426: a ChatGPT Go account's old URL answers 404 with no refusal sentence.
+    calls = _bare_404(monkeypatch)
+    response = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["events"] == "ga" and body["session"] == {"id": "sess_ga404"}
+    assert calls == [api.gpt_live.GPT_LIVE_URL, api.gpt_live.GPT_LIVE_GA_URL]
+
+
+@pytest.mark.parametrize("ga_status", [404, 403])
+def test_a_bare_404_the_ga_endpoint_refuses_too_says_so_plainly(client, monkeypatch, ga_status):
+    calls = _bare_404(monkeypatch, ga_status=ga_status, ga_answer='{"detail":"account acct-secret"}')
+    response = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER})
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail.startswith("ChatGPT didn't offer GPT-Live to this account")
+    assert f"HTTP 404, and its newer one HTTP {ga_status}" in detail
+    assert "plan may not include GPT-Live voice" in detail and "No API fallback" in detail
+    # The body could echo account details: never passed on.
+    assert "acct-secret" not in response.text
+    assert calls == [api.gpt_live.GPT_LIVE_URL, api.gpt_live.GPT_LIVE_GA_URL]
+
+
+@pytest.mark.parametrize("ga_status", [401, 408, 429, 503])
+def test_a_bare_404_then_a_stale_sign_in_limit_or_outage_on_the_ga_endpoint_isnt_called_missing_access(client, monkeypatch, ga_status):
+    calls = _bare_404(monkeypatch, ga_status=ga_status, ga_answer="")
+    response = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER})
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert "didn't offer GPT-Live" not in detail
+    assert f"HTTP {ga_status}" in detail
+    assert len(calls) == 2
+
+
+def test_other_statuses_without_the_refusal_still_never_try_the_ga_endpoint(client, openai):
+    for status in (401, 403, 500):
+        openai.calls.clear()
+        openai.reply.update(status=status, answer='{"detail":"nope"}', location="")
+        response = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER})
+        assert response.status_code == 502
+        assert "didn't offer GPT-Live" not in response.json()["detail"]
+        assert [url for url, _, _ in openai.calls] == [api.gpt_live.GPT_LIVE_URL]
+
+
 def test_an_account_still_on_the_old_endpoint_reports_no_events(client, openai):
     body = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER}).json()
     assert "events" not in body
