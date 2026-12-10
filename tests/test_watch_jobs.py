@@ -2397,3 +2397,96 @@ def test_under_the_gateway_watch_jobs_use_the_authority_not_the_tui_registry(mon
     # No authority to reach: no chats, never the TUI registry.
     monkeypatch.setattr(api.core, "_authority_session_api", lambda: None)
     assert api.watch_jobs._hermes_session_api() is None
+
+
+# --- A Watch call into the bot's Bot Chat (issue 4309) -------------------------
+
+class BotChatHermes(FakeHermes):
+    """A Hermes whose bot has a Bot Chat: an exact-title session.list finds its
+    tip, and a resume gives this transport a runtime of it."""
+
+    def __init__(self, running=False):
+        super().__init__()
+        self.running = running
+
+    def dispatch(self, req, transport=None):
+        method, params = req["method"], req["params"]
+        if method == "session.list":
+            with self.lock:
+                self.calls.append((method, dict(params)))
+            row = {"id": "bot-root", "resolved_id": "bot-tip", "title": "Bot Chat #3", "root_title": "Bot Chat"}
+            return {"jsonrpc": "2.0", "id": req["id"], "result": {"sessions": [row]}}
+        if method == "session.resume":
+            with self.lock:
+                self.calls.append((method, dict(params)))
+            self._sessions["bot-run"] = {"transport": transport}
+            return {"jsonrpc": "2.0", "id": req["id"],
+                    "result": {"session_id": "bot-run", "stored_session_id": "bot-tip", "running": self.running}}
+        return super().dispatch(req, transport)
+
+
+def test_a_watch_calls_requests_run_in_the_bots_bot_chat(monkeypatch, tags):
+    """Eric 2026-12-10: the call's first ordinary request resumes the bot's Bot
+    Chat instead of making a chat, and its later ones follow it there. It is
+    the bot's own chat, never a job's: no work registry row, no Voice Jobs tag."""
+    adopted = []
+    monkeypatch.setattr(api.watch_jobs, "_keep_in_registry", lambda *args: adopted.append(args))
+    server = BotChatHermes()
+    grant = make_jobs(server, profile="Raiden")
+    answer = start_joining(grant, "check the deploy")
+    assert answer["status"] == "started" and answer["session_id"] == "bot-tip"
+    assert server.methods("session.list") == [{"title": "Bot Chat", "include_hidden": True, "limit": 5,
+                                               "profile": "Raiden"}]
+    assert server.methods("session.resume") == [{"session_id": "bot-tip", "omit_messages": True, "profile": "Raiden"}]
+    assert server.methods("session.create") == [] and adopted == []
+    assert server.methods("prompt.submit")[0]["session_id"] == "bot-run"
+    server.emit("bot-run", "message.complete", {"text": "It's green.", "status": "complete"})
+    assert start_joining(grant, "then tag it")["status"] == "started"
+    assert [p["session_id"] for p in server.methods("prompt.submit")] == ["bot-run", "bot-run"]
+    assert "bot-tip" not in tags()
+    # Work kept apart still gets a chat of its own.
+    assert start(grant, "Summarise my inbox")["status"] == "started"
+    assert len(server.methods("session.create")) == 1
+
+
+def test_a_request_waits_for_another_devices_turn_in_the_bot_chat_to_end():
+    """The Bot Chat is shared: a turn typed on the phone that runs when the call
+    sends is never read as the job's, so the request waits for its end."""
+    server = BotChatHermes(running=True)
+    grant = make_jobs(server)
+    answers = []
+    thread = threading.Thread(target=lambda: answers.append(start_joining(grant, "check the deploy")))
+    thread.start()
+    deadline = time.monotonic() + 5
+    while not server.methods("session.resume") and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.1)
+    assert server.methods("prompt.submit") == []
+    # The typed turn's end isn't the job's result.
+    server.emit("bot-run", "message.complete", {"text": "Typed reply.", "status": "complete"})
+    thread.join(5)
+    assert answers and answers[0]["status"] == "started"
+    assert len(server.methods("prompt.submit")) == 1
+    job = grant.jobs.jobs["watch-1"]
+    assert job.status == "running" and job.result == ""
+    # Later requests wait the same way.
+    server.emit("bot-run", "message.complete", {"text": "Deploy is green.", "status": "complete"})
+    server.emit("bot-run", "message.start", {})
+    later = []
+    thread = threading.Thread(target=lambda: later.append(start_joining(grant, "then tag it")))
+    thread.start()
+    time.sleep(0.2)
+    assert len(server.methods("prompt.submit")) == 1
+    server.emit("bot-run", "message.complete", {"text": "Another typed reply.", "status": "complete"})
+    thread.join(5)
+    assert later and later[0]["status"] == "started" and len(server.methods("prompt.submit")) == 2
+
+
+def test_a_bot_chat_that_stays_busy_fails_the_request(monkeypatch):
+    monkeypatch.setattr(api.watch_jobs, "WATCH_BOT_CHAT_BUSY_WAIT_S", 0.1)
+    server = BotChatHermes(running=True)
+    grant = make_jobs(server)
+    answer = start_joining(grant, "check the deploy")
+    assert answer["status"] == "not_started" and "stayed busy" in answer["message"]
+    assert server.methods("prompt.submit") == []
+    assert server.methods("session.close") == [{"session_id": "bot-run"}]

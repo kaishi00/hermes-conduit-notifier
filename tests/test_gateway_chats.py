@@ -690,6 +690,13 @@ def test_a_sibling_profiles_chat_is_read_and_answered_by_its_profile(gateway):
     _call(chats, transport, "session.interrupt", {"session_id": "w1"})
     fence, interrupt = connections[0].requests[-2:]
     assert fence["method"] == "session.resume" and fence["params"]["profile"] == "manager"
+    # The control itself names it too: on another profile's connection the
+    # chat was never resumed, so Hermes 1.0 refuses it (notifier 1443).
+    assert interrupt["method"] == "session.interrupt" and interrupt["params"]["profile"] == "manager"
+    for method in ("prompt.submit", "session.steer", "session.redirect"):
+        _call(chats, transport, method, {"session_id": "w1", "text": "go"})
+        sent = next(r for r in reversed(connections[0].requests) if r["method"] == method)
+        assert sent["params"]["profile"] == "manager", method
     # A snapshot's waiting approval is answerable by its id, though the link never saw it asked.
     answered = _call(chats, transport, "approval.respond", {"session_id": "w1", "choice": "deny", "request_id": "p9"})
     assert answered["result"] == {"resolved": 1}
