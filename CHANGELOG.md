@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.249.3 (2026-12-10)
+
+### Fixes
+
+- A chat with a standing goal could pile up several identical "Continuing toward your standing goal" turns in its queue, one for each turn that ended while another waited, and each spent a turn of the goal. One now waits at a time.
+
 ## 0.249.2 (2026-12-10)
 
 ### Fixes

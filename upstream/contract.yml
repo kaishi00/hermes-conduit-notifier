@@ -103,6 +103,10 @@ watch_paths:
   # cron_recovery_scope.py runs reconcile_pending inside cron.scheduler._fire_secret_scope, both loaded with importlib.
   - cron/scheduler_authority.py
   - cron/scheduler.py
+  # goal_continuations.py wraps admit_route_wake and GatewayBusySessionMixin._enqueue_fifo, loaded with importlib.
+  - gateway/run_goals.py
+  - gateway/session_automation.py
+  - gateway/run_busy.py
   # helper_holds.py wraps _emit_feasibility_notice and rewords its no-provider warning, loaded with importlib.
   - agent/conversation_compression.py
   # Conduit for desktop's shared browser answers Hermes' in-app browser tools (desktop_preview,
@@ -605,6 +609,15 @@ notes:
     module (scheduler_tick imports it at call time), inside _fire_secret_scope.
     upstream/test_cron_recovery_scope.py runs one recovery in a home of its own: Hermes' own is a
     known failure, the guard books it.
+  goal continuations: >-
+    After each turn of a chat whose standing goal isn't met, gateway/run_goals.py
+    _post_turn_goal_continuation queues the next "[Continuing toward your standing goal]" turn,
+    through gateway/session_automation.py admit_route_wake (producer goal-continuation) for a
+    desktop chat and gateway/run_busy.py _enqueue_fifo for a messaging chat, without looking at
+    what already waits, so a chat with background results piled up copies of it (Abdullah,
+    2026-12-10). goal_continuations wraps both, reached by name through their module and the mixin
+    class, and leaves out a copy whose words already wait. upstream/test_goal_continuations.py
+    runs both paths in a home of its own: Hermes' own is a known failure, the guard keeps one.
   memory provider discovery: >-
     Hermes lists memory providers (plugins.memory.discover_memory_providers) on every dashboard
     plugins hub build, and parses each top-level module of a plugin folder whose __init__.py
@@ -739,6 +752,12 @@ known_failures:
     # another look.
     fixed_in: 7958eb8589
     workaround: cron_recovery_scope.py runs reconcile_pending inside _fire_secret_scope
+  - test: test_hermes_queues_a_standing_goals_continuation_once
+    signature: goal continuation queued again
+    issue: kaishi00/hermes-conduit-notifier (goal_continuations, 2026-12-10)
+    upstream: gateway/run_goals.py _post_turn_goal_continuation queues a continuation after every turn (admit_route_wake for a desktop chat, _enqueue_fifo for a messaging one) whether or not the same continuation already waits, so each turn that ends while one waits adds a copy
+    since: v1.0.0
+    workaround: goal_continuations.py leaves out a continuation whose words already wait in the chat's queue
   - test: test_hermes_leaves_a_fallback_the_deadline_stopped_off_hold
     signature: spent deadline held
     issue: kaishi00/hermes-conduit-notifier (helper_holds, 2026-11-27)

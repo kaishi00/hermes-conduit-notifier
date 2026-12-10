@@ -16,7 +16,7 @@ from typing import Any, Iterator
 
 from hermes_constants import get_hermes_home
 
-from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, call_tool, carried_display, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, cron_bot_chat, cron_recovery_scope, cron_runs,
+from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, call_tool, carried_display, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, cron_bot_chat, cron_recovery_scope, cron_runs, goal_continuations,
                desktop_selected, forks, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notify_tool, page_tool, pc_control_tool, phone_tool, present_tool, profile_copies, pulse, pulse_tag,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
@@ -170,6 +170,10 @@ def register(ctx: Any) -> None:
     # its profile's secrets, as an ordinary run is, instead of failing on
     # every tick for good (cron_recovery_scope).
     cron_recovery_scope.install()
+    # A standing goal's next turn waits in its chat's queue once: Hermes
+    # queues a copy after every turn, even with one already waiting
+    # (goal_continuations).
+    goal_continuations.install()
     # A fork of a chat (the self-improvement review, /btw, Conduit's
     # predictions) shares the chat's session id: its turn is never the
     # chat's (forks).
@@ -1076,6 +1080,7 @@ def _unload() -> None:
     helper_holds.uninstall()
     helper_routes.uninstall()
     cron_recovery_scope.uninstall()
+    goal_continuations.uninstall()
     room_rules.forget()
     review_notices.uninstall()
     forks.uninstall()
