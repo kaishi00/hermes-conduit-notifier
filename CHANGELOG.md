@@ -13,11 +13,17 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.247.4 (2026-12-10)
+## 0.248.1 (2026-12-10)
 
 ### Fixes
 
 - GPT-Live on some ChatGPT plans (Go, for one) failed with a bare "HTTP 404". The plugin now tries ChatGPT's newer voice endpoint after that 404 too, and when ChatGPT turns the account away there as well, it says ChatGPT didn't offer GPT-Live to the account instead of only a number.
+
+## 0.248.0 (2026-12-10)
+
+### New and improved
+
+- A bot's Work panel counts the background processes its Bot Chat and workstreams started that still run, and each workstream says how many of its own are running.
 
 ## 0.247.3 (2026-12-09)
 

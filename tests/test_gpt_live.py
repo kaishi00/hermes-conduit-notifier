@@ -1181,8 +1181,8 @@ def test_a_bare_404_the_ga_endpoint_refuses_too_says_so_plainly(client, monkeypa
     assert calls == [api.gpt_live.GPT_LIVE_URL, api.gpt_live.GPT_LIVE_GA_URL]
 
 
-@pytest.mark.parametrize("ga_status", [429, 503])
-def test_a_bare_404_then_a_limit_or_outage_on_the_ga_endpoint_isnt_called_missing_access(client, monkeypatch, ga_status):
+@pytest.mark.parametrize("ga_status", [401, 408, 429, 503])
+def test_a_bare_404_then_a_stale_sign_in_limit_or_outage_on_the_ga_endpoint_isnt_called_missing_access(client, monkeypatch, ga_status):
     calls = _bare_404(monkeypatch, ga_status=ga_status, ga_answer="")
     response = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER})
     assert response.status_code == 502
