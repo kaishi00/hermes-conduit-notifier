@@ -2477,9 +2477,21 @@ def test_a_request_waits_for_another_devices_turn_in_the_bot_chat_to_end():
     thread.start()
     time.sleep(0.2)
     assert len(server.methods("prompt.submit")) == 1
+    # The typed turn's end is heard before the waiting request may take the
+    # chat, however slowly it's handled: it never settles that request.
+    handle = grant.jobs._event
+
+    def slow_event(kind, sid, payload):
+        if kind == "message.complete":
+            time.sleep(0.2)
+        handle(kind, sid, payload)
+
+    grant.jobs._event = slow_event
     server.emit("bot-run", "message.complete", {"text": "Another typed reply.", "status": "complete"})
     thread.join(5)
     assert later and later[0]["status"] == "started" and len(server.methods("prompt.submit")) == 2
+    job = grant.jobs.jobs["watch-2"]
+    assert job.status == "running" and job.result == ""
 
 
 def test_a_bot_chat_that_stays_busy_fails_the_request(monkeypatch):

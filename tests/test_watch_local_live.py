@@ -171,6 +171,8 @@ class Hermes:
         # The bot's Bot Chat, as an exact-title session.list finds it (issue 4309).
         self.bot_chat = None
         self.bot_chat_running = False
+        # Another device's turn ends after the resume's snapshot, before its answer.
+        self.bot_chat_ends_in_resume = False
 
     def dispatch(self, request, transport=None):
         self.transport = transport
@@ -180,6 +182,8 @@ class Hermes:
             rows = [self.bot_chat] if self.bot_chat else []
             return {"id": request["id"], "result": {"sessions": rows}}
         if method == "session.resume" and self.bot_chat:
+            if self.bot_chat_ends_in_resume:
+                self.emit("message.complete", {"text": "Typed reply."}, sid="bot-run")
             return {"id": request["id"], "result": {"session_id": "bot-run", "stored_session_id": "bot-tip",
                                                     "running": self.bot_chat_running}}
         if method == "session.create":
@@ -596,6 +600,27 @@ def test_on_the_authority_a_send_behind_another_devices_turn_is_said_queued(auth
         call.hermes.emit("message.complete", {"text": "Typed reply."}, sid="bot-run")
         turn = await bridge.session.call.start_turn("Now this")
         await _until(lambda: len(call.hermes.prompts()) == 2)
+        call.hermes.emit("message.complete", {"text": "Done."}, sid="bot-run")
+        assert await _frames(turn) == "Done."
+        await bridge._end_session("test")
+
+    _run(scenario())
+
+
+def test_on_the_authority_a_turn_that_ends_during_the_resume_leaves_the_bot_chat_free(authority_call):
+    """A turn of another device's that ends after the resume's snapshot, before
+    its answer: the end is heard, so the call's send is a turn of its own."""
+    call = authority_call
+    call.hermes.bot_chat = {"id": "bot-tip", "title": "Bot Chat"}
+    call.hermes.bot_chat_running = True
+    call.hermes.bot_chat_ends_in_resume = True
+
+    async def scenario():
+        bridge = _bridge()
+        socket = await _attach(bridge)
+        await _start(bridge, socket, Watch())
+        turn = await bridge.session.call.start_turn("And then?")
+        await _until(lambda: len(call.hermes.prompts()) == 1)
         call.hermes.emit("message.complete", {"text": "Done."}, sid="bot-run")
         assert await _frames(turn) == "Done."
         await bridge._end_session("test")

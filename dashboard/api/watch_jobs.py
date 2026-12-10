@@ -638,20 +638,32 @@ class _WatchJobs:
             payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
             kind = str(params.get("type") or "")
             runs = turn_runs(kind)
-            if sid and runs is not None:
-                with self.changed:
-                    if self.chat_running.get(sid) != runs:
-                        self.chat_running[sid] = runs
-                        self.changed.notify_all()
+            if runs:
+                # A turn runs: no waiting request takes the chat from here on.
+                self._note_running(sid, True)
             if kind == "approval.request":
                 # The event form: the same fields, in the payload, with no
                 # server request for a request.cancel to name.
                 self._approval_requested(sid, "", payload)
             else:
                 self._event(kind, sid, payload)
+            if runs is False:
+                # Only once its end was heard: a request that takes the chat
+                # now never owns the end of another device's turn.
+                self._note_running(sid, False)
         elif method == "approval":
             # A server request: its fields sit beside session_id.
             self._approval_requested(sid, _rpc_id(obj.get("id")), params)
+
+    def _note_running(self, sid: str, runs: bool) -> None:
+        """Whether a turn runs in ``sid`` now, from its events: a Bot Chat's
+        own turns and other devices' alike (issue 4309)."""
+        if not sid:
+            return
+        with self.changed:
+            if self.chat_running.get(sid) != runs:
+                self.chat_running[sid] = runs
+                self.changed.notify_all()
 
     def _job_for(self, sid: str) -> Optional[_WatchJob]:
         if not sid:

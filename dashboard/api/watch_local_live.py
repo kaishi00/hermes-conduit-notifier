@@ -329,6 +329,9 @@ class _WatchCallChat:
         # and whether a turn runs there now, from its snapshot and its events.
         self.bot_chat = False
         self.running = False
+        # While the Bot Chat is resumed: whether a turn runs, by session, from
+        # events that came before the resume's answer named the session.
+        self._seen_runs: Optional[Dict[str, bool]] = None
         # The session authority answers every send "queued", its place in the
         # chat's line whether a turn runs or not (HermesClient's sendPrompt).
         self.on_authority = getattr(server, "serves_authority", False) is True
@@ -389,6 +392,12 @@ class _WatchCallChat:
             return
         params = obj.get("params") if isinstance(obj.get("params"), dict) else {}
         sid = params.get("session_id") if isinstance(params.get("session_id"), str) else ""
+        if method == "event" and sid and not self.session_id:
+            with self.lock:
+                if self._seen_runs is not None:
+                    seen = watch_jobs.turn_runs(str(params.get("type") or ""))
+                    if seen is not None:
+                        self._seen_runs[sid] = seen
         if method not in ("event", "approval") or not sid or sid not in (self.session_id, self.stored_session_id):
             return
         if method == "approval":
@@ -481,21 +490,25 @@ class _WatchCallChat:
         profile = {"profile": self.profile} if self.profile else {}
         found = watch_jobs.bot_chat_session(self.rpc, self.profile)
         if found:
+            with self.lock:
+                self._seen_runs = {}
             try:
                 resumed = self.rpc("session.resume", {"session_id": found, "omit_messages": True, **profile})
             except watch_jobs.WatchJobError as exc:
                 logger.info("Resuming a Watch call's Bot Chat failed: %s", exc)
                 resumed = {}
             sid = resumed.get("session_id")
-            if isinstance(sid, str) and sid:
-                stored = resumed.get("stored_session_id")
-                self.session_id = sid
-                self.stored_session_id = stored if isinstance(stored, str) and stored else found
-                self.bot_chat = True
-                # Its events since the resume, if any came, know better.
-                if resumed.get("running") is True:
-                    self.running = True
-                return
+            with self.lock:
+                seen, self._seen_runs = self._seen_runs or {}, None
+                if isinstance(sid, str) and sid:
+                    stored = resumed.get("stored_session_id")
+                    self.session_id = sid
+                    self.stored_session_id = stored if isinstance(stored, str) and stored else found
+                    self.bot_chat = True
+                    # An event that came before the answer (a turn's end after the
+                    # snapshot was taken) knows better than the snapshot.
+                    self.running = seen.get(sid, resumed.get("running") is True)
+                    return
         params: Dict[str, Any] = {"cols": 96, "source": "desktop", "title": LOCAL_LIVE_WATCH_TITLE, **profile}
         created = self.rpc("session.create", params)
         sid = created.get("session_id")
