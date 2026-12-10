@@ -81,9 +81,36 @@ def test_other_calls_and_plain_replies_are_left_alone():
     assert len(leaked.shows(example + "\n" + REVIEW_XML)) == 1
 
 
+def _hermes(monkeypatch, plugin, guards=()):
+    """Hermes' handle_function_call as far as these tests need it: each
+    plugin's pre_tool_call (``guards``, then this plugin's) may refuse the
+    call; else the registered handler runs and post_tool_call sees it. The
+    calls it got, for the asserts."""
+    from conduit_push import show_tool, tool_dispatch
+    calls = []
+
+    def handle_function_call(name, args, session_id=None, turn_id=None, task_id=None):
+        calls.append((name, args, session_id, turn_id))
+        for guard in (*guards, plugin._pre_tool_call):
+            block = guard(tool_name=name, args=args, session_id=session_id, turn_id=turn_id, task_id=task_id)
+            if block:
+                return json.dumps({"error": block["message"]})
+        result = show_tool.handle(args, session_id=session_id, is_child=plugin._is_child, is_room=plugin._is_room_turn,
+                                  room_board=plugin._save_room_board, desktop_board=plugin._save_desktop_board,
+                                  line_board=plugin._keep_line_board, keep_diff=plugin._keep_diff,
+                                  reviews=plugin._ReviewHost())
+        plugin._post_tool_call(tool_name=name, args=args, result=result, session_id=session_id, turn_id=turn_id,
+                               status="ok")
+        return result
+
+    monkeypatch.setattr(tool_dispatch, "dispatcher", lambda: handle_function_call)
+    return calls
+
+
 def test_a_written_out_call_is_shown_and_its_line_takes_its_place(tmp_path, monkeypatch):
     plugin = _plugin()
     from conduit_push import room_boards, room_identity, show_tool
+    calls = _hermes(monkeypatch, plugin)
     monkeypatch.setattr(plugin, "get_hermes_home", lambda: tmp_path)
     monkeypatch.setattr(show_tool, "get_hermes_home", lambda: tmp_path)
     monkeypatch.setattr(room_identity, "root_home", lambda home=None: tmp_path)
@@ -100,6 +127,7 @@ def test_a_written_out_call_is_shown_and_its_line_takes_its_place(tmp_path, monk
     assert match, out
     board = room_boards.DesktopBoards(tmp_path).get(match.group(1))
     assert board["cards"][0]["type"] == "map", "kept for Conduit to draw where the line is"
+    assert [call[:1] + call[2:] for call in calls] == [("conduit_show", "s1", None)], "a real call, through Hermes"
     # Markdown alone is the reply's own text, without the markup.
     out = plugin._transform_llm_output(response_text=FURINA, session_id="s1", model="m", platform="api_server")
     assert "<tool_call>" not in out and "</" not in out.replace("**", "")[-3:]
@@ -116,12 +144,47 @@ def test_a_written_out_call_is_shown_and_its_line_takes_its_place(tmp_path, monk
     out = plugin._transform_llm_output(response_text="Here you go." + cards, session_id="s1", model="m",
                                        platform="api_server", turn_id="pulse-1")
     assert not shown and "conduit-board" not in out and "<tool_call>" not in out and out.startswith("Here you go.")
+    assert calls[-1][3] == "pulse-1", "the turn's id goes with it, for the rules that read it"
+
+
+def test_another_plugins_guard_can_refuse_a_written_out_call(tmp_path, monkeypatch):
+    """notifier#1388: a host's own pre_tool_call guard sees the call and its
+    refusal stands; the cards are the reply's text."""
+    plugin = _plugin()
+    from conduit_push import show_tool
+    monkeypatch.setattr(plugin, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(plugin, "_in_room_with_others", lambda session_id, platform=None: False)
+    monkeypatch.setattr(plugin, "_is_child", lambda session_id: False)
+    seen = []
+
+    def guard(**kwargs):
+        seen.append((kwargs["tool_name"], kwargs["args"].get("title")))
+        return {"action": "block", "message": "Not on this host."}
+
+    _hermes(monkeypatch, plugin, guards=(guard,))
+    shown = []
+    monkeypatch.setattr(show_tool, "handle", lambda *a, **k: shown.append(a) or "{}")
+    cards = ("<tool_call>\n<function=conduit_show>\n<parameter=title>Dinner</parameter>\n<parameter=cards>"
+             + json.dumps([MAP]) + "</parameter>\n</function>\n</tool_call>")
+    out = plugin._transform_llm_output(response_text="Here you go." + cards, session_id="s1", model="m",
+                                       platform="api_server")
+    assert seen == [("conduit_show", "Dinner")] and not shown
+    assert out.startswith("Here you go.") and "conduit-board" not in out and "<tool_call>" not in out
+
+
+def test_a_written_out_call_shows_nothing_on_a_hermes_without_dispatch(monkeypatch):
+    plugin = _plugin()
+    from conduit_push import show_tool, tool_dispatch
+    monkeypatch.setattr(tool_dispatch, "dispatcher", lambda: None)
+    monkeypatch.setattr(show_tool, "handle", lambda *a, **k: (_ for _ in ()).throw(AssertionError("ran around Hermes")))
+    assert plugin._shown_in_place({"title": "Dinner", "cards": [MAP]}, "s1", "").startswith("**"), "its Markdown"
 
 
 def test_a_review_that_does_not_show_leaves_what_the_call_wrote(monkeypatch):
     plugin = _plugin()
     from conduit_push import show_tool, work_tool
     monkeypatch.setattr(work_tool, "review_naming", lambda session_id, text: "W1")
+    _hermes(monkeypatch, plugin)
     monkeypatch.setattr(show_tool, "handle", lambda *a, **k: json.dumps({"ok": False, "error": "no_such"}))
     assert plugin._shown_in_place({"title": "T", "markdown": "The concepts"}, "s1", "") == "The concepts"
 
@@ -137,6 +200,9 @@ def test_a_rescued_board_is_kept_for_the_coordinator(tmp_path, monkeypatch):
     plugin = _plugin()
     from conduit_push import show_tool, work_tool
     answer = json.dumps({"ok": True, "cards": [MAP]})
+    _hermes(monkeypatch, plugin)
+    monkeypatch.setattr(plugin, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(plugin, "_is_child", lambda session_id: False)
     monkeypatch.setattr(show_tool, "handle", lambda *a, **k: answer)
     monkeypatch.setattr(plugin, "_keep_line_board", lambda board: "cb-0123456789ab")
     kept = []

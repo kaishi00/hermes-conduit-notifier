@@ -69,7 +69,9 @@ gateway load the plugin, so no restart is needed.
 
 A profile's chats load plugins from that profile's own `plugins/` folder
 only, so with plugin 0.122.2+ the dashboard links every profile that turns
-the plugin on to the main install (`~/.hermes/plugins/conduit_push`) when it
+the plugin on (lists it in `plugins.enabled`; a config with no list turns no
+plugin on, and its profile is left alone) to the main install
+(`~/.hermes/plugins/conduit_push`) when it
 starts, and again when Conduit updates the plugin; the main gateway does
 the same when it loads the plugin. Every profile then runs the version you
 updated to. A profile with its own gateway runs it once that gateway
@@ -1230,8 +1232,8 @@ fixed line, so the server's warmup request succeeds.
 
 | Method | Path | Returns |
 |--------|------|---------|
-| GET | `/api/plugins/conduit_push/local-live/status` | `{ok, available, reason, model_path, model_name, api_key, speech_server, in_call, last_request_at, answers_alone}` |
-| POST | `/api/plugins/conduit_push/local-live/key` | `{ok, api_key}`: a new key |
+| GET | `/api/plugins/conduit_push/local-live/status` | `{ok, available, reason, model_path, model_name, api_key, speech_server, in_call, last_request_at, answers_alone}`; `api_key` is null, and no key is made, until the profile has a speech server set (0.249.0) |
+| POST | `/api/plugins/conduit_push/local-live/key` | `{ok, api_key}`: a new key; 409 until the profile has a speech server set |
 | WebSocket | `/api/plugins/conduit_push/local-live/socket` | the speech server relay, plus turn frames |
 | POST | `/api/plugins/conduit_push/local-live/v1/chat/completions` | OpenAI chat completions (streaming or not), key auth |
 | GET | `/api/plugins/conduit_push/local-live/v1/models` | `{object: "list", data: [{id: "conduit"}]}`, key auth |
@@ -1774,6 +1776,16 @@ question or a small task doesn't start a workstream. Change it in Conduit
     hermes -p <bot> conduit-push work on --coordination auto   # she keeps her workstreams in step on her own
     hermes -p <bot> conduit-push work on --model anthropic:claude-sonnet-5-5   # new workstreams' model (bot: her own)
     hermes -p <bot> conduit-push work status
+
+For every bot at once, this host has a default of its own (plugin 0.249.0+,
+notifier#1251): a bot that never picked a setting runs it, a profile made
+later included, and a bot's own setting still wins. `--all` sets that default
+and every bot's own setting too:
+
+    hermes conduit-push work off --default    # bots that never picked, new ones too
+    hermes conduit-push work on --default --policy strict
+    hermes conduit-push work off --all        # and every bot's own setting
+    hermes conduit-push work status --default
 
 - The Bot Chat gets `work_list`, `work_start`, `work_send`, `work_stop`,
   `work_read`, `work_close`, `work_note`, `work_propose`, `work_ask`, `work_reply`, `work_tell` and
@@ -3578,8 +3590,10 @@ with a `reason` (one spoken sentence, up to 200 characters) and
   happens ("call me if the homelab is down for more than 10 minutes"),
   Hermes uses `conduit_call_watch` and only describes the watch: `what`,
   `how` a run checks it, `for_minutes` it must last, and optional `hours`
-  (HH:MM-HH:MM) and `unless`. The plugin writes the cron job through
-  Hermes's own `cronjob` function: named "Call watch: <what>", checked every
+  (HH:MM-HH:MM) and `unless`. The plugin writes the cron job as a
+  `cronjob_manage` tool call through Hermes' dispatch, so a host's own
+  `pre_tool_call` guards on cron jobs see it and can refuse it (0.249.0,
+  notifier#1389): named "Call watch: <what>", checked every
   few minutes (picked from `for_minutes`), with a fixed run prompt. A
   one-time event ("call me when the results are certified") or a time ("call
   me at 12:46") is a watch too, set `once` and, for a slow event, checked
@@ -3594,7 +3608,9 @@ with a `reason` (one spoken sentence, up to 200 characters) and
   another. `sync` takes every watch the What's worth a call note describes
   (Conduit's "Have Hermes watch for this"): it changes and adds watches to
   match and lists the ones the note no longer mentions, which Hermes asks
-  about before removing.
+  about before removing. With calls off, or Call when I ask off, no watch is
+  set up (listing and removing still work), since its call could never ring
+  (0.249.0).
 - **A watch's runs:** each run checks and calls `conduit_watch_report` with
   whether it's happening. The plugin keeps the incident per job in
   `conduit-call-watches.json`, waits out `for_minutes` and the allowed hours,

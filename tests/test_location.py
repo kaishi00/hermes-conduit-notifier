@@ -685,7 +685,7 @@ class FakeScheduler:
 @pytest.fixture()
 def scheduler(monkeypatch):
     fake = FakeScheduler()
-    monkeypatch.setattr(tool.call_watches, "_cronjob", lambda: fake)
+    monkeypatch.setattr(tool.call_watches, "_cronjob", lambda *_: fake)
     monkeypatch.setattr(tool.call_watches, "_cron_toolsets", lambda: None)
     return fake
 

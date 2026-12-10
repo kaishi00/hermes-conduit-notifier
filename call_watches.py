@@ -40,7 +40,7 @@ from typing import Any, Callable, Iterator
 
 from hermes_constants import get_hermes_home
 
-from . import calls, client, cron_runs, cron_store
+from . import calls, client, cron_runs, cron_store, tool_dispatch
 from .calls_store import _exclusive
 
 logger = logging.getLogger("hermes.plugins.conduit_push")
@@ -246,12 +246,25 @@ def report_available() -> bool:
         return False
 
 
-def _cronjob() -> Callable[..., str] | None:
-    """Hermes's own cron job function, or None on a Hermes without it."""
+CRON_TOOL = "cronjob_manage"
+
+
+def _cronjob(session_id: Any = None, task_id: Any = None) -> Callable[..., str] | None:
+    """Hermes's cron tool, run as a tool call through its dispatch
+    (tool_dispatch): each change goes past every plugin's pre_tool_call
+    guard, as the model's own cron calls do (notifier#1389). None on a
+    Hermes without cron jobs or the dispatcher. Its calls are made inside
+    one of this plugin's tool calls, already checked by its own hook."""
     try:
-        from tools.cronjob_tools import cronjob
+        import tools.cronjob_tools  # noqa: F401 — a Hermes with cron jobs
     except Exception:  # noqa: BLE001
         return None
+    if tool_dispatch.dispatcher() is None:
+        return None
+
+    def cronjob(**kwargs: Any) -> str:
+        return tool_dispatch.run(CRON_TOOL, kwargs, session_id=session_id, task_id=task_id, own_rules=False)
+
     return cronjob
 
 
@@ -308,7 +321,13 @@ def _setup(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], bool
         return {"ok": False, "error": "not_paired",
                 "note": ("This Hermes profile isn't paired with the Conduit app on an iPhone, and Conduit on a computer "
                          "hasn't asked for calls lately, so it can't call. Say so in your reply.")}
-    cronjob = _cronjob()
+    if (action == "set" or (action == "sync" and args.get("watches"))) and not _calls_when_asked():
+        # A watch's call is one the user asked for: with those off it could
+        # never ring, so none is set up (removing and listing still work).
+        return {"ok": False, "error": "calls_off",
+                "note": ("Calls the user asks for are off in Conduit, so a call watch couldn't ring. Say so in your "
+                         f"reply: they turn on Call when I ask in {SETTINGS_LINK}, then ask you again.")}
+    cronjob = _cronjob(session_id, task_id)
     if cronjob is None:
         return {"ok": False, "error": "unavailable",
                 "note": "This Hermes can't schedule jobs, so it can't keep a call watch. Say so in your reply."}
@@ -322,6 +341,13 @@ def _setup(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], bool
         if action == "remove":
             return _remove(cronjob, args.get("id"))
     return {"ok": False, "error": "invalid", "note": "Use action list, set, sync or remove."}
+
+
+def _calls_when_asked() -> bool:
+    """Whether a call the user asked for can ring: calls on, and Call when I
+    ask on (the settings calls.tool_watch holds a watch's call to)."""
+    settings = calls.settings()
+    return bool(settings.get("enabled") and settings.get("when_asked"))
 
 
 @contextmanager
@@ -620,16 +646,10 @@ def _indented(text: str) -> str:
 def _tell(lead: str) -> str:
     """What the model tells the user after a change, with the setting that
     has to be on for any of it to ring."""
-    note = (f"{lead} Say what each watch checks, how often, and when it calls, by its name. It calls only while "
+    # Set up only while it's on (_setup): no word on it being off.
+    return (f"{lead} Say what each watch checks, how often, and when it calls, by its name. It calls only while "
             f"Call when I ask is on in {SETTINGS_LINK} (a link that opens it in Conduit; leave it out of anything "
             "spoken). They can ask you to change or stop a watch any time.")
-    try:
-        settings = calls.settings()
-        if not (settings["enabled"] and settings["when_asked"]):
-            note += " Call when I ask is off right now: tell them to turn it on there, or no watch can ring."
-    except Exception:  # noqa: BLE001
-        pass
-    return note
 
 
 def _toolsets_with_conduit(job: dict[str, Any] | None) -> list[str] | None:
@@ -853,7 +873,7 @@ def _report(args: dict[str, Any], session_id: Any, task_id: Any = None) -> dict[
         return {"ok": True, "status": status, "reply": "[SILENT]",
                 "note": f"You already called about this, and it's still happening. Don't call again. {SILENT}"}
     if status == "done":
-        _pause(job_id)
+        _pause(job_id, session_id, task_id)
         return {"ok": True, "status": status, "reply": "[SILENT]",
                 "note": f"This one-time watch already called and has stopped. Don't call. {SILENT}"}
     answer = _place_call(store, job_id, session_id, saw, once=bool(decision.get("once")))
@@ -862,17 +882,17 @@ def _report(args: dict[str, Any], session_id: Any, task_id: Any = None) -> dict[
         # Marked only now, so a list meanwhile can't remove a watch whose
         # call may still be refused by a full queue and tried again.
         store.finish(job_id)
-        _pause(job_id)
+        _pause(job_id, session_id, task_id)
         answer["note"] += (" This watch was for a one-time event, so it has stopped: say so in a few words.")
     return answer
 
 
-def _pause(job_id: str) -> None:
+def _pause(job_id: str, session_id: Any = None, task_id: Any = None) -> None:
     """Stops a one-time watch's runs. Paused, not removed: an older Hermes
     cancels a run that removes its own job, and the call rings only when the
     run ends. It stays listed as finished, so a sync of a note that still
     describes it leaves it be; setting it again starts it over."""
-    cronjob = _cronjob()
+    cronjob = _cronjob(session_id, task_id)
     if cronjob is not None:
         _call(cronjob, action="pause", job_id=job_id, reason="Its one-time call is done.")
 

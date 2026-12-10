@@ -22,8 +22,11 @@ def _clean():
     adopt_mod._backoff.clear()
 
 
-def _store(home, *, source="tui", chat_id=None, keys=(), title="Bot Chat", sid="20260909_203606_5a2e4f"):
+def _store(home, *, source="tui", chat_id=None, keys=(), title="Bot Chat", sid="20260909_203606_5a2e4f",
+           plugin_on=True):
     home.mkdir(parents=True, exist_ok=True)
+    if plugin_on:
+        (home / "config.yaml").write_text("plugins:\n  enabled: [conduit_push]\n")
     with sqlite3.connect(home / "state.db") as db:
         db.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, source TEXT, chat_id TEXT, "
                    "session_key TEXT, origin_json TEXT)")
@@ -70,6 +73,18 @@ def test_a_live_lease_holds_it_and_a_dead_one_doesnt(tmp_path):
     assert adopt_mod.held_by_live_process(tmp_path, sid, alive=lambda pid: True)
     assert not adopt_mod.held_by_live_process(tmp_path, sid, alive=lambda pid: False)
     assert not adopt_mod.held_by_live_process(tmp_path, "another", alive=lambda pid: True)
+
+
+def test_the_sweep_leaves_a_profile_without_the_plugin_alone(tmp_path):
+    """notifier#1393: a profile that doesn't turn the plugin on keeps its
+    Bot Chat as it is, and nothing reaches its gateway."""
+    _store(tmp_path, sid="root_chat")
+    _store(tmp_path / "profiles" / "rei", sid="rei_chat", plugin_on=False)
+    (tmp_path / "profiles" / "raiden").mkdir(parents=True)
+    tried = []
+    assert adopt_mod.homes(tmp_path) == [tmp_path]
+    adopt_mod.sweep(tmp_path, adopt_one=lambda home, sid: tried.append(sid) or "adopted")
+    assert tried == ["root_chat"]
 
 
 def test_the_sweep_moves_each_profiles_bot_chat_and_skips_a_held_one(tmp_path, monkeypatch):

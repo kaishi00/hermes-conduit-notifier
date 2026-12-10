@@ -101,7 +101,7 @@ def home(tmp_path, monkeypatch):
 @pytest.fixture
 def hermes(monkeypatch):
     fake = FakeHermes()
-    monkeypatch.setattr(watches, "_cronjob", lambda: fake)
+    monkeypatch.setattr(watches, "_cronjob", lambda *_: fake)
     return fake
 
 
@@ -217,7 +217,7 @@ def test_two_chats_setting_up_the_same_watch_make_one_job(home, hermes, clock, m
             except threading.BrokenBarrierError:
                 pass  # one setup at a time: the other chat lists after this one is done
 
-    monkeypatch.setattr(watches, "_cronjob", lambda: _Racing(hermes, pause))
+    monkeypatch.setattr(watches, "_cronjob", lambda *_: _Racing(hermes, pause))
     first, second = _at_once(lambda: _setup({"action": "set", "watch": HOMELAB}, session_id="chat-1"),
                              lambda: _setup({"action": "set", "watch": HOMELAB}, session_id="chat-2"))
     assert [job["name"] for job in hermes.jobs.values()] == ["Call watch: homelab down"]
@@ -242,7 +242,7 @@ def test_listing_while_another_chat_sets_up_a_watch_keeps_it(home, hermes, clock
             listed.wait(0.5)
 
     monkeypatch.setattr(watches.WatchStore, "put", put)
-    monkeypatch.setattr(watches, "_cronjob", lambda: _Racing(hermes, pause))
+    monkeypatch.setattr(watches, "_cronjob", lambda *_: _Racing(hermes, pause))
     _at_once(lambda: _setup({"action": "list"}, session_id="chat-1"),
              lambda: _setup({"action": "set", "watch": HOMELAB}, session_id="chat-2"))
     [view] = _setup({"action": "list"})["watches"]
@@ -345,10 +345,44 @@ def test_a_watch_run_cant_set_up_watches(home, hermes):
     assert hermes.jobs == {}
 
 
-def test_the_note_says_when_calls_are_off(home, hermes):
-    CallStore(home).update_settings({"when_asked": False})
+@pytest.mark.parametrize("off", [{"when_asked": False}, {"enabled": False}])
+def test_no_watch_is_set_up_while_calls_the_user_asks_for_are_off(home, hermes, off):
+    """notifier#1389: a watch whose call could never ring isn't scheduled;
+    listing, removing and a sync that clears them all still work."""
+    key = hermes.older("Call watch: old one")
+    CallStore(home).update_settings(off)
+    for args in ({"action": "set", "watch": HOMELAB}, {"action": "sync", "watches": [HOMELAB]}):
+        answer = _setup(args)
+        assert answer["ok"] is False and answer["error"] == "calls_off" and "Call when I ask" in answer["note"]
+    assert list(hermes.jobs) == [key] and [call[0] for call in hermes.calls] == []
+    assert _setup({"action": "list"})["ok"] is True
+    assert _setup({"action": "remove", "id": key})["ok"] is True and hermes.jobs == {}
+
+
+def test_cron_changes_go_through_hermes_dispatch(home, monkeypatch):
+    """notifier#1389: each cron change is a cronjob_manage tool call, so
+    another plugin's pre_tool_call guard can refuse it; the plugin's own
+    hooks let it through (its conduit_call_watch call was checked)."""
+    tool_dispatch = sys.modules["conduit_push.tool_dispatch"]
+    fake, seen = FakeHermes(), []
+
+    def handle_function_call(name, args, session_id=None, task_id=None, turn_id=None):
+        seen.append((name, args.get("action"), session_id, tool_dispatch.inner()))
+        if args.get("action") == "create":
+            return json.dumps({"error": "Blocked by cron-policy: no new jobs on this host."})
+        return fake(**args)
+
+    tools = sys.modules.get("tools") or types.ModuleType("tools")
+    monkeypatch.setitem(sys.modules, "tools", tools)
+    monkeypatch.setitem(sys.modules, "tools.cronjob_tools", types.ModuleType("tools.cronjob_tools"))
+    monkeypatch.setattr(tools, "cronjob_tools", sys.modules["tools.cronjob_tools"], raising=False)
+    monkeypatch.setattr(tool_dispatch, "dispatcher", lambda: handle_function_call)
     answer = _setup({"action": "set", "watch": HOMELAB})
-    assert answer["ok"] is True and "is off right now" in answer["note"]
+    assert answer["ok"] is False and "no new jobs on this host" in json.dumps(answer)
+    assert seen == [("cronjob_manage", "list", "chat-1", True), ("cronjob_manage", "create", "chat-1", True)]
+    assert fake.jobs == {} and not tool_dispatch.inner()
+    monkeypatch.setattr(tool_dispatch, "dispatcher", lambda: None)
+    assert _setup({"action": "list"})["error"] == "unavailable", "no handler is called around Hermes"
 
 
 # --- Reporting from a run ------------------------------------------------------
@@ -675,7 +709,7 @@ def test_a_finished_watch_that_cant_be_resumed_stays_finished(home, hermes, cloc
         if action == "resume":
             return json.dumps({"success": False, "error": "locked"})
         return real(action, *args, **kwargs)
-    monkeypatch.setattr(watches, "_cronjob", lambda: no_resume)
+    monkeypatch.setattr(watches, "_cronjob", lambda *_: no_resume)
     changed = {**REMINDER, "how": "the local time is 13:00 or later"}
     assert _setup({"action": "set", "watch": changed})["ok"] is False
     [listed] = _setup({"action": "list"})["watches"]
@@ -714,8 +748,9 @@ def test_a_one_time_watch_whose_call_waits_for_a_full_queue_keeps_checking(home,
 
 
 def test_a_one_time_watch_with_calls_off_tells_the_user_once_and_stops(home, hermes, clock):
-    CallStore(home).update_settings({"enabled": False})
     job_id = _reminder(hermes)
+    # Turned off after the watch was set up (none is set up while it's off).
+    CallStore(home).update_settings({"enabled": False})
     off = _report(job_id, True)
     assert off["status"] == "calls_off" and "set this watch up again" in off["note"]
     assert "for this watch to ring" not in off["note"]
@@ -779,7 +814,7 @@ def test_a_scheduler_crash_stays_out_of_the_note(home, hermes, monkeypatch):
         if kwargs["action"] == "create":
             raise OSError("[Errno 2] No such file or directory: '/home/eric/.hermes/cron/jobs.json'")
         return hermes(**kwargs)
-    monkeypatch.setattr(watches, "_cronjob", lambda: crash)
+    monkeypatch.setattr(watches, "_cronjob", lambda *_: crash)
     answer = _setup({"action": "set", "watch": HOMELAB})
     assert answer["ok"] is False and "/home/eric" not in answer["note"] and "scheduler failed" in answer["note"]
 

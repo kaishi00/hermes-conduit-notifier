@@ -366,6 +366,19 @@ def test_status_without_the_seam_has_no_key(client, hermes):
     assert body["reason"] == api.local_live.LOCAL_LIVE_UNAVAILABLE
 
 
+def test_no_key_is_made_before_a_speech_server_is_set(client, hermes, tmp_path):
+    """notifier#1391: the voice server's key is made for a speech server, so
+    a profile with none has no key that could sign in to the model routes."""
+    hermes.config["voice"]["speech_server"]["url"] = ""
+    body = client.get(f"{BASE}/local-live/status").json()
+    assert body["api_key"] is None and body["available"] is False and body["reason"]
+    refused = client.post(f"{BASE}/local-live/key")
+    assert refused.status_code == 409 and refused.json()["detail"] == api.local_live.LOCAL_LIVE_NO_SERVER_REASON
+    assert not list(tmp_path.rglob(api.local_live.LOCAL_LIVE_FILE)), "nothing written"
+    hermes.config["voice"]["speech_server"]["url"] = "ws://127.0.0.1:8765/v1/realtime"
+    assert api.local_live.local_live_profile_for_key(client.get(f"{BASE}/local-live/status").json()["api_key"]) == ""
+
+
 def test_key_rotation_route(client, hermes):
     old = client.get(f"{BASE}/local-live/status").json()["api_key"]
     new = client.post(f"{BASE}/local-live/key").json()["api_key"]

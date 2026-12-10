@@ -803,7 +803,9 @@ def _store(home: Optional[Path] = None) -> Optional[work_store.Store]:
 
 def policy(home: Optional[Path] = None) -> str:
     """This bot's setting: on (lookups) unless the user turned it off or
-    picked strict or open (M3: on for every bot where workstreams can run). A registry that exists but can't
+    picked strict or open (M3: on for every bot where workstreams can run),
+    or the host's default says otherwise for a bot that never picked
+    (work_store.default_policy, notifier#1251). A registry that exists but can't
     be read is "strict": the coordinator's limits hold until it can be read
     again."""
     home = home or _home()
@@ -812,7 +814,7 @@ def policy(home: Optional[Path] = None) -> str:
     if not work_store.exists(home):
         # The default holds only where workstreams can run: a bot the user
         # never set up keeps its Bot Chat's tools on a Hermes that can't.
-        return "off" if work_broker.unavailable_reason() else work_store.DEFAULT_POLICY
+        return "off" if work_broker.unavailable_reason() else work_store.default_policy(home)
     key = str(home)
     now = time.monotonic()
     hit = _policy_cache.get(key)

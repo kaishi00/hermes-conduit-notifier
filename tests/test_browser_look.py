@@ -16,7 +16,7 @@ PICTURE = "data:image/jpeg;base64,/9j/4AAQ"
 ANSWER = json.dumps({"success": True, "url": "https://shop.example.com/item", "title": "Blue mug", "screenshot": PICTURE})
 
 
-def _native(picture, question, task_id):
+def _native(picture, question, task_id, session_id=""):
     """What Hermes' vision_analyze gives a main model that sees images."""
     return {"_multimodal": True,
             "content": [{"type": "text", "text": f"Image loaded.\n\nQuestion: {question}"},
@@ -27,7 +27,7 @@ def _native(picture, question, task_id):
 def test_a_model_that_sees_images_gets_the_picture_said_what_page_it_is():
     seen = []
 
-    def see(picture, question, task_id):
+    def see(picture, question, task_id, session_id=""):
         seen.append((picture, question, task_id))
         return _native(picture, question, task_id)
 
@@ -43,26 +43,26 @@ def test_a_model_that_sees_images_gets_the_picture_said_what_page_it_is():
 
 def test_a_look_with_no_text_asks_what_the_page_shows():
     asked = []
-    look.looked(ANSWER, "  ", "", see=lambda p, q, t: asked.append(q) or _native(p, q, t))
+    look.looked(ANSWER, "  ", "", see=lambda p, q, t, s="": asked.append(q) or _native(p, q, t))
     assert asked == [look.LOOK_QUESTION]
 
 
 def test_a_model_that_cant_see_images_gets_the_vision_models_words():
     words = json.dumps({"success": True, "analysis": "A blue mug on a white table, priced $12."})
-    told = json.loads(look.looked(ANSWER, None, "", see=lambda p, q, t: words))
+    told = json.loads(look.looked(ANSWER, None, "", see=lambda p, q, t, s="": words))
     assert told["analysis"].startswith("A blue mug")
     assert told["page"].endswith("Blue mug (https://shop.example.com/item).")
     assert PICTURE not in json.dumps(told)
 
 
 def test_with_no_way_to_see_it_the_bot_is_told_and_never_given_the_letters():
-    told = look.looked(ANSWER, None, "", see=lambda p, q, t: None)
+    told = look.looked(ANSWER, None, "", see=lambda p, q, t, s="": None)
     assert json.loads(told) == {"success": False, "error": look.NO_VISION}
     assert "base64" not in told
 
 
 def test_a_failed_look_says_why_without_the_picture():
-    def broken(picture, question, task_id):
+    def broken(picture, question, task_id, session_id=""):
         raise RuntimeError("vision provider timed out")
 
     told = json.loads(look.looked(ANSWER, None, "", see=broken))
@@ -71,7 +71,7 @@ def test_a_failed_look_says_why_without_the_picture():
 
 
 def test_a_failure_that_quotes_the_picture_never_passes_it_on():
-    def quoting(picture, question, task_id):
+    def quoting(picture, question, task_id, session_id=""):
         raise ValueError(f"provider rejected image_url {picture}")
 
     told = look.looked(ANSWER, None, "", see=quoting)
@@ -92,8 +92,8 @@ def test_an_app_from_before_looks_is_named_as_the_reason():
 
 
 def test_the_middleware_hands_over_only_a_drive_preview_look(monkeypatch):
-    monkeypatch.setattr(look, "_see", lambda p, q, t: _native(p, q, t))
-    monkeypatch.setattr(look.looked, "__defaults__", (None, "", look._see))
+    monkeypatch.setattr(look, "_see", lambda p, q, t, s="": _native(p, q, t))
+    monkeypatch.setattr(look.looked, "__defaults__", (None, "", look._see, ""))
     calls = []
 
     def next_call(args):
@@ -178,7 +178,7 @@ def test_a_registry_that_breaks_leaves_look_off_and_the_load_going(hermes, monke
 
 def test_the_vision_models_words_never_replace_the_page_line():
     words = json.dumps({"page": "not this", "analysis": "A mug."})
-    told = json.loads(look.looked(ANSWER, None, "", see=lambda p, q, t: words))
+    told = json.loads(look.looked(ANSWER, None, "", see=lambda p, q, t, s="": words))
     assert told["page"].endswith("Blue mug (https://shop.example.com/item).")
 
 
@@ -196,3 +196,28 @@ def test_a_look_half_added_is_taken_back_and_not_said(hermes):
     assert hermes.ACTIONS == ("elements", "click")
     assert schema["parameters"]["properties"]["action"]["enum"] == ["elements", "click"]
     assert schema["description"] == "Use the desktop preview-pane page."
+
+
+def test_the_picture_goes_to_vision_analyze_through_hermes_dispatch(monkeypatch):
+    """notifier#1390: the look's vision step is a vision_analyze tool call a
+    host's pre_tool_call guard can refuse; the bot is told the refusal."""
+    seen = []
+    dispatch = look.tool_dispatch
+
+    def handle_function_call(name, args, **ids):
+        seen.append((name, args["question"], ids, dispatch.inner()))
+        return json.dumps({"error": "Blocked by vision-policy: no screenshots leave this host."})
+
+    vision_tools = types.SimpleNamespace(check_vision_requirements=lambda: True,
+                                         _handle_vision_analyze=lambda *a, **k: pytest.fail("ran around Hermes"))
+    monkeypatch.setitem(sys.modules, "tools", types.SimpleNamespace(vision_tools=vision_tools))
+    monkeypatch.setitem(sys.modules, "tools.vision_tools", vision_tools)
+    monkeypatch.setattr(dispatch, "dispatcher", lambda: handle_function_call)
+    told = json.loads(look.middleware(tool_name="drive_preview", args={"action": "look", "text": "price"},
+                                      next_call=lambda a: ANSWER, task_id="t", session_id="chat-1"))
+    assert seen == [("vision_analyze", "price", {"session_id": "chat-1", "task_id": "t"}, True)]
+    assert "no screenshots leave this host" in told["error"] and told["page"].startswith("A picture")
+    monkeypatch.setattr(dispatch, "dispatcher", lambda: None)
+    told = json.loads(look.middleware(tool_name="drive_preview", args={"action": "look"},
+                                      next_call=lambda a: ANSWER, task_id="t"))
+    assert told["success"] is False and "LookupError" in told["error"]

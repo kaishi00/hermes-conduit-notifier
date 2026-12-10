@@ -13,6 +13,22 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.249.0 (2026-12-10)
+
+### Security
+
+- The Hermes tools Conduit runs for itself went around other plugins' tool guards: a card Hermes wrote out in its reply instead of showing it, the scheduled jobs behind call watches and place rules, the voice modes' web search, and the vision step of a look at the shared browser. Each now runs as a normal tool call, so a guard plugin on your host can refuse it.
+- Loading the plugin in one profile could link or copy it into another profile that hadn't turned it on, and move that profile's old Bot Chat under its gateway. Both now touch only profiles that list the plugin in plugins.enabled.
+- Local Live's key for your speech server was made even with no speech server set. It's now made only once the profile has one.
+
+### Fixes
+
+- Hermes could set up a call watch with calls off in Conduit, though its call could never ring. It now says calls are off instead.
+
+### New and improved
+
+- Bot workstreams can be turned off, or set, for every bot on a host at once: `hermes conduit-push work off --default` covers each bot that never picked a setting, new profiles included, and `--all` sets every bot's own setting too. Workstreams stay on by default.
+
 ## 0.248.2 (2026-12-10)
 
 ### Fixes

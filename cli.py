@@ -71,6 +71,12 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
                       help="for on: how the Bot Chat keeps its workstreams working together in the turns it "
                            "starts itself: it asks you before it starts, stops or redirects work (ask, the "
                            "default), does those on its own (auto), or only passes reports on (off)")
+    scope = work.add_mutually_exclusive_group()
+    scope.add_argument("--default", dest="host_default", action="store_true",
+                       help="this host's default instead of this bot's: every bot that never picked a setting, "
+                            "new profiles included, starts on it (a bot's own setting still wins)")
+    scope.add_argument("--all", dest="every_bot", action="store_true",
+                       help="this host's default, and every bot's own setting too")
     work.add_argument("--model", default=None, metavar="[PROVIDER:]MODEL",
                       help="for on: the model new workstreams start on, like anthropic:claude-sonnet-5-5; the "
                            "first colon ends the provider, so a model with one of its own is ollama:qwen3:8b "
@@ -464,11 +470,18 @@ def _work(args: argparse.Namespace) -> int:
     home = Path(get_hermes_home())
     action = args.work_action
     try:
-        if action == "status" and not work_store.exists(home):
-            # On by default: said so without leaving a registry behind.
-            print(f"Bot workstreams: {work_store.DEFAULT_POLICY} (on by default; the coordinator "
-                  f"does quick things itself and hands longer work on; up to {work_store.DEFAULT_MAX_RUNNING} running at once). No work yet. "
-                  "`hermes conduit-push work off` turns them off for this bot.")
+        if getattr(args, "host_default", False) or getattr(args, "every_bot", False):
+            code = _work_host(home, args, action)
+        elif action == "status" and not work_store.exists(home):
+            # Said without leaving a registry behind.
+            mode = work_store.default_policy(home)
+            by = "this host's default" if work_store.host_default_policy(home) else "on by default"
+            if mode == "off":
+                print(f"Bot workstreams: off ({by}). `hermes conduit-push work on` turns them on for this bot.")
+            else:
+                print(f"Bot workstreams: {mode} ({by}; the coordinator {_POLICY_LINES.get(mode, 'only coordinates')}; "
+                      f"up to {work_store.DEFAULT_MAX_RUNNING} running at once). No work yet. "
+                      "`hermes conduit-push work off` turns them off for this bot.")
             code = 0
         else:
             code = _work_on_registry(work_store.Store(home), args, action)
@@ -485,6 +498,54 @@ def _work(args: argparse.Namespace) -> int:
     except Exception as error:  # noqa: BLE001 — a registry that can't be read, said in a line
         print(f"Bot workstreams: couldn't read this bot's registry ({type(error).__name__}: {error}).")
         return 1
+
+
+# What --default and --all leave alone: a bot's own settings beyond on and off.
+_PER_BOT_OPTIONS = ("max_running", "after_restart", "approvals", "coordination", "model")
+
+
+def _work_host(home: Path, args: argparse.Namespace, action: str) -> int:
+    """`work on|off|status --default` (this host's default, for every bot
+    that never picked a setting, new profiles included) and `--all` (that,
+    and every bot's own setting), notifier#1251."""
+    from . import work_store
+
+    if any(getattr(args, name, None) not in (None, "") for name in _PER_BOT_OPTIONS):
+        print("Bot workstreams: --default and --all set whether workstreams are on (and --policy); set the rest "
+              "for each bot. Nothing changed.")
+        return 2
+    if action != "status":
+        current = work_store.host_default_policy(home)
+        # `on` keeps a host default that's already on, as a bot's own `on` does.
+        mode = "off" if action == "off" else (
+            args.policy or (current if current not in (None, "off") else work_store.DEFAULT_POLICY))
+        work_store.set_host_default_policy(home, mode)
+        if getattr(args, "every_bot", False):
+            changed = []
+            for bot in _bot_homes(work_store.host_root(home)):
+                if work_store.exists(bot):
+                    work_store.Store(bot).set_policy(mode)
+                    changed.append(bot.name if bot.parent.name == "profiles" else "default")
+            print(f"Bot workstreams: {mode} for every bot that had its own setting "
+                  f"({', '.join(changed) if changed else 'none had one'}).")
+    mode = work_store.host_default_policy(home)
+    if mode is None:
+        print(f"This host's default for bot workstreams: none set, so a bot that never picked runs "
+              f"{work_store.DEFAULT_POLICY} (on). `hermes conduit-push work off --default` changes that.")
+    else:
+        print(f"This host's default for bot workstreams: {mode}. Every bot that never picked a setting, new "
+              "profiles included, runs it; a bot's own setting still wins (`--all` sets those too).")
+    return 0
+
+
+def _bot_homes(root: Path) -> list[Path]:
+    """The root home and each profile under it."""
+    found = [root]
+    try:
+        found += sorted(path for path in (root / "profiles").iterdir() if path.is_dir())
+    except OSError:
+        pass
+    return found
 
 
 OWN_MODEL = "the model its Bot Chat is on"

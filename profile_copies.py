@@ -18,9 +18,9 @@ deleted), with its version in the name. Where the host can't make a link
 as ours, and copied again whenever its version falls behind.
 
 A profile counts when its config.yaml lists the plugin in ``plugins.enabled``
-and not in ``plugins.disabled``, or has no ``plugins.enabled`` at all (Hermes
-then loads every installed plugin) and holds a copy already. A profile that
-doesn't turn the plugin on is left alone, and so is one whose config can't be
+and not in ``plugins.disabled`` (Hermes' plugins are opt-in: a config with no
+allow-list loads none, notifier#1393). A profile that doesn't turn the plugin
+on is left alone, a copy it holds included, and so is one whose config can't be
 read, one whose own copy is newer than the main install or a pre-release (a build
 put there on purpose), and anything in its folder that isn't this plugin.
 
@@ -103,17 +103,24 @@ def _config(home: Path) -> Optional[dict]:
     return data if isinstance(data, dict) else {}
 
 
-def _turns_on(config: dict, has_copy: bool) -> bool:
+def _turns_on(config: dict) -> bool:
+    """Whether the profile's config turns the plugin on: listed in
+    ``plugins.enabled`` and not in ``plugins.disabled``. Hermes' plugins are
+    opt-in, so a config with no allow-list loads none of them (notifier#1393)."""
     plugins = config.get("plugins")
     plugins = plugins if isinstance(plugins, dict) else {}
     disabled = plugins.get("disabled")
     if isinstance(disabled, list) and PLUGIN_NAME in disabled:
         return False
     enabled = plugins.get("enabled")
-    if isinstance(enabled, list):
-        return PLUGIN_NAME in enabled
-    # No allow-list: Hermes loads what's installed, so only a profile with a copy runs it.
-    return has_copy
+    return isinstance(enabled, list) and PLUGIN_NAME in enabled
+
+
+def enables(home: Path) -> bool:
+    """Whether the Hermes home at ``home`` turns the plugin on (``_turns_on``);
+    False when its config can't be read."""
+    config = _config(Path(home))
+    return config is not None and _turns_on(config)
 
 
 def _version_key(version: str) -> Optional[tuple]:
@@ -238,7 +245,7 @@ def _point_profile(home: Path, shared: Path, version: str, link: Callable[[Path,
         if config is None:
             logger.info("Conduit plugin: couldn't read %s; leaving its plugins alone", home / "config.yaml")
             return changes
-        if not _turns_on(config, bool(ours or copies)):
+        if not _turns_on(config):
             return changes
     own = [copy for copy in copies if not (copy / COPY_MARKER).exists()]
     for copy in own:

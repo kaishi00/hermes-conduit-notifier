@@ -1,0 +1,101 @@
+"""This host's default for bot workstreams (notifier#1251): every bot that never picked a setting runs
+it, new profiles included, and `hermes conduit-push work on|off --default` / `--all` set it."""
+import argparse
+import importlib.util
+import os
+import pathlib
+import sys
+import types
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+if "hermes_constants" not in sys.modules:
+    _hermes_constants = types.ModuleType("hermes_constants")
+    _hermes_constants.get_hermes_home = lambda: pathlib.Path(os.environ["HERMES_HOME"])
+    sys.modules["hermes_constants"] = _hermes_constants
+if "conduit_push" not in sys.modules:
+    _pkg = types.ModuleType("conduit_push")
+    _pkg.__path__ = [str(ROOT)]
+    sys.modules["conduit_push"] = _pkg
+
+
+def _load(name, path):
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+work_store = _load("conduit_push.work_store", ROOT / "work_store.py")
+cli = _load("conduit_push.cli", ROOT / "cli.py")
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    """A root home with two profiles; the CLI runs as the ``nahida`` profile."""
+    monkeypatch.delattr(sys.modules["hermes_constants"], "get_default_hermes_root", raising=False)
+    for name in ("nahida", "zhongli"):
+        (tmp_path / "profiles" / name).mkdir(parents=True)
+    monkeypatch.setattr(sys.modules["hermes_constants"], "get_hermes_home", lambda: tmp_path / "profiles" / "nahida")
+    return tmp_path
+
+
+def _work(*argv):
+    parser = argparse.ArgumentParser()
+    cli.register_cli(parser)
+    return cli.dispatch(parser.parse_args(["work", *argv]))
+
+
+def test_without_a_host_default_bots_run_workstreams(host):
+    assert work_store.host_default_policy(host) is None
+    assert work_store.default_policy(host / "profiles" / "zhongli") == work_store.DEFAULT_POLICY == "lookups"
+
+
+def test_off_by_default_reaches_every_bot_that_never_picked_new_ones_too(host, capsys):
+    zhongli = host / "profiles" / "zhongli"
+    work_store.Store(zhongli).set_policy("open")  # zhongli's own pick
+    assert _work("off", "--default") == 0
+    assert "default for bot workstreams: off" in capsys.readouterr().out
+    assert (host / work_store.HOST_DEFAULTS_FILE).is_file(), "kept in the root home, beside every profile"
+    assert work_store.default_policy(host / "profiles" / "nahida") == "off"
+    (host / "profiles" / "furina").mkdir()
+    assert work_store.default_policy(host / "profiles" / "furina") == "off", "a profile made later"
+    assert work_store.Store(host / "profiles" / "furina").policy() == "off", "a registry that never picked"
+    assert work_store.Store(zhongli).policy() == "open", "a bot's own pick still wins"
+    assert not work_store.exists(host / "profiles" / "nahida"), "nothing written into a profile"
+    assert _work("status") == 0 and "off (this host's default)" in capsys.readouterr().out
+
+
+def test_all_sets_every_bots_own_setting_too(host, capsys):
+    zhongli = host / "profiles" / "zhongli"
+    work_store.Store(zhongli).set_policy("open")
+    assert _work("off", "--all") == 0
+    assert "zhongli" in capsys.readouterr().out
+    assert work_store.Store(zhongli).policy() == "off" and work_store.host_default_policy(host) == "off"
+    assert _work("on", "--all", "--policy", "strict") == 0
+    assert work_store.Store(zhongli).policy() == "strict" and work_store.default_policy(host) == "strict"
+
+
+def test_on_keeps_a_host_default_thats_already_on(host):
+    assert _work("on", "--default", "--policy", "strict") == 0
+    assert _work("on", "--default") == 0
+    assert work_store.host_default_policy(host) == "strict", "on doesn't loosen strict to lookups"
+    assert _work("off", "--default") == 0 and _work("on", "--default") == 0
+    assert work_store.host_default_policy(host) == work_store.DEFAULT_POLICY
+
+
+def test_per_bot_options_are_refused_with_the_host_default(host, capsys):
+    assert _work("on", "--default", "--max-running", "2") == 2
+    assert "Nothing changed" in capsys.readouterr().out
+    assert work_store.host_default_policy(host) is None
+
+
+def test_a_value_this_version_doesnt_know_holds_bots_to_strict(host):
+    (host / work_store.HOST_DEFAULTS_FILE).write_text('{"workstreams": "someday"}')
+    assert work_store.default_policy(host / "profiles" / "nahida") == "strict"
+    (host / work_store.HOST_DEFAULTS_FILE).write_text("not json")
+    assert work_store.default_policy(host) == work_store.DEFAULT_POLICY

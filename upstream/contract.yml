@@ -156,11 +156,21 @@ notes:
     browser_look.py adds "look" to tools.drive_preview_tool.ACTIONS (a tuple the tool checks each call) and,
     in place, to the schema tools.registry.registry.get_schema("drive_preview") serves (parameters.properties
     .action.enum, description, text.description). Hermes sends it to Conduit as preview.act {action: "look",
-    text}, and a tool_execution middleware hands Conduit's picture (a data URL under "screenshot") to
-    tools.vision_tools._handle_vision_analyze, after check_vision_requirements, run with model_tools._run_async:
-    a _multimodal result for a main model that sees images, the auxiliary vision model's words otherwise. A
-    drive_preview laid out differently is left alone (no look); a rename of those vision functions makes every
-    look tell the bot it couldn't be seen. upstream/test_shared_browser.py checks the look end to end.
+    text}, and a tool_execution middleware hands Conduit's picture (a data URL under "screenshot") to the
+    vision_analyze tool through handle_function_call (tool_dispatch.py), after
+    tools.vision_tools.check_vision_requirements: a _multimodal result for a main model that sees images, the
+    auxiliary vision model's words otherwise. A drive_preview laid out differently is left alone (no look); a
+    rename of vision_analyze or check_vision_requirements makes every look tell the bot it couldn't be seen.
+    upstream/test_shared_browser.py checks the look end to end.
+  hermes tools the plugin runs: >-
+    tool_dispatch.py runs each Hermes tool the plugin uses on someone's behalf as a tool call, through
+    handle_function_call (tools.calls since v0.23.6, model_tools before), so every plugin's pre_tool_call
+    guard and Hermes' middleware see it (notifier#1388-#1390): a conduit_show the model wrote out in its
+    reply, the cron changes of call watches and place rules (cronjob_manage, its handler's argument names),
+    the voice modes' web search (web_search {query, limit}) and a look's vision_analyze. A guard's refusal
+    comes back as the tool's {"error": ...}; the plugin's own hooks let through the calls it makes inside one
+    of its own tool calls (a context variable Hermes' hook threads copy). A Hermes without handle_function_call
+    runs none of them. upstream/test_tool_dispatch.py checks a guard's refusal against a real Hermes.
   a chat's model on a session authority: >-
     gateway_chats.chat_model reads the model a chat's next turn runs on from the gateway's session
     authority hosting it (through sys.modules, which the scanner can't see):
@@ -918,6 +928,8 @@ imports:
     optional: ["placement", "runtime"]
   tools.bot_live_delivery:
     required: ["_bot_chat_tip"]
+  tools.calls:
+    optional: ["handle_function_call"]
   tools.clarify_gateway:
     optional: ["get_clarify_timeout"]
   tools.clarify_tool:
@@ -926,7 +938,7 @@ imports:
   tools.context:
     optional: ["is_interrupted"]
   tools.cronjob_tools:
-    optional: ["cronjob"]
+    optional: ["*"]
   tools.delegate_tool_registry:
     optional: ["interrupt_subagent"]
   tools.interrupt:
@@ -1026,6 +1038,7 @@ module_paths:
   - tools/approval_context
   - tools/bot_desktop
   - tools/bot_live_delivery
+  - tools/calls
   - tools/clarify_gateway
   - tools/clarify_tool
   - tools/context

@@ -74,14 +74,18 @@ def test_profiles_that_dont_turn_it_on_are_left_alone(host):
     assert not (unlisted / "plugins").exists()
 
 
-def test_without_an_allow_list_only_a_profile_with_a_copy_counts(host):
+def test_without_an_allow_list_a_profile_is_left_alone_even_with_a_copy(host):
+    """notifier#1393: Hermes' plugins are opt-in, so a config with no
+    allow-list doesn't run the plugin, and its copy is none of the sweep's."""
     root, shared = host
     home = _profile(root, "kept", "model: x\n")
-    _plugin(home / "plugins" / "conduit_push", "0.50.0")
+    copy = _plugin(home / "plugins" / "conduit_push", "0.50.0")
     _profile(root, "bare", "model: x\n")
-    assert profile_copies.sweep(root, shared) == [
-        "profile kept: moved its own copy (0.50.0) to plugins-backup/conduit_push-0.50.0",
-        "profile kept: linked to the main install (0.123.0)"]
+    assert profile_copies.sweep(root, shared) == []
+    assert not copy.is_symlink() and (copy / "plugin.yaml").read_text().count("0.50.0") == 1
+    assert not (home / "plugins-backup").exists()
+    assert profile_copies.enables(root / "profiles" / "kept") is False
+    assert profile_copies.enables(_profile(root, "on", "plugins:\n  enabled: [conduit_push]\n")) is True
 
 
 def test_a_second_backup_of_the_same_version_gets_its_own_name(host):
