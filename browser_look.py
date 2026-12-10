@@ -12,8 +12,8 @@ So a look is a step of its own, taken only when the bot calls for it: the plugin
 any other action (``preview.act``), and Conduit for desktop answers with a picture of the page as the
 user sees it, a JPEG data URL under ``screenshot`` (secret fields and payment frames kept out of it).
 
-What the model gets is decided as Hermes' own ``vision_analyze`` decides it, by handing the picture to
-that tool's handler: a main model that sees images gets the picture itself (Hermes' ``_multimodal``
+What the model gets is decided as Hermes' own ``vision_analyze`` decides it, by calling that tool with
+the picture through Hermes' dispatch (so a host's guard on it applies): a main model that sees images gets the picture itself (Hermes' ``_multimodal``
 result), any other gets the words of Hermes' vision model (``auxiliary.vision``) about it; with neither,
 the bot is told it can't see pictures here. The picture's letters never reach the model as text.
 
@@ -27,6 +27,16 @@ import json
 import logging
 import threading
 from typing import Any, Callable, Optional
+
+try:
+    from . import tool_dispatch
+except ImportError:  # this file loaded on its own, by path (tests, the upstream contract)
+    import importlib.util as _util
+    import pathlib as _pathlib
+
+    _spec = _util.spec_from_file_location("conduit_push_tool_dispatch", _pathlib.Path(__file__).with_name("tool_dispatch.py"))
+    tool_dispatch = _util.module_from_spec(_spec)
+    _spec.loader.exec_module(tool_dispatch)
 
 logger = logging.getLogger(__name__)
 _lock = threading.Lock()
@@ -140,16 +150,18 @@ def is_look(tool_name: Any, args: Any) -> bool:
             and str(args.get("action") or "").strip().lower() == LOOK)
 
 
-def _see(picture: str, question: str, task_id: str) -> Any:
-    """Hermes' vision_analyze on the picture: a ``_multimodal`` result for a main model that sees
-    images, its vision model's words for any other; None with neither."""
-    from model_tools import _run_async
+def _see(picture: str, question: str, task_id: str, session_id: str = "") -> Any:
+    """Hermes' vision_analyze on the picture, as a tool call through its dispatch (tool_dispatch): a
+    host's pre_tool_call guard on vision_analyze sees it and may refuse it, as it would the bot's own
+    call (notifier#1390). A ``_multimodal`` result for a main model that sees images, its vision model's
+    words for any other, a guard's refusal as the tool's error; None with neither way to see."""
     from tools import vision_tools
 
     if not vision_tools.check_vision_requirements():
         return None
-    return _run_async(vision_tools._handle_vision_analyze({"image_url": picture, "question": question},
-                                                         task_id=task_id or None))
+    # Inside the drive_preview call this plugin's hook already checked: its own rules let it through.
+    return tool_dispatch.run("vision_analyze", {"image_url": picture, "question": question},
+                             session_id=session_id, task_id=task_id, own_rules=False)
 
 
 def _page_line(answer: dict) -> str:
@@ -163,7 +175,7 @@ def _page_line(answer: dict) -> str:
 
 
 def looked(result: Any, question: Any = None, task_id: Any = "",
-           see: Callable[[str, str, str], Any] = _see) -> Any:
+           see: Callable[[str, str, str, str], Any] = _see, session_id: Any = "") -> Any:
     """What the model gets for a look: Conduit's answer with its picture handed to Hermes' vision
     (*see*), or the answer as it came when it has no picture."""
     if not isinstance(result, str):
@@ -184,7 +196,7 @@ def looked(result: Any, question: Any = None, task_id: Any = "",
     asked = question.strip() if isinstance(question, str) and question.strip() else LOOK_QUESTION
     page = _page_line(answer)
     try:
-        seen = see(picture, asked, str(task_id or ""))
+        seen = see(picture, asked, str(task_id or ""), str(session_id or ""))
     except Exception as exc:  # noqa: BLE001 — the bot is told, the turn goes on
         logger.debug("conduit_push: a look's picture wasn't seen", exc_info=True)
         return json.dumps({"success": False, "error": NOT_SEEN.format(error=type(exc).__name__)},
@@ -221,7 +233,7 @@ def middleware(**kwargs: Any) -> Any:
         return kwargs["next_call"](args)
     result = kwargs["next_call"](args)
     try:
-        return looked(result, args.get("text"), kwargs.get("task_id") or "")
+        return looked(result, args.get("text"), kwargs.get("task_id") or "", session_id=kwargs.get("session_id") or "")
     except Exception as exc:  # noqa: BLE001 — middleware must never break the tool call
         logger.warning("conduit_push: a look's answer couldn't be handed over", exc_info=True)
         # Never the picture's letters as text: the bot is told it wasn't seen.

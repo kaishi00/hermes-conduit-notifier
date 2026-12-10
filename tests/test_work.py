@@ -297,6 +297,15 @@ def test_on_by_default_for_every_bot(home, hermes):
     assert start()["ok"] and store_mod.Store(home).get("W1").status == "running"
 
 
+def test_the_hosts_default_holds_for_a_bot_that_never_picked(home, hermes, monkeypatch):
+    """notifier#1251: `work off --default` keeps a bot with no setting of its own off."""
+    monkeypatch.setattr(store_mod, "host_root", lambda h: home)
+    store_mod.set_host_default_policy(home, "off")
+    assert work.policy(home) == "off" and not store_mod.exists(home)
+    store_mod.set_host_default_policy(home, None)
+    assert work.policy(home) == "lookups"
+
+
 def test_the_default_leaves_a_bot_chat_as_it_was_where_workstreams_cant_run(home, monkeypatch):
     monkeypatch.setattr(titles, "_read", lambda h, key: "Bot Chat")
     monkeypatch.setattr(titles, "read_or_raise", lambda h, key: "Bot Chat")
@@ -8360,6 +8369,8 @@ def test_a_written_out_show_naming_a_reports_pages_becomes_its_review(on, home, 
     monkeypatch.setattr(show.PresentStore, "has_feature", lambda self, feature: True)
     monkeypatch.setattr(plugin, "_in_room_with_others", lambda session_id, platform=None: False)
     monkeypatch.setattr(work, "is_bot_chat", lambda session_id, home=None: session_id == BOT_CHAT)
+    from test_leaked_calls import _hermes
+    _hermes(monkeypatch, plugin)  # a written-out call runs through Hermes' dispatch
     pages = [tmp_path / "concept-1-minimal-dark.html", tmp_path / "concept-2-vibrant.html"]
     for page in pages:
         page.write_text("<h1>Hi</h1>")

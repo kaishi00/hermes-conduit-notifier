@@ -121,6 +121,7 @@ def test_a_hung_local_live_key_rotation_times_out(client, hermes_scope, monkeypa
     monkeypatch.setattr(api.local_live, "_local_live_auth_state", {"ready": True})
     monkeypatch.setattr(api.local_live, "_local_live_profile_can_carry_key", lambda profile: True)
     monkeypatch.setattr(api.local_live, "local_live_key", lambda profile, rotate=False: release.wait(10) and "key")
+    monkeypatch.setattr(api.speech_server, "speech_server_status", lambda: {"configured": True})
     monkeypatch.setattr(api.speech_server, "SPEECH_SERVER_SETUP_TIMEOUT_S", 0.2)
     pool = ThreadPoolExecutor(max_workers=2)
     monkeypatch.setattr(api.speech_server, "_speech_server_executor", pool)

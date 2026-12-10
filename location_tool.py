@@ -190,7 +190,7 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
         return {"ok": True, "rules": [_rule_view(rule) for rule in store.rules()],
                 "note": f"Up to {MAX_RULES} rules. They run only while the user shares location in the background."}
     if action == "remove_rule":
-        return _remove_rule(store, args.get("id"))
+        return _remove_rule(store, args.get("id"), session)
     if action not in ("now", "locate", "places", "history", "distance_to", "set_rule"):
         return {"ok": False, "error": "invalid",
                 "note": "action is now, locate, places, history, distance_to, rules, set_rule or remove_rule."}
@@ -199,7 +199,7 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
         return _nothing_shared()
     if action == "set_rule":
         _log(store, action, session)
-        return _set_rule(store, view, args.get("rule"))
+        return _set_rule(store, view, args.get("rule"), session)
     now = store.clock()
     if sharing_paused(view["sharing"], now):
         _log(store, action, session, session_label)
@@ -548,12 +548,12 @@ _rule_lock = threading.Lock()
 _cleanup_started: threading.Thread | None = None
 
 
-def _set_rule(store: LocationStore, view: dict[str, Any], raw: Any) -> dict[str, Any]:
+def _set_rule(store: LocationStore, view: dict[str, Any], raw: Any, session_id: Any = None) -> dict[str, Any]:
     with _rule_lock:
-        return _set_rule_locked(store, view, raw)
+        return _set_rule_locked(store, view, raw, session_id)
 
 
-def _set_rule_locked(store: LocationStore, view: dict[str, Any], raw: Any) -> dict[str, Any]:
+def _set_rule_locked(store: LocationStore, view: dict[str, Any], raw: Any, session_id: Any = None) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return {"ok": False, "error": "invalid", "note": "Pass rule with what, place, event and task."}
     what = raw.get("what")
@@ -589,7 +589,7 @@ def _set_rule_locked(store: LocationStore, view: dict[str, Any], raw: Any) -> di
             "days": [day for day in WEEKDAYS if day in days], "hours": hours.strip(), "task": task,
             "call": raw.get("call") is True, "repeat": repeat}
     existing = next((item for item in store.rules() if item["what"].casefold() == what.casefold()), None)
-    cronjob = call_watches._cronjob()
+    cronjob = call_watches._cronjob(session_id)
     if cronjob is None:
         return {"ok": False, "error": "no_scheduler", "note": "This Hermes can't keep scheduled jobs, so place rules "
                                                               "can't run here."}
@@ -639,12 +639,12 @@ def _set_rule_locked(store: LocationStore, view: dict[str, Any], raw: Any) -> di
                      "Conduit's " + SETTINGS_LINK + ".")}
 
 
-def _remove_rule(store: LocationStore, rule_id: Any) -> dict[str, Any]:
+def _remove_rule(store: LocationStore, rule_id: Any, session_id: Any = None) -> dict[str, Any]:
     # The store puts the rule's job on its list to remove as it deletes the
     # rule; the job goes below, or on a later rule change or start.
     if store.remove_rule(rule_id) is None:
         return {"ok": False, "error": "unknown_rule", "note": "No place rule has that id. Use rules to see them."}
-    cronjob = call_watches._cronjob()
+    cronjob = call_watches._cronjob(session_id)
     if cronjob is not None:
         _clear_rule_jobs(store, cronjob)
     return {"ok": True, "result": "removed"}

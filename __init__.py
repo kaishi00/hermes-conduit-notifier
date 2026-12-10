@@ -22,7 +22,7 @@ from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, 
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
                room_memory, room_planner, room_posts, room_rules, room_tool,
-               push_place, room_wakeups, screen_lock, session_titles, settings_tool, show_tool, turn_surface, voice_archive,
+               push_place, room_wakeups, screen_lock, session_titles, settings_tool, show_tool, tool_dispatch, turn_surface, voice_archive,
                work_tool)
 from .session_titles import bot_name as _bot_name, title as _session_title, titled as _titled
 from .client import enqueue
@@ -347,6 +347,10 @@ def _point_profiles_here() -> None:
 
 
 def _pre_tool_call(**kwargs: Any) -> dict[str, str] | None:
+    if tool_dispatch.inner():
+        # A Hermes tool the plugin runs inside one of its own calls, which
+        # this hook already checked: other plugins' guards decide it.
+        return None
     # Fence native parent attempts before any guard can return. Never use the
     # execute_code fallback below as authority for progress suppression.
     # A tool an execute_code script calls comes with no session id, only the
@@ -483,6 +487,8 @@ def _work_tool_block(kwargs: dict[str, Any]) -> dict[str, str] | None:
 
 
 def _post_tool_call(**kwargs: Any) -> None:
+    if tool_dispatch.inner():
+        return  # its own call's step, not one of the model's (_pre_tool_call)
     if not _is_child(kwargs.get("session_id")):
         _quietly_progress(lambda: explicit_progress.readiness.progress_result(get_hermes_home(), kwargs.get("session_id"),
                   kwargs.get("turn_id"), kwargs.get("task_id"), kwargs.get("tool_call_id"), kwargs.get("tool_name"),
@@ -2125,9 +2131,10 @@ def _rescued_shows(text: str, session_id: str, turn_id: Any = None) -> str | Non
     the board's line in its place (leaked_calls); None when it wrote none.
     Its review becomes the next round of the workstream's, when the call's
     Markdown names the files of the review the plugin built (work_tool).
-    A call that shows nothing leaves its Markdown, or nothing. Held to the
-    rules the call itself would be (Pulse's, the coordinator's policy): one
-    they'd block leaves its Markdown too."""
+    A call that shows nothing leaves its Markdown, or nothing. Each runs as a
+    real call, through Hermes' dispatch (tool_dispatch): every plugin's
+    pre_tool_call hook may refuse it, this one's rules included (Pulse's, the
+    coordinator's policy), and one refused leaves its Markdown too."""
     try:
         leaks = leaked_calls.shows(text)
     except Exception:  # noqa: BLE001 — a hook must never break the turn
@@ -2140,28 +2147,13 @@ def _rescued_shows(text: str, session_id: str, turn_id: Any = None) -> str | Non
     pieces, at = [], 0
     for leak in leaks:
         pieces.append(text[at:leak.start].rstrip() + "\n\n")
-        if _rescue_blocked(session_id, turn_id, leak.args):
-            pieces.append(_unshown(leak.args))
-        else:
-            pieces.append(_shown_in_place(leak.args, session_id, text[leak.start:leak.end]))
+        pieces.append(_shown_in_place(leak.args, session_id, text[leak.start:leak.end], turn_id))
         at = leak.end
     pieces.append(text[at:])
     return "".join(pieces).strip()
 
 
-def _rescue_blocked(session_id: str, turn_id: Any, args: dict) -> bool:
-    """Whether the call, had it been made, would have been blocked: on a
-    Pulse turn, or by the coordinator's policy. Fails closed."""
-    try:
-        if pulse.pre_tool_call(session_id, turn_id, leaked_calls.SHOW, args) is not None:
-            return True
-    except Exception:  # noqa: BLE001
-        return True
-    return _work_tool_block({"session_id": session_id, "tool_name": leaked_calls.SHOW, "args": args,
-                             "turn_id": turn_id}) is not None
-
-
-def _shown_in_place(args: dict, session_id: str, written: str) -> str:
+def _shown_in_place(args: dict, session_id: str, written: str, turn_id: Any = None) -> str:
     args = dict(args)
     written_args = args
     # Only Markdown (and a title): a call's screen text, or a review's files.
@@ -2176,18 +2168,11 @@ def _shown_in_place(args: dict, session_id: str, written: str) -> str:
             # Markdown alone is for a call's screen: in a chat it's the reply.
             return args["markdown"] if isinstance(args.get("markdown"), str) else ""
     try:
-        result = show_tool.handle(args, session_id=session_id, is_child=_is_child, is_room=_is_room_turn,
-                                  room_board=_save_room_board, desktop_board=_save_desktop_board,
-                                  keep_diff=_keep_diff, reviews=_ReviewHost())
-        answer = json.loads(result)
-    except Exception:  # noqa: BLE001
+        # Kept for the coordinator by _post_tool_call, as a made call is.
+        answer = tool_dispatch.run_json(leaked_calls.SHOW, args, session_id=session_id, turn_id=turn_id)
+    except Exception:  # noqa: BLE001 — no dispatcher, or it failed: nothing is shown
         logger.debug("conduit_push: couldn't show a written-out call", exc_info=True)
-        result, answer = None, {}
-    if not isinstance(answer, dict):
         answer = {}
-    if answer.get("ok") and not forks.inside():
-        # Kept for the coordinator, as a made call's are (_post_tool_call).
-        _quietly(work_tool.card_shown, session_id, leaked_calls.SHOW, args, result)
     shown = _unshown(args, answer)
     # A review that didn't show leaves what the call wrote.
     return shown or (_unshown(written_args) if written_args is not args else "")

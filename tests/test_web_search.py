@@ -195,3 +195,33 @@ def test_route_refuses_an_oversized_chunked_body(client):
     response = client.post("/api/plugins/conduit_push/web-search", content=chunks(),
                            headers={"Content-Type": "application/json"})
     assert response.status_code == 413
+
+
+def test_the_search_is_a_tool_call_another_plugin_can_refuse(monkeypatch):
+    """notifier#1390: Conduit's lookups run web_search through Hermes'
+    dispatch (its pre_tool_call guards), never its handler directly."""
+    import sys
+    import types
+
+    seen = []
+
+    def handle_function_call(name, args, **kwargs):
+        seen.append((name, args))
+        if "secret" in args["query"]:
+            return json.dumps({"error": "Blocked by search-policy: not on this host."})
+        return hermes_reply([{"title": "T", "url": "https://e.com", "description": "d"}])
+
+    tools = types.ModuleType("tools")
+    web_tools = types.ModuleType("tools.web_tools")
+    web_tools.web_search_tool = lambda *a, **k: pytest.fail("the handler runs only through Hermes' dispatch")
+    calls = types.ModuleType("tools.calls")
+    calls.handle_function_call = handle_function_call
+    tools.web_tools, tools.calls = web_tools, calls
+    for name, module in (("tools", tools), ("tools.web_tools", web_tools), ("tools.calls", calls)):
+        monkeypatch.setitem(sys.modules, name, module)
+    found = api.gemini_qwen_live.run_web_search("weather", 2)
+    assert found["results"] == [{"title": "T", "url": "https://e.com", "snippet": "d"}]
+    with pytest.raises(api.core.TokenError) as err:
+        api.gemini_qwen_live.run_web_search("secret plans", 2)
+    assert err.value.status == 502 and "Hermes log" in str(err.value)
+    assert seen == [("web_search", {"query": "weather", "limit": 2}), ("web_search", {"query": "secret plans", "limit": 2})]

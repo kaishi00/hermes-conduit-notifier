@@ -709,6 +709,7 @@ def _local_live_route(profile: str, text: str) -> Tuple[Optional[_LocalLiveAnyCa
 
 
 LOCAL_LIVE_PROFILE_NAME_REASON = "Local Live needs a profile name of letters, digits, dots, dashes or underscores"
+LOCAL_LIVE_NO_SERVER_REASON = "Set your speech server's address first: the key is made for it"
 
 
 def _local_live_profile_can_carry_key(profile: Optional[str]) -> bool:
@@ -738,7 +739,9 @@ def local_live_status(
         "reason": reason,
         "model_path": LOCAL_LIVE_MOUNT + LOCAL_LIVE_MODEL_PATH,
         "model_name": LOCAL_LIVE_MODEL_ID,
-        "api_key": local_live_key(profile) if auth_ready else None,
+        # Made only once the profile has a speech server to give it to
+        # (notifier#1391): before that, no key exists to sign in with.
+        "api_key": local_live_key(profile) if auth_ready and server.get("configured") else None,
         "speech_server": server,
         # Agent mode's fast model; without one, Hermes answers each turn.
         "front_model": local_live_agent.local_live_front_model_status(),
@@ -788,9 +791,16 @@ async def post_local_live_key(request: Request, response: Response, profile: Opt
                             headers={"Cache-Control": "no-store"})
     if not _local_live_profile_can_carry_key(profile):
         raise HTTPException(status_code=400, detail=LOCAL_LIVE_PROFILE_NAME_REASON, headers={"Cache-Control": "no-store"})
+
+    def rotate() -> str:
+        if not speech_server.speech_server_status().get("configured"):
+            # No key is made before there's a speech server to use it (local_live_status).
+            raise core.TokenError(409, LOCAL_LIVE_NO_SERVER_REASON)
+        return local_live_key(profile, rotate=True)
+
     try:
         key = await asyncio.wait_for(
-            core._run_scoped(profile, lambda: local_live_key(profile, rotate=True), speech_server._speech_server_executor),
+            core._run_scoped(profile, rotate, speech_server._speech_server_executor),
             timeout=speech_server.SPEECH_SERVER_SETUP_TIMEOUT_S)
     except asyncio.TimeoutError:
         # The worker can't be stopped: the rotation may still land, which a

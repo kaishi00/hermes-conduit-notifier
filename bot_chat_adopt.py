@@ -15,8 +15,8 @@ makes that first move itself. This does it instead, the way Hermes' own
 ``hermes sessions adopt`` (newer Hermes) does for each chat: a native
 ``session.resume`` of the Bot Chat on the profile's running gateway, then
 ``session.detach``. Only Bot Chats, only while no live process holds one,
-never starting a gateway. One sweep runs in this host's long-lived process
-that holds the lock: soon after it starts, then every SWEEP_S, and a profile
+never starting a gateway, and only in profiles that turn the plugin on. One
+sweep runs in this host's long-lived process that holds the lock: soon after it starts, then every SWEEP_S, and a profile
 whose move was refused waits longer each time.
 
 A dashboard session keeps its lease until the session closes (its client
@@ -38,6 +38,15 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional
+
+try:
+    from . import profile_copies
+except ImportError:  # this file loaded on its own, by path (tests)
+    import importlib.util as _util
+
+    _spec = _util.spec_from_file_location("conduit_push_profile_copies", Path(__file__).with_name("profile_copies.py"))
+    profile_copies = _util.module_from_spec(_spec)
+    _spec.loader.exec_module(profile_copies)
 
 logger = logging.getLogger(__name__)
 
@@ -208,13 +217,15 @@ def adopt(home: Path, session_id: str, run: Callable[..., Any] = subprocess.run)
 
 
 def homes(root: Path) -> list[Path]:
-    """The main home and each profile under it."""
+    """The main home and each profile under it that turns the plugin on
+    (profile_copies.enables): a profile that doesn't is left alone, its Bot
+    Chat and its gateway included (notifier#1393)."""
     found = [Path(root)]
     try:
         found += sorted(path for path in (Path(root) / "profiles").iterdir() if path.is_dir())
     except OSError:
         pass
-    return found
+    return [home for home in found if profile_copies.enables(home)]
 
 
 def sweep(root: Path, now: Optional[float] = None, adopt_one: Callable[[Path, str], str] = None,
