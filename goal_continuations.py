@@ -22,6 +22,7 @@ judge, the goal's turn count and its notices are Hermes' as before.
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import importlib
 import json
@@ -107,7 +108,6 @@ def _admit_guard(own: Callable[..., Any]) -> Callable[..., Any]:
                                *args: Any, **kwargs: Any) -> Any:
         if producer == PRODUCER and isinstance(text, str):
             try:
-                import asyncio
 
                 rows = await asyncio.to_thread(_queued_rows, runner, source)
                 if waiting_continuation(rows, text):

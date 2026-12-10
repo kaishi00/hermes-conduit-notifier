@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.249.4 (2026-12-10)
+
+### New and improved
+
+- On `hermes dashboard`, Conduit now tells the messages Hermes queued itself (a goal's continuation, background results) from yours in a chat's queue, and folds a run of the same automated words into one row.
+
 ## 0.249.3 (2026-12-10)
 
 ### Fixes

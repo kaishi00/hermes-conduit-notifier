@@ -86,9 +86,24 @@ def _admissions(state_path: Path, ids: List[str]) -> Optional[List[Dict[str, Any
         conn.close()
 
 
+def _automated(payload_json: Any) -> bool:
+    """Whether Hermes queued the message itself (a goal's continuation, a background result, a
+    bot's wake): its payload carries an automation descriptor, never the user's words."""
+    try:
+        payload = json.loads(payload_json) if isinstance(payload_json, str) else {}
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    native = payload.get("native_text_v1")
+    descriptor = payload.get("local_automation_v1") or (native.get("automation") if isinstance(native, dict) else None)
+    return isinstance(descriptor, dict) and bool(descriptor)
+
+
 def _queue_row(row: Dict[str, Any]) -> Dict[str, Any]:
     return {"admission_id": row["admission_id"], "input_id": row.get("request_id") or "",
-            "text": _words(row.get("payload_json")), "status": row["status"], "sequence": row["seq"]}
+            "text": _words(row.get("payload_json")), "status": row["status"], "sequence": row["seq"],
+            "automation": _automated(row.get("payload_json"))}
 
 
 def live_work(state_path: Path, home: Any, session_id: str) -> Dict[str, Any]:
@@ -149,7 +164,8 @@ async def get_live_work(request: Request, response: Response, session_id: Option
     ``tool`` as a category, ``since``); ``agents``: its delegate agents, each with ``id``, ``goal``,
     ``phase``, ``tool``, ``since`` and ``started``; ``queued``: the messages waiting behind it (and
     a turn a restart cut off, ``status: unknown``), each with ``admission_id``, ``input_id`` (the
-    submission id it was sent with), ``text``, ``status`` and ``sequence``, oldest first;
+    submission id it was sent with), ``text``, ``status``, ``sequence`` and ``automation`` (Hermes
+    queued it itself, not the user), oldest first;
     ``started``: the admission ids whose turn runs now; ``supported``: whether this Hermes keeps a
     queue to read."""
     response.headers["Cache-Control"] = "no-store"

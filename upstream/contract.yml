@@ -106,6 +106,7 @@ watch_paths:
   # goal_continuations.py wraps admit_route_wake and GatewayBusySessionMixin._enqueue_fifo, loaded with importlib.
   - gateway/run_goals.py
   - gateway/session_automation.py
+  - gateway/session_detached.py
   - gateway/run_busy.py
   # helper_holds.py wraps _emit_feasibility_notice and rewords its no-provider warning, loaded with importlib.
   - agent/conversation_compression.py
