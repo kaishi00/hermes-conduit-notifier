@@ -807,14 +807,22 @@ def policy(home: Optional[Path] = None) -> str:
     or the host's default says otherwise for a bot that never picked
     (work_store.default_policy, notifier#1251). A registry that exists but can't
     be read is "strict": the coordinator's limits hold until it can be read
-    again."""
+    again. So is a host default that can't be read this time, so a default of
+    off doesn't lapse while it would be; that read isn't kept."""
     home = home or _home()
     if home is None:
         return "off"
     if not work_store.exists(home):
         # The default holds only where workstreams can run: a bot the user
         # never set up keeps its Bot Chat's tools on a Hermes that can't.
-        return "off" if work_broker.unavailable_reason() else work_store.default_policy(home)
+        if work_broker.unavailable_reason():
+            return "off"
+        try:
+            return work_store.default_policy(home, raise_unreadable=True)
+        except work_store.HostDefaultUnreadable:
+            logger.warning("conduit_push: couldn't read the host's work default; holding the Bot Chat to strict",
+                           exc_info=True)
+            return "strict"
     key = str(home)
     now = time.monotonic()
     hit = _policy_cache.get(key)

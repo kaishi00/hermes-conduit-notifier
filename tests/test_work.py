@@ -322,6 +322,20 @@ def test_a_host_default_read_that_fails_is_strict_for_now_and_not_kept(home, her
     assert work.policy(home) == "off", "read again at once"
 
 
+def test_a_host_default_read_that_fails_is_strict_for_a_bot_with_no_registry(home, hermes, monkeypatch):
+    """The same hold where the bot has no registry yet: the default holds
+    there too, so an unreadable read can't lapse it either."""
+    monkeypatch.setattr(store_mod, "host_root", lambda h: home)
+    monkeypatch.setattr(store_mod, "_host_default_cache", {})
+    home.mkdir(parents=True, exist_ok=True)
+    assert not store_mod.exists(home)
+    (home / store_mod.HOST_DEFAULTS_FILE).mkdir()  # there, but can't be read
+    assert work.policy(home) == "strict"
+    (home / store_mod.HOST_DEFAULTS_FILE).rmdir()
+    store_mod.set_host_default_policy(home, "off")
+    assert work.policy(home) == "off", "read again at once"
+
+
 def test_a_host_default_that_isnt_json_is_kept_as_no_default(home, monkeypatch):
     monkeypatch.setattr(store_mod, "host_root", lambda h: home)
     monkeypatch.setattr(store_mod, "_host_default_cache", {})
