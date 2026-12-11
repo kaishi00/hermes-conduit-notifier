@@ -1215,10 +1215,22 @@ def _report_run(home: Path, chat_id: str, run: dict) -> None:
     the tick then sends the report. A list that fails is asked for once
     more; failing again, this report is skipped (``_send_report``)."""
     pulse_store = None
+    day = ""
+    spent = 0
+    over_memory_cap = False
     try:
         pulse_store = open_store(home)
         now = float(run["started_at"])
         zone = report_zone(pulse_store, home, now)
+        day = datetime.fromtimestamp(now, zone).strftime("%Y-%m-%d")
+        mem_used, mem_cap = _spent_today(pulse_store, "memory", day)
+        res_used, res_cap = _spent_today(pulse_store, "reserve", day)
+        over_memory_cap = mem_used >= mem_cap
+        if over_memory_cap and res_used >= res_cap:
+            logger.warning("conduit_push: Pulse: skipping report candidate list; daily token and reserve budgets "
+                           "are spent (%d/%d memory, %d/%d reserve)", mem_used, mem_cap, res_used, res_cap)
+            pulse_store.swap(REPORT_RUN, run, {**run, "state": RUN_FAILED, "error": "daily_budget"})
+            return
         # Ratings reach the list through learning (pulse_prefs, in decide), not as text.
         gathered = report.gather(home, pulse_store, home_chat_id=chat_id, now=now, room=candidates.CONTEXT_BUDGET,
                                  extra=candidates.recent_section(pulse_store, zone, now), keyed=True, ratings=False,
@@ -1228,12 +1240,24 @@ def _report_run(home: Path, chat_id: str, run: dict) -> None:
                                            sooner=learning.report_lessons(pulse_store, learning.SOONER_LESSON))
         drawn = pulse_picks.drawn_types(home)
         room, found = candidates.REPLY_TOKENS, candidates.MAX_FOUND
+
+        def ask_candidates(instructions: str, text: str, schema: Optional[dict] = None) -> tuple[Any, int]:
+            nonlocal spent
+            try:
+                parsed, used_tokens = _memory_llm(instructions, text, purpose="pulse report", max_tokens=room,
+                                                  route=route, schema=schema, cut_off=candidates.CutOff)
+            except candidates.CutOff as cut:
+                spent += int(getattr(cut, "tokens", 0) or 0)
+                raise
+            spent += int(used_tokens or 0)
+            return parsed, used_tokens
+
         for tries in range(REPORT_LIST_TRIES):
             # The report is made from this list only (no free text to read back):
             # a list that fails is asked for once more.
             try:
-                rows, tokens = candidates.ask(functools.partial(
-                    _memory_llm, purpose="pulse report", max_tokens=room, route=route, cut_off=candidates.CutOff),
+                rows, tokens = candidates.ask(
+                    ask_candidates,
                     gathered, nudge=learning.nudge(pulse_store), note=report.note(pulse_store), lessons=lessons,
                     drawn=drawn, found=found)
                 break
@@ -1264,6 +1288,13 @@ def _report_run(home: Path, chat_id: str, run: dict) -> None:
         if not isinstance(error, Exception):
             raise  # an interpreter exit or the like: marked, and on its way
     finally:
+        if pulse_store is not None and day and spent > 0:
+            try:
+                pulse_store.add_daily_tokens("memory_today", day, spent)
+                if over_memory_cap:
+                    pulse_store.add_daily_tokens("reserve_today", day, spent)
+            except Exception:  # noqa: BLE001 — token accounting must not mask run completion
+                logger.debug("conduit_push: Pulse couldn't record report candidate tokens", exc_info=True)
         _wake.set()  # the next tick sends it now, not a whole TICK_S later
 
 
@@ -1448,10 +1479,11 @@ def _memory_run(home: Path, home_chat_id: str, now: float, stopped: threading.Ev
         day = datetime.fromtimestamp(now, zone).strftime("%Y-%m-%d")
         used, cap = _spent_today(pulse_store, "memory", day)
         follow_used, follow_cap = _spent_today(pulse_store, "followup", day)
+        reserve_used, reserve_cap = _spent_today(pulse_store, "reserve", day)
         follows = bool(pulse_store.get("followups")) and follow_used < follow_cap
         # Do it is the user's own ask: its chat is read whatever follow-ups'
-        # switch or budget (at most a few reads per tap, MAX_CHECKS a run).
-        acts = bool(pulse_store.due_acts(now))
+        # switch or regular budget, bounded by the finite daily reserve cap.
+        acts = reserve_used < reserve_cap and bool(pulse_store.due_acts(now))
         # Cards held for the morning brief are read again before it, on the
         # follow-up budget, whatever follow-ups' switch: they hold report
         # cards too, and a stale card shouldn't reach the brief either way.
@@ -1469,8 +1501,9 @@ def _memory_run(home: Path, home_chat_id: str, now: float, stopped: threading.Ev
         # budget spent, the dates due still come up, in code's words.
         looks = ahead.due(pulse_store, zone, now, asked=pulse_store.take_request(ahead.REQUESTED))
         # What waits for a place the user just got to (pulse_places): first,
-        # and whatever the budget, as Do it is: they asked for it there.
-        moments = followup.moment_due(pulse_store, now) if pulse_store.get("followups") else []
+        # on the finite daily reserve cap even when regular budgets are spent.
+        moments = (followup.moment_due(pulse_store, now)
+                   if pulse_store.get("followups") and reserve_used < reserve_cap else [])
         if used >= cap and not follows and not acts and not holds and not rests and not founds and not looks \
                 and not moments:
             return  # `pulse status` says so
@@ -1496,10 +1529,11 @@ def _memory_run(home: Path, home_chat_id: str, now: float, stopped: threading.Ev
                     followup.run(pulse_store, home, functools.partial(ask, purpose="pulse follow-up"), zone=zone,
                                  now=max(now, time.time()),
                                  still_leader=lambda: not stopped.is_set() and _leads(pulse_store),
-                                 budget=float("inf"), done=placed, only=moments)
+                                 budget=max(0, reserve_cap - reserve_used), done=placed, only=moments)
                 except Exception:  # noqa: BLE001 — each waits for the next time the user gets there
                     logger.warning("conduit_push: Pulse checks for a place failed", exc_info=True)
                 finally:
+                    reserve_used += placed.get("tokens", 0)
                     follow_used += placed.get("tokens", 0)
                     _count_checks(pulse_store, placed)
                 wake()  # what they decided to tell goes now, not at the next tick
@@ -1520,13 +1554,14 @@ def _memory_run(home: Path, home_chat_id: str, now: float, stopped: threading.Ev
                                       budget=cap - used, done=done)
                 except Exception:  # noqa: BLE001 — the chats' items are kept already
                     logger.warning("conduit_push: Pulse memory couldn't read the inbox", exc_info=True)
-            if acts:
+            if acts and reserve_used < reserve_cap:
                 try:
                     followup.check_acts(pulse_store, home, functools.partial(ask, purpose="pulse follow-up"), zone=zone,
                                         now=max(now, time.time()),
                                         still_leader=lambda: not stopped.is_set() and _leads(pulse_store),
-                                        budget=float("inf"), done=acted)
+                                        budget=max(0, reserve_cap - reserve_used), done=acted)
                 finally:
+                    reserve_used += acted.get("tokens", 0)
                     _count_checks(pulse_store, acted)  # in the totals, not the follow-up day's budget
             if looks:
                 # Before the held checks: its cards count as just read, and
@@ -1588,10 +1623,13 @@ def _memory_run(home: Path, home_chat_id: str, now: float, stopped: threading.Ev
         finally:
             # A run stopped by an unreadable state.db still spent its tokens.
             if done.get("tokens"):
-                pulse_store.set("memory_today", {"day": day, "tokens": used + done["tokens"]})
-            if checked.get("tokens") or looked.get("tokens") or placed.get("tokens"):
-                # follow_used holds the look ahead's and the place checks' by now.
-                pulse_store.set("followup_today", {"day": day, "tokens": follow_used + checked.get("tokens", 0)})
+                pulse_store.add_daily_tokens("memory_today", day, done["tokens"])
+            followup_delta = placed.get("tokens", 0) + looked.get("tokens", 0) + checked.get("tokens", 0)
+            if followup_delta:
+                pulse_store.add_daily_tokens("followup_today", day, followup_delta)
+            reserve_delta = placed.get("tokens", 0) + acted.get("tokens", 0)
+            if reserve_delta:
+                pulse_store.add_daily_tokens("reserve_today", day, reserve_delta)
             if done.get("chunks") or done.get("failed") or done.get("tokens"):
                 usage = pulse_store.get("memory_usage")
                 usage = usage if isinstance(usage, dict) else {}
@@ -1610,7 +1648,7 @@ def _count_checks(pulse_store: store.PulseStore, checked: dict[str, int]) -> Non
 
 
 def _spent_today(pulse_store: store.PulseStore, name: str, day: str) -> tuple[int, int]:
-    """Tokens ``name`` ("memory" or "followup") used on ``day``, and its daily cap."""
+    """Tokens ``name`` ("memory", "followup", or "reserve") used on ``day``, and its daily cap."""
     today = pulse_store.get(f"{name}_today")
     try:
         used = int(today.get("tokens", 0) or 0) if isinstance(today, dict) and today.get("day") == day else 0
@@ -1669,10 +1707,13 @@ def _memory_llm(instructions: str, text: str, purpose: str = "pulse memory",
         logger.warning("conduit_push: Pulse: the %s call failed: %s", purpose, error_text(error))
         raise
     usage = getattr(result, "usage", None)
+    total_tokens = int(getattr(usage, "total_tokens", 0) or 0)
     parsed = getattr(result, "parsed", None)
     if parsed is None and _log_unread(result, purpose, max_tokens) and cut_off is not None:
-        raise cut_off(f"the reply ran out of room ({max_tokens} tokens)")
-    return parsed, int(getattr(usage, "total_tokens", 0) or 0)
+        err = cut_off(f"the reply ran out of room ({max_tokens} tokens)")
+        err.tokens = total_tokens
+        raise err
+    return parsed, total_tokens
 
 
 # A reply this close to its limit ran out of room: providers count to it exactly.

@@ -302,7 +302,9 @@ def ask(llm: Llm, gathered: report.Gathered, *, nudge: str, note: str = "",
     reply, tokens = llm(instructions + report.note_block(note),
                         TEXT.format(since=gathered.since, fence=fence, context=gathered.text), schema=SCHEMA)
     if not isinstance(reply, dict) or not any(isinstance(reply.get(key), list) for key in ("remembered", "found")):
-        raise BadReply(f"no candidate list in the reply ({type(reply).__name__})")
+        err = BadReply(f"no candidate list in the reply ({type(reply).__name__})")
+        err.tokens = int(tokens or 0)
+        raise err
     return parse(reply, gathered, drawn=drawn), tokens
 
 

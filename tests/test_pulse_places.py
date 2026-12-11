@@ -442,7 +442,25 @@ def test_the_memory_run_checks_moments_first_whatever_the_budget(where, monkeypa
     assert asked == ["pulse follow-up"] and woken == [True]
     assert where.store.followup(item_id)["decision"] == "tell"
     assert where.store.get("followup_today") == {"day": day, "tokens": 10_000_030}
+    assert where.store.get("reserve_today") == {"day": day, "tokens": 30}
     assert where.store.get("followup_usage")["checks"] == 1
+
+
+def test_moments_stop_once_the_finite_reserve_cap_is_spent(where, monkeypatch):
+    placed(where)
+    followup.schedule(where.store, time.time())
+    arrive(where, moment())
+    now = time.time()
+    day = datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%d")
+    where.store.set("followup_today", {"day": day, "tokens": 10_000_000})
+    where.store.set("memory_today", {"day": day, "tokens": 10_000_000})
+    where.store.set("reserve_today", {"day": day, "tokens": where.store.get("reserve_daily_tokens")})
+    asked = []
+    monkeypatch.setattr(pulse.memory, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(pulse, "_memory_llm", lambda *args, **kwargs: asked.append(True))
+    monkeypatch.setattr(pulse, "_leads", lambda pulse_store: True)
+    pulse._memory_run(where.home, SID, now, threading.Event())
+    assert asked == []
 
 
 # Memory --------------------------------------------------------------------------

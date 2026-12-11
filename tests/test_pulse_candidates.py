@@ -1277,3 +1277,48 @@ def test_a_pick_that_calls_a_healthy_job_failing_never_comes_up():
     # A report that listed no job health (an older caller) has nothing to
     # check the claim against and keeps it.
     assert candidates.with_pick(candidate(), entry, jobs=jobs).get("skip", "") == ""
+
+
+def test_report_candidate_list_accounts_tokens_into_daily_ledger_and_respects_budget(reporting):
+    live = reporting
+    now = time.time()
+    zone = pulse.report_zone(live.store, live.home, now)
+    day = datetime.fromtimestamp(now, zone).strftime("%Y-%m-%d")
+    # First try cuts off (8,000 + 5,409 = 13,409 tokens), second try succeeds (321 tokens): both counted.
+    live.llm.replies.extend([unread(candidates.REPLY_TOKENS), {"remembered": [], "found": []}])
+    run = listed(live, now=now)
+    assert run["state"] == pulse.RUN_READY and run["tokens"] == 321
+    assert live.store.get("memory_today") == {"day": day, "tokens": candidates.REPLY_TOKENS + 5_409 + 321}
+    assert live.store.get("reserve_today") is None
+
+    # When memory_today is already spent, the report runs on reserve_today and accounts to both ledgers.
+    mem_cap = live.store.get("memory_daily_tokens")
+    live.store.set("memory_today", {"day": day, "tokens": mem_cap})
+    live.store.set(pulse.REPORT_RUN, None)
+    live.store.set("report_requested", True)
+    run2 = listed(live, now=now + 10)
+    assert run2["state"] == pulse.RUN_READY
+    assert live.store.get("memory_today") == {"day": day, "tokens": mem_cap + 321}
+    assert live.store.get("reserve_today") == {"day": day, "tokens": 321}
+
+    # Once both memory_today and reserve_today are spent, the report makes no LLM call.
+    calls_before = len(live.llm.calls)
+    live.store.set("reserve_today", {"day": day, "tokens": live.store.get("reserve_daily_tokens")})
+    live.store.set(pulse.REPORT_RUN, None)
+    live.store.set("report_requested", True)
+    run3 = listed(live, now=now + 20)
+    assert run3["state"] == pulse.RUN_FAILED and run3["error"] == "daily_budget"
+    assert len(live.llm.calls) == calls_before
+
+
+def test_report_candidate_list_bad_reply_retry_accounts_both_attempts(reporting):
+    live = reporting
+    now = time.time()
+    zone = pulse.report_zone(live.store, live.home, now)
+    day = datetime.fromtimestamp(now, zone).strftime("%Y-%m-%d")
+    # Try 1 returns a dict with neither "remembered" nor "found" (BadReply, 321 tokens);
+    # Try 2 succeeds (321 tokens): both attempts' tokens land in memory_today.
+    live.llm.replies.extend([{"unexpected": 1}, {"remembered": [], "found": []}])
+    run = listed(live, now=now)
+    assert run["state"] == pulse.RUN_READY and run["tokens"] == 321
+    assert live.store.get("memory_today") == {"day": day, "tokens": 642}

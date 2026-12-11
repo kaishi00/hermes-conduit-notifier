@@ -750,8 +750,15 @@ def api_key(hermes, openai, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-live-test")
     hermes.config = {"voice": {"gpt_live": {"conduit_api_billing": True}}}
     openai.reply.update(status=200, answer=json.dumps(API_ANSWER), location="")
-    monkeypatch.setattr(api.gpt_live, "_gpt_live_api_daily", api.core._MintLimiter(api.gpt_live.GPT_LIVE_API_DAILY_CALLS, api.gpt_live.GPT_LIVE_DAY_S,
-                                                               message=api.gpt_live._gpt_live_api_daily.message))
+    monkeypatch.setattr(
+        api.gpt_live,
+        "_gpt_live_api_daily",
+        api.gpt_live._PersistentDailyLimiter(
+            api.gpt_live.GPT_LIVE_API_DAILY_CALLS,
+            message=api.gpt_live._gpt_live_api_daily.message,
+            path_fn=lambda: None,
+        ),
+    )
     return hermes
 
 
@@ -1263,3 +1270,124 @@ def test_read_only_goes_only_to_a_resolver_that_names_it():
     assert not takes(rest_only)
     assert not takes(older)
     assert not takes(object()), "no signature to read"
+
+
+# --- Persisted daily API-billing call cap across dashboard restarts ----------
+
+
+def test_api_daily_cap_persists_across_dashboard_restarts_with_0600_mode(client, api_key, openai, tmp_path, monkeypatch):
+    import os
+    import stat
+
+    now = [1_796_900_000.0]  # 2026-12-10 UTC
+    home = tmp_path / "profile-a"
+    monkeypatch.setattr(api.core, "_calls_home", lambda: home)
+    api_key.config["voice"]["gpt_live"]["conduit_api_daily_calls"] = 2
+
+    def fresh_limiter():
+        return api.gpt_live._PersistentDailyLimiter(
+            api.gpt_live.GPT_LIVE_API_DAILY_CALLS,
+            message=api.gpt_live._gpt_live_api_daily.message,
+            clock=lambda: now[0],
+        )
+
+    monkeypatch.setattr(api.gpt_live, "_gpt_live_api_daily", fresh_limiter())
+    assert client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "billing": "api"}).status_code == 200
+    state_file = home / "plugin-data" / api.core.PLUGIN_NAME / api.gpt_live.GPT_LIVE_API_DAILY_FILE
+    assert state_file.is_file()
+    if os.name == "posix":
+        assert stat.S_IMODE(state_file.stat().st_mode) == 0o600
+    assert json.loads(state_file.read_text(encoding="utf-8"))["counts"] == {"": 1}
+
+    # Simulated dashboard restart: a brand-new limiter instance reloads the persisted count.
+    monkeypatch.setattr(api.gpt_live, "_gpt_live_api_daily", fresh_limiter())
+    assert client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "billing": "api"}).status_code == 200
+    capped = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "billing": "api"})
+    assert capped.status_code == 429 and "conduit_api_daily_calls" in capped.json()["detail"]
+
+    # Another restart still sees the day capped.
+    monkeypatch.setattr(api.gpt_live, "_gpt_live_api_daily", fresh_limiter())
+    assert client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "billing": "api"}).status_code == 429
+
+    # Next UTC day prunes the previous day and allows fresh calls.
+    now[0] += 86_400.0
+    monkeypatch.setattr(api.gpt_live, "_gpt_live_api_daily", fresh_limiter())
+    assert client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "billing": "api"}).status_code == 200
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["counts"] == {"": 1}
+
+
+def test_persisted_api_daily_cap_releases_failed_pre_2xx_and_keeps_post_2xx(client, api_key, openai, tmp_path, monkeypatch):
+    home = tmp_path / "profile-b"
+    monkeypatch.setattr(api.core, "_calls_home", lambda: home)
+    api_key.config["voice"]["gpt_live"]["conduit_api_daily_calls"] = 1
+    limiter = api.gpt_live._PersistentDailyLimiter(
+        api.gpt_live.GPT_LIVE_API_DAILY_CALLS,
+        message=api.gpt_live._gpt_live_api_daily.message,
+    )
+    monkeypatch.setattr(api.gpt_live, "_gpt_live_api_daily", limiter)
+
+    # Pre-2xx failure releases the slot both in memory and on disk.
+    openai.reply.update(status=401, answer="")
+    assert client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "billing": "api"}).status_code == 502
+    state_file = home / "plugin-data" / api.core.PLUGIN_NAME / api.gpt_live.GPT_LIVE_API_DAILY_FILE
+    assert json.loads(state_file.read_text(encoding="utf-8"))["counts"] == {}
+
+    # Post-2xx unreadable answer keeps the slot on disk across restarts.
+    openai.reply.update(status=200, answer="not json")
+    assert client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "billing": "api"}).status_code == 502
+    monkeypatch.setattr(
+        api.gpt_live,
+        "_gpt_live_api_daily",
+        api.gpt_live._PersistentDailyLimiter(
+            api.gpt_live.GPT_LIVE_API_DAILY_CALLS,
+            message=api.gpt_live._gpt_live_api_daily.message,
+        ),
+    )
+    openai.reply.update(status=200, answer=json.dumps(API_ANSWER))
+    assert client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "billing": "api"}).status_code == 429
+
+
+def test_persisted_api_daily_cap_isolates_profiles_and_handles_corrupt_file(tmp_path):
+    now = [1_796_900_000.0]
+    current_home = [tmp_path / "p1"]
+    limiter = api.gpt_live._PersistentDailyLimiter(
+        1,
+        message="capped",
+        clock=lambda: now[0],
+        path_fn=lambda: current_home[0] / "plugin-data" / api.core.PLUGIN_NAME / api.gpt_live.GPT_LIVE_API_DAILY_FILE,
+    )
+    limiter.acquire("p1", limit=1)
+    with pytest.raises(api.core.TokenError):
+        limiter.acquire("p1", limit=1)
+
+    # Profile p2 has its own file and is unaffected by p1's cap.
+    current_home[0] = tmp_path / "p2"
+    corrupt = current_home[0] / "plugin-data" / api.core.PLUGIN_NAME / api.gpt_live.GPT_LIVE_API_DAILY_FILE
+    corrupt.parent.mkdir(parents=True, exist_ok=True)
+    corrupt.write_text("{not valid json", encoding="utf-8")
+    limiter.acquire("p2", limit=1)
+    assert json.loads(corrupt.read_text(encoding="utf-8"))["counts"] == {"": 1}
+
+
+def test_persisted_api_daily_cap_shares_one_limit_across_same_home_aliases_and_workers(tmp_path):
+    now = [1_796_900_000.0]
+    state_path = tmp_path / "default" / "plugin-data" / api.core.PLUGIN_NAME / api.gpt_live.GPT_LIVE_API_DAILY_FILE
+    worker_a = api.gpt_live._PersistentDailyLimiter(2, message="capped", clock=lambda: now[0], path_fn=lambda: state_path)
+    worker_b = api.gpt_live._PersistentDailyLimiter(2, message="capped", clock=lambda: now[0], path_fn=lambda: state_path)
+
+    # Aliases ("", "default", "current") resolving to the same profile home share one counter,
+    # and separate worker instances see each other's updates immediately via the locked file.
+    mint_a = worker_a.acquire("", limit=2)
+    mint_b = worker_b.acquire("default", limit=2)
+    with pytest.raises(api.core.TokenError):
+        worker_a.acquire("current", limit=2)
+    assert json.loads(state_path.read_text(encoding="utf-8"))["counts"] == {"": 2}
+    assert state_path.with_suffix(".lock").is_file()
+
+    # Releasing from worker_a re-reads the locked file and decrements to 1 without clobbering worker_b.
+    worker_a.release("", mint_a)
+    assert json.loads(state_path.read_text(encoding="utf-8"))["counts"] == {"": 1}
+    # Worker_b can now acquire 1 more slot (reaching 2), then caps again; releasing its earlier slot works too.
+    worker_b.release("default", mint_b)
+    assert json.loads(state_path.read_text(encoding="utf-8"))["counts"] == {}

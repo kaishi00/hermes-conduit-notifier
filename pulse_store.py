@@ -112,6 +112,10 @@ DEFAULTS: dict[str, Any] = {
     # memory's can't keep promises and to-dos from being checked.
     "followup_daily_tokens": None,  # None: the nudge level's
     "followup_today": None,  # {"day", "tokens"}
+    # Finite daily reserve cap for user-triggered checks (place moments, Do it
+    # acts) and fallback reports/tags when memory's daily budget is spent.
+    "reserve_daily_tokens": 60_000,
+    "reserve_today": None,  # {"day", "tokens"}
     "nudge": "balanced",  # gentle, balanced or eager: pulse_learning.NUDGES
     # A backfill of older history: {"from", "to", "days", "active", "done"},
     # read after the chats as they happen (pulse_memory.run).
@@ -819,6 +823,33 @@ class PulseStore:
                 "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
                 (key, json.dumps(value)),
             )
+
+    def add_daily_tokens(self, key: str, day: str, delta: int) -> int:
+        """Atomically adds ``delta`` tokens to a daily counter setting
+        (``memory_today``, ``followup_today``, ``reserve_today``) for ``day``,
+        resetting when the stored day differs, and returns the updated total."""
+        delta = int(delta or 0)
+        if delta <= 0:
+            return 0
+        with _lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT value_json FROM settings WHERE key=?", (key,)).fetchone()
+            used = 0
+            if row is not None:
+                try:
+                    stored = json.loads(row["value_json"])
+                    if isinstance(stored, dict) and stored.get("day") == day:
+                        used = int(stored.get("tokens", 0) or 0)
+                except (ValueError, TypeError):
+                    used = 0
+            total = used + delta
+            conn.execute(
+                "INSERT INTO settings(key, value_json) VALUES(?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
+                (key, json.dumps({"day": day, "tokens": total})),
+            )
+            conn.execute("COMMIT")
+        return total
 
     def excluded_profiles(self) -> list[str]:
         """The other profiles `report_excluded` leaves out, by name (as

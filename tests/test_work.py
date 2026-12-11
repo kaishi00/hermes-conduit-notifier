@@ -9071,14 +9071,17 @@ def test_a_reply_the_check_reads_as_a_pointer_wakes_nothing(on, hermes, monkeypa
     assert not hermes.named("prompt.submit")
 
 
-def test_a_reply_the_check_couldnt_read_is_the_bot_chats_to_check(on, hermes, monkeypatch):
+def test_a_reply_the_check_couldnt_read_skips_waking_the_bot_chat(on, hermes, monkeypatch, caplog):
+    import logging
+
     ref, sid = _finished_w1(on)
     _read(monkeypatch, None)
     work.note_turn_ask(BOT_CHAT, "t1", RAIDEN_ASK)
-    work.check_reply(BOT_CHAT, "t1", f"On it: [Open {ref}](conduit://session/{sid})").join(5)
+    with caplog.at_level(logging.WARNING, logger="hermes.plugins.conduit_push"):
+        work.check_reply(BOT_CHAT, "t1", f"On it: [Open {ref}](conduit://session/{sid})").join(5)
     work.flush_wakes()
-    (_, params, _), = hermes.named("prompt.submit")
-    assert params["text"].startswith("Work update from Conduit, about your last reply")
+    assert not hermes.named("prompt.submit")
+    assert any("not waking the Bot Chat" in rec.message for rec in caplog.records)
 
 
 def test_only_a_bot_chat_reply_on_the_users_message_that_links_its_work_is_checked(on, hermes, monkeypatch):
@@ -9156,17 +9159,17 @@ def test_the_check_reads_in_the_turns_context(on, hermes, monkeypatch):
     assert seen == ["raiden"]
 
 
-def test_a_check_that_keeps_failing_to_read_stops_waking_until_one_reads(on, hermes, monkeypatch):
+def test_repeated_unread_reply_checks_never_wake_the_bot_chat_until_a_true_claim(on, hermes, monkeypatch):
     ref, sid = _finished_w1(on)
-    answers = [None] * (work.UNREAD_MAX + 1) + [False, None]
+    answers = [None, None, False, None, True]
     monkeypatch.setattr(work.work_claims, "claims_start", lambda home, ask, reply, linked: answers.pop(0))
     monkeypatch.setattr(work, "_queue_wake", lambda *args, **kwargs: woken.append(args))
     woken = []
     for turn in range(len(answers)):
         work.note_turn_ask(BOT_CHAT, f"t{turn}", RAIDEN_ASK)
         work.check_reply(BOT_CHAT, f"t{turn}", f"On it: [Open {ref}](conduit://session/{sid})").join(5)
-    # Three woke, the fourth unread didn't, a read reset the count, and the next unread woke again.
-    assert len(woken) == work.UNREAD_MAX + 1
+    # Unread checks fail closed (zero wakes); only an explicit True claim wakes the Bot Chat.
+    assert len(woken) == 1
 
 def test_the_reply_check_is_scoped_to_the_bots_own_profile(on, hermes, home, monkeypatch):
     """The reply check reads as the bot's profile too (work_watch's scope):

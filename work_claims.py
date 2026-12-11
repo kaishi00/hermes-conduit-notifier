@@ -12,12 +12,14 @@ the bot's workstreams and the turn called no work tool that acts (nor handed
 its rest to a workstream), a helper model ("Conduit reply check"; left unset,
 the bot's own model) reads the ask and the reply and decides one thing: does
 the reply say work started or was sent just now? A reply that only points at
-work running or done (its result, its report) doesn't. When it does, or the
-read fails, the Bot Chat gets a hidden turn (work_tool, kind "check"):
-nothing started, make the call now, the next step of a job going to its own
-workstream (REUSE_RULE), and tell the user in a line; or [SILENT] when the
-reply only pointed. The read costs a few hundred tokens; the turn it may
-start costs a Bot Chat turn, so it's only for a reply the read flags.
+work running or done (its result, its report) doesn't. When it does, the Bot
+Chat gets a hidden turn (work_tool, kind "check"): nothing started, make the
+call now, the next step of a job going to its own workstream (REUSE_RULE), and
+tell the user in a line; or [SILENT] when the reply only pointed. When the read
+fails (timeout, provider error, unparseable output), it fails closed and skips
+waking the Bot Chat so helper failures never trigger hidden frontier turns. The
+read costs a few hundred tokens; the turn it may start costs a Bot Chat turn,
+so it's only for a reply the read flags.
 """
 
 from __future__ import annotations
@@ -91,7 +93,7 @@ def claims_start(home: Path, ask: str, reply: str, linked: list[str]) -> Optiona
                 instructions=INSTRUCTIONS, input=[{"type": "text", "text": page(ask, reply, linked)}],
                 json_schema=closed_schema(SCHEMA), task=TASK if _task else None, purpose="conduit reply check",
                 timeout=CALL_TIMEOUT_S, max_tokens=MAX_TOKENS)
-    except Exception as error:  # noqa: BLE001 — unread: the Bot Chat checks itself
+    except Exception as error:  # noqa: BLE001 — fail closed: skip waking the Bot Chat
         logger.info("conduit_push: the reply check couldn't read a reply: %s", error)
         return None
     parsed = getattr(result, "parsed", None)
