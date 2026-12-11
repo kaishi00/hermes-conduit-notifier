@@ -13,6 +13,13 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.255.2 (2026-12-11)
+
+### Fixes
+
+- A call the relay couldn't take (every try failed) now still rings Conduit on a computer. Before, it only fell back to a notification and no computer heard it; Settings' test call does the same.
+- An app that checks the waiting list without a relay pairing can now tell when a reply finished: the list also answers the recent finished replies that weren't kept quiet.
+
 ## 0.255.1 (2026-12-11)
 
 ### Security

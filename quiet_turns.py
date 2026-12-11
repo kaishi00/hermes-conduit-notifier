@@ -89,6 +89,26 @@ class QuietTurnStore:
             kept.append({"id": ids[0], "quiet": bool(quiet), "at": now, **({"place": where} if where else {})})
             state["turns"] = kept[-MAX_TURNS:]
 
+    def since(self, after: Any = None) -> list[dict[str, Any]]:
+        """Every kept decision made after ``after`` (epoch seconds; all of
+        them when it isn't a finite number), oldest first, each as stored
+        (``id``, ``quiet``, ``at``, and ``place`` when the chat has one).
+        Only decisions inside MAX_AGE_S answer, as newest() keeps them: a
+        client polling for the replies a phone should hear about (the
+        /waiting replies feed) asks within that window, and the store's
+        MAX_TURNS bound caps the answer."""
+        cutoff = after if isinstance(after, (int, float)) and not isinstance(after, bool) and math.isfinite(after) else None
+        now = self.clock()
+        kept = []
+        for entry in self._load()["turns"]:
+            age = now - entry["at"]
+            if age < -1 or age > MAX_AGE_S:
+                continue
+            if cutoff is not None and entry["at"] <= cutoff:
+                continue
+            kept.append(dict(entry))
+        return kept
+
     def newest(self, session_ids: Iterable[Any]) -> dict[str, Any] | None:
         """The newest decision among ``session_ids`` (a chat and the sessions
         a compaction carried it through): ``{"session_id", "quiet",

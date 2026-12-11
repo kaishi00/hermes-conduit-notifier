@@ -438,6 +438,10 @@ ROUTE_CAPABILITIES = (
     # a "workstream" row), the ones its Work strip counts: Conduit counts a
     # bot's "needs you" from the list (Eric, 2026-12-04).
     "waiting-workstreams",
+    # GET /waiting?after= lists the profile's recent finished replies whose
+    # push decision was not quiet (quiet_turns), for a Direct Connection
+    # phone polling for reply-ready notifications with a cursor.
+    "waiting-replies",
     # GET/POST /workstreams/settings: the bot's work settings, which Edit Bot
     # > Work shows and changes (on or off, what the Bot Chat does itself, which
     # settings this plugin takes (`policies`), running at once, after a
