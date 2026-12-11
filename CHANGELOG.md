@@ -13,12 +13,19 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.255.2 (2026-12-11)
+## 0.255.3 (2026-12-11)
 
 ### Fixes
 
 - A bot that worked in Conduit Studio before finds the computer again after Conduit there comes back under a new id, instead of saying Studio isn't open while it is.
 - A bot working with you in Conduit Studio does it in its own chat, however many steps it takes, instead of handing the work to a workstream.
+
+## 0.255.2 (2026-12-11)
+
+### Fixes
+
+- A call the relay couldn't take (every try failed) now still rings Conduit on a computer. Before, it only fell back to a notification and no computer heard it; Settings' test call does the same, and says a computer rang.
+- An app that checks the waiting list without a relay pairing can now tell when a reply finished: the list also answers the recent finished replies that weren't kept quiet, leaving out a turn that failed or was stopped.
 
 ## 0.255.1 (2026-12-11)
 
