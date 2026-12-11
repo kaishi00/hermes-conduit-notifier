@@ -30,10 +30,14 @@ dashboard's outcome route), and the next turn of its chat tells Hermes so
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import logging
+import os
+import socket
 import threading
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Callable
 
 from hermes_constants import get_hermes_home
@@ -47,6 +51,41 @@ from .location_store import LocationStore
 from .events import push_event
 
 logger = logging.getLogger("hermes.plugins.conduit_push")
+
+
+def _build_stamp() -> str:
+    """The plugin's code as installed on disk now, stamped as Pulse stamps it
+    (pulse.build_stamp): every process hosting chats loads the plugin once, so
+    after an install the ones started before it run the old code until
+    restarted."""
+    digest = hashlib.sha256()
+    for path in sorted(Path(__file__).parent.glob("*.py")):
+        try:
+            info = path.stat()
+        except OSError:
+            continue
+        digest.update(f"{path.name}:{info.st_mtime_ns}:{info.st_size};".encode())
+    return digest.hexdigest()[:12]
+
+
+_BUILD = _build_stamp()
+_said_stale_build = False
+
+
+def _say_stale_build() -> None:
+    """Once per process copy, when a newer build is installed over this one:
+    this copy keeps running the old calls code until the process is restarted
+    (a call it delivers rings no computer the way the new build would), as
+    Pulse says of itself (pulse.tick). Without this the old copy loses such
+    calls silently, in a process nobody restarted for the install."""
+    global _said_stale_build
+    if _said_stale_build or _build_stamp() == _BUILD:
+        return
+    _said_stale_build = True
+    logger.warning("conduit_push: calls: a newer build of the plugin is installed; this process (%s) "
+                   "is running the old calls code until it's restarted",
+                   f"{socket.gethostname()}:{os.getpid()}")
+
 
 # A call's title names the bot that calls, as the ring does (issue 2540):
 # "Cortana wants to talk", and "Hermes wants to talk" for a main bot nobody
@@ -978,6 +1017,7 @@ def test_call(*, profile: str) -> dict[str, Any]:
     - ``computer``: no iPhone takes calls; a computer asking for rings rang.
     - ``nowhere``: no iPhone is paired and no computer is asking for rings.
     """
+    _say_stale_build()
     event = test_call_event(profile=profile)
     if client.load_state() is None:
         return {"outcome": "computer" if _ring_computer_only(event, "a test call, no iPhone is paired") else "nowhere"}
@@ -1068,6 +1108,7 @@ def test_call_summary(result: dict[str, Any]) -> str:
 
 
 def deliver(event: dict[str, Any], fallback: dict[str, Any] | None) -> None:
+    _say_stale_build()
     if client.load_state() is None:
         if _stopped.is_set():
             logger.info("Conduit call request dropped: the plugin was unloaded")
