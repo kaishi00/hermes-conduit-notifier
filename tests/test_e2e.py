@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import sys
 import time
 import types
@@ -384,9 +385,14 @@ def test_a_stale_state_write_keeps_the_provisioned_key(monkeypatch, tmp_path):
 
 
 def test_ciphertext_cap_matches_the_relay():
-    # relay/src/server.mjs E2E_MAX_CT_CHARS: the relay refuses anything larger.
-    source = (ROOT / "relay" / "src" / "server.mjs").read_text()
-    assert f"E2E_MAX_CT_CHARS = {e2e.MAX_CT_CHARS:_}" in source or f"E2E_MAX_CT_CHARS = {e2e.MAX_CT_CHARS}" in source
+    # The relay refuses anything larger: relay/src/server.mjs E2E_MAX_CT_CHARS
+    # for notifications, relay/src/live-activities.mjs MAX_SEALED_CT_CHARS for
+    # a start's sealed card details. The whole number, so 26_000 isn't 2600.
+    for name, constant in (("server.mjs", "E2E_MAX_CT_CHARS"), ("live-activities.mjs", "MAX_SEALED_CT_CHARS")):
+        source = (ROOT / "relay" / "src" / name).read_text()
+        found = re.search(rf"\b{constant} = ([0-9_]+);", source)
+        assert found, f"{constant} in {name}"
+        assert int(found.group(1).replace("_", "")) == e2e.MAX_CT_CHARS, f"{constant} in {name}"
 
 
 def test_client_and_dashboard_agree_on_the_kid_shape():
