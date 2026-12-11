@@ -70,7 +70,7 @@ _NOTE = ("This turn was started by Pulse, the part of Hermes that speaks up on i
          "short lines starting with \"- \", at most 8 of what still needs them besides the held news, the most "
          "pressing first: what's due or on the calendar today under a line that says only \"Today:\", then open "
          "promises Hermes made, things the user said they'd do and anything the phone logged that needs them under "
-         "a line that says only \"Still open:\" (leave out a heading with nothing under it). Leave out anything the \"Later on the "
+         "a line that says only \"Still open:\" (leave out a heading with nothing under it; write both headings in English, as here, whatever language the rest is in: the app reads them and shows its own). Leave out anything the \"Later on the "
          "same subject\" lines, the reminders or what the phone logged show done or moved past, and anything not "
          "worth their morning. News under \"Held for this morning\" is already shown as its own card under your "
          "reply: give it a few words at most. What's under \"Related to today's events\" is what Pulse remembers that "

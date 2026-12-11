@@ -721,3 +721,39 @@ def test_a_brief_line_takes_done_and_not_now(tmp_path):
     [entry] = [entry for entry in control.feed(pulse_store, looks=True)["cards"] if entry["id"] == brief]
     assert entry["look"]["facts"]["line_marks"] == {str(deck): {"what": "done", "by": "pulse"}}
     assert entry["look"]["facts"]["open_items"] == [dentist, deck]
+
+
+def test_two_briefs_marking_one_item_done_keep_it_done_until_both_undo(tmp_path):
+    # Greptile on #1459: two briefs naming the same item, marked done on both.
+    pulse_store = fresh(tmp_path)
+    deck = _asked(pulse_store, "Send the deck")
+    reply = f"Two things.\nStill open:\n- Send the deck #{deck}"
+    first = card(pulse_store, subject="", kind="brief", look=pulse.brief.look(reply, 0, [deck]))
+    second = card(pulse_store, subject="", kind="brief", look=pulse.brief.look(reply, 0, [deck]), created_at=2000.0)
+    assert control.brief_line(pulse_store, first, deck, "done", now=2000.0)
+    assert control.brief_line(pulse_store, second, deck, "done", now=2100.0)
+    assert control.brief_line(pulse_store, first, deck, None, now=3000.0)
+    assert pulse_store.item(deck)["status"] == "done"  # the second brief still says done
+    assert control.brief_line(pulse_store, second, deck, None, now=3100.0)
+    assert pulse_store.item(deck)["status"] == "open"
+    assert pulse_store.followup(deck)["next_check_at"] == 4600.0
+
+
+def test_an_item_put_off_then_done_elsewhere_shows_done(tmp_path):
+    pulse_store = fresh(tmp_path)
+    deck = _asked(pulse_store, "Send the deck")
+    brief = card(pulse_store, subject="", kind="brief",
+                 look=pulse.brief.look(f"One thing.\nStill open:\n- Send the deck #{deck}", 0, [deck]))
+    assert control.brief_line(pulse_store, brief, deck, "rest", now=2000.0)
+    pulse_store.close_item(deck, status="done", closed_by="chat")
+    [entry] = [entry for entry in control.feed(pulse_store, looks=True)["cards"] if entry["id"] == brief]
+    assert entry["look"]["facts"]["line_marks"] == {str(deck): {"what": "done", "by": "pulse"}}
+
+
+def test_the_brief_keeps_its_headings_in_english_whatever_its_language():
+    # Greptile on #1459: a brief written in Chinese still heads its lines "Today:".
+    assert "write both headings in English" in pulse.brief.NOTE
+    reply = "今天很轻松。\nToday:\n- 下午三点看牙医 #12\nStill open:\n- 把幻灯片发给 Dan #31"
+    facts = pulse.brief.look(reply, held=0, items=[12, 31])["facts"]
+    assert facts["today"] == ["下午三点看牙医"] and facts["today_items"] == [12]
+    assert facts["open"] == ["把幻灯片发给 Dan"] and facts["open_items"] == [31]

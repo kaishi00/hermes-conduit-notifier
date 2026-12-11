@@ -2214,21 +2214,27 @@ class PulseStore:
                 conn.execute("ROLLBACK")
                 return False
             prior = _prior(conn, item_id) if what == "done" else {}
+            if what == "done":
+                # Only the mark that closed the item puts it back on Undo
+                # ("closed"): one on another brief naming it closed nothing.
+                prior["closed"] = conn.execute(
+                    "UPDATE items SET status='done', closed_by=?, closed_at=? WHERE id=? "
+                    "AND status IN ('open', 'reminded', 'expired') AND superseded_at IS NULL "
+                    "AND NOT (kind='fact' AND every_year!='')", (closed_by, now, item_id)).rowcount > 0
+                if prior["closed"]:
+                    conn.execute("UPDATE followups SET next_check_at=NULL, decision='closed', updated_at=? "
+                                 "WHERE item_id=? AND next_check_at IS NOT NULL", (now, item_id))
             conn.execute("INSERT INTO brief_lines(card_id, item_id, what, at, prior_json) VALUES(?,?,?,?,?)",
                          (card_id, item_id, what, now, json.dumps(prior)))
-            if what == "done":
-                conn.execute("UPDATE items SET status='done', closed_by=?, closed_at=? WHERE id=? "
-                             "AND status IN ('open', 'reminded', 'expired') AND superseded_at IS NULL "
-                             "AND NOT (kind='fact' AND every_year!='')", (closed_by, now, item_id))
-                conn.execute("UPDATE followups SET next_check_at=NULL, decision='closed', updated_at=? "
-                             "WHERE item_id=? AND next_check_at IS NOT NULL", (now, item_id))
             conn.execute("COMMIT")
         return True
 
     def unmark_brief_line(self, card_id: int, item_id: int, *, closed_by: str, now: float) -> bool:
-        """Undo on a brief's line: takes its mark off, and for "done" puts
-        the item back as it was while ``closed_by`` still holds it closed,
-        and its checks where the mark stopped them. False with no mark."""
+        """Undo on a brief's line: takes its mark off, and for the "done"
+        that closed the item puts it back as it was while ``closed_by``
+        still holds it closed, and its checks where the mark stopped them;
+        while another brief's line about it is still marked done, the item
+        stays closed and that mark takes over the Undo. False with no mark."""
         with _lock, self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT what, prior_json FROM brief_lines WHERE card_id=? AND item_id=?",
@@ -2242,11 +2248,18 @@ class PulseStore:
             except ValueError:
                 prior = {}
             prior = prior if isinstance(prior, dict) else {}
-            if row["what"] == "done" and isinstance(prior.get("status"), str):
+            other = conn.execute("SELECT card_id FROM brief_lines WHERE item_id=? AND what='done' ORDER BY at, card_id",
+                                 (item_id,)).fetchone() if row["what"] == "done" and prior.get("closed") else None
+            if other is not None:
+                conn.execute("UPDATE brief_lines SET prior_json=? WHERE card_id=? AND item_id=?",
+                             (json.dumps(prior), other["card_id"], item_id))
+                prior = {}
+            if row["what"] == "done" and prior.get("closed") and isinstance(prior.get("status"), str):
                 conn.execute("UPDATE items SET status=?, closed_by=?, closed_at=? WHERE id=? AND closed_by=?",
                              (prior["status"], str(prior.get("closed_by") or ""), prior.get("closed_at"),
                               item_id, closed_by))
-            if row["what"] == "done" and isinstance(prior.get("decision"), str) and prior["decision"] != "closed":
+            if (row["what"] == "done" and prior.get("closed") and isinstance(prior.get("decision"), str)
+                    and prior["decision"] != "closed"):
                 due = prior.get("next_check_at")
                 conn.execute("UPDATE followups SET decision=?, next_check_at=?, updated_at=? "
                              "WHERE item_id=? AND decision='closed'",

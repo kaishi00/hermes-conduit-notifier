@@ -641,7 +641,8 @@ def brief_line_states(pulse_store: store.PulseStore, cards: Sequence[dict]) -> d
     for card_id, ids in named.items():
         for item in ids:
             mark = marks.get(card_id, {}).get(item)
-            if mark is not None:
+            # Done since it was put off (a chat, its card) shows as done.
+            if mark is not None and not (mark["what"] == "rest" and statuses.get(item) == "done"):
                 states.setdefault(card_id, {})[str(item)] = {**mark, "by": store.USER}
             elif statuses.get(item) == "done":
                 states.setdefault(card_id, {})[str(item)] = {"what": "done", "by": store.PULSE}
