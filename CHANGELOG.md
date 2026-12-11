@@ -13,6 +13,14 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.254.3 (2026-12-11)
+
+### Fixes
+
+- When Conduit on the computer waits for the next task (up to 25 s on purpose, so tasks
+  start right away), Hermes no longer counts that wait as a slow request in its
+  performance stats. The stats now show only what is genuinely slow.
+
 ## 0.254.2 (2026-12-11)
 
 ### Fixes
