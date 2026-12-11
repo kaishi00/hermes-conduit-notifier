@@ -504,3 +504,22 @@ test('the start push names only the session id the relay already sees', () => {
   assert.equal(push.payload.aps['stale-date'], 20 + STALE_AFTER_S);
   assert.deepEqual(push.payload.aps['content-state'], { phase: 'tool', tools: 2, tool: 'files', context: 7 });
 });
+
+test('the start push drops sealed details if the serialized APNs payload exceeds 3800 bytes', () => {
+  const normal = liveActivityStartPush(
+    { phase: 'thinking', tools: 0 },
+    { sessionId: 'session-1', sealed: SEALED, startedAtSeconds: 10, language: 'en' },
+    { nowSeconds: 20 },
+  );
+  assert.deepEqual(normal.payload.aps.attributes.sealed, SEALED);
+  assert.ok(Buffer.byteLength(JSON.stringify(normal.payload)) <= 3800);
+
+  const oversized = liveActivityStartPush(
+    { phase: 'thinking', tools: 0 },
+    { sessionId: 'session-1', sealed: { ...SEALED, ct: 'A'.repeat(3_500) }, startedAtSeconds: 10, language: 'en' },
+    { nowSeconds: 20 },
+  );
+  assert.equal(oversized.payload.aps.attributes.sealed, undefined, 'oversized sealed envelope is dropped as fallback');
+  assert.ok(Buffer.byteLength(JSON.stringify(oversized.payload)) <= 3800);
+  assert.equal(oversized.payload.aps.attributes.link, 'conduit://session/session-1');
+});

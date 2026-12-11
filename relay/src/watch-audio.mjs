@@ -185,7 +185,9 @@ export class WatchAudioBridges {
 export class RelaySocket {
   constructor(socket, { idleMs = IDLE_MS, maxBytesPerS = MAX_BYTES_PER_S, now = Date.now } = {}) {
     this.socket = socket;
-    this.buffer = Buffer.alloc(0);
+    this.chunks = [];
+    this.bufferedBytes = 0;
+    this.paused = false;
     this.closed = false;
     this.onMessage = () => {};
     this.onClosed = () => {};
@@ -214,24 +216,46 @@ export class RelaySocket {
   }
 
   pause() {
+    this.paused = true;
     this.socket.pause();
   }
 
   resume() {
-    this.socket.resume();
+    if (!this.paused) return;
+    this.paused = false;
+    if (this.closed) return;
+    this.drain();
+    if (!this.paused && !this.closed) this.socket.resume();
   }
 
   receive(chunk) {
     if (this.closed) return;
-    this.buffer = this.buffer.length ? Buffer.concat([this.buffer, chunk]) : chunk;
-    while (!this.closed) {
-      const frame = parseFrame(this.buffer);
-      if (frame === undefined) return;
+    if (chunk.length) {
+      this.chunks.push(chunk);
+      this.bufferedBytes += chunk.length;
+    }
+    if (!this.paused) this.drain();
+  }
+
+  drain() {
+    while (!this.closed && !this.paused) {
+      if (!frameReady(this.chunks, this.bufferedBytes)) return;
+      const buffer = this.chunks.length === 1 ? this.chunks[0] : Buffer.concat(this.chunks, this.bufferedBytes);
+      const frame = parseFrame(buffer);
+      if (frame === undefined) {
+        this.chunks = buffer.length ? [buffer] : [];
+        this.bufferedBytes = buffer.length;
+        return;
+      }
       if (frame.error) {
+        this.chunks = [];
+        this.bufferedBytes = 0;
         this.close(frame.error.code, frame.error.reason);
         return;
       }
-      this.buffer = this.buffer.subarray(frame.length);
+      const remaining = buffer.subarray(frame.length);
+      this.chunks = remaining.length ? [remaining] : [];
+      this.bufferedBytes = remaining.length;
       this.touch();
       // Every frame counts, control frames included; a close is always answered.
       if (frame.opcode !== 0x8 && !this.meter(frame.length + FRAME_COST_BYTES)) {
@@ -304,12 +328,57 @@ export class RelaySocket {
       return;
     }
     this.closed = true;
+    this.chunks = [];
+    this.bufferedBytes = 0;
     clearTimeout(this.idleTimer);
     const drain = this.onDrain;
     this.onDrain = null;
     drain?.();
     this.onClosed();
   }
+}
+
+function byteAt(chunks, index) {
+  let offset = index;
+  for (const chunk of chunks) {
+    if (offset < chunk.length) return chunk[offset];
+    offset -= chunk.length;
+  }
+  return 0;
+}
+
+// True when `chunks` holds either a complete WebSocket frame or enough header
+// bytes for `parseFrame` to report a protocol violation without concatenating
+// every partial chunk along the way.
+function frameReady(chunks, totalBytes, maxBytes = MAX_MESSAGE_BYTES) {
+  if (totalBytes < 2) return false;
+  const b0 = byteAt(chunks, 0);
+  const b1 = byteAt(chunks, 1);
+  const fin = (b0 & 0x80) !== 0;
+  const rsv = b0 & 0x70;
+  const opcode = b0 & 0x0f;
+  const masked = (b1 & 0x80) !== 0;
+  if (rsv || !masked || !fin) return true;
+  let length = b1 & 0x7f;
+  let offset = 2;
+  if (length === 126) {
+    if (totalBytes < 4) return false;
+    length = (byteAt(chunks, 2) << 8) | byteAt(chunks, 3);
+    offset = 4;
+    if (length < 126) return true;
+  } else if (length === 127) {
+    if (totalBytes < 10) return false;
+    const high = byteAt(chunks, 2) * 0x1000000
+      + (byteAt(chunks, 3) << 16) + (byteAt(chunks, 4) << 8) + byteAt(chunks, 5);
+    if (high !== 0) return true;
+    length = byteAt(chunks, 6) * 0x1000000
+      + (byteAt(chunks, 7) << 16) + (byteAt(chunks, 8) << 8) + byteAt(chunks, 9);
+    offset = 10;
+    if (length < 65536) return true;
+  }
+  if (opcode >= 0x8 && length > 125) return true;
+  if (length > maxBytes) return true;
+  return totalBytes >= offset + 4 + length;
 }
 
 // Parses one client frame from `buffer`: undefined when incomplete,

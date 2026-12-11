@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 
-import { E2E_MAX_AGE_S, E2E_MAX_FUTURE_S, SESSION_KEY_MAX_BYTES, callPushFor, notificationFor, phoneBackgroundPushFor, settlePushFor, shouldDeliver, validateEnvelope, validateEvent, validateDecision } from '../src/server.mjs';
+import { E2E_MAX_AGE_S, E2E_MAX_FUTURE_S, SESSION_KEY_MAX_BYTES, callPushFor, notificationFor, phoneBackgroundPushFor, safePath, settlePushFor, shouldDeliver, validateEnvelope, validateEvent, validateDecision } from '../src/server.mjs';
 import { normalizePreferences } from '../src/store.mjs';
 
 const preferences = { show_previews: true, completion_sound: false };
@@ -1163,4 +1163,34 @@ test("a level sets the alert's interruption level and Lock Screen relevance, pla
   const dropped = notificationFor(event, {}, { id: 'g'.repeat(1400) }).payload;
   assert.equal(dropped.conduit_e2e, undefined);
   assert.equal(dropped.aps['interruption-level'], 'passive');
+});
+
+test('safePath parameterizes resource identifiers in access logs', () => {
+  const cases = [
+    ['/v1/rings/ring123/settled', '/v1/rings/:id/settled'],
+    ['/v1/rings/ring123/session?wait=20', '/v1/rings/:id/session'],
+    ['/v1/installations', '/v1/installations'],
+    ['/v1/installations/11111111-2222-3333-4444-555555555555', '/v1/installations/:id'],
+    ['/v1/installations/11111111-2222-3333-4444-555555555555/pairings', '/v1/installations/:id/pairings'],
+    ['/v1/installations/11111111-2222-3333-4444-555555555555/live-activities', '/v1/installations/:id/live-activities'],
+    ['/v1/installations/11111111-2222-3333-4444-555555555555/live-activities/start-token', '/v1/installations/:id/live-activities/start-token'],
+    ['/v1/installations/11111111-2222-3333-4444-555555555555/gateways/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', '/v1/installations/:id/gateways/:id'],
+    ['/v1/decisions/conduit-push-secret123', '/v1/decisions/:id'],
+    ['/v1/decisions/conduit-push-secret123/respond', '/v1/decisions/:id/respond'],
+    ['/v1/watch-tools/grants', '/v1/watch-tools/grants'],
+    ['/v1/watch-tools/grants/grant_abc', '/v1/watch-tools/grants/:id'],
+    ['/v1/watch-tools/grants/grant_abc/calls', '/v1/watch-tools/grants/:id/calls'],
+    ['/v1/watch-tools/grants/grant_abc/calls/call_xyz', '/v1/watch-tools/grants/:id/calls/:id'],
+    ['/v1/watch-tools/grants/grant_abc/results/call_xyz', '/v1/watch-tools/grants/:id/results/:id'],
+    ['/v1/watch-audio/grant_abc/watch', '/v1/watch-audio/:id/watch'],
+    ['/v1/watch-audio/grant_abc/host', '/v1/watch-audio/:id/host'],
+    ['/v1/crash-reports', '/v1/crash-reports'],
+    ['/v1/crash-reports/report-2026-abc', '/v1/crash-reports/:id'],
+    ['/healthz', '/healthz'],
+    ['/v1/events', '/v1/events'],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(safePath(input), expected, input);
+  }
+  assert.equal(safePath('http://[::1'), '/invalid');
 });

@@ -364,12 +364,13 @@ def redact_event(event: dict[str, Any]) -> dict[str, Any]:
 
     For profiles that opt into `hermes conduit-push redact on` (#192): no
     title/body text leaves the gateway, and a decision keeps only the
-    structural fields the device needs to answer it (kind, session_key or
-    request_id, qids, choices, multi_select), with its display text replaced
-    by generic copy. Choice labels are kept because the answer is one of
-    them; an approval's are filtered to the gateway's once/session/always/deny
-    vocabulary. Returns a new
-    dict; the input is not mutated.
+    structural routing fields needed to recover it (kind, session_key or
+    request_id, qids), with its display text replaced by generic copy. Clarify
+    choices and multi_select are omitted so LLM-generated option text never
+    leaks (and never corrupts choice matching on reply; opening Conduit shows
+    the full unredacted card locally); an approval's choices are filtered to
+    the gateway's once/session/always/deny vocabulary. Returns a new dict; the
+    input is not mutated.
     """
     # Fail closed: both the event and its decision are rebuilt from explicit
     # allowlists, so an unknown or text-bearing key (a raw `command`, say)
@@ -412,7 +413,7 @@ def redact_event(event: dict[str, Any]) -> dict[str, Any]:
         clarify: dict[str, Any] = {
             "kind": "clarify",
             "question": REDACTED_QUESTION_TEXT,
-            **{key: decision[key] for key in ("request_id", "choices") if key in decision},
+            **({"request_id": decision["request_id"]} if "request_id" in decision else {}),
         }
         questions = decision.get("questions")
         if isinstance(questions, list):
@@ -420,7 +421,7 @@ def redact_event(event: dict[str, Any]) -> dict[str, Any]:
             clarify["questions"] = [
                 {
                     "question": f"Question {index + 1}",
-                    **{key: entry[key] for key in ("qid", "choices", "multi_select") if key in entry},
+                    **({"qid": entry["qid"]} if "qid" in entry else {}),
                 }
                 for index, entry in enumerate(entries)
             ]

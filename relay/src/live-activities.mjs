@@ -80,6 +80,9 @@ export const START_ALERT_BODY_KEY = 'Hermes is working on the message you sent f
 // before it is sealed, so a few hundred characters always do. The same cap
 // as e2e.py MAX_CT_CHARS, so nothing the plugin seals is dropped here.
 const MAX_SEALED_CT_CHARS = 2_600;
+// APNs rejects Live Activity payloads above 4,096 bytes; keep a safety margin
+// and drop `sealed` as fallback if the serialized start payload exceeds it.
+export const MAX_START_PAYLOAD_BYTES = 3_800;
 const LANGUAGE_PATTERN = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,2}$/;
 const TOKEN_GONE = new Set(['BadDeviceToken', 'Unregistered', 'DeviceTokenNotForTopic', 'ExpiredToken']);
 
@@ -495,19 +498,23 @@ export function liveActivityStartPush(state, { sessionId, sealed, startedAtSecon
     sessionIDs: [sessionId],
     ...(sealed ? { sealed } : {}),
   };
-  return {
-    payload: {
-      aps: {
-        timestamp: nowSeconds,
-        event: 'start',
-        'content-state': contentState,
-        'stale-date': nowSeconds + STALE_AFTER_S,
-        'attributes-type': ATTRIBUTES_TYPE,
-        attributes,
-        'input-push-token': 1,
-        alert: { title: { 'loc-key': START_ALERT_TITLE_KEY }, body: { 'loc-key': START_ALERT_BODY_KEY } },
-      },
+  const payload = {
+    aps: {
+      timestamp: nowSeconds,
+      event: 'start',
+      'content-state': contentState,
+      'stale-date': nowSeconds + STALE_AFTER_S,
+      'attributes-type': ATTRIBUTES_TYPE,
+      attributes,
+      'input-push-token': 1,
+      alert: { title: { 'loc-key': START_ALERT_TITLE_KEY }, body: { 'loc-key': START_ALERT_BODY_KEY } },
     },
+  };
+  if (attributes.sealed && Buffer.byteLength(JSON.stringify(payload)) > MAX_START_PAYLOAD_BYTES) {
+    delete attributes.sealed;
+  }
+  return {
+    payload,
     pushType: 'liveactivity',
     priority: 10,
     expiration: nowSeconds + UPDATE_EXPIRY_S,

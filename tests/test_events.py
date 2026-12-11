@@ -460,26 +460,38 @@ def test_redact_event_strips_text_but_keeps_approval_routing():
     assert sanitize_decision(redacted["decision"]) == redacted["decision"]
 
 
-def test_redact_event_keeps_clarify_qids_and_choices_but_not_question_text():
+def test_redact_event_keeps_clarify_qids_and_omits_question_and_choice_text():
     decision = clarify_decision(
         request_id="conduit-push-abc123",
         question="Deploy to prod?",
-        choices=["Yes", "No"],
+        choices=["Yes, deploy now", "No, hold release"],
         questions=[
-            {"qid": "q1", "question": "Deploy to prod?", "choices": ["Yes", "No"]},
-            {"qid": "q2", "question": "Which region?", "choices": ["eu", "us"], "multi_select": True},
+            {"qid": "q1", "question": "Deploy to prod?", "choices": ["Yes, deploy now", "No, hold release"]},
+            {"qid": "q2", "question": "Which region?", "choices": ["eu-west-1", "us-east-1", "ap-south-1"], "multi_select": True},
+            {"qid": "q3", "question": "Any notes?"},
         ],
     )
     event = push_event("input.needed", identifier="input:12345678", body="Deploy to prod?", decision=decision)
-    redacted = redact_event(event)["decision"]
-    assert redacted["request_id"] == "conduit-push-abc123"
-    assert redacted["question"] == REDACTED_QUESTION_TEXT
-    assert redacted["choices"] == ["Yes", "No"]
-    assert [q["qid"] for q in redacted["questions"]] == ["q1", "q2"]
-    assert [q["question"] for q in redacted["questions"]] == ["Question 1", "Question 2"]
-    assert redacted["questions"][1]["multi_select"] is True
-    assert "Deploy to prod?" not in json.dumps(redact_event(event))
+    redacted_event = redact_event(event)
+    redacted = redacted_event["decision"]
+    assert redacted == {
+        "kind": "clarify",
+        "request_id": "conduit-push-abc123",
+        "question": REDACTED_QUESTION_TEXT,
+        "questions": [
+            {"qid": "q1", "question": "Question 1"},
+            {"qid": "q2", "question": "Question 2"},
+            {"qid": "q3", "question": "Question 3"},
+        ],
+    }
+    assert "choices" not in redacted
+    assert all("choices" not in q and "multi_select" not in q for q in redacted["questions"])
+    serialized = json.dumps(redacted_event)
+    for secret in ("Deploy to prod?", "Yes, deploy now", "No, hold release", "eu-west-1", "us-east-1", "ap-south-1", "Any notes?"):
+        assert secret not in serialized
     assert sanitize_decision(redacted) == redacted
+    # Original decision choices remain untouched.
+    assert event["decision"]["choices"] == ["Yes, deploy now", "No, hold release"]
 
 
 def test_redact_event_fails_closed_on_unexpected_shapes():

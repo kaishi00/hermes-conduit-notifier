@@ -158,13 +158,19 @@ def _post_json(url: str, api_key: str, body: Dict[str, Any]) -> Dict[str, Any]:
         with _provider_opener().open(request, timeout=REQUEST_TIMEOUT_S) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        # Google's error body names the problem (bad key, quota) without echoing the key.
+        # Upstream error messages can carry account/project details; log locally, return status only.
         detail = ""
         try:
-            detail = json.loads(exc.read().decode("utf-8")).get("error", {}).get("message", "")
+            error_body = json.loads(exc.read(64 * 1024).decode("utf-8", errors="replace"))
+            if isinstance(error_body, dict) and isinstance(error_body.get("error"), dict):
+                detail = " ".join(str(error_body["error"].get("message") or "").split())[:500]
         except Exception:
             pass
-        raise core.TokenError(502, f"Google rejected the token request ({exc.code}){': ' + detail if detail else ''}")
+        if detail:
+            logger.warning("Gemini Live token request rejected by Google (HTTP %s): %s", exc.code, detail)
+        else:
+            logger.warning("Gemini Live token request rejected by Google (HTTP %s)", exc.code)
+        raise core.TokenError(502, f"Google rejected the token request (HTTP {exc.code})") from None
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         # The reason can name proxies or hosts; keep it in the log, not the response.
         logger.warning("Gemini Live token request could not reach Google: %s", getattr(exc, "reason", exc))

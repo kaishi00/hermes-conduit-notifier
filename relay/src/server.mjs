@@ -313,6 +313,8 @@ function main() {
       console.log(JSON.stringify({ level: 'info', method: request.method, path: safePath(request.url), status: response.statusCode, duration_ms: Date.now() - startedAt }));
     }
   });
+  server.headersTimeout = 20_000;
+  server.requestTimeout = 60_000;
 
   // Live audio for Watch calls (watch-audio.mjs); no other path upgrades.
   server.on('upgrade', (request, socket, head) => {
@@ -466,6 +468,7 @@ async function route(request, response) {
     if (!installation) return sendJson(response, 401, { error: 'unauthorized' });
     enforceRateLimit(`installation-update:${installation.id}`, 30, 60_000);
     const body = await readJson(request);
+    if (!installation.active) return sendJson(response, 401, { error: 'unauthorized' });
     const deviceToken = body.device_token === undefined ? undefined : validateDeviceToken(body.device_token);
     const moving = Boolean(deviceToken && deviceToken !== installation.deviceToken);
     // Other installations for a proven new device token are this phone's
@@ -731,6 +734,7 @@ async function route(request, response) {
     const { installation } = authenticated;
     enforceRateLimit(`event:${installation.id}`, 30, 60_000);
     const body = await readJson(request);
+    if (!installation.active || !installation.gateways?.[credential.gatewayId]) return sendJson(response, 401, { error: 'unauthorized' });
     const event = validateEvent(body);
     // The event body is NOT a source of dashboard identity: validateEvent
     // whitelists fields, so any plugin-supplied dashboard_id is dropped
@@ -853,6 +857,10 @@ async function route(request, response) {
       let result;
       // The token this push went to: the device can register a new one meanwhile.
       const sentToken = installation.deviceToken;
+      if (!sentToken || !installation.active) {
+        store.markPendingDecisionUndeliverable(installation.id, credential.gatewayId, parkedDecisionId);
+        return sendJson(response, 401, { error: 'unauthorized' });
+      }
       try {
         result = await apnsSend(sentToken, notification);
       } catch (error) {
@@ -1416,6 +1424,7 @@ async function deliverEvent(response, installation, event, gateway) {
   let result;
   // The token this push went to: the device can register a new one meanwhile.
   const sentToken = installation.deviceToken;
+  if (!sentToken || !installation.active) return sendJson(response, 401, { error: 'unauthorized' });
   try {
     result = await apnsSend(sentToken, notification);
   } catch (error) {
@@ -1546,6 +1555,7 @@ async function sendPhoneBackground(response, installation, event, gateway) {
   let result;
   // The token this push went to: the device can register a new one meanwhile.
   const sentToken = installation.deviceToken;
+  if (!sentToken || !installation.active) return sendJson(response, 401, { error: 'unauthorized' });
   try {
     result = await apnsSend(sentToken, push);
   } catch (error) {
@@ -2143,9 +2153,22 @@ function httpError(status, code) {
   return error;
 }
 
-// A ring's id is half of what adopts it after a restart, so logs leave it out.
-function safePath(value) {
-  try { return new URL(value ?? '/', config.publicUrl).pathname.replace(/^\/v1\/rings\/[^/]+/, '/v1/rings/:id'); } catch { return '/invalid'; }
+// Parameterize per-resource identifiers so access logs leave out installation,
+// gateway, ring, decision, watch-grant, call, and crash-report IDs.
+export function safePath(value, baseUrl = config?.publicUrl ?? 'https://relay.invalid') {
+  try {
+    return new URL(value ?? '/', baseUrl).pathname
+      .replace(/^\/v1\/rings\/[^/]+/, '/v1/rings/:id')
+      .replace(/^\/v1\/installations\/[^/]+\/gateways\/[^/]+/, '/v1/installations/:id/gateways/:id')
+      .replace(/^\/v1\/installations\/[^/]+/, '/v1/installations/:id')
+      .replace(/^\/v1\/decisions\/[^/]+/, '/v1/decisions/:id')
+      .replace(/^\/v1\/watch-tools\/grants\/[^/]+\/(calls|results)\/[^/]+/, '/v1/watch-tools/grants/:id/$1/:id')
+      .replace(/^\/v1\/watch-tools\/grants\/[^/]+/, '/v1/watch-tools/grants/:id')
+      .replace(/^\/v1\/watch-audio\/[^/]+/, '/v1/watch-audio/:id')
+      .replace(/^\/v1\/crash-reports\/[^/]+/, '/v1/crash-reports/:id');
+  } catch {
+    return '/invalid';
+  }
 }
 
 function readConfig() {

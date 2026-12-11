@@ -240,3 +240,65 @@ test('a full relay says so before the upgrade, and a known bridge always takes i
   assert.equal(bridges.canAttachHost(first), true);
   assert.equal(bridges.canAttachHost(elsewhere), true);
 });
+
+test('fragmented byte-by-byte chunks reassemble into a frame without losing bytes', () => {
+  const net = new FakeNetSocket();
+  const socket = new RelaySocket(net, { idleMs: 60_000 });
+  const received = [];
+  socket.onMessage = (payload) => received.push(payload);
+  const payload = Buffer.concat([Buffer.from([1]), randomBytes(512)]);
+  const wire = clientFrame(0x2, payload);
+  // Deliver 1 byte at a time; buffer stays unflattened until full frame arrives.
+  for (let i = 0; i < wire.length - 1; i += 1) {
+    net.emit('data', wire.subarray(i, i + 1));
+    assert.equal(received.length, 0);
+  }
+  assert.equal(socket.chunks.length, wire.length - 1, 'chunks stay queued without per-chunk concat');
+  net.emit('data', wire.subarray(wire.length - 1));
+  assert.equal(received.length, 1);
+  assert.deepEqual(received[0], payload);
+  assert.equal(socket.chunks.length, 0);
+  socket.close();
+});
+
+test('multi-frame chunks stop synchronously on backpressure pause and resume on drain', () => {
+  const bridges = new WatchAudioBridges({ grants: fakeGrants(), maxBridges: 10, maxPerGateway: 2 });
+  const grant = { id: 'p'.repeat(22), installationId: 'i', gatewayId: 'g' };
+  const hostNet = new FakeNetSocket();
+  const watchNet = new FakeNetSocket();
+  const host = new RelaySocket(hostNet, { idleMs: 60_000 });
+  const watch = new RelaySocket(watchNet, { idleMs: 60_000 });
+  assert.equal(bridges.attachHost(grant, host), true);
+  bridges.attachWatch(grant, watch);
+  hostNet.written.length = 0;
+
+  // Backpressure kicks in on the first write to hostNet.
+  hostNet.full = true;
+  const payloads = [Buffer.from([1, 10]), Buffer.from([1, 20]), Buffer.from([1, 30])];
+  const combined = Buffer.concat(payloads.map((p) => clientFrame(0x2, p)));
+  watchNet.emit('data', combined);
+
+  // Only the first frame should have been written before pause halted drain().
+  assert.equal(hostNet.written.length, 1);
+  assert.equal(watch.paused, true);
+  assert.equal(watchNet.paused, true);
+
+  // Drain once while still full: second frame sends and pauses again without resuming watchNet.
+  hostNet.emit('drain');
+  assert.equal(hostNet.written.length, 2);
+  assert.equal(watch.paused, true);
+  assert.equal(watchNet.paused, true);
+
+  // Clear backpressure and drain: third frame sends and watchNet resumes.
+  hostNet.full = false;
+  hostNet.emit('drain');
+  assert.equal(hostNet.written.length, 3);
+  assert.equal(watch.paused, false);
+  assert.equal(watchNet.paused, false);
+  assert.deepEqual(
+    hostNet.written.map((buf) => buf.subarray(2)),
+    payloads,
+  );
+  host.close();
+  watch.close();
+});

@@ -158,20 +158,40 @@ def test_requests_that_never_reach_google_do_not_use_the_mint_budget(client, mon
     assert client.post("/api/plugins/conduit_push/gemini-live/token").status_code == 200
 
 
-def test_google_http_error_becomes_a_502_without_the_key(monkeypatch):
+def test_google_http_error_becomes_a_sanitized_502_and_logs_locally(monkeypatch, caplog):
     import io
+    import logging
     import urllib.error
 
     def fail(request, timeout):
-        body = io.BytesIO(json.dumps({"error": {"message": "API key not valid"}}).encode())
+        body = io.BytesIO(json.dumps({"error": {"message": "API key not valid\nfor project-123 " + ("x" * 600)}}).encode())
         raise urllib.error.HTTPError(request.full_url, 400, "Bad Request", {}, body)
 
     monkeypatch.setattr(api.gemini_qwen_live._opener, "open", fail)
-    with pytest.raises(api.core.TokenError) as raised:
-        api.gemini_qwen_live._post_json(api.gemini_qwen_live.token_url("v1alpha"), "secret", {})
+    with caplog.at_level(logging.WARNING, logger=api.gemini_qwen_live.logger.name):
+        with pytest.raises(api.core.TokenError) as raised:
+            api.gemini_qwen_live._post_json(api.gemini_qwen_live.token_url("v1alpha"), "secret", {})
     assert raised.value.status == 502
-    assert "API key not valid" in str(raised.value)
+    assert str(raised.value) == "Google rejected the token request (HTTP 400)"
+    assert "API key not valid" not in str(raised.value)
+    assert "project-123" not in str(raised.value)
     assert "secret" not in str(raised.value)
+    assert "API key not valid for project-123" in caplog.text
+    assert "\nfor project-123" not in caplog.text
+    logged_detail = caplog.records[-1].getMessage().split("(HTTP 400): ", 1)[1]
+    assert len(logged_detail) == 500
+
+    def fail_unreadable(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 503, "Service Unavailable", {}, io.BytesIO(b"not-json"))
+
+    caplog.clear()
+    monkeypatch.setattr(api.gemini_qwen_live._opener, "open", fail_unreadable)
+    with caplog.at_level(logging.WARNING, logger=api.gemini_qwen_live.logger.name):
+        with pytest.raises(api.core.TokenError) as raised:
+            api.gemini_qwen_live._post_json(api.gemini_qwen_live.token_url("v1alpha"), "secret", {})
+    assert raised.value.status == 502
+    assert str(raised.value) == "Google rejected the token request (HTTP 503)"
+    assert "HTTP 503" in caplog.text
 
 
 def test_redirects_are_not_followed():

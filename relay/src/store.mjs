@@ -412,14 +412,42 @@ export class RelayStore {
   }
 
   deactivateInstallation(id) {
-    return this.updateInstallation(id, { active: false });
+    const installation = this.data.installations[id];
+    if (!installation) return null;
+    const hasTokens = Boolean(
+      installation.deviceToken || installation.voipToken || installation.watchVoipToken
+      || installation.locationToken || installation.liveActivityStartToken || installation.wantedWatchVoipToken,
+    );
+    const hasGateways = Object.keys(installation.gateways ?? {}).length > 0;
+    const hasPairings = Object.values(this.data.pairings ?? {}).some((pairing) => pairing?.installationId === id);
+    const hasPendingDecisions = Object.values(this.data.pendingDecisions ?? {}).some((decision) => decision?.installationId === id);
+    if (!installation.active && !hasTokens && !hasGateways && !hasPairings && !hasPendingDecisions) {
+      return publicInstallation(installation);
+    }
+    installation.active = false;
+    delete installation.deviceToken;
+    delete installation.voipToken;
+    delete installation.watchVoipToken;
+    delete installation.locationToken;
+    delete installation.liveActivityStartToken;
+    delete installation.wantedWatchVoipToken;
+    installation.gateways = {};
+    for (const [key, pairing] of Object.entries(this.data.pairings ?? {})) {
+      if (pairing?.installationId === id) delete this.data.pairings[key];
+    }
+    for (const [key, decision] of Object.entries(this.data.pendingDecisions ?? {})) {
+      if (decision?.installationId === id) delete this.data.pendingDecisions[key];
+    }
+    installation.updatedAt = new Date().toISOString();
+    this.save();
+    return publicInstallation(installation);
   }
 
   // APNs refused the device token: only the installation still holding that
   // token loses its access; a replacement registered while the refused push
   // was in flight stays, along with everything it holds open.
   deactivateInstallationForToken(id, token) {
-    if (this.data.installations[id]?.deviceToken !== token) return null;
+    if (!token || this.data.installations[id]?.deviceToken !== token) return null;
     return this.deactivateInstallation(id);
   }
 
@@ -427,7 +455,7 @@ export class RelayStore {
   // phone registers a new one. Only that token: one the phone registered
   // while the refused push was in flight stays.
   clearVoipToken(id, token) {
-    if (this.data.installations[id]?.voipToken !== token) return null;
+    if (!token || this.data.installations[id]?.voipToken !== token) return null;
     return this.updateInstallation(id, { voipToken: null });
   }
 
@@ -458,7 +486,7 @@ export class RelayStore {
   // APNs refused the push-to-start token: only that token goes, not one the
   // phone registered while the refused push was in flight.
   clearLiveActivityStartToken(id, token) {
-    if (this.data.installations[id]?.liveActivityStartToken?.token !== token) return false;
+    if (!token || this.data.installations[id]?.liveActivityStartToken?.token !== token) return false;
     delete this.data.installations[id].liveActivityStartToken;
     this.saveSoon();
     return true;
@@ -467,7 +495,7 @@ export class RelayStore {
   // APNs refused the location push token: lookups say so until the phone
   // registers a new one.
   clearLocationToken(id, token) {
-    if (this.data.installations[id]?.locationToken !== token) return null;
+    if (!token || this.data.installations[id]?.locationToken !== token) return null;
     return this.updateInstallation(id, { locationToken: null });
   }
 
@@ -514,7 +542,7 @@ export class RelayStore {
 
   // The same for the Watch's PushKit token: the phone still rings.
   clearWatchVoipToken(id, token) {
-    if (this.data.installations[id]?.watchVoipToken !== token) return null;
+    if (!token || this.data.installations[id]?.watchVoipToken !== token) return null;
     return this.updateInstallation(id, { watchVoipToken: null });
   }
 
