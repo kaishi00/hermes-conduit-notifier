@@ -350,6 +350,39 @@ def seal_event(
     return outgoing
 
 
+# The type a Live Activity start's sealed details are bound to (live_activity).
+LIVE_ACTIVITY_KIND = "live_activity.start"
+
+
+def seal_live_activity(
+    details: dict[str, Any],
+    keys: Keys,
+    *,
+    installation_id: str,
+    gateway_id: str,
+    session_id: str,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """A Live Activity start's card details (the chat's title, the bot's
+    name and profile, the session id) sealed for the phone, in the envelope
+    shape notifications use. iOS draws the card from what the relay sends,
+    so these ride in its attributes, which only Conduit and its widget
+    extension open (hermes-conduit #3605). The phone checks the sealed
+    session id against the card's own."""
+    iat = int(now if now is not None else time.time())
+    msg = keyed_event_id(keys, f"live:{session_id}:{iat}")
+    tok = thread_token(keys, session_id)
+    packed, z = _pack({**details, "session_id": session_id})
+    nonce = os.urandom(NONCE_BYTES)
+    aad = push_aad(kid=keys.kid, installation_id=installation_id, gateway_id=gateway_id,
+                   msg=msg, kind=LIVE_ACTIVITY_KIND, iat=iat, tok=tok, z=z, request_id="")
+    ct = b64u(_aead(keys.push).encrypt(nonce, packed, aad))
+    if len(ct) > MAX_CT_CHARS:
+        raise E2EError("the card details do not fit")
+    return {"v": VERSION, "kid": keys.kid, "msg": msg, "iat": iat, "tok": tok, "z": z, "req": "",
+            "n": b64u(nonce), "ct": ct}
+
+
 def content_free(event: dict[str, Any], keys: Keys | None = None) -> dict[str, Any]:
     """The event with every content field removed.
 

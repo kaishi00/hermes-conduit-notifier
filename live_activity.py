@@ -29,6 +29,14 @@ store's compaction lineage before it is taken for a turn of its own.
 An end the relay answered nobody is watching (the phone hadn't registered
 yet) says how long ago the turn ended, so the relay can still end an activity
 registered after it, but not one of the chat's next turn.
+
+A turn sent from the user's computer (Conduit for desktop, or Conduit on a
+Mac: turn_surface.COMPUTER_SURFACES) has no activity the phone started, so
+its reports carry a ``start`` until the relay answers that one is up
+(hermes-conduit #3605): the relay starts the card with the phone's
+push-to-start token. The card's title, the bot's name and its profile go
+sealed for the phone (e2e.seal_live_activity), never in the clear; with
+``redact on`` they stay home and the card shows no title.
 """
 
 from __future__ import annotations
@@ -79,6 +87,10 @@ MAX_LINEAGE_IDS = 1024
 UNSETTLED_RETRY_S = 30.0
 # A turn with no hook for this long is forgotten (its end never came).
 IDLE_FORGET_S = 2 * 60 * 60.0
+# A started card's title is cut to this many characters before it is sealed.
+START_TITLE_MAX = 120
+# And the bot's name and profile to this many (Hermes caps names at 64).
+START_NAME_MAX = 64
 
 PHASES = {"thinking", "tool", "approval", "input"}
 # "Leave this field as it is" for ``_update``.
@@ -138,7 +150,7 @@ def tool_category(name: Any) -> str:
 
 class _Turn:
     __slots__ = ("phase", "tool", "tools", "context", "end", "dirty", "sent_at",
-                 "tracked", "touched_at", "started_at", "retry_at", "ended_at")
+                 "tracked", "touched_at", "started_at", "retry_at", "ended_at", "start")
 
     def __init__(self, now: float) -> None:
         self.phase = "thinking"
@@ -156,6 +168,9 @@ class _Turn:
         self.retry_at = 0.0
         # When the end was asked for.
         self.ended_at = 0.0
+        # The card details the relay starts the phone's card with, for a
+        # turn sent from the user's computer (start_on_phone); None otherwise.
+        self.start: dict[str, str] | None = None
 
 
 class LiveActivityReporter:
@@ -225,6 +240,27 @@ class LiveActivityReporter:
             self._ended.pop(session_id, None)
             self._turns[session_id] = _Turn(now)
             self._evict(keep=session_id)
+            self._changed()
+
+    def start_on_phone(self, session_id: str, details: dict[str, Any]) -> None:
+        """The running turn was sent from the user's computer: its reports
+        ask the relay to start the phone's card until one is up. ``details``
+        are the card's title, ``profile`` and ``profile_name``, sealed when
+        they go."""
+        if not session_id:
+            return
+        session_id = self._turn_id(session_id)
+        kept = {
+            "title": _cut(details.get("title"), START_TITLE_MAX),
+            "profile": _cut(details.get("profile"), START_NAME_MAX),
+            "profile_name": _cut(details.get("profile_name"), START_NAME_MAX),
+        }
+        with self._lock:
+            turn = self._turns.get(session_id)
+            if turn is None or turn.end is not None or turn.start is not None:
+                return
+            turn.start = {key: value for key, value in kept.items() if value}
+            turn.dirty = True
             self._changed()
 
     def thinking(self, session_id: str) -> None:
@@ -541,6 +577,9 @@ def _payload(session_id: str, turn: _Turn, now: float) -> dict[str, Any]:
     if turn.context is not None:
         state["context"] = turn.context
     payload: dict[str, Any] = {"session_id": session_id, "state": state}
+    # Until the relay says a card is up; _post_to_relay seals the details.
+    if turn.start is not None and turn.end is None and turn.tracked is not True:
+        payload["start"] = {"details": dict(turn.start), "started_ago": round(max(0.0, now - turn.started_at), 1)}
     if turn.end is not None:
         payload["end"] = turn.end
         # A retried end still says when the turn ended.
@@ -554,6 +593,8 @@ def _post_to_relay(payload: dict[str, Any]) -> dict[str, Any]:
         return {"tracked": False}
     if state.get("redact_content"):
         payload = {**payload, "state": {k: v for k, v in payload["state"].items() if k != "tool"}}
+    if isinstance(payload.get("start"), dict):
+        payload = {**payload, "start": _sealed_start(payload["start"], payload["session_id"], state)}
     try:
         answer = client.request_json(
             f"{state['relay_url'].rstrip('/')}/v1/live-activity",
@@ -570,6 +611,37 @@ def _post_to_relay(payload: dict[str, Any]) -> dict[str, Any]:
     # Also ends a notification pause: the relay takes this pairing again.
     _mark_refused(client.record_relay_accepted, state)
     return answer
+
+
+def _sealed_start(start: dict[str, Any], session_id: str, state: dict[str, Any]) -> dict[str, Any]:
+    """A report's ``start`` as the relay takes it: the card details sealed
+    for the phone, or left out (``redact on``, no key yet, or a seal that
+    failed), which starts the card without its title."""
+    out: dict[str, Any] = {"started_ago": start.get("started_ago", 0.0)}
+    details = start.get("details")
+    if state.get("redact_content") or not isinstance(details, dict) or state.get("e2e") is None:
+        return out
+    try:
+        from . import e2e
+
+        keys = e2e.keys_from_state(state)
+        if keys is None:
+            return out
+        out["sealed"] = e2e.seal_live_activity(
+            details, keys,
+            installation_id=str(state.get("installation_id") or ""),
+            gateway_id=str(state.get("gateway_id") or ""),
+            session_id=session_id,
+            now=client.sealing_time(state),
+        )
+    except Exception:  # noqa: BLE001 — the card still starts, untitled
+        logger.debug("Conduit Live Activity card details not sealed", exc_info=True)
+    return out
+
+
+def _cut(value: Any, limit: int) -> str:
+    text = " ".join(str(value or "").split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
 def _mark_refused(mark: Any, *args: Any) -> None:

@@ -268,6 +268,10 @@ SURFACES = {
     "widget": "a button the user tapped on a Conduit widget, in words Conduit wrote",
 }
 INPUTS = ("typed", "spoken")
+# The surfaces that are a computer, not the iPhone: a turn sent from one gets
+# the iPhone's Lock Screen card from the plugin (live_activity, hermes-conduit
+# #3605), since the phone that would start it didn't send it.
+COMPUTER_SURFACES = frozenset({"mac", "windows", "linux"})
 # Said after the line where the surface changes what a good answer looks like.
 HINTS = {
     "carplay": "They are likely driving: answer briefly, in plain sentences meant to be heard, "
@@ -916,6 +920,8 @@ _turn_entries: "dict[str, Optional[str]]" = {}
 _turn_entries_lock = threading.Lock()
 # Chats whose running turn a Conduit sent (from_conduit), newest last.
 _conduit_turns: "dict[str, bool]" = {}
+# The surface Conduit reported for each session's running turn, by session id.
+_turn_surfaces: "dict[str, str]" = {}
 MAX_TURN_ENTRIES = 256
 
 
@@ -1050,10 +1056,24 @@ def from_conduit(session_id: Any) -> bool:
         return session_id in _conduit_turns
 
 
-def _keep_entry(session_id: Any, entry: Optional[str], conduit: bool = False) -> None:
+def turn_surface(session_id: Any) -> Optional[str]:
+    """The Conduit surface that sent the message of ``session_id``'s running
+    turn (a SURFACES key), as Conduit reported it; None when unknown."""
+    if not isinstance(session_id, str) or not session_id:
+        return None
+    with _turn_entries_lock:
+        return _turn_surfaces.get(session_id)
+
+
+def _keep_entry(session_id: Any, entry: Optional[str], conduit: bool = False, surface: Optional[str] = None) -> None:
     if not isinstance(session_id, str) or not session_id:
         return
     with _turn_entries_lock:
+        _turn_surfaces.pop(session_id, None)
+        if surface in SURFACES:
+            _turn_surfaces[session_id] = surface
+            while len(_turn_surfaces) > MAX_TURN_ENTRIES:
+                _turn_surfaces.pop(next(iter(_turn_surfaces)))
         _conduit_turns.pop(session_id, None)
         if conduit:
             _conduit_turns[session_id] = True
@@ -1097,7 +1117,7 @@ def note(conduit_sent: bool, message: Any, transport: Any = None,
         if kept is None:
             return None
         surface, entry, heard = kept
-        _keep_entry(session_id, entry, conduit=True)
+        _keep_entry(session_id, entry, conduit=True, surface=surface)
         said = line(surface, entry if entry in INPUTS else None, heard)
         return f"{said}\n{browser_line(browser[0], desktop_chat(platform))}" if browser else said
     except Exception:  # noqa: BLE001

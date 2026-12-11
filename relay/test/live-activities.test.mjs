@@ -2,27 +2,31 @@ import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 
 import {
-  DISMISS_AFTER_END_S, LiveActivities, STALE_AFTER_S, liveActivityPush, validateRegistration, validateReport,
+  ATTRIBUTES_TYPE, DISMISS_AFTER_END_S, LiveActivities, STALE_AFTER_S, START_ALERT_BODY_KEY, START_ALERT_TITLE_KEY,
+  liveActivityPush, liveActivityStartPush, validateRegistration, validateReport, validateSealed, validateStartToken,
 } from '../src/live-activities.mjs';
 
 const TOKEN_A = 'a'.repeat(64);
 const TOKEN_B = 'b'.repeat(64);
 
-function harness({ maxActivities = 100, maxPerInstallation = 4, minIntervalMs = 5_000 } = {}) {
+function harness({ maxActivities = 100, maxPerInstallation = 4, minIntervalMs = 5_000, startTokens = {} } = {}) {
   let clock = 1_000_000;
   const sent = [];
   const results = [];
+  const gone = [];
   const activities = new LiveActivities({
     maxActivities,
     maxPerInstallation,
     minIntervalMs,
     now: () => clock,
+    startTokenFor: (installationId) => startTokens[installationId] ?? null,
+    startTokenGone: (installationId, token) => gone.push({ installationId, token }),
     send: async (token, push) => {
       sent.push({ token, push });
       return results.shift() ?? { ok: true, status: 200, reason: null };
     },
   });
-  return { activities, sent, results, advance: (ms) => { clock += ms; } };
+  return { activities, sent, results, gone, advance: (ms) => { clock += ms; } };
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -352,4 +356,133 @@ test('the phone registering the same activity again keeps its owner', async () =
   activities.register('install-1', TOKEN_A, ['session-1']);
   assert.equal(activities.report('install-1', 'session-1', { phase: 'thinking', tools: 0 }, undefined, { gatewayId: 'gw-b' }), false);
   assert.equal(activities.report('install-1', 'session-1', { phase: 'thinking', tools: 1 }, undefined, { gatewayId: 'gw-a' }), true);
+});
+
+const START_TOKEN = 'c'.repeat(64);
+const SEALED = {
+  v: 1, kid: '0'.repeat(32), msg: 'live:' + '1'.repeat(32), iat: 1_700_000_000, tok: '2'.repeat(16), z: 0, req: '',
+  n: 'AAAAAAAAAAAAAAAA', ct: 'B'.repeat(40),
+};
+
+test('a turn sent from another device starts its card with the phone\'s push-to-start token', async () => {
+  const { activities, sent } = harness({ startTokens: { 'install-1': { token: START_TOKEN, language: 'pt-BR' } } });
+  const start = { sealed: SEALED, startedAgoS: 3 };
+  assert.equal(activities.report('install-1', 'session-1', { phase: 'thinking', tools: 0 }, undefined, { start, gatewayId: 'gw-1' }), true);
+  await settle();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].token, START_TOKEN);
+  const { aps } = sent[0].push.payload;
+  assert.equal(aps.event, 'start');
+  assert.equal(aps['attributes-type'], ATTRIBUTES_TYPE);
+  assert.equal(aps['input-push-token'], 1);
+  assert.deepEqual(aps.alert, { title: { 'loc-key': START_ALERT_TITLE_KEY }, body: { 'loc-key': START_ALERT_BODY_KEY } });
+  assert.equal(aps.alert.sound, undefined, 'a start makes no sound');
+  assert.deepEqual(aps.attributes, {
+    chatTitle: '', startedAt: 1_000 - 3, language: 'pt-BR', link: 'conduit://session/session-1',
+    sessionIDs: ['session-1'], sealed: SEALED,
+  });
+  assert.deepEqual(aps['content-state'], { phase: 'thinking', tools: 0 });
+  assert.equal(sent[0].push.priority, 10);
+
+  // Further reports of the turn are updates kept for the card's own token.
+  assert.equal(activities.report('install-1', 'session-1', { phase: 'tool', tool: 'web', tools: 1 }, undefined, { start, gatewayId: 'gw-1' }), true);
+  assert.equal(activities.report('install-1', 'session-1', { phase: 'thinking', tools: 1 }, undefined, { gatewayId: 'gw-2' }), false,
+    'another gateway never reaches the started card');
+  await settle();
+  assert.equal(sent.length, 1, 'one start per turn');
+
+  // The phone registers the started card's token: the newest state goes to it.
+  activities.register('install-1', TOKEN_A, ['session-1'], { startedAgoS: 5 });
+  await settle();
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].token, TOKEN_A);
+  assert.equal(sent[1].push.payload.aps.event, 'update');
+  assert.deepEqual(sent[1].push.payload.aps['content-state'], { phase: 'tool', tools: 1, tool: 'web' });
+  assert.equal(activities.find('install-1', 'session-1', 'gw-2'), undefined, 'it belongs to the gateway that started it');
+});
+
+test('a start needs the phone\'s push-to-start token; without one the report is unwatched as before', async () => {
+  const { activities, sent } = harness();
+  assert.equal(activities.report('install-1', 'session-1', { phase: 'thinking', tools: 0 }, undefined, { start: { startedAgoS: 0 } }), false);
+  await settle();
+  assert.equal(sent.length, 0);
+});
+
+test('a card the phone started itself is updated, never started again', async () => {
+  const { activities, sent } = harness({ startTokens: { 'install-1': { token: START_TOKEN } } });
+  activities.register('install-1', TOKEN_A, ['session-1']);
+  assert.equal(activities.report('install-1', 'session-1', { phase: 'thinking', tools: 0 }, undefined, { start: { startedAgoS: 0 } }), true);
+  await settle();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].token, TOKEN_A);
+  assert.equal(sent[0].push.payload.aps.event, 'update');
+});
+
+test('a turn that ends before the phone registers the started card ends it once registered', async () => {
+  const { activities, sent } = harness({ startTokens: { 'install-1': { token: START_TOKEN } } });
+  activities.report('install-1', 'session-1', { phase: 'thinking', tools: 0 }, undefined, { start: { startedAgoS: 0 } });
+  activities.report('install-1', 'session-1', { phase: 'thinking', tools: 2 }, 'done', { endedAgoS: 0 });
+  await settle();
+  activities.register('install-1', TOKEN_A, ['session-1'], { startedAgoS: 4 });
+  await settle();
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].push.payload.aps.event, 'end');
+  assert.equal(sent[1].push.payload.aps['content-state'].phase, 'done');
+
+  // The chat's next turn starts a card of its own.
+  activities.report('install-1', 'session-1', { phase: 'thinking', tools: 0 }, undefined, { start: { startedAgoS: 0 } });
+  await settle();
+  assert.equal(sent.at(-1).push.payload.aps.event, 'start');
+});
+
+test('a start APNs refuses is forgotten, and a gone token is dropped', async () => {
+  const { activities, sent, results, gone } = harness({ startTokens: { 'install-1': { token: START_TOKEN } } });
+  results.push({ ok: false, status: 410, reason: 'Unregistered' });
+  activities.report('install-1', 'session-1', { phase: 'thinking', tools: 0 }, undefined, { start: { startedAgoS: 0 } });
+  await settle();
+  await settle();
+  assert.deepEqual(gone, [{ installationId: 'install-1', token: START_TOKEN }]);
+  assert.equal(activities.started.size, 0);
+  // A later report of the turn may try again.
+  activities.report('install-1', 'session-1', { phase: 'thinking', tools: 0 }, undefined, { start: { startedAgoS: 0 } });
+  await settle();
+  assert.equal(sent.length, 2);
+});
+
+test('started cards the phone never registered are swept with the installation and after eight hours', () => {
+  const { activities, advance } = harness({ startTokens: { 'install-1': { token: START_TOKEN }, 'install-2': { token: START_TOKEN } } });
+  activities.report('install-1', 'session-1', { phase: 'thinking', tools: 0 }, undefined, { start: { startedAgoS: 0 } });
+  activities.report('install-2', 'session-1', { phase: 'thinking', tools: 0 }, undefined, { start: { startedAgoS: 0 } });
+  activities.removeInstallation('install-2');
+  assert.equal(activities.started.size, 1);
+  advance(8 * 60 * 60 * 1000 + 1);
+  activities.sweep();
+  assert.equal(activities.started.size, 0);
+});
+
+test('reports read a start only with a well-formed sealed envelope, and never on an end', () => {
+  const base = { session_id: 'session-1', state: { phase: 'thinking', tools: 0 } };
+  assert.deepEqual(validateReport({ ...base, start: { sealed: SEALED, started_ago: 2.5 } }).start, { sealed: SEALED, startedAgoS: 2.5 });
+  assert.deepEqual(validateReport({ ...base, start: {} }).start, { startedAgoS: 0 });
+  assert.equal(validateReport({ ...base, start: { sealed: { ...SEALED, kid: 'nope' } } }).start, undefined);
+  assert.equal(validateReport({ ...base, end: 'done', start: { sealed: SEALED } }).start, undefined);
+  assert.equal(validateSealed({ ...SEALED, ct: 'B'.repeat(3_000) }), null);
+  assert.equal(validateSealed({ ...SEALED, req: 'x' }), null);
+  assert.equal(validateSealed({ ...SEALED, extra: 'dropped' }).extra, undefined);
+});
+
+test('push-to-start registrations need a token; an unreadable language is left out', () => {
+  assert.deepEqual(validateStartToken({ push_token: START_TOKEN, language: 'zh-Hant' }), { token: START_TOKEN, language: 'zh-Hant' });
+  assert.deepEqual(validateStartToken({ push_token: START_TOKEN, language: '../x' }), { token: START_TOKEN, language: null });
+  assert.equal(validateStartToken({ push_token: 'xyz' }), null);
+});
+
+test('the start push names only the session id the relay already sees', () => {
+  const push = liveActivityStartPush({ phase: 'tool', tool: 'files', tools: 2, context: 7 },
+    { sessionId: 'a/b', startedAtSeconds: 10 }, { nowSeconds: 20 });
+  assert.equal(push.payload.aps.attributes.link, 'conduit://session/a%2Fb');
+  assert.equal(push.payload.aps.attributes.sealed, undefined);
+  assert.equal(push.payload.aps.attributes.language, '');
+  assert.equal(push.payload.aps['stale-date'], 20 + STALE_AFTER_S);
+  assert.deepEqual(push.payload.aps['content-state'], { phase: 'tool', tools: 2, tool: 'files', context: 7 });
 });

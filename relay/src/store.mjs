@@ -431,6 +431,39 @@ export class RelayStore {
     return this.updateInstallation(id, { voipToken: null });
   }
 
+  // The phone's ActivityKit push-to-start token (live-activities.mjs): the
+  // relay starts a turn's Live Activity with it when the turn was sent from
+  // another of the user's devices. `language` is Conduit's UI language, which
+  // the started card speaks. Kept with the installation, so a relay restart
+  // still starts cards; null removes it.
+  setLiveActivityStartToken(id, token, language = null) {
+    const installation = this.activeInstallation(id);
+    if (!installation) return false;
+    const current = installation.liveActivityStartToken;
+    if (!token) {
+      if (!current) return true;
+      delete installation.liveActivityStartToken;
+    } else {
+      if (current?.token === token && (current.language ?? null) === (language ?? null)) return true;
+      installation.liveActivityStartToken = { token, ...(language ? { language } : {}) };
+    }
+    this.saveSoon();
+    return true;
+  }
+
+  liveActivityStartToken(id) {
+    return this.activeInstallation(id)?.liveActivityStartToken ?? null;
+  }
+
+  // APNs refused the push-to-start token: only that token goes, not one the
+  // phone registered while the refused push was in flight.
+  clearLiveActivityStartToken(id, token) {
+    if (this.data.installations[id]?.liveActivityStartToken?.token !== token) return false;
+    delete this.data.installations[id].liveActivityStartToken;
+    this.saveSoon();
+    return true;
+  }
+
   // APNs refused the location push token: lookups say so until the phone
   // registers a new one.
   clearLocationToken(id, token) {
