@@ -282,18 +282,27 @@ class Directory:
         with _schema_lock:
             cached = _schema_ready.get(ident) if ident is not None else None
         if cached is not None:
-            con = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=10,
-                                  isolation_level=None)
+            con: Optional[sqlite3.Connection] = None
+            verified = False
             try:
+                con = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=10,
+                                      isolation_level=None)
                 con.row_factory = sqlite3.Row
                 con.execute("PRAGMA busy_timeout=10000")
                 con.execute("PRAGMA query_only=1")
                 if con.execute("PRAGMA schema_version").fetchone()[0] == cached[0]:
                     if self._fts is None:
                         self._fts = cached[1]
+                    verified = True
                     return work(con)
+            except sqlite3.OperationalError:
+                # A WAL database missing its -shm file cannot open read-only;
+                # fall through to _connect() so read-write open can recover it.
+                if verified:
+                    raise
             finally:
-                con.close()
+                if con is not None:
+                    con.close()
         con = self._connect()
         try:
             return work(con)

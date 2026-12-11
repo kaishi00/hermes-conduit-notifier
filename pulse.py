@@ -1812,7 +1812,7 @@ def report_zone(pulse_store: store.PulseStore, home: Optional[Path], now: Option
     now = time.time() if now is None else now
     with _zone_lock:
         cached = _zone_cache.get(key)
-        if cached is not None and cached[1] is not None and now - cached[0] < ZONE_TTL_S:
+        if cached is not None and now - cached[0] < ZONE_TTL_S:
             return cached[1]
     zone = report.zone_for(report.phone_zone(valid))
     with _zone_lock:
