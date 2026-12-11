@@ -163,6 +163,18 @@ _WATCH_AUDIO_HELPER = os.path.join(core._dashboard_dir(), "watch_audio_helper.py
 _WATCH_AUDIO_HELPER_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TZ", "TMPDIR", "TEMP", "TMP",
                            "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH",
                            "DYLD_FALLBACK_LIBRARY_PATH")
+# What venv, pip and uv get when building the helper's environment: paths,
+# locale, proxy and TLS settings, and every pip and uv setting (a mirror or an
+# index with its login included), but never Hermes' PYTHONPATH (#340), its
+# model keys or dashboard tokens, nor uv's publish token.
+_WATCH_AUDIO_BUILD_ENV = frozenset((
+    "PATH", "HOME", "USERPROFILE", "USER", "LOGNAME", "TMPDIR", "TEMP", "TMP", "LANG", "TZ",
+    "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "NETRC",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+    "SYSTEMROOT", "COMSPEC", "LOCALAPPDATA", "APPDATA", "WINDIR", "PATHEXT",
+    "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH",
+))
 _GROK_AUDIO_DELTAS = ("response.output_audio.delta", "response.audio.delta")
 WATCH_AUDIO_NEEDS_RUNTIME = ("GPT-Live on the Watch needs its WebRTC runtime on the Hermes host; "
                              "prepare it from Conduit's Voice settings")
@@ -356,6 +368,12 @@ def _watch_audio_helper_env(extra: Tuple[str, ...] = ()) -> Dict[str, str]:
     return {name: value for name, value in os.environ.items() if name in names or name.startswith("LC_")}
 
 
+def _watch_audio_build_env() -> Dict[str, str]:
+    return {name: value for name, value in os.environ.items()
+            if name in _WATCH_AUDIO_BUILD_ENV or name.startswith(("LC_", "PIP_"))
+            or (name.startswith("UV_") and not name.startswith("UV_PUBLISH_"))}
+
+
 class _WatchAudioRuntime:
     """The Python that runs watch_audio_helper.py, and making one.
 
@@ -460,13 +478,14 @@ class _WatchAudioRuntime:
             self.preparing = False
             self.failure = failure
 
-    def _step(self, command: list, timeout: float, what: str) -> str:
-        # Hermes points PYTHONPATH at its own site-packages, so pip (and uv)
-        # would count Hermes' cffi and cryptography as installed and leave
-        # them out of an environment the helper runs isolated (#340).
-        env = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
+    def _step(self, command: list, timeout: float, what: str,
+              env: Optional[Dict[str, str]] = None) -> str:
+        # Only what venv, pip and uv need (_WATCH_AUDIO_BUILD_ENV): Hermes'
+        # PYTHONPATH would have them count its cffi and cryptography as
+        # installed (#340), and its keys have no business there.
+        step_env = _watch_audio_build_env() if env is None else env
         try:
-            done = self._run(command, capture_output=True, text=True, timeout=timeout, env=env)
+            done = self._run(command, capture_output=True, text=True, timeout=timeout, env=step_env)
         except subprocess.TimeoutExpired:
             raise _RuntimeBuildFailed(f"{what} timed out")
         except OSError as exc:
@@ -505,7 +524,7 @@ class _WatchAudioRuntime:
             self._step([uv, "pip", "install", "--python", python, "--require-hashes", "-r", lock],
                        WATCH_AUDIO_PIP_TIMEOUT_S, "Installing aiortc with uv")
         version = self._step([python, "-I", "-c", "import aiortc, av; print(aiortc.__version__)"], 60.0,
-                             "Checking aiortc").strip()
+                             "Checking aiortc", env=_watch_audio_helper_env()).strip()
         with open(os.path.join(env_dir, _WATCH_AUDIO_MARKER), "w", encoding="utf-8") as handle:
             json.dump({"aiortc": version, "requirement": WATCH_AUDIO_AIORTC}, handle)
 
@@ -1603,8 +1622,11 @@ async def get_watch_audio_status(request: Request, response: Response, profile: 
 
 @router.post("/watch-audio/prepare")
 @core.follows_chats
-async def post_watch_audio_prepare(response: Response) -> Dict[str, Any]:
+async def post_watch_audio_prepare(request: Request, response: Response) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
+    if core._native_ticket_home(request) is not None:
+        raise HTTPException(status_code=403, detail="Watch audio setup answers the dashboard's owner only",
+                            headers={"Cache-Control": "no-store"})
     try:
         _watch_audio_prepare_limiter.acquire("")
         runtime = await asyncio.get_running_loop().run_in_executor(None, _watch_audio_runtime.prepare)

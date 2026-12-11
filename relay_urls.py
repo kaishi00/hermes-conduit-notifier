@@ -29,6 +29,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import socket
 import urllib.parse
 
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")  # Tailscale addresses
@@ -37,8 +38,11 @@ _PRIVATE_SUFFIXES = (".ts.net", ".local", ".localhost", ".internal", ".lan", ".h
 # one, over any scheme. This checks the name as written, not what it resolves
 # to; a LAN that spoofs DNS for a local name is already trusted by a plain-HTTP
 # claim (see the module doc).
-_METADATA = {ipaddress.ip_address(a) for a in ("169.254.169.254", "169.254.170.2", "100.100.100.200", "fd00:ec2::254")}
-_METADATA_NAMES = ("metadata.google.internal", "metadata", "instance-data", "instance-data.ec2.internal")
+_METADATA = {ipaddress.ip_address(a) for a in (
+    "169.254.169.254", "169.254.170.2", "169.254.170.23", "169.254.169.253",
+    "168.63.129.16", "100.100.100.200", "fd00:ec2::254", "fd00:ec2::23",
+)}
+_METADATA_NAMES = ("metadata.google.internal", "metadata.goog", "metadata", "instance-data", "instance-data.ec2.internal")
 
 
 ALLOWLIST_ENV = "CONDUIT_RELAY_ALLOWLIST"
@@ -98,11 +102,21 @@ def _is_metadata(host: str) -> bool:
     return any(host == name or host.endswith("." + name) for name in _METADATA_NAMES)
 
 
+def is_metadata(host: str) -> bool:
+    """A cloud metadata address or name, as written (the speech server shares this)."""
+    return _is_metadata(host.strip("[]"))
+
+
 def _ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    raw = host.strip("[]").split("%", 1)[0]
     try:
-        return ipaddress.ip_address(host.split("%", 1)[0])
+        return ipaddress.ip_address(raw)
     except ValueError:
-        return None
+        try:
+            # Shorthand IPv4 the resolver still dials, such as 2852039166 or 0xa9fea9fe.
+            return ipaddress.IPv4Address(socket.inet_aton(raw))
+        except (OSError, ValueError):
+            return None
 
 
 def is_loopback(host: str) -> bool:
@@ -112,7 +126,9 @@ def is_loopback(host: str) -> bool:
 
 
 def is_private(host: str) -> bool:
-    """Loopback, RFC 1918, unique-local, link-local, Tailscale or a local-only name."""
+    """Loopback, RFC 1918, unique-local, link-local, Tailscale or a local-only name (never cloud metadata)."""
+    if _is_metadata(host):
+        return False
     host = host.lower().rstrip(".")
     ip = _ip(host)
     if ip is not None:

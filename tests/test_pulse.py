@@ -4421,17 +4421,40 @@ def test_do_it_checks_run_with_follow_ups_off(remembering, monkeypatch):
     pulse._memory_run(store_.path.parent, SID, now, threading.Event())
     assert ran == []  # nothing booked
     store_.act_on_card(1, now=now - 700, check_at=now - 100)
+    reserve_cap = store_.get("reserve_daily_tokens")
     pulse._memory_run(store_.path.parent, SID, now, threading.Event())
-    assert ran == [("acts", float("inf"))]
+    assert ran == [("acts", reserve_cap)]
     assert store_.get("followup_usage")["checks"] == 1
-    # Follow-ups on: Do it still goes first, outside their budget.
+    assert store_.get("reserve_today") == {"day": day, "tokens": 40}
+    # Follow-ups on: Do it still goes first, on the finite reserve cap rather than follow-ups' day.
     store_.set("followups", True)
     store_.set("followup_today", {"day": day, "tokens": 0})
     ran.clear()
     pulse._memory_run(store_.path.parent, SID, now, threading.Event())
-    assert ran == [("acts", float("inf")), "followups"]
+    assert ran == [("acts", reserve_cap - 40), "followups"]
     assert store_.get("followup_usage")["checks"] == 2  # each act check counted once
     assert store_.get("followup_today") == {"day": day, "tokens": 0}  # nor spent from follow-ups' day
+    assert store_.get("reserve_today") == {"day": day, "tokens": 80}
+    # Once the finite reserve cap is exhausted, Do it stops calling the model for the day.
+    store_.set("followups", False)
+    store_.set("reserve_today", {"day": day, "tokens": reserve_cap})
+    ran.clear()
+    pulse._memory_run(store_.path.parent, SID, now, threading.Event())
+    assert ran == []
+
+
+def test_add_daily_tokens_rolls_over_new_day_and_recovers_from_corrupt_json(remembering):
+    store_ = remembering.store
+    assert store_.add_daily_tokens("memory_today", "2026-12-10", 100) == 100
+    assert store_.add_daily_tokens("memory_today", "2026-12-10", 50) == 150
+    # Day rollover resets to the new day's delta.
+    assert store_.add_daily_tokens("memory_today", "2026-12-11", 25) == 25
+    assert store_.get("memory_today") == {"day": "2026-12-11", "tokens": 25}
+    # Corrupt JSON in settings recovers cleanly to the new delta.
+    with store_._connect() as conn:
+        conn.execute("UPDATE settings SET value_json = ? WHERE key = ?", ("{corrupt", "memory_today"))
+    assert store_.add_daily_tokens("memory_today", "2026-12-11", 40) == 40
+    assert store_.get("memory_today") == {"day": "2026-12-11", "tokens": 40}
 
 
 def test_an_app_the_user_never_connected_is_left_out(recording):

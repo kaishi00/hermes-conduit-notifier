@@ -31,6 +31,8 @@ from __future__ import annotations
 
 import contextvars
 import logging
+import os
+import socket
 import threading
 import time
 import uuid
@@ -38,7 +40,7 @@ from typing import Any, Callable
 
 from hermes_constants import get_hermes_home
 
-from . import chat_on_screen, client, location_profiles, reply_sources, session_titles, turn_surface
+from . import chat_on_screen, client, location_profiles, reply_sources, session_titles, stamps, turn_surface
 # Bound at import, so a test that stands in for client still leaves the exit
 # order on the real one.
 from .client import run_before_exit_drain, stop_running_before_exit_drain
@@ -47,6 +49,33 @@ from .location_store import LocationStore
 from .events import push_event
 
 logger = logging.getLogger("hermes.plugins.conduit_push")
+
+
+def _build_stamp() -> str:
+    """The plugin's code as installed on disk now (stamps.build), as Pulse
+    stamps it: after an install, a process started before it runs the old
+    calls code until restarted."""
+    return stamps.build()
+
+
+_BUILD = _build_stamp()
+_said_stale_build = False
+
+
+def _say_stale_build() -> None:
+    """Once per process copy, when a newer build is installed over this one:
+    this copy keeps running the old calls code until the process is restarted
+    (a call it delivers rings no computer the way the new build would), as
+    Pulse says of itself (pulse.tick). Without this the old copy loses such
+    calls silently, in a process nobody restarted for the install."""
+    global _said_stale_build
+    if _said_stale_build or _build_stamp() == _BUILD:
+        return
+    _said_stale_build = True
+    logger.warning("conduit_push: calls: a newer build of the plugin is installed; this process (%s) "
+                   "is running the old calls code until it's restarted",
+                   f"{socket.gethostname()}:{os.getpid()}")
+
 
 # A call's title names the bot that calls, as the ring does (issue 2540):
 # "Cortana wants to talk", and "Hermes wants to talk" for a main bot nobody
@@ -100,11 +129,12 @@ _in_flight_lock = threading.Lock()
 
 def _note_ring(event: dict[str, Any]) -> None:
     """Keeps the call for Conduit on a computer (GET /calls/rings), which rings
-    for it beside the iPhone: only once the relay says the iPhone rang, so a
-    call that fell back to a push, or rang nowhere ("Ring like a phone call"
-    off), never rings a computer. With no iPhone paired, a computer asking
-    for rings rings on its own (_ring_computer_only). Never stops the call
-    itself."""
+    for it beside the iPhone once the relay says the iPhone rang, so a call the
+    relay answered without ringing, or that rang nowhere ("Ring like a phone
+    call" off), never rings a computer. With no iPhone paired, or when every
+    delivery try to the relay failed, a computer asking for rings rings on its
+    own (_ring_computer_only), so the rings feed still carries the call.
+    Never stops the call itself."""
     try:
         _store(get_hermes_home()).add_ring(
             event.get("call"), name=event.get("profile_name", ""), title=event.get("title", ""), body=event.get("body", ""))
@@ -971,10 +1001,13 @@ def test_call(*, profile: str) -> dict[str, Any]:
       (``reason``).
     - ``refused``: the relay knows none of this profile's iPhones (401).
     - ``blocked``: something in front of the relay refused this host.
-    - ``relay_failed``: the relay couldn't be reached or failed (``detail``).
+    - ``relay_failed``: the relay couldn't be reached or failed (``detail``);
+      a computer asking for rings rings for it too, as for a call whose
+      delivery retries ran out.
     - ``computer``: no iPhone takes calls; a computer asking for rings rang.
     - ``nowhere``: no iPhone is paired and no computer is asking for rings.
     """
+    _say_stale_build()
     event = test_call_event(profile=profile)
     if client.load_state() is None:
         return {"outcome": "computer" if _ring_computer_only(event, "a test call, no iPhone is paired") else "nowhere"}
@@ -1002,7 +1035,12 @@ def test_call(*, profile: str) -> dict[str, Any]:
         # Transport, a relay that failed, or a refusal a retry can't fix (the
         # daily call ceiling): said as it is, the user tries again later. The
         # error's kind only, never its text, which can name the relay's host.
-        return {"outcome": "relay_failed", "device": device,
+        # A transport failure or a relay that failed to handle it (the same
+        # failures deliver retries) still keeps the ring for a computer asking
+        # for rings, as deliver does once its retries run out: the outcome
+        # stays relay_failed, but the test call reaches the rings feed.
+        rang = (not status or status >= 500) and _ring_computer_only(event, "a test call, the relay couldn't take it")
+        return {"outcome": "relay_failed", "device": device, "computer": bool(rang),
                 "detail": (detail if status else type(error).__name__)[:120] or f"status {status}"}
     device = _main_device()
     answer = answer if isinstance(answer, dict) else {}
@@ -1052,13 +1090,17 @@ def test_call_summary(result: dict[str, Any]) -> str:
     if outcome == "blocked":
         return "Nothing rang: something in front of the relay (a firewall or blocklist) refused this host."
     if outcome == "relay_failed":
-        return f"Nothing rang: the relay couldn't take it ({result.get('detail') or 'no answer'}). Try again shortly."
+        detail = result.get('detail') or 'no answer'
+        if result.get("computer"):
+            return f"The relay couldn't take it ({detail}), so no iPhone rang; a computer running Conduit rang instead."
+        return f"Nothing rang: the relay couldn't take it ({detail}). Try again shortly."
     if outcome == "computer":
         return "Rang Conduit on a computer: no iPhone is paired with this profile."
     return "Nothing rang: no iPhone is paired with this profile and no computer running Conduit is asking for rings."
 
 
 def deliver(event: dict[str, Any], fallback: dict[str, Any] | None) -> None:
+    _say_stale_build()
     if client.load_state() is None:
         if _stopped.is_set():
             logger.info("Conduit call request dropped: the plugin was unloaded")
@@ -1109,5 +1151,16 @@ def deliver(event: dict[str, Any], fallback: dict[str, Any] | None) -> None:
             return
         logger.warning("Conduit call request was taken but never sent")
         break
+    else:
+        # Every try failed in a way worth retrying (the relay or a proxy in
+        # front of it failed to handle the call, or the transport dropped):
+        # the loop ran out without the relay answering. The usual push below
+        # still goes, and a computer asking for rings rings for the call too,
+        # exactly as with no iPhone paired, so a relay edge failing (502s
+        # observed) doesn't lose the call for rings-feed consumers (Conduit
+        # on a computer, Android over Direct). Answered and refused calls
+        # return or break above, so this never adds a second record beside
+        # the rang path; add_ring also keeps only the first entry per call id.
+        _ring_computer_only(event, "every delivery try to the relay failed")
     if fallback is not None and not client.enqueue(fallback):
         logger.warning("Conduit could not queue the usual push for a call that didn't go out")

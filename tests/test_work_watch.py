@@ -522,6 +522,7 @@ def test_the_flag_keeps_the_other_sides_earlier_line(on, hermes, home, told):
 def test_flags_kept_without_a_turn_dont_reopen_the_hours_allowance(on, hermes, home, told, monkeypatch):
     two(on)
     monkeypatch.setattr(watch, "FLAGS_PER_HOUR", 1)
+    monkeypatch.setattr(watch, "CALLS_PER_HOUR", 50)
     for number in range(45):
         call("work_progress", {"found": f"finding {number}"}, session_id=WORKER)
         flag = watch.check(home, ask=Helper(FLAG))
@@ -847,3 +848,33 @@ def test_watch_check_hydrates_ledger_event_on_idle_workstream_older_than_settled
     flag = watch.check(home, words=(), ask=helper)
     assert flag is not None and flag["ref"] == "W1" and flag["with"] == ["W2"]
     assert len(helper.read) == 1 and "W1" in helper.read[0] and "GET /v1/users now returns 410 Gone" in helper.read[0]
+
+
+def test_past_the_hourly_call_cap_non_flagging_reports_stop_calling_the_helper(on, hermes, home, told, monkeypatch):
+    monkeypatch.setattr(watch, "CALLS_PER_HOUR", 2)
+    two(on)
+    helper = Helper({"flag": False}, tokens=50)
+    for number in range(4):
+        call("work_progress", {"found": f"routine progress {number}"}, session_id=WORKER)
+        assert watch.check(home, ask=helper) is None
+    assert len(helper.read) == 2
+    seen = watch.metrics(on, time.time() - 60)
+    assert seen["watch_reads"] == 2 and seen["flags"] == 0
+    # Once the earlier watch reads age out past an hour, new reports are read again.
+    with on._db() as con:
+        con.execute("UPDATE events SET at = at - 3700 WHERE kind = 'watch'")
+    call("work_progress", {"found": "new finding next hour"}, session_id=WORKER)
+    assert watch.check(home, ask=helper) is None
+    assert len(helper.read) == 3
+
+
+def test_catch_up_does_not_schedule_a_read_when_hourly_call_cap_is_reached(on, hermes, home, told, monkeypatch):
+    monkeypatch.setattr(watch, "CALLS_PER_HOUR", 1)
+    two(on)
+    call("work_progress", {"found": "first finding"}, session_id=WORKER)
+    assert watch.check(home, ask=Helper({"flag": False}, tokens=40)) is None
+    call("work_progress", {"found": "second finding"}, session_id=WORKER)
+    scheduled = []
+    monkeypatch.setattr(watch, "noticed", lambda *args, **kwargs: scheduled.append(args))
+    assert watch.catch_up(home) is False
+    assert scheduled == []

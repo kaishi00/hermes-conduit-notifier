@@ -6,7 +6,7 @@ import asyncio
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from fastapi import HTTPException, Request, Response
 
@@ -67,6 +67,19 @@ def _sensitive() -> Callable[[str], bool]:
     return sensitive
 
 
+def _why_not() -> Optional[Tuple[int, str]]:
+    """(status, reason) when source control is off on this Hermes, else None.
+    A hosted Hermes keeps one folder for its files and runs no terminals, so
+    nothing there should run Git, whose hooks and config run code."""
+    try:
+        boundary = workspace._managed_boundary()
+    except Exception:
+        return 503, "Hermes couldn't read which folder its files are kept in"
+    if boundary is not None:
+        return 403, "Source control is off on a hosted Hermes"
+    return None
+
+
 def _repo(profile: Optional[str], root: str) -> Any:
     """The Git repository at ``root``, as this profile's workspace reaches it."""
     return _git_module().for_workspace(workspace._workspace(profile), root, _sensitive())
@@ -76,6 +89,18 @@ async def _git_call(profile: Optional[str], root: Optional[str], op: Callable[[A
                     name: str) -> Dict[str, Any]:
     if not isinstance(root, str) or not root.strip():
         raise HTTPException(status_code=400, detail="root is required", headers=NO_STORE)
+    # A refusal (a hosted Hermes) costs no slot of the Git limit.
+    # On the default pool, under Git's timeout: a quick read of Hermes'
+    # policy never waits behind slow Git work on the Git workers.
+    try:
+        refused = await asyncio.wait_for(core._run_scoped(profile, _why_not), timeout=GIT_TIMEOUT_S)
+    except core.TokenError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc), headers=NO_STORE)
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=503, detail="Hermes couldn't read which folder its files are kept in",
+                            headers=NO_STORE)
+    if refused is not None:
+        raise HTTPException(status_code=refused[0], detail=refused[1], headers=NO_STORE)
     await core._scoped_acquire(_git_limiter, profile)
     started = threading.Event()
 

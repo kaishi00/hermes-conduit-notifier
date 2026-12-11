@@ -71,6 +71,11 @@ LONGEST_INVITE_S = 2 * INVITE_TTL_S
 # was never answered: its accept or its confirm expired there.
 HOLD_S = 7 * 86400
 UNANSWERED_S = HOLD_S + 86400
+# Freshness window for incoming envelopes: the mailbox's hold plus clock slack,
+# so a compromised mailbox cannot replay historical envelopes once ``seen``
+# drops them.
+CLOCK_SKEW_S = room_envelope.CLOCK_SKEW_S
+FRESHNESS_S = HOLD_S + CLOCK_SKEW_S
 # How far behind this host's the mailbox's clock can be while it still takes
 # this Hermes' signed requests: an invite is swept only once a read that began
 # this long after it ran out found nothing more for it.
@@ -81,6 +86,7 @@ MAX_LINKS = 50
 NAME_MAX = 64
 # Message ids remembered a Link, for an envelope sent again after it was read.
 MAX_SEEN = 512
+MAX_SEEN_TIES = 2 * MAX_SEEN
 # While nothing is waiting, how often the loop looks at links.json, so it
 # soon sees an invite the CLI made; and the longest it waits after a failed
 # pass.
@@ -471,8 +477,8 @@ class Links:
 
     def _say_hello(self) -> None:
         """Queues a link.hello for each linked Link that hasn't had this plugin's version and kinds, or not for
-        HELLO_AGAIN_S. Its message id names what it says, so the other side, which keeps the ids it has seen,
-        takes a changed one."""
+        HELLO_AGAIN_S. Its message id ends in this Link's hello count, so the other side, which keeps the ids
+        it has seen, takes every one; the digest of what it says is there for reading logs."""
         body = _hello_body()
         said = [body["plugin"], body["kinds"]]
         now = int(self.clock())
@@ -485,10 +491,12 @@ class Links:
                     continue
                 state["outbox"] = [item for item in state["outbox"]
                                    if not (item["kind"] == HELLO and item["link"] == link_id)]
+                raw_seq = link.get("hello_seq")
+                hello_seq = (raw_seq if type(raw_seq) is int and raw_seq >= 0 else 0) + 1
                 item = _outgoing(HELLO, link_id, link, body, now)
-                item["id"] = f"hello.{link_id}.{digest}"
+                item["id"] = f"hello.{link_id}.{digest}.{hello_seq}"
                 state["outbox"].append(item)
-                link.update(hello=said, hello_at=now)
+                link.update(hello=said, hello_at=now, hello_seq=hello_seq)
                 if link.get("own_seq"):
                     _resend_own(state, link_id, link, now)
                 # What it couldn't take before, this plugin may take now.
@@ -976,16 +984,20 @@ class LinkLoop:
         if header.kind != ACCEPT:
             logger.info("Linked Rooms dropped a %s sent with an invite", header.kind)
             return
+        now = int(self.clock())
         try:
-            opened = room_envelope.open_envelope(identity, delivered.body)
+            opened = room_envelope.open_envelope(identity, delivered.body, now=now, max_age_s=FRESHNESS_S,
+                                                 max_future_s=CLOCK_SKEW_S)
         except room_envelope.EnvelopeError as exc:
-            logger.info("Linked Rooms dropped an accept that didn't check (%s)", exc.code)
+            # Stale: older than the mailbox holds anything, so a replay (or a clock far off).
+            (logger.warning if exc.code == "stale" else logger.info)(
+                "Linked Rooms dropped an accept that didn't check (%s)", exc.code)
             return
         accept = _accept_fields(opened.body)
         if accept is None or accept["invite"] != invite_id:
             logger.info("Linked Rooms dropped an accept that isn't one")
             return
-        now, link_id = int(self.clock()), header.link
+        link_id = header.link
         with self.links._store.update() as state:
             link = state["links"].get(link_id)
             if link is not None:
@@ -1044,17 +1056,22 @@ class LinkLoop:
         if link is None:
             logger.info("Linked Rooms dropped an envelope for a Link this Hermes doesn't have")
             return True
-        try:
-            opened = room_envelope.open_envelope(identity, delivered.body, sender_sign=_key_of(link, "sign"))
-        except room_envelope.EnvelopeError as exc:
-            logger.info("Linked Rooms dropped an envelope for Link %s that didn't check (%s)", link_id, exc.code)
-            return True
         now, kind = int(self.clock()), header.kind
+        try:
+            opened = room_envelope.open_envelope(identity, delivered.body, sender_sign=_key_of(link, "sign"),
+                                                 now=now, max_age_s=FRESHNESS_S, max_future_s=CLOCK_SKEW_S)
+        except room_envelope.EnvelopeError as exc:
+            (logger.warning if exc.code == "stale" else logger.info)(
+                "Linked Rooms dropped an envelope for Link %s that didn't check (%s)", link_id, exc.code)
+            return True
+        if _is_replayed(link, header):
+            return True
         if kind == CONFIRM:
             token = opened.body.get("token")
             with store.update() as state:
                 link = state["links"].get(link_id)
-                if link is not None and link["role"] == "acceptor" and link["status"] == "waiting" \
+                if link is not None and not _is_replayed(link, header) \
+                        and link["role"] == "acceptor" and link["status"] == "waiting" \
                         and _is_token(token):
                     link.update(status="linked", send_token=token)
                     # The inviter's Hermes names its own mailbox, which the
@@ -1072,10 +1089,13 @@ class LinkLoop:
                         # which took it as linked, hears now.
                         _forget(state, link_id, now)
                         state["outbox"].append(_outgoing(REMOVE, link_id, link, {}, now))
+                    else:
+                        _record_seen(link, header.id, header.at, now)
             return True
         if kind == REMOVE:
             with store.update() as state:
-                if link_id in state["links"]:
+                link = state["links"].get(link_id)
+                if link is not None and not _is_replayed(link, header):
                     _forget(state, link_id, now)
             return True
         if kind == HELLO:
@@ -1085,9 +1105,12 @@ class LinkLoop:
                 return True
             with store.update() as state:
                 link = state["links"].get(link_id)
-                if link is not None:
+                if link is not None and not _is_replayed(link, header) \
+                        and header.at >= _control_at(link, HELLO):
                     before = link.get("peer") if isinstance(link.get("peer"), dict) else {}
                     link["peer"] = {**peer, "at": now}
+                    _set_control_at(link, HELLO, header.at)
+                    _record_seen(link, header.id, header.at, now)
                     if before.get("plugin") != peer["plugin"] and link.get("own_seq") \
                             and link["status"] == "linked" and not link.get("leaving"):
                         # Updated, it may take what its older plugin dropped.
@@ -1100,15 +1123,16 @@ class LinkLoop:
                 return True
             with store.update() as state:
                 link = state["links"].get(link_id)
-                if link is not None and link["status"] == "linked":
+                if link is not None and link["status"] == "linked" and not _is_replayed(link, header):
                     known = link.get("peer_own") if isinstance(link.get("peer_own"), dict) else {}
                     held = int(known.get("seq") or 0)
-                    # A later seq wins. The same seq twice comes only from a
-                    # links.json restored on the other side within a second:
-                    # then unmarked wins, so the room rules come back rather
-                    # than stay lifted.
+                    # A later seq wins (even across an NTP backward step). The
+                    # same seq twice comes only from a links.json restored on
+                    # the other side within a second: then unmarked wins, so
+                    # the room rules come back rather than stay lifted.
                     if said["seq"] > held or (said["seq"] == held and not said["own"] and known.get("own") is True):
                         link["peer_own"] = {**said, "at": now}
+                    _record_seen(link, header.id, header.at, now)
             return True
         handler = HANDLERS.get(kind)
         if link["status"] != "linked":
@@ -1122,8 +1146,6 @@ class LinkLoop:
                     known = state["links"].get(link_id)
                     if known is not None:
                         known["unheard"] = {"kind": kind, "at": now}
-            return True
-        if header.id in link.get("seen", {}):
             return True
         key = f"{link_id}/{header.id}"
         try:
@@ -1142,9 +1164,7 @@ class LinkLoop:
         with store.update() as state:
             link = state["links"].get(link_id)
             if link is not None:
-                seen = {message_id: at for message_id, at in link.get("seen", {}).items() if at > now - HOLD_S}
-                seen[header.id] = now
-                link["seen"] = dict(sorted(seen.items(), key=lambda item: item[1])[-MAX_SEEN:])
+                _record_seen(link, header.id, header.at, now)
         return True
 
     def _run_out(self, read_at: int) -> bool:
@@ -1413,9 +1433,61 @@ def _queue_own(state: dict[str, Any], link_id: str, link: dict[str, Any], now: i
     """Queues what this side says of the Link being its owner's own, in place of one still waiting."""
     state["outbox"] = [item for item in state["outbox"] if not (item["kind"] == OWN and item["link"] == link_id)]
     seq = int(link.get("own_seq") or 0)
-    item = _outgoing(OWN, link_id, link, {"v": VERSION, "own": link.get("own") is True, "seq": seq}, now)
-    item["id"] = f"own.{link_id}.{seq}.{now}"
+    own = link.get("own") is True
+    item = _outgoing(OWN, link_id, link, {"v": VERSION, "own": own, "seq": seq}, now)
+    item["id"] = f"own.{link_id}.{seq}.{int(own)}.{now}"
     state["outbox"].append(item)
+
+
+def _is_replayed(link: dict[str, Any], header: room_envelope.Header) -> bool:
+    """Whether this envelope was already processed or predates the evicted ``seen`` floor."""
+    min_at = link.get("min_at")
+    if type(min_at) is int and header.at < min_at:
+        return True
+    return header.id in link.get("seen", {})
+
+
+def _record_seen(link: dict[str, Any], message_id: str, header_at: int, now: int) -> None:
+    """Records a processed envelope's id and sender timestamp, pruning entries
+    already past the freshness window or below ``min_at``, and raising
+    ``min_at`` whenever ``MAX_SEEN`` eviction drops an entry that could still
+    be replayed."""
+    prev_min = link.get("min_at")
+    prev_min = prev_min if type(prev_min) is int and prev_min >= 0 else 0
+    floor = max(now - FRESHNESS_S, prev_min)
+    seen = {mid: at for mid, at in link.get("seen", {}).items() if type(at) is int and at >= floor}
+    seen[message_id] = header_at
+    if len(seen) > MAX_SEEN:
+        # Evict whole seconds: every id from the oldest kept second stays, so
+        # an unseen envelope from that second is still told apart from a
+        # replay. Past MAX_SEEN_TIES ids in one second (more than the mailbox
+        # lets one sender send), that second goes too.
+        cutoff = sorted(seen.values())[-MAX_SEEN]
+        if sum(1 for at in seen.values() if at >= cutoff) > MAX_SEEN_TIES:
+            cutoff += 1
+        new_min = max(prev_min, cutoff)
+        link["min_at"] = new_min
+        seen = {mid: at for mid, at in seen.items() if at >= new_min}
+    link["seen"] = seen
+
+
+def _control_at(link: dict[str, Any], kind: str) -> int:
+    """Highest ``header.at`` accepted for control message ``kind`` on this Link."""
+    controls = link.get("control_at")
+    if not isinstance(controls, dict):
+        return 0
+    value = controls.get(kind)
+    return value if type(value) is int and value >= 0 else 0
+
+
+def _set_control_at(link: dict[str, Any], kind: str, header_at: int) -> None:
+    controls = link.get("control_at")
+    if not isinstance(controls, dict):
+        controls = {}
+        link["control_at"] = controls
+    prev = controls.get(kind)
+    prev = prev if type(prev) is int and prev >= 0 else 0
+    controls[kind] = max(prev, header_at)
 
 
 def _resend_own(state: dict[str, Any], link_id: str, link: dict[str, Any], now: int) -> None:

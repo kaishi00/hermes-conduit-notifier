@@ -280,3 +280,9 @@ def test_the_target_without_raw_path_is_escaped_again():
     request = Request({"type": "http", "method": "GET", "scheme": "http", "server": ("t", 80), "root_path": "",
                        "path": f"{BASE}/workspace/preview/5173/a b%c/d", "query_string": b"x=1", "headers": []})
     assert api.workspace_preview._target(request, 5173) == "/a%20b%25c/d?x=1"
+
+
+def test_a_hermes_desktop_ticket_gets_no_pages_from_the_host(client, dev_port, monkeypatch):
+    monkeypatch.setattr(api.core, "_native_ticket_home", lambda request: "/home/x/.hermes/profiles/work")
+    answer = client.get(f"{BASE}/workspace/preview/{dev_port}/")
+    assert answer.status_code == 403 and answer.headers["cache-control"] == "no-store"

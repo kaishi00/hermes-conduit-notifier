@@ -1280,6 +1280,31 @@ def test_the_gateway_work_route_answers_and_restart_now_sets_the_flag(monkeypatc
     assert "gateway-work" in api.capabilities.ROUTE_CAPABILITIES
 
 
+def test_self_update_and_gateway_work_routes_refuse_a_native_ticket(monkeypatch):
+    from fastapi.testclient import TestClient
+    from fastapi import FastAPI
+    monkeypatch.setattr(api.core, "_native_ticket_home", lambda request: "/home/x/.hermes/profiles/work")
+    monkeypatch.setattr(api.self_update, "_restart_now", api.self_update.threading.Event())
+    monkeypatch.setattr(api.self_update, "gateway_work_report", lambda: pytest.fail("should not read gateway work"))
+    monkeypatch.setattr(api.self_update, "start_self_update", lambda *a, **k: pytest.fail("should not start update"))
+    monkeypatch.setattr(api.self_update, "self_update_status", lambda *a, **k: pytest.fail("should not read update status"))
+    monkeypatch.setattr(api.self_update, "force_gateway_restart", lambda: pytest.fail("should not restart gateway"))
+    app = FastAPI()
+    app.include_router(api.router)
+    client = TestClient(app)
+    for method, path in (
+        ("get", "/self/gateway-work"),
+        ("post", "/self/gateway-work/restart-now"),
+        ("post", "/self/gateway-work/restart-now?force=true"),
+        ("post", "/self/update"),
+        ("get", "/self/update"),
+    ):
+        answer = getattr(client, method)(path)
+        assert answer.status_code == 403, f"{method} {path} returned {answer.status_code}"
+        assert answer.headers["cache-control"] == "no-store"
+    assert not api.self_update._restart_now.is_set()
+
+
 def test_a_draining_gateway_says_when_it_restarts_anyway(monkeypatch):
     monkeypatch.setattr(api.self_update, "_gateway_live_work", lambda: ([], 0))
     monkeypatch.setattr(api.self_update, "_restart_timeout_s", lambda: 1800.0)
@@ -1397,11 +1422,12 @@ def test_forced_restarts_are_capped(monkeypatch):
     monkeypatch.setattr(api.self_update, "_restart_now", api.self_update.threading.Event())
     monkeypatch.setattr(api.self_update, "force_gateway_restart", lambda: calls.append(1))
     monkeypatch.setattr(api.self_update, "_forced_restart_limiter", api.core._MintLimiter(2, 300.0, message="slow down"))
+    request = types.SimpleNamespace(state=types.SimpleNamespace())
     response = types.SimpleNamespace(headers={})
     for _ in range(2):
-        assert asyncio.run(api.self_update.post_gateway_restart_now(response, force=True))["forced"]
+        assert asyncio.run(api.self_update.post_gateway_restart_now(request, response, force=True))["forced"]
     with pytest.raises(api.self_update.HTTPException) as refused:
-        asyncio.run(api.self_update.post_gateway_restart_now(response, force=True))
+        asyncio.run(api.self_update.post_gateway_restart_now(request, response, force=True))
     assert refused.value.status_code == 429 and len(calls) == 2
 
 
@@ -1509,12 +1535,13 @@ def test_a_forced_restart_systemd_ran_keeps_its_slot(monkeypatch):
         raise api.core.TokenError(502, "systemd didn't answer the restart in 30 seconds")
 
     monkeypatch.setattr(api.self_update, "force_gateway_restart", fails)
+    request = types.SimpleNamespace(state=types.SimpleNamespace())
     response = types.SimpleNamespace(headers={})
     with pytest.raises(api.self_update.HTTPException) as first:
-        asyncio.run(api.self_update.post_gateway_restart_now(response, force=True))
+        asyncio.run(api.self_update.post_gateway_restart_now(request, response, force=True))
     assert first.value.status_code == 502
     with pytest.raises(api.self_update.HTTPException) as second:
-        asyncio.run(api.self_update.post_gateway_restart_now(response, force=True))
+        asyncio.run(api.self_update.post_gateway_restart_now(request, response, force=True))
     assert second.value.status_code == 429
 
 
@@ -1694,9 +1721,10 @@ def test_the_update_route_passes_force_on(monkeypatch):
         return {"id": "j", "step": "downloading"}
 
     monkeypatch.setattr(api.self_update, "start_self_update", start)
-    asyncio.run(api.self_update.post_self_update(types.SimpleNamespace(headers={}),
+    request = types.SimpleNamespace(state=types.SimpleNamespace())
+    asyncio.run(api.self_update.post_self_update(request, types.SimpleNamespace(headers={}),
                                                  profile="coder", force=True))
-    asyncio.run(api.self_update.post_self_update(types.SimpleNamespace(headers={})))
+    asyncio.run(api.self_update.post_self_update(request, types.SimpleNamespace(headers={})))
     assert seen == [("coder", True), (None, False)]
 
 
