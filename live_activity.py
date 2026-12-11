@@ -129,6 +129,7 @@ _TOOL_CATEGORIES = {
     "skill_manage": "skills",
     # The user's own computer, not their iPhone (the conduit_ prefix below).
     "conduit_user_computer": "tool",
+    "conduit_studio": "tool",
 }
 _TOOL_PREFIXES = (
     ("browser_", "browser"),

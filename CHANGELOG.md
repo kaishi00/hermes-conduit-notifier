@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.252.0 (2026-12-11)
+
+### New and improved
+
+- Bots can work with you in Conduit Studio on your computer: join a production (or start one when you ask), get the changes you send on exact frames with pictures of them, close each with what they changed, put their images, clips and audio on the shelf, fetch other agents' files, and lay out the Cut. Needs Conduit for desktop with Studio on.
+
 ## 0.251.0 (2026-12-11)
 
 ### New and improved

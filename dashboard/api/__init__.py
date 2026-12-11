@@ -72,6 +72,7 @@ MODULES = (
     "plugin_catalog",
     "directory",
     "desktop_plugins",
+    "studio",
 )
 
 
