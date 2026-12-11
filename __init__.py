@@ -2352,10 +2352,27 @@ def _turn_surface_note(platform: Any, message: Any, session_id: str = "") -> str
     line = turn_surface.note(from_conduit, message, transport, session_id=session_id, platform=platform)
     if line is None:
         return None
+    # Sent from the user's computer: the phone shows the turn's card too,
+    # started by the relay (hermes-conduit #3605). Only a turn whose card
+    # the reporter follows (not Pulse's, a workstream's or a script's).
+    if turn_surface.turn_surface(session_id) in turn_surface.COMPUTER_SURFACES:
+        _quietly(_start_card_on_phone, session_id)
     # The phone's state goes only with a turn Conduit sent, when the user
     # lets it (issue 888).
     state = phone_tool.turn_note()
     return f"{line}\n{state}" if state else line
+
+
+def _start_card_on_phone(session_id: str) -> None:
+    """Asks the relay to start the phone's Lock Screen card for this turn,
+    with the chat's title and the bot's name (sealed when they go)."""
+    if not live_activity.reporter.has_running_turn(session_id):
+        return
+    live_activity.reporter.start_on_phone(session_id, {
+        "title": _session_title(session_id),
+        "profile": _current_profile(),
+        "profile_name": _bot_name(),
+    })
 
 
 def _note_lead_routing(session_id: str, turn_id: Any, user_message: Any) -> None:

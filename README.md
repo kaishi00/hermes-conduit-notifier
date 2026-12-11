@@ -412,7 +412,8 @@ gateway-bound inactive records still require separately reviewed maintenance.
 | POST | `/v1/events` | Deliver a notification event; a reply's `level` (`passive`, `active` or `time-sensitive`) sets its interruption level (0.20+, capability `push-levels`) |
 | DELETE | `/v1/gateways/current` | Revoke a gateway credential; `?replaced_by=<installation id>` names the phone a re-pair moved it to, so the Apple Watch's ring follows (0.23+) |
 | PUT / DELETE | `/v1/installations/:id/live-activities` | Register (`push_token`, `session_ids`) or remove (`push_token`) the Live Activity the phone started for a chat (0.15+) |
-| POST | `/v1/live-activity` | Report a running turn's progress (`session_id`, `state`, optional `end`); answers `tracked` (gateway side, 0.15+) |
+| PUT / DELETE | `/v1/installations/:id/live-activities/start-token` | Keep (`push_token`, optional `language`) or remove the phone's ActivityKit push-to-start token, for cards of turns sent from another device (0.30+) |
+| POST | `/v1/live-activity` | Report a running turn's progress (`session_id`, `state`, optional `end`, optional `start` with `sealed` and `started_ago` for a turn sent from another device, 0.30+); answers `tracked` (gateway side, 0.15+) |
 | POST | `/v1/watch-tools/grants` | Open a Watch tool grant for one call (gateway side) |
 | GET | `/v1/watch-tools/grants/:id/calls` | Long-poll for the grant's Watch tool calls (gateway side) |
 | POST | `/v1/watch-tools/grants/:id/results/:rid` | Answer one Watch tool call (gateway side) |
@@ -658,6 +659,19 @@ relay (relay 0.15+), and the end of the turn ends it.
 - The relay keeps registrations in memory only (at most 8 hours, the longest
   iOS runs an activity). A relay restart stops updates; the activity then
   shows as out of date on the phone and Conduit ends it when you open it.
+- A message sent from your computer (Conduit for desktop, or Conduit on a
+  Mac) shows on the iPhone too (plugin 0.251+, relay 0.30+). Conduit says
+  where it sent a message from (see Where in Conduit a message was sent), and for
+  a turn sent from a computer the plugin's reports carry a `start` until the
+  relay answers that a card is up: the relay starts it with the iPhone's
+  ActivityKit push-to-start token, which Conduit for iPhone keeps on the
+  relay while Lock Screen progress and its Messages from your computer
+  switch are on. The chat's title, the bot's name and its profile ride in
+  the card sealed end to end (the same keys as notifications), which only
+  Conduit and its widget opens; with `redact on` they stay home and the card
+  shows the bot's place without a title. iOS shows a started card with a
+  silent alert, so the iPhone's screen lights up once per turn. The relay
+  keeps the push-to-start token with the phone's registration.
 
 ## Batch clarify decisions (plugin 0.3+)
 
@@ -2696,6 +2710,8 @@ message adds that the answer is heard: Hermes says it in words, not with
 a file path; a file the user asks for still goes (0.115.1+). A typed message
 whose reply Conduit's Read replies aloud setting reads out adds the same
 about sound files, since the answer is heard as well as read (0.156.0+).
+A message sent from a Mac, Windows PC or Linux PC also starts its turn's
+card on the user's iPhone (0.251.0+, see Lock Screen progress).
 
 - `POST /api/plugins/conduit_push/turn-surface` with
   `{"session_id": "<runtime session id>", "text_sha256": "<hex>", "surface": "carplay", "input": "spoken"}`
@@ -5180,7 +5196,7 @@ for as long as it's open. From plugin 0.120.2:
   come in the brief once. From 0.249.7 its Still open never lists a
   remembered fact or interest, which have nothing to do; they still help
   with today's events.
-- **Done and Not now on the brief's lines** (0.251.0+). A brief line about
+- **Done and Not now on the brief's lines** (0.252.0+). A brief line about
   one remembered item ends with its number ("#12") in the reply, which the
   brief's look takes off and keeps as `today_items` and `open_items` (the
   item's id, or null, line by line), only for an item the brief's context
@@ -5190,7 +5206,7 @@ for as long as it's open. From plugin 0.120.2:
   it up again, and `null` is Undo. Neither teaches Pulse anything. The
   feed's look gives each marked line under `line_marks` (`by: "user"`), and
   a line whose item got done elsewhere (`by: "pulse"`).
-- **In the user's language** (0.251.0+). Every Pulse prompt whose words the
+- **In the user's language** (0.252.0+). Every Pulse prompt whose words the
   user reads (memory's items, the candidate list, the report, the look
   ahead, the morning brief, and the follow-up checks and turns) says to
   write in the language the user writes in, keeping names, paths, commands

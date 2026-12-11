@@ -13,7 +13,7 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.251.0 (2026-12-11)
+## 0.252.0 (2026-12-11)
 
 ### Fixes
 
@@ -22,6 +22,12 @@ checks it). The format is fixed, because Conduit reads it:
 ### New and improved
 
 - Each item in the morning brief has Done and Not now in Conduit: Done closes it, Not now keeps it out of the brief and the report for a week. Before, an item stayed in the brief every morning with no way to clear it.
+
+## 0.251.0 (2026-12-11)
+
+### New and improved
+
+- A message you send from Conduit for desktop now shows its progress on your iPhone's Lock Screen and in the Dynamic Island too, as one sent from the iPhone does: what Hermes is doing, how long it has run, its tools and context. The chat's name and the bot's name reach the iPhone end-to-end encrypted. Needs Conduit for iPhone with Lock Screen progress on, and relay 0.30.
 
 ## 0.250.1 (2026-12-11)
 
