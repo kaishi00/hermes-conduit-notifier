@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.254.1 (2026-12-11)
+
+### Fixes
+
+- A Studio bot is told up front that a Board beat follows at most 12 shelf slots, as many as Studio keeps. Before, it could name up to 50 and Studio quietly kept only the first 12.
+
 ## 0.254.0 (2026-12-11)
 
 ### New and improved

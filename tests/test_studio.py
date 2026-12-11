@@ -228,6 +228,10 @@ def test_sources_and_transcripts_go_to_the_computer(store, home):
                  {"action": "board", "beats": [{"id": str(i), "title": "b"} for i in range(tool.MAX_BEATS + 1)]},
                  {"action": "board", "beats": [{"id": "a", "title": "t" * (tool.MAX_TEXT_CHARS + 1)}]},
                  {"action": "board", "beats": [{"id": "a", "title": "A", "refs": ["r"] * (tool.MAX_BEAT_REFS + 1)}]},
+                 {"action": "board", "beats": [{"id": "i" * (tool.MAX_TEXT_CHARS + 1), "title": "A"}]},
+                 {"action": "board", "beats": [{"id": "a", "title": "A", "what": "w" * (tool.MAX_TEXT_CHARS + 1)}]},
+                 {"action": "board", "beats": [{"id": "a", "title": "A", "scene": "s" * (tool.MAX_TEXT_CHARS + 1)}]},
+                 {"action": "board", "beats": [{"id": "a", "title": "A", "refs": ["r" * (tool.MAX_TEXT_CHARS + 1)]}]},
                  {"action": "transcript", "source": "a", "segments": [{"start": 5, "end": 2, "text": "x"}]},
                  {"action": "transcript", "source": "a",
                   "segments": [{"start": i, "end": i + 1, "text": ""} for i in range(tool.MAX_SEGMENTS + 1)]}):
