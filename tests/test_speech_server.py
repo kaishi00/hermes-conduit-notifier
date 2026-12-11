@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import os
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -624,6 +625,17 @@ def test_a_name_that_resolves_to_a_metadata_address_is_never_dialled(monkeypatch
     with pytest.raises(api.core.TokenError, match="metadata"):
         asyncio.run(api.speech_server._connect_speech_server("wss://rebind.example/v1/realtime", {}))
     assert dialled == []
+
+
+def test_a_resolver_that_never_answers_times_out_off_the_speech_server_workers(monkeypatch):
+    def slow(h, p, type=0):
+        time.sleep(0.3)
+        return [(0, 0, 0, "", ("10.0.0.5", p))]
+
+    monkeypatch.setattr(api.speech_server, "SPEECH_SERVER_CONNECT_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(api.speech_server.socket, "getaddrinfo", slow)
+    with pytest.raises(api.core.TokenError, match="resolve in time"):
+        asyncio.run(api.speech_server._connect_speech_server("wss://slow.example/v1/realtime", {}))
 
 
 def test_the_key_file_cant_be_one_of_hermes_or_conduits_own_secrets(hermes, tmp_path, monkeypatch):

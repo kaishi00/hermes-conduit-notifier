@@ -416,6 +416,7 @@ def speech_server_abilities(frame: Any) -> Dict[str, Any]:
 
 
 SPEECH_SERVER_METADATA_REFUSED = "The speech server can't be a cloud metadata address."
+SPEECH_SERVER_NAME_TIMED_OUT = "The speech server's name didn't resolve in time."
 
 
 def _speech_server_host_is_metadata(host: str) -> bool:
@@ -611,7 +612,14 @@ def speech_server_status() -> Dict[str, Any]:
 
 async def _connect_speech_server(url: str, headers: Dict[str, str]) -> Any:
     """Opens the realtime socket to the user's speech server."""
-    await asyncio.get_running_loop().run_in_executor(_speech_server_executor, _speech_server_check_resolved_host, url)
+    # The default pool, under the dial's own timeout: a resolver that never
+    # answers mustn't hold the speech server's two workers.
+    try:
+        await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(None, _speech_server_check_resolved_host, url),
+            timeout=SPEECH_SERVER_CONNECT_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        raise core.TokenError(503, SPEECH_SERVER_NAME_TIMED_OUT)
     return await grok_live._connect_realtime(url, headers, SPEECH_SERVER_MAX_SERVER_FRAME_BYTES, SPEECH_SERVER_CONNECT_TIMEOUT_S)
 
 
