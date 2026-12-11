@@ -131,6 +131,18 @@ def _watch_call_turn() -> Dict[str, Any]:
     return {"status": status, "finished": finished, "kinds": sorted(set(kinds)), "session_id": sid}
 
 
+def _stored_users(home: Any, sid: str) -> List[str]:
+    """The user messages Hermes has written for ``sid`` so far."""
+    import sqlite3
+
+    db = sqlite3.connect(home / "state.db")
+    try:
+        rows = db.execute("SELECT content FROM messages WHERE session_id = ? AND role = 'user'", (sid,)).fetchall()
+    finally:
+        db.close()
+    return [str(row[0] or "") for row in rows]
+
+
 def _work_run(profile: str) -> Dict[str, Any]:
     """A bot's workstream as work_tool drives one (work_broker.Broker), on
     ``profile`` ("" for the launch profile): started with a turn that waits on
@@ -170,6 +182,9 @@ def _work_run(profile: str) -> Dict[str, Any]:
     out["idle_stop"] = broker.stop(sid)
     out["sent"] = broker.send(sid, "a long follow up", "after")
     until("the next turn", lambda: broker.live(sid)[1]["running"])
+    # Stopped once its prompt is in the conversation: a stop that lands
+    # before Hermes wrote it may leave the turn without it (notifier #1458).
+    until("the follow-up's prompt stored", lambda: any("a long follow up" in text for text in _stored_users(home, sid)))
     out["stopped"] = broker.stop(sid)
     until("the stop", lambda: not broker.live(sid)[1]["running"])
     out["woke"] = broker.wake(sid, "WAKE a work update")
