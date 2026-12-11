@@ -95,11 +95,12 @@ for a plain "managed", or a short text naming who manages it, such as
 update the plugin on that host and says who keeps it up to date, and
 `POST /self/update` pulls nothing: it answers 409, or, when the copy the host
 put on disk waits for its restart (plugin 0.147.2+), runs only the gateway's
-and the dashboard's restarts, as an update would. Arbitrary restarts
-(`POST /self/restart`, `POST /self/gateway-work/restart-now`) and profile plugin
-linking/enabling (`POST /profiles/plugin` and startup profile sweeps) are also
-refused on a managed host. Hermes' own managed mode (`HERMES_MANAGED` /
-`.managed`) is treated as managed the same way as `CONDUIT_PUSH_MANAGED`.
+and the dashboard's restarts, as an update would. `POST /self/restart` and
+`POST /self/gateway-work/restart-now` also run only when the host's new copy
+awaits restart (otherwise 409), and profile plugin linking/enabling
+(`POST /profiles/plugin` and startup profile sweeps) are refused on a managed
+host. Hermes' own managed mode (`HERMES_MANAGED` / `.managed`) is treated as
+managed the same way as `CONDUIT_PUSH_MANAGED`.
 Leave it unset (or `0`) for a plugin you update from Conduit.
 
 ### A host without direct internet access (plugin 0.172.0+)

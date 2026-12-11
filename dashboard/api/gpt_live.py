@@ -839,6 +839,9 @@ def _api_gpt_live_exchange(sdp: str, history: Optional[list], live: Dict[str, An
     except core.TokenError as exc:
         # Said for this path, whatever the shared transport's own wording. An answer
         # that failed after a 2xx keeps its daily slot, like an invalid one below.
+        if exc.status == 503 and "CONDUIT_PUSH_PROXY" in str(exc):
+            raise core.TokenError(503, "CONDUIT_PUSH_PROXY could not be applied on this Hermes host. "
+                                  + GPT_LIVE_NO_SUBSCRIPTION)
         raise (_GPTLiveAPIAnsweredError if isinstance(exc, _GPTLiveAnsweredError) else core.TokenError)(
             exc.status, "GPT-Live on the API key could not connect, or its answer was invalid. "
                         + GPT_LIVE_NO_SUBSCRIPTION)

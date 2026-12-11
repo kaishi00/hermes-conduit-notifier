@@ -1288,7 +1288,7 @@ def test_proxy_unavailable_returns_503_and_releases_api_slot(client, api_key, mo
     monkeypatch.setattr(api.gpt_live, "_gpt_live_api_daily", limiter)
     first = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "billing": "api"})
     assert first.status_code == 503
-    assert api.gpt_live.GPT_LIVE_NO_SUBSCRIPTION in first.json()["detail"]
+    assert "CONDUIT_PUSH_PROXY" in first.json()["detail"] and api.gpt_live.GPT_LIVE_NO_SUBSCRIPTION in first.json()["detail"]
     # Second request still gets 503 (not 429), proving the slot was released.
     second = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "billing": "api"})
     assert second.status_code == 503
