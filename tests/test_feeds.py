@@ -728,6 +728,26 @@ def test_the_report_routes_page_mark_and_read_all(route_home):
     assert http.post(f"{BASE}/feeds/reports/mark", json={"ids": "all", "read": True}).status_code == 400
 
 
+def test_all_unread_can_leave_muted_feeds_out(route_home):
+    root, _ = route_home
+    http = _http()
+    loud = http.post(f"{BASE}/feeds", json={"name": "Backups"}).json()["feed"]
+    quiet = http.post(f"{BASE}/feeds", json={"name": "Chatter"}).json()["feed"]
+    http.patch(f"{BASE}/feeds/{quiet['id']}", json={"muted": True})
+    store = feeds.FeedStore(root)
+    for feed_id in (loud["id"], quiet["id"], loud["id"]):
+        store.post(feed_id, _report())
+    assert len(http.get(f"{BASE}/feeds/reports?unread=true").json()["reports"]) == 3
+    page = http.get(f"{BASE}/feeds/reports", params={"unread": "true", "unmuted": "true", "limit": 1}).json()
+    assert [r["feed"] for r in page["reports"]] == [loud["id"]] and page["next"]
+    rest = http.get(f"{BASE}/feeds/reports", params={"unmuted": "true", "before": page["next"]}).json()
+    assert [r["feed"] for r in rest["reports"]] == [loud["id"]] and rest["next"] is None
+    assert http.post(f"{BASE}/feeds/reports/read-all", json={"unmuted": "yes"}).status_code == 400
+    assert http.post(f"{BASE}/feeds/reports/read-all", json={"unmuted": True}).json()["changed"] == 2
+    unread = {f["id"]: f["unread"] for f in http.get(f"{BASE}/feeds").json()["feeds"]}
+    assert unread == {loud["id"]: 0, quiet["id"]: 1}, "the muted feed's report stays unread"
+
+
 def test_a_profiles_feeds_get_its_name_in_their_urls(route_home):
     root, current = route_home
     current["home"] = root / "profiles" / "work"

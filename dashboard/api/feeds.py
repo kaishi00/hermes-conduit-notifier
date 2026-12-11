@@ -253,14 +253,14 @@ def _flag(value: Optional[str], name: str) -> bool:
 
 
 def list_reports(feed: Optional[str], unread: Optional[str], severity: Optional[str], q: Optional[str],
-                 before: Optional[str], limit: Optional[str]) -> Dict[str, Any]:
+                 before: Optional[str], limit: Optional[str], unmuted: Optional[str] = None) -> Dict[str, Any]:
     try:
         count = int(limit) if limit not in (None, "") else 50
     except ValueError:
         raise core.TokenError(400, "limit is a number")
     return _run(lambda store: store.reports(feed=feed or None, unread=_flag(unread, "unread"),
                                             severity=severity or None, query=q or None, before=before or None,
-                                            limit=count))
+                                            limit=count, unmuted=_flag(unmuted, "unmuted")))
 
 
 def read_report(report_id: str) -> Dict[str, Any]:
@@ -276,7 +276,11 @@ def mark_reports(body: Any) -> Dict[str, Any]:
 def read_all(body: Any) -> Dict[str, Any]:
     if not isinstance(body, dict):
         raise core.TokenError(400, "Expected a JSON object")
-    return {"changed": _run(lambda store: store.mark_all_read(feed=body.get("feed"), up_to=body.get("up_to")))}
+    unmuted = body.get("unmuted", False)
+    if not isinstance(unmuted, bool):
+        raise core.TokenError(400, "unmuted is true or false")
+    return {"changed": _run(lambda store: store.mark_all_read(feed=body.get("feed"), up_to=body.get("up_to"),
+                                                              unmuted=unmuted))}
 
 
 def save_listener(body: Any) -> Dict[str, Any]:
@@ -353,9 +357,9 @@ async def put_feed_listener(request: Request, response: Response, profile: Optio
 async def get_feed_reports(request: Request, response: Response, profile: Optional[str] = None,
                            feed: Optional[str] = None, unread: Optional[str] = None, severity: Optional[str] = None,
                            q: Optional[str] = None, before: Optional[str] = None,
-                           limit: Optional[str] = None) -> Any:
+                           limit: Optional[str] = None, unmuted: Optional[str] = None) -> Any:
     return await _route(request, response, profile,
-                        lambda: list_reports(feed, unread, severity, q, before, limit))
+                        lambda: list_reports(feed, unread, severity, q, before, limit, unmuted))
 
 
 @router.post("/feeds/reports/mark")

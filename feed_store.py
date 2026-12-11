@@ -473,9 +473,11 @@ class FeedStore:
     # Reading -----------------------------------------------------------------------
 
     def reports(self, *, feed: Any = None, unread: bool = False, severity: Any = None, query: Any = None,
-                since: Optional[float] = None, before: Any = None, limit: Any = DEFAULT_PAGE) -> dict[str, Any]:
+                since: Optional[float] = None, before: Any = None, limit: Any = DEFAULT_PAGE,
+                unmuted: bool = False) -> dict[str, Any]:
         """Newest first, a page at a time: ``next`` is the cursor for the
-        page after, or None. ``feed`` None reads every feed."""
+        page after, or None. ``feed`` None reads every feed; ``unmuted``
+        leaves muted feeds out, as Conduit's All unread does."""
         if feed is not None:
             self._check_id(feed)
         if severity is not None and severity not in SEVERITIES:
@@ -489,6 +491,8 @@ class FeedStore:
             params.append(feed)
         if unread:
             clauses.append("r.read = 0")
+        if unmuted:
+            clauses.append("f.muted = 0")
         if severity is not None:
             clauses.append("r.severity = ?")
             params.append(severity)
@@ -542,15 +546,16 @@ class FeedStore:
             return db.execute(f"UPDATE reports SET read = ? WHERE id IN ({marks}) AND read != ?",
                               (int(read), *ids, int(read))).rowcount
 
-    def mark_all_read(self, *, feed: Any = None, up_to: Optional[float] = None) -> int:
-        """Every report (of ``feed``, else of every feed) filed up to
-        ``up_to`` turns read: what the user saw when they asked, not one that
-        landed meanwhile."""
+    def mark_all_read(self, *, feed: Any = None, up_to: Optional[float] = None, unmuted: bool = False) -> int:
+        """Every report (of ``feed``, else of every feed, or every feed not
+        muted with ``unmuted``) filed up to ``up_to`` turns read: what the user
+        saw when they asked, not one that landed meanwhile."""
         if feed is not None:
             self._check_id(feed)
         if up_to is not None and (isinstance(up_to, bool) or not isinstance(up_to, (int, float))):
             raise FeedError("malformed", "up_to is a time in epoch seconds")
-        clauses, params = ["read = 0", "feed IN (SELECT id FROM feeds WHERE deleted IS NULL)"], []
+        alive = "deleted IS NULL AND muted = 0" if unmuted is True else "deleted IS NULL"
+        clauses, params = ["read = 0", f"feed IN (SELECT id FROM feeds WHERE {alive})"], []
         if feed is not None:
             clauses.append("feed = ?")
             params.append(feed)

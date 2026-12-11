@@ -4417,9 +4417,10 @@ its token, unread counts, newest report and the path its senders post to,
 and the listener's state), `POST /feeds`, `PATCH /feeds/{id}` (name, group,
 pinned, muted, push, keep_days, keep_reports), `POST /feeds/{id}/rotate`,
 `DELETE /feeds/{id}`, `GET /feeds/reports` (newest first, by `feed`,
-`unread`, `severity`, `q`, a page at a time with `before`),
+`unread`, `severity`, `q`, `unmuted` to leave muted feeds out as All unread
+does, a page at a time with `before`),
 `GET /feeds/reports/{id}`, `POST /feeds/reports/mark` and
-`POST /feeds/reports/read-all`, and `GET`/`PUT /feeds/listener`.
+`POST /feeds/reports/read-all` (by `feed`, `up_to` and `unmuted`), and `GET`/`PUT /feeds/listener`.
 
 ## Location from Conduit (plugin 0.26+)
 
