@@ -465,6 +465,11 @@ def _short(value: Any) -> bool:
     return isinstance(value, str) and len(value) <= MAX_TEXT_CHARS
 
 
+def _named(value: Any) -> bool:
+    """An id or a name: short and not blank."""
+    return _short(value) and bool(value.strip())
+
+
 def _seconds(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < float("inf")
 
@@ -502,6 +507,13 @@ def _ops_problem(ops: Any) -> str:
                        + ", ".join(EASES) + ")."
             if isinstance(value, str) and len(value) > MAX_TEXT_CHARS:
                 return f"{op['op']}'s {key} is at most {MAX_TEXT_CHARS} characters."
+            enum = _OPS["items"]["properties"].get(key, {}).get("enum") if key != "op" else None
+            if enum and value not in enum:
+                return f"{op['op']}'s {key} is one of " + ", ".join(enum) + "."
+        if "version" in op and op["version"] is not None and not _whole(op["version"]):
+            return f"{op['op']}'s version is a whole number."
+        if "id" in op and not (_short(op["id"]) and op["id"].strip()):
+            return f"{op['op']}'s id is a short name, like {op['op']}1."
     return ""
 
 
@@ -604,15 +616,16 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
             and all(isinstance(item, dict) and ("gain" not in item or _param(item["gain"]))
                     and all(_seconds(item[key]) for key in ("at", "in", "out", "fadeIn", "fadeOut") if key in item)
                     and all(_short(item[key]) for key in ("id", "asset", "scene") if key in item)
+                    and ("version" not in item or item["version"] is None or _whole(item["version"]))
                     for item in args["audio"])):
         return (f"audio is a list of at most {MAX_SOUNDS} sounds, each a shelf asset with at, in, out, fadeIn and "
                 "fadeOut in seconds and gain in dB (or keys), or null for none.")
     if action == "plan" and "set" in args and not (
             isinstance(args["set"], list) and 0 < len(args["set"]) <= MAX_SCENES
-            and all(isinstance(item, dict) and _short(item.get("param")) and item["param"].strip()
-                    and ((_short(item.get("scene")) and _short(item.get("op"))) or _short(item.get("sound")))
-                    and "value" in item and (item["value"] is None or isinstance(item["value"], (bool, str))
-                                             or _param(item["value"]))
+            and all(isinstance(item, dict) and _named(item.get("param"))
+                    and ((_named(item.get("scene")) and _named(item.get("op"))) or _named(item.get("sound")))
+                    and "value" in item and (item["value"] is None or isinstance(item["value"], bool)
+                                             or _short(item["value"]) or _param(item["value"]))
                     for item in args["set"])):
         return ("set is a list of {scene, op, param, value} or {sound, param, value}; value a number, keys "
                 "[{t, v, ease}], or null.")

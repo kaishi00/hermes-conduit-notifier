@@ -314,6 +314,15 @@ def test_plan_operations_sounds_and_versions_go_to_the_computer(store, home):
                  {"action": "plan", "set": [{"scene": "s1", "param": "scale", "value": 1}]},
                  {"action": "plan", "set": [{"scene": "s1", "op": "transform1", "param": "scale"}]},
                  {"action": "plan", "set": []}, {"action": "plan", "base_version": 3},
+                 {"action": "plan", "set": [{"scene": " ", "op": "transform1", "param": "scale", "value": 1}]},
+                 {"action": "plan", "set": [{"sound": "sound1", "param": "", "value": 1}]},
+                 {"action": "plan", "set": [{"sound": "sound1", "param": "asset",
+                                             "value": "x" * (tool.MAX_TEXT_CHARS + 1)}]},
+                 {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "layer", "asset": "L", "blend": "burn"}]}]},
+                 {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "layer", "asset": "L", "fit": "fill"}]}]},
+                 {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "layer", "asset": "L", "version": -1}]}]},
+                 {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "flip", "id": " "}]}]},
+                 {"action": "plan", "audio": [{"asset": "Whoosh", "version": 1.5}]},
                  {"action": "plan", "base_version": "v" * 65}):
         result, desktop = run_tool(store, home, args, answer=answer)
         assert json.loads(result)["ok"] is False and not desktop.seen, args
