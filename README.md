@@ -4557,8 +4557,13 @@ they mean and what they pinned), `ack` (close one with a line on what
 changed; the answer shows the frames after the change), `status`, `publish`
 (a file on this host onto the production's shelf), `find`, `fetch` (a shelf
 file onto this host, by default under `<profile home>/studio/<production>/`)
-and `plan` (read the Cut's plan, or set its scenes as shelf clips in order
-and its music). The production and every file in it stay on the user's
+`plan` (read the Cut's plan, or set its scenes as shelf clips in order,
+its music and `musicIn`, where in the song the Cut starts), `sources`
+(0.252+: the production's footage and audio, how long each is, which
+stretches the Cut uses and which it leaves out, and whether each has a
+transcript) and `transcript` (0.252+: read a source's transcript, or write
+one with `segments` of `{start, end, text, speaker?}` in the source's
+seconds). The production and every file in it stay on the user's
 computer; a publish's file goes with the call and a fetch's comes back with
 its answer.
 

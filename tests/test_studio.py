@@ -181,6 +181,30 @@ def test_bad_arguments_never_reach_the_computer(store, home):
     assert not (store.root / "requests").exists() or not list((store.root / "requests").iterdir())
 
 
+def test_sources_and_transcripts_go_to_the_computer(store, home):
+    store.note_computer(PC, "Asuka", "windows")
+    seen = []
+
+    def answer(request):
+        seen.append((request["tool"], request["args"]))
+        return {"ok": True, "production": "P", "data": {"sources": []}}
+
+    for args in ({"action": "sources"},
+                 {"action": "transcript", "source": "talk.mp4",
+                  "segments": [{"start": 0, "end": 2.5, "text": "Hi", "speaker": "Ana"}]},
+                 {"action": "plan", "music": "Song", "musicIn": 12.5}):
+        assert json.loads(run_tool(store, home, args, answer=answer)[0])["ok"] is True, args
+    assert seen == [("sources", {}),
+                    ("transcript", {"source": "talk.mp4",
+                                    "segments": [{"start": 0, "end": 2.5, "text": "Hi", "speaker": "Ana"}]}),
+                    ("plan", {"music": "Song", "musicIn": 12.5})]
+    for args in ({"action": "transcript"}, {"action": "transcript", "source": "a", "segments": [{"start": 0}]},
+                 {"action": "transcript", "source": "a", "segments": [{"start": -1, "end": 1, "text": "x"}]},
+                 {"action": "transcript", "source": "a", "segments": "words"},
+                 {"action": "plan", "musicIn": "late"}, {"action": "plan", "musicIn": -2}):
+        assert json.loads(run_tool(store, home, args)[0])["ok"] is False, args
+
+
 def test_publish_sends_a_copy_of_the_file(store, home, tmp_path):
     store.note_computer(PC, "Asuka", "windows")
     clip = tmp_path / "shot-04.mp4"

@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.252.0 (2026-12-11)
+
+### New and improved
+
+- Studio bots can see a production's footage and audio, which stretches the Cut uses and which it leaves out, write and read transcripts so you can follow along and point at lines, and set where the song comes in.
+
 ## 0.251.0 (2026-12-11)
 
 ### New and improved
