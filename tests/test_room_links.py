@@ -2604,6 +2604,39 @@ def test_seen_eviction_raises_min_at_floor_and_blocks_evicted_replay(home, monke
 
 
 @needs_node
+def test_seen_eviction_keeps_new_envelopes_from_the_cutoff_second(home, monkeypatch):
+    _kinds(monkeypatch, "test.echo")
+    monkeypatch.setattr(links_module, "MAX_SEEN", 3)
+    monkeypatch.setattr(links_module, "MAX_SEEN_TIES", 6)
+    eric, mona, link_id, clock = _clocked_link(home)
+    got = _received(monkeypatch)
+
+    clock.now += 10
+    t = int(clock.now)
+    # More envelopes stamped the same second than MAX_SEEN, each one new.
+    for idx in range(5):
+        _raw_deliver(eric, mona, link_id, kind="test.echo", message_id=f"same-{idx}", body={"text": f"s{idx}"}, at=t)
+        _run(mona, passes=1)
+    assert [item.body["text"] for item in got] == ["s0", "s1", "s2", "s3", "s4"]
+    stored_link = mona._store.read()["links"][link_id]
+    assert stored_link["min_at"] == t
+    assert {f"same-{idx}" for idx in range(5)} <= set(stored_link["seen"])
+
+    # A replay from that second is still refused.
+    _raw_deliver(eric, mona, link_id, kind="test.echo", message_id="same-0", body={"text": "s0"}, at=t)
+    _run(mona, passes=1)
+    assert len(got) == 5
+
+    # Past MAX_SEEN_TIES in one second, that second goes and min_at moves past it.
+    for idx in range(5, 8):
+        _raw_deliver(eric, mona, link_id, kind="test.echo", message_id=f"same-{idx}", body={"text": f"s{idx}"}, at=t)
+        _run(mona, passes=1)
+    stored_link = mona._store.read()["links"][link_id]
+    assert stored_link["min_at"] == t + 1
+    assert all(at > t for at in stored_link["seen"].values())
+
+
+@needs_node
 def test_control_messages_enforce_seen_and_monotonic_at(home, monkeypatch):
     _kinds(monkeypatch, "test.echo", "test.newer")
     eric, mona, link_id, clock = _clocked_link(home)

@@ -208,16 +208,18 @@ def _handle(args: dict[str, Any], session_id: Any, profile: str, store: StudioSt
         return picked
     computer, info = picked
     upload = None
+    upload_name = ""
     if action == "publish":
-        upload = _source(args["path"], _studio_folder(home, store, profile))
-        if isinstance(upload, str):
-            return upload
+        source = _source(args["path"], _studio_folder(home, store, profile))
+        if isinstance(source, str):
+            return source
+        upload, upload_name = source
     sent = {key: args[key] for key in _ARG_KEYS[action] if key in args}
     request_id = store.new_id()
     try:
         request = store.add_request(computer, profile, session_titles.bot_name(), session,
                                     session_titles.title(session) if session else "", action, sent,
-                                    request_id=request_id, upload=upload)
+                                    request_id=request_id, upload=upload, upload_name=upload_name)
     except StudioError as exc:
         return _answer(ok=False, error="too_big" if exc.status == 413 else "bad_args", note=str(exc))
     try:
@@ -449,7 +451,8 @@ def _hosted_check(path: Path, folder: Path) -> str | None:
     return None
 
 
-def _source(path: str, folder: Path) -> Path | str:
+def _source(path: str, folder: Path) -> tuple[Path, str] | str:
+    """The real file to copy and the name the bot gave it (a link keeps its own name); an answer when refused."""
     raw = path.strip()
     if not raw or "\x00" in raw:
         return _answer(ok=False, error="bad_args", note="Give the file's absolute path on this host.")
@@ -464,8 +467,8 @@ def _source(path: str, folder: Path) -> Path | str:
     if candidate.stat().st_size > MAX_BLOB_BYTES:
         return _answer(ok=False, error="too_big",
                        note=f"{candidate.name} is larger than {MAX_BLOB_BYTES // (1024 * 1024)} MB.")
-    # The real file, so what was checked is what gets copied.
-    return Path(os.path.realpath(str(candidate)))
+    # The real file, so what was checked is what gets copied, under the name the bot used.
+    return Path(os.path.realpath(str(candidate))), candidate.name
 
 
 def _deliver(store: StudioStore, request_id: str, data: dict[str, Any], dest: Any, folder: Path) -> dict[str, Any] | str:

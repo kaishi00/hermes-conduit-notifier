@@ -525,10 +525,17 @@ def test_an_unreadable_files_policy_refuses_studio_paths(store, home, tmp_path, 
 def test_a_personal_host_publishes_through_a_link(store, home, tmp_path):
     store.note_computer(PC, "Asuka", "windows")
     store.note_member("nahida", PC, "Show")
-    clip = tmp_path / "real.mp4"
+    clip = tmp_path / "render-123.bin"
     clip.write_bytes(b"clip")
-    link = tmp_path / "link.mp4"
+    link = tmp_path / "final.mp4"
     link.symlink_to(clip)
-    result, _ = run_tool(store, home, {"action": "publish", "path": str(link), "title": "X"},
-                         answer=lambda r: {"ok": True, "production": "Show", "data": {"version": 1}})
+    got = {}
+
+    def answer(request):
+        got["request"] = request
+        return {"ok": True, "production": "Show", "data": {"version": 1}}
+
+    result, _ = run_tool(store, home, {"action": "publish", "path": str(link), "title": "X"}, answer=answer)
     assert json.loads(result)["ok"] is True
+    # The link's own name goes with the file, not the name of what it points to.
+    assert got["request"]["blob"] == {"name": "final.mp4", "bytes": 4}

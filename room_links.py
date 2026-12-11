@@ -86,6 +86,7 @@ MAX_LINKS = 50
 NAME_MAX = 64
 # Message ids remembered a Link, for an envelope sent again after it was read.
 MAX_SEEN = 512
+MAX_SEEN_TIES = 2 * MAX_SEEN
 # While nothing is waiting, how often the loop looks at links.json, so it
 # soon sees an invite the CLI made; and the longest it waits after a failed
 # pass.
@@ -1457,12 +1458,16 @@ def _record_seen(link: dict[str, Any], message_id: str, header_at: int, now: int
     seen = {mid: at for mid, at in link.get("seen", {}).items() if type(at) is int and at >= floor}
     seen[message_id] = header_at
     if len(seen) > MAX_SEEN:
-        ordered = sorted(seen.items(), key=lambda item: (item[1], item[0]))
-        evicted = ordered[:-MAX_SEEN]
-        evicted_max = max(at for _, at in evicted)
-        new_min = max(prev_min, evicted_max + 1)
+        # Evict whole seconds: every id from the oldest kept second stays, so
+        # an unseen envelope from that second is still told apart from a
+        # replay. Past MAX_SEEN_TIES ids in one second (more than the mailbox
+        # lets one sender send), that second goes too.
+        cutoff = sorted(seen.values())[-MAX_SEEN]
+        if sum(1 for at in seen.values() if at >= cutoff) > MAX_SEEN_TIES:
+            cutoff += 1
+        new_min = max(prev_min, cutoff)
         link["min_at"] = new_min
-        seen = {mid: at for mid, at in ordered[-MAX_SEEN:] if at >= new_min}
+        seen = {mid: at for mid, at in seen.items() if at >= new_min}
     link["seen"] = seen
 
 
