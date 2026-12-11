@@ -14,13 +14,19 @@ each reply's decision here, and the desktop asks
 hears nothing about stays quiet on the computer too.
 
 The hook writes before Hermes ends the turn, so the decision is on disk
-before any client hears ``message.complete``. Each entry is a chat's newest
+before any client hears ``message.complete``. Each entry is one reply's
 decision: its session id, whether it was quiet, when, and where the chat
-lives (push_place), which the desktop titles its notification with. A client reads only
-a decision made since its turn started, so an earlier turn's never stands in.
+lives (push_place), which the desktop titles its notification with. A
+client reads only a chat's newest decision made since its turn started, so
+an earlier turn's never stands in. A chat's earlier decisions stay while
+they're young, so the /waiting replies feed, which polls, still finds a
+reply a quiet turn of the same chat followed before the poll. A turn that
+ended without answering (failed or stopped: on_session_end sends its own
+notice, or none, and never the reply) is marked ``failed`` (``ended``), and
+the feed leaves it out.
 
 State lives in the profile's ``conduit-quiet-turns.json``: the newest
-MAX_TURNS chats' entries, the oldest dropped first. A file that can't be read
+MAX_TURNS decisions, the oldest dropped first. A file that can't be read
 counts as no decision, so a fault here can only let a notification through.
 
 Standalone (no imports from the plugin package): the dashboard loads it from
@@ -49,7 +55,7 @@ except ImportError:  # everything but Windows
 
 FILE_NAME = "conduit-quiet-turns.json"
 VERSION = 1
-# Far more chats than end turns in the minute a client asks within.
+# Far more turns than end in the minutes a client asks within.
 MAX_TURNS = 200
 # The plugin's bounds for a chat's ids (chat_mute.py).
 MAX_IDS = 16
@@ -58,6 +64,8 @@ MAX_ID_LENGTH = 200
 MAX_AGE_S = 600
 # A chat's place (push_place.MAX_CHARS).
 MAX_PLACE_CHARS = 60
+# Hermes' turn ids, as kept to match a turn's end to its decision.
+MAX_TURN_ID_LENGTH = 200
 _thread_lock = threading.Lock()
 
 
@@ -75,24 +83,42 @@ class QuietTurnStore:
         self.path = Path(home) / FILE_NAME
         self.clock = clock
 
-    def note(self, session_id: Any, quiet: bool, place: Any = "") -> None:
-        """Keeps ``session_id``'s newest reply decision, with where the chat
+    def note(self, session_id: Any, quiet: bool, place: Any = "", turn_id: Any = "") -> None:
+        """Keeps this reply's decision for ``session_id``, with where the chat
         lives (push_place: its job, the work a Bot Chat's answer is about, its
-        project), which the desktop puts in its notification's title."""
+        project), which the desktop puts in its notification's title, and the
+        turn it ended (Hermes' turn id, when it names one) for ``ended``."""
         ids = _ids([session_id])
         if not ids:
             return
         where = _place(place)
+        turn = _turn(turn_id)
         with self._locked() as state:
             now = self.clock()
-            kept = [entry for entry in state["turns"] if entry["id"] != ids[0] and now - entry["at"] <= MAX_AGE_S]
-            kept.append({"id": ids[0], "quiet": bool(quiet), "at": now, **({"place": where} if where else {})})
+            kept = [entry for entry in state["turns"] if now - entry["at"] <= MAX_AGE_S]
+            kept.append({"id": ids[0], "quiet": bool(quiet), "at": now, **({"place": where} if where else {}),
+                         **({"turn": turn} if turn else {})})
             state["turns"] = kept[-MAX_TURNS:]
+
+    def ended(self, session_id: Any, turn_id: Any) -> None:
+        """Marks the decision ``turn_id`` wrote for ``session_id`` as a turn
+        that ended without answering (failed or stopped): its reply never
+        went out, so the replies feed (``since``'s callers) leaves it out.
+        A turn with no id, or one that wrote no decision, marks nothing."""
+        ids = _ids([session_id])
+        turn = _turn(turn_id)
+        if not ids or not turn:
+            return
+        with self._locked() as state:
+            for entry in state["turns"]:
+                if entry["id"] == ids[0] and entry.get("turn") == turn:
+                    entry["failed"] = True
 
     def since(self, after: Any = None) -> list[dict[str, Any]]:
         """Every kept decision made after ``after`` (epoch seconds; all of
         them when it isn't a finite number), oldest first, each as stored
         (``id``, ``quiet``, ``at``, and ``place`` when the chat has one).
+        A turn marked ``failed`` (``ended``) says so with ``failed``.
         Only decisions inside MAX_AGE_S answer, as newest() keeps them: a
         client polling for the replies a phone should hear about (the
         /waiting replies feed) asks within that window, and the store's
@@ -178,7 +204,9 @@ def _normalized(raw: Any) -> dict[str, Any]:
             at = _number(entry.get("at"))
             if ids and at is not None:
                 where = _place(entry.get("place"))
-                turns.append({"id": ids[0], "quiet": entry["quiet"], "at": at, **({"place": where} if where else {})})
+                turn = _turn(entry.get("turn"))
+                turns.append({"id": ids[0], "quiet": entry["quiet"], "at": at, **({"place": where} if where else {}),
+                              **({"turn": turn} if turn else {}), **({"failed": True} if entry.get("failed") is True else {})})
     turns.sort(key=lambda entry: entry["at"])
     return {"version": VERSION, "turns": turns[-MAX_TURNS:]}
 
@@ -187,6 +215,11 @@ def _place(value: Any) -> str:
     """A place on one line, at most MAX_PLACE_CHARS, cut as push_place cuts it."""
     text = " ".join(value.split()) if isinstance(value, str) else ""
     return text if len(text) <= MAX_PLACE_CHARS else text[: MAX_PLACE_CHARS - 1].rstrip() + "…"
+
+
+def _turn(value: Any) -> str:
+    text = value.strip() if isinstance(value, str) else ""
+    return text if len(text) <= MAX_TURN_ID_LENGTH else ""
 
 
 def _ids(values: Iterable[Any], limit: int | None = MAX_IDS) -> list[str]:

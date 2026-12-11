@@ -17,8 +17,8 @@ checks it). The format is fixed, because Conduit reads it:
 
 ### Fixes
 
-- A call the relay couldn't take (every try failed) now still rings Conduit on a computer. Before, it only fell back to a notification and no computer heard it; Settings' test call does the same.
-- An app that checks the waiting list without a relay pairing can now tell when a reply finished: the list also answers the recent finished replies that weren't kept quiet.
+- A call the relay couldn't take (every try failed) now still rings Conduit on a computer. Before, it only fell back to a notification and no computer heard it; Settings' test call does the same, and says a computer rang.
+- An app that checks the waiting list without a relay pairing can now tell when a reply finished: the list also answers the recent finished replies that weren't kept quiet, leaving out a turn that failed or was stopped.
 
 ## 0.255.1 (2026-12-11)
 

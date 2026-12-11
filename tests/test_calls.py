@@ -2351,7 +2351,7 @@ def test_a_test_call_blocked_in_front_of_the_relay_says_blocked(home, fake):
 def test_a_test_call_with_the_relay_down_says_so(home, fake):
     fake.failures = [OSError("connection refused")]
     result = calls.test_call(profile="default")
-    assert result == {"outcome": "relay_failed", "device": result["device"], "detail": "OSError"}
+    assert result == {"outcome": "relay_failed", "device": result["device"], "computer": False, "detail": "OSError"}
 
 
 def test_a_test_call_the_relay_failed_is_kept_for_a_computer_that_asks(home, fake):
@@ -2360,7 +2360,8 @@ def test_a_test_call_the_relay_failed_is_kept_for_a_computer_that_asks(home, fak
     fake.failures = [_Rejected(502)]
     CallStore(home).note_computer()
     result = calls.test_call(profile="default")
-    assert result["outcome"] == "relay_failed"
+    assert result["outcome"] == "relay_failed" and result["computer"] is True
+    assert "a computer running Conduit rang instead" in calls.test_call_summary(result)
     [ring] = CallStore(home).rings()["rings"]
     [event] = fake.sent
     assert ring["id"] == event["call"]["id"]

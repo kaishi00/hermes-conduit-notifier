@@ -798,7 +798,7 @@ def _post_llm_call(**kwargs: Any) -> None:
     where = "" if quiet or pulse_turn or room else push_place.place(
         session_id, task_id=kwargs.get("task_id"), turn_id=kwargs.get("turn_id"))
     # The desktop reads the place with the decision, for its own notification.
-    _note_quiet_turn(session_id, quiet, where)
+    _note_quiet_turn(session_id, quiet, where, kwargs.get("turn_id"))
     # Worked out whether or not a push goes: it learns which job a run's
     # chat belongs to, for a background task that reports later.
     slot = _slot(session_id, kwargs.get("task_id"), headline.key if headline and not pulse_turn else "",
@@ -1150,16 +1150,26 @@ def _computer_in_use() -> bool:
         return False
 
 
-def _note_quiet_turn(session_id: str, quiet: bool, place: str = "") -> None:
+def _note_quiet_turn(session_id: str, quiet: bool, place: str = "", turn_id: Any = "") -> None:
     """Keeps this reply's push decision for Conduit for desktop
-    (quiet_turns.py), with the chat's place (push_place) for its title; a
-    store that can't be written lets its notification through."""
+    (quiet_turns.py), with the chat's place (push_place) for its title and
+    the turn, so its end can mark it unanswered; a store that can't be
+    written lets its notification through."""
     if not session_id:
         return
     try:
-        quiet_turns.QuietTurnStore(get_hermes_home()).note(session_id, quiet, place)
+        quiet_turns.QuietTurnStore(get_hermes_home()).note(session_id, quiet, place, turn_id)
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         logger.debug("conduit_push: couldn't keep the reply's push decision", exc_info=True)
+
+
+def _note_unanswered_turn(session_id: str, turn_id: Any) -> None:
+    """A turn that ended failed or stopped sent no reply: the /waiting
+    replies feed leaves its decision out (quiet_turns.ended)."""
+    try:
+        quiet_turns.QuietTurnStore(get_hermes_home()).ended(session_id, turn_id)
+    except Exception:  # noqa: BLE001 — a hook must never break the turn
+        logger.debug("conduit_push: couldn't mark the turn unanswered", exc_info=True)
 
 
 def _chat_muted(session_id: str) -> bool:
@@ -1341,6 +1351,8 @@ def _on_session_end(**kwargs: Any) -> None:
             logger.debug("conduit_push: voice job archive check failed", exc_info=True)
         return
     _settle_ready(session_id, kwargs.get("turn_id"), "dropped")
+    # Its reply, if it wrote one, never goes out: the replies feed skips it.
+    _note_unanswered_turn(session_id, kwargs.get("turn_id"))
     # Taken before any return: a background task this turn started follows
     # its job's mute and slot, even when the turn itself sends nothing.
     slot = _slot(session_id, kwargs.get("task_id"), written_key, turn_id=kwargs.get("turn_id"))

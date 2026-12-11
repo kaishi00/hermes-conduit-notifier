@@ -444,9 +444,32 @@ def test_the_waiting_list_feeds_finished_replies_to_a_cursor_poll(paired):
     quiet.note("s-1", False, place="Release prep")
     again = http.get(f"{BASE}/waiting", params={"after": reply["at"]}).json()["replies"]
     assert len(again) == 1 and again[0]["id"] != reply["id"] and again[0]["at"] >= reply["at"]
+    # A turn that ended failed or stopped sent no reply, so it never feeds.
+    quiet.note("s-2", False, turn_id="t-2")
+    quiet.ended("s-2", "t-2")
+    assert [row["session_id"] for row in http.get(f"{BASE}/waiting", params={"after": reply["at"]}).json()["replies"]] \
+        == ["s-1"]
     # A chat muted in Conduit feeds nothing, as its push sends nothing.
     api.notifications._chat_mute().ChatMuteStore(paired).set_mute(["s-1"], None)
     assert http.get(f"{BASE}/waiting", params={"after": 0}).json()["replies"] == []
+
+
+def test_a_replies_catch_up_answers_the_oldest_page_first(paired):
+    """Past REPLIES_MAX, a poll answers the oldest replies after its cursor,
+    so the next poll, from the newest of those, takes the rest."""
+    import time
+
+    clock = [time.time() - 5]
+    quiet = api.notifications._quiet_turns().QuietTurnStore(paired, lambda: clock[0])
+    total = api.waiting.REPLIES_MAX + 3
+    for n in range(total):
+        quiet.note(f"s-{n}", False)
+        clock[0] += 0.01
+    http = _http()
+    first = http.get(f"{BASE}/waiting", params={"after": 0}).json()["replies"]
+    assert [row["session_id"] for row in first] == [f"s-{n}" for n in range(api.waiting.REPLIES_MAX)]
+    rest = http.get(f"{BASE}/waiting", params={"after": first[-1]["at"]}).json()["replies"]
+    assert [row["session_id"] for row in rest] == [f"s-{n}" for n in range(api.waiting.REPLIES_MAX, total)]
 
 
 def test_a_card_drawn_from_a_row_answers_its_questions_one_at_a_time(paired):

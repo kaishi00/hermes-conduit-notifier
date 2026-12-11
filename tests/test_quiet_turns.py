@@ -41,7 +41,7 @@ def test_the_newest_decision_of_a_chat_answers(tmp_path):
     assert store.newest(["a"]) == {"session_id": "a", "quiet": True, "age_s": 5.0}
     store.note("a", False)
     assert store.newest(["a"]) == {"session_id": "a", "quiet": False, "age_s": 0.0}
-    assert len(store._load()["turns"]) == 1, "one entry per chat"
+    assert len(store._load()["turns"]) == 2, "each turn's decision stays while it's young"
     assert store.path.stat().st_mode & 0o777 == 0o600
 
 
@@ -64,8 +64,9 @@ def test_since_answers_decisions_after_a_cursor_oldest_first(tmp_path):
     clock.now += 5
     store.note("b", True)
     clock.now += 5
-    store.note("a", True)  # a chat's newest decision replaces its older one
-    assert store.since() == [{"id": "b", "quiet": True, "at": 1005.0},
+    store.note("a", True)  # a chat's earlier decision stays, for a poll that hasn't read it
+    assert store.since() == [{"id": "a", "quiet": False, "at": 1000.0, "place": "Release"},
+                             {"id": "b", "quiet": True, "at": 1005.0},
                              {"id": "a", "quiet": True, "at": 1010.0}]
     assert store.since(after=1005.0) == [{"id": "a", "quiet": True, "at": 1010.0}]
     assert store.since(after=1010.0) == []
@@ -89,6 +90,29 @@ def test_old_decisions_answer_nothing_and_the_file_stays_small(tmp_path):
     turns = store._load()["turns"]
     assert len(turns) == quiet_turns.MAX_TURNS and turns[-1]["id"] == f"s{quiet_turns.MAX_TURNS + 4}"
     assert all(entry["id"] != "old" for entry in turns)
+
+
+def test_a_turn_that_ended_unanswered_marks_only_its_own_decision(tmp_path):
+    clock = Clock()
+    store = quiet_turns.QuietTurnStore(tmp_path, clock)
+    store.note("a", False, turn_id="t1")
+    clock.now += 1
+    store.note("a", False, turn_id="t2")
+    store.ended("a", "t2")
+    store.ended("a", "")  # a turn with no id marks nothing
+    store.ended("b", "t1")  # nor another chat's turn of the same id
+    assert store.since() == [{"id": "a", "quiet": False, "at": 1000.0, "turn": "t1"},
+                             {"id": "a", "quiet": False, "at": 1001.0, "turn": "t2", "failed": True}]
+    assert store.newest(["a"])["quiet"] is False, "the desktop's answer is the same"
+
+
+def test_a_failed_turns_end_marks_its_decision_and_an_answered_ones_doesnt(pushed, tmp_path):  # noqa: F811
+    store = quiet_turns.QuietTurnStore(tmp_path)
+    plugin._post_llm_call(session_id="bc", turn_id="t1", assistant_response="Done.")
+    plugin._on_session_end(session_id="bc", turn_id="t1", completed=True)
+    plugin._post_llm_call(session_id="bc", turn_id="t2", assistant_response="Error: the model refused.")
+    plugin._on_session_end(session_id="bc", turn_id="t2", failed=True)
+    assert [(entry["turn"], entry.get("failed", False)) for entry in store.since()] == [("t1", False), ("t2", True)]
 
 
 @pytest.mark.parametrize("content", ["not json", "[]", '{"turns": [{"id": "a", "quiet": "yes", "at": 1000}]}'])

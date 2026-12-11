@@ -163,16 +163,19 @@ def _recent_replies(home: Any, after: Optional[float]) -> list:
     title when the session store names one, composed into
     ``session_title`` the way a push's chat title reads ("place · chat").
     Each row's ``id`` is its chat and finish time together, so the same
-    turn never answers twice and a chat's next turn is a new row. Nothing
-    when the decisions can't be read, as the waits still list."""
+    turn never answers twice and a chat's next turn is a new row. Past
+    REPLIES_MAX, the oldest come first, so the next poll (from the newest
+    answered) takes the rest. Nothing when the decisions can't be read, as
+    the waits still list."""
     try:
         module = core._plugin_package_module("quiet_turns")
         entries = module.QuietTurnStore(home).since(after)
     except Exception:  # noqa: BLE001 — the waits still list, with no replies
         return []
-    entries = [entry for entry in entries if not entry["quiet"]]
+    # A turn that ended failed or stopped sent its failure, or nothing, never the reply.
+    entries = [entry for entry in entries if not entry["quiet"] and not entry.get("failed")]
     muted = _muted_chats(home, [entry["id"] for entry in entries])
-    entries = [entry for entry in entries if entry["id"] not in muted][-REPLIES_MAX:]
+    entries = [entry for entry in entries if entry["id"] not in muted][:REPLIES_MAX]
     try:
         titles = core._plugin_package_module("session_titles").title
     except Exception:  # noqa: BLE001 — rows without a title still list

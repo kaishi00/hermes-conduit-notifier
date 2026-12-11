@@ -1039,9 +1039,8 @@ def test_call(*, profile: str) -> dict[str, Any]:
         # failures deliver retries) still keeps the ring for a computer asking
         # for rings, as deliver does once its retries run out: the outcome
         # stays relay_failed, but the test call reaches the rings feed.
-        if not status or status >= 500:
-            _ring_computer_only(event, "a test call, the relay couldn't take it")
-        return {"outcome": "relay_failed", "device": device,
+        rang = (not status or status >= 500) and _ring_computer_only(event, "a test call, the relay couldn't take it")
+        return {"outcome": "relay_failed", "device": device, "computer": bool(rang),
                 "detail": (detail if status else type(error).__name__)[:120] or f"status {status}"}
     device = _main_device()
     answer = answer if isinstance(answer, dict) else {}
@@ -1091,7 +1090,10 @@ def test_call_summary(result: dict[str, Any]) -> str:
     if outcome == "blocked":
         return "Nothing rang: something in front of the relay (a firewall or blocklist) refused this host."
     if outcome == "relay_failed":
-        return f"Nothing rang: the relay couldn't take it ({result.get('detail') or 'no answer'}). Try again shortly."
+        detail = result.get('detail') or 'no answer'
+        if result.get("computer"):
+            return f"The relay couldn't take it ({detail}), so no iPhone rang; a computer running Conduit rang instead."
+        return f"Nothing rang: the relay couldn't take it ({detail}). Try again shortly."
     if outcome == "computer":
         return "Rang Conduit on a computer: no iPhone is paired with this profile."
     return "Nothing rang: no iPhone is paired with this profile and no computer running Conduit is asking for rings."

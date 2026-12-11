@@ -215,7 +215,7 @@ def test_unload_style_clear_forgets_progress_and_cannot_mute_later_answers(pushe
 
 def test_progress_suppression_is_exported_to_desktop(pushed, paired, monkeypatch):
     seen = []
-    monkeypatch.setattr(plugin, "_note_quiet_turn", lambda session, quiet, place="": seen.append((session, quiet, place)))
+    monkeypatch.setattr(plugin, "_note_quiet_turn", lambda session, quiet, place="", turn_id="": seen.append((session, quiet, place)))
     plugin._pre_llm_call(session_id="progress-parent", turn_id="progress-turn")
     assert _progress(_registered_tool())["ok"]
     _end(session="progress-parent", turn="progress-turn")
