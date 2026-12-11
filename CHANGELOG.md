@@ -13,6 +13,16 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.251.0 (2026-12-11)
+
+### Fixes
+
+- Pulse's cards, reports, morning brief and what it remembers come in the language you write in. Before, a host whose chats aren't in English got some of them in English a few times a week.
+
+### New and improved
+
+- Each item in the morning brief has Done and Not now in Conduit: Done closes it, Not now keeps it out of the brief and the report for a week. Before, an item stayed in the brief every morning with no way to clear it.
+
 ## 0.250.1 (2026-12-11)
 
 ### Fixes

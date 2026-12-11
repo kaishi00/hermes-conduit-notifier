@@ -296,24 +296,26 @@ def factor_entry(factor: Any) -> Optional[dict]:
 
 
 # A report or brief as it reached the Pulse chat, on the Pulse screen too.
-TURN_KINDS = ("report", "brief")
+BRIEF = "brief"
+TURN_KINDS = ("report", BRIEF)
 TURN_NEWS_LIMIT = 6000
 
 
 def add_turn_card(pulse_store: store.PulseStore, *, kind: str, chat_id: str, chat_title: str, turn: Any,
                   level_name: str, why: str, now: float, brief: str = "", looked: Sequence[str] = (),
-                  look: Optional[dict] = None) -> Optional[int]:
+                  look: Optional[dict] = None, text: Optional[str] = None) -> Optional[int]:
     """The card for a delivered report or brief turn (``turn`` is its
     pulse_hermes.TurnRows), once: the one already there for that reply.
     ``brief``: a brief's attempt item id, which its held cards carry too.
     ``looked``: what the turn looked up (pulse_tools labels). ``look``: a
-    brief's parts (pulse_brief.look) for apps that lay it out."""
+    brief's parts (pulse_brief.look) for apps that lay it out. ``text``:
+    the card's words when they aren't the reply's (pulse_brief.plain)."""
     if kind not in TURN_KINDS or not turn.reply or turn.reply_id is None or empty_turn(kind, turn.reply):
         return None
     existing = pulse_store.card_for_message(kind, turn.session_id, turn.reply_id)
     if existing is not None:
         return existing
-    news = turn.reply.strip()  # its lines and lists kept, unlike a follow-up's one-line news
+    news = (text or turn.reply).strip()  # its lines and lists kept, unlike a follow-up's one-line news
     if len(news) > TURN_NEWS_LIMIT:
         news = news[:TURN_NEWS_LIMIT - 1] + "…"
     return pulse_store.add_card({
@@ -586,6 +588,64 @@ def dismiss(pulse_store: store.PulseStore, card_id: Any, dismissed: Any, *, now:
     if not isinstance(dismissed, bool):
         raise Invalid("dismissed")
     return pulse_store.dismiss_card(card["id"], dismissed, now, rest_until if dismissed else None)
+
+
+# A morning brief's lines -----------------------------------------------------
+
+BRIEF_LINE_DONE_BY = "user: done in the morning brief"
+BRIEF_LINE_MARKS = ("done", "rest")
+
+
+def brief_line_items(card: dict) -> list[int]:
+    """The remembered items a brief card's lines name (pulse_brief.look's
+    today_items and open_items)."""
+    facts = (picks.loads(card.get("look")) or {}).get("facts") or {}
+    named = [*(facts.get("today_items") or []), *(facts.get("open_items") or [])]
+    return [value for value in named if isinstance(value, int) and not isinstance(value, bool)]
+
+
+def mark_brief_line(pulse_store: store.PulseStore, card_id: Any, item_id: Any, mark: Any, *, now: float) -> bool:
+    """Done or Not now on a morning brief's line about a remembered item, or
+    Undo (``mark`` None); whether it changed. Done closes the item as done
+    and stops its checks, as Done on its card would; Not now keeps it out of
+    the brief and the report for a week, unless it comes up in a chat again,
+    as a plain Not now on its card would (pulse_report.DISMISS_REST_S).
+    Neither teaches anything: a line isn't a card Pulse chose to bring up.
+    Undo puts the item and its checks back as they were. Only an item the
+    brief's own lines name."""
+    card = pulse_store.card(card_id) if isinstance(card_id, int) and not isinstance(card_id, bool) else None
+    if card is None or card["kind"] != BRIEF:
+        raise Invalid("card")
+    if not isinstance(item_id, int) or isinstance(item_id, bool) or item_id not in brief_line_items(card):
+        raise Invalid("item")
+    if mark is None:
+        return pulse_store.unmark_brief_line(card["id"], item_id, closed_by=BRIEF_LINE_DONE_BY, now=now)
+    if mark not in BRIEF_LINE_MARKS:
+        raise Invalid("mark")
+    return pulse_store.mark_brief_line(card["id"], item_id, mark, closed_by=BRIEF_LINE_DONE_BY, now=now)
+
+
+def brief_line_states(pulse_store: store.PulseStore, cards: Sequence[dict]) -> dict[int, dict[str, dict]]:
+    """For each brief card among ``cards`` whose lines name items, each
+    named item's state by its id as text: {"what": "done" or "rest", "at",
+    "by": "user"} for a line marked on the Pulse screen, or {"what":
+    "done", "by": "pulse"} for an item closed as done elsewhere (a chat, its
+    card); an item still open has none."""
+    named = {card["id"]: brief_line_items(card) for card in cards if card["kind"] == BRIEF}
+    named = {card_id: ids for card_id, ids in named.items() if ids}
+    if not named:
+        return {}
+    marks = pulse_store.brief_line_marks(list(named))
+    statuses = pulse_store.item_statuses(sorted({item for ids in named.values() for item in ids}))
+    states: dict[int, dict[str, dict]] = {}
+    for card_id, ids in named.items():
+        for item in ids:
+            mark = marks.get(card_id, {}).get(item)
+            if mark is not None:
+                states.setdefault(card_id, {})[str(item)] = {**mark, "by": store.USER}
+            elif statuses.get(item) == "done":
+                states.setdefault(card_id, {})[str(item)] = {"what": "done", "by": store.PULSE}
+    return states
 
 
 # Rating -----------------------------------------------------------------------

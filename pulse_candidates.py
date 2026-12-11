@@ -160,7 +160,7 @@ A failed tool call is worth an entry only when its error says something went wro
 
 Some things stay out as "minor", however true: what only says back what the user asked for or decided (a task they just started, a choice they made), a remembered fact or intention with nothing to do about it now, a watch whose condition hasn't happened ("revisit if a CVE lands"), and Hermes saying what it's about to do next while it works ("I'll start by …").
 
-""" + ledger.UNSET_RULE + """
+""" + ledger.UNSET_RULE + " " + ledger.LANGUAGE_RULE + """
 
 A scheduled job marked failing covers nothing: weigh what rests on it as if there were no job, and say in its "why" that the job is failing.
 

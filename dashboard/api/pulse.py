@@ -274,6 +274,24 @@ async def post_pulse_dismiss(request: Request, response: Response) -> Dict[str, 
     return await _pulse_route("dismiss", action, reads_only=True)
 
 
+@router.post("/pulse/brief_line")
+async def post_pulse_brief_line(request: Request, response: Response) -> Dict[str, Any]:
+    """{"card": n, "item": m, "mark": "done"|"rest"|null}: Done or Not now
+    on a morning brief's line about remembered item m (one its look's
+    today_items or open_items names), or Undo with null: Done closes the
+    item, Not now keeps it out of the brief and the report for a week:
+    {"changed": bool}."""
+    response.headers["Cache-Control"] = "no-store"
+    body = await core._read_json_body(request, PULSE_MAX_BODY_BYTES)
+    body = body if isinstance(body, dict) else {}
+    # "mark" is required: a body without it changes nothing.
+    if "mark" not in body:
+        raise HTTPException(status_code=400, detail={"code": "invalid", "field": "mark"},
+                            headers={"Cache-Control": "no-store"})
+    return await _pulse_route("brief_line", lambda control, store, home: {"changed": control.brief_line(
+        store, body.get("card"), body.get("item"), body.get("mark"))}, reads_only=True)
+
+
 @router.post("/pulse/acted")
 async def post_pulse_acted(request: Request, response: Response) -> Dict[str, Any]:
     """{"card": n, "chat"?: {"profile": p, "id": s}, "new_chat"?: bool}: Do
