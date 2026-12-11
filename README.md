@@ -4564,7 +4564,7 @@ typed or seen); requests and answers are deleted once the tool reads them.
 too, and its answer `stopped`. Capabilities `pc-control` and, from 0.205,
 `pc-asks`.
 
-## Conduit Studio: video productions on the user's computer (plugin 0.251+)
+## Conduit Studio: video productions on the user's computer (plugin 0.252+; sources, transcripts and the Board 0.254+)
 
 Conduit Studio runs in Conduit for desktop: the user watches agents' scenes
 on its Stage and the assembled film in its Cut, and sends changes pinned to
@@ -4576,10 +4576,16 @@ they mean and what they pinned), `ack` (close one with a line on what
 changed; the answer shows the frames after the change), `status`, `publish`
 (a file on this host onto the production's shelf), `find`, `fetch` (a shelf
 file onto this host, by default under `<profile home>/studio/<production>/`)
-and `plan` (read the Cut's plan, or set its scenes as shelf clips in order
-and its music). The production and every file in it stay on the user's
-computer; a publish's file goes with the call and a fetch's comes back with
-its answer.
+`plan` (read the Cut's plan, or set its scenes as shelf clips in order,
+its music and `musicIn`, where in the song the Cut starts), `sources`
+(0.254+: the production's footage and audio, how long each is, which
+stretches the Cut uses and which it leaves out, and whether each has a
+transcript) and `transcript` (0.254+: read a source's transcript, or write
+one with `segments` of `{start, end, text, speaker?}` in the source's
+seconds) and `board` (0.254+: read the Board, or lay it out with `beats` of
+`{id, title, what?, refs?, scene?}`, refs naming shelf slots). The
+production and every file in it stay on the user's computer; a publish's
+file goes with the call and a fetch's comes back with its answer.
 
 When the user sends a bot changes, Conduit says so in the chat the bot last
 used for Studio, as a hidden turn (a steer when a turn is running).

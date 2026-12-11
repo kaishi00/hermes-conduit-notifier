@@ -40,7 +40,12 @@ POLL_S = 0.1
 CALL_WAIT_S = 60.0
 # A publish or fetch moves a whole clip over the user's connection.
 MOVE_WAIT_S = 600.0
-ACTIONS = ("join", "notes", "ack", "status", "publish", "find", "fetch", "plan")
+ACTIONS = ("join", "notes", "ack", "status", "publish", "find", "fetch", "plan", "sources", "transcript", "board")
+MAX_BEATS = 200
+MAX_BEAT_REFS = 50
+MAX_SEGMENTS = 20000
+# A whole transcript's words: small enough that reading it back fits in one answer from the computer.
+MAX_TRANSCRIPT_CHARS = 2_000_000
 MAX_TEXT_CHARS = 2000
 MAX_SCENES = 400
 
@@ -58,8 +63,13 @@ SCHEMA: dict[str, Any] = {
         "publish puts a finished file from this host (an image, clip or audio) on the shelf; a new version in "
         "the same slot never replaces one the user approved. find and fetch get shelf files (yours or other "
         "agents') onto this host. plan reads the Cut's plan; with scenes or music it changes it: each scene is "
-        "a shelf clip (asset: its slot) with optional in and out frames at 30 fps, in order. status tells the "
-        "user in one line what you are doing."
+        "a shelf clip (asset: its slot) with optional in and out frames at 30 fps, in order; musicIn is where in "
+        "the song the Cut starts, in seconds. sources lists the production's footage and audio, how long each is, "
+        "which stretches the Cut uses and which it leaves out: use it to find a better take or an unused moment, "
+        "and to read a change that points at a source. transcript reads a source's transcript, or with segments "
+        "writes one from your own transcription, so the user can read along and point at lines. board reads the "
+        "Board, or with beats lays it out (useful when the user wants to plan first, never required). status tells "
+        "the user in one line what you are doing."
     ),
     "parameters": {
         "type": "object",
@@ -101,6 +111,27 @@ SCHEMA: dict[str, Any] = {
                                  "required": ["id"]}},
             "music": {"type": ["string", "null"],
                       "description": "plan: the shelf audio's slot for the Cut's music, or null for none."},
+            "musicIn": {"type": "number", "minimum": 0,
+                        "description": "plan: where in the song the Cut starts, in seconds."},
+            "beats": {"type": "array", "maxItems": MAX_BEATS,
+                      "description": "board: the whole Board in order, replacing it.",
+                      "items": {"type": "object",
+                                "properties": {"id": {"type": "string"}, "title": {"type": "string"},
+                                               "what": {"type": "string",
+                                                        "description": "what happens, or the line said"},
+                                               "refs": {"type": "array", "items": {"type": "string"},
+                                                        "description": "shelf slots it follows"},
+                                               "scene": {"type": "string",
+                                                         "description": "the plan's scene that makes it"}},
+                                "required": ["id", "title"]}},
+            "source": {"type": "string",
+                       "description": "transcript: the source as sources names it (its file, or a shelf slot)."},
+            "segments": {"type": "array", "maxItems": MAX_SEGMENTS,
+                         "description": "transcript: writes it, in the source's seconds.",
+                         "items": {"type": "object",
+                                   "properties": {"start": {"type": "number"}, "end": {"type": "number"},
+                                                  "text": {"type": "string"}, "speaker": {"type": "string"}},
+                                   "required": ["start", "end", "text"]}},
             "computer": {"type": "string",
                          "description": "Which computer, by name, when more than one has Studio on."},
         },
@@ -116,7 +147,10 @@ _ARG_KEYS = {
     "publish": ("title", "slot", "note"),
     "find": ("query",),
     "fetch": ("slot", "version"),
-    "plan": ("scenes", "music"),
+    "plan": ("scenes", "music", "musicIn"),
+    "sources": (),
+    "transcript": ("source", "segments"),
+    "board": ("beats",),
 }
 
 
@@ -258,11 +292,19 @@ def _whole(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def _short(value: Any) -> bool:
+    return isinstance(value, str) and len(value) <= MAX_TEXT_CHARS
+
+
+def _seconds(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < float("inf")
+
+
 def _check_args(action: str, args: dict[str, Any]) -> str:
     def text(key: str) -> bool:
         return isinstance(args.get(key), str) and bool(args[key].strip())
 
-    for key in ("production", "title", "id", "summary", "text", "path", "slot", "note", "query", "dest"):
+    for key in ("production", "title", "id", "summary", "text", "path", "slot", "note", "query", "dest", "source"):
         if key in args and (not isinstance(args[key], str) or len(args[key]) > MAX_TEXT_CHARS):
             return f"{key} is text, at most {MAX_TEXT_CHARS} characters."
     for key in ("start", "done"):
@@ -292,6 +334,36 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
                 return "a scene's asset is a shelf slot."
     if action == "plan" and "music" in args and args["music"] is not None and not isinstance(args["music"], str):
         return "music is a shelf slot, or null for no music."
+    if action == "plan" and "musicIn" in args and not _seconds(args["musicIn"]):
+        return "musicIn is a number of seconds, 0 or more."
+    if action == "board" and "beats" in args:
+        beats = args["beats"]
+        if not isinstance(beats, list) or len(beats) > MAX_BEATS or not all(
+                isinstance(item, dict) and _short(item.get("id")) and item["id"].strip()
+                and _short(item.get("title")) and item["title"].strip()
+                and all(item.get(key) is None or _short(item[key]) for key in ("what", "scene"))
+                and (item.get("refs") is None
+                     or (isinstance(item["refs"], list) and len(item["refs"]) <= MAX_BEAT_REFS
+                         and all(_short(ref) for ref in item["refs"])))
+                for item in beats):
+            return (f"beats is a list of at most {MAX_BEATS}, each with id and title (text), and optional what, "
+                    f"scene (text) and refs (at most {MAX_BEAT_REFS} shelf slots), each text at most "
+                    f"{MAX_TEXT_CHARS} characters.")
+    if action == "transcript" and not text("source"):
+        return "transcript needs source (from sources)."
+    if action == "transcript" and "segments" in args:
+        segments = args["segments"]
+        if not isinstance(segments, list) or len(segments) > MAX_SEGMENTS or not all(
+                isinstance(item, dict) and _seconds(item.get("start")) and _seconds(item.get("end"))
+                and item["start"] < item["end"]
+                and isinstance(item.get("text"), str) and len(item["text"]) <= MAX_TEXT_CHARS
+                and (item.get("speaker") is None or isinstance(item["speaker"], str))
+                for item in segments):
+            return (f"segments is a list of at most {MAX_SEGMENTS}, each with start before end (seconds) and text "
+                    f"(at most {MAX_TEXT_CHARS} characters).")
+        if sum(len(item["text"]) + len(item.get("speaker") or "") for item in segments) > MAX_TRANSCRIPT_CHARS:
+            return (f"that transcript is longer than {MAX_TRANSCRIPT_CHARS:,} characters in all; "
+                    "split the source or write the part the user is working on.")
     return ""
 
 
