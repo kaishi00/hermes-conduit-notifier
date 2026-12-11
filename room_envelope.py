@@ -33,6 +33,10 @@ VERSION = 1
 MAX_BYTES = 262_144
 # 2100-01-01: later (or inf) is a corrupt time.
 MAX_AT = 4_102_444_800
+# Clock skew slack (1 hour, matching the relay's E2E_MAX_FUTURE_S) and maximum
+# accepted envelope age (the mailbox's 7-day hold plus clock slack).
+CLOCK_SKEW_S = 3600
+MAX_AGE_S = 7 * 86400 + CLOCK_SKEW_S
 LABEL = b"conduit-rooms-envelope-v1"
 
 LINK_ID = re.compile(r"^[A-Za-z0-9_-]{1,48}\Z")
@@ -112,10 +116,13 @@ def peek(data: bytes) -> Header:
     return _parse(data)[0]
 
 
-def open_envelope(identity: room_identity.Identity, data: bytes, sender_sign: Optional[bytes] = None) -> Opened:
+def open_envelope(identity: room_identity.Identity, data: bytes, sender_sign: Optional[bytes] = None,
+                  *, now: Optional[int] = None, max_age_s: int = MAX_AGE_S,
+                  max_future_s: int = CLOCK_SKEW_S) -> Opened:
     """The checked header and the body. ``sender_sign`` is the Link's signing
     key for the sender; None for a Link's first message, whose key is inside
-    the body."""
+    the body. When ``now`` (Unix seconds) is given, ``header.at`` must fall
+    within ``[now - max_age_s, now + max_future_s]``."""
     header, fields = _parse(data)
     if header.recipient != identity.inbox:
         raise EnvelopeError("not_for_me", "the envelope is for another installation's inbox")
@@ -136,6 +143,8 @@ def open_envelope(identity: room_identity.Identity, data: bytes, sender_sign: Op
             raise EnvelopeError("wrong_sender", "the key inside isn't the one the sender's inbox is named after")
         if not room_identity.verify(sender_sign, signed, signature):
             raise EnvelopeError("bad_signature", "the envelope's signature doesn't check")
+    if now is not None and (header.at < now - max_age_s or header.at > now + max_future_s):
+        raise EnvelopeError("stale", "the envelope's timestamp is outside the freshness window")
     return Opened(header=header, body=body, sender_sign=bytes(sender_sign))
 
 

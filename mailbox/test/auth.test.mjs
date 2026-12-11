@@ -81,6 +81,26 @@ test('a stale, altered or foreign request is not the owner\'s', () => {
   assert.ok(verifyOwnerSignature(base), 'the untouched request');
 });
 
+test('non-canonical base64url Ed25519 signature variants (trailing 4 bits) are refused', () => {
+  const { key, privateKey } = owner();
+  const target = '/v1/inboxes/x/ack';
+  const body = Buffer.from('{"through":1}');
+  const header = authorization(privateKey, { method: 'POST', target, ts: 1_000_000, body });
+  const canonical = signatureOf(header);
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  const lastIndex = alphabet.indexOf(canonical[85]);
+  assert.equal(lastIndex & 0x0f, 0, 'canonical 64-byte base64url has zero trailing 4 bits');
+
+  const base = { key, method: 'POST', host: 'rooms.example', target, body, now: 1_000_000 };
+  assert.deepEqual(verifyOwnerSignature({ ...base, authorization: header }), { signature: canonical, until: 1_000_301 });
+  for (let lowBits = 1; lowBits < 16; lowBits += 1) {
+    const mutated = canonical.slice(0, 85) + alphabet[lastIndex | lowBits];
+    const mutatedHeader = header.replace(canonical, mutated);
+    assert.equal(verifyOwnerSignature({ ...base, authorization: mutatedHeader }), undefined,
+      `non-canonical variant with low bits ${lowBits} must be rejected`);
+  }
+});
+
 test('an inbox remembers each signature it used until the signature expires', () => {
   const replay = new ReplayCache(2);
   assert.equal(replay.claim('inbox-a', 'sig-1', 1_000, 1_301), true);

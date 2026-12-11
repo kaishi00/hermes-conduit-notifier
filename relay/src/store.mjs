@@ -319,13 +319,16 @@ export class RelayStore {
   }
 
   // Another active installation that registered this push token, or null.
-  // `field` is deviceToken, voipToken, watchVoipToken or locationToken.
-  // Installations registered for `sameDeviceToken` (the same phone) don't count.
+  // `field` is deviceToken, voipToken, watchVoipToken, locationToken or
+  // liveActivityStartToken. Installations registered for `sameDeviceToken`
+  // (the same phone) don't count.
   activeInstallationWithToken(field, token, exceptId, sameDeviceToken) {
     if (!token) return null;
     for (const installation of Object.values(this.data.installations)) {
       if (sameDeviceToken && installation?.deviceToken === sameDeviceToken) continue;
-      if (installation?.active && installation.id !== exceptId && installation[field] === token) return installation;
+      if (!installation?.active || installation.id === exceptId) continue;
+      const held = field === 'liveActivityStartToken' ? installation.liveActivityStartToken?.token : installation[field];
+      if (held === token) return installation;
     }
     return null;
   }

@@ -222,6 +222,7 @@ def test_every_capability_names_a_served_route_family():
         "bot-workstreams": "/workstreams",
         "waiting-list": "/waiting",
         "waiting-workstreams": "/waiting",
+        "waiting-replies": "/waiting",
         "approval-push-answers": "/waiting/approval",
         "bot-work-settings": "/workstreams/settings",
         "work-adopt": "/workstreams/adopt",

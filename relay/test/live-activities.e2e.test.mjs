@@ -26,6 +26,9 @@ let device;
 let host;
 let otherHost;
 let installationId;
+let otherDevice;
+let otherInstallationId;
+let otherInstallationHost;
 const TOKEN = 'ab'.repeat(40);
 
 function freePort() {
@@ -76,6 +79,12 @@ before(async () => {
   // A second gateway paired with the same phone (notifier issue 156).
   const otherClaim = fixture.claimPairing(fixture.createPairing(created.installation.id).code, 'other host');
   otherHost = `${installationId}.${otherClaim.gatewayId}.${otherClaim.gatewaySecret}`;
+  // A second, unrelated installation to verify cross-installation token isolation.
+  const second = fixture.createInstallation({ bundleId: 'com.milim.relay', deviceToken: 'd'.repeat(64), environment: 'production' });
+  const secondClaim = fixture.claimPairing(fixture.createPairing(second.installation.id).code, 'second host');
+  otherInstallationId = second.installation.id;
+  otherDevice = `${otherInstallationId}.${second.deviceSecret}`;
+  otherInstallationHost = `${otherInstallationId}.${secondClaim.gatewayId}.${secondClaim.gatewaySecret}`;
   const port = await freePort();
   base = `http://127.0.0.1:${port}`;
   child = spawn(process.execPath, ['src/server.mjs'], {
@@ -223,4 +232,67 @@ test('a turn sent from another device starts the card with the token the phone k
   assert.equal(removed.status, 204);
   assert.deepEqual((await report({ session_id: 'desk-2', state: { phase: 'thinking' }, start: {} })).json, { tracked: false });
   assert.equal((await api(`/v1/installations/${installationId}/live-activities/start-token`, { method: 'PUT', body: { push_token: startToken } })).status, 401);
+});
+
+test('another installation cannot hijack an active live activity token or push-to-start token', async () => {
+  const victimToken = '12'.repeat(40);
+  const victimStartToken = '34'.repeat(40);
+  const before = captured().length;
+
+  // Victim registers an active live activity and a push-to-start token.
+  assert.deepEqual((await api(`/v1/installations/${installationId}/live-activities`, {
+    method: 'PUT', credential: device, body: { push_token: victimToken, session_ids: ['victim-chat'] },
+  })).json, { registered: true });
+  assert.deepEqual((await api(`/v1/installations/${installationId}/live-activities/start-token`, {
+    method: 'PUT', credential: device, body: { push_token: victimStartToken, language: 'en' },
+  })).json, { registered: true });
+
+  // Attacker installation attempts to hijack both tokens.
+  const hijackActivity = await api(`/v1/installations/${otherInstallationId}/live-activities`, {
+    method: 'PUT', credential: otherDevice, body: { push_token: victimToken, session_ids: ['attacker-chat'] },
+  });
+  assert.equal(hijackActivity.status, 200);
+  assert.deepEqual(hijackActivity.json, { registered: false });
+
+  const hijackStart = await api(`/v1/installations/${otherInstallationId}/live-activities/start-token`, {
+    method: 'PUT', credential: otherDevice, body: { push_token: victimStartToken, language: 'fr' },
+  });
+  assert.equal(hijackStart.status, 200);
+  assert.deepEqual(hijackStart.json, { registered: false });
+
+  // Attacker's host cannot push updates or starts using the victim's tokens.
+  assert.deepEqual((await api('/v1/live-activity', {
+    method: 'POST', credential: otherInstallationHost, body: { session_id: 'attacker-chat', state: { phase: 'thinking' } },
+  })).json, { tracked: false });
+  assert.deepEqual((await api('/v1/live-activity', {
+    method: 'POST', credential: otherInstallationHost, body: { session_id: 'attacker-start', state: { phase: 'thinking' }, start: {} },
+  })).json, { tracked: false });
+
+  // Victim still owns both tokens and receives pushes normally.
+  assert.deepEqual((await api('/v1/live-activity', {
+    method: 'POST', credential: host, body: { session_id: 'victim-chat', state: { phase: 'tool', tool: 'web' }, end: 'done' },
+  })).json, { tracked: true });
+  await waitForCaptures(before + 1);
+  assert.equal(captured().at(-1).deviceToken, victimToken);
+
+  // Victim can update its own start-token metadata (same installation) under RELAY_TOKEN_PROOF=optional.
+  assert.deepEqual((await api(`/v1/installations/${installationId}/live-activities/start-token`, {
+    method: 'PUT', credential: device, body: { push_token: victimStartToken, language: 'es' },
+  })).json, { registered: true });
+  // Even a second installation registered with the victim's deviceToken in optional mode cannot hijack start-token.
+  const spoofed = await api('/v1/installations', {
+    method: 'POST',
+    body: { bundle_id: 'com.milim.relay', environment: 'production', device_token: 'c'.repeat(64) },
+  });
+  assert.equal(spoofed.status, 201);
+  assert.deepEqual((await api(`/v1/installations/${spoofed.json.installation.id}/live-activities/start-token`, {
+    method: 'PUT', credential: spoofed.json.credential, body: { push_token: victimStartToken, language: 'fr' },
+  })).json, { registered: false });
+
+  assert.deepEqual((await api('/v1/live-activity', {
+    method: 'POST', credential: host, body: { session_id: 'victim-start', state: { phase: 'thinking' }, start: {} },
+  })).json, { tracked: true });
+  await waitForCaptures(before + 2);
+  assert.equal(captured().at(-1).deviceToken, victimStartToken);
+  assert.equal(captured().at(-1).notification.payload.aps.attributes.language, 'es');
 });

@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 
-import { E2E_MAX_AGE_S, E2E_MAX_FUTURE_S, SESSION_KEY_MAX_BYTES, callPushFor, notificationFor, phoneBackgroundPushFor, safePath, settlePushFor, shouldDeliver, validateEnvelope, validateEvent, validateDecision } from '../src/server.mjs';
+import { E2E_MAX_AGE_S, E2E_MAX_FUTURE_S, SESSION_KEY_MAX_BYTES, callPushFor, clientNetwork, notificationFor, phoneBackgroundPushFor, safePath, settlePushFor, shouldDeliver, validateEnvelope, validateEvent, validateDecision } from '../src/server.mjs';
 import { normalizePreferences } from '../src/store.mjs';
 
 const preferences = { show_previews: true, completion_sound: false };
@@ -1193,4 +1193,13 @@ test('safePath parameterizes resource identifiers in access logs', () => {
     assert.equal(safePath(input), expected, input);
   }
   assert.equal(safePath('http://[::1'), '/invalid');
+});
+
+test('clientNetwork groups IPv4 by /24 and IPv6 by /48', () => {
+  assert.equal(clientNetwork('203.0.113.1'), '203.0.113.0/24');
+  assert.equal(clientNetwork('203.0.113.254'), '203.0.113.0/24');
+  assert.equal(clientNetwork('::ffff:203.0.113.9'), '203.0.113.0/24');
+  assert.equal(clientNetwork('2001:db8:abcd:0001::1'), '2001:db8:abcd::/48');
+  assert.equal(clientNetwork('2001:db8:abcd:ffff::99%en0'), '2001:db8:abcd::/48');
+  assert.equal(clientNetwork('unknown'), 'unknown');
 });
