@@ -142,6 +142,26 @@ def test_a_profile_keeps_to_its_computer_and_two_computers_ask_which(store, home
     assert desktop.seen
 
 
+def test_the_same_computer_back_under_a_new_id_is_found_by_its_name(home):
+    # Nahida, 2026-12-11: her profile kept Asuka's old id, Asuka asked for work under a new one, and every
+    # call said "Studio isn't open on Asuka" with online == ["Asuka"].
+    now = [1000.0]
+    store = store_mod.StudioStore(home, clock=lambda: now[0])
+    store.note_computer(PC, "Asuka", "windows")
+    store.note_member("nahida", PC, "Opening")
+    now[0] += store_mod.ONLINE_S + 5
+    store.note_computer("asuka-computer-2", "Asuka", "windows")
+    result, desktop = run_tool(store, home, {"action": "notes"}, computer="asuka-computer-2",
+                               answer=lambda r: {"ok": True, "production": "Opening", "data": {"notes": []}})
+    assert json.loads(result)["ok"] is True and desktop.seen
+    assert store.member("nahida")["computer"] == "asuka-computer-2"  # kept for the next call
+    # Two of that name, neither the recorded one: never a guess.
+    store.note_member("nahida", PC, "Opening")
+    store.note_computer("asuka-computer-3", "asuka", "windows")
+    answer = json.loads(run_tool(store, home, {"action": "notes"})[0])
+    assert answer["error"] == "which_computer" and "More than one computer called Asuka" in answer["note"]
+
+
 def test_a_call_never_moves_quietly_to_another_computer(home):
     now = [1000.0]
     store = store_mod.StudioStore(home, clock=lambda: now[0])
@@ -152,6 +172,7 @@ def test_a_call_never_moves_quietly_to_another_computer(home):
     result, _ = run_tool(store, home, {"action": "notes"})
     answer = json.loads(result)
     assert answer["error"] == "offline" and answer["computer"] == "Asuka" and answer["online"] == ["Agriass Air"]
+    assert "hasn't asked for Studio work lately" in answer["note"]  # what it knows, not that Studio is closed
     assert not (store.root / "requests").exists() or not list((store.root / "requests").iterdir())
     # Named, it goes there.
     result, desktop = run_tool(store, home, {"action": "notes", "computer": "Agriass Air"}, computer=MAC,

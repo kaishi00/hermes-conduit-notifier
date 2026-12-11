@@ -281,10 +281,23 @@ def _pick_computer(store: StudioStore, profile: str, wanted: Any) -> tuple[str, 
         return member, online[member]
     if member:
         # the production lives on that computer: another one has other productions, so never switch quietly
-        name = str(store.computers().get(member, {}).get("name") or "the computer you worked with")
+        recorded = str(store.computers().get(member, {}).get("name") or "")
+        # The same computer can come back under another id (a reinstall, a copy of Conduit with its own data
+        # folder): one computer online under the same name is that one (Nahida, 2026-12-11: "Studio isn't open
+        # on Asuka" while Asuka was the one computer with Studio open).
+        same = [(key, value) for key, value in online.items()
+                if recorded and str(value.get("name", "")).casefold() == recorded.casefold()]
+        if len(same) == 1:
+            return same[0]
+        name = recorded or "the computer you worked with"
+        if same:
+            return _answer(ok=False, error="which_computer", computer=name, online=[value["name"] for value in online.values()],
+                           note=f"More than one computer called {name} has Studio open, and none is the one you last "
+                                "worked with. Ask the user which, then name it in computer.")
         return _answer(ok=False, error="offline", computer=name, online=[value["name"] for value in online.values()],
-                       note=f"Studio isn't open on {name}, where your production is. Ask the user to open Conduit "
-                            "there, or name another computer in computer (its productions are separate).")
+                       note=f"{name}, where your production is, hasn't asked for Studio work lately: Conduit may be "
+                            "closed there, or the computer asleep. Ask the user to open Conduit there, or name "
+                            "another computer in computer (its productions are separate).")
     if len(online) > 1:
         return _answer(ok=False, error="which_computer", online=[value["name"] for value in online.values()],
                        note="Studio is open on more than one of the user's computers: name one in computer, or "

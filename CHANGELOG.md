@@ -13,6 +13,13 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.255.2 (2026-12-11)
+
+### Fixes
+
+- A bot that worked in Conduit Studio before finds the computer again after Conduit there comes back under a new id, instead of saying Studio isn't open while it is.
+- A bot working with you in Conduit Studio does it in its own chat, however many steps it takes, instead of handing the work to a workstream.
+
 ## 0.255.1 (2026-12-11)
 
 ### Security
