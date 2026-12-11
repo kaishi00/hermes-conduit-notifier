@@ -18,8 +18,6 @@ checks it). The format is fixed, because Conduit reads it:
 ### Security
 
 - With redaction on, a question's answer choices no longer pass through the relay. Opening Conduit still shows them.
-- When a push proxy is set but can't be used, live voice refuses to connect instead of going around the proxy.
-- On a managed host, Conduit no longer restarts Hermes or turns the plugin on for another profile, unless the host has an update waiting for a restart.
 
 ### Fixes
 
