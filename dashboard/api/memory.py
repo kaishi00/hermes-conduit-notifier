@@ -16,8 +16,11 @@ import atexit
 import contextvars
 import inspect
 import re
+import sys
 import threading
 import time
+import types
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, Optional
 
@@ -413,6 +416,50 @@ class _MemoryProviders:
             _stop_memory_provider(entry)
 
 
+_MEMORY_ATEXIT = "conduit_push_memory_atexit"
+
+
+def _memory_atexit_holder() -> Any:
+    """Process-wide holder with one module-free atexit dispatcher holding only
+    weak references to live provider tables, so reloads never accumulate
+    callbacks or pin old module graphs."""
+    def _dispatch(lock: Any, refs: Any) -> None:
+        with lock:
+            entries = [*refs.values()]
+            refs.clear()
+        for target in entries:
+            try:
+                target.clear()
+            except Exception:
+                pass
+
+    fresh = types.ModuleType(_MEMORY_ATEXIT)
+    fresh.lock = threading.Lock()
+    fresh.refs = weakref.WeakValueDictionary()
+    fresh.dispatcher = types.FunctionType(_dispatch.__code__, {"Exception": Exception}, "_dispatch")
+    holder = sys.modules.setdefault(_MEMORY_ATEXIT, fresh)
+    if holder is fresh:
+        atexit.register(holder.dispatcher, holder.lock, holder.refs)
+    return holder
+
+
+def _register_memory_atexit(providers: _MemoryProviders) -> Any:
+    """Register ``providers`` for exit cleanup without pinning it or this module."""
+    holder = _memory_atexit_holder()
+    with holder.lock:
+        holder.refs[__name__] = providers
+    return holder.dispatcher
+
+
+def _unregister_memory_atexit() -> None:
+    """Remove this load's provider table from the process exit cleanup registry."""
+    holder = sys.modules.get(_MEMORY_ATEXIT)
+    if holder is None or getattr(holder, "refs", None) is None:
+        return
+    with holder.lock:
+        holder.refs.pop(__name__, None)
+
+
 _memory_providers = _MemoryProviders()
 _memory_limiter = core._MintLimiter(MEMORY_RECALL_LIMIT, MEMORY_RECALL_WINDOW_S,
                                message="Too many memory lookups; try again shortly")
@@ -420,7 +467,7 @@ _memory_context_limiter = core._MintLimiter(MEMORY_CONTEXT_LIMIT, MEMORY_CONTEXT
                                        message="Too many memory requests; try again shortly")
 _memory_executor = ThreadPoolExecutor(max_workers=MEMORY_WORKERS, thread_name_prefix="conduit-memory")
 # Let providers flush and close their clients when the dashboard exits.
-atexit.register(lambda: _memory_providers.clear())
+_memory_atexit_cb = _register_memory_atexit(_memory_providers)
 
 
 def memory_context(key: str = "", limiter_key: Optional[str] = None) -> Dict[str, Any]:
