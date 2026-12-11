@@ -441,6 +441,19 @@ def test_the_turns_tools_hear_how_its_message_was_entered(gateway, client):
     assert surfaces.turn_entry("stored-1") is None, "a turn sent from elsewhere starts unknown"
 
 
+def test_the_turn_knows_which_surface_sent_it(gateway, client):
+    # live_activity starts the phone's card for a turn sent from a computer (hermes-conduit#3605).
+    client.post(f"{BASE}/turn-surface", json=_report("windows", "hi", "typed"))
+    gateway.turn(CONDUIT, "hi")
+    assert surfaces.turn_surface("stored-1") == "windows"
+    assert surfaces.turn_surface("stored-1") in surfaces.COMPUTER_SURFACES
+    client.post(f"{BASE}/turn-surface", json=_report("iphone", "again", "typed"))
+    gateway.turn(CONDUIT, "again")
+    assert surfaces.turn_surface("stored-1") == "iphone"
+    gateway.turn(CONDUIT, "unreported")
+    assert surfaces.turn_surface("stored-1") is None, "a turn with no report says nothing of the last one"
+
+
 def test_a_forks_hook_leaves_the_running_turns_entry(gateway, client, monkeypatch):
     client.post(f"{BASE}/turn-surface", json=_report("iphone", "hi", "typed"))
     gateway.turn(CONDUIT, "hi")

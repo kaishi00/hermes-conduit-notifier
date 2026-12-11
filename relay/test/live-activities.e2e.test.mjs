@@ -186,3 +186,41 @@ test('malformed or unauthenticated requests are refused', async () => {
   assert.equal((await api(`/v1/installations/${installationId}/live-activities`, { method: 'PUT', body: { push_token: TOKEN, session_ids: ['s'] } })).status, 401);
   assert.equal((await api(`/v1/installations/${installationId}/live-activities`, { method: 'PUT', credential: device, body: { push_token: 'nope', session_ids: ['s'] } })).status, 400);
 });
+
+test('a turn sent from another device starts the card with the token the phone keeps on the relay', async () => {
+  const startToken = 'ef'.repeat(40);
+  const meta = await api('/v1/meta', { credential: device });
+  assert.ok(meta.json.capabilities.includes('live-activity-starts'));
+  const report = (body) => api('/v1/live-activity', { method: 'POST', credential: host, body });
+  const before = captured().length;
+  assert.deepEqual((await report({ session_id: 'desk-1', state: { phase: 'thinking' }, start: { started_ago: 1 } })).json,
+    { tracked: false }, 'no push-to-start token yet');
+
+  const registered = await api(`/v1/installations/${installationId}/live-activities/start-token`, {
+    method: 'PUT', credential: device, body: { push_token: startToken, language: 'de' },
+  });
+  assert.equal(registered.status, 200);
+
+  assert.deepEqual((await report({ session_id: 'desk-1', state: { phase: 'thinking' }, start: { started_ago: 1 } })).json,
+    { tracked: true });
+  const pushes = await waitForCaptures(before + 1);
+  const start = pushes.at(-1);
+  assert.equal(start.deviceToken, startToken);
+  assert.equal(start.notification.topic, 'com.milim.relay.push-type.liveactivity');
+  assert.equal(start.notification.payload.aps.event, 'start');
+  assert.equal(start.notification.payload.aps.attributes.language, 'de');
+
+  // The phone registers the started card; the turn then reaches it as before.
+  await api(`/v1/installations/${installationId}/live-activities`, {
+    method: 'PUT', credential: device, body: { push_token: TOKEN, session_ids: ['desk-1'], started_ago: 2 },
+  });
+  await waitForCaptures(before + 2);
+  assert.deepEqual((await report({ session_id: 'desk-1', state: { phase: 'thinking' }, end: 'done' })).json, { tracked: true });
+  const ended = await waitForCaptures(before + 3);
+  assert.equal(ended.at(-1).notification.payload.aps.event, 'end');
+
+  const removed = await api(`/v1/installations/${installationId}/live-activities/start-token`, { method: 'DELETE', credential: device });
+  assert.equal(removed.status, 204);
+  assert.deepEqual((await report({ session_id: 'desk-2', state: { phase: 'thinking' }, start: {} })).json, { tracked: false });
+  assert.equal((await api(`/v1/installations/${installationId}/live-activities/start-token`, { method: 'PUT', body: { push_token: startToken } })).status, 401);
+});
