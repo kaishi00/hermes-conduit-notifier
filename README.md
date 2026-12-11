@@ -650,7 +650,10 @@ relay (relay 0.15+), and the end of the turn ends it.
   purpose: the session id, a phase, a tool category from a fixed list
   (`terminal`, `files`, `web`, `browser`, `connector`…, never a tool's name,
   arguments or output), a tool count and a context percentage. The chat's
-  title stays on the phone. With `redact on` the tool category is left out
+  title stays on the phone, except on a card the relay starts for a turn sent
+  from Conduit for desktop: there the title, the bot's name and its profile
+  ride sealed with the pairing's end-to-end key, unreadable to the relay and
+  APNs. With `redact on` the tool category and those details are left out
   too.
 - One phone can pair with several hosts. The first host to report on an
   activity owns it (relay 0.28.1+); another host paired with the same phone
@@ -4561,6 +4564,44 @@ typed or seen); requests and answers are deleted once the tool reads them.
 too, and its answer `stopped`. Capabilities `pc-control` and, from 0.205,
 `pc-asks`.
 
+## Conduit Studio: video productions on the user's computer (plugin 0.251+)
+
+Conduit Studio runs in Conduit for desktop: the user watches agents' scenes
+on its Stage and the assembled film in its Cut, and sends changes pinned to
+exact frames and ranges, often several at once. Agents on that computer join
+over MCP. A bot on this host joins with `conduit_studio`, the same verbs as
+actions: `join` (the brief; `start: true` with `title` starts a production),
+`notes` (the user's open changes for this bot, with pictures of the frames
+they mean and what they pinned), `ack` (close one with a line on what
+changed; the answer shows the frames after the change), `status`, `publish`
+(a file on this host onto the production's shelf), `find`, `fetch` (a shelf
+file onto this host, by default under `<profile home>/studio/<production>/`)
+and `plan` (read the Cut's plan, or set its scenes as shelf clips in order
+and its music). The production and every file in it stay on the user's
+computer; a publish's file goes with the call and a fetch's comes back with
+its answer.
+
+When the user sends a bot changes, Conduit says so in the chat the bot last
+used for Studio, as a hidden turn (a steer when a turn is running).
+
+One queue serves every profile on the host, in the root home's
+`conduit-studio/`, so a computer keeps one poll open per Hermes. The tool is
+listed once a computer had Studio on in the last 30 days, says when none has
+it open now or when more than one has (the bot names one with `computer`),
+and keeps to the computer a profile last worked with. A call's files are
+deleted once the tool reads its answer, or after 15 minutes.
+
+| Method | Path | Body | Answer |
+| --- | --- | --- | --- |
+| GET | `/api/plugins/conduit_push/studio/next?computer=&name=&platform=&wait=` | | `{ok, requests: [{id, computer, profile, bot, session, chat, tool, args, at, blob?: {name, bytes}}]}`: every profile's calls waiting for this computer, held open up to `wait` seconds (25 at most); each call marks Studio open there under `name` for 45 seconds |
+| POST | `/api/plugins/conduit_push/studio/result` | `{computer, id, result}` | `{ok, taken}`: `result` is `{ok, production?, data?, images?: [{caption, b64, mime}], code?, message?}`; at most 24 MB |
+| GET | `/api/plugins/conduit_push/studio/blob?computer=&id=` | | a publish's file, while its call is that computer's |
+| POST | `/api/plugins/conduit_push/studio/blob?computer=&id=` | the file's bytes | `{ok, bytes}`: a fetch's file, while its call is that computer's; at most 1 GB |
+| DELETE | `/api/plugins/conduit_push/studio/computer?computer=` | | `{ok}`: Studio turned off there; what waits for it is answered `off` |
+
+These routes answer the dashboard's owner only: a ticket minted for one
+profile is refused, since the queue holds every profile's calls.
+
 ## Calendar, Reminders, Focus and phone status from Conduit (plugin 0.27+)
 
 Conduit can share the user's iPhone calendars (every account on the phone),
@@ -5196,7 +5237,7 @@ for as long as it's open. From plugin 0.120.2:
   come in the brief once. From 0.249.7 its Still open never lists a
   remembered fact or interest, which have nothing to do; they still help
   with today's events.
-- **Done and Not now on the brief's lines** (0.252.0+). A brief line about
+- **Done and Not now on the brief's lines** (0.253.0+). A brief line about
   one remembered item ends with its number ("#12") in the reply, which the
   brief's look takes off and keeps as `today_items` and `open_items` (the
   item's id, or null, line by line), only for an item the brief's context
@@ -5206,7 +5247,7 @@ for as long as it's open. From plugin 0.120.2:
   it up again, and `null` is Undo. Neither teaches Pulse anything. The
   feed's look gives each marked line under `line_marks` (`by: "user"`), and
   a line whose item got done elsewhere (`by: "pulse"`).
-- **In the user's language** (0.252.0+). Every Pulse prompt whose words the
+- **In the user's language** (0.253.0+). Every Pulse prompt whose words the
   user reads (memory's items, the candidate list, the report, the look
   ahead, the morning brief, and the follow-up checks and turns) says to
   write in the language the user writes in, keeping names, paths, commands

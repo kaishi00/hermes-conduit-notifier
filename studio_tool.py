@@ -1,0 +1,361 @@
+"""A bot takes part in a Conduit Studio production: the ``conduit_studio`` tool.
+
+Conduit Studio runs in Conduit for desktop on the user's computer: the user
+watches scenes on its Stage, the assembled film in its Cut, and sends changes
+pinned to exact frames and ranges, often several at once. Agents on that
+computer reach it over MCP; a bot on this host reaches it with this tool, the
+same verbs: join, read the user's changes (notes) and close them (ack), say
+what it's doing (status), put finished files on the shelf (publish), find
+and copy shelf files (find, fetch), and read or change the Cut's plan (plan).
+
+Each call is queued in studio_store; Conduit asks ``/studio/next`` for it,
+runs it against the production and answers on ``/studio/result``
+(dashboard/api/studio.py). A publish's file goes with the call and a fetch's
+comes back with its answer, so the bot never moves files itself. When the
+user sends this bot changes, Conduit says so in the chat the bot last used
+for Studio, as a hidden turn.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import shutil
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from hermes_constants import get_hermes_home
+
+from . import session_titles
+from .studio_store import MAX_BLOB_BYTES, StudioError, StudioStore
+
+logger = logging.getLogger("hermes.plugins.conduit_push")
+
+TOOL_NAME = "conduit_studio"
+TOOLSET = "conduit"
+POLL_S = 0.1
+CALL_WAIT_S = 60.0
+# A publish or fetch moves a whole clip over the user's connection.
+MOVE_WAIT_S = 600.0
+ACTIONS = ("join", "notes", "ack", "status", "publish", "find", "fetch", "plan")
+MAX_TEXT_CHARS = 2000
+MAX_SCENES = 400
+
+SCHEMA: dict[str, Any] = {
+    "name": TOOL_NAME,
+    "description": (
+        "Work on a video with the user in Conduit Studio on their computer. They watch your work on its Stage and "
+        "in the assembled Cut, and send you changes pinned to exact frames, often several at once. Use it when the "
+        "user asks you to make or change a video, film, clip sequence or animation with them in Studio, or when "
+        "told Studio changes are waiting. join first: it returns the brief (the production, how the user sees "
+        "your work, the rules); start=true with title starts a production when the user asks for one and none "
+        "is open. notes gives their open changes for you, oldest first, with pictures of the frames they mean "
+        "and what they pinned (never undo a pinned thing); changes that share a batch were decided together, so "
+        "work out how they affect each other first. Close each with ack and one line on what you changed. "
+        "publish puts a finished file from this host (an image, clip or audio) on the shelf; a new version in "
+        "the same slot never replaces one the user approved. find and fetch get shelf files (yours or other "
+        "agents') onto this host. plan reads the Cut's plan; with scenes or music it changes it: each scene is "
+        "a shelf clip (asset: its slot) with optional in and out frames at 30 fps, in order. status tells the "
+        "user in one line what you are doing."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": list(ACTIONS)},
+            "production": {"type": "string",
+                           "description": "join: the production's name, when the user has more than one."},
+            "start": {"type": "boolean", "description": "join: start a production if none is open."},
+            "title": {"type": "string",
+                      "description": "join with start: the production's name. publish: the file's title."},
+            "id": {"type": "string", "description": "ack: the note's id, like N-3."},
+            "summary": {"type": "string", "description": "ack: one line on what you changed."},
+            "done": {"type": "boolean",
+                     "description": "ack: false says you are still on it, or reopens a note the frames show "
+                                    "isn't fixed."},
+            "text": {"type": "string", "description": "status: one line."},
+            "path": {"type": "string", "description": "publish: the file on this host, an absolute path."},
+            "slot": {"type": "string",
+                     "description": "publish: what it is for, e.g. 'Closing card background'; versions share a "
+                                    "slot. fetch: the slot or title from find."},
+            "note": {"type": "string", "description": "publish: a line for the user and the other agents."},
+            "query": {"type": "string", "description": "find: words in a title, slot, note or maker."},
+            "version": {"type": "integer",
+                        "description": "fetch: a version (default the approved one, else the newest)."},
+            "dest": {"type": "string",
+                     "description": "fetch: where to write it on this host (default: a folder for the "
+                                    "production under this bot's home)."},
+            "scenes": {"type": "array", "maxItems": MAX_SCENES,
+                       "description": "plan: the Cut's scenes in order, replacing the plan's.",
+                       "items": {"type": "object",
+                                 "properties": {"id": {"type": "string"},
+                                                "asset": {"type": "string",
+                                                          "description": "the shelf clip's slot"},
+                                                "version": {"type": "integer"},
+                                                "in": {"type": "integer", "description": "first frame"},
+                                                "out": {"type": "integer", "description": "frame after the last"},
+                                                "xfadeIn": {"type": "integer",
+                                                            "description": "crossfade from the scene before, frames"}},
+                                 "required": ["id"]}},
+            "music": {"type": ["string", "null"],
+                      "description": "plan: the shelf audio's slot for the Cut's music, or null for none."},
+            "computer": {"type": "string",
+                         "description": "Which computer, by name, when more than one has Studio on."},
+        },
+        "required": ["action"],
+    },
+}
+
+_ARG_KEYS = {
+    "join": ("production", "start", "title"),
+    "notes": (),
+    "ack": ("id", "summary", "done"),
+    "status": ("text",),
+    "publish": ("title", "slot", "note"),
+    "find": ("query",),
+    "fetch": ("slot", "version"),
+    "plan": ("scenes", "music"),
+}
+
+
+def register(ctx: Any, *, profile: Callable[[], str] = lambda: "default") -> None:
+    if not hasattr(ctx, "register_tool"):
+        return
+
+    def handler(args: Any, session_id: Any = None, **_: Any) -> Any:
+        return handle(args, session_id=session_id, profile=profile())
+
+    tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler, "check_fn": available}
+    try:
+        try:
+            ctx.register_tool(**tool, description=SCHEMA["description"], emoji="🎬")
+        except TypeError:
+            ctx.register_tool(**tool)
+    except Exception:  # noqa: BLE001
+        logger.warning("conduit_push: could not register %s", TOOL_NAME, exc_info=True)
+
+
+def _store() -> StudioStore:
+    return StudioStore(get_hermes_home())
+
+
+def available() -> bool:
+    """Listed once a computer had Studio on here in the last 30 days."""
+    try:
+        return _store().known()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def handle(args: Any, *, session_id: Any = None, profile: str = "default", store: StudioStore | None = None,
+           sleep: Callable[[float], None] = time.sleep, home: Path | None = None) -> Any:
+    try:
+        return _handle(args if isinstance(args, dict) else {}, session_id, profile or "default", store or _store(),
+                       sleep, Path(home) if home else Path(get_hermes_home()))
+    except Exception:  # noqa: BLE001 — a tool must never raise
+        logger.warning("%s failed", TOOL_NAME, exc_info=True)
+        return _answer(ok=False, error="unavailable", note="Conduit Studio couldn't be reached just now.")
+
+
+def _handle(args: dict[str, Any], session_id: Any, profile: str, store: StudioStore,
+            sleep: Callable[[float], None], home: Path) -> Any:
+    session = session_id.strip() if isinstance(session_id, str) else ""
+    action = args.get("action")
+    if action not in ACTIONS:
+        return _answer(ok=False, error="bad_action", note="action must be one of: " + ", ".join(ACTIONS) + ".")
+    problem = _check_args(action, args)
+    if problem:
+        return _answer(ok=False, error="bad_args", note=problem)
+    picked = _pick_computer(store, profile, args.get("computer"))
+    if isinstance(picked, str):
+        return picked
+    computer, info = picked
+    upload = None
+    if action == "publish":
+        upload = _source(args["path"], _studio_folder(home, store, profile))
+        if isinstance(upload, str):
+            return upload
+    sent = {key: args[key] for key in _ARG_KEYS[action] if key in args}
+    request_id = store.new_id()
+    try:
+        request = store.add_request(computer, profile, session_titles.bot_name(), session,
+                                    session_titles.title(session) if session else "", action, sent,
+                                    request_id=request_id, upload=upload)
+    except StudioError as exc:
+        return _answer(ok=False, error="too_big" if exc.status == 413 else "bad_args", note=str(exc))
+    try:
+        return _wait_for(store, request, computer, info, profile, action, args, sleep, home)
+    finally:
+        store.drop(request_id)
+
+
+def _wait_for(store: StudioStore, request: dict[str, Any], computer: str, info: dict[str, Any], profile: str,
+              action: str, args: dict[str, Any], sleep: Callable[[float], None], home: Path) -> Any:
+    wait = MOVE_WAIT_S if action in ("publish", "fetch") else CALL_WAIT_S
+    waited = 0.0
+    result = None
+    while waited < wait:
+        result = store.take_result(request["id"])
+        if result is not None:
+            break
+        sleep(POLL_S)
+        waited += POLL_S
+    name = str(info.get("name") or "Computer")
+    if result is None:
+        return _answer(ok=False, error="timeout", computer=name,
+                       note=f"Conduit Studio on {name} didn't answer in time; it may be busy or asleep. Try again.")
+    if result.get("code") == "off":
+        return _answer(ok=False, error="off", computer=name,
+                       note=f"Conduit Studio is off on {name}. The user can turn it on in Conduit's Settings there.")
+    if result.get("ok") is False:
+        return _answer(ok=False, error=str(result.get("code") or "failed"), computer=name,
+                       note=str(result.get("message") or "Studio couldn't do that.")[:MAX_TEXT_CHARS])
+    production = str(result.get("production") or "")
+    if production:
+        store.note_member(profile, computer, production)
+    data = result.get("data") if isinstance(result.get("data"), dict) else {}
+    if action == "fetch":
+        wrote = _deliver(store, request["id"], data, args.get("dest"), _studio_folder(home, store, profile))
+        if isinstance(wrote, str):
+            return wrote
+        data = {**data, **wrote}
+    return _shaped({"ok": True, "action": action, "computer": name, "production": production or None, **data},
+                   result.get("images"))
+
+
+def _pick_computer(store: StudioStore, profile: str, wanted: Any) -> tuple[str, dict[str, Any]] | str:
+    online = store.online()
+    if not online:
+        return _answer(ok=False, error="offline",
+                       note="Conduit Studio isn't open on any of the user's computers. Ask them to open Conduit "
+                            "there (Studio is on unless they turned it off in Settings).")
+    if isinstance(wanted, str) and wanted.strip():
+        name = wanted.strip().casefold()
+        matches = [(key, value) for key, value in online.items() if str(value.get("name", "")).casefold() == name]
+        if not matches:
+            return _answer(ok=False, error="unknown_computer", online=[value["name"] for value in online.values()],
+                           note=f"No computer with Studio open is called {wanted.strip()!r}. Pick one of online.")
+        return matches[0]
+    member = store.member(profile)["computer"]
+    if member in online:
+        return member, online[member]
+    if member:
+        # the production lives on that computer: another one has other productions, so never switch quietly
+        name = str(store.computers().get(member, {}).get("name") or "the computer you worked with")
+        return _answer(ok=False, error="offline", computer=name, online=[value["name"] for value in online.values()],
+                       note=f"Studio isn't open on {name}, where your production is. Ask the user to open Conduit "
+                            "there, or name another computer in computer (its productions are separate).")
+    if len(online) > 1:
+        return _answer(ok=False, error="which_computer", online=[value["name"] for value in online.values()],
+                       note="Studio is open on more than one of the user's computers: name one in computer, or "
+                            "ask them which.")
+    return next(iter(online.items()))
+
+
+def _whole(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _check_args(action: str, args: dict[str, Any]) -> str:
+    def text(key: str) -> bool:
+        return isinstance(args.get(key), str) and bool(args[key].strip())
+
+    for key in ("production", "title", "id", "summary", "text", "path", "slot", "note", "query", "dest"):
+        if key in args and (not isinstance(args[key], str) or len(args[key]) > MAX_TEXT_CHARS):
+            return f"{key} is text, at most {MAX_TEXT_CHARS} characters."
+    for key in ("start", "done"):
+        if key in args and not isinstance(args[key], bool):
+            return f"{key} is true or false."
+    if "version" in args and not _whole(args["version"]):
+        return "version is a whole number."
+    if action == "ack" and not (text("id") and text("summary")):
+        return "ack needs id (from notes) and summary."
+    if action == "status" and not text("text"):
+        return "status needs text."
+    if action == "publish" and not (text("path") and text("title")):
+        return "publish needs path (the file on this host) and title."
+    if action == "fetch" and not text("slot"):
+        return "fetch needs slot (from find)."
+    if action == "plan" and "scenes" in args:
+        scenes = args["scenes"]
+        if not isinstance(scenes, list) or len(scenes) > MAX_SCENES \
+                or not all(isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip()
+                           for item in scenes):
+            return f"scenes is a list of at most {MAX_SCENES} scenes, each with an id."
+        for item in scenes:
+            for key in ("in", "out", "version", "xfadeIn"):
+                if key in item and item[key] is not None and not _whole(item[key]):
+                    return f"a scene's {key} is a whole number."
+            if "asset" in item and item["asset"] is not None and not isinstance(item["asset"], str):
+                return "a scene's asset is a shelf slot."
+    if action == "plan" and "music" in args and args["music"] is not None and not isinstance(args["music"], str):
+        return "music is a shelf slot, or null for no music."
+    return ""
+
+
+_SLUG = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _studio_folder(home: Path, store: StudioStore, profile: str) -> Path:
+    """Where this bot's Studio files go by default: one folder per production
+    under its home, named after the production it last worked on."""
+    production = store.member(profile)["production"]
+    slug = _SLUG.sub("-", production).strip("-.")[:60] or "production"
+    return home / "studio" / slug
+
+
+def _source(path: str, folder: Path) -> Path | str:
+    given = Path(os.path.expanduser(path.strip()))
+    candidate = given if given.is_absolute() else folder / given
+    if not candidate.is_file():
+        return _answer(ok=False, error="no_file",
+                       note=f"There's no file at {candidate}. Give the file's absolute path on this host.")
+    if candidate.stat().st_size > MAX_BLOB_BYTES:
+        return _answer(ok=False, error="too_big",
+                       note=f"{candidate.name} is larger than {MAX_BLOB_BYTES // (1024 * 1024)} MB.")
+    return candidate
+
+
+def _deliver(store: StudioStore, request_id: str, data: dict[str, Any], dest: Any, folder: Path) -> dict[str, Any] | str:
+    """Moves the file the computer uploaded for a fetch where the bot asked."""
+    blob = store.blob_path(request_id, "down")
+    if not blob.is_file():
+        return _answer(ok=False, error="no_file", note="Studio answered, but the file didn't arrive. Try again.")
+    name = Path(str(data.get("file") or "asset")).name or "asset"
+    if isinstance(dest, str) and dest.strip():
+        given = Path(os.path.expanduser(dest.strip()))
+        target = given if given.is_absolute() else folder / given
+    else:
+        target = folder / name
+    if target.is_dir():
+        target = target / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(blob), str(target))
+    return {"wrote": str(target)}
+
+
+def _shaped(summary: dict[str, Any], images: Any) -> Any:
+    """Studio's answer as the model reads it: the answer as JSON, and each
+    picture (the frames a note is about, the frames after a change) after its
+    caption."""
+    text = json.dumps({key: value for key, value in summary.items() if value is not None}, ensure_ascii=False,
+                      indent=1)
+    pictures = [item for item in images if isinstance(item, dict)] if isinstance(images, list) else []
+    content: list[dict[str, Any]] = [{"type": "text", "text": text}]
+    for item in pictures[:24]:
+        data = item.get("b64")
+        mime = item.get("mime") if item.get("mime") in ("image/png", "image/jpeg", "image/webp") else "image/jpeg"
+        if not isinstance(data, str) or not data:
+            continue
+        if item.get("caption"):
+            content.append({"type": "text", "text": str(item["caption"])[:400]})
+        content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}"}})
+    if len(content) == 1:
+        return text
+    return {"_multimodal": True, "content": content, "text_summary": text}
+
+
+def _answer(**fields: Any) -> str:
+    return json.dumps(fields, ensure_ascii=False)

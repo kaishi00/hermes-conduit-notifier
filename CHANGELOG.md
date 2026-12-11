@@ -13,7 +13,7 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.252.0 (2026-12-11)
+## 0.253.0 (2026-12-11)
 
 ### Fixes
 
@@ -22,6 +22,12 @@ checks it). The format is fixed, because Conduit reads it:
 ### New and improved
 
 - Each item in the morning brief has Done and Not now in Conduit: Done closes it, Not now keeps it out of the brief and the report for a week. Before, an item stayed in the brief every morning with no way to clear it.
+
+## 0.252.0 (2026-12-11)
+
+### New and improved
+
+- Bots can work with you in Conduit Studio on your computer: join a production (or start one when you ask), get the changes you send on exact frames with pictures of them, close each with what they changed, put their images, clips and audio on the shelf, fetch other agents' files, and lay out the Cut. Needs Conduit for desktop with Studio on.
 
 ## 0.251.0 (2026-12-11)
 

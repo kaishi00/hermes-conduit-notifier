@@ -36,7 +36,11 @@ its reports carry a ``start`` until the relay answers that one is up
 (hermes-conduit #3605): the relay starts the card with the phone's
 push-to-start token. The card's title, the bot's name and its profile go
 sealed for the phone (e2e.seal_live_activity), never in the clear; with
-``redact on`` they stay home and the card shows no title.
+``redact on`` they stay home and the card shows no title. The start rides
+on the turn's surface report: a turn whose report didn't match it (Hermes
+rewrote the message, or it ran long after the send) gets no card. A start
+the phone never registered within the push's expiry is forgotten by the
+relay, which then answers nobody is watching, so the next report asks again.
 """
 
 from __future__ import annotations
@@ -125,6 +129,7 @@ _TOOL_CATEGORIES = {
     "skill_manage": "skills",
     # The user's own computer, not their iPhone (the conduit_ prefix below).
     "conduit_user_computer": "tool",
+    "conduit_studio": "tool",
 }
 _TOOL_PREFIXES = (
     ("browser_", "browser"),

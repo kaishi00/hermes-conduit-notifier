@@ -1,6 +1,6 @@
 name: conduit_push
 manifest_version: 1
-version: 0.252.0
+version: 0.253.0
 description: "Send Hermes lifecycle notifications to Conduit devices."
 author: Hermes Conduit
 kind: standalone
@@ -42,6 +42,7 @@ provides_tools:
   - conduit_inbox
   - conduit_location
   - conduit_user_computer
+  - conduit_studio
   - conduit_maps
   - conduit_calendar
   - conduit_phone
