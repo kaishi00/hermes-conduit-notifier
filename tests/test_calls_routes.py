@@ -416,6 +416,36 @@ def test_the_waiting_list_names_every_workstream_its_work_strip_counts(paired):
     assert work_tool.app_list(paired)["counts"]["needs_you"] == 3
 
 
+def test_the_waiting_list_feeds_finished_replies_to_a_cursor_poll(paired):
+    """A Direct Connection phone has no relay push: ?after= answers the
+    profile's recent non-quiet decisions (quiet_turns) as reply rows it can
+    notify from once each, and a plain waits read answers no replies key
+    while there are none, as before."""
+    http = _http()
+    assert http.get(f"{BASE}/waiting").json() == {"ok": True, "waiting": [], "card_answers": True, "gateway_id": "g"}
+    quiet = api.notifications._quiet_turns().QuietTurnStore(paired)
+    quiet.note("s-quiet", True)
+    quiet.note("s-1", False, place="Release prep")
+    listed = http.get(f"{BASE}/waiting").json()
+    assert [row["session_id"] for row in listed["replies"]] == ["s-1"], "a kept-quiet reply never feeds"
+    reply = listed["replies"][0]
+    assert reply["kind"] == "reply" and reply["session_ids"] == ["s-1"] and reply["stored_session_id"] == "s-1"
+    assert reply["id"] == f"s-1-{int(reply['at'] * 1000)}", "one id per finished turn, so a poll never repeats it"
+    assert reply["place"] == "Release prep" and reply["session_title"] == "Release prep"
+    # The cursor poll: replies come back only after it, with the host's now.
+    polled = http.get(f"{BASE}/waiting", params={"after": 0}).json()
+    assert [row["id"] for row in polled["replies"]] == [reply["id"]] and polled["now"] > 0
+    caught_up = http.get(f"{BASE}/waiting", params={"after": reply["at"]}).json()
+    assert caught_up["replies"] == [] and "now" in caught_up, "a caught-up poll still answers the feed's shape"
+    # A chat's next finished turn is a new row after the cursor.
+    import time
+
+    time.sleep(0.02)
+    quiet.note("s-1", False, place="Release prep")
+    again = http.get(f"{BASE}/waiting", params={"after": reply["at"]}).json()["replies"]
+    assert len(again) == 1 and again[0]["id"] != reply["id"] and again[0]["at"] >= reply["at"]
+
+
 def test_a_card_drawn_from_a_row_answers_its_questions_one_at_a_time(paired):
     """Conduit for desktop draws a relayed question's card from its row and
     answers it here, as a call would: the clarify loop takes the batch once

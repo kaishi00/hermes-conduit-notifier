@@ -56,6 +56,28 @@ def test_a_chat_is_found_under_any_of_its_sessions_newest_first(tmp_path):
     assert store.newest(["other"]) is None
 
 
+def test_since_answers_decisions_after_a_cursor_oldest_first(tmp_path):
+    clock = Clock()
+    store = quiet_turns.QuietTurnStore(tmp_path, clock)
+    assert store.since() == []
+    store.note("a", False, place="Release")
+    clock.now += 5
+    store.note("b", True)
+    clock.now += 5
+    store.note("a", True)  # a chat's newest decision replaces its older one
+    assert store.since() == [{"id": "b", "quiet": True, "at": 1005.0},
+                             {"id": "a", "quiet": True, "at": 1010.0}]
+    assert store.since(after=1005.0) == [{"id": "a", "quiet": True, "at": 1010.0}]
+    assert store.since(after=1010.0) == []
+    # A cursor that isn't a finite number asks for everything kept.
+    assert store.since(after="soon") == store.since()
+    assert store.since(after=float("inf")) == store.since()
+    clock.now += quiet_turns.MAX_AGE_S + 1
+    assert store.since() == [], "a decision older than MAX_AGE_S answers nothing"
+    store.note("c", False)
+    assert store.since() == [{"id": "c", "quiet": False, "at": clock.now}]
+
+
 def test_old_decisions_answer_nothing_and_the_file_stays_small(tmp_path):
     clock = Clock()
     store = quiet_turns.QuietTurnStore(tmp_path, clock)

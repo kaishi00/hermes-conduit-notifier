@@ -9,7 +9,13 @@ its Work strip counts as "needs you" (Eric, 2026-12-04). The list only reads: an
 (or from its notification, POST /waiting/approval below, hermes-conduit
 issue 3548), and a question on the card Conduit draws from the row's ``decision`` when
 Hermes drew none in the chat (hermes-conduit issue 2556), through the relay on
-a phone, through ``/waiting/answer`` on a computer (hermes-conduit issue 3626). ``questions`` are
+a phone, through ``/waiting/answer`` on a computer (hermes-conduit issue 3626).
+``replies`` are the profile's recent finished turns whose push decision was
+not quiet (quiet_turns.py), oldest first, kept for MAX_AGE_S: a phone on
+Direct Connection, which no relay push reaches, polls them with ``?after=``
+(the ``at`` of its last answer's newest reply, as the rings feed's cursor)
+and notifies each new one once, so a finished reply arrives over Direct as
+it does by relay. ``questions`` are
 the ones that wait past their turn (work_propose, and a clarify question kept
 after it ran out), answered through the Work panel's question route. The list names the
 profile's relay gateway (``gateway_id``), so that card's answer is sealed for
@@ -18,6 +24,8 @@ the pairing like a notification's (hermes-conduit issue 2683).
 
 from __future__ import annotations
 
+import math
+import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -123,7 +131,55 @@ def _open_questions(home: Any) -> list:
     return cards
 
 
-def waiting_list() -> Dict[str, Any]:
+# The newest replies a cursor poll answers with: the store keeps at most
+# MAX_TURNS chats' decisions, and a phone polls every few seconds while it
+# is on screen, so the feed never grows past a page a notification sweep
+# would post at once.
+REPLIES_MAX = 50
+
+
+def _recent_replies(home: Any, after: Optional[float]) -> list:
+    """The profile's recent finished replies that were not kept quiet
+    (quiet_turns.QuietTurnStore.since), oldest first: each reply's chat,
+    when it finished (``at``), where the chat lives (``place``) and its
+    title when the session store names one, composed into
+    ``session_title`` the way a push's chat title reads ("place · chat").
+    Each row's ``id`` is its chat and finish time together, so the same
+    turn never answers twice and a chat's next turn is a new row. Nothing
+    when the decisions can't be read, as the waits still list."""
+    try:
+        module = core._plugin_package_module("quiet_turns")
+        entries = module.QuietTurnStore(home).since(after)
+    except Exception:  # noqa: BLE001 — the waits still list, with no replies
+        return []
+    entries = [entry for entry in entries if not entry["quiet"]][-REPLIES_MAX:]
+    try:
+        titles = core._plugin_package_module("session_titles").title
+    except Exception:  # noqa: BLE001 — rows without a title still list
+        titles = None
+    rows = []
+    for entry in entries:
+        session_id = entry["id"]
+        place = entry.get("place") or ""
+        title = ""
+        if titles is not None:
+            try:
+                title = titles(session_id) or ""
+            except Exception:  # noqa: BLE001 — an unreadable title lists untitled
+                title = ""
+        heading = " · ".join(part for part in (place, title) if part)
+        row: Dict[str, Any] = {"id": f"{session_id}-{int(entry['at'] * 1000)}", "kind": "reply",
+                               "session_id": session_id, "session_ids": [session_id],
+                               "stored_session_id": session_id, "at": entry["at"]}
+        if heading:
+            row["session_title"] = heading
+        if place:
+            row["place"] = place
+        rows.append(row)
+    return rows
+
+
+def waiting_list(after: Any = None) -> Dict[str, Any]:
     home = core._calls_home()
     ages = {"approval": watch_local_live._hermes_approval_timeout() + WAITING_GRACE_S}
     clarify = _clarify_timeout()
@@ -133,6 +189,17 @@ def waiting_list() -> Dict[str, Any]:
     listed: Dict[str, Any] = {"waiting": _with_workstreams(store.waiting_list(max_age=ages), _workstream_waits(home)),
                               # A card drawn from a row's ``decision`` may answer through /waiting/answer.
                               "card_answers": True}
+    # The replies feed, for a Direct Connection phone polling with a cursor
+    # (``after``: the ``at`` of its last answer's newest reply): answered
+    # whenever a cursor came in, so the poll can tell a feed-capable host
+    # from one that never had replies, and without one only when there are
+    # replies to show, so a plain waits read stays byte-for-byte what it was.
+    cursor = after if isinstance(after, (int, float)) and not isinstance(after, bool) \
+        and math.isfinite(after) and after >= 0 else None
+    replies = _recent_replies(home, cursor)
+    if replies or cursor is not None:
+        listed["replies"] = replies
+        listed["now"] = time.time()
     questions = _open_questions(home)
     if questions:
         listed["questions"] = questions
@@ -158,10 +225,14 @@ def waiting_list() -> Dict[str, Any]:
 
 
 @router.get("/waiting")
-async def get_waiting(response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
+async def get_waiting(response: Response, profile: Optional[str] = None,
+                      after: Optional[float] = None) -> Dict[str, Any]:
+    """Every wait on the user, and — with ``after`` (epoch seconds, the
+    ``at`` of the caller's last answer's newest reply) — the finished
+    replies since it, for a Direct Connection phone to notify from."""
     response.headers["Cache-Control"] = "no-store"
     try:
-        return {"ok": True, **(await core._run_scoped(profile, core._limited(_waiting_limiter, profile, waiting_list)))}
+        return {"ok": True, **(await core._run_scoped(profile, core._limited(_waiting_limiter, profile, lambda: waiting_list(after))))}
     except core.TokenError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc), headers={"Cache-Control": "no-store"})
     except HTTPException as exc:

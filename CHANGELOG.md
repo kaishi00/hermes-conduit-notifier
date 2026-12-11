@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.254.3 (2026-12-12)
+
+### Fixes
+
+- A phone on Direct Connection now hears when a reply finishes. Before, only a relay push said a turn had ended, so with no relay paired a finished reply never notified, even though approvals and questions did. The waiting list now also answers the recent finished replies that were not kept quiet, for the phone to poll with a cursor, as it polls rings.
+
 ## 0.254.2 (2026-12-11)
 
 ### Fixes
