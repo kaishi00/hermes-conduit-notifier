@@ -1116,14 +1116,19 @@ class _WatchJobs:
         return sid, stored
 
     def _close_resumed(self, sid: str) -> None:
-        with self.changed:
-            # No events come once the view is gone: a later resume reads afresh.
-            self.chat_running.pop(sid, None)
-            self.chat_queued.pop(sid, None)
         try:
             self.rpc("session.close", {"session_id": sid})
         except Exception as exc:  # noqa: BLE001 — Hermes' reaper closes it once our transport closes
             watch_tools._log_watch_failure("Closing a Watch call's Bot Chat failed", exc)
+        self._forget_chat_state(sid)
+
+    def _forget_chat_state(self, sid: str) -> None:
+        """Drops what the call knew of a chat whose view it closed, so a later
+        resume reads it afresh. Only once the close is answered: an event sent
+        before it is read first and never sets it again."""
+        with self.changed:
+            self.chat_running.pop(sid, None)
+            self.chat_queued.pop(sid, None)
 
     def _chat_waits(self, chat: _WatchJob, job: _WatchJob) -> bool:
         """Whether a request waits on in the call's chat: for the chat to be
@@ -1710,15 +1715,13 @@ class _WatchJobs:
             for other in sharing:
                 other.closed = True
             job.closed = True
-            # No events come once the view is gone: a later resume reads afresh.
-            self.chat_running.pop(job.session_id, None)
-            self.chat_queued.pop(job.session_id, None)
         record = self.server._sessions.get(job.session_id)
         if isinstance(record, dict) and record.get("transport") is self.transport:
             try:
                 self.rpc("session.close", {"session_id": job.session_id})
             except Exception as exc:  # noqa: BLE001 — Hermes' reaper closes it once our transport closes
                 watch_tools._log_watch_failure("Closing a Watch job's session failed", exc)
+        self._forget_chat_state(job.session_id)
         self._close_transport_if_idle()
 
     def _close_transport_if_idle(self) -> None:

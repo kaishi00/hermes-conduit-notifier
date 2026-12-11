@@ -2409,9 +2409,13 @@ class BotChatHermes(FakeHermes):
         super().__init__()
         self.running = running
         self.pending = pending
+        # Run as a session.close is taken, before Hermes answers it.
+        self.on_close = None
 
     def dispatch(self, req, transport=None):
         method, params = req["method"], req["params"]
+        if method == "session.close" and self.on_close:
+            self.on_close()
         if method == "session.list":
             with self.lock:
                 self.calls.append((method, dict(params)))
@@ -2506,6 +2510,32 @@ def test_a_bot_chat_that_stays_busy_fails_the_request(monkeypatch):
     assert server.methods("prompt.submit") == []
     assert server.methods("session.close") == [{"session_id": "bot-run"}]
     # With its view gone no events come: the next resume reads the chat afresh.
+    assert grant.jobs.chat_running == {} and grant.jobs.chat_queued == {}
+
+
+def test_an_event_hermes_sends_before_closing_a_busy_bot_chat_sets_no_state_again(monkeypatch):
+    """The view's last events come before the close is answered: what the call
+    knew of the chat is dropped after them, so the next resume reads afresh."""
+    monkeypatch.setattr(api.watch_jobs, "WATCH_BOT_CHAT_BUSY_WAIT_S", 0.1)
+    server = BotChatHermes(running=True)
+    server.on_close = lambda: server.emit("bot-run", "session.info", {"pending": [{"status": "queued"}]})
+    grant = make_jobs(server)
+    answer = start_joining(grant, "check the deploy")
+    assert answer["status"] == "not_started"
+    assert server.methods("session.close") == [{"session_id": "bot-run"}]
+    assert grant.jobs.chat_running == {} and grant.jobs.chat_queued == {}
+
+
+def test_an_event_hermes_sends_before_closing_the_calls_bot_chat_sets_no_state_again():
+    """The same once the call ends and its Bot Chat's view closes."""
+    server = BotChatHermes()
+    grant = make_jobs(server)
+    assert start_joining(grant, "check the deploy")["status"] == "started"
+    server.emit("bot-run", "message.complete", {"text": "It's green.", "status": "complete"})
+    server.on_close = lambda: server.emit("bot-run", "message.start", {})
+    assert api.watch_tools._close_watch_grant_here(grant)
+    wait_for(lambda: server.methods("session.close") == [{"session_id": "bot-run"}])
+    wait_for(lambda: grant.jobs.transport._closed)
     assert grant.jobs.chat_running == {} and grant.jobs.chat_queued == {}
 
 

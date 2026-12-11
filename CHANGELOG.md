@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.250.1 (2026-12-11)
+
+### Fixes
+
+- A Watch call's request to a bot no longer, once in a while, waits on the bot's Bot Chat as busy when nothing runs there, or goes in behind a turn from another device, after an earlier request in that chat had ended.
+
 ## 0.250.0 (2026-12-10)
 
 ### Fixes
