@@ -543,3 +543,29 @@ def test_the_routes_act_for_the_profile_they_name(route_home, monkeypatch):
 
 def test_pages_are_a_capability():
     assert "pages" in api.capabilities.ROUTE_CAPABILITIES
+
+
+def test_page_store_locks_are_scoped_per_root(tmp_path):
+    import threading
+
+    store_a = pages.PageStore(tmp_path / "profile_a")
+    store_b = pages.PageStore(tmp_path / "profile_b")
+    store_a2 = pages.PageStore(tmp_path / "profile_a")
+
+    assert pages._lock_for(store_a.root) is pages._lock_for(store_a2.root)
+    assert pages._lock_for(store_a.root) is not pages._lock_for(store_b.root)
+
+    # Holding store_a's lock must not block store_b's lock on another thread.
+    entered_b = threading.Event()
+    release_a = threading.Event()
+
+    def hold_b():
+        with store_b._locked():
+            entered_b.set()
+
+    with store_a._locked():
+        thread = threading.Thread(target=hold_b)
+        thread.start()
+        assert entered_b.wait(2.0), "different roots must not serialize on a process-wide lock"
+        release_a.set()
+        thread.join(2.0)

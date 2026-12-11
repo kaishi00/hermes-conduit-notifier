@@ -379,7 +379,7 @@ async def put_pulse_levels(request: Request, response: Response) -> Dict[str, An
 
     def action(control: Any, store: Any, home: Any) -> Dict[str, Any]:
         control.set_level(store, body.get("kind"), body.get("level"))
-        return control.learned(store)
+        return control.learned(store, home=home)
 
     # Refused while Pulse is off, so a host that never turned it on keeps no file.
     return await _pulse_route("levels", action, reads_only=True)

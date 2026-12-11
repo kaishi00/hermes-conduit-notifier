@@ -674,3 +674,77 @@ def test_voice_packing_bounds_inspected_input():
     assert len(result) <= 8000
     assert api.memory._complete_memory_lines(("x" * cap + " NOT safe",), 8000) == ""
     assert api.memory._complete_memory_lines(("- Safe complete fact.\n" + "x" * cap + " NOT safe",), 8000) == "- Safe complete fact."
+
+
+def test_memory_atexit_unregisters_on_reload(monkeypatch):
+    import atexit
+    import gc
+    import logging
+    import weakref
+
+    registered = []
+    real_register = atexit.register
+
+    def spy_register(fn, *args, **kwargs):
+        registered.append((fn, args))
+        return real_register(fn, *args, **kwargs)
+
+    monkeypatch.delitem(sys.modules, api.memory._MEMORY_ATEXIT, raising=False)
+    monkeypatch.setattr(atexit, "register", spy_register)
+
+    def load_isolated(pkg_name):
+        pkg = types.ModuleType(pkg_name)
+        pkg.__path__ = [str(ROOT / "dashboard" / "api")]
+        stub_core = types.ModuleType(f"{pkg_name}.core")
+        stub_core.logger = logging.getLogger("test_mem_gc")
+        stub_core.router = types.SimpleNamespace(
+            get=lambda *a, **k: (lambda fn: fn),
+            post=lambda *a, **k: (lambda fn: fn),
+            put=lambda *a, **k: (lambda fn: fn),
+        )
+        stub_core._MintLimiter = lambda *a, **k: object()
+        sys.modules[pkg_name] = pkg
+        sys.modules[f"{pkg_name}.core"] = stub_core
+        spec = importlib.util.spec_from_file_location(f"{pkg_name}.memory",
+                                                      ROOT / "dashboard" / "api" / "memory.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+        return mod
+
+    def drop_pkg(pkg_name):
+        for key in [k for k in sys.modules if k == pkg_name or k.startswith(f"{pkg_name}.")]:
+            sys.modules.pop(key, None)
+
+    pkg1, pkg2 = "conduit_mem_gc_test_1", "conduit_mem_gc_test_2"
+    try:
+        mod1 = load_isolated(pkg1)
+        mod1_ref = weakref.ref(mod1)
+        providers1_ref = weakref.ref(mod1._memory_providers)
+        assert len(registered) == 1, "one module-free atexit dispatcher per process"
+        assert registered[0][0].__globals__ == {"Exception": Exception}
+
+        # Dropping mod1 under any name lets the entire module graph be GC'd (atexit does not pin it).
+        drop_pkg(pkg1)
+        del mod1
+        gc.collect()
+        assert providers1_ref() is None and mod1_ref() is None, "old memory module graph must be GC'd"
+
+        # Loading a second copy reuses the single atexit registration and clears only live providers.
+        mod2 = load_isolated(pkg2)
+        assert len(registered) == 1, "reloads must not register additional atexit callbacks"
+        cleared = []
+        mod2._memory_providers.clear = lambda: cleared.append("mod2")
+        holder = sys.modules[api.memory._MEMORY_ATEXIT]
+        assert f"{pkg1}.memory" not in holder.refs
+        assert holder.refs[f"{pkg2}.memory"] is mod2._memory_providers
+        holder.dispatcher(holder.lock, holder.refs)
+        assert cleared == ["mod2"]
+        mod2._unregister_memory_atexit()
+        assert f"{pkg2}.memory" not in holder.refs
+    finally:
+        drop_pkg(pkg1)
+        drop_pkg(pkg2)
+        holder = sys.modules.get(api.memory._MEMORY_ATEXIT)
+        if holder is not None and hasattr(holder, "dispatcher"):
+            atexit.unregister(holder.dispatcher)
