@@ -449,6 +449,9 @@ def _post_sdp(url: str, headers: Dict[str, str], body: Dict[str, Any]) -> tuple:
             if len(answer) > GPT_LIVE_MAX_ANSWER_BYTES:
                 raise failed("GPT-Live returned an invalid WebRTC answer. ")
             return response.status, answer.decode("utf-8", "replace"), response.headers.get("Location", "")
+    except core.ProxyUnavailableError as exc:
+        logger.warning("GPT-Live session request refused: %s", exc)
+        raise core.TokenError(503, "CONDUIT_PUSH_PROXY could not be applied on this Hermes host. " + GPT_LIVE_NO_FALLBACK) from None
     except urllib.error.HTTPError as exc:
         # The body can echo account details: only the status goes back to Conduit, and the
         # caller only looks for the GA refusal in it.

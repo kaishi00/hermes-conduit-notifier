@@ -528,15 +528,25 @@ def _hermes_store() -> Any:
 
 # --- CONDUIT_PUSH_PROXY (push_proxy.py) ------------------------------------------
 
+_PUSH_PROXY_ENV = "CONDUIT_PUSH_PROXY"
 _push_proxy_module: Any = None
 _push_proxy_failed = False
 _push_proxy_lock = threading.Lock()
 
 
+class ProxyUnavailableError(RuntimeError):
+    """CONDUIT_PUSH_PROXY is configured, but push_proxy.py could not be loaded."""
+
+
+def _push_proxy_configured() -> bool:
+    """Whether CONDUIT_PUSH_PROXY is explicitly set to a non-empty value."""
+    return bool((os.environ.get(_PUSH_PROXY_ENV) or "").strip())
+
+
 def _push_proxy() -> Any:
     """push_proxy.py in the plugin's folder, loaded once by path (as relay_urls.py
-    is); None when it can't be, which leaves every request as it was. A failed
-    load is tried and logged once, not on every request."""
+    is); None when it can't be. A failed load is tried and logged once, not on
+    every request. Callers fail closed while CONDUIT_PUSH_PROXY is configured."""
     global _push_proxy_module, _push_proxy_failed
     with _push_proxy_lock:
         if _push_proxy_module is None and not _push_proxy_failed:
@@ -549,9 +559,10 @@ def _push_proxy() -> Any:
                     raise ImportError(f"no loader for {path}")
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)
-            except Exception:  # noqa: BLE001 - a missing or broken file must not stop any request
+            except Exception:  # noqa: BLE001 - logged once; fail closed if CONDUIT_PUSH_PROXY is set
                 _push_proxy_failed = True
-                logger.warning("Couldn't load push_proxy.py; CONDUIT_PUSH_PROXY is ignored", exc_info=True)
+                logger.warning("Couldn't load push_proxy.py; proxied requests fail closed while %s is set",
+                               _PUSH_PROXY_ENV, exc_info=True)
                 return None
             _push_proxy_module = module
         return _push_proxy_module
@@ -559,9 +570,20 @@ def _push_proxy() -> Any:
 
 def _proxy_opener(default: Any, build: Callable[[Any], Any]) -> Any:
     """The opener for an HTTPS request: `default`, unless CONDUIT_PUSH_PROXY is set
-    (then one `build` made around its ProxyHandler)."""
+    (then one `build` made around its ProxyHandler). Fails closed when
+    CONDUIT_PUSH_PROXY is set and push_proxy.py failed to load."""
     module = _push_proxy()
-    return default if module is None else module.opener(default, build)
+    if module is None:
+        if _push_proxy_configured():
+            raise ProxyUnavailableError(
+                f"{_PUSH_PROXY_ENV} is set, but push_proxy.py could not be loaded; refusing direct HTTPS request"
+            )
+        return default
+    proxy_err = getattr(module, "ProxyUnavailableError", ())
+    try:
+        return module.opener(default, build)
+    except proxy_err as exc:
+        raise ProxyUnavailableError(str(exc)) from exc
 
 
 class WebSocketRedirectRefused(Exception):
@@ -624,9 +646,21 @@ def _same_origin_websocket_connect(connect: Any) -> Any:
 
 def _proxy_websocket_kwargs(url: str, connect: Any) -> Dict[str, Any]:
     """Extra `websockets` connect arguments for CONDUIT_PUSH_PROXY: {} unless it's
-    set and applies to this wss:// URL."""
+    set and applies to this wss:// URL. Fails closed for wss:// when
+    CONDUIT_PUSH_PROXY is set and push_proxy.py failed to load or websockets
+    cannot honor the proxy."""
     module = _push_proxy()
-    return {} if module is None else module.websocket_kwargs(url, connect)
+    if module is None:
+        if _push_proxy_configured() and urllib.parse.urlsplit(url).scheme.lower() == "wss":
+            raise ProxyUnavailableError(
+                f"{_PUSH_PROXY_ENV} is set, but push_proxy.py could not be loaded; refusing direct wss:// connection"
+            )
+        return {}
+    proxy_err = getattr(module, "ProxyUnavailableError", ())
+    try:
+        return module.websocket_kwargs(url, connect)
+    except proxy_err as exc:
+        raise ProxyUnavailableError(str(exc)) from exc
 
 
 # --- The profile a request acts for -------------------------------------------

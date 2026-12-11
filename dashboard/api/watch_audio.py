@@ -1288,6 +1288,9 @@ class _WatchAudioBridge:
         while not self._done():
             try:
                 socket = await self.connect(url, self.grant.credential)
+            except core.ProxyUnavailableError as exc:
+                logger.warning("The Watch audio bridge could not apply CONDUIT_PUSH_PROXY: %s", exc)
+                return
             except WatchAudioRelayRefused as exc:
                 if exc.status in (401, 403, 404, 410) or 300 <= exc.status < 400:
                     # Closed or expired on the relay, or not an audio grant

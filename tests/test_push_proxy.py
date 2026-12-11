@@ -187,12 +187,23 @@ def test_websockets_get_the_proxy_for_wss_only(monkeypatch):
     assert push_proxy.websocket_kwargs("ws://192.168.1.5:8000/speech", connect) == {}
 
 
-def test_an_older_websockets_without_proxy_support_connects_as_before(monkeypatch, caplog):
+def test_an_older_websockets_without_proxy_support_fails_closed_for_wss(monkeypatch, caplog):
     monkeypatch.setenv("CONDUIT_PUSH_PROXY", "http://proxy.example:3128")
     monkeypatch.setattr(push_proxy, "_ws_proxy_support", None)
+    legacy_connect = lambda url, extra_headers=None: None  # noqa: E731
     with caplog.at_level(logging.WARNING, logger="hermes.plugins.conduit_push"):
-        assert push_proxy.websocket_kwargs("wss://relay.example/x", lambda url, extra_headers=None: None) == {}
-    assert "older than 15" in caplog.text
+        with pytest.raises(push_proxy.ProxyUnavailableError, match="websockets 15"):
+            push_proxy.websocket_kwargs("wss://relay.example/x", legacy_connect)
+        # Subsequent calls keep failing closed without repeating the warning.
+        with pytest.raises(push_proxy.ProxyUnavailableError, match="websockets 15"):
+            push_proxy.websocket_kwargs("wss://api.x.ai/v1/realtime", legacy_connect)
+    warnings = [r for r in caplog.records if "older than 15" in r.getMessage()]
+    assert len(warnings) == 1
+    # Plain ws:// and NO_PROXY hosts are never proxied, so they still connect directly.
+    assert push_proxy.websocket_kwargs("ws://192.168.1.5:8000/speech", legacy_connect) == {}
+    monkeypatch.setenv("NO_PROXY", "relay.example")
+    monkeypatch.setenv("no_proxy", "relay.example")
+    assert push_proxy.websocket_kwargs("wss://relay.example/x", legacy_connect) == {}
 
 
 # --- A bad value is ignored, said once, never echoed ---------------------------------
@@ -251,14 +262,54 @@ def test_an_unpaired_host_still_shows_the_proxy(monkeypatch, tmp_path, capsys):
     assert "Proxy (CONDUIT_PUSH_PROXY): ignored (it must start with http:// or https://, and SOCKS isn't supported)" in out
 
 
-def test_a_push_proxy_file_that_wont_load_is_tried_and_logged_once(monkeypatch, tmp_path, caplog):
+def test_a_push_proxy_file_that_wont_load_fails_closed_when_configured_and_logs_once(monkeypatch, tmp_path, caplog):
     monkeypatch.setattr(api.core, "_push_proxy_module", None)
     monkeypatch.setattr(api.core, "_push_proxy_failed", False)
     monkeypatch.setattr(api.core, "_plugin_root", lambda: str(tmp_path))  # no push_proxy.py there
     monkeypatch.setenv("CONDUIT_PUSH_PROXY", "http://proxy.example:3128")
     default = object()
     with caplog.at_level(logging.WARNING):
-        assert api.core._proxy_opener(default, lambda proxy: pytest.fail("proxied")) is default
-        assert api.core._proxy_opener(default, lambda proxy: pytest.fail("proxied")) is default
-        assert api.core._proxy_websocket_kwargs("wss://relay.example/x", None) == {}
+        with pytest.raises(api.core.ProxyUnavailableError, match="CONDUIT_PUSH_PROXY"):
+            api.core._proxy_opener(default, lambda proxy: pytest.fail("proxied"))
+        with pytest.raises(api.core.ProxyUnavailableError, match="CONDUIT_PUSH_PROXY"):
+            api.core._proxy_opener(default, lambda proxy: pytest.fail("proxied"))
+        with pytest.raises(api.core.ProxyUnavailableError, match="CONDUIT_PUSH_PROXY"):
+            api.core._proxy_websocket_kwargs("wss://relay.example/x", None)
+        # Plain ws:// never uses the proxy, even when push_proxy.py failed to load.
+        assert api.core._proxy_websocket_kwargs("ws://127.0.0.1:8000/speech", None) == {}
     assert sum("Couldn't load push_proxy.py" in r.getMessage() for r in caplog.records) == 1
+    # When CONDUIT_PUSH_PROXY is unset, a broken/missing push_proxy.py leaves direct requests intact.
+    monkeypatch.delenv("CONDUIT_PUSH_PROXY", raising=False)
+    assert api.core._proxy_opener(default, lambda proxy: pytest.fail("proxied")) is default
+    assert api.core._proxy_websocket_kwargs("wss://relay.example/x", None) == {}
+
+
+def test_a_broken_push_proxy_import_fails_closed_when_configured(monkeypatch, tmp_path, caplog):
+    (tmp_path / "push_proxy.py").write_text("raise RuntimeError('corrupted install')\n")
+    monkeypatch.setattr(api.core, "_push_proxy_module", None)
+    monkeypatch.setattr(api.core, "_push_proxy_failed", False)
+    monkeypatch.setattr(api.core, "_plugin_root", lambda: str(tmp_path))
+    monkeypatch.setenv("CONDUIT_PUSH_PROXY", "http://proxy.example:3128")
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(api.core.ProxyUnavailableError):
+            api.core._proxy_opener(object(), lambda proxy: pytest.fail("proxied"))
+        with pytest.raises(api.core.ProxyUnavailableError):
+            api.core._proxy_websocket_kwargs("wss://api.x.ai/v1/realtime", None)
+    assert sum("Couldn't load push_proxy.py" in r.getMessage() for r in caplog.records) == 1
+
+
+def test_core_unifies_push_proxy_unavailable_error(monkeypatch):
+    monkeypatch.setenv("CONDUIT_PUSH_PROXY", "http://proxy.example:3128")
+    monkeypatch.setattr(api.core, "_push_proxy_module", push_proxy)
+    monkeypatch.setattr(api.core, "_push_proxy_failed", False)
+    monkeypatch.setattr(push_proxy, "_ws_proxy_support", None)
+    # websockets < 15 error from dynamically loaded push_proxy.py surfaces as core.ProxyUnavailableError.
+    with pytest.raises(api.core.ProxyUnavailableError, match="websockets 15"):
+        api.core._proxy_websocket_kwargs("wss://relay.example/x", lambda url, extra_headers=None: None)
+    # Symmetric unification for _proxy_opener when push_proxy raises its own ProxyUnavailableError.
+    def fail_opener(default, build):
+        raise push_proxy.ProxyUnavailableError("opener blocked")
+
+    monkeypatch.setattr(push_proxy, "opener", fail_opener)
+    with pytest.raises(api.core.ProxyUnavailableError, match="opener blocked"):
+        api.core._proxy_opener(object(), lambda proxy: None)

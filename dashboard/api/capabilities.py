@@ -547,6 +547,21 @@ def managed_by() -> Optional[str]:
     return text[:MANAGED_BY_MAX].strip()
 
 
+def _hermes_is_managed() -> bool:
+    """Whether Hermes itself reports a managed install (hermes_cli.config.is_managed)."""
+    try:
+        from hermes_cli import config as hermes_config
+        return bool(getattr(hermes_config, "is_managed", lambda: False)())
+    except Exception:  # noqa: BLE001 — an older or partial Hermes has no is_managed
+        return False
+
+
+def is_managed() -> bool:
+    """Whether this host is managed: either CONDUIT_PUSH_MANAGED is set or
+    Hermes' own config reports a managed install."""
+    return managed_by() is not None or _hermes_is_managed()
+
+
 @router.get("/capabilities")
 async def get_capabilities(response: Response) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
@@ -555,7 +570,7 @@ async def get_capabilities(response: Response) -> Dict[str, Any]:
             "restart_needed": installed != LOADED_VERSION, "boot_id": BOOT_ID,
             "capabilities": list(ROUTE_CAPABILITIES)}
     managed = managed_by()
-    if managed is not None:
+    if managed is not None or _hermes_is_managed():
         body["managed"] = True
         if managed:
             body["managed_by"] = managed

@@ -95,8 +95,12 @@ for a plain "managed", or a short text naming who manages it, such as
 update the plugin on that host and says who keeps it up to date, and
 `POST /self/update` pulls nothing: it answers 409, or, when the copy the host
 put on disk waits for its restart (plugin 0.147.2+), runs only the gateway's
-and the dashboard's restarts, as an update would. Leave it unset (or `0`) for
-a plugin you update from Conduit.
+and the dashboard's restarts, as an update would. Arbitrary restarts
+(`POST /self/restart`, `POST /self/gateway-work/restart-now`) and profile plugin
+linking/enabling (`POST /profiles/plugin` and startup profile sweeps) are also
+refused on a managed host. Hermes' own managed mode (`HERMES_MANAGED` /
+`.managed`) is treated as managed the same way as `CONDUIT_PUSH_MANAGED`.
+Leave it unset (or `0`) for a plugin you update from Conduit.
 
 ### A host without direct internet access (plugin 0.172.0+)
 
@@ -118,7 +122,9 @@ offer an HTTP port. A value that isn't an `http://` or `https://` proxy URL
 is ignored with a warning in the log, and
 `hermes conduit-push status` shows the proxy in use (without its password)
 or why it was ignored. WSS through the proxy needs websockets 15 or newer
-in Hermes' environment. Proposed by aminrpg (#746).
+in Hermes' environment; when `CONDUIT_PUSH_PROXY` is set to a valid proxy URL
+on an older `websockets` (or if `push_proxy.py` cannot be loaded), proxied
+HTTPS/WSS connections fail closed rather than bypassing the proxy. Proposed by aminrpg (#746).
 
 ### Pinning the relays a host uses (plugin 0.199.2+)
 

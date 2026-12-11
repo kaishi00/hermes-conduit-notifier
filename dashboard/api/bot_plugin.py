@@ -13,7 +13,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import HTTPException, Request, Response
 
-from . import core, self_update
+from . import capabilities, core, self_update
 
 logger = core.logger
 router = core.router
@@ -96,7 +96,7 @@ async def bot_plugin_state(name: str, home: Path) -> Dict[str, Any]:
         exc.headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
         raise
     return {"profile": name, "on": allowed and holds, "allowed": allowed, "linked": holds,
-            "can_turn_on": copies is not None and _main_install() is not None}
+            "can_turn_on": copies is not None and _main_install() is not None and not capabilities.is_managed()}
 
 
 def _enable_command(name: str) -> list:
@@ -106,6 +106,8 @@ def _enable_command(name: str) -> list:
 def turn_on(name: str, home: Path) -> None:
     """Links the profile to the main install, then runs Hermes' own enable for
     it. Raises core.TokenError with what went wrong."""
+    if capabilities.is_managed():
+        raise core.TokenError(409, "The host manages the Conduit plugin, so it can't be turned on for profiles from Conduit")
     shared = _main_install()
     copies = self_update.profile_copies_module() if shared is not None else None
     if copies is None:

@@ -48,8 +48,25 @@ def profile_copies_module() -> Optional[Any]:
     return module
 
 
+def _pending_disk_restart() -> bool:
+    """Whether a readable copy on disk has a different version than the loaded
+    dashboard process and is waiting for a restart."""
+    return capabilities._plugin_version() not in (capabilities.LOADED_VERSION, None)
+
+
+def _managed_restart_allowed() -> bool:
+    """On a managed host, restarts are allowed only when a host-baked copy on
+    disk awaits restart or a self-update job is already finishing one."""
+    if _pending_disk_restart():
+        return True
+    with _self_update_lock:
+        return _self_update_thread is not None and _self_update_thread.is_alive()
+
+
 def _point_profiles() -> List[str]:
     """profile_copies.sweep over this host's profiles; [] when it can't run."""
+    if capabilities.is_managed():
+        return []
     try:
         from hermes_constants import get_default_hermes_root
     except (ImportError, AttributeError):  # an older Hermes: one home, no profiles to point
@@ -64,7 +81,8 @@ def _point_profiles() -> List[str]:
         return []
 
 
-threading.Thread(target=_point_profiles, name="conduit-profile-copies", daemon=True).start()
+if not capabilities.is_managed():
+    threading.Thread(target=_point_profiles, name="conduit-profile-copies", daemon=True).start()
 
 
 # --- Self restart -------------------------------------------------------------
@@ -257,6 +275,8 @@ def _restart_when_idle(schedule: Callable[[float, Callable[[], None]], Any],
 def self_restart(schedule: Callable[[float, Callable[[], None]], Any],
                  homes: Optional[Callable[[], List[Path]]] = None) -> Dict[str, Any]:
     global _self_restart_scheduled
+    if capabilities.is_managed() and not _pending_disk_restart():
+        raise core.TokenError(409, "The host manages the Conduit plugin, so restarting the dashboard is handled by the host")
     refusal = _self_restart_refusal()
     if refusal is not None:
         raise core.TokenError(*refusal)
@@ -619,6 +639,8 @@ def force_gateway_restart() -> None:
     drain already under way can't be cut any other way (a second `hermes gateway restart` joins
     it). systemd only: queued with --no-block, so it lands even when the restart takes this
     dashboard down with the gateway (a unit that Requires= it)."""
+    if capabilities.is_managed() and not _managed_restart_allowed():
+        raise core.TokenError(409, "The host manages the Conduit plugin, so restarting the gateway is handled by the host")
     try:
         from hermes_cli.gateway import (_installed_service_kind_for, _select_systemd_scope, _systemctl_cmd,
                                         get_service_name, supports_systemd_services)
@@ -1161,9 +1183,9 @@ def start_self_update(profile: Optional[str], schedule: Callable[[float, Callabl
     # A host that manages the plugin pulls nothing from here. When the copy it put on disk
     # waits for its restarts, the job runs only those (the gateway's, with its drain and its
     # root-unit fallback, then the dashboard's); otherwise there is nothing to do.
-    managed = capabilities.managed_by() is not None
+    managed = capabilities.is_managed()
     # An unreadable copy on disk reads as nothing waiting: no job, no failure push.
-    if managed and capabilities._plugin_version() in (capabilities.LOADED_VERSION, None):
+    if managed and not _pending_disk_restart():
         raise core.TokenError(409, "The host manages the Conduit plugin, so it updates with the host, not from Conduit")
     refusal = _self_restart_refusal(update=True)
     restart_refusal = refusal[1] if refusal is not None else None
@@ -1400,7 +1422,7 @@ def _resume_gateway_restart(path: Path, job: Dict[str, Any],
         pull, restart_gateway = _hermes_update_steps()
     except Exception:  # noqa: BLE001
         return give_up()
-    if capabilities.managed_by() is not None:
+    if capabilities.is_managed():
         # A host that manages the plugin pulls nothing from here, not even a resumed
         # job's no-op pull, which would take a newer version than the one it pinned.
         def pull() -> Dict[str, Any]:
@@ -1527,6 +1549,12 @@ async def post_gateway_restart_now(response: Response, force: bool = False) -> D
     stops the chats it names itself; ``force`` restarts the gateway through its service manager
     for work it can't stop (force_gateway_restart)."""
     response.headers["Cache-Control"] = "no-store"
+    if capabilities.is_managed() and not _managed_restart_allowed():
+        raise HTTPException(
+            status_code=409,
+            detail="The host manages the Conduit plugin, so restarting the gateway is handled by the host",
+            headers={"Cache-Control": "no-store"},
+        )
     if not force:
         _restart_now.set()
         return {"ok": True, "forced": False}
@@ -1539,9 +1567,9 @@ async def post_gateway_restart_now(response: Response, force: bool = False) -> D
         try:
             await asyncio.to_thread(force_gateway_restart)
         except core.TokenError as refused:
-            # Off systemd nothing ran: no slot spent. A systemctl that ran and failed or hung
-            # keeps its slot, so a retry loop is capped too.
-            if refused.status == 501:
+            # Off systemd (or refused on a managed host) nothing ran: no slot spent. A systemctl that ran and
+            # failed or hung keeps its slot, so a retry loop is capped too.
+            if refused.status in (409, 501):
                 _forced_restart_limiter.release("", mint)
             raise
     except core.TokenError as exc:

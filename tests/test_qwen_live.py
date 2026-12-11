@@ -188,3 +188,24 @@ def test_watch_qwen_answers_name_qwen(monkeypatch):
     failed = api.watch_tools.run_watch_live_token(grant, mint=broken, provider="qwen")
     assert failed["detail"] == "Minting a Qwen Live token failed on the host (RuntimeError)"
     assert grant.live_tokens == 0
+
+
+def test_proxy_unavailable_returns_503_on_qwen_live_token(monkeypatch):
+    async def scoped(profile, fn, executor=None):
+        return fn()
+
+    monkeypatch.setattr(api.core, "_run_scoped", scoped)
+    monkeypatch.setenv("CONDUIT_QWEN_LIVE_WORKSPACE", "workspace1")
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "sk-test")
+
+    def broken_opener():
+        raise api.core.ProxyUnavailableError("CONDUIT_PUSH_PROXY could not be loaded")
+
+    monkeypatch.setattr(api.gemini_qwen_live, "_provider_opener", broken_opener)
+    app = FastAPI()
+    app.include_router(api.router)
+    with TestClient(app) as client:
+        response = client.post("/qwen-live/token")
+        assert response.status_code == 503
+        assert response.headers["cache-control"] == "no-store"
+        assert "CONDUIT_PUSH_PROXY" in response.json()["detail"]

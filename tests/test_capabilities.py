@@ -279,6 +279,25 @@ def test_a_control_character_never_reaches_the_phone(monkeypatch):
     assert _client().get(f"{BASE}/capabilities").json()["managed_by"] == "Farm[31m"
 
 
+def test_is_managed_checks_env_and_hermes_config(monkeypatch):
+    monkeypatch.delenv("CONDUIT_PUSH_MANAGED", raising=False)
+    _fake_config_file(monkeypatch, {}, managed=False)
+    assert api.capabilities.is_managed() is False
+    assert "managed" not in _client().get(f"{BASE}/capabilities").json()
+    monkeypatch.setenv("CONDUIT_PUSH_MANAGED", "1")
+    assert api.capabilities.is_managed() is True
+    monkeypatch.setenv("CONDUIT_PUSH_MANAGED", "0")
+    assert api.capabilities.is_managed() is False
+    _fake_config_file(monkeypatch, {}, managed=True)
+    assert api.capabilities.is_managed() is True
+    # GET /capabilities also reports managed: True when Hermes' own config is managed.
+    body = _client().get(f"{BASE}/capabilities").json()
+    assert body["managed"] is True and "managed_by" not in body
+    monkeypatch.setenv("CONDUIT_PUSH_MANAGED", "The Farm")
+    body = _client().get(f"{BASE}/capabilities").json()
+    assert body["managed"] is True and body["managed_by"] == "The Farm"
+
+
 def test_a_host_that_keeps_disbanded_rooms_chats_says_so(monkeypatch):
     # cleanup_disbanded_rooms: off (room_settings, notifier #443), so Disband's warning doesn't say they go.
     settings = api.core._plugin_package_module("room_settings")

@@ -1263,3 +1263,25 @@ def test_read_only_goes_only_to_a_resolver_that_names_it():
     assert not takes(rest_only)
     assert not takes(older)
     assert not takes(object()), "no signature to read"
+
+
+def test_proxy_unavailable_returns_503_and_releases_api_slot(client, api_key, monkeypatch):
+    def broken_opener():
+        raise api.core.ProxyUnavailableError("CONDUIT_PUSH_PROXY could not be loaded")
+
+    monkeypatch.setattr(api.gemini_qwen_live, "_provider_opener", broken_opener)
+    monkeypatch.setattr(api.gpt_live, "_post_sdp", REAL_POST_SDP)
+    # Subscription path.
+    sub = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER})
+    assert sub.status_code == 503
+    assert sub.headers["cache-control"] == "no-store"
+    assert "CONDUIT_PUSH_PROXY" in sub.json()["detail"] and api.gpt_live.GPT_LIVE_NO_FALLBACK in sub.json()["detail"]
+    # API billing path: returns 503 and releases its daily slot (not consumed by a pre-connect refusal).
+    limiter = api.core._MintLimiter(1, api.gpt_live.GPT_LIVE_DAY_S, message="daily cap")
+    monkeypatch.setattr(api.gpt_live, "_gpt_live_api_daily", limiter)
+    first = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "billing": "api"})
+    assert first.status_code == 503
+    assert api.gpt_live.GPT_LIVE_NO_SUBSCRIPTION in first.json()["detail"]
+    # Second request still gets 503 (not 429), proving the slot was released.
+    second = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "billing": "api"})
+    assert second.status_code == 503

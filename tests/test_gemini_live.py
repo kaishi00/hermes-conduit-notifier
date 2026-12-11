@@ -291,3 +291,20 @@ def test_hermes_without_the_scope_helper_fails_closed_for_named_profiles(client,
     monkeypatch.setitem(sys.modules, "hermes_cli.web_server_profiles", types.ModuleType("hermes_cli.web_server_profiles"))
     response = client.get("/api/plugins/conduit_push/gemini-live/status?profile=coder")
     assert response.status_code == 503
+
+
+def test_proxy_unavailable_returns_503_on_gemini_live_token(monkeypatch):
+    monkeypatch.setattr(api.gemini_qwen_live, "_env_value", lambda key: {"GEMINI_API_KEY": "test-key"}.get(key))
+    monkeypatch.setattr(api.gemini_qwen_live, "_mint_limiter",
+                        api.core._MintLimiter(api.gemini_qwen_live.MINT_LIMIT, api.gemini_qwen_live.MINT_WINDOW_S))
+
+    def broken_opener():
+        raise api.core.ProxyUnavailableError("CONDUIT_PUSH_PROXY could not be loaded")
+
+    monkeypatch.setattr(api.gemini_qwen_live, "_provider_opener", broken_opener)
+    app = FastAPI()
+    app.include_router(api.router, prefix="/api/plugins/conduit_push")
+    response = TestClient(app).post("/api/plugins/conduit_push/gemini-live/token", json={})
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+    assert "CONDUIT_PUSH_PROXY" in response.json()["detail"]

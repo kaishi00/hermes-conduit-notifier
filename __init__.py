@@ -335,6 +335,18 @@ def register(ctx: Any) -> None:
     )
 
 
+def _host_is_managed() -> bool:
+    """Whether this host manages the plugin (CONDUIT_PUSH_MANAGED or hermes_cli.config.is_managed)."""
+    raw = (os.environ.get("CONDUIT_PUSH_MANAGED") or "").strip()
+    if raw and raw.lower() not in {"0", "false", "no", "off"}:
+        return True
+    try:
+        from hermes_cli import config as hermes_config
+        return bool(getattr(hermes_config, "is_managed", lambda: False)())
+    except Exception:  # noqa: BLE001 — an older or partial Hermes has no is_managed
+        return False
+
+
 def _point_profiles_here() -> None:
     """profile_copies.sweep, when this is the main home's copy, and the
     sweep that moves old Bot Chats under their gateways (bot_chat_adopt)."""
@@ -346,7 +358,8 @@ def _point_profiles_here() -> None:
             return
     except Exception:  # noqa: BLE001 — an older Hermes has one home, and no profiles to point
         return
-    profile_copies.sweep_quietly(root, Path(__file__).parent)
+    if not _host_is_managed():
+        profile_copies.sweep_quietly(root, Path(__file__).parent)
     try:
         bot_chat_adopt.start(root)
     except Exception:  # noqa: BLE001 — Hermes' relay still moves a chat nothing holds

@@ -1726,3 +1726,111 @@ def test_a_fresh_pull_passes_force_to_the_hermes_on_disk(tmp_path, takes_force):
     else:
         assert forced == {"ok": False, "error": api.self_update.SCAN_FORCE_UNSUPPORTED} and plain == {"ok": True}
     assert [argv[-1] for argv in script_runs] == ["1", "0"]
+
+
+def _fake_hermes_managed(monkeypatch, managed=True):
+    cfg = types.ModuleType("hermes_cli.config")
+    cfg.is_managed = lambda: managed
+    pkg = sys.modules.get("hermes_cli") or types.ModuleType("hermes_cli")
+    monkeypatch.setitem(sys.modules, "hermes_cli", pkg)
+    monkeypatch.setattr(pkg, "config", cfg, raising=False)
+    monkeypatch.setitem(sys.modules, "hermes_cli.config", cfg)
+
+
+def test_a_managed_host_refuses_arbitrary_self_restart_but_allows_pending_disk_restart(monkeypatch, tmp_path):
+    monkeypatch.setattr(api.self_update.sys, "orig_argv", ["python", "-m", "hermes"], raising=False)
+    monkeypatch.setattr(api.capabilities, "_plugin_version", lambda: api.capabilities.LOADED_VERSION)
+    for setup in (
+        lambda: monkeypatch.setenv("CONDUIT_PUSH_MANAGED", "The Farm"),
+        lambda: (monkeypatch.delenv("CONDUIT_PUSH_MANAGED", raising=False), _fake_hermes_managed(monkeypatch, True)),
+    ):
+        setup()
+        scheduled = []
+        with pytest.raises(api.core.TokenError) as refused:
+            api.self_update.self_restart(lambda delay, fn: scheduled.append((delay, fn)), homes=lambda: [tmp_path])
+        assert refused.value.status == 409 and scheduled == []
+    # When a host-baked copy on disk is newer than the loaded process, restart is allowed.
+    monkeypatch.setenv("CONDUIT_PUSH_MANAGED", "The Farm")
+    monkeypatch.setattr(api.capabilities, "_plugin_version", lambda: "9.9.9")
+    scheduled = []
+    result = api.self_update.self_restart(lambda delay, fn: scheduled.append((delay, fn)), homes=lambda: [tmp_path])
+    assert result["restarting"] is True and len(scheduled) == 1
+
+
+def test_a_managed_host_refuses_restart_now_without_a_pending_restart(monkeypatch):
+    _fake_gateway_cli(monkeypatch)
+    monkeypatch.setattr(api.capabilities, "_plugin_version", lambda: api.capabilities.LOADED_VERSION)
+    monkeypatch.setattr(api.self_update, "_restart_now", api.self_update.threading.Event())
+    monkeypatch.setattr(api.self_update, "_forced_restart_limiter", api.core._MintLimiter(3, 300.0, message="slow down"))
+    monkeypatch.setattr(api.self_update, "_forced_restart_at", None)
+    ran = []
+    monkeypatch.setattr(api.self_update.subprocess, "run", lambda cmd, **kw: ran.append(cmd))
+    response = types.SimpleNamespace(headers={})
+
+    for setup in (
+        lambda: monkeypatch.setenv("CONDUIT_PUSH_MANAGED", "1"),
+        lambda: (monkeypatch.delenv("CONDUIT_PUSH_MANAGED", raising=False), _fake_hermes_managed(monkeypatch, True)),
+    ):
+        setup()
+        for force in (False, True):
+            with pytest.raises(api.self_update.HTTPException) as refused:
+                asyncio.run(api.self_update.post_gateway_restart_now(response, force=force))
+            assert refused.value.status_code == 409
+            assert refused.value.headers.get("Cache-Control") == "no-store"
+        with pytest.raises(api.core.TokenError) as direct:
+            api.self_update.force_gateway_restart()
+        assert direct.value.status == 409
+    assert ran == [] and not api.self_update._restart_now.is_set()
+
+    # Allowed when a host-baked copy on disk awaits restart.
+    monkeypatch.setenv("CONDUIT_PUSH_MANAGED", "1")
+    monkeypatch.setattr(api.capabilities, "_plugin_version", lambda: "9.9.9")
+    monkeypatch.setattr(api.self_update.subprocess, "run",
+                        lambda cmd, **kw: ran.append(cmd) or types.SimpleNamespace(returncode=0, stdout="", stderr=""))
+    assert asyncio.run(api.self_update.post_gateway_restart_now(response, force=True)) == {"ok": True, "forced": True}
+    assert len(ran) == 1
+
+    # Also allowed while a resumed managed self-update thread is still running even after disk matches loaded.
+    monkeypatch.setattr(api.capabilities, "_plugin_version", lambda: api.capabilities.LOADED_VERSION)
+    hold = threading.Event()
+    worker = threading.Thread(target=hold.wait, daemon=True)
+    worker.start()
+    try:
+        monkeypatch.setattr(api.self_update, "_self_update_thread", worker)
+        assert asyncio.run(api.self_update.post_gateway_restart_now(response, force=False)) == {"ok": True, "forced": False}
+    finally:
+        hold.set()
+        worker.join(5)
+
+
+def test_a_managed_host_skips_point_profiles(monkeypatch, tmp_path):
+    root = tmp_path / ".hermes"
+    shared = root / "plugins" / "conduit_push"
+    shared.mkdir(parents=True)
+    (shared / "plugin.yaml").write_text("name: conduit_push\nversion: 9.9.9\n")
+    (shared / "profile_copies.py").write_text((ROOT / "profile_copies.py").read_text())
+    home = root / "profiles" / "coder"
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text("plugins:\n  enabled: [conduit_push]\n")
+    monkeypatch.setattr(api.core, "_plugin_root", lambda: str(shared))
+    monkeypatch.setattr(sys.modules["hermes_constants"], "get_default_hermes_root", lambda: root, raising=False)
+
+    monkeypatch.setenv("CONDUIT_PUSH_MANAGED", "The Farm")
+    assert api.self_update._point_profiles() == []
+    assert not (home / "plugins" / "conduit_push").exists()
+
+    monkeypatch.delenv("CONDUIT_PUSH_MANAGED", raising=False)
+    _fake_hermes_managed(monkeypatch, True)
+    assert api.self_update._point_profiles() == []
+    assert not (home / "plugins" / "conduit_push").exists()
+
+
+def test_hermes_managed_config_refuses_self_update_without_pending_restart(monkeypatch, tmp_path):
+    monkeypatch.setattr(api.capabilities, "_plugin_version", lambda: api.capabilities.LOADED_VERSION)
+    _fake_hermes_managed(monkeypatch, True)
+    with pytest.raises(api.core.TokenError) as refused:
+        api.self_update.start_self_update(
+            "coder", lambda *_: None, path=tmp_path / api.self_update.SELF_UPDATE_FILE,
+            steps=(lambda: pytest.fail("a managed host pulled"), _restarted),
+            homes=lambda: [tmp_path], notify=lambda _job: None)
+    assert refused.value.status == 409

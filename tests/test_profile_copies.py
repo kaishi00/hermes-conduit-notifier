@@ -250,6 +250,25 @@ def test_the_plugin_points_profiles_only_from_the_main_home(host, monkeypatch):
     plugin._point_profiles_here()
     assert calls == [(root, pathlib.Path(plugin.__file__).parent)]
     assert started == [root]  # the Bot Chat move sweep, from the main home's copy only
+    # On a managed host (CONDUIT_PUSH_MANAGED or hermes_cli.config.is_managed),
+    # profile symlinking is skipped while bot_chat_adopt still runs.
+    calls.clear()
+    started.clear()
+    monkeypatch.setenv("CONDUIT_PUSH_MANAGED", "The Farm")
+    plugin._point_profiles_here()
+    assert calls == [] and started == [root]
+    calls.clear()
+    started.clear()
+    monkeypatch.delenv("CONDUIT_PUSH_MANAGED", raising=False)
+    import types
+    cfg = types.ModuleType("hermes_cli.config")
+    cfg.is_managed = lambda: True
+    pkg = types.ModuleType("hermes_cli")
+    pkg.config = cfg
+    monkeypatch.setitem(sys.modules, "hermes_cli", pkg)
+    monkeypatch.setitem(sys.modules, "hermes_cli.config", cfg)
+    plugin._point_profiles_here()
+    assert calls == [] and started == [root]
 
 
 def test_a_swap_that_fails_at_the_end_puts_the_profiles_own_copy_back(host, monkeypatch):

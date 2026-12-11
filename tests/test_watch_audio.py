@@ -1453,3 +1453,20 @@ def test_a_relay_that_redirects_elsewhere_ends_the_bridge():
     bridge._sleep = sleep
     asyncio.run(bridge._bridge())
     assert len(calls) == 1
+
+
+def test_proxy_unavailable_ends_the_watch_audio_bridge_without_retrying():
+    bridge = _bridge()
+    calls = []
+
+    async def connect(url, credential):
+        calls.append(url)
+        raise api.core.ProxyUnavailableError("CONDUIT_PUSH_PROXY requires websockets 15")
+
+    async def sleep(delay):
+        raise AssertionError("retried after ProxyUnavailableError")
+
+    bridge.connect = connect
+    bridge._sleep = sleep
+    asyncio.run(bridge._bridge())
+    assert len(calls) == 1

@@ -157,6 +157,9 @@ def _post_json(url: str, api_key: str, body: Dict[str, Any]) -> Dict[str, Any]:
     try:
         with _provider_opener().open(request, timeout=REQUEST_TIMEOUT_S) as response:
             return json.loads(response.read().decode("utf-8"))
+    except core.ProxyUnavailableError as exc:
+        logger.warning("Gemini Live token request refused: %s", exc)
+        raise core.TokenError(503, "CONDUIT_PUSH_PROXY could not be applied on this Hermes host") from None
     except urllib.error.HTTPError as exc:
         # Google's error body names the problem (bad key, quota) without echoing the key.
         detail = ""
@@ -241,6 +244,9 @@ def mint_qwen_live_token(get_env: Optional[Callable[[str], Optional[str]]] = Non
         else:
             with _provider_opener().open(request, timeout=REQUEST_TIMEOUT_S) as response:
                 result = json.loads(response.read(64 * 1024))
+    except core.ProxyUnavailableError as exc:
+        logger.warning("Qwen Live token request refused: %s", exc)
+        raise core.TokenError(503, "CONDUIT_PUSH_PROXY could not be applied on this Hermes host") from None
     except urllib.error.HTTPError as exc:
         raise core.TokenError(502, f"Alibaba Cloud rejected the temporary token request (HTTP {exc.code})") from None
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
