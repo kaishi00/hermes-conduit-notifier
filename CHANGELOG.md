@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.258.0 (2026-12-11)
+
+### New and improved
+
+- A bot working in Conduit Studio can find the beats and hits of the Cut's music, and how far each cut is from a beat, so it can cut on the beat.
+
 ## 0.257.0 (2026-12-11)
 
 ### New and improved

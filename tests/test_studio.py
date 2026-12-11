@@ -319,6 +319,25 @@ def test_plan_operations_sounds_and_versions_go_to_the_computer(store, home):
         assert json.loads(result)["ok"] is False and not desktop.seen, args
 
 
+
+def test_rhythm_goes_to_the_computer(store, home):
+    """The music's beats and hits: the Cut's by default, or a named source's; a bad stretch is refused first."""
+    store.note_computer(PC, "Asuka", "windows")
+    seen = []
+
+    def answer(request):
+        seen.append((request["tool"], request["args"]))
+        return {"ok": True, "production": "P", "data": {"bpm": 120, "beats_s": [0.5, 1.0], "cuts": []}}
+
+    for args in ({"action": "rhythm"}, {"action": "rhythm", "source": "Song", "from_s": 4, "to_s": 12.5}):
+        assert json.loads(run_tool(store, home, args, answer=answer)[0])["ok"] is True, args
+    assert seen == [("rhythm", {}), ("rhythm", {"source": "Song", "from_s": 4, "to_s": 12.5})]
+    for args in ({"action": "rhythm", "from_s": -1}, {"action": "rhythm", "to_s": "end"},
+                 {"action": "rhythm", "source": "s" * (tool.MAX_TEXT_CHARS + 1)}):
+        result, desktop = run_tool(store, home, args, answer=answer)
+        assert json.loads(result)["ok"] is False and not desktop.seen, args
+
+
 def test_sources_and_transcripts_go_to_the_computer(store, home):
     store.note_computer(PC, "Asuka", "windows")
     seen = []

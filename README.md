@@ -4567,7 +4567,7 @@ typed or seen); requests and answers are deleted once the tool reads them.
 too, and its answer `stopped`. Capabilities `pc-control` and, from 0.205,
 `pc-asks`.
 
-## Conduit Studio: video productions on the user's computer (plugin 0.252+; sources, transcripts and the Board 0.254+; frames, plan edits and rates 0.256+; operations, sounds and plan versions 0.257+)
+## Conduit Studio: video productions on the user's computer (plugin 0.252+; sources, transcripts and the Board 0.254+; frames, plan edits and rates 0.256+; operations, sounds and plan versions 0.257+; rhythm 0.258+)
 
 Conduit Studio runs in Conduit for desktop: the user watches agents' scenes
 on its Stage and the assembled film in its Cut, and sends changes pinned to
@@ -4592,7 +4592,11 @@ operations in order (`speed`, `reverse`, `freeze`, `remap`, `flip`, `crop`,
 `base_version`, the version the plan answered with, so a change made
 against an older plan is refused), `frames` (0.256+: pictures of the Cut at
 `at_s` seconds, up to 12, at full size, or a contact sheet of `from_s`
-to `to_s` with `count` frames, up to 48), `sources`
+to `to_s` with `count` frames, up to 48), `rhythm` (0.258+: the Cut's
+music's beats and hits in Cut seconds, its tempo and how steady its pulse is,
+and each cut with the nearest beat and how far off it is, in seconds and
+frames; `source` gives another song's or clip's in its own seconds, and
+`from_s` and `to_s` narrow it), `sources`
 (0.254+: the production's footage and audio, how long each is, which
 stretches the Cut uses and which it leaves out, and whether each has a
 transcript; 0.256+: each video's frame rate, `query` and `kind` to narrow
