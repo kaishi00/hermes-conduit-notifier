@@ -674,3 +674,78 @@ def test_a_huge_integer_time_counts_as_nothing_selected(tmp_path):
 def test_published_ids_are_trimmed_like_the_reader_trims(tmp_path):
     desktop_selected.publish(tmp_path, [" a "], now=1000.0)
     assert desktop_selected.selected(tmp_path, "a", now=1000.0)
+
+
+def test_desktop_views_atexit_unregisters_on_reload(monkeypatch):
+    import atexit
+    import gc
+    import logging
+    import weakref
+
+    registered = []
+    real_register = atexit.register
+
+    def spy_register(fn, *args, **kwargs):
+        registered.append((fn, args))
+        return real_register(fn, *args, **kwargs)
+
+    monkeypatch.delitem(sys.modules, api.desktop_views._DESKTOP_VIEWS_ATEXIT, raising=False)
+    monkeypatch.setattr(atexit, "register", spy_register)
+
+    def load_isolated(pkg_name):
+        pkg = types.ModuleType(pkg_name)
+        pkg.__path__ = [str(ROOT / "dashboard" / "api")]
+        stub_core = types.ModuleType(f"{pkg_name}.core")
+        stub_core.logger = logging.getLogger("test_dv_gc")
+        stub_core.router = types.SimpleNamespace(get=lambda *a, **k: (lambda fn: fn))
+        stub_core._MintLimiter = lambda *a, **k: object()
+        stub_core.follows_chats = lambda fn: fn
+        stub_ls = types.ModuleType(f"{pkg_name}.link_status")
+        stub_pair = types.ModuleType(f"{pkg_name}.pairing")
+        sys.modules[pkg_name] = pkg
+        sys.modules[f"{pkg_name}.core"] = stub_core
+        sys.modules[f"{pkg_name}.link_status"] = stub_ls
+        sys.modules[f"{pkg_name}.pairing"] = stub_pair
+        spec = importlib.util.spec_from_file_location(f"{pkg_name}.desktop_views",
+                                                      ROOT / "dashboard" / "api" / "desktop_views.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+        return mod
+
+    def drop_pkg(pkg_name):
+        for key in [k for k in sys.modules if k == pkg_name or k.startswith(f"{pkg_name}.")]:
+            sys.modules.pop(key, None)
+
+    pkg1, pkg2 = "conduit_dv_gc_test_1", "conduit_dv_gc_test_2"
+    try:
+        mod1 = load_isolated(pkg1)
+        mod1_ref = weakref.ref(mod1)
+        store1_ref = weakref.ref(mod1._desktop_view_store)
+        assert len(registered) == 1, "one module-free atexit dispatcher per process"
+        assert registered[0][0].__globals__ == {"Exception": Exception}
+
+        # Dropping mod1 under any name lets the entire module graph be GC'd (atexit does not pin it).
+        drop_pkg(pkg1)
+        del mod1
+        gc.collect()
+        assert store1_ref() is None and mod1_ref() is None, "old desktop_views module graph must be GC'd"
+
+        # Loading a second copy reuses the single atexit registration and flushes only live stores.
+        mod2 = load_isolated(pkg2)
+        assert len(registered) == 1, "reloads must not register additional atexit callbacks"
+        flushed = []
+        mod2._desktop_view_store.flush = lambda: flushed.append("mod2")
+        holder = sys.modules[api.desktop_views._DESKTOP_VIEWS_ATEXIT]
+        assert f"{pkg1}.desktop_views" not in holder.refs
+        assert holder.refs[f"{pkg2}.desktop_views"] is mod2._desktop_view_store
+        holder.dispatcher(holder.lock, holder.refs)
+        assert flushed == ["mod2"]
+        mod2._unregister_desktop_views_atexit()
+        assert f"{pkg2}.desktop_views" not in holder.refs
+    finally:
+        drop_pkg(pkg1)
+        drop_pkg(pkg2)
+        holder = sys.modules.get(api.desktop_views._DESKTOP_VIEWS_ATEXIT)
+        if holder is not None and hasattr(holder, "dispatcher"):
+            atexit.unregister(holder.dispatcher)

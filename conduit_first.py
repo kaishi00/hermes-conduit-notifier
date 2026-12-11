@@ -47,8 +47,9 @@ _cache_lock = threading.Lock()
 _cache: dict[str, tuple[float, str | None]] = {}
 
 
-def _shared() -> list[str]:
-    """What the phone shares with this profile now, each with its tool."""
+def _shared() -> tuple[list[str], bool]:
+    """What the phone shares with this profile now, each with its tool, and
+    whether any store check raised."""
     from . import health_tool, location_tool, phone_tool
 
     checks: tuple[tuple[Callable[[], bool], str], ...] = (
@@ -60,14 +61,16 @@ def _shared() -> list[str]:
         (phone_tool.photos_available, "their photos (conduit_photos)"),
     )
     shared = []
+    had_error = False
     for available, what in checks:
         # One store that can't be read leaves out only its own kind.
         try:
             if available():
                 shared.append(what)
         except Exception:  # noqa: BLE001
+            had_error = True
             logger.warning("Conduit could not check whether %s is shared", what, exc_info=True)
-    return shared
+    return shared, had_error
 
 
 def _join(items: list[str]) -> str:
@@ -87,17 +90,18 @@ def note(clock: Callable[[], float] = time.monotonic) -> str | None:
             cached = _cache.get(home)
             if cached is not None and clock() - cached[0] < CACHE_S:
                 return cached[1]
-        shared = _shared()
+        shared, had_error = _shared()
         text = (f"[Conduit: the user's iPhone shares {_join(shared)} with you. For these, use the Conduit tool "
                 "first, before other tools, skills or command-line tools for the same data (such as gog): it's "
                 "on this host and fastest. Use another only if the user asks for it or the Conduit tool doesn't "
                 "have what's needed.]") if shared else None
-        with _cache_lock:
-            # Two turns that missed together both look; either answer is current.
-            _cache.pop(home, None)
-            _cache[home] = (clock(), text)
-            while len(_cache) > MAX_HOMES:
-                _cache.pop(next(iter(_cache)))
+        if not had_error:
+            with _cache_lock:
+                # Two turns that missed together both look; either answer is current.
+                _cache.pop(home, None)
+                _cache[home] = (clock(), text)
+                while len(_cache) > MAX_HOMES:
+                    _cache.pop(next(iter(_cache)))
         return text
     except Exception:  # noqa: BLE001
         logger.warning("Conduit could not check what the phone shares for this turn", exc_info=True)

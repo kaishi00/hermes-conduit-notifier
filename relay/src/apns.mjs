@@ -22,16 +22,21 @@ const SEND_TIMEOUT_MS = 10_000;
 const PING_INTERVAL_MS = 60_000;
 const PING_TIMEOUT_MS = 10_000;
 const IDLE_CLOSE_MS = 15 * 60_000;
+// APNs provider JWTs are valid for up to 60 minutes; rotate at 50 using
+// monotonic time so backward NTP jumps cannot leave an expired token cached.
+const TOKEN_MAX_AGE_NS = 50n * 60n * 1_000_000_000n;
 
 export class ApnsClient {
-  constructor({ keyPath, keyId, teamId, topic, origin, sendTimeoutMs = SEND_TIMEOUT_MS, pingIntervalMs = PING_INTERVAL_MS, pingTimeoutMs = PING_TIMEOUT_MS, idleCloseMs = IDLE_CLOSE_MS }) {
+  constructor({ keyPath, keyId, teamId, topic, origin, sendTimeoutMs = SEND_TIMEOUT_MS, pingIntervalMs = PING_INTERVAL_MS, pingTimeoutMs = PING_TIMEOUT_MS, idleCloseMs = IDLE_CLOSE_MS, monoNow = () => process.hrtime.bigint(), wallNow = Date.now }) {
     this.keyId = keyId;
     this.teamId = teamId;
     this.topic = topic;
     this.origin = origin || DEFAULT_APNS_ORIGIN;
     this.privateKey = createPrivateKey(readFileSync(keyPath));
     this.cachedToken = null;
-    this.tokenCreatedAt = 0;
+    this.tokenCreatedAtNs = 0n;
+    this.monoNow = monoNow;
+    this.wallNow = wallNow;
     this.sendTimeoutMs = sendTimeoutMs;
     this.pingIntervalMs = pingIntervalMs;
     this.pingTimeoutMs = pingTimeoutMs;
@@ -42,17 +47,27 @@ export class ApnsClient {
   }
 
   async send(deviceToken, notification) {
+    const token = this.authorizationToken();
+    const result = await this.sendOnce(deviceToken, notification, token);
+    if (result.status === 403 && result.reason === 'ExpiredProviderToken') {
+      if (this.cachedToken === token) this.cachedToken = null;
+      return await this.sendOnce(deviceToken, notification, this.authorizationToken());
+    }
+    return result;
+  }
+
+  async sendOnce(deviceToken, notification, token) {
     const reused = Boolean(this.session && !this.session.closed && !this.session.destroyed);
     const session = this.currentSession();
     try {
-      return await this.sendOn(session, deviceToken, notification);
+      return await this.sendOn(session, deviceToken, notification, token);
     } catch (error) {
       // A kept session can be gone by the time a push uses it (APNs closed
       // it, or it broke between pings). When it failed before APNs answered
       // and before the send timed out, send once more on a fresh one rather
       // than failing the push. A fresh session's failure is the answer.
       if (!reused || error?.apnsTimedOut || error?.apnsAnswered) throw error;
-      return await this.sendOn(this.currentSession(), deviceToken, notification);
+      return await this.sendOn(this.currentSession(), deviceToken, notification, token);
     }
   }
 
@@ -129,7 +144,7 @@ export class ApnsClient {
     if (session && !session.destroyed) session.close();
   }
 
-  sendOn(session, deviceToken, notification) {
+  sendOn(session, deviceToken, notification, token = this.authorizationToken()) {
     return new Promise((resolve, reject) => {
       // A failing APNs connection can surface through BOTH the request stream
       // and the session, and a late session error can arrive after the
@@ -187,7 +202,7 @@ export class ApnsClient {
         request = session.request({
           ':method': 'POST',
           ':path': `/3/device/${deviceToken}`,
-          authorization: `bearer ${this.authorizationToken()}`,
+          authorization: `bearer ${token}`,
           // A call (#449) rings through PushKit: its own push type, the
           // app's `.voip` topic and an expiration.
           'apns-topic': notification.topic || this.topic,
@@ -234,8 +249,9 @@ export class ApnsClient {
   }
 
   authorizationToken() {
-    const now = Math.floor(Date.now() / 1000);
-    if (this.cachedToken && now - this.tokenCreatedAt < 50 * 60) return this.cachedToken;
+    const monoNow = this.monoNow();
+    if (this.cachedToken && monoNow - this.tokenCreatedAtNs < TOKEN_MAX_AGE_NS) return this.cachedToken;
+    const now = Math.floor(this.wallNow() / 1000);
     const header = base64url(JSON.stringify({ alg: 'ES256', kid: this.keyId }));
     const claims = base64url(JSON.stringify({ iss: this.teamId, iat: now }));
     const signingInput = `${header}.${claims}`;
@@ -244,7 +260,7 @@ export class ApnsClient {
     signer.end();
     const signature = signer.sign({ key: this.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
     this.cachedToken = `${signingInput}.${signature}`;
-    this.tokenCreatedAt = now;
+    this.tokenCreatedAtNs = monoNow;
     return this.cachedToken;
   }
 }

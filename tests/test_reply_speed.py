@@ -120,6 +120,7 @@ def test_a_subagents_or_forks_calls_are_not_the_chats(home, monkeypatch):
 
 def test_the_oldest_turns_go_first(home, monkeypatch):
     monkeypatch.setattr(speeds, "MAX_TURNS", 3)
+    monkeypatch.setattr(speeds, "PRUNE_EVERY", 1)
     store = speeds.ReplySpeedStore(home)
     for n in range(5):
         store.add_call("s", f"t{n}", 10.0 * n, 10.0 * n + 2, None, {"output_tokens": 10})
@@ -173,6 +174,7 @@ def test_the_trim_has_an_index_on_the_turns_end(home):
 
 def test_the_turns_that_ended_longest_ago_go_first(home, monkeypatch):
     monkeypatch.setattr(speeds, "MAX_TURNS", 2)
+    monkeypatch.setattr(speeds, "PRUNE_EVERY", 1)
     store = speeds.ReplySpeedStore(home)
     store.add_call("s", "long", 0.0, 2.0, None, {"output_tokens": 10})
     store.add_call("s", "a", 10.0, 12.0, None, {"output_tokens": 10})
@@ -205,3 +207,63 @@ def test_refusals(db):
 
 def test_the_capability_is_listed():
     assert "reply-speeds" in api.capabilities.ROUTE_CAPABILITIES
+
+
+def test_reply_speed_uses_journal_schema_cache_and_periodic_prune(home, monkeypatch):
+    monkeypatch.setattr(speeds, "_schema_ready", {})
+    monkeypatch.setattr(speeds, "_write_counts", {})
+    monkeypatch.setattr(speeds, "MAX_TURNS", 2)
+    monkeypatch.setattr(speeds, "PRUNE_EVERY", 4)
+    journal_calls = []
+    real_apply = speeds.sqlite_journal.apply
+
+    def spy_apply(conn, path, **kwargs):
+        journal_calls.append(path)
+        return real_apply(conn, path, **kwargs)
+
+    monkeypatch.setattr(speeds.sqlite_journal, "apply", spy_apply)
+    store = speeds.ReplySpeedStore(home)
+    # Write 1 prunes (count % PRUNE_EVERY == 1, bounding short-lived CLI runs);
+    # writes 2, 3, 4 skip pruning even once rows exceed MAX_TURNS.
+    for n in range(4):
+        assert store.add_call("s", f"t{n}", 10.0 * n, 10.0 * n + 2, None, {"output_tokens": 10})
+    assert len(store.turns(["s"])) == 4, "writes 2..4 should not prune on every call"
+    assert len(journal_calls) == 4
+
+    # 5th write hits count % PRUNE_EVERY == 1 again and prunes down to MAX_TURNS.
+    assert store.add_call("s", "t4", 40.0, 42.0, None, {"output_tokens": 10})
+    assert [t["started_at"] for t in store.turns(["s"])] == [30.0, 40.0]
+
+    # Schema init is cached per (realpath, st_dev, st_ino) + schema_version and uses isolation_level=None + BEGIN IMMEDIATE.
+    seen_sql = []
+    real_connect = sqlite3.connect
+
+    class SpyConn:
+        def __init__(self, real):
+            self._real = real
+
+        def execute(self, sql, *args):
+            seen_sql.append(sql)
+            return self._real.execute(sql, *args)
+
+        def close(self):
+            return self._real.close()
+
+    connect_kwargs = []
+
+    def spy_connect(*args, **kwargs):
+        connect_kwargs.append(kwargs)
+        return SpyConn(real_connect(*args, **kwargs))
+
+    monkeypatch.setattr(speeds.sqlite3, "connect", spy_connect)
+    assert store.add_call("s", "t5", 50.0, 52.0, None, {"output_tokens": 10})
+    assert connect_kwargs[-1].get("isolation_level") is None
+    assert "BEGIN IMMEDIATE" in seen_sql
+    assert not any("CREATE TABLE" in sql for sql in seen_sql), "cached schema must not re-run DDL"
+
+    # Dropping the table in place bumps PRAGMA schema_version and re-initializes cleanly.
+    monkeypatch.setattr(speeds.sqlite3, "connect", real_connect)
+    with real_connect(store.path) as con:
+        con.execute("DROP TABLE turns")
+    assert store.add_call("s", "t6", 60.0, 62.0, None, {"output_tokens": 10})
+    assert [t["started_at"] for t in store.turns(["s"])] == [60.0]

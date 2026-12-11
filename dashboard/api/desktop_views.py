@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import weakref
 import contextlib
 from pathlib import Path
@@ -631,11 +632,55 @@ class _DesktopViewHook:
         return views
 
 
+_DESKTOP_VIEWS_ATEXIT = "conduit_push_desktop_views_atexit"
+
+
+def _desktop_views_atexit_holder() -> Any:
+    """Process-wide holder with one module-free atexit dispatcher holding only
+    weak references to live stores, so reloads never accumulate callbacks or
+    pin old module graphs."""
+    def _dispatch(lock: Any, refs: Any) -> None:
+        with lock:
+            entries = [*refs.values()]
+            refs.clear()
+        for target in entries:
+            try:
+                target.flush()
+            except Exception:
+                pass
+
+    fresh = types.ModuleType(_DESKTOP_VIEWS_ATEXIT)
+    fresh.lock = threading.Lock()
+    fresh.refs = weakref.WeakValueDictionary()
+    fresh.dispatcher = types.FunctionType(_dispatch.__code__, {"Exception": Exception}, "_dispatch")
+    holder = sys.modules.setdefault(_DESKTOP_VIEWS_ATEXIT, fresh)
+    if holder is fresh:
+        atexit.register(holder.dispatcher, holder.lock, holder.refs)
+    return holder
+
+
+def _register_desktop_views_atexit(store: _DesktopViewStore) -> Any:
+    """Register ``store`` for exit flush without pinning it or this module."""
+    holder = _desktop_views_atexit_holder()
+    with holder.lock:
+        holder.refs[__name__] = store
+    return holder.dispatcher
+
+
+def _unregister_desktop_views_atexit() -> None:
+    """Remove this load's store from the process exit flush registry."""
+    holder = sys.modules.get(_DESKTOP_VIEWS_ATEXIT)
+    if holder is None or getattr(holder, "refs", None) is None:
+        return
+    with holder.lock:
+        holder.refs.pop(__name__, None)
+
+
 _desktop_view_store = _DesktopViewStore()
 _desktop_view_hook = _DesktopViewHook(_desktop_view_store)
 # Conduit reads every 15 s per profile while its chat list is on screen.
 _desktop_views_limiter = core._MintLimiter(60, 60.0, message="Too many Desktop view reads; try again shortly")
-atexit.register(_desktop_view_store.flush)
+_desktop_views_atexit_cb = _register_desktop_views_atexit(_desktop_view_store)
 if "hermes_cli.web_server" in sys.modules:
     # Loaded by the dashboard (not a test or the CLI): start watching for the
     # gateway module now rather than at Conduit's first read.
