@@ -37,7 +37,6 @@ turn of its own as the user gets there or leaves, which pushes too.
 from __future__ import annotations
 
 import functools
-import hashlib
 import json
 import logging
 import os
@@ -180,17 +179,8 @@ _memory_task = False
 
 
 def build_stamp() -> str:
-    """The plugin's code as installed on disk now. Every process hosting
-    chats loads it once, so after an install the ones started before it run
-    the old code until restarted."""
-    digest = hashlib.sha256()
-    for path in sorted(Path(__file__).parent.glob("*.py")):
-        try:
-            info = path.stat()
-        except OSError:
-            continue
-        digest.update(f"{path.name}:{info.st_mtime_ns}:{info.st_size};".encode())
-    return digest.hexdigest()[:12]
+    """The plugin's code as installed on disk now (stamps.build)."""
+    return stamps.build()
 
 
 _build = build_stamp()

@@ -31,7 +31,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import HTTPException, Request, Response
 
-from . import core, hermes_calls, watch_local_live
+from . import core, hermes_calls, notifications, watch_local_live
 
 router = core.router
 
@@ -138,6 +138,24 @@ def _open_questions(home: Any) -> list:
 REPLIES_MAX = 50
 
 
+def _muted_chats(home: Any, session_ids: list) -> set:
+    """Which of ``session_ids`` the user muted in Conduit (chat_mute.py), a
+    chat it continues through compaction included: the turn-end hooks skip a
+    muted chat's push, and the quiet decision doesn't say so, so the feed
+    leaves it out as the push and Conduit for desktop do. None when the mutes
+    can't be read, as a push goes out then."""
+    if not session_ids:
+        return set()
+    try:
+        store = notifications._chat_mute().ChatMuteStore(home)
+        if not store.chats():
+            return set()
+        chains = notifications._same_chats([[session_id] for session_id in session_ids])
+        return {session_id for session_id, chain in zip(session_ids, chains) if store.muted(chain)}
+    except Exception:  # noqa: BLE001 — can't tell, so the reply feeds
+        return set()
+
+
 def _recent_replies(home: Any, after: Optional[float]) -> list:
     """The profile's recent finished replies that were not kept quiet
     (quiet_turns.QuietTurnStore.since), oldest first: each reply's chat,
@@ -152,7 +170,9 @@ def _recent_replies(home: Any, after: Optional[float]) -> list:
         entries = module.QuietTurnStore(home).since(after)
     except Exception:  # noqa: BLE001 — the waits still list, with no replies
         return []
-    entries = [entry for entry in entries if not entry["quiet"]][-REPLIES_MAX:]
+    entries = [entry for entry in entries if not entry["quiet"]]
+    muted = _muted_chats(home, [entry["id"] for entry in entries])
+    entries = [entry for entry in entries if entry["id"] not in muted][-REPLIES_MAX:]
     try:
         titles = core._plugin_package_module("session_titles").title
     except Exception:  # noqa: BLE001 — rows without a title still list

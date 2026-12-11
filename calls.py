@@ -30,19 +30,17 @@ dashboard's outcome route), and the next turn of its chat tells Hermes so
 from __future__ import annotations
 
 import contextvars
-import hashlib
 import logging
 import os
 import socket
 import threading
 import time
 import uuid
-from pathlib import Path
 from typing import Any, Callable
 
 from hermes_constants import get_hermes_home
 
-from . import chat_on_screen, client, location_profiles, reply_sources, session_titles, turn_surface
+from . import chat_on_screen, client, location_profiles, reply_sources, session_titles, stamps, turn_surface
 # Bound at import, so a test that stands in for client still leaves the exit
 # order on the real one.
 from .client import run_before_exit_drain, stop_running_before_exit_drain
@@ -54,18 +52,10 @@ logger = logging.getLogger("hermes.plugins.conduit_push")
 
 
 def _build_stamp() -> str:
-    """The plugin's code as installed on disk now, stamped as Pulse stamps it
-    (pulse.build_stamp): every process hosting chats loads the plugin once, so
-    after an install the ones started before it run the old code until
-    restarted."""
-    digest = hashlib.sha256()
-    for path in sorted(Path(__file__).parent.glob("*.py")):
-        try:
-            info = path.stat()
-        except OSError:
-            continue
-        digest.update(f"{path.name}:{info.st_mtime_ns}:{info.st_size};".encode())
-    return digest.hexdigest()[:12]
+    """The plugin's code as installed on disk now (stamps.build), as Pulse
+    stamps it: after an install, a process started before it runs the old
+    calls code until restarted."""
+    return stamps.build()
 
 
 _BUILD = _build_stamp()

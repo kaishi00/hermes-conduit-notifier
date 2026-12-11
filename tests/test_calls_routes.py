@@ -444,6 +444,9 @@ def test_the_waiting_list_feeds_finished_replies_to_a_cursor_poll(paired):
     quiet.note("s-1", False, place="Release prep")
     again = http.get(f"{BASE}/waiting", params={"after": reply["at"]}).json()["replies"]
     assert len(again) == 1 and again[0]["id"] != reply["id"] and again[0]["at"] >= reply["at"]
+    # A chat muted in Conduit feeds nothing, as its push sends nothing.
+    api.notifications._chat_mute().ChatMuteStore(paired).set_mute(["s-1"], None)
+    assert http.get(f"{BASE}/waiting", params={"after": 0}).json()["replies"] == []
 
 
 def test_a_card_drawn_from_a_row_answers_its_questions_one_at_a_time(paired):
