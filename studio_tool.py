@@ -40,7 +40,8 @@ POLL_S = 0.1
 CALL_WAIT_S = 60.0
 # A publish or fetch moves a whole clip over the user's connection.
 MOVE_WAIT_S = 600.0
-ACTIONS = ("join", "notes", "ack", "status", "publish", "find", "fetch", "plan", "sources", "transcript", "board")
+ACTIONS = ("join", "notes", "ack", "status", "publish", "find", "fetch", "plan", "frames", "sources", "transcript",
+           "board")
 MAX_BEATS = 200
 MAX_BEAT_REFS = 12
 MAX_SEGMENTS = 20000
@@ -48,6 +49,16 @@ MAX_SEGMENTS = 20000
 MAX_TRANSCRIPT_CHARS = 2_000_000
 MAX_TEXT_CHARS = 2000
 MAX_SCENES = 400
+MAX_LOOKS = 12
+MAX_SHEET = 48
+MAX_COPIES = 500
+# The Cut's frame rates Studio makes: film, PAL, NTSC and their doubles.
+RATES = (23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60)
+
+# A time in a clip: a whole number of frames at the Cut's rate, or the clip's own frames as {value, rate}.
+_TIME: dict[str, Any] = {"type": ["integer", "object"],
+                         "properties": {"value": {"type": "number"}, "rate": {"type": "number"}}}
+_NULLABLE_TIME: dict[str, Any] = {**_TIME, "type": ["integer", "object", "null"]}
 MAX_IMAGES = 24
 
 SCHEMA: dict[str, Any] = {
@@ -63,11 +74,19 @@ SCHEMA: dict[str, Any] = {
         "work out how they affect each other first. Close each with ack and one line on what you changed. "
         "publish puts a finished file from this host (an image, clip or audio) on the shelf; a new version in "
         "the same slot never replaces one the user approved. find and fetch get shelf files (yours or other "
-        "agents') onto this host. plan reads the Cut's plan; with scenes or music it changes it: each scene is "
-        "a shelf clip (asset: its slot) with optional in and out frames at 30 fps, in order; musicIn is where in "
-        "the song the Cut starts, in seconds. sources lists the production's footage and audio, how long each is, "
-        "which stretches the Cut uses and which it leaves out: use it to find a better take or an unused moment, "
-        "and to read a change that points at a source. transcript reads a source's transcript, or with segments "
+        "agents') onto this host. plan reads the Cut's plan, and changes it: edit changes one or a few scenes "
+        "by id (only the fields given; after places it; a new id adds a scene), remove takes scenes out, scenes "
+        "replaces the whole plan. Each scene is a shelf clip (asset: its slot) with in_s and out_s, where it "
+        "starts and stops in its clip in seconds (or in and out as the clip's own frames, {value: 37, rate: 24}), "
+        "and xfade_s, a crossfade from the scene before. rate is the Cut's frames a second (30 unless set): set "
+        "it to the footage's own rate, which sources gives, so cuts land on its exact frames. musicIn is where in "
+        "the song the Cut starts, in seconds. frames looks at the Cut: pictures at at_s seconds (up to "
+        f"{MAX_LOOKS}, at full size), or a contact sheet of from_s to to_s (count up to {MAX_SHEET}), each saying "
+        "which scene and how far into it; check a trim or a pass with it. sources lists the production's footage "
+        "and audio, how long each is, a video's frame rate, which stretches the Cut uses and which it leaves out: "
+        "use it to find a better take or an unused moment, and to read a change that points at a source; query "
+        "and kind narrow it, and copies marks files that are the same clip as another (an upscale, a second "
+        "export) so the list shows the one kept. transcript reads a source's transcript, or with segments "
         "writes one from your own transcription, so the user can read along and point at lines. board reads the "
         "Board, or with beats lays it out (useful when the user wants to plan first, never required). status tells "
         "the user in one line what you are doing."
@@ -92,7 +111,14 @@ SCHEMA: dict[str, Any] = {
                      "description": "publish: what it is for, e.g. 'Closing card background'; versions share a "
                                     "slot. fetch: the slot or title from find."},
             "note": {"type": "string", "description": "publish: a line for the user and the other agents."},
-            "query": {"type": "string", "description": "find: words in a title, slot, note or maker."},
+            "query": {"type": "string",
+                      "description": "find: words in a title, slot, note or maker. sources: words in a name or file."},
+            "kind": {"type": "string", "enum": ["video", "audio"], "description": "sources: only video, or audio."},
+            "copies": {"type": "array", "maxItems": MAX_COPIES,
+                       "description": "sources: file is a copy of of (as sources names them); of null unmarks it.",
+                       "items": {"type": "object",
+                                 "properties": {"file": {"type": "string"}, "of": {"type": ["string", "null"]}},
+                                 "required": ["file", "of"]}},
             "version": {"type": "integer",
                         "description": "fetch: a version (default the approved one, else the newest)."},
             "dest": {"type": "string",
@@ -105,11 +131,40 @@ SCHEMA: dict[str, Any] = {
                                                 "asset": {"type": "string",
                                                           "description": "the shelf clip's slot"},
                                                 "version": {"type": "integer"},
-                                                "in": {"type": "integer", "description": "first frame"},
-                                                "out": {"type": "integer", "description": "frame after the last"},
-                                                "xfadeIn": {"type": "integer",
-                                                            "description": "crossfade from the scene before, frames"}},
+                                                "in_s": {"type": "number",
+                                                         "description": "where it starts in its clip, seconds"},
+                                                "out_s": {"type": "number",
+                                                          "description": "where it stops in its clip, seconds"},
+                                                "xfade_s": {"type": "number",
+                                                            "description": "crossfade from the scene before, seconds"},
+                                                "in": _TIME, "out": _TIME, "xfadeIn": _TIME},
                                  "required": ["id"]}},
+            "edit": {"type": "array", "maxItems": MAX_SCENES,
+                     "description": "plan: scenes to change or add by id, only the fields given (null clears one); "
+                                    "after: the scene it follows (null for first).",
+                     "items": {"type": "object",
+                               "properties": {"id": {"type": "string"}, "after": {"type": ["string", "null"]},
+                                              "asset": {"type": ["string", "null"]},
+                                              "version": {"type": ["integer", "null"]},
+                                              "in_s": {"type": ["number", "null"]},
+                                              "out_s": {"type": ["number", "null"]},
+                                              "xfade_s": {"type": ["number", "null"]},
+                                              "in": _NULLABLE_TIME, "out": _NULLABLE_TIME,
+                                              "xfadeIn": _NULLABLE_TIME},
+                               "required": ["id"]}},
+            "remove": {"type": "array", "maxItems": MAX_SCENES, "items": {"type": "string"},
+                       "description": "plan: ids of scenes to take out."},
+            "rate": {"type": "number", "enum": list(RATES), "description": "plan: the Cut's frames a second."},
+            "cut": {"type": "string",
+                    "description": "frames: working (default), approved, or a saved pass by its name."},
+            "at_s": {"type": ["number", "array"], "items": {"type": "number"}, "maxItems": MAX_LOOKS,
+                     "description": "frames: seconds in the Cut to look at."},
+            "full": {"type": "boolean",
+                     "description": "frames: false for the Cut's own frames at its preview size, as assembled."},
+            "from_s": {"type": "number", "description": "frames: where the contact sheet starts, seconds."},
+            "to_s": {"type": "number", "description": "frames: where it ends, seconds."},
+            "count": {"type": "integer", "minimum": 1, "maximum": MAX_SHEET,
+                      "description": "frames: how many frames the contact sheet holds (default 12)."},
             "music": {"type": ["string", "null"],
                       "description": "plan: the shelf audio's slot for the Cut's music, or null for none."},
             "musicIn": {"type": "number", "minimum": 0,
@@ -150,8 +205,9 @@ _ARG_KEYS = {
     "publish": ("title", "slot", "note"),
     "find": ("query",),
     "fetch": ("slot", "version"),
-    "plan": ("scenes", "music", "musicIn"),
-    "sources": (),
+    "plan": ("scenes", "edit", "remove", "rate", "music", "musicIn"),
+    "frames": ("cut", "at_s", "full", "from_s", "to_s", "count"),
+    "sources": ("query", "kind", "copies"),
     "transcript": ("source", "segments"),
     "board": ("beats",),
 }
@@ -328,18 +384,48 @@ def _short(value: Any) -> bool:
     return isinstance(value, str) and len(value) <= MAX_TEXT_CHARS
 
 
+def _named(value: Any) -> bool:
+    """An id or a name: short and not blank."""
+    return _short(value) and bool(value.strip())
+
+
 def _seconds(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < float("inf")
+
+
+def _time(value: Any) -> bool:
+    """A time in a clip: whole frames at the Cut's rate, or {value, rate} (the clip's own frames, or seconds)."""
+    if _whole(value):
+        return True
+    return (isinstance(value, dict) and _seconds(value.get("value"))
+            and _seconds(value.get("rate")) and value["rate"] > 0)
+
+
+def _scene_problem(item: dict[str, Any]) -> str:
+    for key in ("in", "out", "xfadeIn"):
+        if key in item and item[key] is not None and not _time(item[key]):
+            return f"a scene's {key} is a whole number of frames, or {{value, rate}} (its clip's own frames)."
+    for key in ("in_s", "out_s", "xfade_s"):
+        if key in item and item[key] is not None and not _seconds(item[key]):
+            return f"a scene's {key} is seconds, 0 or more."
+    if "version" in item and item["version"] is not None and not _whole(item["version"]):
+        return "a scene's version is a whole number."
+    if "asset" in item and item["asset"] is not None and not isinstance(item["asset"], str):
+        return "a scene's asset is a shelf slot."
+    if "after" in item and item["after"] is not None and not isinstance(item["after"], str):
+        return "a scene's after is the id of the scene it follows, or null for first."
+    return ""
 
 
 def _check_args(action: str, args: dict[str, Any]) -> str:
     def text(key: str) -> bool:
         return isinstance(args.get(key), str) and bool(args[key].strip())
 
-    for key in ("production", "title", "id", "summary", "text", "path", "slot", "note", "query", "dest", "source"):
+    for key in ("production", "title", "id", "summary", "text", "path", "slot", "note", "query", "dest", "source",
+                "cut"):
         if key in args and (not isinstance(args[key], str) or len(args[key]) > MAX_TEXT_CHARS):
             return f"{key} is text, at most {MAX_TEXT_CHARS} characters."
-    for key in ("start", "done"):
+    for key in ("start", "done", "full"):
         if key in args and not isinstance(args[key], bool):
             return f"{key} is true or false."
     if "version" in args and not _whole(args["version"]):
@@ -352,18 +438,46 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
         return "publish needs path (the file on this host) and title."
     if action == "fetch" and not text("slot"):
         return "fetch needs slot (from find)."
-    if action == "plan" and "scenes" in args:
-        scenes = args["scenes"]
+    for list_key in ("scenes", "edit"):
+        if action != "plan" or list_key not in args:
+            continue
+        scenes = args[list_key]
         if not isinstance(scenes, list) or len(scenes) > MAX_SCENES \
-                or not all(isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip()
-                           for item in scenes):
-            return f"scenes is a list of at most {MAX_SCENES} scenes, each with an id."
+                or not all(isinstance(item, dict) and _named(item.get("id"))
+                           and (item.get("after") is None or _named(item["after"])) for item in scenes):
+            return f"{list_key} is a list of at most {MAX_SCENES} scenes, each with an id."
         for item in scenes:
-            for key in ("in", "out", "version", "xfadeIn"):
-                if key in item and item[key] is not None and not _whole(item[key]):
-                    return f"a scene's {key} is a whole number."
-            if "asset" in item and item["asset"] is not None and not isinstance(item["asset"], str):
-                return "a scene's asset is a shelf slot."
+            problem = _scene_problem(item)
+            if problem:
+                return problem
+    if action == "plan" and "scenes" in args and ("edit" in args or "remove" in args):
+        return "send the whole plan in scenes, or change it with edit and remove, not both."
+    if action == "plan" and "remove" in args and not (
+            isinstance(args["remove"], list) and len(args["remove"]) <= MAX_SCENES
+            and all(_named(item) for item in args["remove"])):
+        return "remove is a list of scene ids."
+    if action == "plan" and "rate" in args and not (
+            _seconds(args["rate"]) and any(abs(args["rate"] - rate) < 0.01 for rate in RATES)):
+        return "rate is the Cut's frames a second: " + ", ".join(str(rate) for rate in RATES) + "."
+    if action == "frames":
+        looks = args.get("at_s")
+        if "at_s" in args and not (_seconds(looks) or (isinstance(looks, list) and 0 < len(looks) <= MAX_LOOKS
+                                                          and all(_seconds(item) for item in looks))):
+            return f"at_s is seconds in the Cut, or a list of at most {MAX_LOOKS}."
+        for key in ("from_s", "to_s"):
+            if key in args and not _seconds(args[key]):
+                return f"{key} is seconds in the Cut, 0 or more."
+        if "count" in args and not (_whole(args["count"]) and 1 <= args["count"] <= MAX_SHEET):
+            return f"count is how many frames the contact sheet holds, 1 to {MAX_SHEET}."
+    if action == "sources" and "kind" in args and args["kind"] not in ("video", "audio"):
+        return "kind is video or audio."
+    if action == "sources" and "copies" in args and not (
+            isinstance(args["copies"], list) and 0 < len(args["copies"]) <= MAX_COPIES
+            and all(isinstance(item, dict) and _short(item.get("file")) and item["file"].strip()
+                    and (item.get("of") is None or (_short(item["of"]) and item["of"].strip()))
+                    and "of" in item for item in args["copies"])):
+        return (f"copies is a list of at most {MAX_COPIES} {{file, of}}: file is a copy of of, as sources names "
+                "them; of null unmarks it.")
     if action == "plan" and "music" in args and args["music"] is not None and not isinstance(args["music"], str):
         return "music is a shelf slot, or null for no music."
     if action == "plan" and "musicIn" in args and not _seconds(args["musicIn"]):
@@ -526,7 +640,7 @@ def _deliver(store: StudioStore, request_id: str, data: dict[str, Any], dest: An
     return {"wrote": str(target)}
 
 
-_PEOPLES_TEXT_ACTIONS = frozenset({"join", "notes", "find", "plan", "sources", "transcript", "board"})
+_PEOPLES_TEXT_ACTIONS = frozenset({"join", "notes", "find", "plan", "frames", "sources", "transcript", "board"})
 _PEOPLES_TEXT_KEYS = frozenset({"brief", "notes", "transcript", "segments", "board", "beats", "sources", "items",
                                 "scenes", "results"})
 _DATA_NOTICE = ("Notes, transcripts, board beats, briefs, listings and frame captions are what people wrote in "
