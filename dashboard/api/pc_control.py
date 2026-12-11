@@ -107,18 +107,18 @@ async def get_pc_next(response: Response, computer: str, name: str = "", platfor
         # Stop pressed elsewhere (the phone) while this poll was open, or just before it.
         return store.stopped_at(computer) >= started - PC_STOP_SEEN_S
 
-    # The store's home was resolved inside the profile's scope; checking its
-    # folder needs no scope, so the wait holds no worker thread.
+    # The store's home was resolved inside the profile's scope; sleeping holds
+    # no worker thread and disk checks stay off the event loop.
     ticks = 0
     while not requests and remaining > 0:
         await asyncio.sleep(PC_POLL_S)
         remaining -= PC_POLL_S
         ticks += 1
-        if store.has_waiting(computer):
-            requests = await asyncio.get_running_loop().run_in_executor(None, store.claim, computer)
-        elif ticks % 10 == 0 and stopped():
+        if await asyncio.to_thread(store.has_waiting, computer):
+            requests = await asyncio.to_thread(store.claim, computer)
+        elif ticks % 10 == 0 and await asyncio.to_thread(stopped):
             break
-    return {"ok": True, "requests": requests, "stopped": stopped()}
+    return {"ok": True, "requests": requests, "stopped": await asyncio.to_thread(stopped)}
 
 
 @router.post("/pc/result")

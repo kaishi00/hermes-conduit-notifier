@@ -234,6 +234,8 @@ def test_sources_and_transcripts_go_to_the_computer(store, home):
                  {"action": "board", "beats": [{"id": "a", "title": "A", "refs": ["r" * (tool.MAX_TEXT_CHARS + 1)]}]},
                  {"action": "transcript", "source": "a", "segments": [{"start": 5, "end": 2, "text": "x"}]},
                  {"action": "transcript", "source": "a",
+                  "segments": [{"start": 0, "end": 1, "text": "x", "speaker": "s" * (tool.MAX_TEXT_CHARS + 1)}]},
+                 {"action": "transcript", "source": "a",
                   "segments": [{"start": i, "end": i + 1, "text": ""} for i in range(tool.MAX_SEGMENTS + 1)]}):
         # refused before anything is queued: a computer that would answer yes never sees the call
         result, desktop = run_tool(store, home, args, answer=answer)
@@ -425,3 +427,131 @@ def test_turning_studio_off_on_the_computer(client):
 
 def test_a_bad_computer_id_is_a_400(client):
     assert client.get(f"{BASE}/studio/next", params={"computer": "../x", "wait": 0}).status_code == 400
+
+
+def test_has_waiting_is_read_only_and_locked_writes_sweep_with_store_clock(home):
+    now = [time.time()]
+    store = store_mod.StudioStore(home, clock=lambda: now[0])
+    stale = store.add_request(PC, "nahida", "", SESSION, "", "notes", {})
+    orphan = store.blob_path("orphan-1234", "down")
+    orphan.write_bytes(b"half a clip")
+    now[0] += store_mod.STALE_S + 5
+    # Pure read-only check: skips stale requests without deleting requests or blobs.
+    assert store.has_waiting(PC) is False
+    assert (store.root / "requests" / f"{stale['id']}.json").exists()
+    assert orphan.exists()
+    # add_request sweeps stale requests and orphan blobs under the queue lock using self.clock().
+    fresh = store.add_request(PC, "nahida", "", SESSION, "", "notes", {})
+    assert not (store.root / "requests" / f"{stale['id']}.json").exists()
+    assert not orphan.exists()
+    assert (store.root / "requests" / f"{fresh['id']}.json").exists()
+    # claim also sweeps orphan blobs using self.clock().
+    orphan2 = store.blob_path("orphan-5678", "down")
+    orphan2.write_bytes(b"cut short")
+    os.utime(orphan2, (now[0], now[0]))
+    assert len(store.claim(PC)) == 1 and orphan2.exists()
+    now[0] += store_mod.STALE_S + 5
+    assert store.claim(PC) == [] and not orphan2.exists()
+
+
+def test_has_waiting_without_requests_dir_does_not_sweep_blobs(home):
+    now = [time.time()]
+    store = store_mod.StudioStore(home, clock=lambda: now[0])
+    orphan = store.blob_path("orphan-9012", "down")
+    orphan.write_bytes(b"half")
+    now[0] += store_mod.STALE_S + 5
+    assert store.has_waiting(PC) is False
+    assert orphan.exists()
+
+
+@pytest.mark.parametrize("bad_id", ["../escape", "short", "bad/id", "bad id"])
+def test_add_request_validates_request_id_without_upload(store, bad_id):
+    with pytest.raises(store_mod.StudioError) as exc:
+        store.add_request(PC, "nahida", "", SESSION, "", "notes", {}, request_id=bad_id)
+    assert exc.value.status == 400
+    assert not (store.root / "requests").exists() or not list((store.root / "requests").iterdir())
+
+
+def test_a_sweep_failure_after_add_keeps_request_and_upload(home, tmp_path, monkeypatch):
+    store = store_mod.StudioStore(home)
+    clip = tmp_path / "a.mp4"
+    clip.write_bytes(b"clip")
+    monkeypatch.setattr(store, "_requests", lambda *a, **kw: (_ for _ in ()).throw(OSError("sweep failed")))
+    request = store.add_request(PC, "nahida", "", SESSION, "", "publish", {}, upload=clip)
+    assert (store.root / "requests" / f"{request['id']}.json").exists()
+    assert store.blob_path(request["id"], "up").read_bytes() == b"clip"
+
+
+def test_next_offloads_has_waiting_off_the_event_loop(client, monkeypatch):
+    import asyncio
+
+    def on_event_loop():
+        try:
+            asyncio.get_running_loop()
+            return True
+        except RuntimeError:
+            return False
+
+    client.store.note_computer(PC, "Asuka", "windows")
+    module = api.studio._studio_store_class()
+    real = module.StudioStore.has_waiting
+    on_loop = []
+
+    def spy(self, computer):
+        on_loop.append(on_event_loop())
+        if len(on_loop) == 1:
+            client.store.add_request(PC, "nahida", "", SESSION, "", "notes", {})
+        return real(self, computer)
+
+    monkeypatch.setattr(module.StudioStore, "has_waiting", spy)
+    response = client.get(f"{BASE}/studio/next", params={"computer": PC, "wait": 2})
+    assert response.status_code == 200
+    assert len(response.json()["requests"]) == 1
+    assert on_loop and on_loop == [False] * len(on_loop)
+
+
+@pytest.mark.parametrize("bad_name", ["..", ".", "/", "a/b/..", r"a\b\.."])
+def test_fetch_falls_back_to_asset_for_dot_or_empty_filename(store, home, tmp_path, bad_name):
+    store.note_computer(PC, "Asuka", "windows")
+    store.note_member("nahida", PC, "Afterglow")
+
+    def answer(request):
+        store.blob_path(request["id"], "down").write_bytes(b"data")
+        return {"ok": True, "production": "Afterglow", "data": {"file": bad_name}}
+
+    result, _ = run_tool(store, home, {"action": "fetch", "slot": "Card"}, answer=answer)
+    wrote = pathlib.Path(json.loads(result)["wrote"])
+    assert wrote == home / "studio" / "Afterglow" / "asset"
+    assert wrote.read_bytes() == b"data"
+    out_dir = tmp_path / "dest-dir"
+    out_dir.mkdir()
+    result, _ = run_tool(store, home, {"action": "fetch", "slot": "Card", "dest": str(out_dir)}, answer=answer)
+    wrote = pathlib.Path(json.loads(result)["wrote"])
+    assert wrote == out_dir / "asset"
+    assert wrote.read_bytes() == b"data"
+
+
+def test_fetch_strips_windows_path_separators_from_filename(store, home):
+    store.note_computer(PC, "Asuka", "windows")
+    store.note_member("nahida", PC, "Afterglow")
+
+    def answer(request):
+        store.blob_path(request["id"], "down").write_bytes(b"png")
+        return {"ok": True, "production": "Afterglow", "data": {"file": r"C:\Users\me\card.png"}}
+
+    result, _ = run_tool(store, home, {"action": "fetch", "slot": "Card"}, answer=answer)
+    wrote = pathlib.Path(json.loads(result)["wrote"])
+    assert wrote == home / "studio" / "Afterglow" / "card.png"
+    assert wrote.read_bytes() == b"png"
+
+
+def test_shaped_caps_after_filtering_invalid_images():
+    picture = base64.b64encode(b"jpeg").decode()
+    invalid = [{"b64": ""}, {"b64": None}, {"b64": 123}, {}, "not-a-dict"]
+    valid = [{"caption": f"frame-{i}", "b64": picture, "mime": "image/jpeg"} for i in range(tool.MAX_IMAGES + 3)]
+    shaped = tool._shaped({"ok": True}, invalid + valid)
+    assert shaped["_multimodal"] is True
+    images = [part for part in shaped["content"] if part["type"] == "image_url"]
+    captions = [part["text"] for part in shaped["content"][1:] if part["type"] == "text"]
+    assert len(images) == tool.MAX_IMAGES
+    assert captions == [f"frame-{i}" for i in range(tool.MAX_IMAGES)]

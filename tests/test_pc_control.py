@@ -455,6 +455,42 @@ def test_a_bad_computer_id_is_a_400(client):
     assert response.status_code == 400
 
 
+def test_next_offloads_has_waiting_off_the_event_loop(client, monkeypatch):
+    import asyncio
+
+    def on_event_loop():
+        try:
+            asyncio.get_running_loop()
+            return True
+        except RuntimeError:
+            return False
+
+    client.store.note_computer(PC, "Asuka", "windows")
+    module = api.pc_control._pc_store_class()
+    real_waiting = module.PcControlStore.has_waiting
+    real_stopped = module.PcControlStore.stopped_at
+    waiting_on_loop = []
+    stopped_on_loop = []
+
+    def spy_waiting(self, computer):
+        waiting_on_loop.append(on_event_loop())
+        if len(waiting_on_loop) == 1:
+            client.store.add_request(PC, SESSION, "A", "capture", {})
+        return real_waiting(self, computer)
+
+    def spy_stopped(self, computer):
+        stopped_on_loop.append(on_event_loop())
+        return real_stopped(self, computer)
+
+    monkeypatch.setattr(module.PcControlStore, "has_waiting", spy_waiting)
+    monkeypatch.setattr(module.PcControlStore, "stopped_at", spy_stopped)
+    response = client.get(f"{BASE}/pc/next", params={"computer": PC, "wait": 2})
+    assert response.status_code == 200
+    assert len(response.json()["requests"]) == 1
+    assert waiting_on_loop and waiting_on_loop == [False] * len(waiting_on_loop)
+    assert stopped_on_loop and stopped_on_loop == [False] * len(stopped_on_loop)
+
+
 # --- The ask on the phone (stage 2) -------------------------------------------------
 
 present_mod = _load("conduit_push.present_store", ROOT / "present_store.py")

@@ -177,7 +177,7 @@ class StudioStore:
                     args: dict[str, Any], request_id: str = "", upload: Path | None = None) -> dict[str, Any]:
         """``upload``: a file the computer downloads with the call (a publish),
         copied into the queue first so the bot can go on changing its own."""
-        request_id = request_id or self.new_id()
+        request_id = clean_id(request_id, "request id") if request_id else self.new_id()
         request: dict[str, Any] = {"id": request_id, "computer": computer, "profile": profile,
                                    "bot": clean_name(bot) if bot else "", "session": session,
                                    "chat": chat[:MAX_TITLE_CHARS], "tool": tool, "args": args, "at": self.clock()}
@@ -192,11 +192,20 @@ class StudioStore:
                 self._unlink(target)
                 raise
             request["blob"] = {"name": upload.name[:200], "bytes": size}
+        written = False
         try:
             with _file_lock(self.root / "requests"):
                 self._write_file(self._dir("requests") / f"{request_id}.json", request)
+                written = True
+                try:
+                    self._requests(include_claimed=False)
+                except Exception:  # noqa: BLE001 — housekeeping must never fail or unlink a written request
+                    logger.debug("conduit_push: couldn't sweep Studio queue after add", exc_info=True)
         except BaseException:
-            self._unlink(self.blob_path(request_id, "up"))
+            if written:
+                self.drop(request_id)
+            else:
+                self._unlink(self.blob_path(request_id, "up"))
             raise
         return request
 
@@ -220,7 +229,7 @@ class StudioStore:
         return sorted(taken, key=lambda item: float(item.get("at") or 0))
 
     def has_waiting(self, computer: str) -> bool:
-        return any(request.get("computer") == computer for request in self._requests(include_claimed=False))
+        return any(request.get("computer") == computer for request in self._requests(include_claimed=False, sweep=False))
 
     def claimed(self, request_id: str, computer: str) -> dict[str, Any] | None:
         """A call this computer took and hasn't answered, else None."""
@@ -284,10 +293,11 @@ class StudioStore:
 
     # --- files ----------------------------------------------------------------
 
-    def _requests(self, include_claimed: bool) -> list[dict[str, Any]]:
+    def _requests(self, include_claimed: bool, *, sweep: bool = True) -> list[dict[str, Any]]:
         folder = self.root / "requests"
         if not folder.is_dir():
-            self._sweep_blobs(set())
+            if sweep:
+                self._sweep_blobs(set())
             return []
         now = self.clock()
         found = []
@@ -295,16 +305,20 @@ class StudioStore:
         for path in folder.iterdir():
             if path.suffix not in (".json", ".claimed"):
                 continue
+            if not sweep and not include_claimed and path.suffix != ".json":
+                continue
             data = _load(path)
             if not isinstance(data, dict) or not isinstance(data.get("id"), str) or not ID_RE.match(data["id"]):
                 continue
             if now - float(data.get("at") or 0) > STALE_S:
-                self.drop(data["id"])
+                if sweep:
+                    self.drop(data["id"])
                 continue
             known.add(data["id"])
             if path.suffix == ".json" or include_claimed:
                 found.append(data)
-        self._sweep_blobs(known)
+        if sweep:
+            self._sweep_blobs(known)
         return found
 
     def _sweep_blobs(self, known: set[str]) -> None:
@@ -313,7 +327,7 @@ class StudioStore:
         folder = self.root / "blobs"
         if not folder.is_dir():
             return
-        now = time.time()
+        now = self.clock()
         for path in folder.iterdir():
             if path.name.split(".", 1)[0] in known:
                 continue
