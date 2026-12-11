@@ -378,6 +378,7 @@ def speech_server_presets() -> List[Dict[str, Any]]:
                     presets.append(preset)
         except (OSError, ValueError) as exc:
             logger.warning("The speech server presets can't be read: %s", type(exc).__name__)
+            return []
         _speech_server_presets_cache = presets[:SPEECH_SERVER_MAX_PRESETS]
     return [dict(preset) for preset in _speech_server_presets_cache]
 

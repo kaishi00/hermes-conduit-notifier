@@ -273,10 +273,17 @@ def check(home: Path, words: Any = (), ask: Optional[Callable[[str, str], tuple[
     if work_coord.mode(store) == "off":
         return None
     now = time.time()
-    works = {work.ref: work for work in store.list(limit=-1, calls=False) if _watched(work)}
+    works = {work.ref: work for work in store.list(active_only=True, calls=False, limit=500) if _watched(work)}
+    works.update({work.ref: work for work in store.list(changed_since=now - SETTLED_AGE_S, calls=False,
+                                                        by_change=True, limit=500) if _watched(work)})
     for ref in words:
-        if ref in works:
-            work_coord.read_user_words(home, store, works[ref])
+        target = works.get(ref)
+        if target is None:
+            found = store.get(ref)
+            if found is not None and not found.closed_at and _watched(found):
+                target = works[ref] = found
+        if target is not None:
+            work_coord.read_user_words(home, store, target)
     try:
         cursor = int(store.get_meta(_CURSOR) or 0)
     except ValueError:
@@ -286,6 +293,10 @@ def check(home: Path, words: Any = (), ask: Optional[Callable[[str, str], tuple[
         return None
     last = fresh[-1]["id"]
     more = len(fresh) >= NEW_EVENTS  # more came than one read takes: the rest get the next one
+    for ref in {event["ref"] for event in fresh if event["ref"] and event["ref"] not in works}:
+        found = store.get(ref)
+        if found is not None and not found.closed_at and _watched(found):
+            works[ref] = found
     new = [event for event in fresh if event["ref"] in works]
     # Work still at it, and work that settled lately: what a running
     # workstream reports can break what one that just finished built.

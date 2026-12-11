@@ -773,7 +773,7 @@ def live(tmp_path, monkeypatch):
     monkeypatch.setattr(pulse, "_known_home", set())
     monkeypatch.setattr(pulse, "_last_problem", "")
     monkeypatch.setattr(pulse, "_last_ratings", 0.0)
-    monkeypatch.setattr(pulse, "_zone_cache", (0.0, None))
+    monkeypatch.setattr(pulse, "_zone_cache", {})
     sent = lambda: [params["text"] for name, params in fake.calls if name == host.SUBMIT]
     pulse_store = store.open_store(tmp_path)
     # The daily report runs on the clock; its own tests turn it on.
@@ -4511,3 +4511,63 @@ def test_hermes_version_reads_hermes_cli(monkeypatch):
     assert host.hermes_version() == (0, 22, 5)
     fake.__version__ = "dev"
     assert host.hermes_version() is None
+
+
+def test_report_zone_caches_per_home_and_skips_missing_home(tmp_path, monkeypatch):
+    from zoneinfo import ZoneInfo
+
+    home_a = tmp_path / "profile_a"
+    home_b = tmp_path / "profile_b"
+    home_a.mkdir()
+    home_b.mkdir()
+    pulse_store = store.open_store(home_a)
+    monkeypatch.setattr(pulse, "_zone_cache", {})
+    calls = []
+    zones = {home_a: "America/New_York", home_b: "Asia/Tokyo"}
+
+    def fake_phone_zone(h):
+        calls.append(h)
+        return zones.get(h)
+
+    monkeypatch.setattr(report, "phone_zone", fake_phone_zone)
+    # Missing/invalid homes return the host fallback without polluting _zone_cache.
+    pulse.report_zone(pulse_store, None, now=1000.0)
+    pulse.report_zone(pulse_store, pathlib.Path("."), now=1000.0)
+    pulse.report_zone(pulse_store, tmp_path / "does_not_exist", now=1000.0)
+    assert pulse._zone_cache == {} and calls == []
+
+    # Distinct valid homes cache their own time zones independently.
+    assert pulse.report_zone(pulse_store, home_a, now=1000.0) == ZoneInfo("America/New_York")
+    assert pulse.report_zone(pulse_store, home_b, now=1000.0) == ZoneInfo("Asia/Tokyo")
+    assert pulse.report_zone(pulse_store, home_a, now=1010.0) == ZoneInfo("America/New_York")
+    assert pulse.report_zone(pulse_store, home_b, now=1010.0) == ZoneInfo("Asia/Tokyo")
+    assert calls == [home_a, home_b]
+    assert set(pulse._zone_cache.keys()) == {str(home_a), str(home_b)}
+
+
+def test_put_pulse_levels_passes_home_to_learned(remembering, db, monkeypatch):
+    fastapi = pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    spec = importlib.util.spec_from_file_location("conduit_plugin_api_pulse_levels", ROOT / "dashboard" / "plugin_api.py")
+    api = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(api)
+    store_ = remembering.store
+    store_.set("enabled", True)
+    home = store_.path.parent
+    seen_homes = []
+    real_learned = control.learned
+
+    def spy_learned(s, home=None, now=None):
+        seen_homes.append(home)
+        return real_learned(s, home=home, now=now)
+
+    monkeypatch.setattr(control, "learned", spy_learned)
+    modules = {"pulse_control": control, "pulse": pulse}
+    monkeypatch.setattr(api.core, "_plugin_package_module", lambda name: modules[name])
+    monkeypatch.setattr(api.core, "_calls_home", lambda: home)
+    app = fastapi.FastAPI()
+    app.include_router(api.router, prefix="/api/plugins/conduit_push")
+    resp = TestClient(app).put("/api/plugins/conduit_push/pulse/levels", json={"kind": "followup", "level": "screen"})
+    assert resp.status_code == 200
+    assert seen_homes == [home]

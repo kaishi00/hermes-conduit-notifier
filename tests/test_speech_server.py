@@ -233,6 +233,18 @@ def test_a_preset_that_cant_be_dialed_or_named_is_left_out(monkeypatch, tmp_path
     monkeypatch.setattr(api.speech_server, "SPEECH_SERVER_PRESETS_PATH", str(tmp_path / "missing.json"))
     monkeypatch.setattr(api.speech_server, "_speech_server_presets_cache", None)
     assert api.speech_server.speech_server_presets() == []
+    assert api.speech_server._speech_server_presets_cache is None, "failed read must not be cached"
+    # Once the file is readable (or valid JSON), the next call loads and caches it.
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json")
+    monkeypatch.setattr(api.speech_server, "SPEECH_SERVER_PRESETS_PATH", str(bad))
+    assert api.speech_server.speech_server_presets() == []
+    assert api.speech_server._speech_server_presets_cache is None
+    bad.write_text(json.dumps({"presets": [{"id": "ok", "name": "Recovered", "url": "wss://voice.example.com"}]}))
+    assert api.speech_server.speech_server_presets() == [
+        {"id": "ok", "name": "Recovered", "needs_key": False, "drive_turns": False,
+         "url": "wss://voice.example.com/v1/realtime"}]
+    assert api.speech_server._speech_server_presets_cache is not None
 
 
 def test_test_reports_what_the_server_says_it_is(client, server):

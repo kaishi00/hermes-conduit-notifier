@@ -128,15 +128,9 @@ def test_loads_arming_an_older_holder_at_once_share_its_lock_and_list():
         thread.join()
     assert len({id(lock) for lock, _ in got}) == 1 and len({id(wrappers) for _, wrappers in got}) == 1
 
-# memory_scan keeps a count of loaded copies instead, and restores Hermes' own only when the last one goes.
-COUNTED = {"memory_scan.py"}
-
-
 @pytest.mark.parametrize("path", sorted(path.name for path in ROOT.glob("*.py")
                                         if "_GUARD_FLAG" in path.read_text(encoding="utf-8")))
 def test_every_wrapper_the_plugin_puts_on_hermes_goes_through_the_list(path):
-    if path in COUNTED:
-        pytest.skip("counts its loads")
     text = (ROOT / path).read_text(encoding="utf-8")
     assert "on_duty.put_on(" in text and "on_duty.hand_back(" in text, (
         f"{path} wraps Hermes: put the wrapper on with on_duty.put_on and take it off with on_duty.hand_back, "

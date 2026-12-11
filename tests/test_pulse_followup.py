@@ -32,7 +32,7 @@ def live(tmp_path, monkeypatch):
     monkeypatch.setattr(pulse, "_known_home", set())
     monkeypatch.setattr(pulse, "_last_problem", "")
     monkeypatch.setattr(pulse, "_last_ratings", 0.0)
-    monkeypatch.setattr(pulse, "_zone_cache", (0.0, None))
+    monkeypatch.setattr(pulse, "_zone_cache", {})
     monkeypatch.setattr(pulse, "_probe_due", lambda *_: False)
     pulse_store = store.open_store(tmp_path)
     pulse_store.set("daily_report", False)

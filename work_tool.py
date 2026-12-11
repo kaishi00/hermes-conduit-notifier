@@ -1296,11 +1296,13 @@ def _other_work(store: work_store.Store, work: work_store.Work) -> list[work_sto
     work still at it before the rest."""
     now = time.time()
     try:
-        works = store.list(limit=-1, calls=False)
+        works = {row.ref: row for row in store.list(active_only=True, calls=False, limit=500)}
+        works.update({row.ref: row for row in store.list(changed_since=now - work_watch.SETTLED_AGE_S,
+                                                         calls=False, by_change=True, limit=500)})
     except Exception:  # noqa: BLE001 — the update goes out without it
         logger.debug("conduit_push: couldn't list the other work for an update", exc_info=True)
         return []
-    others = [other for other in works if other.ref != work.ref and _watched(other) and not other.closed_at
+    others = [other for other in works.values() if other.ref != work.ref and _watched(other) and not other.closed_at
               and (other.active or other.updated_at >= now - work_watch.SETTLED_AGE_S)]
     return sorted(others, key=lambda other: (not other.active, -other.updated_at))
 
@@ -1580,7 +1582,7 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
                      requested_by=requested_by, executor=executor,
                      reply_to=reply_to, cwd=cwd, running_limit=limit)
     if work is None:
-        running = [_row(work) for work in store.list(active_only=True) if work.kind == "workstream"
+        running = [_row(work) for work in store.list(active_only=True, limit=500) if work.kind == "workstream"
                    and not _from_call(work) and work.status in ("starting", "running", "needs_you")]
         return {"ok": False, "error": "busy", "running": running,
                 "note": f"This bot already has {limit} workstreams running, its limit (the user sets it in "

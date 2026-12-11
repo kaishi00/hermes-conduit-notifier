@@ -13,11 +13,13 @@ stall the dashboard's event loop and drop its sockets (hermes-conduit#1931,
 Hermes under Termux). This plugin is never a memory provider, so the plugin
 answers that for its own folder and leaves every other folder to Hermes.
 
-Each load of the plugin counts its folder in one tally for the whole
-process, kept outside this module, so a second copy (another profile's, a
-reload, a symlinked profile copy that resolves to the same folder) is
-answered too, one wrapper does it, and the wrapper comes off only when the
-last loaded copy unloads.
+Each load of the plugin counts its folder in one shared tally for the whole
+process, kept outside this module, and puts its guard on duty through
+``on_duty``. A second copy (another profile's, a reload, a symlinked profile
+copy that resolves to the same folder) is answered too; when one load unloads,
+``on_duty.hand_back`` hands Hermes' function to another still-loaded copy's
+guard instead of leaving the unloaded guard pinned, and Hermes' own function
+goes back only when the last loaded copy unloads.
 """
 
 from __future__ import annotations
@@ -29,34 +31,59 @@ import sys
 import threading
 import types
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Optional
+
+try:
+    from . import on_duty
+except ImportError:  # this file loaded on its own, by path (tests, the upstream contract)
+    import importlib.util as _util
+    import pathlib as _pathlib
+
+    _spec = _util.spec_from_file_location("conduit_push_on_duty", _pathlib.Path(__file__).with_name("on_duty.py"))
+    on_duty = _util.module_from_spec(_spec)
+    _spec.loader.exec_module(on_duty)
 
 logger = logging.getLogger(__name__)
-_lock = threading.Lock()
 
 MODULE = "plugins.memory"
 FUNCTION = "_defines_memory_provider"
 _GUARD_FLAG = "__conduit_not_a_memory_provider__"
 _SHARED = "conduit_push_memory_scan"
+ON_DUTY = "conduit_push_memory_scan_guards"
 HERE = Path(__file__).resolve().parent
 
-# The module this load guarded, and whether this load counts in the tally.
-_wrapped_module: Any = None
-_counted = False
+# Hermes' memory module, its own function, and this load's guard; and the folder counted in the tally.
+_installed: Optional[tuple[Any, Callable[..., Any], Callable[..., Any]]] = None
+_counted_folder: Optional[str] = None
+
+
+def _shared_state() -> tuple[Any, dict[str, int]]:
+    """``(lock, tally)`` for loaded copies' folders, one pair for the process."""
+    fresh = types.ModuleType(_SHARED)
+    fresh.lock, fresh.tally = threading.Lock(), {}
+    holder = sys.modules.setdefault(_SHARED, fresh)
+    if holder is fresh or (isinstance(getattr(holder, "tally", None), dict)
+                           and getattr(holder, "lock", None) is not None):
+        return holder.lock, holder.tally
+    with on_duty._arming_lock():
+        if not isinstance(getattr(holder, "tally", None), dict):
+            holder.tally = fresh.tally
+        if getattr(holder, "lock", None) is None:
+            holder.lock = fresh.lock
+        return holder.lock, holder.tally
 
 
 def _own_folders() -> dict[str, int]:
     """Each loaded copy's folder, with how many loaded copies resolve to it."""
-    holder = sys.modules.setdefault(_SHARED, types.ModuleType(_SHARED))
-    folders = getattr(holder, "tally", None)
-    if not isinstance(folders, dict):
-        folders = holder.tally = {}
-    return folders
+    return _shared_state()[1]
 
 
 def _is_own(path: Any) -> bool:
     try:
-        return _own_folders().get(str(Path(path).resolve()), 0) > 0
+        resolved = str(Path(path).resolve())
+        lock, folders = _shared_state()
+        with lock:
+            return folders.get(resolved, 0) > 0
     except (OSError, TypeError, ValueError, RuntimeError):
         return False
 
@@ -75,16 +102,13 @@ def _guard(original: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def install() -> bool:
-    """Adds this plugin's folder to those Hermes doesn't parse, and wraps
-    Hermes' parse once per process. False when this Hermes has no such
+    """Adds this plugin's folder to those Hermes doesn't parse, and puts this
+    load's guard on duty via ``on_duty``. False when this Hermes has no such
     parse (an older one only reads the first 8 KB, which is cheap)."""
-    global _wrapped_module, _counted
-    with _lock:
-        if not _counted:
-            folders = _own_folders()
-            folders[str(HERE)] = folders.get(str(HERE), 0) + 1
-            _counted = True
-        if _wrapped_module is not None:
+    global _installed, _counted_folder
+    lock, folders = _shared_state()
+    with lock:
+        if _installed is not None:
             return True
         try:
             memory = importlib.import_module(MODULE)
@@ -101,35 +125,39 @@ def install() -> bool:
             logger.info("conduit_push: Hermes' memory provider discovery has no %s to answer for the plugin; a "
                         "Hermes that parses plugins under another name parses this one on each listing", FUNCTION)
             return False
+        folder = str(HERE)
         guard = _guard(own)
-        setattr(memory, FUNCTION, guard)
-        _wrapped_module = memory
+        folders[folder] = folders.get(folder, 0) + 1
+        _counted_folder = folder
+        try:
+            on_duty.put_on(ON_DUTY, memory, FUNCTION, guard)
+        except BaseException:
+            left = folders.get(folder, 0) - 1
+            if left > 0:
+                folders[folder] = left
+            else:
+                folders.pop(folder, None)
+            _counted_folder = None
+            raise
+        _installed = (memory, own, guard)
         return True
 
 
 def uninstall() -> None:
-    """Takes this plugin's folder off (the plugin unloads), and puts Hermes'
-    own function back once no loaded copy's folder is left, whichever copy's
-    guard is on."""
-    global _wrapped_module, _counted
-    with _lock:
-        folders = _own_folders()
-        if _counted:
-            left = folders.get(str(HERE), 0) - 1
+    """Takes this plugin's folder off (the plugin unloads) and takes this
+    load's guard off duty: another still-loaded copy's guard takes over, else
+    Hermes' own function goes back (on_duty)."""
+    global _installed, _counted_folder
+    lock, folders = _shared_state()
+    with lock:
+        if _counted_folder is not None:
+            left = folders.get(_counted_folder, 0) - 1
             if left > 0:
-                folders[str(HERE)] = left
+                folders[_counted_folder] = left
             else:
-                folders.pop(str(HERE), None)
-            _counted = False
-        module = _wrapped_module
-        _wrapped_module = None
-        # Another copy still loaded keeps the guard, which answers for its folder.
-        if folders or module is None:
-            return
-        # Whichever copy's guard is on, Hermes' own is under it.
-        current = getattr(module, FUNCTION, None)
-        own = current
-        while callable(own) and getattr(own, _GUARD_FLAG, False):
-            own = getattr(own, "__wrapped__", None)
-        if callable(own) and own is not current:
-            setattr(module, FUNCTION, own)
+                folders.pop(_counted_folder, None)
+            _counted_folder = None
+        installed, _installed = _installed, None
+        if installed is not None:
+            memory, own, guard = installed
+            on_duty.hand_back(ON_DUTY, memory, FUNCTION, own, guard)

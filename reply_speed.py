@@ -35,9 +35,29 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Iterable
 
+try:
+    from . import sqlite_journal
+except ImportError:  # this file loaded on its own, by path (dashboard, tests)
+    import importlib.util as _util
+    import sys as _sys
+
+    _JOURNAL = "conduit_push_sqlite_journal"
+    sqlite_journal = _sys.modules.get(_JOURNAL)
+    if sqlite_journal is None:
+        _spec = _util.spec_from_file_location(_JOURNAL, Path(__file__).with_name("sqlite_journal.py"))
+        sqlite_journal = _util.module_from_spec(_spec)
+        _sys.modules[_JOURNAL] = sqlite_journal
+        try:
+            _spec.loader.exec_module(sqlite_journal)
+        except BaseException:
+            _sys.modules.pop(_JOURNAL, None)
+            raise
+
 FILE_NAME = "conduit-reply-speeds.db"
 # Thousands of chats' recent replies; the file stays a few MB.
 MAX_TURNS = 20000
+# Prune once every this many writes per store instead of scanning on every call.
+PRUNE_EVERY = 200
 MAX_ID_LENGTH = 200
 # Shorter than this a call's writing time is noise (a cached or empty answer).
 MIN_SECONDS = 0.05
@@ -45,6 +65,21 @@ MIN_SECONDS = 0.05
 # ended (Hermes saves a turn's rows as it finishes).
 REPLY_GRACE_S = 120.0
 _lock = threading.Lock()
+# Per-(realpath, st_dev, st_ino) schema init cache -> SQLite PRAGMA schema_version.
+_schema_ready: dict[tuple[str, int, int], int] = {}
+_schema_lock = threading.Lock()
+_write_counts: dict[str, int] = {}
+
+
+def _file_identity(path: Path) -> tuple[str, int, int] | None:
+    try:
+        real = os.path.realpath(path)
+        st = os.stat(real)
+        if st.st_ino == 0:
+            return None
+        return (real, st.st_dev, st.st_ino)
+    except OSError:
+        return None
 
 
 def _number(value: Any) -> float | None:
@@ -93,18 +128,32 @@ class ReplySpeedStore:
             return False
         tokens, seconds = measured
         started, ended = float(started_at), float(ended_at)
-        with _lock, closing(self._open()) as db, db:
-            db.execute(
-                "INSERT INTO turns (session_id, turn_id, started_at, ended_at, output_tokens, seconds, calls) "
-                "VALUES (?, ?, ?, ?, ?, ?, 1) ON CONFLICT (session_id, turn_id) DO UPDATE SET "
-                "started_at = MIN(started_at, excluded.started_at), ended_at = MAX(ended_at, excluded.ended_at), "
-                "output_tokens = output_tokens + excluded.output_tokens, seconds = seconds + excluded.seconds, "
-                "calls = calls + 1",
-                (session, turn, started, ended, tokens, seconds))
-            # The turns that ended longest ago go, never by insertion order: a long turn still reporting
-            # calls keeps its row and its totals.
-            db.execute("DELETE FROM turns WHERE rowid IN (SELECT rowid FROM turns ORDER BY ended_at DESC "
-                       "LIMIT -1 OFFSET ?)", (MAX_TURNS,))
+        key = os.path.realpath(self.path)
+        with _lock, closing(self._open()) as db:
+            every = max(1, PRUNE_EVERY)
+            count = _write_counts.get(key, 0) + 1
+            prune = (count - 1) % every == 0
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.execute(
+                    "INSERT INTO turns (session_id, turn_id, started_at, ended_at, output_tokens, seconds, calls) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 1) ON CONFLICT (session_id, turn_id) DO UPDATE SET "
+                    "started_at = MIN(started_at, excluded.started_at), ended_at = MAX(ended_at, excluded.ended_at), "
+                    "output_tokens = output_tokens + excluded.output_tokens, seconds = seconds + excluded.seconds, "
+                    "calls = calls + 1",
+                    (session, turn, started, ended, tokens, seconds))
+                if prune:
+                    # The turns that ended longest ago go, never by insertion order: a long turn still reporting
+                    # calls keeps its row and its totals.
+                    db.execute("DELETE FROM turns WHERE rowid IN (SELECT rowid FROM turns ORDER BY ended_at DESC "
+                               "LIMIT -1 OFFSET ?)", (MAX_TURNS,))
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+            db.execute("COMMIT")
+            if len(_write_counts) >= 256 and key not in _write_counts:
+                _write_counts.clear()
+            _write_counts[key] = count % every
         return True
 
     def turns(self, session_ids: Iterable[Any]) -> list[dict[str, Any]]:
@@ -128,13 +177,31 @@ class ReplySpeedStore:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if not self.path.exists():
             os.close(os.open(self.path, os.O_WRONLY | os.O_CREAT, 0o600))
-        db = sqlite3.connect(self.path, timeout=5)
-        db.execute("CREATE TABLE IF NOT EXISTS turns (session_id TEXT NOT NULL, turn_id TEXT NOT NULL, "
-                   "started_at REAL NOT NULL, ended_at REAL NOT NULL, output_tokens INTEGER NOT NULL, "
-                   "seconds REAL NOT NULL, calls INTEGER NOT NULL, PRIMARY KEY (session_id, turn_id))")
-        db.execute("CREATE INDEX IF NOT EXISTS turns_by_session ON turns (session_id, started_at)")
-        # The trim in add_call orders every kept turn by its end on each model call.
-        db.execute("CREATE INDEX IF NOT EXISTS turns_by_end ON turns (ended_at)")
+        ident = _file_identity(self.path)
+        db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+        try:
+            db.execute("PRAGMA busy_timeout=5000")
+            sqlite_journal.apply(db, self.path)
+            ver = db.execute("PRAGMA schema_version").fetchone()[0]
+            with _schema_lock:
+                needs_init = ident is None or _schema_ready.get(ident) != ver
+            if needs_init:
+                db.execute("CREATE TABLE IF NOT EXISTS turns (session_id TEXT NOT NULL, turn_id TEXT NOT NULL, "
+                           "started_at REAL NOT NULL, ended_at REAL NOT NULL, output_tokens INTEGER NOT NULL, "
+                           "seconds REAL NOT NULL, calls INTEGER NOT NULL, PRIMARY KEY (session_id, turn_id))")
+                db.execute("CREATE INDEX IF NOT EXISTS turns_by_session ON turns (session_id, started_at)")
+                # The trim in add_call orders every kept turn by its end periodically.
+                db.execute("CREATE INDEX IF NOT EXISTS turns_by_end ON turns (ended_at)")
+                ident = _file_identity(self.path)
+                if ident is not None:
+                    ver = db.execute("PRAGMA schema_version").fetchone()[0]
+                    with _schema_lock:
+                        if len(_schema_ready) >= 256:
+                            _schema_ready.clear()
+                        _schema_ready[ident] = ver
+        except BaseException:
+            db.close()
+            raise
         return db
 
 

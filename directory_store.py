@@ -182,11 +182,25 @@ _FTS = ("CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(id UNINDEXED,
 
 _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
+# Per-(realpath, st_dev, st_ino) schema init cache -> (PRAGMA schema_version, FTS5 available).
+_schema_ready: dict[tuple[str, int, int], tuple[int, bool]] = {}
+_schema_lock = threading.Lock()
 
 
 def _lock_for(path: Path) -> threading.Lock:
     with _locks_guard:
         return _locks.setdefault(str(path), threading.Lock())
+
+
+def _file_identity(path: Path) -> Optional[tuple[str, int, int]]:
+    try:
+        real = os.path.realpath(path)
+        st = os.stat(real)
+        if st.st_ino == 0:
+            return None
+        return (real, st.st_dev, st.st_ino)
+    except OSError:
+        return None
 
 
 class Directory:
@@ -206,22 +220,46 @@ class Directory:
             os.chmod(self.path.parent, 0o700)
         except OSError:
             pass
+        ident = _file_identity(self.path)
         con = sqlite3.connect(self.path, timeout=10, isolation_level=None)
-        con.row_factory = sqlite3.Row
-        con.execute("PRAGMA busy_timeout=10000")
         try:
-            sqlite_journal.apply(con, self.path)
-        except sqlite3.DatabaseError:
-            pass
-        con.executescript(_SCHEMA)
-        if self._fts is None:
+            con.row_factory = sqlite3.Row
+            con.execute("PRAGMA busy_timeout=10000")
             try:
-                con.execute(_FTS)
-                self._fts = True
-            except sqlite3.OperationalError:  # a SQLite built without FTS5: words are matched by hand
-                self._fts = False
-        elif self._fts:
-            con.execute(_FTS)
+                sqlite_journal.apply(con, self.path)
+            except sqlite3.DatabaseError:
+                pass
+            ver = con.execute("PRAGMA schema_version").fetchone()[0]
+            with _schema_lock:
+                cached = _schema_ready.get(ident) if ident is not None else None
+            if cached is not None and cached[0] == ver:
+                if self._fts is None:
+                    self._fts = cached[1]
+            else:
+                con.executescript(_SCHEMA)
+                if self._fts is None:
+                    try:
+                        con.execute(_FTS)
+                        self._fts = True
+                    except sqlite3.OperationalError as exc:
+                        msg = str(exc).lower()
+                        if "no such module" in msg or "fts5" in msg:
+                            # a SQLite built without FTS5: words are matched by hand
+                            self._fts = False
+                        else:
+                            raise
+                elif self._fts:
+                    con.execute(_FTS)
+                ident = _file_identity(self.path)
+                if ident is not None:
+                    ver = con.execute("PRAGMA schema_version").fetchone()[0]
+                    with _schema_lock:
+                        if len(_schema_ready) >= 256:
+                            _schema_ready.clear()
+                        _schema_ready[ident] = (ver, bool(self._fts))
+        except BaseException:
+            con.close()
+            raise
         return con
 
     def _run(self, work: Callable[[sqlite3.Connection], Any]) -> Any:
@@ -240,6 +278,22 @@ class Directory:
                 con.close()
 
     def _read(self, work: Callable[[sqlite3.Connection], Any]) -> Any:
+        ident = _file_identity(self.path)
+        with _schema_lock:
+            cached = _schema_ready.get(ident) if ident is not None else None
+        if cached is not None:
+            con = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=10,
+                                  isolation_level=None)
+            try:
+                con.row_factory = sqlite3.Row
+                con.execute("PRAGMA busy_timeout=10000")
+                con.execute("PRAGMA query_only=1")
+                if con.execute("PRAGMA schema_version").fetchone()[0] == cached[0]:
+                    if self._fts is None:
+                        self._fts = cached[1]
+                    return work(con)
+            finally:
+                con.close()
         con = self._connect()
         try:
             return work(con)

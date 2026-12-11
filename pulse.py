@@ -1773,21 +1773,54 @@ def _own_profile_scope() -> Any:
     return _config_profile_scope(None)
 
 
-# One Hermes home per process, like _ctx, so the cache needs no key.
-_zone_cache: tuple[float, Any] = (0.0, None)
+# Keyed by str(home): the dashboard serves several profiles in one process,
+# each with its own phone store and time zone.
+_zone_cache: dict[str, tuple[float, Any]] = {}
+_zone_lock = threading.Lock()
 ZONE_TTL_S = 3600.0
+_MAX_ZONE_HOMES = 64
 
 
-def report_zone(pulse_store: store.PulseStore, home: Path, now: Optional[float] = None) -> Any:
+def _valid_zone_home(home: Any) -> Optional[Path]:
+    """A real Hermes home directory, or None when ``home`` is missing,
+    placeholder (``Path('.')``) or not an existing directory."""
+    if not home:
+        return None
+    try:
+        path = Path(home)
+    except TypeError:
+        return None
+    if str(path) in ("", "."):
+        return None
+    try:
+        if not path.is_dir():
+            return None
+    except OSError:
+        return None
+    return path
+
+
+def report_zone(pulse_store: store.PulseStore, home: Optional[Path], now: Optional[float] = None) -> Any:
     """The report's time zone: the one set with `pulse report`, else the
-    phone's (read at most hourly), else the host's."""
-    global _zone_cache
+    phone's (read at most hourly per home), else the host's."""
     if pulse_store.get("time_zone"):
         return report.zone_for(pulse_store.get("time_zone"))
+    valid = _valid_zone_home(home)
+    if valid is None:
+        return report.zone_for(None)
+    key = str(valid)
     now = time.time() if now is None else now
-    if _zone_cache[1] is None or now - _zone_cache[0] >= ZONE_TTL_S:
-        _zone_cache = (now, report.zone_for(report.phone_zone(home)))
-    return _zone_cache[1]
+    with _zone_lock:
+        cached = _zone_cache.get(key)
+        if cached is not None and cached[1] is not None and now - cached[0] < ZONE_TTL_S:
+            return cached[1]
+    zone = report.zone_for(report.phone_zone(valid))
+    with _zone_lock:
+        _zone_cache.pop(key, None)
+        _zone_cache[key] = (now, zone)
+        while len(_zone_cache) > _MAX_ZONE_HOMES:
+            _zone_cache.pop(next(iter(_zone_cache)))
+    return zone
 
 
 def _report_due(pulse_store: store.PulseStore, home: Path, now: float) -> bool:

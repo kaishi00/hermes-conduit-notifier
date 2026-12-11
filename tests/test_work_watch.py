@@ -799,3 +799,51 @@ def test_the_model_call_sees_the_scope_the_read_enters(on, hermes, home, monkeyp
         time.sleep(0.01)
     watch.stop()
     assert seen["scope"] == "bot"
+
+
+def test_other_work_watch_check_and_busy_start_use_bounded_list_queries(on, hermes, home, told, monkeypatch):
+    two(on)
+    calls = []
+    real_list = store_mod.Store.list
+
+    def spy_list(self, *args, **kwargs):
+        calls.append(kwargs)
+        return real_list(self, *args, **kwargs)
+
+    monkeypatch.setattr(store_mod.Store, "list", spy_list)
+
+    # work_tool._other_work uses bounded active + changed_since queries, never limit=-1.
+    others = work._other_work(on, on.get("W1"))
+    assert [row.ref for row in others] == ["W2"]
+    assert calls and all(c.get("limit") == 500 for c in calls)
+    assert any(c.get("active_only") for c in calls) and any(c.get("changed_since") is not None for c in calls)
+
+    # work_watch.check uses bounded active + changed_since queries, never limit=-1.
+    calls.clear()
+    call("work_progress", {"found": "something"}, session_id=WORKER)
+    watch.check(home, ask=Helper())
+    assert calls and all(c.get("limit") == 500 for c in calls)
+    assert any(c.get("active_only") for c in calls) and any(c.get("changed_since") is not None for c in calls)
+
+    # work_start busy check uses limit=500.
+    calls.clear()
+    on.set_max_running(2)
+    busy = call("work_start", {"title": "Third", "instructions": "Do third"})
+    assert busy["ok"] is False and busy["error"] == "busy"
+    assert any(c.get("active_only") and c.get("limit") == 500 for c in calls)
+
+
+def test_watch_check_hydrates_ledger_event_on_idle_workstream_older_than_settled_age(on, hermes, home, told):
+    """A ledger event on an open non-active workstream older than SETTLED_AGE_S
+    with words=() must still be hydrated and evaluated against active work."""
+    two(on)
+    # Age W1 past SETTLED_AGE_S as a finished (non-active) open workstream; W2 stays active.
+    on.update("W1", status="done")
+    with on._db() as con:
+        con.execute("UPDATE work SET updated_at = ? WHERE ref = 'W1'", (time.time() - watch.SETTLED_AGE_S - 600,))
+    # Record a fresh ledger event on W1 without updating work.updated_at or passing words.
+    on.event_add("W1", "found", "worker", "GET /v1/users now returns 410 Gone")
+    helper = Helper(FLAG)
+    flag = watch.check(home, words=(), ask=helper)
+    assert flag is not None and flag["ref"] == "W1" and flag["with"] == ["W2"]
+    assert len(helper.read) == 1 and "W1" in helper.read[0] and "GET /v1/users now returns 410 Gone" in helper.read[0]

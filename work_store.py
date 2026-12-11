@@ -24,16 +24,28 @@ answered.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
 import sqlite3
+import tempfile
+import threading
 import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None  # type: ignore[assignment]
 
 try:
     from . import sqlite_journal
@@ -171,6 +183,7 @@ CREATE TABLE IF NOT EXISTS work (
 );
 CREATE INDEX IF NOT EXISTS work_session ON work (session_id);
 CREATE INDEX IF NOT EXISTS work_ask ON work (ask_id);
+CREATE INDEX IF NOT EXISTS work_open_status ON work (closed_at, status);
 CREATE TABLE IF NOT EXISTS steps (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ref TEXT NOT NULL,
@@ -194,6 +207,8 @@ CREATE TABLE IF NOT EXISTS outbox (
     accepted_at REAL NOT NULL DEFAULT 0,
     outcome TEXT NOT NULL DEFAULT ''
 );
+CREATE INDEX IF NOT EXISTS outbox_pending ON outbox (accepted_at, outcome, created_at);
+CREATE INDEX IF NOT EXISTS outbox_ref_kind ON outbox (ref, kind, created_at);
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ref TEXT NOT NULL,
@@ -206,6 +221,7 @@ CREATE TABLE IF NOT EXISTS events (
     key TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS events_ref ON events (ref, id);
+CREATE INDEX IF NOT EXISTS events_at ON events (at);
 CREATE UNIQUE INDEX IF NOT EXISTS events_key ON events (key) WHERE key != '';
 CREATE TABLE IF NOT EXISTS proposals (
     id TEXT PRIMARY KEY,
@@ -216,6 +232,7 @@ CREATE TABLE IF NOT EXISTS proposals (
     created_at REAL NOT NULL,
     answered_at REAL NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS proposals_status ON proposals (status, answered_at);
 """
 
 _JSON_FIELDS = ("requested_by", "executor", "reply_to", "progress")
@@ -335,6 +352,51 @@ def host_root(home: Path) -> Path:
 # change clears it at once, another process's shows within it.
 HOST_DEFAULT_CACHE_S = 2.0
 _host_default_cache: dict[str, tuple[float, Optional[str]]] = {}
+_host_default_cache_lock = threading.Lock()
+_host_default_write_lock = threading.Lock()
+
+# Per-(realpath, st_dev, st_ino) schema init cache -> SQLite PRAGMA schema_version so hot
+# writes don't re-run DDL while in-place schema changes still trigger migration.
+_schema_ready: dict[tuple[str, int, int], int] = {}
+_schema_lock = threading.Lock()
+_LOCK_BUSY = frozenset({errno.EACCES, getattr(errno, "EDEADLOCK", errno.EDEADLK)})
+
+
+def _file_identity(path: Path) -> Optional[tuple[str, int, int]]:
+    try:
+        real = os.path.realpath(path)
+        st = os.stat(real)
+        if st.st_ino == 0:
+            return None
+        return (real, st.st_dev, st.st_ino)
+    except OSError:
+        return None
+
+
+@contextmanager
+def _exclusive_file(handle: Any) -> Iterator[None]:
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    elif msvcrt is not None:
+        handle.seek(0)
+        for attempt in range(6):
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                break
+            except OSError as exc:
+                if exc.errno not in _LOCK_BUSY or attempt == 5:
+                    raise
+        try:
+            yield
+        finally:
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        yield
 
 
 class HostDefaultUnreadable(OSError):
@@ -351,8 +413,10 @@ def host_default_policy(home: Path, *, raise_unreadable: bool = False) -> Option
     A file that isn't JSON is no default, kept like any read: reading it on
     every call wouldn't help."""
     path = host_root(home) / HOST_DEFAULTS_FILE
+    key = str(path)
     now = time.monotonic()
-    hit = _host_default_cache.get(str(path))
+    with _host_default_cache_lock:
+        hit = _host_default_cache.get(key)
     if hit and now - hit[0] < HOST_DEFAULT_CACHE_S:
         return hit[1]
     try:
@@ -368,7 +432,8 @@ def host_default_policy(home: Path, *, raise_unreadable: bool = False) -> Option
     value = data.get("workstreams") if isinstance(data, dict) else None
     if value is not None and value not in POLICIES:
         value = "strict"
-    _host_default_cache[str(path)] = (now, value)
+    with _host_default_cache_lock:
+        _host_default_cache[key] = (now, value)
     return value
 
 
@@ -384,20 +449,39 @@ def set_host_default_policy(home: Path, policy: Optional[str]) -> None:
     if policy is not None and policy not in POLICIES:
         raise ValueError(f"policy must be one of {', '.join(POLICIES)}")
     path = host_root(home) / HOST_DEFAULTS_FILE
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = {}
-    data = data if isinstance(data, dict) else {}
-    if policy is None:
-        data.pop("workstreams", None)
-    else:
-        data["workstreams"] = policy
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    os.replace(temp, path)
-    _host_default_cache.pop(str(path), None)
+    lock_path = path.with_name(f".{path.name}.lock")
+    with _host_default_write_lock, open(lock_path, "a+b") as lock_handle, _exclusive_file(lock_handle):
+        try:
+            os.chmod(lock_path, 0o600)
+        except OSError:
+            pass
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            data = {}
+        data = data if isinstance(data, dict) else {}
+        if policy is None:
+            data.pop("workstreams", None)
+        else:
+            data["workstreams"] = policy
+        body = (json.dumps(data, indent=2) + "\n").encode("utf-8")
+        fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(body)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(temp, 0o600)
+            os.replace(temp, path)
+        except BaseException:
+            try:
+                os.unlink(temp)
+            except OSError:
+                pass
+            raise
+        with _host_default_cache_lock:
+            _host_default_cache.pop(str(path), None)
 
 
 class Store:
@@ -412,26 +496,52 @@ class Store:
     def _db(self, write: bool = True) -> Iterator[sqlite3.Connection]:
         """A transaction: a write takes the lock up front; a read (the hooks
         read on every tool call) never waits on one under WAL."""
+        needs_init = False
+        ident: Optional[tuple[str, int, int]] = None
         if write:
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            if not self.path.exists():
+                try:
+                    os.close(os.open(self.path, os.O_WRONLY | os.O_CREAT, 0o600))
+                except OSError:
+                    pass
+            ident = _file_identity(self.path)
         con = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         try:
             con.row_factory = sqlite3.Row
             con.execute("PRAGMA busy_timeout=10000")
             if write:
                 sqlite_journal.apply(con, self.path)
-                con.executescript(_SCHEMA)
+                ver = con.execute("PRAGMA schema_version").fetchone()[0]
+                with _schema_lock:
+                    needs_init = ident is None or _schema_ready.get(ident) != ver
+                if needs_init:
+                    con.executescript(_SCHEMA)
             else:
                 con.execute("PRAGMA query_only=1")
             con.execute("BEGIN IMMEDIATE" if write else "BEGIN DEFERRED")
+            committed_ver: Optional[int] = None
             try:
-                if write:
+                if needs_init:
                     _add_columns(con)  # under the write lock: two first writers can't both add it
                 yield con
+                if needs_init:
+                    committed_ver = con.execute("PRAGMA schema_version").fetchone()[0]
             except BaseException:
                 con.execute("ROLLBACK")
                 raise
             con.execute("COMMIT")
+            if needs_init:
+                try:
+                    os.chmod(self.path, 0o600)
+                except OSError:
+                    pass
+                ident = _file_identity(self.path)
+                if ident is not None and committed_ver is not None:
+                    with _schema_lock:
+                        if len(_schema_ready) >= 256:
+                            _schema_ready.clear()
+                        _schema_ready[ident] = committed_ver
         finally:
             con.close()
 

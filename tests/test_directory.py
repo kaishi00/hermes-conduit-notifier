@@ -462,3 +462,96 @@ def _plugin_api():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module._api
+
+
+def test_directory_connect_closes_on_ddl_error_and_caches_schema_and_ro_reads(tmp_path, monkeypatch):
+    import sqlite3
+
+    monkeypatch.setattr(ds, "_schema_ready", {})
+    directory = ds.Directory(tmp_path)
+
+    # If executescript fails inside _connect(), the opened sqlite connection must be closed.
+    closed = []
+
+    class FailingConn:
+        def __init__(self, real):
+            self._real = real
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+        def executescript(self, sql):
+            raise sqlite3.OperationalError("simulated ddl failure")
+
+        def close(self):
+            closed.append(True)
+            return self._real.close()
+
+    real_connect = sqlite3.connect
+    monkeypatch.setattr(ds.sqlite3, "connect", lambda *a, **k: FailingConn(real_connect(*a, **k)))
+    with pytest.raises(sqlite3.OperationalError, match="simulated ddl failure"):
+        directory._connect()
+    assert closed == [True], "connection must be closed when DDL fails"
+
+    # Restore real connect, verify schema is initialized once and subsequent reads use ?mode=ro.
+    connect_calls = []
+
+    def spy_connect(*args, **kwargs):
+        connect_calls.append((args, kwargs))
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(ds.sqlite3, "connect", spy_connect)
+    entry = directory.add("default", recipes())
+    assert directory.get(entry["id"])["title"] == entry["title"]
+    assert directory.metrics() == {}
+
+    ro_calls = [(a, k) for a, k in connect_calls if k.get("uri") and "?mode=ro" in str(a[0])]
+    assert len(ro_calls) >= 2, "reads after schema init should open read-only (?mode=ro)"
+
+    # Subsequent writes for the same (realpath, st_dev, st_ino) + schema_version should not re-run executescript(_SCHEMA).
+    real_schema = ds._SCHEMA
+    monkeypatch.setattr(ds, "_SCHEMA", "INVALID SQL THAT MUST NOT RUN;")
+    directory.count("finds")
+    assert directory.metrics()["finds"] == 1
+
+    # Dropping a table in place bumps PRAGMA schema_version, invalidating the cache on _read() and _connect().
+    monkeypatch.setattr(ds, "_SCHEMA", real_schema)
+    with real_connect(directory.path) as con:
+        con.execute("DROP TABLE metrics")
+    assert directory.metrics() == {}, "in-place schema drop must invalidate cache and recreate missing table"
+
+
+def test_directory_fts5_transient_lock_does_not_disable_fts_or_poison_cache(tmp_path, monkeypatch):
+    import sqlite3
+
+    monkeypatch.setattr(ds, "_schema_ready", {})
+    directory = ds.Directory(tmp_path)
+    real_connect = sqlite3.connect
+    fail_fts = [True]
+
+    class LockOnFtsConn:
+        def __init__(self, real):
+            self._real = real
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+        def execute(self, sql, *args):
+            if fail_fts[0] and "entries_fts" in sql:
+                raise sqlite3.OperationalError("database is locked")
+            return self._real.execute(sql, *args)
+
+        def close(self):
+            return self._real.close()
+
+    monkeypatch.setattr(ds.sqlite3, "connect", lambda *a, **k: LockOnFtsConn(real_connect(*a, **k)))
+    with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+        directory._connect()
+    assert directory._fts is None, "transient lock must not permanently disable FTS5"
+    assert ds._schema_ready == {}, "failed init must not poison _schema_ready"
+
+    fail_fts[0] = False
+    con = directory._connect()
+    con.close()
+    assert directory._fts is True
+    assert len(ds._schema_ready) == 1 and next(iter(ds._schema_ready.values()))[1] is True
