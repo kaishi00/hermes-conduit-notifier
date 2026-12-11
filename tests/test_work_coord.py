@@ -1413,9 +1413,19 @@ def test_unheard_finishers_reach_the_note_oldest_first_and_age_out(on, hermes, m
         clock[0] += 1  # finished after it was made, so the bot hasn't heard
         on.update(ref, status="done", last_result=f"Result number {n}.")
     clock[0] = base + coord.UNHEARD_AGE_S + 3600
+    read = []
+    listed = work.work_store.Store.list
+
+    def list_rows(self, **kwargs):
+        rows = listed(self, **kwargs)
+        read.extend(row.ref for row in rows)
+        return rows
+
+    monkeypatch.setattr(work.work_store.Store, "list", list_rows)
     note = work.digest(BOT_CHAT)
     assert {n for n in range(count) if f"Result number {n}." in note} == set(range(work.DIGEST_HEARD_ITEMS))
     assert "Ancient" not in note
+    assert ancient not in read, "stale news is left unread, not read and dropped"
     told = set()
     for _ in range(3):
         note = work.digest(BOT_CHAT)

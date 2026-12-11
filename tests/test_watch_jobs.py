@@ -2411,6 +2411,8 @@ class BotChatHermes(FakeHermes):
         self.pending = pending
         # Run as a session.close is taken, before Hermes answers it.
         self.on_close = None
+        # Run as a session.resume is answered, before its answer reaches us.
+        self.on_resume = None
 
     def dispatch(self, req, transport=None):
         method, params = req["method"], req["params"]
@@ -2428,6 +2430,8 @@ class BotChatHermes(FakeHermes):
             result = {"session_id": "bot-run", "stored_session_id": "bot-tip", "running": self.running}
             if self.pending is not None:
                 result["pending"] = self.pending
+            if self.on_resume:
+                self.on_resume()
             return {"jsonrpc": "2.0", "id": req["id"], "result": result}
         return super().dispatch(req, transport)
 
@@ -2549,6 +2553,38 @@ def test_a_failed_close_of_a_busy_bot_chat_leaves_no_stale_wait(monkeypatch):
     assert time.monotonic() - began < 5
     assert len(server.methods("prompt.submit")) == 1
     assert grant.jobs.chat_unclosed == set()
+
+
+def test_a_turns_end_heard_while_resuming_after_a_failed_close_beats_the_snapshot(monkeypatch):
+    """Notifier #1468 review: after a failed close the next resume's snapshot
+    wins over what the call kept, but not over the end of the snapshot's turn
+    heard while that resume was out, or the request waits out a turn that
+    ended."""
+    monkeypatch.setattr(api.watch_jobs, "WATCH_BOT_CHAT_BUSY_WAIT_S", 0.1)
+    server = BotChatHermes(running=True)
+    server.fail["session.close"] = "rpc timeout"
+    grant = make_jobs(server)
+    assert start_joining(grant, "check the deploy")["status"] == "not_started"
+    assert grant.jobs.chat_unclosed == {"bot-run"}
+    server.on_resume = lambda: server.emit("bot-run", "message.complete", {"text": "Typed reply.", "status": "complete"})
+    monkeypatch.setattr(api.watch_jobs, "WATCH_BOT_CHAT_BUSY_WAIT_S", 30)
+    began = time.monotonic()
+    assert start_joining(grant, "then tag it")["status"] == "started"
+    assert time.monotonic() - began < 5
+    assert len(server.methods("prompt.submit")) == 1
+
+
+def test_a_failed_close_of_the_calls_own_session_lets_the_next_resume_read_it_afresh():
+    """The same mark when the call's session closes once its last request is
+    done and that close goes unanswered."""
+    server = BotChatHermes()
+    grant = make_jobs(server)
+    assert start_joining(grant, "check the deploy")["status"] == "started"
+    server.emit("bot-run", "message.complete", {"text": "It's green.", "status": "complete"})
+    server.fail["session.close"] = "rpc timeout"
+    assert api.watch_tools._close_watch_grant_here(grant)
+    wait_for(lambda: server.methods("session.close") == [{"session_id": "bot-run"}])
+    wait_for(lambda: "bot-run" in grant.jobs.chat_unclosed)
 
 
 def test_an_event_hermes_sends_before_closing_the_calls_bot_chat_sets_no_state_again():

@@ -603,8 +603,11 @@ class _WatchJobs:
         # Chats whose view the call closed with no answer (a timeout while a
         # turn streams there): Hermes may have closed it anyway, after events
         # set state again that nothing will clear, so the next resume's
-        # snapshot wins over what the call kept.
+        # snapshot wins over what the call kept, though not over an event
+        # heard while that resume was out (`chat_heard`, by `chat_events`).
         self.chat_unclosed: Set[str] = set()
+        self.chat_events = 0
+        self.chat_heard: Dict[str, int] = {}
 
     # Hermes' session API
 
@@ -663,6 +666,7 @@ class _WatchJobs:
             queued = queued_turns(payload) if kind == "session.info" else None
             if sid and queued is not None:
                 with self.changed:
+                    self._heard(sid)
                     if self.chat_queued.get(sid, 0) != queued:
                         self.chat_queued[sid] = queued
                         self.changed.notify_all()
@@ -686,9 +690,16 @@ class _WatchJobs:
         if not sid:
             return
         with self.changed:
+            self._heard(sid)
             if self.chat_running.get(sid) != runs:
                 self.chat_running[sid] = runs
                 self.changed.notify_all()
+
+    def _heard(self, sid: str) -> None:
+        """Notes when an event last told ``sid``'s state. Called with the lock
+        held."""
+        self.chat_events += 1
+        self.chat_heard[sid] = self.chat_events
 
     def _bot_chat_taken(self, sid: str) -> bool:
         """Whether another device's turn runs or waits in the Bot Chat. Called
@@ -1093,6 +1104,8 @@ class _WatchJobs:
         found = bot_chat_session(self.rpc, profile)
         if not found:
             return None
+        with self.changed:
+            asked = self.chat_events
         try:
             resumed = self.rpc("session.resume", {"session_id": found, "omit_messages": True,
                                                   **({"profile": profile} if profile else {})})
@@ -1105,15 +1118,18 @@ class _WatchJobs:
         stored = resumed.get("stored_session_id")
         stored = stored if isinstance(stored, str) and stored else found
         deadline = time.monotonic() + WATCH_BOT_CHAT_BUSY_WAIT_S
+        runs, queued = resumed.get("running") is True, queued_turns(resumed) or 0
         with self.changed:
             if sid in self.chat_unclosed:
-                # What the call kept may outlive a view Hermes closed after all.
+                # What the call kept may outlive a view Hermes closed after all;
+                # an event heard while the resume was out may be newer.
                 self.chat_unclosed.discard(sid)
-                self.chat_running[sid] = resumed.get("running") is True
-                self.chat_queued[sid] = queued_turns(resumed) or 0
+                if self.chat_heard.get(sid, 0) <= asked:
+                    self.chat_running.pop(sid, None)
+                    self.chat_queued.pop(sid, None)
             # Otherwise its events since the resume know better than the snapshot.
-            self.chat_running.setdefault(sid, resumed.get("running") is True)
-            self.chat_queued.setdefault(sid, queued_turns(resumed) or 0)
+            self.chat_running.setdefault(sid, runs)
+            self.chat_queued.setdefault(sid, queued)
             while self._bot_chat_taken(sid) and job.status == "starting":
                 left = deadline - time.monotonic()
                 if left <= 0:
@@ -1733,6 +1749,8 @@ class _WatchJobs:
                 self.rpc("session.close", {"session_id": job.session_id})
             except Exception as exc:  # noqa: BLE001 — Hermes' reaper closes it once our transport closes
                 watch_tools._log_watch_failure("Closing a Watch job's session failed", exc)
+                with self.changed:
+                    self.chat_unclosed.add(job.session_id)
         self._forget_chat_state(job.session_id)
         self._close_transport_if_idle()
 
