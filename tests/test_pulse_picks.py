@@ -277,6 +277,20 @@ def test_a_brief_line_names_the_remembered_item_it_listed():
     # The card's words lose the markers too, for apps that show the reply as it is.
     assert pulse.brief.plain(reply, [12, 31, 40]).splitlines()[2:5] == [
         "- Call the dentist before noon", "Still open:", "- Send Dan the deck."]
+    # The summary sentence about one item loses its "#12" too, for the push and the card.
+    single = "Call the dentist before noon #12.\nToday:\n- Call the dentist before noon #12"
+    assert pulse.brief.summary_line(single, [12]) == "Call the dentist before noon."
+    assert pulse.brief.look(single, held=0, items=[12])["line"] == "Call the dentist before noon."
+    assert pulse.brief.summary_line("Two calls today, one about PR #2059", [12]) == "Two calls today, one about PR #2059"
+
+
+def test_a_brief_push_reads_the_items_its_brief_listed(tmp_path, monkeypatch):
+    pulse_store = fresh(tmp_path)
+    pulse_store.set(pulse.brief.ITEMS, {"item_id": "ab-brief", "ids": [12, 31]})
+    monkeypatch.setattr(pulse, "open_store", lambda: pulse_store)
+    assert pulse._pushed_brief_items({"item_id": "ab-brief"}) == [12, 31]
+    assert pulse._pushed_brief_items({"item_id": "older-brief"}) == []  # another brief's list
+    assert pulse._pushed_brief_items(None) == []
 
 
 def test_the_feed_adds_looks_only_for_apps_that_ask(tmp_path):

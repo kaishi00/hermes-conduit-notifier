@@ -76,9 +76,9 @@ _NOTE = ("This turn was started by Pulse, the part of Hermes that speaks up on i
          "reply: give it a few words at most. What's under \"Related to today's events\" is what Pulse remembers that "
          "shares a name or a word with one of today's events: where it helps with that event, say it with the event "
          "in a few words (\"lunch with Dan at 1: he started the new job on Monday\"), and leave out the rest. "
-         "Write each line in your own words for the user, never copying an item's \"[interest]\" kind. When a line is "
+         "Write each line in your own words for the user, never copying an item's \"[interest]\" kind. When a line under a heading is "
          "about one thing under \"What Pulse remembers\", end it with that thing's number after \"#\", like #12, so the "
-         "user can mark it done from the brief; never put a number there otherwise. "
+         "user can mark it done from the brief; never put a number in the first sentence or on any other line. "
          "When nothing is outstanding, say so in the one sentence and stop. " + ledger.UNSET_RULE + " " + ledger.LANGUAGE_RULE
          + " Never say something hasn't happened or started because nothing here shows it: this message doesn't hold everything the chats said. "
          "Only pass on what the message says")
@@ -187,11 +187,13 @@ def text_for(context_text: str, note: str = "") -> Callable[[str], str]:
     return text
 
 
-def summary_line(reply: str) -> str:
+def summary_line(reply: str, items: Collection[int] = ()) -> str:
     """The brief's first line, for its push (cut to ``SUMMARY_LIMIT`` if the
-    reply ran on, and without the context's markers): the rest is for its
+    reply ran on, and without the context's markers or a closing "#12" that
+    names one of ``items``, the ones the brief listed): the rest is for its
     card."""
-    return _clip(_shown(next((text for text in reply.splitlines() if text.strip()), "")), SUMMARY_LIMIT)
+    first = next((text for text in reply.splitlines() if text.strip()), "")
+    return _clip(_shown(_line_item(first, items)[0]), SUMMARY_LIMIT)
 
 
 # The headings NOTE asks for, each with the key its lines go under in the
@@ -270,7 +272,7 @@ def look(reply: str, held: int, items: Collection[int] = ()) -> dict:
             current = HEADINGS[heading.group(1).strip().lower()]
     counts = {key: len(lines) for key, lines in groups.items()}
     counts["held"] = max(0, int(held))
-    summary = summary_line(reply)
+    summary = summary_line(reply, items)
     return {"shape": picks.BRIEF, "line": summary, "detail": "", "actions": [],
             "facts": {"summary": summary, "counts": counts, **groups,
                       "today_items": named["today"], "open_items": named["open"]}}
