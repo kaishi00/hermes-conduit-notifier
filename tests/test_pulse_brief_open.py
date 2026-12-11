@@ -187,3 +187,25 @@ def test_with_only_facts_open_the_brief_says_nothing_is_still_open(live):
     remembered(live, "fact", "The user runs Thunder in Docker.", "my docker Thunder", now - 3600)
     text = brief(live, now)
     assert "Thunder" not in text and pulse.brief.NOTHING_OPEN in text
+
+
+def test_with_only_facts_open_a_fact_on_a_card_doesnt_count_as_open(live):
+    # DeepSeek's review of #1451: "nothing still open that isn't on a card" read as if facts were still open.
+    live.store.set("memory", True)
+    now = time.time()
+    fact = remembered(live, "fact", "The user runs Thunder in Docker.", "my docker Thunder", now - 3600)
+    card_about(live, fact, now - 600)
+    text = brief(live, now)
+    assert "Thunder" not in text and pulse.brief.NOTHING_NEW_OPEN not in text
+
+
+def test_with_nothing_open_whats_related_to_today_still_goes_with_its_event(live, monkeypatch):
+    live.store.set("memory", True)
+    now = time.time()
+    remembered(live, "fact", "The user runs Thunder in Docker.", "my docker Thunder", now - 3600)
+    monkeypatch.setattr(pulse.places, "today_events", lambda *a: [{"title": "Thunder in Docker upgrade", "start": ""}])
+    text = brief(live, now)
+    assert pulse.brief.NOTHING_OPEN in text and pulse.places.RELATED_TITLE in text
+    assert pulse.brief.RELATED_COUNTS in text
+    monkeypatch.setattr(pulse.places, "today_events", lambda *a: [])
+    assert pulse.brief.RELATED_COUNTS not in brief(live, now)
