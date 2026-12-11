@@ -271,6 +271,14 @@ test('a captured owner request can\'t be sent again', async (t) => {
   const again = await replay();
   assert.equal(again.status, 401);
   assert.deepEqual(await again.json(), { error: 'unauthorized' });
+
+  // Mutating the 4 unused trailing bits of the 86-char base64url signature must not bypass ReplayCache.
+  const sig = authorization.slice(authorization.indexOf(',sig=') + 5);
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  const mutatedSig = sig.slice(0, 85) + alphabet[alphabet.indexOf(sig[85]) | 1];
+  const mutatedAuth = authorization.replace(sig, mutatedSig);
+  const bypassed = await fetch(base + target, { method: 'POST', headers: { authorization: mutatedAuth }, body: bytes });
+  assert.equal(bypassed.status, 401);
 });
 
 test('a replayed request doesn\'t spend its owner\'s rate', async (t) => {
