@@ -317,7 +317,7 @@ def test_an_invite_that_ran_out_keeps_its_links_place_until_its_accept_is_read(h
     # Its Hermes was off: an accept that came in time is still answered.
     monkeypatch.setattr(links_module, "MAX_LINKS", 1)
     clock = Clock()
-    eric, mona = home("eric", clock), home("mona")
+    eric, mona = home("eric", clock), home("mona", clock)
     mona.accept(eric.invite("Eric")["url"], "Mona")
     clock.now += links_module.INVITE_TTL_S + 60
 
@@ -516,7 +516,7 @@ def test_two_loops_hold_one_lease(tmp_path):
 @needs_node
 def test_an_inviter_offline_for_days_answers_when_back(home):
     clock = Clock()
-    eric, mona = home("eric", clock), home("mona")
+    eric, mona = home("eric", clock), home("mona", clock)
     url = eric.invite("Eric")["url"]
     mona.accept(url, "Mona")
 
@@ -556,9 +556,13 @@ def test_an_accept_that_comes_in_time_after_a_pass_read_the_inbox_is_answered(ho
     # It comes while the pass makes its mailbox calls, which can take minutes, in time by the mailbox's
     # clock, which can be a few minutes behind this host's: the next pass reads it.
     clock = Clock()
-    eric, mona = home("eric", clock), home("mona")
+    mona_clock = Clock(clock.now)
+    eric, mona = home("eric", clock), home("mona", mona_clock)
     url = eric.invite("Eric")["url"]
     clock.now += before_read
+    # In the mailbox-clock-behind case, Mona's clock is just a few minutes behind Eric's (still before expiry).
+    if before_read:
+        mona_clock.now += links_module.INVITE_TTL_S - 10
     real_flush, coming = links_module.Links.flush, [True]
 
     def flush(self):
@@ -566,6 +570,7 @@ def test_an_accept_that_comes_in_time_after_a_pass_read_the_inbox_is_answered(ho
             coming.clear()
             mona.accept(url, "Mona")
             clock.now += during_pass
+            mona_clock.now += during_pass
         real_flush(self)
 
     monkeypatch.setattr(links_module.Links, "flush", flush)
@@ -2523,3 +2528,180 @@ def test_own_links_reads_none_from_a_store_it_cant_read(tmp_path):
     directory.mkdir()
     (directory / links_module.FILE_NAME).write_text("{not json")
     assert links_module.own_links(tmp_path) == frozenset()
+
+
+def _raw_deliver(sender_links, recipient_links, link_id, *, kind, message_id, body, at):
+    """Seals an envelope with an explicit ``at`` and delivers it directly to recipient's mailbox."""
+    sender_id = identity_module.load(sender_links.root)
+    link = sender_links._store.read()["links"][link_id]
+    data = envelope.seal(
+        sender_id,
+        link=link_id,
+        recipient_sign=links_module._key_of(link, "sign"),
+        recipient_seal=links_module._key_of(link, "seal"),
+        message_id=message_id,
+        kind=kind,
+        body=body,
+        at=at,
+    )
+    mailbox_module.send(
+        link["mailbox"],
+        link["inbox"],
+        link["send_token"],
+        data,
+        idempotency_key=message_id,
+        own=sender_links._mailbox_url(sender_links._store.read()),
+    )
+
+
+@needs_node
+def test_stale_and_future_envelopes_are_dropped(home, monkeypatch):
+    _kinds(monkeypatch, "test.echo")
+    eric, mona, link_id, clock = _clocked_link(home)
+    got = _received(monkeypatch)
+    now = int(clock.now)
+
+    _raw_deliver(eric, mona, link_id, kind="test.echo", message_id="stale-1", body={"text": "old"},
+                 at=now - links_module.FRESHNESS_S - 1)
+    _raw_deliver(eric, mona, link_id, kind="test.echo", message_id="future-1", body={"text": "future"},
+                 at=now + links_module.CLOCK_SKEW_S + 1)
+    _raw_deliver(eric, mona, link_id, kind="test.echo", message_id="fresh-1", body={"text": "fresh"},
+                 at=now)
+    _run(mona, passes=1)
+
+    assert [item.body["text"] for item in got] == ["fresh"]
+
+
+@needs_node
+def test_seen_eviction_raises_min_at_floor_and_blocks_evicted_replay(home, monkeypatch):
+    _kinds(monkeypatch, "test.echo")
+    monkeypatch.setattr(links_module, "MAX_SEEN", 3)
+    eric, mona, link_id, clock = _clocked_link(home)
+    got = _received(monkeypatch)
+
+    t0 = int(clock.now)
+    _raw_deliver(eric, mona, link_id, kind="test.echo", message_id="m-evict", body={"text": "first"}, at=t0)
+    _run(mona, passes=1)
+    assert [item.body["text"] for item in got] == ["first"]
+
+    # Send 3 newer envelopes so "m-evict" is evicted from link["seen"] (cap 3).
+    for idx in range(1, 4):
+        clock.now += 10
+        _raw_deliver(eric, mona, link_id, kind="test.echo", message_id=f"m-new-{idx}",
+                     body={"text": f"new-{idx}"}, at=int(clock.now))
+    _run(mona, passes=1)
+    assert [item.body["text"] for item in got] == ["first", "new-1", "new-2", "new-3"]
+
+    stored_link = mona._store.read()["links"][link_id]
+    assert "m-evict" not in stored_link["seen"]
+    assert stored_link["min_at"] >= t0 + 1
+    assert all(at >= stored_link["min_at"] for at in stored_link["seen"].values())
+
+    # Compromised mailbox replays the evicted envelope while still within HOLD_S: rejected by min_at!
+    _raw_deliver(eric, mona, link_id, kind="test.echo", message_id="m-evict", body={"text": "first"}, at=t0)
+    _run(mona, passes=1)
+    assert [item.body["text"] for item in got] == ["first", "new-1", "new-2", "new-3"]
+
+
+@needs_node
+def test_seen_eviction_keeps_new_envelopes_from_the_cutoff_second(home, monkeypatch):
+    _kinds(monkeypatch, "test.echo")
+    monkeypatch.setattr(links_module, "MAX_SEEN", 3)
+    monkeypatch.setattr(links_module, "MAX_SEEN_TIES", 6)
+    eric, mona, link_id, clock = _clocked_link(home)
+    got = _received(monkeypatch)
+
+    clock.now += 10
+    t = int(clock.now)
+    # More envelopes stamped the same second than MAX_SEEN, each one new.
+    for idx in range(5):
+        _raw_deliver(eric, mona, link_id, kind="test.echo", message_id=f"same-{idx}", body={"text": f"s{idx}"}, at=t)
+        _run(mona, passes=1)
+    assert [item.body["text"] for item in got] == ["s0", "s1", "s2", "s3", "s4"]
+    stored_link = mona._store.read()["links"][link_id]
+    assert stored_link["min_at"] == t
+    assert {f"same-{idx}" for idx in range(5)} <= set(stored_link["seen"])
+
+    # A replay from that second is still refused.
+    _raw_deliver(eric, mona, link_id, kind="test.echo", message_id="same-0", body={"text": "s0"}, at=t)
+    _run(mona, passes=1)
+    assert len(got) == 5
+
+    # Past MAX_SEEN_TIES in one second, that second goes and min_at moves past it.
+    for idx in range(5, 8):
+        _raw_deliver(eric, mona, link_id, kind="test.echo", message_id=f"same-{idx}", body={"text": f"s{idx}"}, at=t)
+        _run(mona, passes=1)
+    stored_link = mona._store.read()["links"][link_id]
+    assert stored_link["min_at"] == t + 1
+    assert all(at > t for at in stored_link["seen"].values())
+
+
+@needs_node
+def test_control_messages_enforce_seen_and_monotonic_at(home, monkeypatch):
+    _kinds(monkeypatch, "test.echo", "test.newer")
+    eric, mona, link_id, clock = _clocked_link(home)
+    _run(eric, mona)
+
+    # Mona has Eric's current hello at t_now.
+    t_now = int(clock.now)
+    clock.now += 60
+    t_newer = int(clock.now)
+    _raw_deliver(eric, mona, link_id, kind=links_module.HELLO, message_id="hello-v2",
+                 body={"v": 1, "plugin": "0.200.0", "kinds": ["link.own", "test.echo", "test.newer"]}, at=t_newer)
+    _run(mona, passes=1)
+    assert mona._store.read()["links"][link_id]["peer"]["plugin"] == "0.200.0"
+
+    # A compromised mailbox replays an older HELLO (older header.at) to downgrade peer capabilities: dropped!
+    _raw_deliver(eric, mona, link_id, kind=links_module.HELLO, message_id="hello-v1-old",
+                 body={"v": 1, "plugin": "0.100.0", "kinds": ["test.echo"]}, at=t_now)
+    _run(mona, passes=1)
+    assert mona._store.read()["links"][link_id]["peer"]["plugin"] == "0.200.0"
+
+    # Replaying the exact same HELLO id is also ignored (does not bump peer.at).
+    peer_at_before = mona._store.read()["links"][link_id]["peer"]["at"]
+    clock.now += 10
+    _raw_deliver(eric, mona, link_id, kind=links_module.HELLO, message_id="hello-v2",
+                 body={"v": 1, "plugin": "0.200.0", "kinds": ["link.own", "test.echo", "test.newer"]}, at=t_newer)
+    _run(mona, passes=1)
+    assert mona._store.read()["links"][link_id]["peer"]["at"] == peer_at_before
+
+    # Legitimate HELLO rollback (kinds A -> B -> A) within 6 days gets a fresh id and updates peer cleanly.
+    clock.now += 10
+    _kinds(monkeypatch, "test.echo")
+    _run(eric, mona)
+    assert mona._store.read()["links"][link_id]["peer"]["kinds"] == [links_module.OWN, "test.echo"]
+    clock.now += 10
+    _kinds(monkeypatch, "test.echo", "test.newer")
+    _run(eric, mona)
+    assert mona._store.read()["links"][link_id]["peer"]["kinds"] == [links_module.OWN, "test.echo", "test.newer"]
+    clock.now += 10
+    _kinds(monkeypatch, "test.echo")
+    _run(eric, mona)
+    assert mona._store.read()["links"][link_id]["peer"]["kinds"] == [links_module.OWN, "test.echo"]
+
+    # OWN uses Ed25519-signed seq + seen: a higher-seq OWN after an NTP backward clock step still applies,
+    # while replaying a seen OWN or sending a lower seq is rejected.
+    t_own = int(clock.now)
+    _raw_deliver(eric, mona, link_id, kind=links_module.OWN, message_id="own-mark",
+                 body={"v": 1, "own": True, "seq": 100}, at=t_own)
+    _run(mona, passes=1)
+    assert mona.get(link_id)["their_own"] is True
+
+    _raw_deliver(eric, mona, link_id, kind=links_module.OWN, message_id="own-unmark-clock-step",
+                 body={"v": 1, "own": False, "seq": 101}, at=t_own - 5)
+    _run(mona, passes=1)
+    assert mona.get(link_id)["their_own"] is False
+
+    # Replaying the older-seq own=True (same id or fresh id with lower seq) cannot re-enable own.
+    _raw_deliver(eric, mona, link_id, kind=links_module.OWN, message_id="own-mark",
+                 body={"v": 1, "own": True, "seq": 100}, at=t_own)
+    _raw_deliver(eric, mona, link_id, kind=links_module.OWN, message_id="own-old-seq",
+                 body={"v": 1, "own": True, "seq": 100}, at=t_own + 1)
+    _run(mona, passes=1)
+    assert mona.get(link_id)["their_own"] is False
+
+    # Stale REMOVE (outside freshness window) cannot tear down a live link.
+    _raw_deliver(eric, mona, link_id, kind=links_module.REMOVE, message_id="remove-stale",
+                 body={}, at=int(clock.now) - links_module.FRESHNESS_S - 1)
+    _run(mona, passes=1)
+    assert mona.get(link_id) is not None and mona.get(link_id)["status"] == "linked"

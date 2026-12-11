@@ -15,9 +15,10 @@ Chat decides what to do, under the user's Coordination setting.
 
 The watch never messages a workstream and never acts: it only points. Its
 model is one of Hermes' helper models ("Conduit work watch"); left unset,
-the bot's own model reads. It may start FLAGS_PER_HOUR hidden turns an
-hour for a bot; past that a flag is only kept on the board, and the Bot
-Chat's next turn is told so.
+the bot's own model reads. It may make at most CALLS_PER_HOUR reads an hour
+for a bot, and start at most FLAGS_PER_HOUR hidden turns an hour; past the
+flag limit a flag is only kept on the board, and the Bot Chat's next turn is
+told so.
 """
 
 from __future__ import annotations
@@ -53,6 +54,9 @@ WHY_CHARS = 300
 READ_LINES = 6
 # Hidden turns the watch may start in a bot's Bot Chat in an hour.
 FLAGS_PER_HOUR = 12
+# Watch LLM reads allowed per bot in an hour, separate from FLAGS_PER_HOUR so
+# busy workstreams that don't flag cannot trigger unbounded watch model calls.
+CALLS_PER_HOUR = 30
 # How long finished work still counts as other work a report may matter to
 # (as long as work_start holds a new task against it): past it, one
 # workstream working alone costs no read.
@@ -171,6 +175,13 @@ def _start_timer(home: Path, state: dict, delay: Optional[float] = None) -> None
     timer.start()
 
 
+def _calls_capped(store: work_store.Store, now: float) -> bool:
+    """Whether the watch already spent its hourly LLM-call cap."""
+    if CALLS_PER_HOUR <= 0:
+        return True
+    return len(store.ledger(since=now - 3600.0, kinds=("watch",), limit=CALLS_PER_HOUR)) >= CALLS_PER_HOUR
+
+
 def catch_up(home: Path) -> bool:
     """Asks for a read of lines nothing has read yet, and says whether one is
     now waiting or running.
@@ -185,8 +196,11 @@ def catch_up(home: Path) -> bool:
         store = work_store.Store(home)
         if work_coord.mode(store) == "off":
             return False
+        now = time.time()
+        if _calls_capped(store, now):
+            return reading(home)
         cursor = int(store.get_meta(_CURSOR) or 0)
-        unread = store.ledger(after_id=cursor, since=time.time() - NEW_AGE_S, kinds=KINDS, limit=1, oldest=True)
+        unread = store.ledger(after_id=cursor, since=now - NEW_AGE_S, kinds=KINDS, limit=1, oldest=True)
     except Exception:  # noqa: BLE001 — the next report asks again
         logger.debug("conduit_push: couldn't look for work the watch hasn't read", exc_info=True)
         return False
@@ -316,6 +330,11 @@ def check(home: Path, words: Any = (), ask: Optional[Callable[[str, str], tuple[
         store.set_meta(_CURSOR, str(upto))
         if more or upto < last:
             noticed(home, "")
+        return None
+    if _calls_capped(store, now):
+        logger.info("conduit_push: work watch reached its hourly read cap (%d/h); skipping %d line(s) of %s",
+                    CALLS_PER_HOUR, len(new), ", ".join(sorted(sources)))
+        store.set_meta(_CURSOR, str(last))
         return None
     flags = store.ledger(since=now - 3600.0, kinds=("flag",), limit=FLAGS_COUNTED)
     parsed, tokens = (ask or functools.partial(_ask, home))(INSTRUCTIONS, _page(store, new, opened, works, flags, now))

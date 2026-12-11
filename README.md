@@ -1067,9 +1067,10 @@ choose:
   call OpenAI refuses or never answers (a rejected key, an outage) gives its
   slot back; once OpenAI has said yes, the slot stays counted even if its
   answer turns out unusable or is cut off mid-read, since a billed session may have started.
-  The count is kept in memory, per dashboard process: a restart starts it
-  again, and a dashboard run with several worker processes allows the cap in
-  each.
+  The count is persisted per profile (owner-only JSON under the profile's
+  plugin data directory, synchronized across worker processes with a file
+  lock): it survives dashboard restarts, coordinates across dashboard worker
+  processes, and resets each UTC day.
 - **What the host can't cap.** The cap counts calls started, not minutes.
   Once a call is set up, its audio runs between Conduit and OpenAI without
   passing through this host, so the host can't end a call or see how many are
@@ -1910,11 +1911,12 @@ and every bot's own setting too:
   rest; listing or reading doesn't count) and handed nothing on, is read by
   a helper model ("Conduit reply check" in Hermes' helper models; unset, the
   bot's own model). When it says work started or was sent ("On it … [Open
-  W53]" over yesterday's finished work, with no call), or can't be read, the
-  Bot Chat gets a work update right after: nothing started, so make the call
-  now (the next step of a job to its own workstream with `work_send`) and
-  tell you in a line, or stay silent when the reply only pointed at earlier
-  work (plugin 0.240.0+).
+  W53]" over yesterday's finished work, with no call), the Bot Chat gets a
+  work update right after: nothing started, so make the call now (the next
+  step of a job to its own workstream with `work_send`) and tell you in a
+  line, or stay silent when the reply only pointed at earlier work. If the
+  check can't be read (provider error, timeout, or unparseable output), it
+  fails closed and skips waking the Bot Chat (plugin 0.240.0+).
 - A work update stays hidden through the Bot Chat's compactions. A context
   engine that hands back the rows it keeps without their display kind
   (LCM-X 0.30.4) turned every work update it carried into what looked like
@@ -2105,9 +2107,10 @@ and every bot's own setting too:
   fast one is enough. It reads only when a bot has more than one
   open workstream and Coordination isn't off (work that finished, stopped
   or failed more than six hours ago and waits to be resolved no longer
-  counts as other work, plugin 0.168.1+), and may start twelve such
-  turns an hour; past that a flag is kept on the board and her next turn
-  says so. Conduit's Work panel lists what she did to keep the work in step
+  counts as other work, plugin 0.168.1+), may make at most thirty watch
+  reads an hour, and may start twelve such turns an hour; past the read cap
+  new lines stay on the board without calling the helper, and past the flag
+  limit a flag is kept on the board and her next turn says so. Conduit's Work panel lists what she did to keep the work in step
   over the last day (what the helper flagged, what she sent on her own and
   whether it arrived, what she asked you), each with the lines behind it.
   `hermes -p <bot> conduit-push work status` prints the day's counts: reads

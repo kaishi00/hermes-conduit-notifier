@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import os
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -522,6 +523,17 @@ def test_socket_maps_an_unreachable_server_to_retryable(client, server):
     assert close.code == api.speech_server.SPEECH_SERVER_CLOSE_UNREACHABLE
 
 
+def test_socket_maps_a_name_that_didnt_resolve_to_retryable(client, server):
+    server.error = api.core.TokenError(503, api.speech_server.SPEECH_SERVER_NAME_UNRESOLVED)
+    with client.websocket_connect(f"{BASE}/speech-server/socket") as ws:
+        close = _wait_close(ws)
+    assert close.code == api.speech_server.SPEECH_SERVER_CLOSE_UNREACHABLE
+    server.error = api.core.TokenError(503, api.speech_server.SPEECH_SERVER_METADATA_REFUSED)
+    with client.websocket_connect(f"{BASE}/speech-server/socket") as ws:
+        close = _wait_close(ws)
+    assert close.code == api.speech_server.SPEECH_SERVER_CLOSE_REFUSED
+
+
 def test_socket_maps_a_dropped_server_to_retryable(client, server):
     server.upstream = FakeUpstream(close_code=1006)
     server.upstream.release.set()
@@ -590,3 +602,178 @@ def test_socket_caps_open_relays_per_profile(client, server, monkeypatch):
 
 def test_capability_is_advertised():
     assert "speech-server" in api.capabilities.ROUTE_CAPABILITIES
+
+
+# --- Cloud metadata addresses and the key file -----------------------------------
+
+
+@pytest.mark.parametrize("host", [
+    "169.254.169.254", "169.254.170.2", "169.254.170.23", "168.63.129.16", "100.100.100.200",
+    "[fd00:ec2::254]", "[::ffff:169.254.169.254]", "2852039166", "0xa9fea9fe",
+    "metadata.google.internal", "sub.metadata.google.internal", "metadata.goog",
+])
+@pytest.mark.parametrize("scheme", ["ws", "wss", "https"])
+def test_cloud_metadata_addresses_are_refused_over_any_scheme(host, scheme):
+    with pytest.raises(api.core.TokenError) as caught:
+        api.speech_server.speech_server_url(f"{scheme}://{host}/v1/realtime")
+    assert caught.value.status == 503 and "metadata" in str(caught.value)
+
+
+def test_other_link_local_speech_servers_still_work():
+    assert api.speech_server.speech_server_url("ws://169.254.10.20:8765").startswith("ws://169.254.10.20:8765")
+
+
+def test_a_name_that_resolves_to_a_metadata_address_is_never_dialled(monkeypatch):
+    dialled = []
+
+    async def fake_dial(*args, **kwargs):
+        dialled.append(args)
+        return FakeUpstream()
+
+    monkeypatch.setattr(api.grok_live, "_connect_realtime", fake_dial)
+    monkeypatch.setattr(api.speech_server.socket, "getaddrinfo",
+                        lambda h, p, type=0: [(0, 0, 0, "", ("169.254.169.254", p))])
+    with pytest.raises(api.core.TokenError, match="metadata"):
+        asyncio.run(api.speech_server._connect_speech_server("wss://rebind.example/v1/realtime", {}))
+    assert dialled == []
+
+
+def test_the_socket_dials_the_addresses_the_check_resolved(monkeypatch):
+    dials = []
+
+    async def fake_dial(url, headers, max_size, open_timeout, pinned_addresses=None):
+        dials.append((url, pinned_addresses))
+        return FakeUpstream()
+
+    monkeypatch.setattr(api.grok_live, "_connect_realtime", fake_dial)
+    monkeypatch.setattr(api.speech_server.socket, "getaddrinfo",
+                        lambda h, p, type=0: [(0, 0, 0, "", ("::1", p, 0, 0)), (0, 0, 0, "", ("127.0.0.1", p)),
+                                              (0, 0, 0, "", ("127.0.0.1", p))])
+    monkeypatch.setattr(api.grok_live, "_realtime_dial_is_direct", lambda url: True)
+    asyncio.run(api.speech_server._connect_speech_server("ws://localhost:8765/v1/realtime", {}))
+    assert dials == [("ws://localhost:8765/v1/realtime", ["::1", "127.0.0.1"])]
+    # Through a proxy the proxy looks the name up, so nothing is pinned.
+    monkeypatch.setattr(api.grok_live, "_realtime_dial_is_direct", lambda url: False)
+    asyncio.run(api.speech_server._connect_speech_server("wss://voice.example/v1/realtime", {}))
+    assert dials[-1] == ("wss://voice.example/v1/realtime", None)
+
+
+def test_a_direct_dial_whose_name_didnt_resolve_is_refused_not_looked_up_again(monkeypatch):
+    dials = []
+
+    async def fake_dial(*args, **kwargs):
+        dials.append(kwargs)
+        return FakeUpstream()
+
+    def unresolved(*args, **kwargs):
+        raise OSError("temporary failure in name resolution")
+
+    monkeypatch.setattr(api.grok_live, "_connect_realtime", fake_dial)
+    monkeypatch.setattr(api.speech_server.socket, "getaddrinfo", unresolved)
+    monkeypatch.setattr(api.grok_live, "_realtime_dial_is_direct", lambda url: True)
+    with pytest.raises(api.core.TokenError, match="didn't resolve"):
+        asyncio.run(api.speech_server._connect_speech_server("ws://voice.lan:8765/v1/realtime", {}))
+    assert dials == []
+    # A proxy can still reach a name this host can't look up.
+    monkeypatch.setattr(api.grok_live, "_realtime_dial_is_direct", lambda url: False)
+    asyncio.run(api.speech_server._connect_speech_server("wss://voice.example/v1/realtime", {}))
+    assert dials == [{"pinned_addresses": None}]
+
+
+def test_websockets_before_15_dial_directly_whatever_the_environment_says(monkeypatch):
+    def old_connect(url, **kwargs):  # No proxy argument: it never reads the environment.
+        pass
+
+    monkeypatch.setattr(api.grok_live, "_realtime_connect", lambda: (old_connect, "additional_headers"))
+    monkeypatch.setattr(api.core, "_proxy_websocket_kwargs", lambda url, c: {})
+    monkeypatch.setenv("https_proxy", "http://proxy.lan:3128")
+    assert api.grok_live._realtime_dial_is_direct("wss://voice.example/v1/realtime") is True
+    # CONDUIT_PUSH_PROXY always dials for us.
+    monkeypatch.setattr(api.core, "_proxy_websocket_kwargs", lambda url, c: {"sock": object()})
+    assert api.grok_live._realtime_dial_is_direct("wss://voice.example/v1/realtime") is False
+
+
+def test_a_pinned_realtime_dial_tries_each_address_with_the_urls_name(monkeypatch):
+    calls = []
+
+    def connect(url, **kwargs):
+        calls.append((url, kwargs))
+
+        async def opened():
+            if kwargs["host"] == "::1":
+                raise ConnectionRefusedError("nothing on ::1")
+            return "socket"
+        return opened()
+
+    monkeypatch.setattr(api.grok_live, "_realtime_connect", lambda: (connect, "additional_headers"))
+    monkeypatch.setattr(api.core, "_proxy_websocket_kwargs", lambda url, c: {})
+    monkeypatch.setattr(api.core, "_same_origin_websocket_connect", lambda c: c)
+    assert asyncio.run(api.grok_live._connect_realtime("wss://localhost/v1/realtime", {}, 1024, 5,
+                                                       pinned_addresses=["::1", "127.0.0.1"])) == "socket"
+    assert [(url, kwargs["host"], kwargs["port"]) for url, kwargs in calls] == [
+        ("wss://localhost/v1/realtime", "::1", 443), ("wss://localhost/v1/realtime", "127.0.0.1", 443)]
+
+
+def test_a_pinned_http_dial_tries_the_next_checked_address():
+    import socket as _socket
+    listener = _socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+    try:
+        # 127.0.0.2 is loopback too, but nothing listens there for this port.
+        create = api.speech_server._pinned_create_connection(["127.0.0.2", "127.0.0.1"])
+        sock = create(("voice.lan", port), 2)
+        assert sock.getpeername() == ("127.0.0.1", port)
+        sock.close()
+    finally:
+        listener.close()
+
+
+def test_a_resolver_that_never_answers_times_out_off_the_speech_server_workers(monkeypatch):
+    def slow(h, p, type=0):
+        time.sleep(0.3)
+        return [(0, 0, 0, "", ("10.0.0.5", p))]
+
+    monkeypatch.setattr(api.speech_server, "SPEECH_SERVER_CONNECT_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(api.speech_server.socket, "getaddrinfo", slow)
+    with pytest.raises(api.core.TokenError, match="resolve in time"):
+        asyncio.run(api.speech_server._connect_speech_server("wss://slow.example/v1/realtime", {}))
+
+
+def test_the_key_file_cant_be_one_of_hermes_or_conduits_own_secrets(hermes, tmp_path, monkeypatch):
+    for rel in (".env", "conduit-push.json", ".ssh/id_rsa"):
+        secret = tmp_path / rel
+        secret.parent.mkdir(parents=True, exist_ok=True)
+        secret.write_text("secret-value\n")
+        _settings(hermes, url="ws://10.0.0.5:8765", api_key_file=str(secret))
+        with pytest.raises(api.core.TokenError):
+            api.speech_server.speech_server_target()
+    link = tmp_path / "token-link"
+    link.symlink_to(tmp_path / "conduit-push.json")
+    _settings(hermes, url="ws://10.0.0.5:8765", api_key_file=str(link))
+    with pytest.raises(api.core.TokenError):
+        api.speech_server.speech_server_target()
+    for blocked in ("/etc/hermes/secret.key", "/proc/" + "self/environ"):
+        assert api.speech_server._speech_server_key_file_refused(blocked) is True
+    assert api.speech_server._speech_server_key_file_refused("/run/secrets/speech_key") is False
+
+    # A plain key file, and one reached through a link (a mounted secret), still work.
+    key = tmp_path / "secrets" / "speech.key"
+    key.parent.mkdir()
+    key.write_text("good-key\n")
+    mounted = tmp_path / "mounted.key"
+    mounted.symlink_to(key)
+    for path in (key, mounted):
+        _settings(hermes, url="ws://10.0.0.5:8765", api_key_file=str(path))
+        assert api.speech_server.speech_server_target()[1] == "good-key"
+
+    # A file the administrator pins in Hermes' managed config is read as set.
+    managed_scope = types.ModuleType("hermes_cli.managed_scope")
+    managed_scope.is_key_managed = lambda name: name == "voice.speech_server.api_key_file"
+    monkeypatch.setitem(sys.modules, "hermes_cli.managed_scope", managed_scope)
+    pinned = tmp_path / "pinned" / ".env"
+    pinned.parent.mkdir()
+    pinned.write_text("pinned-key\n")
+    _settings(hermes, url="ws://10.0.0.5:8765", api_key_file=str(pinned))
+    assert api.speech_server.speech_server_target()[1] == "pinned-key"

@@ -324,3 +324,68 @@ test('a database from an earlier or later mailbox is refused, saying what to do'
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('incremental auto_vacuum is enabled and prune reclaims freed SQLite pages', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'mailbox-vacuum-'));
+  try {
+    const path = join(directory, 'mailbox.sqlite');
+    const { store, clock } = open({ ttlSeconds: 60 }, path);
+    try {
+      // auto_vacuum = 2 is INCREMENTAL.
+      assert.equal(store.db.prepare('PRAGMA auto_vacuum').get().auto_vacuum, 2);
+      const inbox = withSender(store);
+      for (let i = 0; i < 8; i += 1) store.put(inbox, 'laifu', Buffer.alloc(65_536, i + 1));
+      const pagesBefore = Number(store.db.prepare('PRAGMA page_count').get().page_count);
+      assert.ok(pagesBefore > 100);
+
+      clock.now += 61;
+      assert.deepEqual(store.prune(), { envelopes: 8, inboxes: 0 });
+      const pagesAfter = Number(store.db.prepare('PRAGMA page_count').get().page_count);
+      const freelistAfter = Number(store.db.prepare('PRAGMA freelist_count').get().freelist_count);
+      assert.equal(freelistAfter, 0, 'incremental_vacuum reclaimed every freed page');
+      assert.ok(pagesAfter < pagesBefore, `expected page_count to shrink (${pagesAfter} < ${pagesBefore})`);
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('pre-existing auto_vacuum=0 database is migrated to incremental and shrinks on prune', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'mailbox-vacuum-migrate-'));
+  try {
+    const path = join(directory, 'legacy.sqlite');
+    const legacy = new DatabaseSync(path);
+    legacy.exec(`
+      PRAGMA auto_vacuum = NONE;
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE inboxes (id TEXT PRIMARY KEY, key BLOB NOT NULL, created_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL, last_seq INTEGER NOT NULL);
+      CREATE TABLE senders (inbox TEXT NOT NULL REFERENCES inboxes (id), sender TEXT NOT NULL, token_hash TEXT NOT NULL, created_at INTEGER NOT NULL, last_sent_at INTEGER, PRIMARY KEY (inbox, sender), UNIQUE (inbox, token_hash));
+      CREATE TABLE envelopes (inbox TEXT NOT NULL, seq INTEGER NOT NULL, sender TEXT NOT NULL, idempotency_key TEXT, received_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, size INTEGER NOT NULL, body BLOB NOT NULL, PRIMARY KEY (inbox, seq), FOREIGN KEY (inbox, sender) REFERENCES senders (inbox, sender));
+      PRAGMA user_version = 1;
+    `);
+    assert.equal(legacy.prepare('PRAGMA auto_vacuum').get().auto_vacuum, 0);
+    legacy.close();
+
+    const { store, clock } = open({ ttlSeconds: 60 }, path);
+    try {
+      assert.equal(store.db.prepare('PRAGMA auto_vacuum').get().auto_vacuum, 2, 'migrated to INCREMENTAL');
+      const inbox = withSender(store);
+      for (let i = 0; i < 8; i += 1) store.put(inbox, 'laifu', Buffer.alloc(65_536, i + 1));
+      const pagesBefore = Number(store.db.prepare('PRAGMA page_count').get().page_count);
+      assert.ok(pagesBefore > 100);
+
+      clock.now += 61;
+      assert.deepEqual(store.prune(), { envelopes: 8, inboxes: 0 });
+      const pagesAfter = Number(store.db.prepare('PRAGMA page_count').get().page_count);
+      const freelistAfter = Number(store.db.prepare('PRAGMA freelist_count').get().freelist_count);
+      assert.equal(freelistAfter, 0, 'incremental_vacuum reclaimed freed pages');
+      assert.ok(pagesAfter < pagesBefore, `expected page_count to shrink (${pagesAfter} < ${pagesBefore})`);
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
