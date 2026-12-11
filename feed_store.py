@@ -98,8 +98,9 @@ _CURSOR = re.compile(r"^(\d{1,12}(?:\.\d{1,6})?):(r_[0-9a-f]{16})\Z")
 # Line breaks, other control characters and invisible format characters
 # (bidi overrides, zero-width), which could make a title read like
 # instructions in the agent's tool result. A body keeps its line breaks and tabs.
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]+")
-_CONTROL_KEEP_LINES = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]+")
+# Lone surrogates (a JSON "\ud800") too: SQLite can't store them.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ud800-\udfff]+")
+_CONTROL_KEEP_LINES = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ud800-\udfff]+")
 
 _thread_lock = threading.Lock()
 
@@ -248,12 +249,15 @@ def _migrate(connection: sqlite3.Connection) -> None:
         f"keep_days INTEGER NOT NULL DEFAULT {KEEP_DAYS}, keep_reports INTEGER NOT NULL DEFAULT {KEEP_REPORTS}, "
         "created REAL NOT NULL, updated REAL NOT NULL, deleted REAL)",
         "CREATE TABLE reports (id TEXT PRIMARY KEY, feed TEXT NOT NULL, at REAL NOT NULL, title TEXT NOT NULL, "
-        "body TEXT NOT NULL DEFAULT '', severity TEXT NOT NULL, links TEXT NOT NULL DEFAULT '[]', dedupe TEXT, "
+        "body TEXT NOT NULL DEFAULT '', severity TEXT NOT NULL, links TEXT NOT NULL DEFAULT '[]', "
         "read INTEGER NOT NULL DEFAULT 0)",
         "CREATE INDEX reports_feed_at ON reports (feed, at DESC, id DESC)",
         "CREATE INDEX reports_at ON reports (at DESC, id DESC)",
         "CREATE INDEX reports_unread ON reports (feed) WHERE read = 0",
-        "CREATE INDEX reports_dedupe ON reports (feed, dedupe) WHERE dedupe IS NOT NULL",
+        # A sender's report ids, kept DEDUPE_S whatever happens to the
+        # report: one pruned for the feed's count still answers a retry.
+        "CREATE TABLE dedupes (feed TEXT NOT NULL, dedupe TEXT NOT NULL, report TEXT NOT NULL, at REAL NOT NULL, "
+        "PRIMARY KEY (feed, dedupe))",
     ):
         connection.execute(statement)
     connection.execute("INSERT INTO meta (key, value) VALUES ('schema', ?)", (str(SCHEMA_VERSION),))
@@ -413,6 +417,7 @@ class FeedStore:
         with self._write() as db:
             self._live(db, feed_id)
             db.execute("DELETE FROM reports WHERE feed = ?", (feed_id,))
+            db.execute("DELETE FROM dedupes WHERE feed = ?", (feed_id,))
             db.execute("UPDATE feeds SET deleted = ?, token = NULL, old_token = NULL, old_token_until = NULL, "
                        "updated = ? WHERE id = ?", (now, now, feed_id))
 
@@ -443,19 +448,24 @@ class FeedStore:
         repeat of one sent within DEDUPE_S (then nothing new is filed). The
         feed's push setting comes back for the caller to send by."""
         self._check_id(feed_id)
-        now = self.clock()
+        # To the microsecond, as a page's cursor writes it: a time the cursor
+        # rounded would page its own report again.
+        now = round(self.clock(), 6)
         with self._write() as db:
             feed = self._live(db, feed_id)
             dedupe = report.get("id")
             if dedupe:
-                seen = db.execute("SELECT id FROM reports WHERE feed = ? AND dedupe = ? AND at > ?",
+                seen = db.execute("SELECT report FROM dedupes WHERE feed = ? AND dedupe = ? AND at > ?",
                                   (feed_id, dedupe, now - DEDUPE_S)).fetchone()
                 if seen:
                     return {"id": seen[0], "duplicate": True, "feed": feed}
             report_id = "r_" + secrets.token_hex(8)
-            db.execute("INSERT INTO reports (id, feed, at, title, body, severity, links, dedupe) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            db.execute("INSERT INTO reports (id, feed, at, title, body, severity, links) VALUES (?, ?, ?, ?, ?, ?, ?)",
                        (report_id, feed_id, now, report["title"], report.get("body") or "", report["severity"],
-                        json.dumps(report.get("links") or [], ensure_ascii=False), dedupe))
+                        json.dumps(report.get("links") or [], ensure_ascii=False)))
+            if dedupe:
+                db.execute("INSERT OR REPLACE INTO dedupes (feed, dedupe, report, at) VALUES (?, ?, ?, ?)",
+                           (feed_id, dedupe, report_id, now))
             db.execute("UPDATE feeds SET updated = ? WHERE id = ?", (now, feed_id))
             self._prune_feed(db, feed_id, now)
             return {"id": report_id, "duplicate": False, "feed": self._feed_row(db, feed_id)}
@@ -472,7 +482,8 @@ class FeedStore:
             raise FeedError("malformed", f"severity is one of: {', '.join(SEVERITIES)}")
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_PAGE:
             raise FeedError("malformed", f"limit is 1 to {MAX_PAGE}")
-        clauses, params = ["f.deleted IS NULL"], []
+        # A report past its feed's keep_days is gone, pruned yet or not.
+        clauses, params = ["f.deleted IS NULL", "r.at >= ? - f.keep_days * 86400"], [self.clock()]
         if feed is not None:
             clauses.append("r.feed = ?")
             params.append(feed)
@@ -512,8 +523,8 @@ class FeedStore:
         with self._read() as db:
             row = db.execute(
                 "SELECT r.id, r.feed, r.at, r.title, r.body, r.severity, r.links, r.read, f.name FROM reports r "
-                "JOIN feeds f ON f.id = r.feed WHERE r.id = ? AND f.deleted IS NULL",
-                (report_id,)).fetchone() if db is not None else None
+                "JOIN feeds f ON f.id = r.feed WHERE r.id = ? AND f.deleted IS NULL AND r.at >= ? - f.keep_days * 86400",
+                (report_id, self.clock())).fetchone() if db is not None else None
         if row is None:
             raise FeedError("not_found", "No such report", 404)
         return _report(row)
@@ -577,11 +588,12 @@ class FeedStore:
     def _feed_row(self, db: sqlite3.Connection, feed_id: str) -> dict[str, Any]:
         row = db.execute("SELECT id, name, group_name, token, old_token_until, pinned, muted, push, keep_days, "
                          "keep_reports, created, updated FROM feeds WHERE id = ?", (feed_id,)).fetchone()
-        counts = db.execute("SELECT COUNT(*), SUM(read = 0), SUM(read = 0 AND severity = 'critical') FROM reports "
-                            "WHERE feed = ?", (feed_id,)).fetchone()
-        latest = db.execute("SELECT id, at, title, severity FROM reports WHERE feed = ? ORDER BY at DESC, id DESC LIMIT 1",
-                            (feed_id,)).fetchone()
         now = self.clock()
+        kept_from = now - row[8] * 86400
+        counts = db.execute("SELECT COUNT(*), SUM(read = 0), SUM(read = 0 AND severity = 'critical') FROM reports "
+                            "WHERE feed = ? AND at >= ?", (feed_id, kept_from)).fetchone()
+        latest = db.execute("SELECT id, at, title, severity FROM reports WHERE feed = ? AND at >= ? "
+                            "ORDER BY at DESC, id DESC LIMIT 1", (feed_id, kept_from)).fetchone()
         return {
             "id": row[0], "name": row[1], "group": row[2], "token": row[3],
             "old_token_until": row[4] if row[4] and row[4] > now else None,
@@ -597,6 +609,7 @@ class FeedStore:
         db.execute("DELETE FROM reports WHERE feed = ? AND at < ?", (feed_id, now - days * 86400))
         db.execute("DELETE FROM reports WHERE feed = ? AND id NOT IN (SELECT id FROM reports WHERE feed = ? "
                    "ORDER BY at DESC, id DESC LIMIT ?)", (feed_id, feed_id, count))
+        db.execute("DELETE FROM dedupes WHERE feed = ? AND at <= ?", (feed_id, now - DEDUPE_S))
 
     @staticmethod
     def _forget_tombstones(db: sqlite3.Connection, now: float) -> None:

@@ -116,11 +116,13 @@ def _start_listener() -> Optional[Any]:
     return listener
 
 
-def _start_if_enabled() -> None:
-    """At load: the listener once a feed has turned it on. Nothing is
-    started, and no thread made, on a host that never had a feed."""
+def _start_watching() -> None:
+    """At load, in the dashboard's process: the listener's watch, which
+    reads its settings file every RETRY_S and serves while it's on. A feed
+    made through a profile's plugin host, which mustn't listen, turns it on
+    there, and this process starts serving within RETRY_S."""
     try:
-        if _may_listen() and _listener_module().read_settings(_hermes_root())["enabled"]:
+        if _may_listen():
             _start_listener()
     except Exception:  # noqa: BLE001 — the dashboard loads whatever happens here
         logger.warning("conduit_push: the feed listener didn't start", exc_info=True)
@@ -214,7 +216,9 @@ def create_feed(body: Any) -> Dict[str, Any]:
     feed = _run(lambda store: store.create_feed(body.get("name"), group=body.get("group") or "",
                                                  push=body.get("push", "badge")))
     module = _listener_module()
-    if not module.read_settings(_hermes_root())["enabled"]:
+    # The first feed turns the listener on; one the owner turned off stays off
+    # (only the owner turns it back on, PUT /feeds/listener).
+    if not module.enabled_chosen(_hermes_root()):
         module.write_settings(_hermes_root(), enabled=True)
     _start_listener()
     return {"feed": _shown_feed(feed, _profile_name()), "listener": listener_status()}
@@ -386,4 +390,4 @@ async def delete_feed_route(feed_id: str, request: Request, response: Response,
     return await _route(request, response, profile, lambda: delete_feed(feed_id))
 
 
-_start_if_enabled()
+_start_watching()

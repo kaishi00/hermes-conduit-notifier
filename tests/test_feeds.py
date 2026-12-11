@@ -285,6 +285,21 @@ def test_reports_page_newest_first_by_cursor(store):
         store.reports(before="nonsense")
 
 
+def test_a_cursor_never_pages_its_own_report_again(tmp_path):
+    # Real clocks give more than the cursor's six decimals: one rounded up
+    # once paged its own report again.
+    clock = Clock()
+    store = feeds.FeedStore(tmp_path, clock=clock)
+    feed_id = store.create_feed("Backups")["id"]
+    ids = []
+    for at in (1_765_000_000.9999996, 1_765_000_002.1234567):
+        clock.now = at
+        ids.append(store.post(feed_id, _report(f"r{len(ids)}"))["id"])
+    first = store.reports(limit=1)
+    rest = store.reports(before=first["next"])
+    assert [r["id"] for r in first["reports"] + rest["reports"]] == ids[::-1] and rest["next"] is None
+
+
 def test_reports_filter_by_severity_and_words(store):
     feed = store.create_feed("Home")
     _post(store, feed["id"], "Water leak in the basement", severity="critical", body="Sensor 3")
@@ -369,7 +384,7 @@ def test_a_report_lands_in_the_profile_its_url_names(listener, tmp_path):
     work.mkdir(parents=True)
     feed = feeds.FeedStore(work).create_feed("Backups")
     assert _ask(server, f"/p/work/feeds/{feed['id']}", b"Done", feed["token"], content_type="text/plain")[0] == 201
-    assert feeds.FeedStore(work).feed(feed["id"])["reports"] == 1
+    assert feeds.FeedStore(work, clock=server.clock).feed(feed["id"])["reports"] == 1
     assert _ask(server, f"/p/default/feeds/{feed['id']}", b"Done", feed["token"])[0] == 404
     assert _ask(server, f"/p/nobody/feeds/{feed['id']}", b"Done", feed["token"])[0] == 404
 
@@ -760,3 +775,77 @@ def test_home_for_resolves_only_profiles_hermes_has(tmp_path, monkeypatch):
 
 def test_feeds_are_a_capability():
     assert "feeds" in api.capabilities.ROUTE_CAPABILITIES
+
+
+# --- Review round: retries, expiry, odd input, the owner's off, slow senders --------
+
+
+def test_a_retry_stays_one_report_after_the_count_prunes_it(store):
+    feed = store.create_feed("Backups")
+    store.update_feed(feed["id"], {"keep_reports": 10})
+    first = _post(store, feed["id"], "First", id="job-1")
+    for n in range(10):
+        _post(store, feed["id"], f"Later {n}")
+    again = _post(store, feed["id"], "First", id="job-1")
+    assert again == {**again, "id": first["id"], "duplicate": True}, "the sender's id outlives its report"
+
+
+def test_a_report_past_its_feeds_days_is_gone_before_pruning(store):
+    feed = store.create_feed("Backups")
+    store.update_feed(feed["id"], {"keep_days": 1})
+    old = _post(store, feed["id"], "Old")
+    store.clock.now += 2 * 86400
+    assert store.reports()["reports"] == []
+    assert store.feed(feed["id"])["unread"] == 0 and store.feed(feed["id"])["latest"] is None
+    with pytest.raises(feeds.FeedError):
+        store.report(old["id"])
+
+
+def test_a_lone_surrogate_is_dropped_not_a_server_error(store):
+    report = feeds.parse_report(b'{"title": "Disk \\ud800 full", "body": "x\\udfffy"}', "application/json")
+    assert "\ud800" not in report["title"] and "\udfff" not in report["body"]
+    feed = store.create_feed("Backups")
+    store.post(feed["id"], report)
+
+
+def test_a_new_feed_leaves_the_owners_off_alone(route_home):
+    root, _ = route_home
+    http = _http()
+    listener_module.write_settings(root, port=9001)
+    assert listener_module.enabled_chosen(root) is False, "a port saved first chooses nothing"
+    assert http.post(f"{BASE}/feeds", json={"name": "Backups"}).json()["listener"]["enabled"] is True
+    listener_module.write_settings(root, enabled=False)
+    assert http.post(f"{BASE}/feeds", json={"name": "Lab"}).json()["listener"]["enabled"] is False
+    assert oct((root / listener_module.SETTINGS_NAME).stat().st_mode & 0o777) == oct(0o600)
+
+
+def test_a_refused_sender_is_answered_before_its_body(listener, tmp_path):
+    server, _ = listener
+    feed = feeds.FeedStore(tmp_path).create_feed("Backups")
+    path = f"/p/default/feeds/{feed['id']}"
+    assert server.admit("POST", path, {"Authorization": "Bearer wrong"})[0] == 401
+    assert server.admit("POST", "/p/default/feeds/f_000000000000", {"Authorization": "Bearer x"})[0] == 404
+    assert server.admit("GET", path, {})[0] == 405
+    assert server.admit("POST", path, {"Authorization": f"Bearer {feed['token']}"}) is None
+    assert server.admit("GET", "/health", {}) is None
+
+
+def test_the_listener_takes_only_so_many_connections_at_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(listener_module, "MAX_CONNECTIONS", 1)
+    monkeypatch.setattr(listener_module, "REQUEST_TIMEOUT_S", 2)
+    homes = Homes(tmp_path)
+    port = _free_port()
+    listener_module.write_settings(tmp_path, port=port, bind="local", enabled=True)
+    server = listener_module.Listener(tmp_path, homes.home_for, homes.on_report)
+    server.step()
+    try:
+        slow = socket.create_connection(("127.0.0.1", port), timeout=5)
+        slow.sendall(b"POST /p/default/feeds/f_000000000000 HTTP/1.1\r\n")  # and nothing more
+        time.sleep(0.3)
+        second = socket.create_connection(("127.0.0.1", port), timeout=5)
+        second.sendall(b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n")
+        assert second.recv(100) == b"", "closed at once while the slow one holds the only slot"
+        second.close()
+        slow.close()
+    finally:
+        server.stop()

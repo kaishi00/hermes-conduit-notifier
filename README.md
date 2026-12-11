@@ -4371,7 +4371,7 @@ A report is JSON with `title` (required, up to 200 characters), `body`
 (Markdown, up to 64K characters), `severity` (`info`, the default, `warning`
 or `critical`), `links` (up to 5 `{"title", "url"}`, http or https) and `id`
 (a report sent again under the same id within a day is the same report, so a
-retry never doubles it). A plain-text body works too: its first line is the
+retry never doubles it, even after the report itself was pruned). A plain-text body works too: its first line is the
 title and the rest the body. The fields are kept as sent, never read out of
 text, and control and invisible characters are taken out. The listener
 answers 201 with the report's id, 200 for a repeat, 401 for a wrong token,
@@ -4383,10 +4383,14 @@ can't hand a report's fields to a plugin and its dashboard's routes all sit
 behind sign-in. Nothing in Hermes' config or webhook routes is written for a
 feed, so making, renaming, rotating or deleting one never restarts anything.
 The listener starts once the first feed exists on the host, in the
-dashboard's process (never a profile's plugin host), and listens where the
-dashboard does: on loopback when the dashboard is, on every interface when it
-is, or where you pick in Conduit (`local` or `network`, and the port, with
-`PUT /feeds/listener`). The address names the profile (`default` for the
+dashboard's process (never a profile's plugin host; a feed made through one
+starts it within 10 seconds), and listens where the dashboard does: on
+loopback when the dashboard is, on every interface when it is, or where you
+pick in Conduit (`local` or `network`, the port, and on or off, with
+`PUT /feeds/listener`, the dashboard owner's alone). A listener the owner
+turned off stays off when another feed is made. A sender with a wrong token
+or no such feed is refused before its body is read, and at most 32 requests
+are served at once, each within 15 seconds. The address names the profile (`default` for the
 main one), so every profile's feeds share one listener. Each feed has its own
 token: rotating it stops the old one at once, or after a day if you ask.
 Renaming a feed keeps its address.
@@ -4394,7 +4398,7 @@ Renaming a feed keeps its address.
 Opening a feed marks nothing read: a report turns read when you open it, or
 with Mark all read, which takes only the reports you saw. Read state is shared
 by every device on the profile. A feed keeps 30 days and 5,000 reports unless
-you change it. Its push setting is Off, Badge only (the default: the Inbox's
+you change it, and an older report is gone from every read at once. Its push setting is Off, Badge only (the default: the Inbox's
 count says it), Notify or Time-sensitive; a critical report notifies on a
 Badge only feed too, and a muted feed sends none. The push (`feed.report`)
 names the feed and the report's title, threads by the feed, and is sealed

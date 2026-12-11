@@ -68,6 +68,8 @@ RETRY_S = 10.0
 PROBE_TIMEOUT_S = 2.0
 SERVICE = "conduit-feeds"
 REQUEST_TIMEOUT_S = 15
+# Requests served at once; one more is closed straight away.
+MAX_CONNECTIONS = 32
 
 # A Hermes profile's name, as Hermes keeps them (lowercase).
 PROFILE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
@@ -83,11 +85,22 @@ def settings_path(root: Any) -> Path:
     return Path(root) / SETTINGS_NAME
 
 
-def read_settings(root: Any) -> dict[str, Any]:
+def _saved(root: Any) -> Any:
     try:
-        value = json.loads(settings_path(root).read_text(encoding="utf-8"))
+        return json.loads(settings_path(root).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        value = {}
+        return {}
+
+
+def enabled_chosen(root: Any) -> bool:
+    """Whether someone turned the listener on or off (the first feed, or
+    the owner): a new feed turns on only one nobody chose to turn off."""
+    value = _saved(root)
+    return isinstance(value, dict) and isinstance(value.get("enabled"), bool)
+
+
+def read_settings(root: Any) -> dict[str, Any]:
+    value = _saved(root)
     port = value.get("port") if isinstance(value, dict) else None
     bind = value.get("bind") if isinstance(value, dict) else None
     return {
@@ -110,10 +123,16 @@ def write_settings(root: Any, **changes: Any) -> dict[str, Any]:
         current["bind"] = changes["bind"]
     if "enabled" in changes:
         current["enabled"] = bool(changes["enabled"])
+    # A port or bind saved first leaves on-or-off unchosen.
+    saved = {key: value for key, value in current.items()
+             if key != "enabled" or "enabled" in changes or enabled_chosen(root)}
     path = settings_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temporary.write_text(json.dumps(current), encoding="utf-8")
+    # The host's owner's choice, like the plugin's other state: theirs alone.
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(saved))
     os.replace(temporary, path)
     return current
 
@@ -265,6 +284,16 @@ class Listener:
 
     # Answering -------------------------------------------------------------------
 
+    def admit(self, method: str, path: str, headers: Any,
+              client: str = "") -> Optional[tuple[int, dict[str, Any], dict[str, str]]]:
+        """The answer for a request refused on its line and headers alone (no
+        such feed, a wrong token), so its body is never read; None to go on."""
+        route = path.split("?", 1)[0]
+        if route == "/health":
+            return None
+        refused = self._refused(method, route, headers)
+        return self._counted(refused, client) if refused else None
+
     def answer(self, method: str, path: str, headers: Any, body: bytes,
                client: str = "") -> tuple[int, dict[str, Any], dict[str, str]]:
         """(status, JSON answer, extra headers) for one request from address ``client``."""
@@ -272,12 +301,16 @@ class Listener:
         if route == "/health":
             return ((200, {"ok": True, "service": SERVICE}, {}) if method == "GET"
                     else (405, _error("method_not_allowed"), {"Allow": "GET"}))
-        status, answer, extra = self._answer(method, route, headers, body)
-        if status in (401, 404, 410) and not self.failures.allow((client,)):
-            return 429, _error("rate_limited", "Too many refused requests; wait a minute"), {"Retry-After": "60"}
-        return status, answer, extra
+        refused = self._refused(method, route, headers)
+        return self._counted(refused or self._file(route, headers, body), client)
 
-    def _answer(self, method: str, route: str, headers: Any, body: bytes) -> tuple[int, dict[str, Any], dict[str, str]]:
+    def _counted(self, answer: tuple[int, dict[str, Any], dict[str, str]],
+                 client: str) -> tuple[int, dict[str, Any], dict[str, str]]:
+        if answer[0] in (401, 404, 410) and not self.failures.allow((client,)):
+            return 429, _error("rate_limited", "Too many refused requests; wait a minute"), {"Retry-After": "60"}
+        return answer
+
+    def _refused(self, method: str, route: str, headers: Any) -> Optional[tuple[int, dict[str, Any], dict[str, str]]]:
         match = _PATH.match(route)
         if match is None:
             return 404, _error("not_found"), {}
@@ -289,8 +322,24 @@ class Listener:
         if not token:
             return 401, _error("unauthorized", "Send Authorization: Bearer <the feed's token>"), {"WWW-Authenticate": "Bearer"}
         try:
+            feed_store.FeedStore(self.home_for(profile), clock=self.clock).authenticate(feed_id, token)
+        except feed_store.FeedError as error:
+            extra = {"WWW-Authenticate": "Bearer"} if error.status == 401 else {}
+            return error.status, _error(error.code, str(error)), extra
+        except LookupError:  # a profile Hermes doesn't have
+            return 404, _error("not_found"), {}
+        except Exception:  # noqa: BLE001 — the sender gets a 500, the log the cause
+            logger.warning("conduit_push: feed listener couldn't check a report", exc_info=True)
+            return 500, _error("unavailable", "The report couldn't be filed"), {}
+        return None
+
+    def _file(self, route: str, headers: Any, body: bytes) -> tuple[int, dict[str, Any], dict[str, str]]:
+        match = _PATH.match(route)
+        if match is None:  # _refused matched it already
+            return 404, _error("not_found"), {}
+        profile, feed_id = match.group("profile"), match.group("feed")
+        try:
             store = feed_store.FeedStore(self.home_for(profile), clock=self.clock)
-            store.authenticate(feed_id, token)
             if not self.limiter.allow((profile, feed_id)):
                 return 429, _error("rate_limited", f"At most {RATE_LIMIT} reports a minute per feed"), {"Retry-After": "60"}
             report = feed_store.parse_report(body, str(headers.get("Content-Type") or ""))
@@ -337,20 +386,28 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def _serve(self) -> None:
         extra: dict[str, str] = {}
+        listener, client = self.server.listener, str(self.client_address[0])
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
-        if self.headers.get("Transfer-Encoding"):
+        early = listener.admit(self.command, self.path, self.headers, client)
+        if early is not None:
+            # Refused before the body: it's never read, so the connection ends.
+            status, answer, extra = early
+            self.close_connection = True
+        elif self.headers.get("Transfer-Encoding"):
             status, answer = 411, _error("length_required", "Send Content-Length")
         elif length < 0:
             status, answer = 400, _error("invalid_request")
         elif length > MAX_BODY_BYTES:
             status, answer = 413, _error("too_large", f"At most {MAX_BODY_BYTES} bytes")
         else:
-            body = self.rfile.read(length) if length else b""
-            status, answer, extra = self.server.listener.answer(self.command, self.path, self.headers, body,
-                                                                 str(self.client_address[0]))
+            body = self._read(length)
+            if body is None:
+                self.close_connection = True
+                return  # too slow: the sender gets nothing, its thread back
+            status, answer, extra = listener.answer(self.command, self.path, self.headers, body, client)
         raw = json.dumps(answer, separators=(",", ":")).encode("ascii")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -360,6 +417,24 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_header(name, value)
         self.end_headers()
         self.wfile.write(raw)
+
+    def _read(self, length: int) -> Optional[bytes]:
+        """The body, or None when it doesn't all come within REQUEST_TIMEOUT_S
+        (each read has its own timeout; this bounds the whole)."""
+        deadline = time.monotonic() + REQUEST_TIMEOUT_S
+        chunks, left = [], length
+        while left > 0:
+            if time.monotonic() > deadline:
+                return None
+            try:
+                chunk = self.rfile.read1(min(left, 65536))
+            except OSError:
+                return None
+            if not chunk:
+                return None
+            chunks.append(chunk)
+            left -= len(chunk)
+        return b"".join(chunks)
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - http.server's name
         pass  # its lines would name every request and sender
@@ -375,7 +450,25 @@ class _Server(http.server.ThreadingHTTPServer):
 
     def __init__(self, address: tuple[str, int], listener: Listener) -> None:
         self.listener = listener
+        # At most MAX_CONNECTIONS at once: slow senders can't take every thread.
+        self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         super().__init__(address, _Handler)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
     def server_bind(self) -> None:
         # HTTPServer's own looks the host's name up, which can take seconds.
