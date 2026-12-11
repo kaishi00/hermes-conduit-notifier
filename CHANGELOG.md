@@ -13,11 +13,29 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.255.4 (2026-12-11)
+## 0.255.5 (2026-12-11)
 
 ### Fixes
 
 - A call from a call watch or another scheduled job now gets your requests done. The job's own chat takes no messages, so Conduit runs what you ask on the call in a new chat of its own, with the job's latest messages for context, instead of handing it to the job where Hermes refused it and the call went quiet. Needs Conduit's update too.
+
+## 0.255.4 (2026-12-11)
+
+### Security
+
+- With redaction on, a question's answer choices no longer pass through the relay. Opening Conduit still shows them.
+
+### Fixes
+
+- On Hermes 1.0 and later, settings Conduit saves wait for Hermes' own config lock again, and open questions are found before Hermes loads its older module.
+- A speech server list, a host name or a first-use check that failed to read once no longer stays empty until Hermes restarts.
+- Pulse reads each profile's own time zone when you change its levels.
+- A Gemini Live error no longer passes Google's raw message on to the app.
+- Studio and PC Control no longer hold up the dashboard while they check for waiting work, and a Studio delivery with a long speaker name, an odd file name or broken pictures is handled cleanly.
+
+### New and improved
+
+- Cost limits: the work watch reads at most 30 reports an hour, Pulse starts no new reserve work once it has spent its daily 60,000 tokens (work already running can go past it), GPT-Live's 20 API calls a day now hold across restarts, and a Bot Chat isn't woken when Conduit can't check what its reply claimed.
 
 ## 0.255.3 (2026-12-11)
 
