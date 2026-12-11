@@ -192,16 +192,19 @@ def test_sources_and_transcripts_go_to_the_computer(store, home):
     for args in ({"action": "sources"},
                  {"action": "transcript", "source": "talk.mp4",
                   "segments": [{"start": 0, "end": 2.5, "text": "Hi", "speaker": "Ana"}]},
-                 {"action": "plan", "music": "Song", "musicIn": 12.5}):
+                 {"action": "plan", "music": "Song", "musicIn": 12.5},
+                 {"action": "board", "beats": [{"id": "open", "title": "Hands on clay", "refs": ["Mug photo"]}]}):
         assert json.loads(run_tool(store, home, args, answer=answer)[0])["ok"] is True, args
     assert seen == [("sources", {}),
                     ("transcript", {"source": "talk.mp4",
                                     "segments": [{"start": 0, "end": 2.5, "text": "Hi", "speaker": "Ana"}]}),
-                    ("plan", {"music": "Song", "musicIn": 12.5})]
+                    ("plan", {"music": "Song", "musicIn": 12.5}),
+                    ("board", {"beats": [{"id": "open", "title": "Hands on clay", "refs": ["Mug photo"]}]})]
     for args in ({"action": "transcript"}, {"action": "transcript", "source": "a", "segments": [{"start": 0}]},
                  {"action": "transcript", "source": "a", "segments": [{"start": -1, "end": 1, "text": "x"}]},
                  {"action": "transcript", "source": "a", "segments": "words"},
-                 {"action": "plan", "musicIn": "late"}, {"action": "plan", "musicIn": -2}):
+                 {"action": "plan", "musicIn": "late"}, {"action": "plan", "musicIn": -2},
+                 {"action": "board", "beats": [{"id": "a"}]}, {"action": "board", "beats": [{"id": "a", "title": "A", "refs": "x"}]}):
         assert json.loads(run_tool(store, home, args)[0])["ok"] is False, args
 
 

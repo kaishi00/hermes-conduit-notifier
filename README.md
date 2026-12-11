@@ -4563,7 +4563,8 @@ its music and `musicIn`, where in the song the Cut starts), `sources`
 stretches the Cut uses and which it leaves out, and whether each has a
 transcript) and `transcript` (0.252+: read a source's transcript, or write
 one with `segments` of `{start, end, text, speaker?}` in the source's
-seconds). The production and every file in it stay on the user's
+seconds) and `board` (0.252+: read the Board, or lay it out with `beats` of
+`{id, title, what?, refs?, scene?}`, refs naming shelf slots). The production and every file in it stay on the user's
 computer; a publish's file goes with the call and a fetch's comes back with
 its answer.
 

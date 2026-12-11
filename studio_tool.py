@@ -40,7 +40,8 @@ POLL_S = 0.1
 CALL_WAIT_S = 60.0
 # A publish or fetch moves a whole clip over the user's connection.
 MOVE_WAIT_S = 600.0
-ACTIONS = ("join", "notes", "ack", "status", "publish", "find", "fetch", "plan", "sources", "transcript")
+ACTIONS = ("join", "notes", "ack", "status", "publish", "find", "fetch", "plan", "sources", "transcript", "board")
+MAX_BEATS = 200
 MAX_SEGMENTS = 20000
 MAX_TEXT_CHARS = 2000
 MAX_SCENES = 400
@@ -63,8 +64,9 @@ SCHEMA: dict[str, Any] = {
         "the song the Cut starts, in seconds. sources lists the production's footage and audio, how long each is, "
         "which stretches the Cut uses and which it leaves out: use it to find a better take or an unused moment, "
         "and to read a change that points at a source. transcript reads a source's transcript, or with segments "
-        "writes one from your own transcription, so the user can read along and point at lines. status tells the "
-        "user in one line what you are doing."
+        "writes one from your own transcription, so the user can read along and point at lines. board reads the "
+        "Board, or with beats lays it out (useful when the user wants to plan first, never required). status tells "
+        "the user in one line what you are doing."
     ),
     "parameters": {
         "type": "object",
@@ -108,6 +110,17 @@ SCHEMA: dict[str, Any] = {
                       "description": "plan: the shelf audio's slot for the Cut's music, or null for none."},
             "musicIn": {"type": "number", "minimum": 0,
                         "description": "plan: where in the song the Cut starts, in seconds."},
+            "beats": {"type": "array", "maxItems": MAX_BEATS,
+                      "description": "board: the whole Board in order, replacing it.",
+                      "items": {"type": "object",
+                                "properties": {"id": {"type": "string"}, "title": {"type": "string"},
+                                               "what": {"type": "string",
+                                                        "description": "what happens, or the line said"},
+                                               "refs": {"type": "array", "items": {"type": "string"},
+                                                        "description": "shelf slots it follows"},
+                                               "scene": {"type": "string",
+                                                         "description": "the plan's scene that makes it"}},
+                                "required": ["id", "title"]}},
             "source": {"type": "string",
                        "description": "transcript: the source as sources names it (its file, or a shelf slot)."},
             "segments": {"type": "array", "maxItems": MAX_SEGMENTS,
@@ -134,6 +147,7 @@ _ARG_KEYS = {
     "plan": ("scenes", "music", "musicIn"),
     "sources": (),
     "transcript": ("source", "segments"),
+    "board": ("beats",),
 }
 
 
@@ -309,6 +323,18 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
         return "music is a shelf slot, or null for no music."
     if action == "plan" and "musicIn" in args and not _seconds(args["musicIn"]):
         return "musicIn is a number of seconds, 0 or more."
+    if action == "board" and "beats" in args:
+        beats = args["beats"]
+        if not isinstance(beats, list) or len(beats) > MAX_BEATS or not all(
+                isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip()
+                and isinstance(item.get("title"), str) and item["title"].strip()
+                and all(item.get(key) is None or (isinstance(item[key], str) and len(item[key]) <= MAX_TEXT_CHARS)
+                        for key in ("what", "scene"))
+                and (item.get("refs") is None
+                     or (isinstance(item["refs"], list) and all(isinstance(ref, str) for ref in item["refs"])))
+                for item in beats):
+            return (f"beats is a list of at most {MAX_BEATS}, each with id and title (text), and optional what, "
+                    "scene (text) and refs (shelf slots).")
     if action == "transcript" and not text("source"):
         return "transcript needs source (from sources)."
     if action == "transcript" and "segments" in args:
