@@ -462,7 +462,12 @@ def _speech_server_https_proxied(url: str) -> bool:
     """Whether urllib's default opener sends this https request through the
     environment's proxy (its own lookup then)."""
     host = urllib.parse.urlsplit(url).hostname or ""
-    return bool(urllib.request.getproxies().get("https")) and not urllib.request.proxy_bypass(host)
+    if not urllib.request.getproxies().get("https"):
+        return False
+    try:
+        return not urllib.request.proxy_bypass(host)
+    except Exception:  # Platform settings it can't read: proxied, as push_proxy takes them.
+        return True
 
 
 def _pinned_create_connection(addresses: List[str]) -> Callable[..., socket.socket]:
@@ -949,7 +954,10 @@ async def _speech_server_relay(ws: WebSocket, refuse: Callable[[int, str], Any],
     try:
         upstream = await _connect_speech_server(url, _speech_server_headers(key))
     except core.TokenError as exc:
-        await refuse(SPEECH_SERVER_CLOSE_REFUSED, str(exc))
+        # A name that didn't resolve may resolve on the next try (a resolver
+        # outage); every other refusal stays the same until settings change.
+        transient = str(exc) in (SPEECH_SERVER_NAME_UNRESOLVED, SPEECH_SERVER_NAME_TIMED_OUT)
+        await refuse(SPEECH_SERVER_CLOSE_UNREACHABLE if transient else SPEECH_SERVER_CLOSE_REFUSED, str(exc))
         return
     except grok_live.RealtimeUpstreamRefused as exc:
         logger.warning("The speech server refused the relay: HTTP %s", exc.status)

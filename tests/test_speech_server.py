@@ -523,6 +523,17 @@ def test_socket_maps_an_unreachable_server_to_retryable(client, server):
     assert close.code == api.speech_server.SPEECH_SERVER_CLOSE_UNREACHABLE
 
 
+def test_socket_maps_a_name_that_didnt_resolve_to_retryable(client, server):
+    server.error = api.core.TokenError(503, api.speech_server.SPEECH_SERVER_NAME_UNRESOLVED)
+    with client.websocket_connect(f"{BASE}/speech-server/socket") as ws:
+        close = _wait_close(ws)
+    assert close.code == api.speech_server.SPEECH_SERVER_CLOSE_UNREACHABLE
+    server.error = api.core.TokenError(503, api.speech_server.SPEECH_SERVER_METADATA_REFUSED)
+    with client.websocket_connect(f"{BASE}/speech-server/socket") as ws:
+        close = _wait_close(ws)
+    assert close.code == api.speech_server.SPEECH_SERVER_CLOSE_REFUSED
+
+
 def test_socket_maps_a_dropped_server_to_retryable(client, server):
     server.upstream = FakeUpstream(close_code=1006)
     server.upstream.release.set()

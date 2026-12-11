@@ -474,7 +474,11 @@ async def _local_live_front_stream(target: Tuple[str, str, str], messages: List[
             direct, opener = True, _local_live_front_direct_opener
         else:
             opener = core._proxy_opener(_local_live_front_opener, gemini_qwen_live._proxied_opener)
-            direct = opener is _local_live_front_opener and not speech_server._speech_server_https_proxied(url)
+            # Direct unless a proxy will really take it: CONDUIT_PUSH_PROXY or
+            # the environment's, either skipped for a NO_PROXY host.
+            push_proxy = core._push_proxy()
+            pushed = push_proxy is not None and push_proxy.proxies("https", urllib.parse.urlsplit(url).hostname or "")
+            direct = not pushed and not speech_server._speech_server_https_proxied(url)
         pinned = speech_server._speech_server_pinned(url, addresses, direct)
         if pinned is not None:
             opener = speech_server._speech_server_pinned_opener(pinned, gemini_qwen_live._NoRedirect)

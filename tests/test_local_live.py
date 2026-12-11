@@ -1687,6 +1687,48 @@ def test_plain_http_fast_models_skip_proxies():
     # An empty ProxyHandler opens nothing, so the opener has no proxy route at all.
     assert not any(isinstance(handler, api.gemini_qwen_live.urllib.request.ProxyHandler)
                    for handler in api.local_live_agent._local_live_front_direct_opener.handlers)
+    pinned = api.speech_server._speech_server_pinned_opener(["10.0.0.9"], api.gemini_qwen_live._NoRedirect)
+    assert not any(isinstance(handler, api.gemini_qwen_live.urllib.request.ProxyHandler) for handler in pinned.handlers)
+
+
+@pytest.mark.parametrize("env, push, no_proxy, pinned", [
+    ({}, None, False, True),
+    ({"https": "http://proxy.lan:3128"}, None, False, False),
+    ({"http": "http://proxy.lan:3128"}, None, False, True),
+    ({"socks": "socks5://proxy.lan:1080"}, None, False, True),
+    ({}, "http://push.lan:3128", False, False),
+    ({}, "http://push.lan:3128", True, True),
+    ({"https": "http://proxy.lan:3128"}, None, True, True),
+])
+def test_an_https_fast_model_is_pinned_unless_a_proxy_takes_it(monkeypatch, env, push, no_proxy, pinned):
+    built = []
+    answer = types.SimpleNamespace(open=lambda *_a, **_k: _FrontResponse([_front_line({"content": "Yes"}),
+                                                                          _front_line(reason="stop")]))
+    monkeypatch.setattr(api.speech_server, "_speech_server_check_resolved_host", lambda url: ["10.0.0.9"])
+    monkeypatch.setattr(api.speech_server, "_speech_server_pinned_opener",
+                        lambda addresses, *handlers: built.append(addresses) or answer)
+    monkeypatch.setattr(api.speech_server.urllib.request, "getproxies", lambda: env)
+    monkeypatch.setattr(api.speech_server.urllib.request, "proxy_bypass", lambda host: no_proxy)
+    module = None if push is None else types.SimpleNamespace(
+        proxies=lambda scheme, host: not no_proxy, opener=lambda default, build: answer)
+    monkeypatch.setattr(api.core, "_push_proxy", lambda: module)
+    monkeypatch.setattr(api.local_live_agent, "_local_live_front_opener", answer)
+
+    async def run():
+        return [item async for item in api.local_live_agent._local_live_front_stream(
+            ("https://front.example/v1/chat/completions", "fast-1", ""), [], [])]
+
+    assert asyncio.run(run()) == [("text", "Yes")]
+    assert built == ([["10.0.0.9"]] if pinned else [])
+
+
+def test_unreadable_platform_proxy_settings_count_as_proxied(monkeypatch):
+    def unreadable(host):
+        raise OSError("can't read the system proxy settings")
+
+    monkeypatch.setattr(api.speech_server.urllib.request, "getproxies", lambda: {"https": "http://proxy.lan:3128"})
+    monkeypatch.setattr(api.speech_server.urllib.request, "proxy_bypass", unreadable)
+    assert api.speech_server._speech_server_https_proxied("https://front.example/v1") is True
 
 
 def test_a_tool_call_runs_on_the_phone_and_the_model_goes_on(client, hermes, front):
@@ -2911,8 +2953,9 @@ def test_a_whole_answer_keeps_its_finish_reason(monkeypatch, reason, broken):
 def test_a_tool_call_cut_off_mid_arguments_never_runs(monkeypatch):
     lines = [_front_line({"tool_calls": [{"index": 0, "id": "c1",
                                           "function": {"name": "start_job", "arguments": '{"instructions": "Book'}}]})]
-    monkeypatch.setattr(api.local_live_agent, "_local_live_front_direct_opener",
-                        types.SimpleNamespace(open=lambda *_a, **_k: _FrontResponse(lines)))
+    opener = types.SimpleNamespace(open=lambda *_a, **_k: _FrontResponse(lines))
+    monkeypatch.setattr(api.speech_server, "_speech_server_check_resolved_host", lambda url: ["10.0.0.9"])
+    monkeypatch.setattr(api.speech_server, "_speech_server_pinned_opener", lambda pinned, *handlers: opener)
     agent = api.local_live_agent._LocalLiveAgent("Be helpful.", [])
     ran = []
 
