@@ -300,3 +300,31 @@ def test_a_messaging_chat_gets_the_sentence(live, monkeypatch):
     out = plugin._transform_llm_output(response_text="Will do.", session_id=CHAT, model="m", platform="telegram",
                                        turn_id="t1")
     assert out.startswith("Will do.\n\nAdded to Pulse: it comes up ")
+
+
+def test_tag_read_accounts_tokens_and_falls_back_when_daily_and_reserve_budgets_are_spent(live):
+    on(live)
+    day = datetime.fromtimestamp(NOW, UTC).strftime("%Y-%m-%d")
+    tag.start(CHAT, "t1", said(live, "@pulse call Sam friday"))
+    ask = reader(asks=True, what="Call Sam", when="2026-12-04")
+    assert finish(live, "Okay!", ask=ask) is not None
+    assert live.store.get("memory_today") == {"day": day, "tokens": 7}
+    assert live.store.get("reserve_today") is None
+
+    # With memory_today spent, the tag read uses and accounts to reserve_today.
+    mem_cap = live.store.get("memory_daily_tokens")
+    live.store.set("memory_today", {"day": day, "tokens": mem_cap})
+    tag.start(CHAT, "t2", said(live, "@pulse water the plants"))
+    ask2 = reader(asks=True, what="Water the plants", when="")
+    assert finish(live, "Okay!", turn="t2", ask=ask2) is not None
+    assert len(ask2.calls) == 1
+    assert live.store.get("memory_today") == {"day": day, "tokens": mem_cap + 7}
+    assert live.store.get("reserve_today") == {"day": day, "tokens": 7}
+
+    # With both memory_today and reserve_today spent, no LLM call is made and the raw message still lands.
+    live.store.set("reserve_today", {"day": day, "tokens": live.store.get("reserve_daily_tokens")})
+    tag.start(CHAT, "t3", said(live, "@pulse: buy milk"))
+    ask3 = reader(asks=True, what="never called", when="")
+    out = finish(live, "Okay!", turn="t3", ask=ask3)
+    assert out is not None and ask3.calls == []
+    assert any(item["text"] == "buy milk" for item in live.store.open_items("commitment"))

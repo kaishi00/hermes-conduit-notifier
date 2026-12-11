@@ -13,6 +13,39 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.255.2 (2026-12-11)
+
+### Fixes
+
+- A call the relay couldn't take (every try failed) now still rings Conduit on a computer. Before, it only fell back to a notification and no computer heard it; Settings' test call does the same, and says a computer rang.
+- An app that checks the waiting list without a relay pairing can now tell when a reply finished: the list also answers the recent finished replies that weren't kept quiet, leaving out a turn that failed or was stopped.
+
+## 0.255.1 (2026-12-11)
+
+### Security
+
+- The speech server and Local Live's fast model connect to the address Conduit checked, so a name that looks up differently the second time can't send them somewhere else.
+
+### Fixes
+
+- On a hosted Hermes, asking for source control no longer counts against the Git rate limit.
+- A request that names two different profiles in conduit_profile is refused instead of acting for one of them.
+
+## 0.255.0 (2026-12-11)
+
+### Security
+
+- The Folder no longer shows or changes Conduit's own key files and databases, and the speech server's key file can't be one of Hermes' or Conduit's own secrets.
+- On a hosted Hermes (one that keeps its files in one folder, the official Docker image included), Conduit Studio reads and writes only inside that folder, and the Folder keeps out of repository folders such as .git. Update soon if your Hermes is hosted.
+- Linked Rooms ignores a message it already took, or one older than the rooms mailbox keeps anything, so an old message can't be delivered twice.
+
+### Fixes
+
+- Source control is off on a hosted Hermes, as terminals already are there.
+- A Hermes Desktop sign-in for one profile no longer reaches the plugin's update, terminal settings, Watch audio setup or pages from the host, which answer the dashboard's owner only.
+- A speech server or Local Live fast model can't be set to a cloud provider's metadata address.
+- Preparing GPT-Live on the Watch gives pip and uv their own settings (a mirror included) but no longer Hermes' model keys.
+
 ## 0.254.2 (2026-12-11)
 
 ### Fixes

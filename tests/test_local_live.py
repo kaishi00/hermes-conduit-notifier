@@ -1524,11 +1524,103 @@ def test_the_fast_models_address():
         "https://api.example.com/v1/chat/completions"
     assert api.local_live_agent.local_live_front_model_url("box.lan:11434/v1/chat/completions") == \
         "http://box.lan:11434/v1/chat/completions"
-    for bad in ("", "http://api.example.com/v1", "ftp://box/v1", "http://user:pw@box/v1"):
+    for bad in ("", "http://api.example.com/v1", "ftp://box/v1", "http://user:pw@box/v1",
+                "http://169.254.169.254/v1", "https://169.254.169.254/v1",
+                "http://169.254.170.2/v1", "http://169.254.170.23/v1", "https://168.63.129.16/v1",
+                "https://100.100.100.200/v1", "http://[fd00:ec2::254]/v1", "https://[fd00:ec2::23]/v1",
+                "http://2852039166/v1", "https://0xa9fea9fe/v1",
+                "http://metadata.google.internal/v1", "https://metadata.google.internal/v1",
+                "http://metadata.goog/v1", "https://metadata.goog/v1"):
         with pytest.raises(api.core.TokenError):
             api.local_live_agent.local_live_front_model_url(bad)
     with pytest.raises(api.core.TokenError, match="model name"):
         api.local_live_agent.local_live_front_model_target({"base_url": "http://box.lan/v1"})
+
+
+def test_the_fast_model_stream_refuses_dns_resolving_to_metadata_ip(monkeypatch):
+    opened = []
+    monkeypatch.setattr(api.speech_server.socket, "getaddrinfo",
+                        lambda h, p, type=0: [(0, 0, 0, "", ("169.254.169.254", p))])
+    monkeypatch.setattr(api.local_live_agent._local_live_front_opener, "open",
+                        lambda *a, **k: opened.append(a))
+
+    async def consume():
+        async for _ in api.local_live_agent._local_live_front_stream(
+            ("https://rebind.example/v1/chat/completions", "fast-1", ""), [{"role": "user", "content": "hi"}], []
+        ):
+            pass
+
+    with pytest.raises(api.local_live_agent._LocalLiveFrontUnavailable):
+        asyncio.run(consume())
+    assert opened == []
+
+
+def test_the_fast_model_dials_the_address_it_checked_not_a_second_lookup(monkeypatch):
+    import http.server
+    import socket as _socket
+
+    seen = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen["host"] = self.headers.get("Host")
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            body = json.dumps({"choices": [{"message": {"content": "hi"}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    real = _socket.getaddrinfo
+    lookups = []
+
+    def rebinding(host, p, *args, **kwargs):
+        if host == "speech.lan":
+            lookups.append(host)
+            # The first lookup is the check; any later one would land on metadata.
+            address = "127.0.0.1" if len(lookups) == 1 else "169.254.169.254"
+            return [(_socket.AF_INET, _socket.SOCK_STREAM, 6, "", (address, p))]
+        return real(host, p, *args, **kwargs)
+
+    monkeypatch.setattr(api.speech_server.socket, "getaddrinfo", rebinding)
+
+    async def consume():
+        async for _ in api.local_live_agent._local_live_front_stream(
+            (f"http://speech.lan:{port}/v1/chat/completions", "fast-1", ""), [{"role": "user", "content": "hi"}], []
+        ):
+            pass
+
+    try:
+        with contextlib.suppress(Exception):
+            asyncio.run(consume())
+    finally:
+        server.shutdown()
+    assert lookups == ["speech.lan"]
+    assert seen["host"] == f"speech.lan:{port}"
+
+
+def test_the_fast_models_key_file_cant_be_a_secret_unless_the_administrator_pins_it(tmp_path, monkeypatch):
+    key = tmp_path / "front-token"
+    key.write_text("sk-front-file\n")
+    settings = {"base_url": "http://10.1.10.52:8080/v1", "model": "fast-1", "api_key_file": str(key)}
+    assert api.local_live_agent.local_live_front_model_target(settings)[2] == "sk-front-file"
+
+    secret = tmp_path / "conduit-push.json"
+    secret.write_text("sk-secret\n")
+    with pytest.raises(api.core.TokenError, match="voice.local_live.front_model.api_key_file"):
+        api.local_live_agent.local_live_front_model_target({**settings, "api_key_file": str(secret)})
+
+    managed_scope = types.ModuleType("hermes_cli.managed_scope")
+    managed_scope.is_key_managed = lambda k: k == "voice.local_live.front_model.api_key_file"
+    monkeypatch.setitem(sys.modules, "hermes_cli.managed_scope", managed_scope)
+    assert api.local_live_agent.local_live_front_model_target({**settings, "api_key_file": str(secret)})[2] == "sk-secret"
 
 
 def test_agent_mode_answers_with_the_fast_model_not_a_hermes_turn(client, hermes, server, front):
@@ -1595,6 +1687,48 @@ def test_plain_http_fast_models_skip_proxies():
     # An empty ProxyHandler opens nothing, so the opener has no proxy route at all.
     assert not any(isinstance(handler, api.gemini_qwen_live.urllib.request.ProxyHandler)
                    for handler in api.local_live_agent._local_live_front_direct_opener.handlers)
+    pinned = api.speech_server._speech_server_pinned_opener(["10.0.0.9"], api.gemini_qwen_live._NoRedirect)
+    assert not any(isinstance(handler, api.gemini_qwen_live.urllib.request.ProxyHandler) for handler in pinned.handlers)
+
+
+@pytest.mark.parametrize("env, push, no_proxy, pinned", [
+    ({}, None, False, True),
+    ({"https": "http://proxy.lan:3128"}, None, False, False),
+    ({"http": "http://proxy.lan:3128"}, None, False, True),
+    ({"socks": "socks5://proxy.lan:1080"}, None, False, True),
+    ({}, "http://push.lan:3128", False, False),
+    ({}, "http://push.lan:3128", True, True),
+    ({"https": "http://proxy.lan:3128"}, None, True, True),
+])
+def test_an_https_fast_model_is_pinned_unless_a_proxy_takes_it(monkeypatch, env, push, no_proxy, pinned):
+    built = []
+    answer = types.SimpleNamespace(open=lambda *_a, **_k: _FrontResponse([_front_line({"content": "Yes"}),
+                                                                          _front_line(reason="stop")]))
+    monkeypatch.setattr(api.speech_server, "_speech_server_check_resolved_host", lambda url: ["10.0.0.9"])
+    monkeypatch.setattr(api.speech_server, "_speech_server_pinned_opener",
+                        lambda addresses, *handlers: built.append(addresses) or answer)
+    monkeypatch.setattr(api.speech_server.urllib.request, "getproxies", lambda: env)
+    monkeypatch.setattr(api.speech_server.urllib.request, "proxy_bypass", lambda host: no_proxy)
+    module = None if push is None else types.SimpleNamespace(
+        proxies=lambda scheme, host: not no_proxy, opener=lambda default, build: answer)
+    monkeypatch.setattr(api.core, "_push_proxy", lambda: module)
+    monkeypatch.setattr(api.local_live_agent, "_local_live_front_opener", answer)
+
+    async def run():
+        return [item async for item in api.local_live_agent._local_live_front_stream(
+            ("https://front.example/v1/chat/completions", "fast-1", ""), [], [])]
+
+    assert asyncio.run(run()) == [("text", "Yes")]
+    assert built == ([["10.0.0.9"]] if pinned else [])
+
+
+def test_unreadable_platform_proxy_settings_count_as_proxied(monkeypatch):
+    def unreadable(host):
+        raise OSError("can't read the system proxy settings")
+
+    monkeypatch.setattr(api.speech_server.urllib.request, "getproxies", lambda: {"https": "http://proxy.lan:3128"})
+    monkeypatch.setattr(api.speech_server.urllib.request, "proxy_bypass", unreadable)
+    assert api.speech_server._speech_server_https_proxied("https://front.example/v1") is True
 
 
 def test_a_tool_call_runs_on_the_phone_and_the_model_goes_on(client, hermes, front):
@@ -2113,6 +2247,9 @@ def test_conduit_profile_must_match_profile(client, hermes):
     assert response.status_code == 400
     assert response.headers["cache-control"] == "no-store"
     assert client.get(f"{BASE}/local-live/status?profile=work&conduit_profile=work").status_code == 200
+    # A repeated conduit_profile naming two profiles is refused, as the forward check refuses it.
+    assert client.get(f"{BASE}/local-live/status?conduit_profile=work&conduit_profile=home").status_code == 400
+    assert client.get(f"{BASE}/local-live/status?conduit_profile=work&conduit_profile=work").status_code == 200
 
 
 def test_conduit_profile_takes_a_desktop_ticket_only_for_its_own_profile(hermes, monkeypatch, tmp_path):
@@ -2755,8 +2892,11 @@ class _FrontResponse:
 
 
 def _front_items(monkeypatch, response):
-    monkeypatch.setattr(api.local_live_agent, "_local_live_front_direct_opener",
-                        types.SimpleNamespace(open=lambda *_a, **_k: response))
+    opener = types.SimpleNamespace(open=lambda *_a, **_k: response)
+    monkeypatch.setattr(api.local_live_agent, "_local_live_front_direct_opener", opener)
+    # front.invalid "resolves" for the dial-time check, and the pinned dial answers with `response`.
+    monkeypatch.setattr(api.speech_server, "_speech_server_check_resolved_host", lambda url: ["10.0.0.9"])
+    monkeypatch.setattr(api.speech_server, "_speech_server_pinned_opener", lambda pinned, *handlers: opener)
 
     async def run():
         return [item async for item in api.local_live_agent._local_live_front_stream(
@@ -2813,8 +2953,9 @@ def test_a_whole_answer_keeps_its_finish_reason(monkeypatch, reason, broken):
 def test_a_tool_call_cut_off_mid_arguments_never_runs(monkeypatch):
     lines = [_front_line({"tool_calls": [{"index": 0, "id": "c1",
                                           "function": {"name": "start_job", "arguments": '{"instructions": "Book'}}]})]
-    monkeypatch.setattr(api.local_live_agent, "_local_live_front_direct_opener",
-                        types.SimpleNamespace(open=lambda *_a, **_k: _FrontResponse(lines)))
+    opener = types.SimpleNamespace(open=lambda *_a, **_k: _FrontResponse(lines))
+    monkeypatch.setattr(api.speech_server, "_speech_server_check_resolved_host", lambda url: ["10.0.0.9"])
+    monkeypatch.setattr(api.speech_server, "_speech_server_pinned_opener", lambda pinned, *handlers: opener)
     agent = api.local_live_agent._LocalLiveAgent("Be helpful.", [])
     ran = []
 

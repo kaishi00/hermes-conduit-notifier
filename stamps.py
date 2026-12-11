@@ -4,6 +4,7 @@ stores the same question, and the answer is nearly always "nothing"
 (notifier issue 960)."""
 from __future__ import annotations
 
+import hashlib
 import os
 import time
 from pathlib import Path
@@ -48,3 +49,17 @@ def sqlite_store(path: Path) -> Optional[tuple]:
     except OSError:
         empty = True
     return settled((path,) if empty else (path, wal))
+
+
+def build() -> str:
+    """The plugin's code as installed on disk now. Every process hosting
+    chats loads it once, so after an install the ones started before it run
+    the old code until restarted (Pulse's leader and calls both say so)."""
+    digest = hashlib.sha256()
+    for path in sorted(Path(__file__).parent.glob("*.py")):
+        try:
+            info = path.stat()
+        except OSError:
+            continue
+        digest.update(f"{path.name}:{info.st_mtime_ns}:{info.st_size};".encode())
+    return digest.hexdigest()[:12]

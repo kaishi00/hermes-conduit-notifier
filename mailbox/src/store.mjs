@@ -62,7 +62,7 @@ export class MailboxStore {
     this.now = now;
     this.statements = new Map();
     this.db = new DatabaseSync(path);
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+    this.db.exec('PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
     // Kept in memory so a send doesn't sum the whole table; expired rows
     // count until the next prune. A transaction's change applies on commit.
     this.totalBytes = 0;
@@ -72,6 +72,18 @@ export class MailboxStore {
     } catch (error) {
       this.db.close();
       throw error;
+    }
+    // Upgrade pre-existing databases created with auto_vacuum = NONE (0) so
+    // prune() can reclaim freed pages incrementally.
+    if (Number(this.#get('PRAGMA auto_vacuum').auto_vacuum) !== 2) {
+      try {
+        this.db.exec('PRAGMA auto_vacuum = INCREMENTAL; VACUUM;');
+      } catch (error) {
+        if (!/database or disk is full/i.test(String(error?.message ?? ''))) {
+          this.db.close();
+          throw error;
+        }
+      }
     }
     this.totalBytes = Number(this.#get('SELECT COALESCE(SUM(size), 0) AS bytes FROM envelopes').bytes);
   }
@@ -211,17 +223,20 @@ export class MailboxStore {
   }
 
   // Drops expired envelopes, and the inboxes their owners stopped reading
-  // with everything they hold, all in one transaction.
+  // with everything they hold, all in one transaction, then reclaims freed
+  // SQLite pages back to the OS via incremental_vacuum.
   prune() {
     const now = this.now();
     const idleSince = now - this.limits.inboxIdleDays * DAY_SECONDS;
     const idle = 'inbox IN (SELECT id FROM inboxes WHERE last_seen_at <= ?)';
-    return this.#transaction(() => {
+    const pruned = this.#transaction(() => {
       const envelopes = this.#drop('expires_at <= ?', now) + this.#drop(idle, idleSince);
       this.#run(`DELETE FROM senders WHERE ${idle}`, idleSince);
       const inboxes = this.#run('DELETE FROM inboxes WHERE last_seen_at <= ?', idleSince).changes;
       return { envelopes, inboxes: Number(inboxes) };
     });
+    this.db.exec('PRAGMA incremental_vacuum(1024);');
+    return pruned;
   }
 
   // A new file gets the tables. One from another version is refused, not

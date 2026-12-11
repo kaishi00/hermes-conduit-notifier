@@ -263,3 +263,29 @@ def test_the_time_is_the_senders_clock_when_none_is_given(eric, mona):
                          clock=lambda: 1_761_460_123.9)
 
     assert envelope.peek(data).at == 1_761_460_123
+
+
+def test_open_envelope_enforces_freshness_window_when_now_is_given(eric, mona):
+    now = 1_761_460_000
+    # Boundaries are accepted.
+    oldest = _sealed(eric, mona, at=now - envelope.MAX_AGE_S)
+    assert envelope.open_envelope(mona, oldest, eric.signing_public, now=now).header.at == now - envelope.MAX_AGE_S
+    newest = _sealed(eric, mona, at=now + envelope.CLOCK_SKEW_S)
+    assert envelope.open_envelope(mona, newest, eric.signing_public, now=now).header.at == now + envelope.CLOCK_SKEW_S
+
+    # One second past either boundary is rejected as stale.
+    too_old = _sealed(eric, mona, at=now - envelope.MAX_AGE_S - 1)
+    with pytest.raises(envelope.EnvelopeError) as refused_old:
+        envelope.open_envelope(mona, too_old, eric.signing_public, now=now)
+    assert refused_old.value.code == "stale"
+
+    too_future = _sealed(eric, mona, at=now + envelope.CLOCK_SKEW_S + 1)
+    with pytest.raises(envelope.EnvelopeError) as refused_future:
+        envelope.open_envelope(mona, too_future, eric.signing_public, now=now)
+    assert refused_future.value.code == "stale"
+
+    # A tampered timestamp still fails signature verification, not freshness.
+    tampered = _edited(_sealed(eric, mona, at=now), at=now - envelope.MAX_AGE_S - 10)
+    with pytest.raises(envelope.EnvelopeError) as refused_sig:
+        envelope.open_envelope(mona, tampered, eric.signing_public, now=now)
+    assert refused_sig.value.code == "bad_signature"
