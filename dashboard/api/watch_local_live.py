@@ -35,8 +35,9 @@ logger = core.logger
 #
 # Only who answers a turn differs. On the phone the plugin sends conduit.turn
 # to Conduit, which runs it in the call's chat. A Watch can't run a Hermes
-# turn, so this host does, in process, in a chat of the call's own (Hermes'
-# session API, as Watch jobs use): the server's ask for a reply reaches the
+# turn, so this host does, in process, in the bot's Bot Chat (a bot with none
+# gets a chat of the call's own), through Hermes' session API as Watch jobs
+# use it (Eric, 2026-12-10, issue 4309): the server's ask for a reply reaches the
 # Watch's call through _local_live_route, the words go to the chat as a
 # spoken turn, and Hermes' reply streams back to the server as it's written.
 # The readiness check's ask (the Watch's marker words) goes to the Watch,
@@ -324,6 +325,18 @@ class _WatchCallChat:
         self.listener: Optional[Callable[[str, Dict[str, Any]], None]] = None
         self.voice_turn = True
         self.closed = False
+        # The bot's Bot Chat (issue 4309), where other devices' turns run too,
+        # and whether a turn runs there now, from its snapshot and its events.
+        self.bot_chat = False
+        self.running = False
+        # The turns waiting in its line (session.info's pending admissions).
+        self.queued = 0
+        # While the Bot Chat is resumed: what events said before the resume's
+        # answer named the session, by session ("running", "queued").
+        self._seen: Optional[Dict[str, Dict[str, Any]]] = None
+        # The session authority answers every send "queued", its place in the
+        # chat's line whether a turn runs or not (HermesClient's sendPrompt).
+        self.on_authority = getattr(server, "serves_authority", False) is True
         # Hermes' pending approval requests, oldest first: kept here, not by
         # a stream's session, so one Hermes asks between two streams of the
         # call still counts. Under approvals_lock; on_approvals hears of each
@@ -381,6 +394,11 @@ class _WatchCallChat:
             return
         params = obj.get("params") if isinstance(obj.get("params"), dict) else {}
         sid = params.get("session_id") if isinstance(params.get("session_id"), str) else ""
+        if method == "event" and sid and not self.session_id:
+            with self.lock:
+                if self._seen is not None:
+                    self._note_state(self._seen.setdefault(sid, {}), str(params.get("type") or ""),
+                                     params.get("payload"))
         if method not in ("event", "approval") or not sid or sid not in (self.session_id, self.stored_session_id):
             return
         if method == "approval":
@@ -391,6 +409,12 @@ class _WatchCallChat:
         else:
             payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
             kind = str(params.get("type") or "")
+        state: Dict[str, Any] = {}
+        self._note_state(state, kind, payload)
+        if "running" in state:
+            self.running = state["running"]
+        if "queued" in state:
+            self.queued = state["queued"]
         if self._track_approval(kind, payload):
             changed = self.on_approvals
             if changed is not None:
@@ -398,6 +422,16 @@ class _WatchCallChat:
         listener = self.listener
         if listener is not None:
             listener(kind, payload)
+
+    @staticmethod
+    def _note_state(state: Dict[str, Any], kind: str, payload: Any) -> None:
+        """What an event says of the chat's turns: one running, and how many wait."""
+        runs = watch_jobs.turn_runs(kind)
+        if runs is not None:
+            state["running"] = runs
+        queued = watch_jobs.queued_turns(payload) if kind == "session.info" else None
+        if queued is not None:
+            state["queued"] = queued
 
     def _track_approval(self, kind: str, payload: Dict[str, Any]) -> bool:
         """Keeps Hermes' pending approvals; True when they changed."""
@@ -464,9 +498,34 @@ class _WatchCallChat:
             return None
 
     def open(self) -> None:
-        params: Dict[str, Any] = {"cols": 96, "source": "desktop", "title": LOCAL_LIVE_WATCH_TITLE}
-        if self.profile:
-            params["profile"] = self.profile
+        """Resumes the bot's Bot Chat for the call (Eric, 2026-12-10, issue
+        4309); a bot with none, or one that can't be resumed, gets a chat of the
+        call's own, as before."""
+        profile = {"profile": self.profile} if self.profile else {}
+        found = watch_jobs.bot_chat_session(self.rpc, self.profile)
+        if found:
+            with self.lock:
+                self._seen = {}
+            try:
+                resumed = self.rpc("session.resume", {"session_id": found, "omit_messages": True, **profile})
+            except watch_jobs.WatchJobError as exc:
+                logger.info("Resuming a Watch call's Bot Chat failed: %s", exc)
+                resumed = {}
+            sid = resumed.get("session_id")
+            with self.lock:
+                seen, self._seen = self._seen or {}, None
+                if isinstance(sid, str) and sid:
+                    stored = resumed.get("stored_session_id")
+                    self.session_id = sid
+                    self.stored_session_id = stored if isinstance(stored, str) and stored else found
+                    self.bot_chat = True
+                    # An event that came before the answer (a turn's end after the
+                    # snapshot was taken) knows better than the snapshot.
+                    known = seen.get(sid, {})
+                    self.running = known.get("running", resumed.get("running") is True)
+                    self.queued = known.get("queued", watch_jobs.queued_turns(resumed) or 0)
+                    return
+        params: Dict[str, Any] = {"cols": 96, "source": "desktop", "title": LOCAL_LIVE_WATCH_TITLE, **profile}
         created = self.rpc("session.create", params)
         sid = created.get("session_id")
         if not isinstance(sid, str) or not sid:
@@ -480,6 +539,9 @@ class _WatchCallChat:
         params: Dict[str, Any] = {"session_id": self.session_id, "text": text, "surface": LOCAL_LIVE_WATCH_SURFACE}
         if self.voice_turn:
             params["voice_turn"] = True
+        # Before the send: its own turn's first events can beat Hermes' answer.
+        # Another device's turn waiting in the line runs first, too.
+        busy = self.running or self.queued > 0
         try:
             result = self.rpc("prompt.submit", params)
         except watch_jobs.WatchJobError as exc:
@@ -489,7 +551,12 @@ class _WatchCallChat:
             self.voice_turn = False
             params.pop("voice_turn")
             result = self.rpc("prompt.submit", params)
-        return str(result.get("status") or "").lower()
+        status = str(result.get("status") or "").lower()
+        if status == "queued" and self.on_authority and not busy:
+            # An admission into a chat with no turn running starts at once: the
+            # reply is this turn's (notifier 1443, where it was dropped as queued).
+            return "started"
+        return status
 
     def redirect(self, text: str) -> str:
         """Puts ``text`` into the reply running now: redirected, queued or rejected

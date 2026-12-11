@@ -13,6 +13,16 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.250.0 (2026-12-10)
+
+### Fixes
+
+- Apple Watch calls on Local Live work again on Hermes 1.0. A call to any bot but the default one was refused ("Hermes couldn't take that just now"), and on the default one the reply never came back to the Watch.
+
+### New and improved
+
+- A Watch call to a bot now runs in that bot's Bot Chat, with your typed messages, instead of a separate "Watch call" chat: Local Live's turns and the requests a call hands to Hermes alike. A bot with no Bot Chat yet keeps a chat of the call's own.
+
 ## 0.249.8 (2026-12-10)
 
 ### Fixes

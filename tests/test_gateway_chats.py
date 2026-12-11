@@ -690,6 +690,13 @@ def test_a_sibling_profiles_chat_is_read_and_answered_by_its_profile(gateway):
     _call(chats, transport, "session.interrupt", {"session_id": "w1"})
     fence, interrupt = connections[0].requests[-2:]
     assert fence["method"] == "session.resume" and fence["params"]["profile"] == "manager"
+    # The control itself names it too: on another profile's connection the
+    # chat was never resumed, so Hermes 1.0 refuses it (notifier 1443).
+    assert interrupt["method"] == "session.interrupt" and interrupt["params"]["profile"] == "manager"
+    for method in ("prompt.submit", "session.steer", "session.redirect"):
+        _call(chats, transport, method, {"session_id": "w1", "text": "go"})
+        sent = next(r for r in reversed(connections[0].requests) if r["method"] == method)
+        assert sent["params"]["profile"] == "manager", method
     # A snapshot's waiting approval is answerable by its id, though the link never saw it asked.
     answered = _call(chats, transport, "approval.respond", {"session_id": "w1", "choice": "deny", "request_id": "p9"})
     assert answered["result"] == {"resolved": 1}
@@ -698,6 +705,20 @@ def test_a_sibling_profiles_chat_is_read_and_answered_by_its_profile(gateway):
     _call(chats, transport, "session.close", {"session_id": "w1"})
     assert connections[0].requests[-1]["method"] == "session.detach"
     assert connections[0].requests[-1]["params"]["profile"] == "manager"
+
+
+def test_a_chat_resumed_under_another_id_is_sent_to_by_its_profile(gateway):
+    """A Bot Chat resumed by its tip can answer with another id: the requests
+    sent to that one name the profile the resume did (notifier 1443)."""
+    chats, answers, connections = gateway
+    answers["session.resume"] = {"result": {"session_id": "bot-run", "stored_session_id": "bot-tip",
+                                            "execution_generation": 2, "subscription_id": "sub"}}
+    transport = Transport()
+    _call(chats, transport, "session.resume", {"session_id": "bot-tip", "omit_messages": True, "profile": "manager"})
+    for method in ("prompt.submit", "session.steer", "session.redirect", "session.interrupt"):
+        _call(chats, transport, method, {"session_id": "bot-run", "text": "go"})
+        sent = next(r for r in reversed(connections[0].requests) if r["method"] == method)
+        assert sent["params"]["profile"] == "manager", method
 
 
 def test_a_views_own_record_answers_which_approvals_a_chat_waits_on(gateway, monkeypatch):

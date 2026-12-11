@@ -1546,12 +1546,16 @@ Watch runs the phone's Local Live session through the call grant's audio
 bridge (engine `local_live`, capability `watch-local-live`), and this host
 relays its audio and events to the speech server. When the server asks the
 model address for a reply, the turn goes to the Watch's call, and this host
-runs it as a spoken turn in a chat of the call's own ("Watch call", with a
-short tag after it on the gateway's listener), since a
-Watch can't run a Hermes turn. Only the readiness check's ask goes to the
-Watch, which answers it with its greeting. A Watch that rejoins on the same
-grant sends `resume_session_id` (from `started.session_id`) and carries on in
-that chat. The grant's end closes the chat; it stays in Hermes' history.
+runs it as a spoken turn in the bot's Bot Chat (plugin 0.250+: found by its
+title, as Conduit finds it, and never made here), since a Watch can't run a
+Hermes turn. A bot with no Bot Chat yet, or one that can't be resumed, gets a
+chat of the call's own ("Watch call", with a short tag after it on the
+gateway's listener), as before. A turn sent while another device's turn runs
+in the Bot Chat waits behind it, and the Watch says so. Only the readiness
+check's ask goes to the Watch, which answers it with its greeting. A Watch
+that rejoins on the same grant sends `resume_session_id` (from
+`started.session_id`) and carries on in that chat. The grant's end closes the
+call's view of the chat; it stays in Hermes' history.
 `GET /watch-audio/status?profile=` reports `engines.local_live`, and a grant
 lists `local_live` once Local Live is available for the profile and the
 dashboard serves Hermes' chats.
@@ -5256,9 +5260,11 @@ seals the answers back. This host opens no inbound route of its own.
 - **The call's chat** (plugin 0.78): a `start_job` with `joins_call: true`
   is ordinary work, not asked for in the background, in a separate chat or
   quickly, and not for another profile (the Watch decides, as the phone's
-  calls do). The call's first such job that starts makes its chat. Each later
+  calls do). The call's first such job runs in the bot's Bot Chat (plugin
+  0.250+), or, for a bot with none, makes a chat of the call's own. Each later
   one is still a job of its own, with its own id and news, but runs as that
-  chat's next turn, once nothing else runs there, so Hermes keeps the
+  chat's next turn, once nothing else runs there (another device's turn in the
+  Bot Chat included, waited out for up to 10 minutes), so Hermes keeps the
   earlier requests. A request waiting its turn is answered `accepted` after
   18 s, can be cancelled without touching the running one, and is answered
   `not_started` if the call ends first. The chat closes after its last

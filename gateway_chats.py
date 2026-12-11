@@ -677,6 +677,12 @@ class _AuthorityLink:
         """The request in the authority's shape, or ``{"result": …}`` when
         nothing needs asking."""
         sid = params.get("session_id") if isinstance(params.get("session_id"), str) else ""
+        if sid and not (isinstance(params.get("profile"), str) and params["profile"]):
+            # Every request about a sibling profile's chat names that profile, the
+            # caller's own too: the authority routes a request to the profile it
+            # names, and on another profile's connection this link never resumed
+            # the chat, so a send there is refused "resume required" (notifier 1443).
+            params = self._scoped(sid, params)
         if method == "session.create":
             # Desktop's window shape (cols, source desktop) is the TUI gateway's; the
             # authority names the GUI surface and the effort its own way (HermesClient.createParams).
@@ -755,8 +761,10 @@ class _AuthorityLink:
                     self.subscriptions.setdefault(params.get("session_id"), subscription)
         if not error and method in ("session.create", "session.resume"):
             made = response.get("result") if isinstance(response.get("result"), dict) else {}
-            if (method == "session.create" and isinstance(made.get("session_id"), str)
-                    and isinstance(params.get("profile"), str) and params["profile"]):
+            if isinstance(made.get("session_id"), str) and isinstance(params.get("profile"), str) and params["profile"]:
+                # A resume can answer with another id than the one asked for (a
+                # Bot Chat resumed by its tip): its later requests name the
+                # profile too (notifier 1443).
                 with self.lock:
                     self.profiles[made["session_id"]] = params["profile"]
             self._note_snapshot(made, asked_at)

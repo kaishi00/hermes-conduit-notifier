@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from . import core, voice_calls, watch_tools
 
@@ -71,6 +71,16 @@ WATCH_CORRECTION_NOTICE = "[this response was interrupted by a user correction.]
 # Events that show a turn carrying on (Conduit's StreamEventParser names).
 WATCH_TURN_PROGRESS = ("message.start", "message.delta", "reasoning.delta", "message.reasoning",
                        "message.reasoning.delta", "tool.start", "tool_call", "tool.complete", "tool_result")
+# Events that end a turn: with WATCH_TURN_PROGRESS, whether the bot's Bot
+# Chat runs a turn of someone else's when the call sends into it.
+WATCH_TURN_ENDS = ("message.complete", "error", "message.interrupted", "session.interrupted")
+# A Watch call to a bot goes into that bot's Bot Chat (Eric, 2026-12-10,
+# hermes-conduit issue 4309), found as Conduit finds it (HermesClient's
+# findBotChatSession; notifier/session_titles.py's BOT_CHAT_TITLE).
+WATCH_BOT_CHAT_TITLE = "Bot Chat"
+# A request waits this long for a turn someone else runs in the Bot Chat to
+# end, as the phone's call waits for a busy chat (hangUpSendLimit).
+WATCH_BOT_CHAT_BUSY_WAIT_S = 600.0
 # Jobs one call may start: the user's setting, capped here.
 WATCH_JOBS_DEFAULT = 5
 WATCH_JOBS_MAX = 20
@@ -128,6 +138,57 @@ _WATCH_CONTEXT_HANDLED = "User (handled separately): "
 _WATCH_CONTEXT_SPEAKERS = ("User: ", _WATCH_CONTEXT_HANDLED, "Assistant: ")
 # Shorter lines stay whatever was sent: "Yes." said again answers something else.
 WATCH_CONTEXT_DEDUP_MIN_CHARS = 24
+
+
+def bot_chat_session(rpc: Callable[[str, Dict[str, Any]], Dict[str, Any]], profile: Optional[str]) -> str:
+    """The bot's Bot Chat to resume (its compression tip), found by its title as
+    Conduit finds it (an exact-title ``session.list`` with hidden chats); ''
+    when it has none or the lookup fails. Never made here: only Conduit makes
+    a bot's one forever chat, after checks the plugin can't make."""
+    params: Dict[str, Any] = {"title": WATCH_BOT_CHAT_TITLE, "include_hidden": True, "limit": 5}
+    if profile:
+        params["profile"] = profile
+    try:
+        rows = rpc("session.list", params).get("sessions")
+    except Exception as exc:  # noqa: BLE001 — the call keeps a chat of its own instead
+        logger.info("Looking up a Watch call's Bot Chat failed: %s",
+                    exc if isinstance(exc, WatchJobError) else type(exc).__name__)
+        return ""
+    for row in rows if isinstance(rows, list) else ():
+        if not isinstance(row, dict):
+            continue
+        # The lineage root's title wins (BotChatLookupRow.isCanonicalTitle).
+        root = row.get("root_title") if isinstance(row.get("root_title"), str) else ""
+        title = root.strip() or (row.get("title") if isinstance(row.get("title"), str) else "").strip()
+        if title != WATCH_BOT_CHAT_TITLE:
+            continue
+        for key in ("resolved_id", "session_id", "id"):
+            target = row.get(key)
+            if isinstance(target, str) and target.strip():
+                return target.strip()
+    return ""
+
+
+def turn_runs(kind: str) -> Optional[bool]:
+    """Whether an event shows a turn running in its chat (True), ended (False),
+    or says neither (None)."""
+    if kind in WATCH_TURN_PROGRESS or kind == "approval.request":
+        return True
+    if kind in WATCH_TURN_ENDS:
+        return False
+    return None
+
+
+def queued_turns(info: Any) -> Optional[int]:
+    """The turns waiting in a chat's line, from a session authority's snapshot
+    or ``session.info`` (its ``pending`` admissions); None when it doesn't list
+    them (the TUI gateway). Another device's queued turn starts the moment the
+    running one ends, so a Bot Chat isn't free while one waits (issue 4309)."""
+    pending = info.get("pending") if isinstance(info, dict) else None
+    if not isinstance(pending, list):
+        return None
+    return sum(1 for row in pending if isinstance(row, dict) and row.get("status") == "queued"
+               and row.get("steering") is not True)
 
 
 def watch_request_without_context_sent(instructions: str, sent: Set[str]) -> Tuple[str, Set[str]]:
@@ -532,6 +593,13 @@ class _WatchJobs:
         # The recent-conversation lines the call's chat got with its
         # requests: a later one leaves them out (issue 3236).
         self.call_chat_context: Set[str] = set()
+        # Whether the call's chat is the bot's Bot Chat, where turns of other
+        # devices run too (issue 4309), and whether each chat runs a turn now,
+        # from its snapshot and its events.
+        self.call_chat_shared = False
+        self.chat_running: Dict[str, bool] = {}
+        # And the turns waiting in its line, from its snapshot and session.info.
+        self.chat_queued: Dict[str, int] = {}
 
     # Hermes' session API
 
@@ -583,15 +651,44 @@ class _WatchJobs:
         if method == "event":
             payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
             kind = str(params.get("type") or "")
+            runs = turn_runs(kind)
+            if runs:
+                # A turn runs: no waiting request takes the chat from here on.
+                self._note_running(sid, True)
+            queued = queued_turns(payload) if kind == "session.info" else None
+            if sid and queued is not None:
+                with self.changed:
+                    if self.chat_queued.get(sid, 0) != queued:
+                        self.chat_queued[sid] = queued
+                        self.changed.notify_all()
             if kind == "approval.request":
                 # The event form: the same fields, in the payload, with no
                 # server request for a request.cancel to name.
                 self._approval_requested(sid, "", payload)
             else:
                 self._event(kind, sid, payload)
+            if runs is False:
+                # Only once its end was heard: a request that takes the chat
+                # now never owns the end of another device's turn.
+                self._note_running(sid, False)
         elif method == "approval":
             # A server request: its fields sit beside session_id.
             self._approval_requested(sid, _rpc_id(obj.get("id")), params)
+
+    def _note_running(self, sid: str, runs: bool) -> None:
+        """Whether a turn runs in ``sid`` now, from its events: a Bot Chat's
+        own turns and other devices' alike (issue 4309)."""
+        if not sid:
+            return
+        with self.changed:
+            if self.chat_running.get(sid) != runs:
+                self.chat_running[sid] = runs
+                self.changed.notify_all()
+
+    def _bot_chat_taken(self, sid: str) -> bool:
+        """Whether another device's turn runs or waits in the Bot Chat. Called
+        with the lock held."""
+        return bool(self.chat_running.get(sid)) or self.chat_queued.get(sid, 0) > 0
 
     def _job_for(self, sid: str) -> Optional[_WatchJob]:
         if not sid:
@@ -890,27 +987,36 @@ class _WatchJobs:
             profile = job.profile or self.grant.profile
             if profile:
                 params["profile"] = profile
-            created = self.rpc("session.create", params)
-            sid = created.get("session_id")
-            if not isinstance(sid, str) or not sid:
-                raise WatchJobError("session.create gave no session")
-            landed = created.get("profile")
-            if job.profile is not None and isinstance(landed, str) and core._limiter_key(landed) != core._limiter_key(job.profile):
-                # As the phone refuses it (AppState's createSession): only a
-                # profile Hermes names, as a Hermes that names none is trusted
-                # with the one asked for.
-                with self.lock:
-                    job.session_id = sid
-                raise WatchJobError(f"it landed on {landed[:64]} instead of {job.profile}")
-            stored = created.get("stored_session_id")
+            # The call's first ordinary request runs in the bot's Bot Chat, as its
+            # later ones then do; a bot with none (or a lookup that fails) gets a
+            # chat of the call's own, as before.
+            bot_chat = self._open_bot_chat(job, profile) if job.joins_call and job.profile is None else None
+            if bot_chat is not None:
+                sid, stored = bot_chat
+            else:
+                created = self.rpc("session.create", params)
+                sid = created.get("session_id")
+                if not isinstance(sid, str) or not sid:
+                    raise WatchJobError("session.create gave no session")
+                landed = created.get("profile")
+                if job.profile is not None and isinstance(landed, str) and core._limiter_key(landed) != core._limiter_key(job.profile):
+                    # As the phone refuses it (AppState's createSession): only a
+                    # profile Hermes names, as a Hermes that names none is trusted
+                    # with the one asked for.
+                    with self.lock:
+                        job.session_id = sid
+                    raise WatchJobError(f"it landed on {landed[:64]} instead of {job.profile}")
+                stored = created.get("stored_session_id")
             with self.lock:
                 job.session_id = sid
                 job.stored_session_id = stored if isinstance(stored, str) else ""
                 cancelled = job.status == "cancelled"
             if not cancelled:
-                # Before its turn, so the turn's hooks find its row.
-                _keep_in_registry(profile, job.stored_session_id or sid, job.title, instructions)
-                kept = True
+                if bot_chat is None:
+                    # Before its turn, so the turn's hooks find its row. The Bot
+                    # Chat is the bot's own chat, never a job's row.
+                    _keep_in_registry(profile, job.stored_session_id or sid, job.title, instructions)
+                    kept = True
                 self.rpc("prompt.submit", {"session_id": sid, "text": WATCH_JOB_PROMPT.format(instructions=instructions)})
                 with self.lock:
                     job.turn_open = True
@@ -953,6 +1059,7 @@ class _WatchJobs:
             cancelled = job.status == "cancelled"
             if not cancelled and job.joins_call and job.profile is None and self.call_chat is None:
                 self.call_chat = job
+                self.call_chat_shared = bot_chat is not None
                 self.call_chat_context = watch_request_without_context_sent(instructions, set())[1]
             if self.call_chat_claim is job:
                 self.call_chat_claim = None
@@ -973,6 +1080,51 @@ class _WatchJobs:
                 "message": f"The job is running{where}. Its result will arrive later as a message; "
                            "don't wait for it."}
 
+    def _open_bot_chat(self, job: _WatchJob, profile: Optional[str]) -> Optional[Tuple[str, str]]:
+        """Resumes the bot's Bot Chat for the call (issue 4309) and waits out a
+        turn someone else runs there, so its end is never read as this job's:
+        (session id, stored id), or None when the bot has none or it can't be
+        resumed, and the call makes a chat of its own."""
+        found = bot_chat_session(self.rpc, profile)
+        if not found:
+            return None
+        try:
+            resumed = self.rpc("session.resume", {"session_id": found, "omit_messages": True,
+                                                  **({"profile": profile} if profile else {})})
+        except WatchJobError as exc:
+            logger.info("Resuming a Watch call's Bot Chat failed: %s", exc)
+            return None
+        sid = resumed.get("session_id")
+        if not isinstance(sid, str) or not sid:
+            return None
+        stored = resumed.get("stored_session_id")
+        stored = stored if isinstance(stored, str) and stored else found
+        deadline = time.monotonic() + WATCH_BOT_CHAT_BUSY_WAIT_S
+        with self.changed:
+            # Its events since the resume know better than the snapshot.
+            self.chat_running.setdefault(sid, resumed.get("running") is True)
+            self.chat_queued.setdefault(sid, queued_turns(resumed) or 0)
+            while self._bot_chat_taken(sid) and job.status == "starting":
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                self.changed.wait(min(left, WATCH_JOB_CHAT_WAIT_S))
+            busy = self._bot_chat_taken(sid) and job.status == "starting"
+        if busy:
+            self._close_resumed(sid)
+            raise WatchJobError("the bot's chat stayed busy with another turn")
+        return sid, stored
+
+    def _close_resumed(self, sid: str) -> None:
+        with self.changed:
+            # No events come once the view is gone: a later resume reads afresh.
+            self.chat_running.pop(sid, None)
+            self.chat_queued.pop(sid, None)
+        try:
+            self.rpc("session.close", {"session_id": sid})
+        except Exception as exc:  # noqa: BLE001 — Hermes' reaper closes it once our transport closes
+            watch_tools._log_watch_failure("Closing a Watch call's Bot Chat failed", exc)
+
     def _chat_waits(self, chat: _WatchJob, job: _WatchJob) -> bool:
         """Whether a request waits on in the call's chat: for the chat to be
         made, or for the request running there. Called with the lock held."""
@@ -983,6 +1135,10 @@ class _WatchJobs:
     def _chat_busy(self, chat: _WatchJob, job: _WatchJob) -> bool:
         """Whether another request still runs in the call's chat. Called with
         the lock held."""
+        if self.call_chat_shared and chat is self.call_chat and self._bot_chat_taken(chat.session_id):
+            # The Bot Chat runs (or has waiting) a turn of another device's: its
+            # end isn't this request's.
+            return True
         now = time.monotonic()
         return any(other is not job and other.session_id == chat.session_id
                    and (other.active or other.cancelling or (other.turn_open and now < other.quiet_by))
@@ -1554,6 +1710,9 @@ class _WatchJobs:
             for other in sharing:
                 other.closed = True
             job.closed = True
+            # No events come once the view is gone: a later resume reads afresh.
+            self.chat_running.pop(job.session_id, None)
+            self.chat_queued.pop(job.session_id, None)
         record = self.server._sessions.get(job.session_id)
         if isinstance(record, dict) and record.get("transport") is self.transport:
             try:
