@@ -683,10 +683,12 @@ def _takes_reason(function: Any) -> bool:
                for parameter in parameters)
 
 
-def failed_turn(session_id: str, *, profile: str, fallback: dict[str, Any] | None, turn_id: Any = None) -> bool:
+def failed_turn(session_id: str, *, profile: str, fallback: dict[str, Any] | None, turn_id: Any = None,
+                task_id: Any = None) -> bool:
     """A turn no watch covers failed: with alert calls on, the call takes the
     place of ``fallback`` (True, like ``turn_ended``). ``turn_id`` keeps a
-    replayed hook to the same call."""
+    replayed hook to the same call; ``task_id`` tells a gateway-owned cron
+    run (a ``local-…`` session) for the call's ``scheduled`` mark."""
     if not session_id:
         return False
     try:
@@ -706,7 +708,12 @@ def failed_turn(session_id: str, *, profile: str, fallback: dict[str, Any] | Non
         logger.info("Conduit call for a failed turn held back: %s", result.get("reason") or result["status"])
         return False
     try:
-        event = call_event(result["watch"], "failed", session_id=session_id, profile=profile)
+        watch = result["watch"]
+        # A scheduled run's chat takes no messages: the call says it came from
+        # one, so its requests run in a new chat (hermes-conduit issue 4376).
+        if cron_runs.job_id(session_id, task_id) is not None:
+            watch = {**watch, "scheduled": True}
+        event = call_event(watch, "failed", session_id=session_id, profile=profile)
         _deliver_waited(event, fallback)
     except Exception:  # noqa: BLE001 — the caller sends its usual push
         logger.warning("Conduit could not send a call request", exc_info=True)

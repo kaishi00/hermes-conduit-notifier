@@ -1210,6 +1210,18 @@ def test_a_failed_turn_calls_in_place_of_its_push_with_alerts_on(home, fake):
     assert [event["type"] for event in fake.enqueued] == ["turn.failed"]
 
 
+def test_a_scheduled_runs_failed_turn_call_says_it_came_from_the_run(home, fake):
+    # hermes-conduit issue 4376: a gateway-owned cron run's session is local-…, so its task tells it.
+    _settings(home, alerts=True)
+    plugin._on_session_end(session_id="local-9", task_id="cron:abc123:1", turn_id="t1", completed=False, interrupted=False)
+    [event] = fake.sent
+    assert event["call"]["scheduled"] is True
+    # A chat's failed turn isn't marked.
+    fake.sent.clear()
+    plugin._on_session_end(session_id="st-9", turn_id="t2", completed=False, interrupted=False)
+    assert all("scheduled" not in event.get("call", {}) for event in fake.sent)
+
+
 def test_nothing_rings_during_a_live_voice_call(home, fake, paired):
     _settings(home)
     _tool({"reason": "Done.", "asked_by_user": True})
