@@ -66,7 +66,17 @@ PAGE_ID = re.compile(r"[a-z0-9-]{3,64}")
 # Not "." or "..": a client's URL library reads those as path steps, so `data/..` is the page's own route.
 DATA_KEY = re.compile(r"(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}")
 
-_lock = threading.Lock()
+_locks: dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+def _lock_for(root: Path) -> threading.Lock:
+    try:
+        key = os.path.realpath(root)
+    except (TypeError, ValueError, OSError):
+        key = str(root)
+    with _locks_guard:
+        return _locks.setdefault(key, threading.Lock())
 
 
 class PageError(ValueError):
@@ -310,7 +320,7 @@ class PageStore:
         page's data while the agent's tool publishes, in another process."""
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         lock_path = self.root / LOCK_NAME
-        with _lock, open(lock_path, "a+b") as handle, _exclusive(handle):
+        with _lock_for(self.root), open(lock_path, "a+b") as handle, _exclusive(handle):
             try:
                 os.chmod(lock_path, 0o600)
             except OSError:

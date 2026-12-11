@@ -369,6 +369,7 @@ def instance_name() -> str:
     if cached is not None and now - cached[0] < 30:
         return cached[1]
     bot = ""
+    had_error = False
     try:
         from . import session_titles
 
@@ -377,6 +378,7 @@ def instance_name() -> str:
             home = home.parent.parent
         bot = session_titles._given_name(home) if home is not None else ""
     except Exception:  # noqa: BLE001 - a name is never worth the answer
+        had_error = True
         logger.debug("No main bot name for the dashboard's name", exc_info=True)
     if bot.lower() in ("default", "hermes"):
         bot = ""
@@ -387,7 +389,8 @@ def instance_name() -> str:
         if first.lower() not in ("", "localhost") and not _CONTAINER_ID.fullmatch(first.lower()):
             name = first
     name = name[:80]
-    _instance_name_cache = (now, name)
+    if not had_error:
+        _instance_name_cache = (now, name)
     return name
 
 

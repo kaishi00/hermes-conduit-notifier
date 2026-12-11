@@ -28,12 +28,22 @@ def scan(monkeypatch):
     monkeypatch.setitem(sys.modules, "plugins", plugins)
     monkeypatch.setitem(sys.modules, "plugins.memory", memory)
     monkeypatch.delitem(sys.modules, "conduit_push_memory_scan", raising=False)
-    spec = importlib.util.spec_from_file_location("conduit_push_memory_scan_test", ROOT / "memory_scan.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    module.memory, module.own, module.asked = memory, defines, asked
+    monkeypatch.delitem(sys.modules, "conduit_push_memory_scan_guards", raising=False)
+    loaded = []
+
+    def load_copy(name="conduit_push_memory_scan_test"):
+        spec = importlib.util.spec_from_file_location(name, ROOT / "memory_scan.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.memory, module.own, module.asked = memory, defines, asked
+        loaded.append(module)
+        return module
+
+    module = load_copy()
+    module.load_copy = load_copy
     yield module
-    module.uninstall()
+    for copy in reversed(loaded):
+        copy.uninstall()
 
 
 def test_the_plugins_own_folder_is_not_parsed(scan, tmp_path):
@@ -51,35 +61,38 @@ def test_the_plugins_own_folder_is_not_parsed(scan, tmp_path):
 def test_a_second_copy_adds_its_folder_to_the_one_guard(scan, tmp_path):
     assert scan.install()
     guard = scan.memory._defines_memory_provider
-    copy = tmp_path / "conduit_push"
-    copy.mkdir()
-    scan._wrapped_module, scan._counted = None, False  # as a fresh load of the module would start
-    scan.HERE = copy.resolve()
-    assert scan.install()
+    copy_dir = tmp_path / "conduit_push"
+    copy_dir.mkdir()
+    second = scan.load_copy("conduit_push_memory_scan_test_2")
+    second.HERE = copy_dir.resolve()
+    assert second.install()
     # The second load wraps Hermes' own function, not the first load's guard.
     assert scan.memory._defines_memory_provider.__wrapped__ is scan.own
     assert scan.memory._defines_memory_provider is not guard
-    assert scan.memory._defines_memory_provider(copy) is False
+    assert scan.memory._defines_memory_provider(copy_dir) is False
     assert scan.memory._defines_memory_provider(ROOT) is False
     assert scan.asked == []
 
 
-def test_the_later_copy_unloading_first_leaves_the_earlier_one_guarded(scan, tmp_path):
+def test_the_later_copy_unloading_first_hands_back_to_earlier_guard(scan, tmp_path):
     assert scan.install()
-    first = scan.HERE
-    scan._wrapped_module, scan._counted = None, False
-    copy = tmp_path / "conduit_push"
-    copy.mkdir()
-    scan.HERE = copy.resolve()
-    assert scan.install()
-    scan.uninstall()  # the later copy unloads
+    first_guard = scan.memory._defines_memory_provider
+    copy_dir = tmp_path / "conduit_push"
+    copy_dir.mkdir()
+    second = scan.load_copy("conduit_push_memory_scan_test_2")
+    second.HERE = copy_dir.resolve()
+    assert second.install()
+    second_guard = scan.memory._defines_memory_provider
+    assert second_guard is not first_guard
+
+    second.uninstall()  # the later copy unloads: earlier copy's guard takes over (no leaked second guard)
+    assert scan.memory._defines_memory_provider is first_guard
     assert scan.memory._defines_memory_provider(ROOT) is False
     assert scan.asked == []
     # The unloaded copy's folder is Hermes' to judge again.
-    scan.memory._defines_memory_provider(copy)
-    assert scan.asked == [copy]
-    scan.HERE = first
-    scan._wrapped_module, scan._counted = scan.memory, True
+    scan.memory._defines_memory_provider(copy_dir)
+    assert scan.asked == [copy_dir]
+
     scan.uninstall()  # the earlier copy unloads last: Hermes' own is back
     assert scan.memory._defines_memory_provider is scan.own
 
@@ -87,14 +100,24 @@ def test_the_later_copy_unloading_first_leaves_the_earlier_one_guarded(scan, tmp
 def test_a_copy_that_resolves_to_the_same_folder_unloading_first_leaves_the_other_guarded(scan):
     # A profile's symlinked copy resolves to the main install's folder.
     assert scan.install()
-    scan._wrapped_module, scan._counted = None, False
-    assert scan.install()
-    scan.uninstall()
+    first_guard = scan.memory._defines_memory_provider
+    second = scan.load_copy("conduit_push_memory_scan_test_symlink")
+    assert second.install()
+    assert scan.memory._defines_memory_provider is not first_guard
+
+    second.uninstall()
+    assert scan.memory._defines_memory_provider is first_guard
     assert scan.memory._defines_memory_provider(ROOT) is False
     assert scan.asked == []
-    scan._wrapped_module, scan._counted = scan.memory, True
+
     scan.uninstall()
     assert scan.memory._defines_memory_provider is scan.own
+
+
+def test_two_loads_share_the_same_tally_lock(scan):
+    second = scan.load_copy("conduit_push_memory_scan_test_lock")
+    assert scan._shared_state()[0] is second._shared_state()[0]
+    assert scan._shared_state()[1] is second._shared_state()[1]
 
 
 def test_unload_puts_hermes_own_back(scan):

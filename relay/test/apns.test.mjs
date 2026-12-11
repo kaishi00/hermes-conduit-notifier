@@ -339,3 +339,62 @@ test('a push left unanswered past the send timeout retires the session and the n
     server.close();
   }
 });
+
+test('JWT cache age uses monotonic time so backward wall-clock jumps still rotate at 50 minutes', () => {
+  let monoNs = 1_000_000_000n;
+  let wallMs = 1_800_000_000_000;
+  const apns = client('https://api.push.apple.com', {
+    monoNow: () => monoNs,
+    wallNow: () => wallMs,
+  });
+  const first = apns.authorizationToken();
+  // Wall clock jumps backward by two hours while monotonic time advances 49m.
+  wallMs -= 2 * 60 * 60 * 1000;
+  monoNs += 49n * 60n * 1_000_000_000n;
+  assert.equal(apns.authorizationToken(), first, 'still within 50 monotonic minutes');
+  // One more monotonic minute crosses the 50m threshold despite the backward wall jump.
+  monoNs += 60n * 1_000_000_000n;
+  const second = apns.authorizationToken();
+  assert.notEqual(second, first, 'rotates after 50 monotonic minutes regardless of NTP jump');
+});
+
+test('403 ExpiredProviderToken clears the cached JWT and retries once with a fresh token', async () => {
+  const seenAuth = [];
+  const { server, origin } = await startH2Server((stream, headers) => {
+    seenAuth.push(headers.authorization);
+    if (seenAuth.length === 1) {
+      stream.respond({ ':status': 403, 'content-type': 'application/json' });
+      stream.end(JSON.stringify({ reason: 'ExpiredProviderToken' }));
+      return;
+    }
+    stream.respond({ ':status': 200, 'content-type': 'application/json' });
+    stream.end('{}');
+  });
+  try {
+    let wallMs = 1_800_000_000_000;
+    const apns = client(origin, { wallNow: () => { wallMs += 1000; return wallMs; } });
+    const result = await apns.send('a'.repeat(64), notification);
+    assert.deepEqual(result, { ok: true, status: 200, reason: null });
+    assert.equal(seenAuth.length, 2);
+    assert.notEqual(seenAuth[0], seenAuth[1], 'retried with a freshly minted JWT');
+  } finally {
+    server.close();
+  }
+});
+
+test('persistent 403 ExpiredProviderToken retries only once', async () => {
+  let attempts = 0;
+  const { server, origin } = await startH2Server((stream) => {
+    attempts += 1;
+    stream.respond({ ':status': 403, 'content-type': 'application/json' });
+    stream.end(JSON.stringify({ reason: 'ExpiredProviderToken' }));
+  });
+  try {
+    const apns = client(origin);
+    const result = await apns.send('b'.repeat(64), notification);
+    assert.deepEqual(result, { ok: false, status: 403, reason: 'ExpiredProviderToken' });
+    assert.equal(attempts, 2, 'initial attempt plus at most one retry');
+  } finally {
+    server.close();
+  }
+});
