@@ -77,8 +77,9 @@ export const ATTRIBUTES_TYPE = 'HermesTurnAttributes';
 export const START_ALERT_TITLE_KEY = 'Started from your computer';
 export const START_ALERT_BODY_KEY = 'Hermes is working on the message you sent from Conduit for desktop.';
 // The plugin's sealed details (e2e.py's envelope); the title is cut short
-// before it is sealed, so a few hundred characters always do.
-const MAX_SEALED_CT_CHARS = 2_048;
+// before it is sealed, so a few hundred characters always do. The same cap
+// as e2e.py MAX_CT_CHARS, so nothing the plugin seals is dropped here.
+const MAX_SEALED_CT_CHARS = 2_600;
 const LANGUAGE_PATTERN = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,2}$/;
 const TOKEN_GONE = new Set(['BadDeviceToken', 'Unregistered', 'DeviceTokenNotForTopic', 'ExpiredToken']);
 
@@ -236,7 +237,15 @@ export class LiveActivities {
     if (!activity) {
       // Another gateway's card: nothing of it is touched.
       if (this.bySession.has(key)) return false;
-      const started = this.liveStart(key);
+      let started = this.liveStart(key);
+      // A start the phone never registered within the push's expiry (it was
+      // out of reach, so APNs dropped it) is forgotten: the report is
+      // answered as unwatched, and the plugin's next one asks again.
+      if (started && !end && this.now() - started.sentAt > UPDATE_EXPIRY_S * 1000
+          && ownedBy(started, gatewayId)) {
+        this.started.delete(key);
+        started = undefined;
+      }
       if (started) {
         if (!ownedBy(started, gatewayId)) return false;
         if (!end) {
@@ -286,7 +295,7 @@ export class LiveActivities {
     const startedAt = now - (start.startedAgoS ?? 0) * 1000;
     const key = sessionKey(installationId, sessionId);
     this.started.delete(key);
-    this.started.set(key, { startedAt, state, gatewayId: gatewayId ?? null });
+    this.started.set(key, { startedAt, sentAt: now, state, gatewayId: gatewayId ?? null });
     for (const [old, kept] of this.started) {
       // Insertion order: the oldest first.
       if (this.started.size <= this.maxActivities && now - kept.startedAt <= ACTIVITY_TTL_MS) break;
