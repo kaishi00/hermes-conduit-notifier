@@ -47,7 +47,7 @@ MAX_SCENES = 400
 SCHEMA: dict[str, Any] = {
     "name": TOOL_NAME,
     "description": (
-        "Work on a video with the user in Conduit Studio, on their computer: they watch your work on its Stage and "
+        "Work on a video with the user in Conduit Studio on their computer. They watch your work on its Stage and "
         "in the assembled Cut, and send you changes pinned to exact frames, often several at once. Use it when the "
         "user asks you to make or change a video, film, clip sequence or animation with them in Studio, or when "
         "told Studio changes are waiting. join first: it returns the brief (the production, how the user sees "
@@ -248,6 +248,10 @@ def _pick_computer(store: StudioStore, profile: str, wanted: Any) -> tuple[str, 
     return next(iter(online.items()))
 
 
+def _whole(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 def _check_args(action: str, args: dict[str, Any]) -> str:
     def text(key: str) -> bool:
         return isinstance(args.get(key), str) and bool(args[key].strip())
@@ -255,6 +259,11 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
     for key in ("production", "title", "id", "summary", "text", "path", "slot", "note", "query", "dest"):
         if key in args and (not isinstance(args[key], str) or len(args[key]) > MAX_TEXT_CHARS):
             return f"{key} is text, at most {MAX_TEXT_CHARS} characters."
+    for key in ("start", "done"):
+        if key in args and not isinstance(args[key], bool):
+            return f"{key} is true or false."
+    if "version" in args and not _whole(args["version"]):
+        return "version is a whole number."
     if action == "ack" and not (text("id") and text("summary")):
         return "ack needs id (from notes) and summary."
     if action == "status" and not text("text"):
@@ -269,6 +278,12 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
                 or not all(isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip()
                            for item in scenes):
             return f"scenes is a list of at most {MAX_SCENES} scenes, each with an id."
+        for item in scenes:
+            for key in ("in", "out", "version", "xfadeIn"):
+                if key in item and item[key] is not None and not _whole(item[key]):
+                    return f"a scene's {key} is a whole number."
+            if "asset" in item and item["asset"] is not None and not isinstance(item["asset"], str):
+                return "a scene's asset is a shelf slot."
     if action == "plan" and "music" in args and args["music"] is not None and not isinstance(args["music"], str):
         return "music is a shelf slot, or null for no music."
     return ""

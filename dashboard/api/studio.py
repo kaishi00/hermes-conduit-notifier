@@ -180,6 +180,13 @@ async def post_studio_blob(request: Request, response: Response, computer: str, 
                                         headers=NO_CACHE)
                 file.write(chunk)
         os.replace(partial, target)
+        clean = _studio_store_class().clean_id
+        still = await _studio_route(
+            response, lambda: {"live": _store().claimed(clean(id, "request id"), clean(computer, "computer")) is not None},
+            "blob", acquired=True)
+        if not still["live"]:
+            os.unlink(target)  # the tool gave up on the call while the file came in
+            raise HTTPException(status_code=410, detail="That call is over", headers=NO_CACHE)
     finally:
         try:
             os.unlink(partial)

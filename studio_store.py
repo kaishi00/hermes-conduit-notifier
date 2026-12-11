@@ -186,10 +186,18 @@ class StudioStore:
             if size > MAX_BLOB_BYTES:
                 raise StudioError(413, f"{upload.name} is larger than {MAX_BLOB_BYTES // (1024 * 1024)} MB")
             target = self.blob_path(request_id, "up")
-            shutil.copyfile(upload, target)
+            try:
+                shutil.copyfile(upload, target)
+            except BaseException:
+                self._unlink(target)
+                raise
             request["blob"] = {"name": upload.name[:200], "bytes": size}
-        with _file_lock(self.root / "requests"):
-            self._write_file(self._dir("requests") / f"{request_id}.json", request)
+        try:
+            with _file_lock(self.root / "requests"):
+                self._write_file(self._dir("requests") / f"{request_id}.json", request)
+        except BaseException:
+            self._unlink(self.blob_path(request_id, "up"))
+            raise
         return request
 
     def claim(self, computer: str) -> list[dict[str, Any]]:
@@ -279,9 +287,11 @@ class StudioStore:
     def _requests(self, include_claimed: bool) -> list[dict[str, Any]]:
         folder = self.root / "requests"
         if not folder.is_dir():
+            self._sweep_blobs(set())
             return []
         now = self.clock()
         found = []
+        known: set[str] = set()
         for path in folder.iterdir():
             if path.suffix not in (".json", ".claimed"):
                 continue
@@ -291,9 +301,34 @@ class StudioStore:
             if now - float(data.get("at") or 0) > STALE_S:
                 self.drop(data["id"])
                 continue
+            known.add(data["id"])
             if path.suffix == ".json" or include_claimed:
                 found.append(data)
+        self._sweep_blobs(known)
         return found
+
+    def _sweep_blobs(self, known: set[str]) -> None:
+        """A call's file outlives its call only when a copy or an upload was
+        cut short; those go after ``STALE_S`` like the calls themselves."""
+        folder = self.root / "blobs"
+        if not folder.is_dir():
+            return
+        now = time.time()
+        for path in folder.iterdir():
+            if path.name.split(".", 1)[0] in known:
+                continue
+            try:
+                if now - path.stat().st_mtime > STALE_S:
+                    path.unlink()
+            except OSError:
+                pass
+
+    @staticmethod
+    def _unlink(path: Path) -> None:
+        try:
+            path.unlink()
+        except OSError:
+            pass
 
     def _dir(self, name: str) -> Path:
         folder = self.root / name

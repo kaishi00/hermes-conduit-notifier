@@ -170,7 +170,12 @@ def test_bad_arguments_never_reach_the_computer(store, home):
     store.note_computer(PC, "Asuka", "windows")
     for args in ({"action": "nope"}, {"action": "ack", "id": "N-1"}, {"action": "status"},
                  {"action": "publish", "path": "/x"}, {"action": "fetch"},
-                 {"action": "plan", "scenes": [{"asset": "a"}]}, {"action": "plan", "music": 3}):
+                 {"action": "plan", "scenes": [{"asset": "a"}]}, {"action": "plan", "music": 3},
+                 {"action": "fetch", "slot": "X", "version": "two"}, {"action": "join", "start": "yes"},
+                 {"action": "ack", "id": "N-1", "summary": "s", "done": 0},
+                 {"action": "plan", "scenes": [{"id": "a", "in": 1.5}]},
+                 {"action": "plan", "scenes": [{"id": "a", "xfadeIn": -3}]},
+                 {"action": "plan", "scenes": [{"id": "a", "asset": 4}]}):
         result, _ = run_tool(store, home, args)
         assert json.loads(result)["ok"] is False, args
     assert not (store.root / "requests").exists() or not list((store.root / "requests").iterdir())
@@ -239,6 +244,33 @@ def test_a_stale_call_goes_with_its_files(home, tmp_path):
     assert not store.blob_path(request["id"], "up").exists()
 
 
+def test_a_cut_short_file_goes_after_a_while(home):
+    store = store_mod.StudioStore(home)
+    orphan = store.blob_path("r-" + "a" * 12, "down")
+    orphan.write_bytes(b"half a clip")
+    store.claim(PC)
+    assert orphan.exists()  # still coming in, perhaps
+    old = time.time() - store_mod.STALE_S - 5
+    os.utime(orphan, (old, old))
+    store.claim(PC)
+    assert not orphan.exists()
+
+
+def test_a_failed_copy_leaves_no_file(home, tmp_path, monkeypatch):
+    store = store_mod.StudioStore(home)
+    clip = tmp_path / "a.mp4"
+    clip.write_bytes(b"x")
+    monkeypatch.setattr(store, "_write_file", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError):
+        store.add_request(PC, "nahida", "", SESSION, "", "publish", {}, upload=clip, request_id="r-" + "b" * 12)
+    assert not store.blob_path("r-" + "b" * 12, "up").exists()
+
+
+def test_studio_steps_show_as_the_computer_not_the_phone():
+    live_activity = _load("conduit_push.live_activity", ROOT / "live_activity.py")
+    assert live_activity.tool_category("conduit_studio") == "tool"
+
+
 # --- Routes ---------------------------------------------------------------------
 
 
@@ -302,6 +334,23 @@ def test_a_fetch_upload_lands_beside_its_call(client):
     response = client.post(f"{BASE}/studio/blob", params={"computer": PC, "id": request["id"]}, content=b"png" * 10)
     assert response.status_code == 200 and response.json()["bytes"] == 30
     assert client.store.blob_path(request["id"], "down").read_bytes() == b"png" * 10
+
+
+def test_an_upload_for_a_call_given_up_on_is_dropped(client, monkeypatch):
+    request = client.store.add_request(PC, "nahida", "", SESSION, "", "fetch", {"slot": "Card"})
+    client.store.claim(PC)
+    module = api.studio._studio_store_class()
+    real = module.StudioStore.claimed
+    asked = []
+
+    def claimed(self, request_id, computer):
+        asked.append(request_id)
+        return real(self, request_id, computer) if len(asked) == 1 else None
+
+    monkeypatch.setattr(module.StudioStore, "claimed", claimed)
+    response = client.post(f"{BASE}/studio/blob", params={"computer": PC, "id": request["id"]}, content=b"png")
+    assert response.status_code == 410
+    assert not client.store.blob_path(request["id"], "down").exists()
 
 
 def test_a_ticket_for_one_profile_is_refused(client, monkeypatch):
