@@ -44,14 +44,17 @@ export function verifyOwnerSignature({ key, method, host, target, body, authoriz
   if (!match) return undefined;
   const ts = Number(match[1]);
   if (Math.abs(now - ts) > SIGNATURE_WINDOW_SECONDS) return undefined;
+  const sigBytes = Buffer.from(match[3], 'base64url');
+  const canonicalSig = sigBytes.toString('base64url');
+  if (sigBytes.length !== 64 || canonicalSig !== match[3]) return undefined;
   try {
     const publicKey = createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: key.toString('base64url') }, format: 'jwk' });
     const message = signedString({ method, host, target, ts: match[1], nonce: match[2], body });
-    if (!verify(null, message, publicKey, Buffer.from(match[3], 'base64url'))) return undefined;
+    if (!verify(null, message, publicKey, sigBytes)) return undefined;
   } catch {
     return undefined;
   }
-  return { signature: match[3], until: ts + SIGNATURE_WINDOW_SECONDS + 1 };
+  return { signature: canonicalSig, until: ts + SIGNATURE_WINDOW_SECONDS + 1 };
 }
 
 // The signatures each inbox has used while they could still pass, so a

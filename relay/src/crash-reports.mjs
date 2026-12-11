@@ -249,7 +249,17 @@ export function signature(diagnostic) {
 
 // The routes: POST from the app, GET for the developer. Returns false for
 // a request that isn't one of them.
-export function crashReportRoutes({ reports, adminToken, readJson, enforceRateLimit, clientAddress }) {
+export function crashReportRoutes({
+  reports,
+  adminToken,
+  readJson,
+  enforceRateLimit,
+  enforcePublicRateLimit = enforceRateLimit,
+  enforceCrashReportLimit = enforceRateLimit,
+  enforceCrashReportReadLimit = enforceRateLimit,
+  clientAddress,
+  clientNetwork = (address) => address,
+}) {
   const expected = adminToken ? createHash('sha256').update(adminToken).digest() : null;
   const isAdmin = (request) => {
     const match = String(request.headers.authorization ?? '').match(/^Bearer\s+(\S+)$/);
@@ -265,9 +275,12 @@ export function crashReportRoutes({ reports, adminToken, readJson, enforceRateLi
     }
     const id = match[1];
     if (request.method === 'POST' && !id) {
-      enforceRateLimit(`crash-report:${clientAddress(request)}`, REPORTS_PER_ADDRESS_PER_HOUR, 60 * 60_000);
+      const address = clientAddress(request);
+      enforcePublicRateLimit(`crash-report-ip:${address}`, 20, 60_000);
       const report = validateReport(await readJson(request, MAX_POST_CHARS));
-      // Only a well-formed report spends the relay's daily budget.
+      // Only a well-formed report inserts a long-lived hourly per-network
+      // bucket or spends the relay's daily budget.
+      enforceCrashReportLimit(`crash-report:${clientNetwork(address)}`, REPORTS_PER_ADDRESS_PER_HOUR, 60 * 60_000);
       enforceRateLimit('crash-report-global', REPORTS_PER_DAY, 24 * 60 * 60_000);
       const saved = reports.save(report);
       // Says it kept the trace, so the app lets its copy go only then (an
@@ -277,7 +290,7 @@ export function crashReportRoutes({ reports, adminToken, readJson, enforceRateLi
     }
     if (request.method === 'GET') {
       if (!isAdmin(request)) {
-        enforceRateLimit(`crash-report-read:${clientAddress(request)}`, 10, 60_000);
+        enforceCrashReportReadLimit(`crash-report-read:${clientAddress(request)}`, 10, 60_000);
         sendJson(response, 401, { error: 'unauthorized' });
         return true;
       }

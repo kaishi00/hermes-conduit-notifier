@@ -254,6 +254,7 @@ export function watchToolRoutes({
   grants,
   readJson,
   enforceRateLimit,
+  enforcePublicRateLimit = enforceRateLimit,
   enforceCallBudget,
   authenticateGateway,
   clientAddress,
@@ -312,7 +313,7 @@ export function watchToolRoutes({
     if (kind === 'calls' && !rid && request.method === 'POST') {
       // A Watch call. Authenticated and rate-limited before the body is read:
       // this route is public.
-      enforceRateLimit(`watch-call-ip:${client}`, 120, 60_000);
+      enforcePublicRateLimit(`watch-call-ip:${client}`, 120, 60_000);
       const grant = grants.authorizedWatch(id, bearerToken(request));
       if (!grant) return answered(response, 401, { error: 'unauthorized' });
       enforceRateLimit(`watch-call:${grant.id}`, 30, 60_000);
@@ -364,7 +365,7 @@ export function watchToolRoutes({
       if (gateway) {
         grant = grants.owned(id, gateway.installationId, gateway.gatewayId);
       } else {
-        enforceRateLimit(`watch-call-ip:${client}`, 120, 60_000);
+        enforcePublicRateLimit(`watch-call-ip:${client}`, 120, 60_000);
         grant = grants.authorizedWatch(id, bearerToken(request));
       }
       if (grant) grants.close(grant, gateway ? 'host' : 'watch');

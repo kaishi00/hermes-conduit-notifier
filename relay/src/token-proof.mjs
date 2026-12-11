@@ -44,15 +44,15 @@ export class TokenChallenges {
   }
 
   // True once, for a nonce pushed to this token that hasn't expired; using
-  // one retires every challenge for the token.
-  verify(deviceToken, nonce) {
+  // one retires every challenge for the token unless `consume` is false.
+  verify(deviceToken, nonce, { consume = true } = {}) {
     if (typeof nonce !== 'string' || !NONCE_PATTERN.test(nonce)) return false;
     const entries = this.pending.get(deviceToken);
     if (!entries) return false;
     const now = this.now();
     const hash = hashNonce(nonce);
     const matched = entries.some((entry) => entry.expiresAt > now && timingSafeEqual(entry.hash, hash));
-    if (matched) this.forget(deviceToken);
+    if (matched && consume) this.forget(deviceToken);
     return matched;
   }
 

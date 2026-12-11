@@ -41,14 +41,15 @@ function freePort() {
 // meet across tests.
 let address = 0;
 
-async function api(path, { method = 'GET', body, credential } = {}) {
+async function api(path, { method = 'GET', body, credential, headers = {}, ip } = {}) {
   address += 1;
   const response = await fetch(`${base}${path}`, {
     method,
     headers: {
-      'x-forwarded-for': `10.0.${address >> 8}.${address & 255}`,
+      'x-forwarded-for': ip ?? `10.0.${address >> 8}.${address & 255}`,
       ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
       ...(credential ? { authorization: `Bearer ${credential}` } : {}),
+      ...headers,
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -369,4 +370,183 @@ test('a phone drops one of its own pairings: the host is refused, the others sti
   assert.deepEqual(meta.json.gateways.map((gateway) => gateway.id), [kept.split('.')[1]]);
   assert.equal((await drop(own)).status, 204, 'a retry after a lost answer is done too');
   assert.equal((await current(own)).watch_voip, true, 'the Watch still rings, as after an unpair');
+});
+
+test('bogus-proof registrations and token moves do not exhaust global budgets, per-network challenges are capped, and public bucket floods cannot fail-closed authenticated traffic', async () => {
+  const isolatedDir = mkdtempSync(join(tmpdir(), 'conduit-relay-dos-'));
+  const isolatedData = join(isolatedDir, 'relay-data.json');
+  const isolatedCapture = join(isolatedDir, 'apns-capture.jsonl');
+  const port = await freePort();
+  const isolatedBase = `http://127.0.0.1:${port}`;
+  const seeded = new RelayStore(isolatedData);
+  const seededInst = seeded.createInstallation({ bundleId: 'com.milim.relay', deviceToken: '11'.repeat(32), environment: 'production' });
+  const seededDevice = `${seededInst.installation.id}.${seededInst.deviceSecret}`;
+  const seededClaim = seeded.claimPairing(seeded.createPairing(seededInst.installation.id).code, 'dos-host');
+  const seededGateway = `${seededInst.installation.id}.${seededClaim.gatewayId}.${seededClaim.gatewaySecret}`;
+
+  const isolatedChild = spawn(process.execPath, ['src/server.mjs'], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+    env: {
+      ...process.env,
+      HOST: '127.0.0.1',
+      PORT: String(port),
+      PUBLIC_URL: `https://relay-dos-${port}.example`,
+      DATA_PATH: isolatedData,
+      APNS_KEY_PATH: keyPath,
+      APNS_KEY_ID: 'AAAAAAAAAA',
+      APNS_TEAM_ID: 'BBBBBBBBBB',
+      APNS_TOPIC: 'com.milim.relay',
+      APNS_MODE: 'accept',
+      APNS_CAPTURE_PATH: isolatedCapture,
+      RELAY_TOKEN_PROOF: 'required',
+      RELAY_REGISTRATIONS_PER_MINUTE: '2',
+      RELAY_DEVICE_CHANGES_PER_MINUTE: '2',
+      RELAY_TEST_TOKEN_CHALLENGES_PER_NETWORK: '3',
+      RELAY_TEST_MAX_PUBLIC_LIMIT_BUCKETS: '30',
+      RELAY_TEST_SEAMS: '1',
+      TRUST_PROXY: '1',
+    },
+    stdio: 'ignore',
+  });
+  const call = async (path, { method = 'GET', body, credential, ip } = {}) => {
+    const response = await fetch(`${isolatedBase}${path}`, {
+      method,
+      headers: {
+        'x-forwarded-for': ip,
+        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+        ...(credential ? { authorization: `Bearer ${credential}` } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: response.status, json: await response.json().catch(() => null) };
+  };
+  try {
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      try {
+        if ((await fetch(`${isolatedBase}/healthz`)).ok) break;
+      } catch {}
+      if (Date.now() > deadline) throw new Error('isolated relay did not start');
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+
+    // 1. Bogus-proof POST /v1/installations must NOT exhaust global registration budget (2/min).
+    for (let i = 1; i <= 5; i += 1) {
+      const bogus = await call('/v1/installations', {
+        method: 'POST',
+        ip: `192.0.2.${i}`,
+        body: registration(`${i.toString(16).padStart(2, '0').repeat(32)}`, { token_proof: 'A'.repeat(43) }),
+      });
+      assert.equal(bogus.status, 403);
+      assert.equal(bogus.json.error, 'token_proof_invalid');
+    }
+    // Two legitimate proven registrations spend the 2/min registration budget; a third
+    // proven registration hits 429 WITHOUT burning its one-time proof nonce.
+    const proveAndGetNonce = async (tok, ip) => {
+      const asked = await call('/v1/token-challenges', { method: 'POST', ip, body: registration(tok) });
+      assert.equal(asked.status, 202);
+      const lines = readFileSync(isolatedCapture, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+      return lines.at(-1).notification.payload.conduit_token_challenge;
+    };
+    const realToken1 = '42'.repeat(32);
+    const nonce1 = await proveAndGetNonce(realToken1, '198.51.100.1');
+    assert.equal((await call('/v1/installations', {
+      method: 'POST', ip: '198.51.100.1', body: registration(realToken1, { token_proof: nonce1 }),
+    })).status, 201, 'bogus proofs did not exhaust global registration budget');
+
+    const realToken2 = '43'.repeat(32);
+    const nonce2 = await proveAndGetNonce(realToken2, '198.51.100.2');
+    assert.equal((await call('/v1/installations', {
+      method: 'POST', ip: '198.51.100.2', body: registration(realToken2, { token_proof: nonce2 }),
+    })).status, 201);
+
+    const realToken3 = '44'.repeat(32);
+    const nonce3 = await proveAndGetNonce(realToken3, '198.51.100.3');
+    const rateLimited1 = await call('/v1/installations', {
+      method: 'POST', ip: '198.51.100.3', body: registration(realToken3, { token_proof: nonce3 }),
+    });
+    assert.equal(rateLimited1.status, 429);
+    // Repeating with the same nonce STILL returns 429 (not 403 token_proof_invalid), proving the nonce was not consumed.
+    const rateLimited2 = await call('/v1/installations', {
+      method: 'POST', ip: '198.51.100.3', body: registration(realToken3, { token_proof: nonce3 }),
+    });
+    assert.equal(rateLimited2.status, 429, 'transient 429 must not consume a valid token proof');
+
+    // 2. Bogus-proof PUT /v1/installations/:id moving device_token must NOT exhaust device-change budget (2/min).
+    for (let i = 1; i <= 4; i += 1) {
+      const bogusMove = await call(`/v1/installations/${seededInst.installation.id}`, {
+        method: 'PUT',
+        ip: '198.51.100.4',
+        credential: seededDevice,
+        body: { device_token: `${(0x80 + i).toString(16).repeat(32)}`, token_proof: 'B'.repeat(43) },
+      });
+      assert.equal(bogusMove.status, 403);
+    }
+    const legitUpdate = await call(`/v1/installations/${seededInst.installation.id}`, {
+      method: 'PUT',
+      ip: '198.51.100.4',
+      credential: seededDevice,
+      body: { preferences: { show_previews: true } },
+    });
+    assert.equal(legitUpdate.status, 200, 'bogus moves did not exhaust global device-change budget');
+
+    // 3. Per-network (/24 IPv4 and /48 IPv6) rate limiting on POST /v1/token-challenges (capped at 3/min).
+    for (let i = 1; i <= 3; i += 1) {
+      const res = await call('/v1/token-challenges', {
+        method: 'POST', ip: `203.0.113.${i}`, body: registration(`${(0xa0 + i).toString(16).repeat(32)}`),
+      });
+      assert.equal(res.status, 202);
+    }
+    const ipv4Blocked = await call('/v1/token-challenges', {
+      method: 'POST', ip: '203.0.113.99', body: registration('aa'.repeat(32)),
+    });
+    assert.equal(ipv4Blocked.status, 429, 'same IPv4 /24 is rate limited across distinct hosts');
+
+    for (let i = 1; i <= 3; i += 1) {
+      const res = await call('/v1/token-challenges', {
+        method: 'POST', ip: `2001:db8:cafe:${i}::1`, body: registration(`${(0xb0 + i).toString(16).repeat(32)}`),
+      });
+      assert.equal(res.status, 202);
+    }
+    const ipv6Blocked = await call('/v1/token-challenges', {
+      method: 'POST', ip: '2001:db8:cafe:ffff::9', body: registration('bb'.repeat(32)),
+    });
+    assert.equal(ipv6Blocked.status, 429, 'same IPv6 /48 is rate limited across distinct subnets');
+
+    // 4. Unauthenticated IP flood saturating publicLimits (cap 30) must NOT fail-closed authenticated traffic,
+    // AND must NOT bypass isolated security-critical limiters (token-challenge-net).
+    for (let i = 1; i <= 45; i += 1) {
+      await call('/v1/installations', {
+        method: 'POST', ip: `10.${i}.0.1`, body: registration('cc'.repeat(32)),
+      });
+    }
+    const event = await call('/v1/events', {
+      method: 'POST',
+      ip: '10.99.0.1',
+      credential: seededGateway,
+      body: { event_id: 'evt:after-public-bucket-flood', type: 'plugin.hello' },
+    });
+    assert.equal(event.status, 202, 'authenticated event succeeds even when publicLimits map is full');
+    const meta = await call('/v1/meta', {
+      method: 'GET',
+      ip: '10.99.0.2',
+      credential: seededDevice,
+    });
+    assert.equal(meta.status, 200, 'authenticated meta from a fresh IP succeeds when publicLimits map is full');
+    // Isolated tokenChallengeNetLimits still enforces per-network cap on a brand-new /24 even after publicLimits is saturated.
+    for (let i = 1; i <= 3; i += 1) {
+      assert.equal((await call('/v1/token-challenges', {
+        method: 'POST', ip: `198.18.0.${i}`, body: registration(`${(0xd0 + i).toString(16).repeat(32)}`),
+      })).status, 202);
+    }
+    assert.equal((await call('/v1/token-challenges', {
+      method: 'POST', ip: '198.18.0.99', body: registration('dd'.repeat(32)),
+    })).status, 429, 'isolated per-network limiter still enforces after publicLimits saturation');
+  } finally {
+    if (isolatedChild.exitCode === null) {
+      isolatedChild.kill('SIGTERM');
+      await new Promise((resolve) => isolatedChild.once('exit', resolve));
+    }
+    rmSync(isolatedDir, { recursive: true, force: true });
+  }
 });

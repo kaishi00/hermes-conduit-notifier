@@ -119,9 +119,14 @@ export class LiveActivities {
   // `startedAgoS` seconds ago (unknown from an older Conduit).
   register(installationId, token, sessionIds, { startedAgoS } = {}) {
     this.sweep();
+    // Another installation's live activity token cannot be stolen or evicted.
+    const previous = this.activities.get(token);
+    if (previous && previous.installationId !== installationId) {
+      this.warn('live activity token already registered elsewhere; left out', {});
+      return null;
+    }
     // The phone registering the same activity again (a retry, Conduit back
     // on screen) keeps the gateway that owns it.
-    const previous = this.activities.get(token);
     const owner = previous?.installationId === installationId ? previous.gatewayId : null;
     this.remove(token);
     const activity = {

@@ -32,6 +32,12 @@ let config;
 let store;
 let apns;
 let limits;
+let publicLimits;
+let tokenChallengeNetLimits;
+let tokenChallengeTokenLimits;
+let claimLimits;
+let crashReportLimits;
+let crashReportReadLimits;
 let apnsSend;
 let watchTools;
 let crashReports;
@@ -162,6 +168,17 @@ const LOCATION_TOKEN_GONE = new Set(['BadDeviceToken', 'Unregistered', 'DeviceTo
 const TOKEN_CHALLENGE_TTL_S = 10 * 60;
 const TOKEN_CHALLENGES_PER_TOKEN = 5;
 const TOKEN_CHALLENGE_WINDOW_MS = 10 * 60_000;
+const TOKEN_CHALLENGES_PER_NETWORK = process.env.RELAY_TEST_SEAMS === '1' && /^\d{1,4}$/.test(process.env.RELAY_TEST_TOKEN_CHALLENGES_PER_NETWORK || '')
+  ? Number(process.env.RELAY_TEST_TOKEN_CHALLENGES_PER_NETWORK)
+  : 48;
+// Past this many buckets, a fail-closed limiter refuses new keys until a sweep
+// frees room, while a fail-open pre-auth IP limiter lets new keys pass
+// uncounted (mirroring mailbox/src/server.mjs) so an IP flood cannot lock out
+// authenticated devices on fresh addresses.
+const MAX_LIMIT_BUCKETS = 100_000;
+const MAX_PUBLIC_LIMIT_BUCKETS = process.env.RELAY_TEST_SEAMS === '1' && /^\d{1,6}$/.test(process.env.RELAY_TEST_MAX_PUBLIC_LIMIT_BUCKETS || '')
+  ? Number(process.env.RELAY_TEST_MAX_PUBLIC_LIMIT_BUCKETS)
+  : 100_000;
 const DEVICE_TOKEN_REFUSED = new Set(['BadDeviceToken', 'Unregistered', 'DeviceTokenNotForTopic']);
 
 // Conduit dashboard UUIDs (opaque app-generated identity, #148) are
@@ -180,7 +197,13 @@ function main() {
     readFile: readFileSync,
     warn: (message, fields) => console.warn(JSON.stringify({ ...fields, level: 'warn', message })),
   });
-  limits = new Map();
+  limits = createRateLimiter({ maxBuckets: MAX_LIMIT_BUCKETS, failClosed: true });
+  publicLimits = createRateLimiter({ maxBuckets: MAX_PUBLIC_LIMIT_BUCKETS, failClosed: false });
+  tokenChallengeNetLimits = createRateLimiter({ maxBuckets: MAX_PUBLIC_LIMIT_BUCKETS, failClosed: true });
+  tokenChallengeTokenLimits = createRateLimiter({ maxBuckets: MAX_PUBLIC_LIMIT_BUCKETS, failClosed: true });
+  claimLimits = createRateLimiter({ maxBuckets: MAX_PUBLIC_LIMIT_BUCKETS, failClosed: true });
+  crashReportLimits = createRateLimiter({ maxBuckets: MAX_PUBLIC_LIMIT_BUCKETS, failClosed: true });
+  crashReportReadLimits = createRateLimiter({ maxBuckets: MAX_PUBLIC_LIMIT_BUCKETS, failClosed: true });
   rings = new Rings();
   tokenChallenges = new TokenChallenges({ ttlMs: TOKEN_CHALLENGE_TTL_S * 1000 });
   // A reclaimed slot's installation leaves nothing behind in memory either.
@@ -211,6 +234,7 @@ function main() {
     bridges: audioBridges,
     grants: watchGrants,
     enforceRateLimit,
+    enforcePublicRateLimit,
     authenticateGateway: authenticatedGateway,
     clientAddress,
     socketOptions: config.watchAudioIdleMs ? { idleMs: config.watchAudioIdleMs } : {},
@@ -222,11 +246,21 @@ function main() {
     RELAY_INFO.capabilities.push(CRASH_REPORTS_CAPABILITY);
     setInterval(() => crashReportStore.reports.prune(), 86_400_000).unref();
   }
-  crashReports = crashReportRoutes({ ...crashReportStore, readJson, enforceRateLimit, clientAddress });
+  crashReports = crashReportRoutes({
+    ...crashReportStore,
+    readJson,
+    enforceRateLimit,
+    enforcePublicRateLimit,
+    enforceCrashReportLimit: (key, maximum, windowMs) => crashReportLimits(key, maximum, windowMs),
+    enforceCrashReportReadLimit: (key, maximum, windowMs) => crashReportReadLimits(key, maximum, windowMs),
+    clientAddress,
+    clientNetwork,
+  });
   watchTools = watchToolRoutes({
     grants: watchGrants,
     readJson,
     enforceRateLimit,
+    enforcePublicRateLimit,
     enforceCallBudget: () => enforceRateLimit('watch-call-global', config.budgets.watchCallsPerMinute, 60_000),
     authenticateGateway: authenticatedGateway,
     clientAddress,
@@ -400,12 +434,13 @@ async function route(request, response) {
   // Registration proof (#142, #146): push a one-time nonce to the device
   // token; the phone sends it back with the registration or token change.
   if (request.method === 'POST' && url.pathname === '/v1/token-challenges') {
-    enforceRateLimit(`token-challenge:${client}`, 12, 60_000);
+    enforcePublicRateLimit(`token-challenge:${client}`, 12, 60_000);
+    tokenChallengeNetLimits(`token-challenge-net:${clientNetwork(client)}`, TOKEN_CHALLENGES_PER_NETWORK, 60_000);
     const body = await readJson(request, 4_096);
     const deviceToken = validateDeviceToken(body.device_token);
     if (body.bundle_id !== config.topic) return sendJson(response, 400, { error: 'invalid_topic' });
     if (body.environment !== 'production') return sendJson(response, 400, { error: 'production_only' });
-    enforceRateLimit(`token-challenge-token:${deviceToken}`, TOKEN_CHALLENGES_PER_TOKEN, TOKEN_CHALLENGE_WINDOW_MS);
+    tokenChallengeTokenLimits(`token-challenge-token:${deviceToken}`, TOKEN_CHALLENGES_PER_TOKEN, TOKEN_CHALLENGE_WINDOW_MS);
     enforceRateLimit('token-challenge-global', config.budgets.tokenChallengesPerMinute, 60_000);
     const nonce = tokenChallenges.issue(deviceToken);
     let result;
@@ -429,7 +464,7 @@ async function route(request, response) {
   }
 
   if (request.method === 'POST' && url.pathname === '/v1/installations') {
-    enforceRateLimit(`registration:${client}`, 12, 60_000);
+    enforcePublicRateLimit(`registration:${client}`, 12, 60_000);
     const body = await readJson(request);
     const deviceToken = validateDeviceToken(body.device_token);
     let voipToken = validateVoipToken(body.voip_token) ?? undefined;
@@ -438,11 +473,13 @@ async function route(request, response) {
     if (body.bundle_id !== config.topic) return sendJson(response, 400, { error: 'invalid_topic' });
     if (body.environment !== 'production') return sendJson(response, 400, { error: 'production_only' });
     store.assertInstallationRoom();
+    // Proof before budget and reclaiming: only a registration that can
+    // succeed may spend the global registration budget or take an inactive
+    // installation's slot, and a transient 429 never consumes the nonce.
+    const proven = proveDeviceToken(deviceToken, body.token_proof, { consume: false });
     enforceRegistrationBudget();
-    // Proof before reclaiming: only a registration that can succeed may
-    // take an inactive installation's slot.
-    const proven = proveDeviceToken(deviceToken, body.token_proof);
     store.assertInstallationCapacity();
+    if (proven) tokenChallenges.forget(deviceToken);
     // A proven phone's earlier installations are its own stale records:
     // their tokens are its own, and they're retired once this one exists.
     const sameDeviceToken = proven ? deviceToken : undefined;
@@ -484,9 +521,12 @@ async function route(request, response) {
     let changes;
     let proven = false;
     if (moving) {
+      // Moving to another device token takes the same proof as registering it,
+      // checked before spending the shared device-change budget and consumed
+      // only once the budget admits the move.
+      proven = proveDeviceToken(deviceToken, body.token_proof, { consume: false });
       enforceDeviceChangeBudget();
-      // Moving to another device token takes the same proof as registering it.
-      proven = proveDeviceToken(deviceToken, body.token_proof);
+      if (proven) tokenChallenges.forget(deviceToken);
       changes = changesFor(proven ? deviceToken : undefined);
     } else {
       changes = changesFor();
@@ -533,7 +573,7 @@ async function route(request, response) {
   // it when the activity ends on the phone.
   const activityMatch = url.pathname.match(/^\/v1\/installations\/([0-9a-f-]+)\/live-activities$/i);
   if (activityMatch && (request.method === 'PUT' || request.method === 'DELETE')) {
-    enforceRateLimit(`live-activity-ip:${client}`, 120, 60_000);
+    enforcePublicRateLimit(`live-activity-ip:${client}`, 120, 60_000);
     const installation = authorize(request, activityMatch[1], 'device');
     if (!installation) return sendJson(response, 401, { error: 'unauthorized' });
     enforceRateLimit(`live-activity-device:${installation.id}`, 60, 60_000);
@@ -548,8 +588,8 @@ async function route(request, response) {
     const registration = validateRegistration(body);
     if (!registration) return sendJson(response, 400, { error: 'invalid_live_activity' });
     enforceRateLimit('live-activity-registration-global', config.budgets.liveActivityRegistrationsPerMinute, 60_000);
-    liveActivities.register(installation.id, registration.token, registration.sessionIds, { startedAgoS: registration.startedAgoS });
-    return sendJson(response, 200, { registered: true });
+    const registered = liveActivities.register(installation.id, registration.token, registration.sessionIds, { startedAgoS: registration.startedAgoS });
+    return sendJson(response, 200, { registered: Boolean(registered) });
   }
 
   // The phone's push-to-start token (#3605, live-activities.mjs), with which
@@ -557,7 +597,7 @@ async function route(request, response) {
   // devices; DELETE when the phone stops wanting those.
   const startTokenMatch = url.pathname.match(/^\/v1\/installations\/([0-9a-f-]+)\/live-activities\/start-token$/i);
   if (startTokenMatch && (request.method === 'PUT' || request.method === 'DELETE')) {
-    enforceRateLimit(`live-activity-ip:${client}`, 120, 60_000);
+    enforcePublicRateLimit(`live-activity-ip:${client}`, 120, 60_000);
     const installation = authorize(request, startTokenMatch[1], 'device');
     if (!installation) return sendJson(response, 401, { error: 'unauthorized' });
     enforceRateLimit(`live-activity-device:${installation.id}`, 60, 60_000);
@@ -569,6 +609,9 @@ async function route(request, response) {
     const registration = validateStartToken(await readJson(request, 4_096));
     if (!registration) return sendJson(response, 400, { error: 'invalid_live_activity' });
     enforceRateLimit('live-activity-registration-global', config.budgets.liveActivityRegistrationsPerMinute, 60_000);
+    if (!unclaimedToken('liveActivityStartToken', registration.token, installation.id)) {
+      return sendJson(response, 200, { registered: false });
+    }
     store.setLiveActivityStartToken(installation.id, registration.token, registration.language);
     return sendJson(response, 200, { registered: true });
   }
@@ -597,7 +640,7 @@ async function route(request, response) {
   // relay sign-in of its own.
   const ringMatch = url.pathname.match(RING_ROUTE);
   if (ringMatch && request.method === 'POST') {
-    enforceRateLimit(`ring-settle:${client}`, 30, 60_000);
+    enforcePublicRateLimit(`ring-settle:${client}`, 30, 60_000);
     const settle = validSettle(ringMatch[1], await readJson(request));
     if (!settle) return sendJson(response, 400, { error: 'invalid_settle' });
     const { ring, settled } = rings.settle(ringMatch[1], settle.token, settle.by, settle.outcome, settle.start);
@@ -621,7 +664,7 @@ async function route(request, response) {
   // Watch, which fetches it with the ring's token (rings.mjs). Both sealed.
   const sessionMatch = url.pathname.match(RING_SESSION_ROUTE);
   if (sessionMatch && request.method === 'PUT') {
-    enforceRateLimit(`ring-session:${client}`, 30, 60_000);
+    enforcePublicRateLimit(`ring-session:${client}`, 30, 60_000);
     const upload = validSessionStore(sessionMatch[1], await readJson(request, RING_SESSION_MAX_CHARS + 1_024));
     if (!upload) return sendJson(response, 400, { error: 'invalid_session' });
     const result = rings.storeSession(sessionMatch[1], upload.token, upload.sealed);
@@ -630,7 +673,7 @@ async function route(request, response) {
     return sendJson(response, 200, { stored: true });
   }
   if (sessionMatch && request.method === 'GET') {
-    enforceRateLimit(`ring-session-take:${client}`, 60, 60_000);
+    enforcePublicRateLimit(`ring-session-take:${client}`, 60, 60_000);
     const token = ringBearer(request.headers.authorization);
     if (!token) return sendJson(response, 401, { error: 'unauthorized' });
     const waitSeconds = Number(url.searchParams.get('wait') ?? 0);
@@ -653,7 +696,7 @@ async function route(request, response) {
   // keep its mute and its end here (rings.mjs).
   const controlMatch = url.pathname.match(RING_CONTROL_ROUTE);
   if (controlMatch && request.method === 'POST') {
-    enforceRateLimit(`ring-control:${client}`, 60, 60_000);
+    enforcePublicRateLimit(`ring-control:${client}`, 60, 60_000);
     const change = validControl(controlMatch[1], await readJson(request));
     if (!change) return sendJson(response, 400, { error: 'invalid_control' });
     const result = rings.setControl(controlMatch[1], change.token, change.by, change);
@@ -662,7 +705,7 @@ async function route(request, response) {
     return sendJson(response, 200, result.control);
   }
   if (controlMatch && request.method === 'GET') {
-    enforceRateLimit(`ring-control-read:${client}`, 120, 60_000);
+    enforcePublicRateLimit(`ring-control-read:${client}`, 120, 60_000);
     const token = ringBearer(request.headers.authorization);
     if (!token) return sendJson(response, 401, { error: 'unauthorized' });
     const after = Number(url.searchParams.get('after') ?? 0);
@@ -709,7 +752,7 @@ async function route(request, response) {
   }
 
   if (request.method === 'POST' && url.pathname === '/v1/pairings/claim') {
-    enforceRateLimit(`claim:${client}`, 20, 60_000);
+    claimLimits(`claim:${client}`, 20, 60_000);
     const body = await readJson(request);
     if (!store.canClaimPairing(body.pairing_code)) return sendJson(response, 404, { error: 'invalid_or_expired_pairing' });
     enforceDeviceChangeBudget();
@@ -916,7 +959,7 @@ async function route(request, response) {
     // publicly reachable, and unauthenticated request bodies must never be
     // parsed (matches the pre-auth posture of /v1/pairings/claim).
     const id = decisionMatch[1];
-    enforceRateLimit(`decision-respond-ip:${client}`, 60, 60_000);
+    enforcePublicRateLimit(`decision-respond-ip:${client}`, 60, 60_000);
     const credential = bearerCredential(request);
     if (!credential) return sendJson(response, 401, { error: 'unauthorized' });
     const installation = store.authenticate(credential.id, credential.secret, 'device');
@@ -1045,7 +1088,7 @@ async function route(request, response) {
   // Devices authenticate with their installation credential; older relays
   // without this endpoint simply 404 and the app renders an unknown state.
   if (request.method === 'GET' && url.pathname === '/v1/meta') {
-    enforceRateLimit(`meta-ip:${client}`, 60, 60_000);
+    enforcePublicRateLimit(`meta-ip:${client}`, 60, 60_000);
     // A paired gateway (plugin) reads what this relay takes before it sends
     // an event a relay from before it would refuse: only the version and
     // capabilities, never the installation's gateways. Relays before 0.21
@@ -1089,12 +1132,12 @@ async function route(request, response) {
 // a relay in `optional` mode (the rollout window for phones that predate
 // token proof) still accepts the token unproven; `required` refuses it so
 // the phone asks for a challenge. A wrong or expired proof always fails.
-function proveDeviceToken(deviceToken, proof) {
+function proveDeviceToken(deviceToken, proof, { consume = true } = {}) {
   if (proof === undefined || proof === null) {
     if (config.tokenProof === 'required') throw httpError(403, 'token_proof_required');
     return false;
   }
-  if (!tokenChallenges.verify(deviceToken, proof)) throw httpError(403, 'token_proof_invalid');
+  if (!tokenChallenges.verify(deviceToken, proof, { consume })) throw httpError(403, 'token_proof_invalid');
   return true;
 }
 
@@ -2063,33 +2106,40 @@ function sendJson(response, status, body) {
   response.end(encoded);
 }
 
-let lastLimitsSweepAt = 0;
-// Past this many buckets, a key without one is refused until a sweep frees
-// room, so a flood of rotating keys can't grow the map without bound.
-const MAX_LIMIT_BUCKETS = 100_000;
+function createRateLimiter({ maxBuckets, failClosed }) {
+  const buckets = new Map();
+  let lastSweepAt = 0;
+  return function limit(key, maximum, windowMs) {
+    const now = Date.now();
+    const full = buckets.size >= maxBuckets;
+    if ((full || buckets.size > 10_000) && now - lastSweepAt > (full ? 5_000 : 30_000)) {
+      lastSweepAt = now;
+      for (const [limitKey, entry] of buckets) {
+        if (entry.resetAt <= now) buckets.delete(limitKey);
+      }
+    }
+    const value = buckets.get(key);
+    if (!value || value.resetAt <= now) {
+      if (!value && buckets.size >= maxBuckets) {
+        if (!failClosed) return;
+        const fullError = httpError(429, 'rate_limited');
+        fullError.limitsFull = true;
+        throw fullError;
+      }
+      buckets.set(key, { count: 1, resetAt: now + windowMs });
+      return;
+    }
+    value.count += 1;
+    if (value.count > maximum) throw httpError(429, 'rate_limited');
+  };
+}
 
 function enforceRateLimit(key, maximum, windowMs) {
-  const now = Date.now();
-  // The map never evicts on its own and some keys (per-IP buckets) are
-  // attacker-rotatable. Sweep expired entries once it grows large, but at
-  // most once per 30s (5s when full) so a sustained flood cannot turn every
-  // request into a full-map scan.
-  const sweepEveryMs = limits.size >= MAX_LIMIT_BUCKETS ? 5_000 : 30_000;
-  if (limits.size > 10_000 && now - lastLimitsSweepAt > sweepEveryMs) {
-    lastLimitsSweepAt = now;
-    for (const [limitKey, limit] of limits) {
-      if (limit.resetAt <= now) limits.delete(limitKey);
-    }
-  }
-  const value = limits.get(key);
-  if (!value && limits.size >= MAX_LIMIT_BUCKETS) {
-    const full = httpError(429, 'rate_limited');
-    full.limitsFull = true;
-    throw full;
-  }
-  if (!value || value.resetAt <= now) { limits.set(key, { count: 1, resetAt: now + windowMs }); return; }
-  value.count += 1;
-  if (value.count > maximum) throw httpError(429, 'rate_limited');
+  limits(key, maximum, windowMs);
+}
+
+function enforcePublicRateLimit(key, maximum, windowMs) {
+  publicLimits(key, maximum, windowMs);
 }
 
 // Process-wide admission budgets reserve capacity for each class of action,
@@ -2135,6 +2185,27 @@ function clientAddress(request) {
     if (isIP(address)) return address;
   }
   return request.socket.remoteAddress ?? 'unknown';
+}
+
+// The network a public challenge burst is counted against: one IPv6 host
+// commonly holds a /64 or /48 and an IPv4 /24 is one hosting block, so
+// counting each address alone lets one party spread token challenges across
+// addresses (mirroring mailbox/src/server.mjs registrationNetwork).
+export function clientNetwork(address) {
+  const bare = String(address).replace(/%.*$/, '');
+  if (isIP(bare) === 4) return `${bare.split('.').slice(0, 3).join('.')}.0/24`;
+  if (isIP(bare) !== 6) return bare;
+  const hex = bare.toLowerCase().replace(/(\d+)\.(\d+)\.(\d+)\.(\d+)$/,
+    (_, a, b, c, d) => `${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`);
+  const [head, tail] = hex.split('::');
+  const groups = (part) => (part ? part.split(':') : []);
+  const full = tail === undefined ? groups(head)
+    : [...groups(head), ...Array(8 - groups(head).length - groups(tail).length).fill('0'), ...groups(tail)];
+  const values = full.map((group) => parseInt(group, 16));
+  if (values.slice(0, 5).every((value) => value === 0) && values[5] === 0xffff) {
+    return `${values[6] >> 8}.${values[6] & 0xff}.${values[7] >> 8}.0/24`;
+  }
+  return `${values.slice(0, 3).map((value) => value.toString(16)).join(':')}::/48`;
 }
 
 function httpError(status, code) {
