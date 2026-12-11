@@ -477,8 +477,8 @@ class Links:
 
     def _say_hello(self) -> None:
         """Queues a link.hello for each linked Link that hasn't had this plugin's version and kinds, or not for
-        HELLO_AGAIN_S. Its message id names what it says, so the other side, which keeps the ids it has seen,
-        takes a changed one."""
+        HELLO_AGAIN_S. Its message id ends in this Link's hello count, so the other side, which keeps the ids
+        it has seen, takes every one; the digest of what it says is there for reading logs."""
         body = _hello_body()
         said = [body["plugin"], body["kinds"]]
         now = int(self.clock())
