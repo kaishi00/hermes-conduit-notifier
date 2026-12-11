@@ -481,7 +481,10 @@ test('reports read a start only with a well-formed sealed envelope, and never on
   assert.deepEqual(validateReport({ ...base, start: {} }).start, { startedAgoS: 0 });
   assert.equal(validateReport({ ...base, start: { sealed: { ...SEALED, kid: 'nope' } } }).start, undefined);
   assert.equal(validateReport({ ...base, end: 'done', start: { sealed: SEALED } }).start, undefined);
-  assert.equal(validateSealed({ ...SEALED, ct: 'B'.repeat(3_000) }), null);
+  // e2e.py's MAX_CT_CHARS: the longest the plugin seals is kept, one more is not.
+  const longest = { ...SEALED, ct: 'B'.repeat(2_600) };
+  assert.deepEqual(validateReport({ ...base, start: { sealed: longest } }).start.sealed, longest);
+  assert.equal(validateSealed({ ...SEALED, ct: 'B'.repeat(2_601) }), null);
   assert.equal(validateSealed({ ...SEALED, req: 'x' }), null);
   assert.equal(validateSealed({ ...SEALED, extra: 'dropped' }).extra, undefined);
 });
