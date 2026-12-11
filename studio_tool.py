@@ -241,6 +241,12 @@ def _pick_computer(store: StudioStore, profile: str, wanted: Any) -> tuple[str, 
     member = store.member(profile)["computer"]
     if member in online:
         return member, online[member]
+    if member:
+        # the production lives on that computer: another one has other productions, so never switch quietly
+        name = str(store.computers().get(member, {}).get("name") or "the computer you worked with")
+        return _answer(ok=False, error="offline", computer=name, online=[value["name"] for value in online.values()],
+                       note=f"Studio isn't open on {name}, where your production is. Ask the user to open Conduit "
+                            "there, or name another computer in computer (its productions are separate).")
     if len(online) > 1:
         return _answer(ok=False, error="which_computer", online=[value["name"] for value in online.values()],
                        note="Studio is open on more than one of the user's computers: name one in computer, or "

@@ -142,6 +142,23 @@ def test_a_profile_keeps_to_its_computer_and_two_computers_ask_which(store, home
     assert desktop.seen
 
 
+def test_a_call_never_moves_quietly_to_another_computer(home):
+    now = [1000.0]
+    store = store_mod.StudioStore(home, clock=lambda: now[0])
+    store.note_computer(PC, "Asuka", "windows")
+    store.note_member("nahida", PC, "Opening")
+    now[0] += store_mod.ONLINE_S + 5  # Asuka went to sleep
+    store.note_computer(MAC, "Agriass Air", "mac")
+    result, _ = run_tool(store, home, {"action": "notes"})
+    answer = json.loads(result)
+    assert answer["error"] == "offline" and answer["computer"] == "Asuka" and answer["online"] == ["Agriass Air"]
+    assert not (store.root / "requests").exists() or not list((store.root / "requests").iterdir())
+    # Named, it goes there.
+    result, desktop = run_tool(store, home, {"action": "notes", "computer": "Agriass Air"}, computer=MAC,
+                               answer=lambda r: {"ok": True, "production": "P", "data": {}})
+    assert json.loads(result)["ok"] is True and desktop.seen
+
+
 def test_pictures_come_back_as_images_after_their_captions(store, home):
     store.note_computer(PC, "Asuka", "windows")
     picture = base64.b64encode(b"jpeg").decode()

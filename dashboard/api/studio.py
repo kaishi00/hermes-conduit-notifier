@@ -185,7 +185,10 @@ async def post_studio_blob(request: Request, response: Response, computer: str, 
             response, lambda: {"live": _store().claimed(clean(id, "request id"), clean(computer, "computer")) is not None},
             "blob", acquired=True)
         if not still["live"]:
-            os.unlink(target)  # the tool gave up on the call while the file came in
+            try:
+                os.unlink(target)  # the tool gave up on the call while the file came in
+            except OSError:
+                pass
             raise HTTPException(status_code=410, detail="That call is over", headers=NO_CACHE)
     finally:
         try:
