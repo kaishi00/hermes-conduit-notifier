@@ -4561,7 +4561,7 @@ typed or seen); requests and answers are deleted once the tool reads them.
 too, and its answer `stopped`. Capabilities `pc-control` and, from 0.205,
 `pc-asks`.
 
-## Conduit Studio: video productions on the user's computer (plugin 0.251+)
+## Conduit Studio: video productions on the user's computer (plugin 0.252+; sources, transcripts and the Board 0.253+)
 
 Conduit Studio runs in Conduit for desktop: the user watches agents' scenes
 on its Stage and the assembled film in its Cut, and sends changes pinned to
