@@ -4583,7 +4583,9 @@ stretches the Cut uses and which it leaves out, and whether each has a
 transcript) and `transcript` (0.254+: read a source's transcript, or write
 one with `segments` of `{start, end, text, speaker?}` in the source's
 seconds) and `board` (0.254+: read the Board, or lay it out with `beats` of
-`{id, title, what?, refs?, scene?}`, refs naming shelf slots). The
+`{id, title, what?, refs?, scene?}`, refs naming up to 12 shelf slots;
+at most 200 beats, and Conduit refuses a beat past its limits rather than
+cutting it short). The
 production and every file in it stay on the user's computer; a publish's
 file goes with the call and a fetch's comes back with its answer.
 
