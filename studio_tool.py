@@ -42,7 +42,7 @@ CALL_WAIT_S = 60.0
 MOVE_WAIT_S = 600.0
 ACTIONS = ("join", "notes", "ack", "status", "publish", "find", "fetch", "plan", "sources", "transcript", "board")
 MAX_BEATS = 200
-MAX_BEAT_REFS = 50
+MAX_BEAT_REFS = 12
 MAX_SEGMENTS = 20000
 # A whole transcript's words: small enough that reading it back fits in one answer from the computer.
 MAX_TRANSCRIPT_CHARS = 2_000_000

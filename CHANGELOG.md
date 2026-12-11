@@ -17,7 +17,7 @@ checks it). The format is fixed, because Conduit reads it:
 
 ### Fixes
 
-- A Studio bot is told up front that a Board beat follows at most 50 shelf slots. Before, it could lay out a beat with more and have the whole Board refused.
+- A Studio bot is told up front that a Board beat follows at most 12 shelf slots, as many as Studio keeps. Before, it could name up to 50 and Studio quietly kept only the first 12.
 
 ## 0.254.0 (2026-12-11)
 
