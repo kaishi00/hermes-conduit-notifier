@@ -21,6 +21,18 @@
 // instead of the Lock Screen counting up on a finished turn for hours. An
 // activity that started after it (the chat's next turn) is left alone.
 //
+// A turn sent from another of the user's devices (Conduit for desktop) has
+// no activity the phone started, so the plugin's reports for it carry a
+// `start` and the relay starts one with the phone's ActivityKit push-to-start
+// token (hermes-conduit #3605). Its attributes say nothing the relay may not
+// see: the chat's title, the bot's name and where the chat lives ride in
+// `sealed`, the plugin's end-to-end envelope, which only the phone (the app
+// and its widget extension) opens. The phone then registers the started
+// activity's own push token like any other, and the newest state reported
+// meanwhile goes to it at once; an end reported meanwhile is kept for it as
+// above. A chat gets one started activity per turn: further starts for it are
+// only updates until that turn ends.
+//
 // One phone can pair with several gateways, and the phone's registration
 // doesn't say which one runs the chat. The first gateway to report on an
 // activity owns it: reports from any other gateway on the same phone are
@@ -29,6 +41,8 @@
 // card by naming another's session id.
 
 export const LIVE_ACTIVITIES_CAPABILITY = 'live-activities';
+// The relay starts a card for a turn sent from another device (#3605).
+export const LIVE_ACTIVITY_STARTS_CAPABILITY = 'live-activity-starts';
 
 // An ActivityKit activity runs for at most 8 hours, then iOS ends it.
 export const ACTIVITY_TTL_MS = 8 * 60 * 60 * 1000;
@@ -55,13 +69,31 @@ const MAX_AGO_S = ACTIVITY_TTL_MS / 1000;
 // Tries at an end push before the activity is given up on.
 const END_ATTEMPTS = 3;
 const SESSION_ID_PATTERN = /^[A-Za-z0-9:_.\/-]{1,128}$/;
+// The ActivityAttributes type a start names: Conduit's HermesTurnAttributes.
+export const ATTRIBUTES_TYPE = 'HermesTurnAttributes';
+// The alert a start must carry (iOS lights the screen and shows the card).
+// Keys of Conduit's Localizable table, so the phone words it in its language
+// and nothing about the turn crosses here; no sound.
+export const START_ALERT_TITLE_KEY = 'Started from your computer';
+export const START_ALERT_BODY_KEY = 'Hermes is working on the message you sent from Conduit for desktop.';
+// The plugin's sealed details (e2e.py's envelope); the title is cut short
+// before it is sealed, so a few hundred characters always do.
+const MAX_SEALED_CT_CHARS = 2_048;
+const LANGUAGE_PATTERN = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,2}$/;
 const TOKEN_GONE = new Set(['BadDeviceToken', 'Unregistered', 'DeviceTokenNotForTopic', 'ExpiredToken']);
 
 export class LiveActivities {
-  constructor({ maxActivities, maxPerInstallation, send, now = Date.now, minIntervalMs = MIN_UPDATE_INTERVAL_MS, warn = () => {} }) {
+  constructor({
+    maxActivities, maxPerInstallation, send, now = Date.now, minIntervalMs = MIN_UPDATE_INTERVAL_MS, warn = () => {},
+    startTokenFor = () => null, startTokenGone = () => {},
+  }) {
     this.maxActivities = maxActivities;
     this.maxPerInstallation = maxPerInstallation;
     this.send = send;
+    // The phone's push-to-start token and language ({ token, language }), or
+    // null; and what to do when APNs says that token is gone.
+    this.startTokenFor = startTokenFor;
+    this.startTokenGone = startTokenGone;
     this.now = now;
     this.minIntervalMs = minIntervalMs;
     this.warn = warn;
@@ -72,6 +104,10 @@ export class LiveActivities {
     // `${installationId}\n${sessionId}` -> { state, end, endedAt }: ends
     // reported while no activity of the chat was registered.
     this.unwatchedEnds = new Map();
+    // `${installationId}\n${sessionId}` -> { startedAt, state, gatewayId }:
+    // activities the relay started whose own token the phone hasn't
+    // registered yet.
+    this.started = new Map();
   }
 
   get size() {
@@ -111,7 +147,24 @@ export class LiveActivities {
     // A newer registration for the same chat takes the id over.
     for (const sessionId of activity.sessionIds) this.bySession.set(sessionKey(installationId, sessionId), token);
     this.endIfEnded(activity, startedAgoS);
+    this.takeStarted(activity);
     return activity;
+  }
+
+  // The phone registered the activity the relay started for this chat: it
+  // gets the newest state reported since (an end kept for it comes first),
+  // and belongs to the gateway that asked for the start.
+  takeStarted(activity) {
+    for (const sessionId of activity.sessionIds) {
+      const key = sessionKey(activity.installationId, sessionId);
+      const started = this.started.get(key);
+      if (!started) continue;
+      this.started.delete(key);
+      if (activity.pending?.end) continue;
+      activity.gatewayId ??= started.gatewayId ?? null;
+      activity.pending = { state: started.state };
+      this.schedule(activity);
+    }
   }
 
   // The chat's turn ended before this activity was registered: the end goes
@@ -175,12 +228,26 @@ export class LiveActivities {
   // chat's next turn.
   // A report from a gateway that doesn't own the chat's activity is answered
   // as unwatched and leaves the activity, and an end kept for it, alone.
-  report(installationId, sessionId, state, end, { endedAgoS, gatewayId } = {}) {
+  // A report with `start` (a turn sent from another device) starts an
+  // activity when the phone has none for the chat (see the top).
+  report(installationId, sessionId, state, end, { endedAgoS, gatewayId, start } = {}) {
     const key = sessionKey(installationId, sessionId);
     const activity = this.find(installationId, sessionId, gatewayId);
     if (!activity) {
       // Another gateway's card: nothing of it is touched.
       if (this.bySession.has(key)) return false;
+      const started = this.liveStart(key);
+      if (started) {
+        if (!ownedBy(started, gatewayId)) return false;
+        if (!end) {
+          started.state = state;
+          return true;
+        }
+        // Its end is kept below for the token the phone hasn't sent yet.
+        this.started.delete(key);
+      } else if (start && !end && this.startActivity(installationId, sessionId, state, start, gatewayId)) {
+        return true;
+      }
       const kept = this.unwatchedEnds.get(key);
       if (kept && !ownedBy(kept, gatewayId)) return false;
       // Kept for an activity registered late. A report without an end is
@@ -195,6 +262,52 @@ export class LiveActivities {
     if (activity.ending || activity.pending?.end) return true;
     activity.pending = { state, end };
     this.schedule(activity);
+    return true;
+  }
+
+  // The chat's activity the relay started, while the phone could still
+  // register it.
+  liveStart(key) {
+    const started = this.started.get(key);
+    if (!started) return undefined;
+    if (this.now() - started.startedAt > ACTIVITY_TTL_MS) {
+      this.started.delete(key);
+      return undefined;
+    }
+    return started;
+  }
+
+  // Starts the chat's activity with the phone's push-to-start token; false
+  // when the phone gave none.
+  startActivity(installationId, sessionId, state, start, gatewayId) {
+    const startToken = this.startTokenFor(installationId);
+    if (!startToken?.token) return false;
+    const now = this.now();
+    const startedAt = now - (start.startedAgoS ?? 0) * 1000;
+    const key = sessionKey(installationId, sessionId);
+    this.started.delete(key);
+    this.started.set(key, { startedAt, state, gatewayId: gatewayId ?? null });
+    for (const [old, kept] of this.started) {
+      // Insertion order: the oldest first.
+      if (this.started.size <= this.maxActivities && now - kept.startedAt <= ACTIVITY_TTL_MS) break;
+      this.started.delete(old);
+    }
+    const push = liveActivityStartPush(state, {
+      sessionId, sealed: start.sealed, startedAtSeconds: Math.floor(startedAt / 1000), language: startToken.language,
+    }, { nowSeconds: Math.floor(now / 1000) });
+    Promise.resolve()
+      .then(() => this.send(startToken.token, push))
+      .then((result) => {
+        if (!result || result.ok) return;
+        this.warn('live activity start refused', { status: result.status, reason: result.reason });
+        // Nothing to register: later reports may try again.
+        if (this.started.get(key)?.startedAt === startedAt) this.started.delete(key);
+        if (result.status === 410 || TOKEN_GONE.has(result.reason)) this.startTokenGone(installationId, startToken.token);
+      })
+      .catch((error) => {
+        this.warn('live activity start failed', { error: error instanceof Error ? error.message : String(error) });
+        if (this.started.get(key)?.startedAt === startedAt) this.started.delete(key);
+      });
     return true;
   }
 
@@ -291,8 +404,10 @@ export class LiveActivities {
 
   removeInstallation(installationId) {
     for (const token of [...(this.byInstallation.get(installationId) ?? [])]) this.remove(token);
-    for (const key of [...this.unwatchedEnds.keys()]) {
-      if (key.startsWith(`${installationId}\n`)) this.unwatchedEnds.delete(key);
+    for (const map of [this.unwatchedEnds, this.started]) {
+      for (const key of [...map.keys()]) {
+        if (key.startsWith(`${installationId}\n`)) map.delete(key);
+      }
     }
   }
 
@@ -302,6 +417,9 @@ export class LiveActivities {
     // every one is looked at; there are at most maxActivities.
     for (const [key, ended] of this.unwatchedEnds) {
       if (now - ended.endedAt > ACTIVITY_TTL_MS) this.unwatchedEnds.delete(key);
+    }
+    for (const [key, started] of this.started) {
+      if (now - started.startedAt > ACTIVITY_TTL_MS) this.started.delete(key);
     }
     for (const [token, activity] of this.activities) {
       // Insertion order is registration order: the first live one ends the sweep.
@@ -346,6 +464,72 @@ export function liveActivityPush(state, end, { topic = undefined, nowSeconds = M
   };
 }
 
+// The APNs request that starts a turn's activity on the phone (iOS 18's
+// `input-push-token`: the phone then has the activity's own token to
+// register). `attributes` must decode as Conduit's HermesTurnAttributes:
+// keep the keys in step. The title is blank and the link names only the
+// session id, which the relay sees anyway; Conduit reads the rest from
+// `sealed`.
+export function liveActivityStartPush(state, { sessionId, sealed, startedAtSeconds, language }, { nowSeconds = Math.floor(Date.now() / 1000) } = {}) {
+  const contentState = {
+    phase: state.phase,
+    tools: state.tools ?? 0,
+    ...(state.tool ? { tool: state.tool } : {}),
+    ...(state.context !== undefined ? { context: state.context } : {}),
+  };
+  const attributes = {
+    chatTitle: '',
+    // Seconds since 1970, as `timestamp`; Conduit reads either epoch.
+    startedAt: startedAtSeconds,
+    language: language ?? '',
+    link: `conduit://session/${encodeURIComponent(sessionId)}`,
+    sessionIDs: [sessionId],
+    ...(sealed ? { sealed } : {}),
+  };
+  return {
+    payload: {
+      aps: {
+        timestamp: nowSeconds,
+        event: 'start',
+        'content-state': contentState,
+        'stale-date': nowSeconds + STALE_AFTER_S,
+        'attributes-type': ATTRIBUTES_TYPE,
+        attributes,
+        'input-push-token': 1,
+        alert: { title: { 'loc-key': START_ALERT_TITLE_KEY }, body: { 'loc-key': START_ALERT_BODY_KEY } },
+      },
+    },
+    pushType: 'liveactivity',
+    priority: 10,
+    expiration: nowSeconds + UPDATE_EXPIRY_S,
+  };
+}
+
+// The plugin's sealed card details: its e2e envelope's fields, checked for
+// shape only (the phone opens it), or null.
+export function validateSealed(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const { v, kid, msg, iat, tok, z, req, n, ct } = value;
+  if (v !== 1 || typeof kid !== 'string' || !/^[0-9a-f]{32}$/.test(kid)) return null;
+  if (typeof msg !== 'string' || !/^[A-Za-z0-9:_-]{1,80}$/.test(msg)) return null;
+  if (!Number.isSafeInteger(iat) || iat <= 0) return null;
+  if (typeof tok !== 'string' || !/^[0-9a-f]{16}$/.test(tok)) return null;
+  if (z !== 0 && z !== 1) return null;
+  if (req !== '') return null;
+  if (typeof n !== 'string' || !/^[A-Za-z0-9_-]{16}$/.test(n)) return null;
+  if (typeof ct !== 'string' || !/^[A-Za-z0-9_-]{22,}$/.test(ct) || ct.length > MAX_SEALED_CT_CHARS) return null;
+  return { v, kid, msg, iat, tok, z, req, n, ct };
+}
+
+// The body of the phone's push-to-start registration, or null.
+export function validateStartToken(body) {
+  const token = validateToken(body);
+  if (!token) return null;
+  const raw = body?.language;
+  const language = typeof raw === 'string' && LANGUAGE_PATTERN.test(raw) ? raw : null;
+  return { token, language };
+}
+
 // The body of POST /v1/live-activity, or null when malformed.
 export function validateReport(body) {
   const sessionId = typeof body?.session_id === 'string' && SESSION_ID_PATTERN.test(body.session_id) ? body.session_id : null;
@@ -368,7 +552,15 @@ export function validateReport(body) {
     if (context === undefined) return null;
     state.context = context;
   }
-  return { sessionId, state, end, ...(end && endedAgoS !== undefined ? { endedAgoS } : {}) };
+  // A turn sent from another device (plugin 0.251 on): the relay may start
+  // its activity. A start that doesn't read is left out, not refused: the
+  // report still updates a card the phone started itself.
+  let start;
+  if (!end && body.start && typeof body.start === 'object' && !Array.isArray(body.start)) {
+    const sealed = body.start.sealed === undefined || body.start.sealed === null ? undefined : validateSealed(body.start.sealed);
+    if (sealed !== null) start = { ...(sealed ? { sealed } : {}), startedAgoS: secondsAgo(body.start.started_ago) ?? 0 };
+  }
+  return { sessionId, state, end, ...(end && endedAgoS !== undefined ? { endedAgoS } : {}), ...(start ? { start } : {}) };
 }
 
 // The body of the phone's registration: its activity token and the chat's

@@ -13,17 +13,23 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.252.0 (2026-12-11)
+## 0.253.0 (2026-12-11)
 
 ### New and improved
 
 - Studio bots can see a production's footage and audio, which stretches the Cut uses and which it leaves out, write and read transcripts so you can follow along and point at lines, set where the song comes in, and lay out the beats on Studio's Board.
 
-## 0.251.0 (2026-12-11)
+## 0.252.0 (2026-12-11)
 
 ### New and improved
 
 - Bots can work with you in Conduit Studio on your computer: join a production (or start one when you ask), get the changes you send on exact frames with pictures of them, close each with what they changed, put their images, clips and audio on the shelf, fetch other agents' files, and lay out the Cut. Needs Conduit for desktop with Studio on.
+
+## 0.251.0 (2026-12-11)
+
+### New and improved
+
+- A message you send from Conduit for desktop now shows its progress on your iPhone's Lock Screen and in the Dynamic Island too, as one sent from the iPhone does: what Hermes is doing, how long it has run, its tools and context. The chat's name and the bot's name reach the iPhone end-to-end encrypted. Needs Conduit for iPhone with Lock Screen progress on, and relay 0.30.
 
 ## 0.250.1 (2026-12-11)
 

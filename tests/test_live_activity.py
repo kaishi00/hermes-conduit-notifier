@@ -697,3 +697,107 @@ def test_an_outage_is_logged_when_it_starts_and_when_it_ends(reporter, relay, cl
         clock[0] += live.FIRST_DELAY_S
         reporter.flush()
     assert "again" not in caplog.text, "a send after a good one logs nothing"
+
+
+def test_a_turn_sent_from_the_computer_asks_the_relay_to_start_the_card(reporter, relay, clock):
+    relay.tracked = False
+    reporter.turn_started("s-1")
+    reporter.start_on_phone("s-1", {"title": "  Trip\nplans ", "profile": "furina", "profile_name": "Furina", "extra": "x"})
+    clock[0] += live.FIRST_DELAY_S
+    reporter.flush()
+    assert relay.posts[-1] == {
+        "session_id": "s-1", "state": {"phase": "thinking", "tools": 0},
+        "start": {"details": {"title": "Trip plans", "profile": "furina", "profile_name": "Furina"}, "started_ago": 2.0},
+    }
+    # No push-to-start token yet: asked again, still with the start.
+    reporter.tool_started("s-1", "terminal")
+    relay.tracked = True
+    clock[0] += live.UNTRACKED_RETRY_S
+    reporter.flush()
+    assert relay.posts[-1]["start"]["started_ago"] == 2.0 + live.UNTRACKED_RETRY_S
+    # The card is up: later reports are plain updates.
+    reporter.thinking("s-1")
+    clock[0] += live.MIN_INTERVAL_S
+    reporter.flush()
+    assert "start" not in relay.posts[-1]
+    # The end never carries a start.
+    reporter.turn_ended("s-1", "done")
+    reporter.flush()
+    assert "start" not in relay.posts[-1]
+
+
+def test_a_start_needs_a_running_turn_and_is_asked_once_per_turn(reporter, relay, clock):
+    reporter.start_on_phone("s-1", {"title": "Nope"})
+    reporter.turn_started("s-1")
+    reporter.start_on_phone("s-1", {"title": "First"})
+    reporter.start_on_phone("s-1", {"title": "Second"})
+    clock[0] += live.FIRST_DELAY_S
+    reporter.flush()
+    assert relay.posts[-1]["start"]["details"] == {"title": "First"}
+    long = "x" * 300
+    reporter.turn_started("s-2")
+    reporter.start_on_phone("s-2", {"title": long, "profile_name": ""})
+    clock[0] += live.FIRST_DELAY_S
+    reporter.flush()
+    details = relay.posts[-1]["start"]["details"]
+    assert len(details["title"]) == live.START_TITLE_MAX and details["title"].endswith("…")
+    assert "profile_name" not in details
+
+
+def _paired_state(**extra):
+    e2e = sys.modules["conduit_push.e2e"]
+    return {"relay_url": "https://relay.example", "credential": "c", "installation_id": "inst-1", "gateway_id": "gw-1",
+            "e2e": {"kid": "0123456789abcdef0123456789abcdef", "secret": e2e.b64u(bytes(range(32)))}, **extra}
+
+
+def test_the_start_goes_sealed_for_the_phone(monkeypatch):
+    e2e = sys.modules["conduit_push.e2e"]
+    sent = []
+    state = _paired_state()
+    monkeypatch.setattr(client, "load_state", lambda: state)
+    monkeypatch.setattr(client, "request_json", lambda url, **kwargs: sent.append(kwargs["payload"]) or {"tracked": True})
+    details = {"title": "Trip plans", "profile": "furina", "profile_name": "Furina"}
+    live._post_to_relay({"session_id": "s-1", "state": {"phase": "thinking", "tools": 0},
+                         "start": {"details": details, "started_ago": 1.5}})
+    start = sent[0]["start"]
+    assert set(start) == {"sealed", "started_ago"} and start["started_ago"] == 1.5
+    assert "Trip plans" not in str(sent[0]) and "Furina" not in str(sent[0])
+    sealed = start["sealed"]
+    keys = e2e.keys_from_state(state)
+    aad = e2e.push_aad(kid=sealed["kid"], installation_id="inst-1", gateway_id="gw-1", msg=sealed["msg"],
+                       kind=e2e.LIVE_ACTIVITY_KIND, iat=sealed["iat"], tok=sealed["tok"], z=sealed["z"], request_id="")
+    opened = e2e._aead(keys.push).decrypt(e2e.unb64u(sealed["n"]), e2e.unb64u(sealed["ct"]), aad)
+    assert e2e.unpack(opened, sealed["z"]) == {**details, "session_id": "s-1"}
+    assert sealed["req"] == "" and len(sealed["ct"]) < 2048
+
+
+@pytest.mark.parametrize("state", [_paired_state(redact_content=True),
+                                   {"relay_url": "https://relay.example", "credential": "c"}])
+def test_the_start_goes_without_details_when_redacted_or_unkeyed(monkeypatch, state):
+    sent = []
+    monkeypatch.setattr(client, "load_state", lambda: state)
+    monkeypatch.setattr(client, "request_json", lambda url, **kwargs: sent.append(kwargs["payload"]) or {"tracked": True})
+    live._post_to_relay({"session_id": "s-1", "state": {"phase": "thinking", "tools": 0},
+                         "start": {"details": {"title": "Secret"}, "started_ago": 0.0}})
+    assert sent[0]["start"] == {"started_ago": 0.0}
+
+
+class StartRecorder(Recorder):
+    def has_running_turn(self, session_id):
+        return True
+
+
+@pytest.mark.parametrize("surface,started", [("windows", True), ("mac", True), ("linux", True), ("iphone", False), (None, False)])
+def test_only_a_turn_sent_from_a_computer_starts_the_phone_card(monkeypatch, surface, started):
+    recorder = StartRecorder()
+    monkeypatch.setattr(live, "reporter", recorder)
+    monkeypatch.setattr(plugin.turn_surface, "note", lambda *args, **kwargs: "[Conduit: line]")
+    monkeypatch.setattr(plugin.turn_surface, "turn_surface", lambda session_id: surface)
+    monkeypatch.setattr(plugin.phone_tool, "turn_note", lambda: None)
+    monkeypatch.setattr(plugin, "_session_title", lambda session_id: "Trip plans")
+    monkeypatch.setattr(plugin, "_bot_name", lambda: "Furina")
+    monkeypatch.setattr(plugin, "_current_profile", lambda: "furina")
+    assert plugin._turn_surface_note("desktop", "hi", "s-1") == "[Conduit: line]"
+    starts = [call for call in recorder.calls if call[0] == "start_on_phone"]
+    assert starts == ([("start_on_phone", "s-1", {"title": "Trip plans", "profile": "furina", "profile_name": "Furina"})]
+                      if started else [])
