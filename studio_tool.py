@@ -58,6 +58,7 @@ RATES = (23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60)
 # A time in a clip: a whole number of frames at the Cut's rate, or the clip's own frames as {value, rate}.
 _TIME: dict[str, Any] = {"type": ["integer", "object"],
                          "properties": {"value": {"type": "number"}, "rate": {"type": "number"}}}
+_NULLABLE_TIME: dict[str, Any] = {**_TIME, "type": ["integer", "object", "null"]}
 MAX_IMAGES = 24
 
 SCHEMA: dict[str, Any] = {
@@ -143,11 +144,13 @@ SCHEMA: dict[str, Any] = {
                                     "after: the scene it follows (null for first).",
                      "items": {"type": "object",
                                "properties": {"id": {"type": "string"}, "after": {"type": ["string", "null"]},
-                                              "asset": {"type": "string"}, "version": {"type": "integer"},
+                                              "asset": {"type": ["string", "null"]},
+                                              "version": {"type": ["integer", "null"]},
                                               "in_s": {"type": ["number", "null"]},
                                               "out_s": {"type": ["number", "null"]},
                                               "xfade_s": {"type": ["number", "null"]},
-                                              "in": _TIME, "out": _TIME, "xfadeIn": _TIME},
+                                              "in": _NULLABLE_TIME, "out": _NULLABLE_TIME,
+                                              "xfadeIn": _NULLABLE_TIME},
                                "required": ["id"]}},
             "remove": {"type": "array", "maxItems": MAX_SCENES, "items": {"type": "string"},
                        "description": "plan: ids of scenes to take out."},
@@ -381,6 +384,11 @@ def _short(value: Any) -> bool:
     return isinstance(value, str) and len(value) <= MAX_TEXT_CHARS
 
 
+def _named(value: Any) -> bool:
+    """An id or a name: short and not blank."""
+    return _short(value) and bool(value.strip())
+
+
 def _seconds(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < float("inf")
 
@@ -435,8 +443,8 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
             continue
         scenes = args[list_key]
         if not isinstance(scenes, list) or len(scenes) > MAX_SCENES \
-                or not all(isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip()
-                           for item in scenes):
+                or not all(isinstance(item, dict) and _named(item.get("id"))
+                           and (item.get("after") is None or _named(item["after"])) for item in scenes):
             return f"{list_key} is a list of at most {MAX_SCENES} scenes, each with an id."
         for item in scenes:
             problem = _scene_problem(item)
@@ -446,14 +454,14 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
         return "send the whole plan in scenes, or change it with edit and remove, not both."
     if action == "plan" and "remove" in args and not (
             isinstance(args["remove"], list) and len(args["remove"]) <= MAX_SCENES
-            and all(isinstance(item, str) and item.strip() for item in args["remove"])):
+            and all(_named(item) for item in args["remove"])):
         return "remove is a list of scene ids."
     if action == "plan" and "rate" in args and not (
             _seconds(args["rate"]) and any(abs(args["rate"] - rate) < 0.01 for rate in RATES)):
         return "rate is the Cut's frames a second: " + ", ".join(str(rate) for rate in RATES) + "."
     if action == "frames":
         looks = args.get("at_s")
-        if looks is not None and not (_seconds(looks) or (isinstance(looks, list) and 0 < len(looks) <= MAX_LOOKS
+        if "at_s" in args and not (_seconds(looks) or (isinstance(looks, list) and 0 < len(looks) <= MAX_LOOKS
                                                           and all(_seconds(item) for item in looks))):
             return f"at_s is seconds in the Cut, or a list of at most {MAX_LOOKS}."
         for key in ("from_s", "to_s"):
