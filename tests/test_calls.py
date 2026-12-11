@@ -202,6 +202,54 @@ def test_a_call_that_fell_back_to_a_push_rings_no_computer(home, fake):
     assert fake.enqueued and CallStore(home).rings()["rings"] == []
 
 
+def test_a_call_whose_relay_delivery_exhausts_rings_a_computer_that_asks(home, fake):
+    # Every try met a relay that failed to handle the call (a relay edge
+    # 502ing): the usual push still goes, and the call is kept for a computer
+    # asking for rings instead of vanishing from the rings feed.
+    fake.failures = [_Rejected(502), _Rejected(502), _Rejected(502)]
+    watch_id = _watch(home, "rt-1", "st-1")
+    CallStore(home).note_computer()
+    assert calls.turn_ended("st-1", "done", profile="default", fallback=READY) is True
+    assert len(fake.sent) == 3 and fake.enqueued == [READY]
+    [ring] = CallStore(home).rings()["rings"]
+    assert ring["id"] == watch_id
+    assert ring["kind"] == "done"
+    assert ring["session_ids"] == ["rt-1", "st-1"]
+    assert ring["heading"] == "Hermes wants to talk"
+    assert ring["body"] == "“Check the server” finished."
+
+
+def test_a_call_whose_transport_delivery_exhausts_rings_a_computer_that_asks(home, fake):
+    fake.failures = [OSError("down")] * 3
+    watch_id = _watch(home, "st-1")
+    CallStore(home).note_computer()
+    calls.turn_ended("st-1", "done", profile="default", fallback=READY)
+    assert len(fake.sent) == 3 and fake.enqueued == [READY]
+    [ring] = CallStore(home).rings()["rings"]
+    assert ring["id"] == watch_id
+
+
+def test_a_call_whose_relay_delivery_exhausts_and_no_computer_asks_rings_nowhere(home, fake):
+    fake.failures = [_Rejected(502), _Rejected(502), _Rejected(502)]
+    _watch(home, "st-1")
+    calls.turn_ended("st-1", "done", profile="default", fallback=READY)
+    assert len(fake.sent) == 3 and fake.enqueued == [READY]
+    assert CallStore(home).rings()["rings"] == []
+
+
+def test_a_call_that_rings_after_a_relay_retry_is_kept_once(home, fake):
+    # One failed try, then the relay rings the iPhone: exactly one ring is
+    # kept, from the rang path alone.
+    fake.failures = [_Rejected(503)]
+    fake.answers = [{"accepted": True, "delivered": True, "rang": True}]
+    watch_id = _watch(home, "st-1")
+    CallStore(home).note_computer()
+    assert calls.turn_ended("st-1", "done", profile="default", fallback=READY) is True
+    assert len(fake.sent) == 2 and fake.enqueued == []
+    rings = CallStore(home).rings()["rings"]
+    assert [ring["id"] for ring in rings] == [watch_id]
+
+
 def test_a_call_the_relay_refuses_goes_to_the_device_main_moved_to(home, fake):
     # The relay no longer knows the main pairing (the iPhone registered again):
     # the plugin moves the main pairing to the next device, and the call goes
@@ -2274,6 +2322,19 @@ def test_a_test_call_with_the_relay_down_says_so(home, fake):
     fake.failures = [OSError("connection refused")]
     result = calls.test_call(profile="default")
     assert result == {"outcome": "relay_failed", "device": result["device"], "detail": "OSError"}
+
+
+def test_a_test_call_the_relay_failed_is_kept_for_a_computer_that_asks(home, fake):
+    # The outcome stays relay_failed, but the test call is kept for a computer
+    # asking for rings, as a call whose delivery retries ran out is.
+    fake.failures = [_Rejected(502)]
+    CallStore(home).note_computer()
+    result = calls.test_call(profile="default")
+    assert result["outcome"] == "relay_failed"
+    [ring] = CallStore(home).rings()["rings"]
+    [event] = fake.sent
+    assert ring["id"] == event["call"]["id"]
+    assert ring["session_ids"] == [calls.TEST_CALL_SESSION]
 
 
 def test_a_test_call_unpaired_on_its_way_says_no_iphone_is_paired(home, fake, monkeypatch):

@@ -100,11 +100,12 @@ _in_flight_lock = threading.Lock()
 
 def _note_ring(event: dict[str, Any]) -> None:
     """Keeps the call for Conduit on a computer (GET /calls/rings), which rings
-    for it beside the iPhone: only once the relay says the iPhone rang, so a
-    call that fell back to a push, or rang nowhere ("Ring like a phone call"
-    off), never rings a computer. With no iPhone paired, a computer asking
-    for rings rings on its own (_ring_computer_only). Never stops the call
-    itself."""
+    for it beside the iPhone once the relay says the iPhone rang, so a call the
+    relay answered without ringing, or that rang nowhere ("Ring like a phone
+    call" off), never rings a computer. With no iPhone paired, or when every
+    delivery try to the relay failed, a computer asking for rings rings on its
+    own (_ring_computer_only), so the rings feed still carries the call.
+    Never stops the call itself."""
     try:
         _store(get_hermes_home()).add_ring(
             event.get("call"), name=event.get("profile_name", ""), title=event.get("title", ""), body=event.get("body", ""))
@@ -971,7 +972,9 @@ def test_call(*, profile: str) -> dict[str, Any]:
       (``reason``).
     - ``refused``: the relay knows none of this profile's iPhones (401).
     - ``blocked``: something in front of the relay refused this host.
-    - ``relay_failed``: the relay couldn't be reached or failed (``detail``).
+    - ``relay_failed``: the relay couldn't be reached or failed (``detail``);
+      a computer asking for rings rings for it too, as for a call whose
+      delivery retries ran out.
     - ``computer``: no iPhone takes calls; a computer asking for rings rang.
     - ``nowhere``: no iPhone is paired and no computer is asking for rings.
     """
@@ -1002,6 +1005,12 @@ def test_call(*, profile: str) -> dict[str, Any]:
         # Transport, a relay that failed, or a refusal a retry can't fix (the
         # daily call ceiling): said as it is, the user tries again later. The
         # error's kind only, never its text, which can name the relay's host.
+        # A transport failure or a relay that failed to handle it (the same
+        # failures deliver retries) still keeps the ring for a computer asking
+        # for rings, as deliver does once its retries run out: the outcome
+        # stays relay_failed, but the test call reaches the rings feed.
+        if not status or status >= 500:
+            _ring_computer_only(event, "a test call, the relay couldn't take it")
         return {"outcome": "relay_failed", "device": device,
                 "detail": (detail if status else type(error).__name__)[:120] or f"status {status}"}
     device = _main_device()
@@ -1109,5 +1118,16 @@ def deliver(event: dict[str, Any], fallback: dict[str, Any] | None) -> None:
             return
         logger.warning("Conduit call request was taken but never sent")
         break
+    else:
+        # Every try failed in a way worth retrying (the relay or a proxy in
+        # front of it failed to handle the call, or the transport dropped):
+        # the loop ran out without the relay answering. The usual push below
+        # still goes, and a computer asking for rings rings for the call too,
+        # exactly as with no iPhone paired, so a relay edge failing (502s
+        # observed) doesn't lose the call for rings-feed consumers (Conduit
+        # on a computer, Android over Direct). Answered and refused calls
+        # return or break above, so this never adds a second record beside
+        # the rang path; add_ring also keeps only the first entry per call id.
+        _ring_computer_only(event, "every delivery try to the relay failed")
     if fallback is not None and not client.enqueue(fallback):
         logger.warning("Conduit could not queue the usual push for a call that didn't go out")
