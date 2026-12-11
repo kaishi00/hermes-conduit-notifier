@@ -478,8 +478,8 @@ class _Server(http.server.ThreadingHTTPServer):
         # a sender that dribbles a byte at a time loses its slot then.
         deadline = threading.Timer(REQUEST_TIMEOUT_S, _cut, (request,))
         deadline.daemon = True
-        deadline.start()
         try:
+            deadline.start()
             super().process_request_thread(request, client_address)
         finally:
             deadline.cancel()
