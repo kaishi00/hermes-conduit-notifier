@@ -115,6 +115,8 @@ they run:
                           category policy table (who may discover what)
     desktop_plugins       The host's Hermes Desktop plugins, listed and read
                           for Conduit for desktop to run
+    studio                Conduit Studio: Conduit for desktop runs a bot's
+                          conduit_studio calls against a production there
 
 A module takes what it uses from another by module (``core.TokenError``), never
 by name, so a test that replaces ``plugin_api.core._calls_home`` replaces it

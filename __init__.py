@@ -22,7 +22,7 @@ from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, 
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
                room_memory, room_planner, room_posts, room_rules, room_tool,
-               push_place, room_wakeups, screen_lock, session_titles, settings_tool, show_tool, tool_dispatch, turn_surface, voice_archive,
+               push_place, room_wakeups, screen_lock, session_titles, settings_tool, show_tool, studio_tool, tool_dispatch, turn_surface, voice_archive,
                work_tool)
 from .session_titles import bot_name as _bot_name, title as _session_title, titled as _titled
 from .client import enqueue
@@ -253,6 +253,9 @@ def register(ctx: Any) -> None:
     # from Hermes): computer_use's actions, run there after the user allows
     # the chat on that computer.
     pc_control_tool.register(ctx, is_child=_is_child, profile=_current_profile)
+    # Conduit Studio on the user's computer: the bot joins a production there,
+    # gets the user's changes on exact frames and puts its files on the shelf.
+    studio_tool.register(ctx, profile=_current_profile)
     # Apple Maps lookups the user's iPhone answers (search, directions,
     # travel times), on top of location sharing.
     maps_tool.register(ctx, is_child=_is_child, profile=_current_profile)

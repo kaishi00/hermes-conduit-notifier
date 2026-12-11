@@ -1,0 +1,319 @@
+"""Conduit Studio: the conduit_studio tool, its queue in the root home and the
+routes Conduit for desktop polls."""
+
+import base64
+import importlib.util
+import json
+import os
+import pathlib
+import sys
+import threading
+import time
+import types
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+BASE = "/api/plugins/conduit_push"
+
+if "hermes_constants" not in sys.modules:
+    _hermes_constants = types.ModuleType("hermes_constants")
+    _hermes_constants.get_hermes_home = lambda: pathlib.Path(os.environ["HERMES_HOME"])
+    sys.modules["hermes_constants"] = _hermes_constants
+if "conduit_push" not in sys.modules:
+    _pkg = types.ModuleType("conduit_push")
+    _pkg.__path__ = [str(ROOT)]
+    sys.modules["conduit_push"] = _pkg
+
+
+def _load(name, path):
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+store_mod = _load("conduit_push.studio_store", ROOT / "studio_store.py")
+tool = _load("conduit_push.studio_tool", ROOT / "studio_tool.py")
+_api_spec = importlib.util.spec_from_file_location("conduit_plugin_api_studio", ROOT / "dashboard" / "plugin_api.py")
+api = importlib.util.module_from_spec(_api_spec)
+_api_spec.loader.exec_module(api)
+
+PC = "asuka-computer-1"
+MAC = "agriass-air-01"
+SESSION = "20261211_101500_abcdef"
+
+
+@pytest.fixture(autouse=True)
+def names(monkeypatch):
+    monkeypatch.setattr(tool.session_titles, "title", lambda key: "Opening titles")
+    monkeypatch.setattr(tool.session_titles, "bot_name", lambda: "Nahida")
+    monkeypatch.delattr(sys.modules["hermes_constants"], "get_default_hermes_root", raising=False)
+
+
+@pytest.fixture()
+def home(tmp_path):
+    folder = tmp_path / "profiles" / "nahida"
+    folder.mkdir(parents=True)
+    return folder
+
+
+@pytest.fixture()
+def store(home):
+    return store_mod.StudioStore(home)
+
+
+class Desktop(threading.Thread):
+    """Conduit on the computer: takes each call and answers it."""
+
+    def __init__(self, store, answer, computer=PC):
+        super().__init__(daemon=True)
+        self.store, self.answer, self.computer = store, answer, computer
+        self.seen = []
+        self.done = threading.Event()
+
+    def run(self):
+        while not self.done.is_set():
+            for request in self.store.claim(self.computer):
+                self.seen.append(request)
+                self.store.answer(request["id"], self.answer(request), computer=self.computer)
+            time.sleep(0.01)
+
+
+def run_tool(store, home, args, answer=None, computer=PC, profile="nahida"):
+    desktop = Desktop(store, answer, computer) if answer else None
+    if desktop:
+        desktop.start()
+    try:
+        return tool.handle(args, session_id=SESSION, profile=profile, store=store, home=home,
+                           sleep=lambda s: time.sleep(0.005)), desktop
+    finally:
+        if desktop:
+            desktop.done.set()
+            desktop.join(1)
+
+
+def test_one_queue_for_every_profile_in_the_root_home(tmp_path, home):
+    assert store_mod.StudioStore(home).root == tmp_path / "conduit-studio"
+    assert store_mod.StudioStore(tmp_path).root == tmp_path / "conduit-studio"
+
+
+def test_offline_until_a_computer_asks(store, home):
+    result, _ = run_tool(store, home, {"action": "notes"})
+    assert json.loads(result)["error"] == "offline"
+    assert not store.known()
+    store.note_computer(PC, "Asuka", "windows")
+    assert store.known() and PC in store.online()
+
+
+def test_join_goes_to_the_computer_and_names_who_asked(store, home):
+    store.note_computer(PC, "Asuka", "windows")
+    answer = {"ok": True, "production": "Beyond the Afterglow", "data": {"you": "hermes-nahida", "brief": "B"}}
+    result, desktop = run_tool(store, home, {"action": "join", "start": True, "title": "Beyond the Afterglow",
+                                             "summary": "ignored"}, answer=lambda r: answer)
+    shown = json.loads(result)
+    assert shown["ok"] is True and shown["production"] == "Beyond the Afterglow" and shown["brief"] == "B"
+    seen = desktop.seen[0]
+    assert seen["tool"] == "join" and seen["profile"] == "nahida" and seen["bot"] == "Nahida"
+    assert seen["session"] == SESSION and seen["chat"] == "Opening titles"
+    # Only the action's own arguments go.
+    assert seen["args"] == {"start": True, "title": "Beyond the Afterglow"}
+    assert store.member("nahida") == {"computer": PC, "production": "Beyond the Afterglow"}
+    # Nothing of the round trip stays behind.
+    assert not list((store.root / "requests").iterdir()) and not list((store.root / "results").iterdir())
+
+
+def test_a_profile_keeps_to_its_computer_and_two_computers_ask_which(store, home):
+    store.note_computer(PC, "Asuka", "windows")
+    store.note_computer(MAC, "Agriass Air", "mac")
+    result, _ = run_tool(store, home, {"action": "notes"})
+    assert json.loads(result)["error"] == "which_computer"
+    result, desktop = run_tool(store, home, {"action": "notes", "computer": "agriass air"}, computer=MAC,
+                               answer=lambda r: {"ok": True, "production": "P", "data": {"notes": []}})
+    assert json.loads(result)["ok"] is True and desktop.seen
+    # The next call goes to the computer it worked with.
+    _, desktop = run_tool(store, home, {"action": "notes"}, computer=MAC,
+                          answer=lambda r: {"ok": True, "production": "P", "data": {}})
+    assert desktop.seen
+
+
+def test_pictures_come_back_as_images_after_their_captions(store, home):
+    store.note_computer(PC, "Asuka", "windows")
+    picture = base64.b64encode(b"jpeg").decode()
+    answer = {"ok": True, "production": "P", "data": {"notes": [{"id": "N-1", "text": "warmer"}]},
+              "images": [{"caption": "N-1 at 3.20 s", "b64": picture, "mime": "image/jpeg"}]}
+    result, _ = run_tool(store, home, {"action": "notes"}, answer=lambda r: answer)
+    assert result["_multimodal"] is True
+    kinds = [part["type"] for part in result["content"]]
+    assert kinds == ["text", "text", "image_url"]
+    assert result["content"][1]["text"] == "N-1 at 3.20 s"
+    assert result["content"][2]["image_url"]["url"] == f"data:image/jpeg;base64,{picture}"
+    assert json.loads(result["text_summary"])["notes"][0]["id"] == "N-1"
+
+
+def test_studio_refusals_and_off_reach_the_bot(store, home):
+    store.note_computer(PC, "Asuka", "windows")
+    result, _ = run_tool(store, home, {"action": "ack", "id": "N-9", "summary": "done"},
+                         answer=lambda r: {"ok": False, "code": "refused", "message": "no open note N-9 for you"})
+    assert json.loads(result) == {"ok": False, "error": "refused", "computer": "Asuka",
+                                  "note": "no open note N-9 for you"}
+    result, _ = run_tool(store, home, {"action": "notes"}, answer=lambda r: {"ok": False, "code": "off"})
+    assert json.loads(result)["error"] == "off"
+
+
+def test_bad_arguments_never_reach_the_computer(store, home):
+    store.note_computer(PC, "Asuka", "windows")
+    for args in ({"action": "nope"}, {"action": "ack", "id": "N-1"}, {"action": "status"},
+                 {"action": "publish", "path": "/x"}, {"action": "fetch"},
+                 {"action": "plan", "scenes": [{"asset": "a"}]}, {"action": "plan", "music": 3}):
+        result, _ = run_tool(store, home, args)
+        assert json.loads(result)["ok"] is False, args
+    assert not (store.root / "requests").exists() or not list((store.root / "requests").iterdir())
+
+
+def test_publish_sends_a_copy_of_the_file(store, home, tmp_path):
+    store.note_computer(PC, "Asuka", "windows")
+    clip = tmp_path / "shot-04.mp4"
+    clip.write_bytes(b"clip bytes")
+    got = {}
+
+    def answer(request):
+        got["blob"] = store.blob_path(request["id"], "up").read_bytes()
+        got["request"] = request
+        return {"ok": True, "production": "P", "data": {"slot": "Shot 4", "version": 2}}
+
+    result, _ = run_tool(store, home, {"action": "publish", "path": str(clip), "title": "Shot 4", "slot": "Shot 4"},
+                         answer=answer)
+    assert json.loads(result)["version"] == 2
+    assert got["blob"] == b"clip bytes"
+    assert got["request"]["blob"] == {"name": "shot-04.mp4", "bytes": 10}
+    assert got["request"]["args"] == {"title": "Shot 4", "slot": "Shot 4"}
+    # The copy goes with the call.
+    assert not list((store.root / "blobs").iterdir())
+    result, _ = run_tool(store, home, {"action": "publish", "path": str(tmp_path / "missing.mp4"), "title": "X"})
+    assert json.loads(result)["error"] == "no_file"
+
+
+def test_fetch_moves_the_uploaded_file_where_asked(store, home, tmp_path):
+    store.note_computer(PC, "Asuka", "windows")
+    store.note_member("nahida", PC, "Beyond the Afterglow")
+
+    def answer(request):
+        store.blob_path(request["id"], "down").write_bytes(b"png bytes")
+        return {"ok": True, "production": "Beyond the Afterglow",
+                "data": {"file": "closing-card.png", "title": "Closing card", "version": 1, "approved": True}}
+
+    result, _ = run_tool(store, home, {"action": "fetch", "slot": "Closing card"}, answer=answer)
+    wrote = pathlib.Path(json.loads(result)["wrote"])
+    assert wrote == home / "studio" / "Beyond-the-Afterglow" / "closing-card.png"
+    assert wrote.read_bytes() == b"png bytes"
+    result, _ = run_tool(store, home, {"action": "fetch", "slot": "Closing card", "dest": str(tmp_path / "out")},
+                         answer=answer)
+    assert pathlib.Path(json.loads(result)["wrote"]) == tmp_path / "out"
+    assert not list((store.root / "blobs").iterdir())
+
+
+def test_turning_studio_off_answers_what_waits(store):
+    store.note_computer(PC, "Asuka", "windows")
+    store.note_member("nahida", PC, "P")
+    request = store.add_request(PC, "nahida", "Nahida", SESSION, "", "notes", {})
+    store.forget_computer(PC)
+    assert store.take_result(request["id"]) == {"ok": False, "code": "off"}
+    assert store.computers() == {} and store.member("nahida")["computer"] == ""
+
+
+def test_a_stale_call_goes_with_its_files(home, tmp_path):
+    now = [1000.0]
+    store = store_mod.StudioStore(home, clock=lambda: now[0])
+    clip = tmp_path / "a.mp4"
+    clip.write_bytes(b"x")
+    request = store.add_request(PC, "nahida", "", SESSION, "", "publish", {}, upload=clip)
+    assert store.blob_path(request["id"], "up").exists()
+    now[0] += store_mod.STALE_S + 1
+    assert store.claim(PC) == []
+    assert not store.blob_path(request["id"], "up").exists()
+
+
+# --- Routes ---------------------------------------------------------------------
+
+
+@pytest.fixture()
+def client(home, monkeypatch):
+    monkeypatch.setattr(api.core, "_calls_home", lambda: home)
+    monkeypatch.setattr(api.studio, "_studio_limiter", api.core._MintLimiter(1000, 60))
+    app = FastAPI()
+    app.include_router(api.router, prefix=BASE)
+    http = TestClient(app)
+    http.store = store_mod.StudioStore(home)
+    return http
+
+
+def test_next_marks_studio_open_and_hands_over_every_profiles_calls(client):
+    response = client.get(f"{BASE}/studio/next", params={"computer": PC, "name": "Asuka", "platform": "windows",
+                                                          "wait": 0})
+    assert response.status_code == 200 and response.json()["requests"] == []
+    assert response.headers["cache-control"] == "no-store"
+    assert client.store.online()[PC]["name"] == "Asuka"
+    first = client.store.add_request(PC, "nahida", "Nahida", SESSION, "", "notes", {})
+    second = client.store.add_request(PC, "default", "Hermes", "s2", "", "find", {"query": "card"})
+    taken = client.get(f"{BASE}/studio/next", params={"computer": PC, "wait": 0}).json()["requests"]
+    assert [item["id"] for item in taken] == [first["id"], second["id"]]
+    assert client.get(f"{BASE}/studio/next", params={"computer": PC, "wait": 0}).json()["requests"] == []
+    answered = client.post(f"{BASE}/studio/result", json={"computer": PC, "id": first["id"], "result": {"ok": True}})
+    assert answered.json()["taken"] is True
+    assert client.store.take_result(first["id"]) == {"ok": True}
+
+
+def test_next_waits_for_a_call_that_arrives(client):
+    client.store.note_computer(PC, "Asuka", "windows")
+    timer = threading.Timer(0.3, lambda: client.store.add_request(PC, "nahida", "", SESSION, "", "notes", {}))
+    timer.start()
+    started = time.monotonic()
+    taken = client.get(f"{BASE}/studio/next", params={"computer": PC, "wait": 5}).json()["requests"]
+    assert len(taken) == 1 and time.monotonic() - started < 3
+
+
+def test_another_computers_answer_and_files_are_refused(client, tmp_path):
+    clip = tmp_path / "a.mp4"
+    clip.write_bytes(b"clip")
+    request = client.store.add_request(PC, "nahida", "", SESSION, "", "publish", {}, upload=clip)
+    other = "someone-else-1"
+    assert client.post(f"{BASE}/studio/result",
+                       json={"computer": other, "id": request["id"], "result": {"ok": True}}).json()["taken"] is False
+    # Not before it's claimed, and never for another computer.
+    assert client.get(f"{BASE}/studio/blob", params={"computer": PC, "id": request["id"]}).status_code == 404
+    client.store.claim(PC)
+    assert client.get(f"{BASE}/studio/blob", params={"computer": other, "id": request["id"]}).status_code == 404
+    response = client.get(f"{BASE}/studio/blob", params={"computer": PC, "id": request["id"]})
+    assert response.status_code == 200 and response.content == b"clip"
+    # A publish's call takes no upload.
+    assert client.post(f"{BASE}/studio/blob", params={"computer": PC, "id": request["id"]},
+                       content=b"x").status_code == 404
+
+
+def test_a_fetch_upload_lands_beside_its_call(client):
+    request = client.store.add_request(PC, "nahida", "", SESSION, "", "fetch", {"slot": "Card"})
+    client.store.claim(PC)
+    response = client.post(f"{BASE}/studio/blob", params={"computer": PC, "id": request["id"]}, content=b"png" * 10)
+    assert response.status_code == 200 and response.json()["bytes"] == 30
+    assert client.store.blob_path(request["id"], "down").read_bytes() == b"png" * 10
+
+
+def test_a_ticket_for_one_profile_is_refused(client, monkeypatch):
+    monkeypatch.setattr(api.core, "_native_ticket_home", lambda request: "/home/x/.hermes/profiles/nahida")
+    assert client.get(f"{BASE}/studio/next", params={"computer": PC, "wait": 0}).status_code == 403
+
+
+def test_turning_studio_off_on_the_computer(client):
+    client.store.note_computer(PC, "Asuka", "windows")
+    assert client.delete(f"{BASE}/studio/computer", params={"computer": PC}).status_code == 200
+    assert client.store.computers() == {}
+
+
+def test_a_bad_computer_id_is_a_400(client):
+    assert client.get(f"{BASE}/studio/next", params={"computer": "../x", "wait": 0}).status_code == 400

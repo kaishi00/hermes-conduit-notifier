@@ -4545,6 +4545,44 @@ typed or seen); requests and answers are deleted once the tool reads them.
 too, and its answer `stopped`. Capabilities `pc-control` and, from 0.205,
 `pc-asks`.
 
+## Conduit Studio: video productions on the user's computer (plugin 0.251+)
+
+Conduit Studio runs in Conduit for desktop: the user watches agents' scenes
+on its Stage and the assembled film in its Cut, and sends changes pinned to
+exact frames and ranges, often several at once. Agents on that computer join
+over MCP. A bot on this host joins with `conduit_studio`, the same verbs as
+actions: `join` (the brief; `start: true` with `title` starts a production),
+`notes` (the user's open changes for this bot, with pictures of the frames
+they mean and what they pinned), `ack` (close one with a line on what
+changed; the answer shows the frames after the change), `status`, `publish`
+(a file on this host onto the production's shelf), `find`, `fetch` (a shelf
+file onto this host, by default under `<profile home>/studio/<production>/`)
+and `plan` (read the Cut's plan, or set its scenes as shelf clips in order
+and its music). The production and every file in it stay on the user's
+computer; a publish's file goes with the call and a fetch's comes back with
+its answer.
+
+When the user sends a bot changes, Conduit says so in the chat the bot last
+used for Studio, as a hidden turn (a steer when a turn is running).
+
+One queue serves every profile on the host, in the root home's
+`conduit-studio/`, so a computer keeps one poll open per Hermes. The tool is
+listed once a computer had Studio on in the last 30 days, says when none has
+it open now or when more than one has (the bot names one with `computer`),
+and keeps to the computer a profile last worked with. A call's files are
+deleted once the tool reads its answer, or after 15 minutes.
+
+| Method | Path | Body | Answer |
+| --- | --- | --- | --- |
+| GET | `/api/plugins/conduit_push/studio/next?computer=&name=&platform=&wait=` | | `{ok, requests: [{id, computer, profile, bot, session, chat, tool, args, at, blob?: {name, bytes}}]}`: every profile's calls waiting for this computer, held open up to `wait` seconds (25 at most); each call marks Studio open there under `name` for 45 seconds |
+| POST | `/api/plugins/conduit_push/studio/result` | `{computer, id, result}` | `{ok, taken}`: `result` is `{ok, production?, data?, images?: [{caption, b64, mime}], code?, message?}`; at most 24 MB |
+| GET | `/api/plugins/conduit_push/studio/blob?computer=&id=` | | a publish's file, while its call is that computer's |
+| POST | `/api/plugins/conduit_push/studio/blob?computer=&id=` | the file's bytes | `{ok, bytes}`: a fetch's file, while its call is that computer's; at most 1 GB |
+| DELETE | `/api/plugins/conduit_push/studio/computer?computer=` | | `{ok}`: Studio turned off there; what waits for it is answered `off` |
+
+These routes answer the dashboard's owner only: a ticket minted for one
+profile is refused, since the queue holds every profile's calls.
+
 ## Calendar, Reminders, Focus and phone status from Conduit (plugin 0.27+)
 
 Conduit can share the user's iPhone calendars (every account on the phone),

@@ -460,6 +460,10 @@ ROUTE_CAPABILITIES = (
     # a confirm prompt too (first answer counts), and the phone shows which
     # chat is controlling which computer, with Stop (Control from Hermes).
     "pc-asks",
+    # GET /studio/next, POST /studio/result, GET/POST /studio/blob, DELETE
+    # /studio/computer: Conduit for desktop runs a bot's conduit_studio calls
+    # against a production on the user's computer (Conduit Studio).
+    "studio",
     # POST /workstreams/call-ended: a call kept with the Bot Chat ended in
     # any voice mode, so the updates its workstreams held go out.
     "work-call-ended",
