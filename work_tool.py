@@ -6665,16 +6665,17 @@ def digest(session_id: Any) -> Optional[str]:
     # Its line only; its report was passed on already.
     have = {work.ref for work in rows}
     recent = time.time() - work_coord.BOARD_AGE_S
-    # Finished work only, chosen from the day's changes before the limit:
-    # active work (listed above, or past its limit) must not take the heard
-    # lines' slots on a busy bot. One with news the board had no room for
-    # (it finished while open work filled the list) is picked here too, so
-    # it is listed once with its news and heard from then on.
-    # Unheard finished rows don't age out of the day: a surplus that a quiet
-    # day left behind still gets its slots, oldest first (the next to leave
-    # the day's lines), up to UNHEARD_AGE_S, after which it is stale news.
+    # Finished work only, chosen before the limit: active work (listed above,
+    # or past its limit) must not take these slots on a busy bot. News first:
+    # one the board had no room for (it finished while open work filled the
+    # list) is listed once with its news and heard from then on. Unheard
+    # finished rows don't age out of the day: a surplus that a quiet day left
+    # behind still gets its slots, oldest first, up to UNHEARD_AGE_S, after
+    # which it is stale news (the query leaves those rows unread). Then the
+    # heard lines, from the day's changes only.
     stale = time.time() - work_coord.UNHEARD_AGE_S
-    news = sorted((work for work in store.list(active_or_changed=True, limit=-1, calls=False, by_change=True)
+    news = sorted((work for work in store.list(active_or_changed=True, limit=-1, calls=False, by_change=True,
+                                               changed_since=stale)
                    if work.ref not in have and work.kind == "workstream" and not work.active
                    and work.changed_since_seen and work.updated_at >= stale), key=lambda work: work.updated_at)
     more = [work for work in store.list(limit=-1, calls=False, by_change=True, changed_since=recent)
