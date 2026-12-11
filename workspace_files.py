@@ -46,8 +46,17 @@ HIDDEN_DIRS = frozenset({
 _SENSITIVE_FILES = frozenset({
     ".env", ".envrc", "auth.json", "credentials.json", ".netrc", ".pgpass", "id_rsa", "id_ed25519",
     "id_ecdsa", "id_dsa",
+    "conduit-push.json", "conduit-local-live.json", "dashboard-forward.key",
+    "conduit-health.sqlite3", "conduit-location.sqlite3", "conduit-phone.sqlite3",
+    "conduit-inbox.sqlite3",
 })
-_SENSITIVE_DIRS = frozenset({"mcp-tokens", "pairing", ".ssh", ".gnupg"})
+_SENSITIVE_DIRS = frozenset({
+    "mcp-tokens", "pairing", ".ssh", ".gnupg",
+    "conduit-push-devices", "conduit-rooms", "conduit-studio", "conduit-pc",
+})
+# Repository internals: on a hosted or locked install, where Git and terminals
+# are off, nothing reads or writes them (a hook or a config there runs code).
+_VCS_DIRS = frozenset({".git", ".hg", ".svn"})
 
 MAX_NAME_BYTES = 255
 MAX_PATH_CHARS = 4096
@@ -82,7 +91,11 @@ def is_sensitive_name(name: str) -> bool:
     lowered = name.lower()
     if lowered == ".env" or lowered.startswith(".env.") or lowered == ".envrc":
         return True
-    return lowered in _SENSITIVE_FILES
+    if lowered in _SENSITIVE_FILES:
+        return True
+    if lowered.endswith(("-wal", "-shm", "-journal")):
+        return lowered.rsplit("-", 1)[0] in _SENSITIVE_FILES
+    return False
 
 
 def default_sensitive(path: str) -> bool:
@@ -90,6 +103,14 @@ def default_sensitive(path: str) -> bool:
     if parts and is_sensitive_name(parts[-1]):
         return True
     return any(part.lower() in _SENSITIVE_DIRS for part in parts)
+
+
+def _with_vcs_dirs(sensitive: Callable[[str], bool]) -> Callable[[str], bool]:
+    """``sensitive``, and any path inside a repository's own folder."""
+    def check(path: str) -> bool:
+        parts = path.replace("\\", "/").split("/")
+        return sensitive(path) or any(part.lower() in _VCS_DIRS for part in parts)
+    return check
 
 
 def _any_case(name: str) -> str:
@@ -158,7 +179,7 @@ class LocalWorkspace:
                  clock: Callable[[], float] = time.monotonic,
                  boundary: Optional[str] = None) -> None:
         self._resolve = resolve
-        self._sensitive = sensitive
+        self._sensitive = _with_vcs_dirs(sensitive) if boundary else sensitive
         self._clock = clock
         # A hosted or locked install's one folder: no root may leave it.
         self._boundary = os.path.realpath(boundary) if boundary else None
@@ -179,6 +200,8 @@ class LocalWorkspace:
         real = os.path.realpath(host)
         if self._boundary is not None and not self._inside(self._boundary, real):
             raise WorkspaceError(403, "That's outside the folder this Hermes keeps files in")
+        if self._sensitive(real) or self._sensitive(host):
+            raise WorkspaceError(403, "Conduit doesn't open folders that hold keys or passwords")
         if not os.path.isdir(real):
             raise WorkspaceError(404, "This folder is no longer there")
         return real
@@ -561,7 +584,7 @@ class LocalWorkspace:
             raise WorkspaceError(400, "The workspace folder itself can't be deleted")
         if not self._inside(root, parent) or not self._inside(root, target):
             raise WorkspaceError(403, "That's outside this workspace")
-        if self._sensitive(target):
+        if self._sensitive(target) or self._sensitive(host):
             raise WorkspaceError(403, "Conduit doesn't touch files that hold keys or passwords")
         if not os.path.lexists(target):
             raise WorkspaceError(404, "That file is no longer there")
@@ -980,11 +1003,13 @@ class SshWorkspace:
         matches: List[Dict[str, Any]] = []
         if contents:
             # Files that hold keys or passwords are never read, in any case.
+            sidecars = [f"{name}{suffix}" for name in sorted(_SENSITIVE_FILES)
+                        for suffix in ("-wal", "-shm", "-journal")]
             excludes = " ".join(
                 [f"--exclude-dir={shlex.quote(name)}" for name in sorted(HIDDEN_DIRS)]
                 + [f"--exclude-dir={shlex.quote(_any_case(name))}" for name in sorted(_SENSITIVE_DIRS)]
                 + [f"--exclude={shlex.quote(_any_case(name))}"
-                   for name in sorted(_SENSITIVE_FILES)]
+                   for name in sorted(_SENSITIVE_FILES) + sidecars]
                 + [f"--exclude={shlex.quote(_any_case('.env.') + '*')}"])
             # --null ends each path with a NUL, so a path may hold anything;
             # the whole output comes back base64 since a shell can't carry NULs.
@@ -1157,8 +1182,10 @@ class SshWorkspace:
         quoted = " ".join(shlex.quote(candidate) for candidate in candidates)
         # The copy keeps links as links and leaves out what holds keys or
         # passwords, as this host's duplicate does.
+        sidecars = [f"{name}{suffix}" for name in sorted(_SENSITIVE_FILES)
+                    for suffix in ("-wal", "-shm", "-journal")]
         secrets_in_copy = " -o ".join(
-            [f"-iname {shlex.quote(name)}" for name in sorted(_SENSITIVE_FILES | _SENSITIVE_DIRS)]
+            [f"-iname {shlex.quote(name)}" for name in sorted(_SENSITIVE_FILES | _SENSITIVE_DIRS) + sidecars]
             + ["-iname '.env.*'"])
         lines = self._run(self._guard(root) + f's={shlex.quote(source)}; f={shlex.quote(folder)}; t=\n'
                   f'follows "$s" || {{ echo {_ERROR}EOUTSIDE; exit 1; }}\n'

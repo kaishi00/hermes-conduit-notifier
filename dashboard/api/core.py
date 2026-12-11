@@ -224,6 +224,25 @@ CONDUIT_PROFILE_PARAM = "conduit_profile"
 CONDUIT_PROFILE_TICKET_REASON = "A Hermes Desktop ticket acts for its own profile only"
 
 
+def _query_param_values(query_params: Any, name: str) -> list:
+    if hasattr(query_params, "getlist"):
+        return list(query_params.getlist(name))
+    if name in query_params:
+        return [query_params[name]]
+    return []
+
+
+def _single_query_param(query_params: Any, name: str) -> Optional[str]:
+    """The trimmed value of query param ``name``, None when absent; 400 when
+    repeated with distinct values."""
+    vals = [str(v).strip() for v in _query_param_values(query_params, name)]
+    if not vals:
+        return None
+    if len(set(vals)) > 1:
+        raise HTTPException(status_code=400, detail=f"Duplicate conflicting {name} query parameters")
+    return vals[0]
+
+
 async def _conduit_route_profile(conn: HTTPConnection, profile: Optional[str]) -> Optional[str]:
     """The profile a route acts for: ?conduit_profile= when sent, else ``profile``
     (?profile=). Raises HTTPException when the request can't act for it."""
@@ -921,6 +940,60 @@ def _gateway_unreachable(reason: str) -> JSONResponse:
         content={"detail": f"This dashboard's chats run in its Hermes gateway, which couldn't be reached ({reason})"})
 
 
+def _home_matches(home: Optional[Path], ticket_home: str) -> bool:
+    if home is None or not ticket_home:
+        return False
+    try:
+        return home.resolve() == Path(ticket_home).resolve()
+    except Exception:  # noqa: BLE001 — an unresolvable home matches nothing
+        return False
+
+
+def _gateway_ticket_home(home: Path) -> Path:
+    """The home _chats_gateway_ticket mints its native-http ticket for:
+    gateway_profile_home(home) when Hermes exposes it, else ``home``."""
+    try:
+        from hermes_cli.gateway_runtime import gateway_profile_home
+        resolved = gateway_profile_home(home)
+        return Path(resolved) if resolved is not None else home
+    except Exception:  # noqa: BLE001 — Hermes without gateway_runtime or older version
+        return home
+
+
+def _check_forward_ticket_scope(request: Request, home: Path, ticket_home: Optional[str]) -> Optional[JSONResponse]:
+    """Validates duplicate/conflicting profile query params (400) and, for a
+    single-profile native-http ticket, ensures the requested profile and the
+    gateway home whose ticket would be minted match ``ticket_home`` (403)."""
+    no_store = {"Cache-Control": "no-store"}
+    try:
+        req_profile = _single_query_param(request.query_params, "profile") or ""
+        req_conduit = _single_query_param(request.query_params, CONDUIT_PROFILE_PARAM) or ""
+    except HTTPException as exc:
+        return JSONResponse(status_code=exc.status_code, headers=no_store, content={"detail": str(exc.detail)})
+    if req_profile and req_conduit and req_profile != req_conduit:
+        return JSONResponse(status_code=400, headers=no_store,
+                            content={"detail": "profile and conduit_profile name different profiles"})
+    if ticket_home is None:
+        return None
+    if not ticket_home:
+        return JSONResponse(status_code=403, headers=no_store,
+                            content={"detail": CONDUIT_PROFILE_TICKET_REASON})
+    # The forwarded ticket is minted for gateway_profile_home(home): check before
+    # noting the request or starting/contacting the gateway.
+    gw_home = _gateway_ticket_home(home)
+    if not _home_matches(gw_home, ticket_home):
+        return JSONResponse(status_code=403, headers=no_store,
+                            content={"detail": CONDUIT_PROFILE_TICKET_REASON})
+    for name in (req_profile, req_conduit):
+        if not name:
+            continue
+        allowed = _home_matches(home, ticket_home) if name.lower() == "current" else _job_profile_on_home(name, ticket_home)
+        if not allowed:
+            return JSONResponse(status_code=403, headers=no_store,
+                                content={"detail": CONDUIT_PROFILE_TICKET_REASON})
+    return None
+
+
 async def _forward_to_chats_gateway(request: Request) -> Optional[Response]:
     """The gateway's answer to a follows_chats request, or None when this
     process answers it itself (it isn't a relaying dashboard, or it is the
@@ -932,6 +1005,10 @@ async def _forward_to_chats_gateway(request: Request) -> Optional[Response]:
     def off_loop(fn, *args):
         return loop.run_in_executor(_chats_gateway_executor, fn, *args)
     home = _chats_gateway_home()
+    ticket_home = _native_ticket_home(request)
+    refused = _check_forward_ticket_scope(request, home, ticket_home)
+    if refused is not None:
+        return refused
     # The request is Conduit's whichever process answers it ("Link status").
     link_status._note_app_request(request)
     try:
@@ -963,11 +1040,15 @@ async def _forward_to_chats_gateway(request: Request) -> Optional[Response]:
         return Response(status_code=400, headers={"Cache-Control": "no-store"})
     body = bytes(raw)
     headers = {name: request.headers[name] for name in _FORWARDED_HEADERS if name in request.headers}
-    headers.update({name: value for name, value in request.headers.items() if name.startswith("x-conduit-") and name != FORWARD_KEY_HEADER})
+    headers.update({name: value for name, value in request.headers.items()
+                    if name.lower().startswith("x-conduit-") and name.lower() != FORWARD_KEY_HEADER})
     headers["x-hermes-gateway-ticket"] = ticket
-    key = await off_loop(_forward_key, True)
-    if key:
-        headers[FORWARD_KEY_HEADER] = key
+    # Only the dashboard's owner gets FORWARD_KEY_HEADER; a single-profile
+    # native-http ticket stays bound to its own profile on the gateway too.
+    if ticket_home is None:
+        key = await off_loop(_forward_key, True)
+        if key:
+            headers[FORWARD_KEY_HEADER] = key
     url = origin + request.url.path + (f"?{request.url.query}" if request.url.query else "")
     try:
         status, answer_headers, content = await off_loop(

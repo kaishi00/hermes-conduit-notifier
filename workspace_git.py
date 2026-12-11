@@ -49,7 +49,18 @@ _ENV = {
 }
 _BATCH_SSH = "ssh -o BatchMode=yes"
 # --literal-pathspecs: a path a client sends is one path, never a pattern (`*`, `:(glob)`).
-_CONFIG = ("--literal-pathspecs", "-c", "core.quotepath=false", "-c", "color.ui=false", "-c", "core.fsmonitor=false")
+# No pager, and never the ext:: or fd:: transports, which run a command or
+# read a descriptor rather than reach a remote. Every diff also passes
+# --no-ext-diff: an external diff tool's output isn't a diff Conduit can read.
+_CONFIG = (
+    "--no-pager",
+    "--literal-pathspecs",
+    "-c", "core.quotepath=false",
+    "-c", "color.ui=false",
+    "-c", "core.fsmonitor=false",
+    "-c", "protocol.ext.allow=never",
+    "-c", "protocol.fd.allow=never",
+)
 
 STATUS_NAMES = {
     "M": "modified", "T": "modified", "A": "added", "D": "deleted", "R": "renamed",
@@ -369,7 +380,7 @@ class Git:
         if self._secret(top, rel) or (source is not None and self._secret(top, source)):
             raise GitError(403, "Conduit doesn't open files that hold keys or passwords")
         # One file: a folder's path would show every file under it, secrets included.
-        names = self._git(["diff", "--name-only", "-z", *(["--cached"] if staged else []), "--", rel], cwd=top)
+        names = self._git(["diff", "--name-only", "-z", "--no-ext-diff", *(["--cached"] if staged else []), "--", rel], cwd=top)
         if names.code == 0 and any(name != rel for name in _split_z(names.out)):
             raise GitError(400, "Pick one file to see its changes")
         base = ["--no-color", "--no-ext-diff", "-U3", "--find-renames"]
@@ -550,11 +561,11 @@ class Git:
         if len(message) > MAX_MESSAGE_CHARS:
             raise GitError(400, "That commit message is too long")
         # Exit 0 means nothing is staged, a repository with no commit yet included.
-        if self._git(["diff", "--cached", "--quiet"], cwd=top).code == 0:
+        if self._git(["diff", "--cached", "--quiet", "--no-ext-diff"], cwd=top).code == 0:
             if body.get("all") is not True:
                 raise GitError(409, "Nothing is staged to commit")
             self._check(self._git(["add", "-A"], timeout=CHANGE_TIMEOUT_S, cwd=top), "Git couldn't stage that")
-            if self._git(["diff", "--cached", "--quiet"], cwd=top).code == 0:
+            if self._git(["diff", "--cached", "--quiet", "--no-ext-diff"], cwd=top).code == 0:
                 raise GitError(409, "Nothing changed to commit")
         result = self._git(["commit", "-q", "-F", "-"], timeout=CHANGE_TIMEOUT_S, cwd=top, stdin=message)
         if result.code != 0:

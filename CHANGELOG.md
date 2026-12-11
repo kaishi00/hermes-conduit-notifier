@@ -13,6 +13,21 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.255.0 (2026-12-11)
+
+### Security
+
+- The Folder no longer shows or changes Conduit's own key files and databases, and the speech server's key file can't be one of Hermes' or Conduit's own secrets.
+- On a hosted Hermes (one that keeps its files in one folder, the official Docker image included), Conduit Studio reads and writes only inside that folder, and the Folder keeps out of repository folders such as .git. Update soon if your Hermes is hosted.
+- Linked Rooms ignores a message it already took, or one older than the rooms mailbox keeps anything, so an old message can't be delivered twice.
+
+### Fixes
+
+- Source control is off on a hosted Hermes, as terminals already are there.
+- A Hermes Desktop sign-in for one profile no longer reaches the plugin's update, terminal settings, Watch audio setup or pages from the host, which answer the dashboard's owner only.
+- A speech server or Local Live fast model can't be set to a cloud provider's metadata address.
+- Preparing GPT-Live on the Watch gives pip and uv their own settings (a mirror included) but no longer Hermes' model keys.
+
 ## 0.254.2 (2026-12-11)
 
 ### Fixes

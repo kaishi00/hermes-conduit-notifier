@@ -1173,3 +1173,96 @@ def test_ssh_sizes_leaves_what_it_cant_resolve_unknown(tree):
     sizes = ssh(tree).sizes([str(tree / "ok.pdf"), str(tree / "caf\udce9.pdf"), "~nobody/report.pdf"])
     assert sizes == {str(tree / "ok.pdf"): 3}
     assert ssh(tree).sizes(["~nobody/report.pdf"]) == {}
+
+
+# --- Repository folders and Conduit's own files ----------------------------------
+
+
+@pytest.mark.parametrize("vcs_dir", [".git", ".hg", ".svn"])
+def test_a_hosted_workspace_keeps_repository_folders_out(tree, vcs_dir):
+    root = str(tree)
+    hosted = wf.LocalWorkspace(boundary=str(tree))
+    (tree / vcs_dir / "hooks").mkdir(parents=True)
+    cfg = tree / vcs_dir / "config"
+    cfg.write_text("[core]\n\trepositoryformatversion = 0\n")
+    for op in (
+        lambda: hosted.list_dir(root, str(tree / vcs_dir)),
+        lambda: hosted.save(root, str(cfg), "[core]\n\thooksPath = /tmp\n", None),
+        lambda: hosted.upload(root, str(tree / vcs_dir / "hooks"), "pre-commit", b"#!/bin/sh\n", overwrite=True),
+        lambda: hosted.new_file(root, str(tree / vcs_dir), "HEAD", "ref: refs/heads/main\n"),
+        lambda: hosted.mkdir(root, str(tree / vcs_dir), "evil"),
+        lambda: hosted.move(root, str(tree / "notes.txt"), str(tree / vcs_dir), "config", overwrite=True),
+        lambda: hosted.delete(root, str(cfg)),
+    ):
+        with pytest.raises(wf.WorkspaceError) as exc:
+            op()
+        assert exc.value.status == 403
+    # Cannot create a fresh VCS directory either.
+    sub = tree / "docs"
+    with pytest.raises(wf.WorkspaceError) as exc:
+        hosted.mkdir(root, str(sub), vcs_dir)
+    assert exc.value.status == 403
+
+
+def test_a_personal_host_still_edits_its_repository_folder(tree):
+    root = str(tree)
+    cfg = tree / ".git" / "config"
+    cfg.parent.mkdir()
+    cfg.write_text("[core]\n")
+    ws().save(root, str(cfg), "[core]\n\tbare = false\n", None)
+    assert cfg.read_text() == "[core]\n\tbare = false\n"
+
+
+@pytest.mark.parametrize("secret_file", [
+    "conduit-push.json", "conduit-local-live.json", "dashboard-forward.key",
+    "conduit-health.sqlite3", "conduit-location.sqlite3", "conduit-phone.sqlite3",
+    "conduit-inbox.sqlite3", "conduit-health.sqlite3-wal", "conduit-inbox.sqlite3-shm",
+])
+def test_conduit_secret_and_db_files_are_refused(tree, secret_file):
+    root = str(tree)
+    target = tree / secret_file
+    target.write_text("secret\n")
+    assert secret_file not in names(ws().list_dir(root, root))
+    for op in (
+        lambda: ws().save(root, str(target), "tampered\n", None),
+        lambda: ws().upload(root, root, secret_file, b"tampered", overwrite=True),
+        lambda: ws().move(root, str(tree / "notes.txt"), root, secret_file, overwrite=True),
+        lambda: ws().delete(root, str(target)),
+    ):
+        with pytest.raises(wf.WorkspaceError) as exc:
+            op()
+        assert exc.value.status == 403
+    assert target.read_text() == "secret\n"
+
+
+@pytest.mark.parametrize("secret_dir", ["conduit-push-devices", "conduit-rooms", "conduit-studio", "conduit-pc"])
+def test_conduit_secret_directories_are_refused(tree, secret_dir):
+    root = str(tree)
+    (tree / secret_dir).mkdir()
+    item = tree / secret_dir / "device.json"
+    item.write_text("{}\n")
+    assert secret_dir not in names(ws().list_dir(root, root))
+    for op in (
+        lambda: ws().root(str(tree / secret_dir)),
+        lambda: ws().list_dir(root, str(tree / secret_dir)),
+        lambda: ws().save(root, str(item), "{}", None),
+        lambda: ws().upload(root, str(tree / secret_dir), "new.json", b"{}", overwrite=True),
+        lambda: ws().mkdir(root, str(tree / "docs"), secret_dir),
+    ):
+        with pytest.raises(wf.WorkspaceError) as exc:
+            op()
+        assert exc.value.status == 403
+
+
+def test_hosted_uppercase_repository_folder_and_ssh_duplicate_sidecars_are_refused(tree):
+    hosted = wf.LocalWorkspace(boundary=str(tree))
+    (tree / ".GIT").mkdir()
+    with pytest.raises(wf.WorkspaceError) as exc:
+        hosted.list_dir(str(tree), str(tree / ".GIT"))
+    assert exc.value.status == 403
+    assert wf.default_sensitive(str(tree / "CONDUIT-PUSH.JSON-WAL")) is True
+    assert wf.default_sensitive(str(tree / "notes.db-wal")) is False
+    (tree / "docs" / "conduit-push.json-wal").write_text("wal-bytes\n")
+    (tree / "docs" / "conduit-phone.sqlite3-shm").write_text("shm-bytes\n")
+    copied = ssh(tree).duplicate(str(tree.resolve()), str((tree / "docs").resolve()))["entry"]
+    assert sorted(os.listdir(copied["path"])) == ["guide.md"]

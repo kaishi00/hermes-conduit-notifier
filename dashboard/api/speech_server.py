@@ -13,11 +13,12 @@ import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, Response, WebSocket
 
-from . import core, grok_live, local_live_read_back
+from . import core, grok_live, local_live_read_back, pairing, workspace
 
 logger = core.logger
 router = core.router
@@ -414,6 +415,27 @@ def speech_server_abilities(frame: Any) -> Dict[str, Any]:
     return {"model": model, "voice": _speech_server_name(voice) or None, "answers_alone": answers}
 
 
+SPEECH_SERVER_METADATA_REFUSED = "The speech server can't be a cloud metadata address."
+
+
+def _speech_server_host_is_metadata(host: str) -> bool:
+    """A cloud provider's metadata address or name, which the plugin never
+    dials (it answers whoever reaches it with the host's own credentials)."""
+    return bool(pairing._relay_urls().is_metadata(host))
+
+
+def _speech_server_check_resolved_host(url: str) -> None:
+    """At dial time: refuse a name that resolves to a metadata address."""
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname or ""
+    try:
+        infos = socket.getaddrinfo(host, parts.port or 443, type=socket.SOCK_STREAM)
+    except OSError:
+        return  # The dial says it can't reach the server.
+    if any(info[4] and _speech_server_host_is_metadata(str(info[4][0])) for info in infos):
+        raise core.TokenError(503, SPEECH_SERVER_METADATA_REFUSED)
+
+
 def _speech_server_host_is_private(host: str) -> bool:
     """Loopback, private, link-local or Tailscale (CGNAT) address, or a LAN-style name.
 
@@ -455,6 +477,8 @@ def speech_server_url(raw: Any) -> str:
     if scheme not in ("ws", "wss") or not host or parts.username or parts.password or parts.fragment \
             or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in text):
         raise core.TokenError(503, "The speech server URL must look like ws://host:8765/v1/realtime.")
+    if _speech_server_host_is_metadata(host):
+        raise core.TokenError(503, SPEECH_SERVER_METADATA_REFUSED)
     if scheme == "ws" and not _speech_server_host_is_private(host):
         raise core.TokenError(503, f"{host} is a public address, so the speech server needs wss://.")
     netloc = f"[{host}]" if ":" in host else host
@@ -467,26 +491,66 @@ def speech_server_url(raw: Any) -> str:
 SPEECH_SERVER_MAX_KEY_FILE_BYTES = 16 * 1024
 
 
-def _speech_server_key(settings: Dict[str, Any]) -> str:
+def _speech_server_key(settings: Dict[str, Any], config_key: str = "voice.speech_server.api_key_file") -> str:
     """The key: ``api_key``, else the contents of ``api_key_file``.
 
     The file is read on every connection, so a key that rotates on disk (a
     Kubernetes projected service-account token, a sidecar-refreshed secret)
     is always current. A set file that can't be used (missing, not a regular
-    file, empty, too large, not text) is an error, never "no key"; the reason
-    stays in the log, so the status can't be used to probe the host's files.
+    file, empty, too large, not text, a file that holds Hermes' or Conduit's
+    own secrets) is an error, never "no key"; the reason stays in the log, so
+    the status can't be used to probe the host's files. A file the host's
+    administrator pins in Hermes' managed config is read as set.
     """
     key = str(settings.get("api_key") or "").strip()
     path = str(settings.get("api_key_file") or "").strip()
     if key or not path:
         return key
     try:
-        key = _read_speech_server_key_file(os.path.expanduser(path))
+        path = os.path.expanduser(path)
+        if not _speech_server_key_file_pinned(config_key) and (_speech_server_key_file_refused(path)
+                                                     or _speech_server_key_file_refused(os.path.realpath(path))):
+            raise ValueError("a file that holds Hermes' or Conduit's own secrets")
+        key = _read_speech_server_key_file(path)
     except (OSError, ValueError) as exc:
         logger.warning("The speech server key file can't be used: %s", exc if isinstance(exc, ValueError)
                        else type(exc).__name__)
         raise core.TokenError(503, "The speech server key file (voice.speech_server.api_key_file) can't be used.")
     return key
+
+
+def _speech_server_key_file_pinned(config_key: str) -> bool:
+    """Whether the administrator set this key file in Hermes' managed config."""
+    try:
+        from hermes_cli.managed_scope import is_key_managed
+        return bool(is_key_managed(config_key))
+    except Exception:
+        return False
+
+
+def _speech_server_key_file_refused(path: str) -> bool:
+    """A file holding Hermes' or Conduit's own secrets, which would go out as
+    the speech server's key: the managed config folder, a process's memory or
+    environment, a .env or key file, or what Hermes' file routes refuse.
+    Container secrets (/run/secrets) are what this setting is for."""
+    norm = os.path.normpath(path)
+    if any(norm == prefix or norm.startswith(prefix + os.sep) for prefix in ("/etc/hermes", "/proc")):
+        return True
+    try:
+        if workspace._workspace_files().default_sensitive(norm):
+            return True
+    except Exception:
+        return True
+    try:
+        from hermes_cli.web_routers.files import _is_sensitive_path
+    except ImportError:
+        return False
+    except Exception:
+        return True
+    try:
+        return bool(_is_sensitive_path(Path(norm)))
+    except Exception:
+        return True
 
 
 def _read_speech_server_key_file(path: str) -> str:
@@ -547,6 +611,7 @@ def speech_server_status() -> Dict[str, Any]:
 
 async def _connect_speech_server(url: str, headers: Dict[str, str]) -> Any:
     """Opens the realtime socket to the user's speech server."""
+    await asyncio.get_running_loop().run_in_executor(_speech_server_executor, _speech_server_check_resolved_host, url)
     return await grok_live._connect_realtime(url, headers, SPEECH_SERVER_MAX_SERVER_FRAME_BYTES, SPEECH_SERVER_CONNECT_TIMEOUT_S)
 
 
@@ -630,6 +695,8 @@ async def post_speech_server_test(response: Response, profile: Optional[str] = N
     started = time.monotonic()
     try:
         upstream = await _connect_speech_server(url, _speech_server_headers(key))
+    except core.TokenError as exc:
+        return failed(str(exc))
     except grok_live.RealtimeUpstreamRefused as exc:
         return failed(_speech_server_refusal(exc.status)[1])
     except Exception as exc:
@@ -788,6 +855,9 @@ async def _speech_server_relay(ws: WebSocket, refuse: Callable[[int, str], Any],
     send_lock = send_lock or asyncio.Lock()
     try:
         upstream = await _connect_speech_server(url, _speech_server_headers(key))
+    except core.TokenError as exc:
+        await refuse(SPEECH_SERVER_CLOSE_REFUSED, str(exc))
+        return
     except grok_live.RealtimeUpstreamRefused as exc:
         logger.warning("The speech server refused the relay: HTTP %s", exc.status)
         await refuse(*_speech_server_refusal(exc.status))

@@ -227,6 +227,9 @@ async def get_terminal_settings(response: Response, profile: Optional[str] = Non
 async def post_terminal_settings(request: Request, response: Response,
                                  profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
+    if core._native_ticket_home(request) is not None:
+        raise HTTPException(status_code=403, detail="Terminal settings answer the dashboard's owner only",
+                            headers=NO_STORE)
     body = await core._read_json_body(request, TERMINALS_MAX_BODY_BYTES)
     if not isinstance(body, dict) or not isinstance(body.get("enabled"), bool):
         raise HTTPException(status_code=400, detail="enabled must be true or false", headers=NO_STORE)

@@ -188,3 +188,24 @@ def test_a_signed_in_request_still_counts(sockets):
     sockets.client.get(f"{BASE}/terminals", headers=CONDUIT)
     assert sockets.patches == ["session_route", "bot_toolsets"]
     assert list(api.link_status._link_client_noted) == ["ios"]
+
+
+def test_unauthenticated_local_live_socket_does_not_start_auth(sockets, monkeypatch):
+    started = []
+    monkeypatch.setattr(api.local_live, "_local_live_start_auth", lambda: started.append(True))
+    with pytest.raises(WebSocketDisconnect):
+        with sockets.client.websocket_connect(f"{BASE}/local-live/socket", headers=CONDUIT) as ws:
+            ws.receive_text()
+    assert started == []
+
+    # Even when signed in, a refused profile must not mutate auth state before relay.
+    sockets.ok = True
+
+    async def refused(name):
+        return name == "off"
+
+    monkeypatch.setattr(api.core, "_plugin_refused_on", refused)
+    with pytest.raises(WebSocketDisconnect):
+        with sockets.client.websocket_connect(f"{BASE}/local-live/socket?profile=off", headers=CONDUIT) as ws:
+            ws.receive_text()
+    assert started == []

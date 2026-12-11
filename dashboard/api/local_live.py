@@ -822,6 +822,7 @@ async def local_live_socket(ws: WebSocket) -> None:
 
     async def relay(refuse: Callable[[int, str], Any], url: str, key: str, profile: Optional[str],
                     drive: Optional[speech_server.SpeechServerSetup] = None) -> None:
+        _local_live_start_auth()
         call = _LocalLiveCall(ws, _local_live_profile_key(profile), speaks=ws.query_params.get("mode") == "speak")
 
         async def to_phone(text: str) -> None:
@@ -849,7 +850,6 @@ async def local_live_socket(ws: WebSocket) -> None:
             call.close()
             _local_live_unregister(call)
 
-    _local_live_start_auth()
     await speech_server._speech_server_socket(ws, relay)
 
 

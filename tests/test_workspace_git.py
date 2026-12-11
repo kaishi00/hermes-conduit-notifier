@@ -464,3 +464,50 @@ def test_routes_say_why_they_refuse(repo, tmp_path, client):
 
 def test_the_plugin_says_it_serves_git():
     assert "workspace-git" in api.capabilities.ROUTE_CAPABILITIES
+
+
+def test_source_control_is_off_on_a_hosted_hermes(repo, client, monkeypatch):
+    root = str(repo)
+    monkeypatch.setattr(api.workspace, "_managed_boundary", lambda: str(repo))
+    for resp in (
+        client.get(f"{BASE}/workspace/git/status", params={"root": root}),
+        client.get(f"{BASE}/workspace/git/diff", params={"root": root, "path": "README.md"}),
+        client.get(f"{BASE}/workspace/git/log", params={"root": root}),
+        client.get(f"{BASE}/workspace/git/branches", params={"root": root}),
+        client.post(f"{BASE}/workspace/git/stage", json={"root": root, "paths": ["README.md"]}),
+    ):
+        assert resp.status_code == 403
+        assert resp.json()["detail"] == "Source control is off on a hosted Hermes"
+
+    def unknown():
+        raise api.workspace._BoundaryUnknown()
+
+    monkeypatch.setattr(api.workspace, "_managed_boundary", unknown)
+    assert client.get(f"{BASE}/workspace/git/status", params={"root": root}).status_code == 503
+
+    monkeypatch.setattr(api.workspace, "_managed_boundary", lambda: None)
+    assert client.get(f"{BASE}/workspace/git/status", params={"root": root}).status_code == 200
+
+
+def test_a_diff_ignores_an_external_diff_tool_and_ext_remotes_never_run(repo, tmp_path):
+    marker = tmp_path / "ran"
+    sh(repo, "config", "diff.external", f"sh -c 'echo extdiff > {marker}'")
+    (repo / "README.md").write_text("# Updated\n")
+    assert "+# Updated" in git(repo).diff("README.md")["diff"]
+    git(repo).change("commit", {"message": "Update", "all": True})
+    assert not marker.exists()
+
+    sh(repo, "remote", "add", "origin", f"ext::sh -c 'echo ext > {marker}'")
+    with pytest.raises(wg.GitError):
+        git(repo).change("fetch", {})
+    assert not marker.exists()
+
+
+def test_a_personal_host_keeps_its_hooks(repo, tmp_path):
+    marker = tmp_path / "hook-ran"
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text(f"#!/bin/sh\necho hook > {marker}\n")
+    hook.chmod(0o755)
+    (repo / "README.md").write_text("# Hooked\n")
+    git(repo).change("commit", {"message": "Hooked", "all": True})
+    assert marker.exists()
