@@ -13,11 +13,21 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.253.0 (2026-12-11)
+## 0.254.0 (2026-12-11)
 
 ### New and improved
 
 - Studio bots can see a production's footage and audio, which stretches the Cut uses and which it leaves out, write and read transcripts so you can follow along and point at lines, set where the song comes in, and lay out the beats on Studio's Board.
+
+## 0.253.0 (2026-12-11)
+
+### Fixes
+
+- Pulse's cards, reports, morning brief and what it remembers come in the language you write in. Before, a host whose chats aren't in English got some of them in English a few times a week.
+
+### New and improved
+
+- Each item in the morning brief has Done and Not now in Conduit: Done closes it, Not now keeps it out of the brief and the report for a week. Before, an item stayed in the brief every morning with no way to clear it.
 
 ## 0.252.0 (2026-12-11)
 

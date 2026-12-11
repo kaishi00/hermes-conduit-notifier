@@ -4564,7 +4564,7 @@ typed or seen); requests and answers are deleted once the tool reads them.
 too, and its answer `stopped`. Capabilities `pc-control` and, from 0.205,
 `pc-asks`.
 
-## Conduit Studio: video productions on the user's computer (plugin 0.252+; sources, transcripts and the Board 0.253+)
+## Conduit Studio: video productions on the user's computer (plugin 0.252+; sources, transcripts and the Board 0.254+)
 
 Conduit Studio runs in Conduit for desktop: the user watches agents' scenes
 on its Stage and the assembled film in its Cut, and sends changes pinned to
@@ -4578,11 +4578,11 @@ changed; the answer shows the frames after the change), `status`, `publish`
 file onto this host, by default under `<profile home>/studio/<production>/`)
 `plan` (read the Cut's plan, or set its scenes as shelf clips in order,
 its music and `musicIn`, where in the song the Cut starts), `sources`
-(0.253+: the production's footage and audio, how long each is, which
+(0.254+: the production's footage and audio, how long each is, which
 stretches the Cut uses and which it leaves out, and whether each has a
-transcript) and `transcript` (0.253+: read a source's transcript, or write
+transcript) and `transcript` (0.254+: read a source's transcript, or write
 one with `segments` of `{start, end, text, speaker?}` in the source's
-seconds) and `board` (0.253+: read the Board, or lay it out with `beats` of
+seconds) and `board` (0.254+: read the Board, or lay it out with `beats` of
 `{id, title, what?, refs?, scene?}`, refs naming shelf slots). The production and every file in it stay on the user's
 computer; a publish's file goes with the call and a fetch's comes back with
 its answer.
@@ -5243,6 +5243,21 @@ for as long as it's open. From plugin 0.120.2:
   come in the brief once. From 0.249.7 its Still open never lists a
   remembered fact or interest, which have nothing to do; they still help
   with today's events.
+- **Done and Not now on the brief's lines** (0.253.0+). A brief line about
+  one remembered item ends with its number ("#12") in the reply, which the
+  brief's look takes off and keeps as `today_items` and `open_items` (the
+  item's id, or null, line by line), only for an item the brief's context
+  listed. `POST /pulse/brief_line` with `{"card", "item", "mark"}` marks a
+  line: `"done"` closes the item and stops its checks, `"rest"` (Not now)
+  keeps it out of the brief and the report for a week unless a chat brings
+  it up again, and `null` is Undo. Neither teaches Pulse anything. The
+  feed's look gives each marked line under `line_marks` (`by: "user"`), and
+  a line whose item got done elsewhere (`by: "pulse"`).
+- **In the user's language** (0.253.0+). Every Pulse prompt whose words the
+  user reads (memory's items, the candidate list, the report, the look
+  ahead, the morning brief, and the follow-up checks and turns) says to
+  write in the language the user writes in, keeping names, paths, commands
+  and numbers as they are, as Predictive replies already did.
 
 How Pulse knows what a card is about:
 

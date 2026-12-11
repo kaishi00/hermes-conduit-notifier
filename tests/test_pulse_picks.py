@@ -6,6 +6,8 @@ most two actions, the subject it's about and what it does to a card."""
 import importlib
 import json
 
+import pytest
+
 from test_pulse import control, pulse
 
 picks = pulse.pulse_picks
@@ -256,7 +258,41 @@ def test_the_brief_drops_the_contexts_item_markers():
     copied = "**#9 [next]** Renew the passport\n- Pay rent"
     assert pulse.brief.summary_line(copied) == "Renew the passport"
     assert pulse.brief.look(copied, held=0)["line"] == "Renew the passport"
-    assert "never copy an item's" in pulse.brief.NOTE
+    assert "never copying an item's" in pulse.brief.NOTE and "like #12" in pulse.brief.NOTE
+
+
+def test_a_brief_line_names_the_remembered_item_it_listed():
+    # A line's closing "#12" names the item only when the brief listed it.
+    reply = ("A light day.\nToday:\n- Call the dentist before noon #12\nStill open:\n- Send Dan the deck. #31\n"
+             "- Review PR #2059\n- Book the hotel (#40)\n- Send Dan the deck again #31\n- Renew the passport")
+    look = pulse.brief.look(reply, held=0, items=[12, 31, 40])
+    facts = look["facts"]
+    assert facts["today"] == ["Call the dentist before noon"] and facts["today_items"] == [12]
+    assert facts["open"] == ["Send Dan the deck.", "Review PR #2059", "Book the hotel", "Send Dan the deck again",
+                             "Renew the passport"]
+    assert facts["open_items"] == [31, None, 40, None, None]  # one line per item
+    # An older brief, with nothing listed, names none and keeps its words.
+    old = pulse.brief.look(reply, held=0)["facts"]
+    assert old["today_items"] == [None] and old["today"] == ["Call the dentist before noon #12"]
+    # The card's words lose the markers too, for apps that show the reply as it is.
+    assert pulse.brief.plain(reply, [12, 31, 40]).splitlines()[2:5] == [
+        "- Call the dentist before noon", "Still open:", "- Send Dan the deck."]
+    # The summary sentence about one item loses its "#12" too, for the push and the card.
+    single = "Call the dentist before noon #12.\nToday:\n- Call the dentist before noon #12"
+    assert pulse.brief.summary_line(single, [12]) == "Call the dentist before noon."
+    assert pulse.brief.look(single, held=0, items=[12])["line"] == "Call the dentist before noon."
+    assert pulse.brief.plain(single, [12]).splitlines() == [
+        "Call the dentist before noon.", "Today:", "- Call the dentist before noon"]
+    assert pulse.brief.summary_line("Two calls today, one about PR #2059", [12]) == "Two calls today, one about PR #2059"
+
+
+def test_a_brief_push_reads_the_items_its_brief_listed(tmp_path, monkeypatch):
+    pulse_store = fresh(tmp_path)
+    pulse_store.set(pulse.brief.ITEMS, {"item_id": "ab-brief", "ids": [12, 31]})
+    monkeypatch.setattr(pulse, "open_store", lambda: pulse_store)
+    assert pulse._pushed_brief_items({"item_id": "ab-brief"}) == [12, 31]
+    assert pulse._pushed_brief_items({"item_id": "older-brief"}) == []  # another brief's list
+    assert pulse._pushed_brief_items(None) == []
 
 
 def test_the_feed_adds_looks_only_for_apps_that_ask(tmp_path):
@@ -653,3 +689,87 @@ def test_a_new_pick_held_for_an_open_card_whose_do_it_is_followed_is_underway(tm
     acting = dict(row)
     pulse.candidates.decide(pulse_store, [acting], now=now)
     assert acting["skip"] == pulse.candidates.UNDERWAY and acting["decision"] == pulse.candidates.SKIPPED
+
+
+def _asked(pulse_store, text, now=1000.0):
+    return pulse_store.add_asked_item({"profile": "", "chat_id": "c1", "message_id": 1, "kind": "commitment",
+                                       "text": text, "evidence": text, "due": "", "due_at": None,
+                                       "mentioned_at": now, "asked": "chat"}, next_check_at=now + 3600, now=now)
+
+
+def test_a_brief_line_takes_done_and_not_now(tmp_path):
+    """Notifier issue 1447's second half: a line the brief lists under Still
+    open has Done (the item closes, its check stops) and Not now (it rests a
+    week out of the brief and the report), each with Undo, and the feed
+    says so on the brief's look."""
+    pulse_store = fresh(tmp_path)
+    dentist, deck, other = _asked(pulse_store, "Call the dentist"), _asked(pulse_store, "Send the deck"), \
+        _asked(pulse_store, "Not on the brief")
+    reply = f"Two things.\nStill open:\n- Call the dentist #{dentist}\n- Send the deck #{deck}"
+    brief = card(pulse_store, subject="", kind="brief", look=pulse.brief.look(reply, 0, [dentist, deck]))
+    learning = control.pulse_learning
+    with pytest.raises(control.Refused):
+        control.brief_line(pulse_store, brief, other, "done", now=2000.0)  # not one of its lines
+    with pytest.raises(control.Refused):
+        control.brief_line(pulse_store, brief, dentist, "later", now=2000.0)
+    assert control.brief_line(pulse_store, brief, dentist, "done", now=2000.0)
+    assert not control.brief_line(pulse_store, brief, dentist, "done", now=2001.0)
+    item = pulse_store.item(dentist)
+    assert item["status"] == "done" and item["closed_by"] == learning.BRIEF_LINE_DONE_BY
+    assert pulse_store.followup(dentist)["next_check_at"] is None
+    assert control.brief_line(pulse_store, brief, deck, "rest", now=2000.0)
+    assert deck in pulse_store.resting_items(2500.0, pulse.report.DISMISS_REST_S)
+    assert deck not in pulse_store.resting_items(2000.0 + pulse.report.DISMISS_REST_S + 1, pulse.report.DISMISS_REST_S)
+    [entry] = [entry for entry in control.feed(pulse_store, looks=True)["cards"] if entry["id"] == brief]
+    marks = entry["look"]["facts"]["line_marks"]
+    assert marks == {str(dentist): {"what": "done", "at": 2000.0, "by": "user"},
+                     str(deck): {"what": "rest", "at": 2000.0, "by": "user"}}
+    # Undo puts the item and its check back.
+    assert control.brief_line(pulse_store, brief, dentist, None, now=3000.0)
+    assert pulse_store.item(dentist)["status"] == "open"
+    assert pulse_store.followup(dentist)["next_check_at"] == 4600.0
+    assert control.brief_line(pulse_store, brief, deck, None, now=3000.0)
+    assert deck not in pulse_store.resting_items(3000.0, pulse.report.DISMISS_REST_S)
+    [entry] = [entry for entry in control.feed(pulse_store, looks=True)["cards"] if entry["id"] == brief]
+    assert "line_marks" not in entry["look"]["facts"]
+    # Done elsewhere (its card, a chat) shows on the line too.
+    pulse_store.close_item(deck, status="done", closed_by="chat")
+    [entry] = [entry for entry in control.feed(pulse_store, looks=True)["cards"] if entry["id"] == brief]
+    assert entry["look"]["facts"]["line_marks"] == {str(deck): {"what": "done", "by": "pulse"}}
+    assert entry["look"]["facts"]["open_items"] == [dentist, deck]
+
+
+def test_two_briefs_marking_one_item_done_keep_it_done_until_both_undo(tmp_path):
+    # Greptile on #1459: two briefs naming the same item, marked done on both.
+    pulse_store = fresh(tmp_path)
+    deck = _asked(pulse_store, "Send the deck")
+    reply = f"Two things.\nStill open:\n- Send the deck #{deck}"
+    first = card(pulse_store, subject="", kind="brief", look=pulse.brief.look(reply, 0, [deck]))
+    second = card(pulse_store, subject="", kind="brief", look=pulse.brief.look(reply, 0, [deck]), created_at=2000.0)
+    assert control.brief_line(pulse_store, first, deck, "done", now=2000.0)
+    assert control.brief_line(pulse_store, second, deck, "done", now=2100.0)
+    assert control.brief_line(pulse_store, first, deck, None, now=3000.0)
+    assert pulse_store.item(deck)["status"] == "done"  # the second brief still says done
+    assert control.brief_line(pulse_store, second, deck, None, now=3100.0)
+    assert pulse_store.item(deck)["status"] == "open"
+    assert pulse_store.followup(deck)["next_check_at"] == 4600.0
+
+
+def test_an_item_put_off_then_done_elsewhere_shows_done(tmp_path):
+    pulse_store = fresh(tmp_path)
+    deck = _asked(pulse_store, "Send the deck")
+    brief = card(pulse_store, subject="", kind="brief",
+                 look=pulse.brief.look(f"One thing.\nStill open:\n- Send the deck #{deck}", 0, [deck]))
+    assert control.brief_line(pulse_store, brief, deck, "rest", now=2000.0)
+    pulse_store.close_item(deck, status="done", closed_by="chat")
+    [entry] = [entry for entry in control.feed(pulse_store, looks=True)["cards"] if entry["id"] == brief]
+    assert entry["look"]["facts"]["line_marks"] == {str(deck): {"what": "done", "by": "pulse"}}
+
+
+def test_the_brief_keeps_its_headings_in_english_whatever_its_language():
+    # Greptile on #1459: a brief written in Chinese still heads its lines "Today:".
+    assert "write both headings in English" in pulse.brief.NOTE
+    reply = "今天很轻松。\nToday:\n- 下午三点看牙医 #12\nStill open:\n- 把幻灯片发给 Dan #31"
+    facts = pulse.brief.look(reply, held=0, items=[12, 31])["facts"]
+    assert facts["today"] == ["下午三点看牙医"] and facts["today_items"] == [12]
+    assert facts["open"] == ["把幻灯片发给 Dan"] and facts["open_items"] == [31]

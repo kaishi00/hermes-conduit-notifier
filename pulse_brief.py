@@ -17,7 +17,7 @@ import re
 import secrets
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Collection, Optional
 
 from . import pulse_candidates as candidates
 from . import pulse_learning as learning
@@ -38,6 +38,11 @@ LINE_LIMIT = 400
 # The push shows the reply's first line; NOTE asks for one under this.
 SUMMARY_LIMIT = 200
 PENDING = "brief_cards"
+# The remembered items the brief's context listed, by the brief's attempt item
+# id ({"item_id", "ids"}): a line ending with one's "#12" can be marked done
+# or put off from the brief (look's today_items and open_items). Kept until
+# the next brief, as its look is made once its reply is in.
+ITEMS = "brief_items"
 
 HELD_TITLE = "## Held for this morning"
 # Said when nothing is held, open or logged, naming only what was read: the
@@ -65,14 +70,16 @@ _NOTE = ("This turn was started by Pulse, the part of Hermes that speaks up on i
          "short lines starting with \"- \", at most 8 of what still needs them besides the held news, the most "
          "pressing first: what's due or on the calendar today under a line that says only \"Today:\", then open "
          "promises Hermes made, things the user said they'd do and anything the phone logged that needs them under "
-         "a line that says only \"Still open:\" (leave out a heading with nothing under it). Leave out anything the \"Later on the "
+         "a line that says only \"Still open:\" (leave out a heading with nothing under it; write both headings in English, as here, whatever language the rest is in: the app reads them and shows its own). Leave out anything the \"Later on the "
          "same subject\" lines, the reminders or what the phone logged show done or moved past, and anything not "
          "worth their morning. News under \"Held for this morning\" is already shown as its own card under your "
          "reply: give it a few words at most. What's under \"Related to today's events\" is what Pulse remembers that "
          "shares a name or a word with one of today's events: where it helps with that event, say it with the event "
          "in a few words (\"lunch with Dan at 1: he started the new job on Monday\"), and leave out the rest. "
-         "Write each line in your own words for the user: never copy an item's \"#481\" number or its \"[interest]\" kind. "
-         "When nothing is outstanding, say so in the one sentence and stop. " + ledger.UNSET_RULE
+         "Write each line in your own words for the user, never copying an item's \"[interest]\" kind. When a line under a heading is "
+         "about one thing under \"What Pulse remembers\", end it with that thing's number after \"#\", like #12, so the "
+         "user can mark it done from the brief; never put a number in the first sentence or on any other line. "
+         "When nothing is outstanding, say so in the one sentence and stop. " + ledger.UNSET_RULE + " " + ledger.LANGUAGE_RULE
          + " Never say something hasn't happened or started because nothing here shows it: this message doesn't hold everything the chats said. "
          "Only pass on what the message says")
 # While Pulse looks things up first, pulse_tools.look_note follows LOOK_NOTE.
@@ -94,7 +101,7 @@ def line(card: dict) -> str:
 
 
 def context(home: Path, pulse_store: store.PulseStore, cards: list[dict], *, home_chat_id: str, now: float,
-            zone: Any) -> str:
+            zone: Any, listed_out: Optional[list[int]] = None) -> str:
     """What the brief reads, every section that has something in it: the
     time, the phone's calendar and reminders, what Pulse memory keeps open
     and what happened since on the same subject, what the phone's
@@ -102,7 +109,8 @@ def context(home: Path, pulse_store: store.PulseStore, cards: list[dict], *, hom
     report, 4 to 24 hours ago), what Pulse remembers that relates to
     today's events, and what was held for it. In that order, so a long
     brief cut at the end (text_for) loses the held news first: it shows as
-    its own cards anyway."""
+    its own cards anyway. ``listed_out`` gets the ids of the remembered
+    items it lists, which the brief's lines may name (ITEMS)."""
     # A week-old ask held from before it named what it's about says it here too.
     held = (HELD_TITLE + "\n" + "\n".join(line({**card, "news": learning.shown_news(pulse_store, card)})
                                            for card in cards) if cards else "")
@@ -119,6 +127,8 @@ def context(home: Path, pulse_store: store.PulseStore, cards: list[dict], *, hom
         listed, shown = report.remembered_lines(
             report.remembered_items(pulse_store, now, left_out, skip_kinds=report.UNDONE_KINDS)[0], zone)
         later = report.later_lines(home, shown, home_chat_id=home_chat_id, zone=zone) if shown else ""
+        if listed_out is not None:
+            listed_out.extend(item["id"] for item in shown)
         related = places.today_related(pulse_store, home, zone, now, leave_out=left_out)
 
     def on_phone_cards(what: str, entries: list[dict]) -> set[int]:
@@ -177,11 +187,13 @@ def text_for(context_text: str, note: str = "") -> Callable[[str], str]:
     return text
 
 
-def summary_line(reply: str) -> str:
+def summary_line(reply: str, items: Collection[int] = ()) -> str:
     """The brief's first line, for its push (cut to ``SUMMARY_LIMIT`` if the
-    reply ran on, and without the context's markers): the rest is for its
+    reply ran on, and without the context's markers or a closing "#12" that
+    names one of ``items``, the ones the brief listed): the rest is for its
     card."""
-    return _clip(_shown(next((text for text in reply.splitlines() if text.strip()), "")), SUMMARY_LIMIT)
+    first = next((text for text in reply.splitlines() if text.strip()), "")
+    return _clip(_shown(_line_item(first, items)[0]), SUMMARY_LIMIT)
 
 
 # The headings NOTE asks for, each with the key its lines go under in the
@@ -206,31 +218,70 @@ def _shown(text: str) -> str:
 
 
 MAX_LINES = 8
+# A line's closing "#12" naming the remembered item it's about (NOTE), in
+# brackets or not, before a last full stop or not.
+_LINE_REF = re.compile(r"[\s(\[]*#(\d+)[)\]]?\s*([.!]?)\s*$")
 
 
-def look(reply: str, held: int) -> dict:
+def _line_item(text: str, items: Collection[int]) -> tuple[str, Optional[int]]:
+    """A brief line without its closing "#12", and that item's id, when it
+    is one the brief listed (``items``); else the line as it is."""
+    text = text.replace("**", "")
+    found = _LINE_REF.search(text)
+    if not found or int(found.group(1)) not in items:
+        return text, None
+    return text[:found.start()].rstrip() + found.group(2), int(found.group(1))
+
+
+def plain(reply: str, items: Collection[int]) -> str:
+    """The brief's reply with each line's closing "#12" taken off where it
+    names a listed item: the card's words, which an app that doesn't lay the
+    brief out shows as they are."""
+    lines, first = [], True
+    for text in (reply or "").splitlines():
+        item = _ITEM.match(text)
+        if item:
+            text = text[:item.start(1)] + _line_item(item.group(1), items)[0]
+        elif first and text.strip():  # the summary sentence, as summary_line
+            unmarked, named = _line_item(text, items)
+            text = unmarked if named is not None else text
+        first = first and not text.strip()
+        lines.append(text)
+    return "\n".join(lines)
+
+
+def look(reply: str, held: int, items: Collection[int] = ()) -> dict:
     """The brief's parts for the app to lay out (pulse_picks.BRIEF): its
     summary sentence, its lines under Today and Still open, and how many of
-    each, the held cards it brought counted too. Old apps show the reply
-    as it is."""
+    each, the held cards it brought counted too; with each line, under
+    today_items and open_items, the remembered item it names (one of
+    ``items``, the ones the brief listed) or None, which the app offers
+    Done and Not now on (pulse_learning.mark_brief_line). Old apps show the
+    reply as it is."""
     groups: dict[str, list[str]] = {"today": [], "open": []}
+    named: dict[str, list[Optional[int]]] = {"today": [], "open": []}
     current = "open"
     for text in (reply or "").splitlines()[1:]:
         item = _ITEM.match(text)
         if item:
             if sum(map(len, groups.values())) < MAX_LINES:
-                shown = _shown(item.group(1))
+                line_text, item_id = _line_item(item.group(1), items)
+                shown = _shown(line_text)
                 if shown:
                     groups[current].append(_clip(shown, LINE_LIMIT))
+                    # One line per item: a second naming it draws plain.
+                    taken = item_id is not None and any(item_id in ids for ids in named.values())
+                    named[current].append(None if taken else item_id)
             continue
         heading = _HEADING.match(text)
         if heading and heading.group(1).strip().lower() in HEADINGS:
             current = HEADINGS[heading.group(1).strip().lower()]
     counts = {key: len(lines) for key, lines in groups.items()}
     counts["held"] = max(0, int(held))
-    summary = summary_line(reply)
+    summary = summary_line(reply, items)
     return {"shape": picks.BRIEF, "line": summary, "detail": "", "actions": [],
-            "facts": {"summary": summary, "counts": counts, **groups}}
+            "facts": {"summary": summary, "counts": counts, **groups,
+                      "today_items": named["today"], "open_items": named["open"]}}
 
 
 # The brief's slot and attempt a process claimed to send, and when

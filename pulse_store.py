@@ -407,6 +407,18 @@ CREATE TABLE IF NOT EXISTS card_done (
     done_by TEXT NOT NULL DEFAULT 'user',
     prior_json TEXT NOT NULL DEFAULT '{}'
 );
+-- A morning brief's line marked from the Pulse screen (pulse_learning.
+-- mark_brief_line): "done" closed the remembered item it names, keeping what
+-- the item and its checks were (prior_json) for Undo; "rest" (Not now) keeps
+-- the item out of the brief and the report for a while (resting_items).
+CREATE TABLE IF NOT EXISTS brief_lines (
+    card_id INTEGER NOT NULL,
+    item_id INTEGER NOT NULL,
+    what TEXT NOT NULL,
+    at REAL NOT NULL,
+    prior_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (card_id, item_id)
+);
 -- Do it on a card (pulse_followup.check_acts): once the chat has answered,
 -- Pulse reads it and marks the card done if it got done.
 CREATE TABLE IF NOT EXISTS card_acts (
@@ -2188,6 +2200,96 @@ class PulseStore:
             conn.execute("COMMIT")
         return True
 
+    def mark_brief_line(self, card_id: int, item_id: int, what: str, *, closed_by: str, now: float) -> bool:
+        """Marks a brief's line about ``item_id``, in one transaction:
+        "done" closes the item as done by ``closed_by`` (an open, reminded
+        or expired one, not a fact about a yearly date) and stops its checks,
+        keeping what they were for Undo, as mark_done does for a card;
+        "rest" puts it off (resting_items). False when the line was marked
+        already."""
+        with _lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT 1 FROM brief_lines WHERE card_id=? AND item_id=?",
+                            (card_id, item_id)).fetchone():
+                conn.execute("ROLLBACK")
+                return False
+            prior = _prior(conn, item_id) if what == "done" else {}
+            if what == "done":
+                # Only the mark that closed the item puts it back on Undo
+                # ("closed"): one on another brief naming it closed nothing.
+                prior["closed"] = conn.execute(
+                    "UPDATE items SET status='done', closed_by=?, closed_at=? WHERE id=? "
+                    "AND status IN ('open', 'reminded', 'expired') AND superseded_at IS NULL "
+                    "AND NOT (kind='fact' AND every_year!='')", (closed_by, now, item_id)).rowcount > 0
+                if prior["closed"]:
+                    conn.execute("UPDATE followups SET next_check_at=NULL, decision='closed', updated_at=? "
+                                 "WHERE item_id=? AND next_check_at IS NOT NULL", (now, item_id))
+            conn.execute("INSERT INTO brief_lines(card_id, item_id, what, at, prior_json) VALUES(?,?,?,?,?)",
+                         (card_id, item_id, what, now, json.dumps(prior)))
+            conn.execute("COMMIT")
+        return True
+
+    def unmark_brief_line(self, card_id: int, item_id: int, *, closed_by: str, now: float) -> bool:
+        """Undo on a brief's line: takes its mark off, and for the "done"
+        that closed the item puts it back as it was while ``closed_by``
+        still holds it closed, and its checks where the mark stopped them;
+        while another brief's line about it is still marked done, the item
+        stays closed and that mark takes over the Undo. False with no mark."""
+        with _lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT what, prior_json FROM brief_lines WHERE card_id=? AND item_id=?",
+                               (card_id, item_id)).fetchone()
+            if row is None:
+                conn.execute("ROLLBACK")
+                return False
+            conn.execute("DELETE FROM brief_lines WHERE card_id=? AND item_id=?", (card_id, item_id))
+            try:
+                prior = json.loads(row["prior_json"])
+            except ValueError:
+                prior = {}
+            prior = prior if isinstance(prior, dict) else {}
+            other = conn.execute("SELECT card_id FROM brief_lines WHERE item_id=? AND what='done' ORDER BY at, card_id",
+                                 (item_id,)).fetchone() if row["what"] == "done" and prior.get("closed") else None
+            if other is not None:
+                conn.execute("UPDATE brief_lines SET prior_json=? WHERE card_id=? AND item_id=?",
+                             (json.dumps(prior), other["card_id"], item_id))
+                prior = {}
+            if row["what"] == "done" and prior.get("closed") and isinstance(prior.get("status"), str):
+                conn.execute("UPDATE items SET status=?, closed_by=?, closed_at=? WHERE id=? AND closed_by=?",
+                             (prior["status"], str(prior.get("closed_by") or ""), prior.get("closed_at"),
+                              item_id, closed_by))
+            if (row["what"] == "done" and prior.get("closed") and isinstance(prior.get("decision"), str)
+                    and prior["decision"] != "closed"):
+                due = prior.get("next_check_at")
+                conn.execute("UPDATE followups SET decision=?, next_check_at=?, updated_at=? "
+                             "WHERE item_id=? AND decision='closed'",
+                             (prior["decision"], max(float(due), now) if isinstance(due, (int, float)) else None,
+                              now, item_id))
+            conn.execute("COMMIT")
+        return True
+
+    def brief_line_marks(self, card_ids: Sequence[int]) -> dict[int, dict[int, dict]]:
+        """Each of these briefs' marked lines: {card id: {item id: {"what", "at"}}}."""
+        if not card_ids:
+            return {}
+        marks: dict[int, dict[int, dict]] = {}
+        with self._connect() as conn:
+            rows = conn.execute("SELECT card_id, item_id, what, at FROM brief_lines "
+                                f"WHERE card_id IN ({','.join('?' * len(card_ids))})", tuple(card_ids)).fetchall()
+        for row in rows:
+            marks.setdefault(int(row["card_id"]), {})[int(row["item_id"])] = {"what": row["what"],
+                                                                              "at": float(row["at"])}
+        return marks
+
+    def item_statuses(self, item_ids: Sequence[int]) -> dict[int, str]:
+        """Each of these items' status ("open", "done", ...), for the ones there."""
+        if not item_ids:
+            return {}
+        with self._connect() as conn:
+            rows = conn.execute(f"SELECT id, status FROM items WHERE id IN ({','.join('?' * len(item_ids))})",
+                                tuple(item_ids)).fetchall()
+        return {int(row["id"]): str(row["status"]) for row in rows}
+
     def done_marks(self, ids: list[int]) -> dict[int, dict]:
         """Each of these cards' done mark ({done_at, done_by}), for the ones
         marked."""
@@ -2376,12 +2478,16 @@ class PulseStore:
         """Remembered items a card of was swiped away and still rests: while
         the card is away until a time (it comes back as new at that time,
         or, its chat read first, a little after: return_card, end_rest), or
-        for ``rest_s`` after a Not now with no time; and when it was swiped
+        for ``rest_s`` after a Not now with no time, a brief's line put off
+        with Not now included (mark_brief_line); and when it was swiped
         away (the latest)."""
         with self._connect() as conn:
-            rows = conn.execute("SELECT item_id, MAX(dismissed_at) AS at FROM cards WHERE item_id IS NOT NULL "
+            rows = conn.execute("SELECT item_id, MAX(at) AS at FROM ("
+                                "SELECT item_id, dismissed_at AS at FROM cards WHERE item_id IS NOT NULL "
                                 "AND dismissed_at IS NOT NULL AND ((rest_until IS NULL AND dismissed_at >= ?) "
-                                "OR rest_until IS NOT NULL) GROUP BY item_id", (now - rest_s,)).fetchall()
+                                "OR rest_until IS NOT NULL) "
+                                "UNION ALL SELECT item_id, at FROM brief_lines WHERE what='rest' AND at >= ?"
+                                ") GROUP BY item_id", (now - rest_s, now - rest_s)).fetchall()
         return {int(row["item_id"]): float(row["at"]) for row in rows}
 
     def turn_cards(self, kind: Optional[str] = None) -> list[dict]:
@@ -2399,6 +2505,7 @@ class PulseStore:
             dropped = conn.execute(f"DELETE FROM cards WHERE id IN ({marks})", tuple(ids)).rowcount
             conn.execute(f"DELETE FROM card_done WHERE card_id IN ({marks})", tuple(ids))
             conn.execute(f"DELETE FROM card_acts WHERE card_id IN ({marks})", tuple(ids))
+            conn.execute(f"DELETE FROM brief_lines WHERE card_id IN ({marks})", tuple(ids))
             return dropped
 
     def prune_cards(self, keep: int, held_before: float = 0.0) -> int:
@@ -2413,6 +2520,7 @@ class PulseStore:
                 (held_before, keep)).rowcount
             conn.execute("DELETE FROM card_done WHERE card_id NOT IN (SELECT id FROM cards)")
             conn.execute("DELETE FROM card_acts WHERE card_id NOT IN (SELECT id FROM cards)")
+            conn.execute("DELETE FROM brief_lines WHERE card_id NOT IN (SELECT id FROM cards)")
             return dropped
 
     def rate_card(self, card: dict, *, rating: str, reason: str, now: float) -> bool:

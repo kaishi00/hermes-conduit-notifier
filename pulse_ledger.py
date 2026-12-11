@@ -60,6 +60,12 @@ UNSET_ERROR = re.compile(r"CONNECTION_REQUIRED|Hosted connectors are not set up|
 UNSET_RULE = ("An app, connector or account the user hasn't connected or set up (a calendar, reminders, mail or any "
               "other) is their choice: never bring it up or suggest setting it up, and never say something may be "
               "missing or incomplete because of it.")
+# Every Pulse prompt whose words the user reads says what language to write in,
+# as predict.py does: the user's own, never English by default (notifier issue
+# 1455: a Chinese user's cards came out in English a few times a week). Names
+# stay as written, so the user can match them against what they see.
+LANGUAGE_RULE = ("Write in the language the user writes in. Keep names (people, places, products, repositories), "
+                 "paths, commands and numbers exactly as they are.")
 # Failures the environment made, not the work: rootless Podman inside a sandbox
 # that denies a multi-ID user namespace stops before it reaches what it was
 # for, and says so in words of its own. Nothing came of the call and nothing

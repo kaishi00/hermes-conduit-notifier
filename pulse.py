@@ -457,7 +457,7 @@ def push_copy(session_id: str, turn_id: Any, response: Any) -> dict[str, Any]:
     else:
         label, title = PUSH_TITLES.get(kind, ("response.ready", "Pulse"))
         copy = {"title_label": label, "title": title,
-                "body": brief.summary_line(response) if kind == BRIEF else response}
+                "body": brief.summary_line(response, _pushed_brief_items(attempt)) if kind == BRIEF else response}
     if attempt:
         return {**copy, **_push_how(attempt, copy["body"], picks or [])}
     if is_pulse_turn(session_id, turn_id):  # what it is can't be read, so its words stay home
@@ -923,18 +923,42 @@ def _turn_cards(pulse_store: store.PulseStore, home: Path, changed: list[dict], 
                 # Nothing brought up: no card, and no looking it up again.
                 _mark_turn_card(pulse_store, attempt)
                 continue
+            items = _brief_items(pulse_store, row) if row["kind"] == BRIEF else []
             card = turn is not None and learning.add_turn_card(
                 pulse_store, kind=row["kind"], chat_id=row["session_key"], chat_title=title, turn=turn,
                 level_name="push" if row["kind"] == BRIEF else "screen", why=TURN_WHY[row["kind"]], now=now,
                 brief=str(row["item_id"] or "") if row["kind"] == BRIEF else "", looked=looked,
-                look=_brief_look(pulse_store, row, turn, now) if row["kind"] == BRIEF else None)
+                look=_brief_look(pulse_store, row, turn, now, items) if row["kind"] == BRIEF else None,
+                text=brief.plain(turn.reply or "", items) if row["kind"] == BRIEF else None)
             if card:
                 _mark_turn_card(pulse_store, attempt)
         except (hermes.HermesUnreadable, sqlite3.Error):
             logger.debug("conduit_push: Pulse: no card for %s yet", row["tag"], exc_info=True)
 
 
-def _brief_look(pulse_store: store.PulseStore, row: dict, turn: Any, now: float) -> Optional[dict]:
+def _brief_items(pulse_store: store.PulseStore, row: dict) -> list[int]:
+    """The remembered items this brief's context listed (brief.ITEMS), which
+    its lines may name; none for an older brief."""
+    listed = pulse_store.get(brief.ITEMS)
+    if not isinstance(listed, dict) or listed.get("item_id") != str(row["item_id"] or ""):
+        return []
+    return [value for value in listed.get("ids") or [] if isinstance(value, int) and not isinstance(value, bool)]
+
+
+def _pushed_brief_items(attempt: Optional[dict]) -> list[int]:
+    """The remembered items a brief being pushed listed, so its summary loses
+    a "#12" naming one; none when its store can't be read."""
+    if not attempt:
+        return []
+    try:
+        return _brief_items(open_store(), attempt)
+    except Exception:  # noqa: BLE001 — never breaks the hook
+        logger.debug("conduit_push: Pulse couldn't read the brief's items", exc_info=True)
+        return []
+
+
+def _brief_look(pulse_store: store.PulseStore, row: dict, turn: Any, now: float,
+                items: Sequence[int]) -> Optional[dict]:
     """A brief's parts for its card, the held cards it brought counted
     (those still pending when it isn't settled yet)."""
     item_id = str(row["item_id"] or "")
@@ -943,7 +967,7 @@ def _brief_look(pulse_store: store.PulseStore, row: dict, turn: Any, now: float)
     if not held and isinstance(pending, dict) and pending.get("item_id") == item_id:
         held = len(pending.get("ids") or [])
     try:
-        look = brief.look(turn.reply or "", held)
+        look = brief.look(turn.reply or "", held, items)
         pulse_picks.count(pulse_store, now, ["shape:brief"] + (["brief:no_lines"] if not any(
             look["facts"]["counts"][key] for key in ("today", "open")) else []))
         return look
@@ -1345,8 +1369,11 @@ def _maybe_brief(pulse_store: store.PulseStore, home: Path, now: float) -> bool:
     if not pulse_store.swap(brief.CLAIM, held, [slot, attempt, now]):
         return False
     cards = pulse_store.held_cards(brief.MAX_CARDS)
-    context = brief.context(home, pulse_store, cards, home_chat_id=chat.chat_id, now=now, zone=zone)
+    listed: list[int] = []
+    context = brief.context(home, pulse_store, cards, home_chat_id=chat.chat_id, now=now, zone=zone,
+                            listed_out=listed)
     pulse_store.set(brief.PENDING, {"item_id": item_id, "ids": [card["id"] for card in cards]})
+    pulse_store.set(brief.ITEMS, {"item_id": item_id, "ids": listed})
     delivery.submit(pulse_store, _sender(pulse_store), kind=BRIEF,
                     chat_id=chat.chat_id, text=brief.text_for(context, report.note(pulse_store)), item_id=item_id,
                     attempt=attempt)
