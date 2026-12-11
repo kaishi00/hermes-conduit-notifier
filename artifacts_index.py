@@ -34,6 +34,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 from pathlib import Path
 from typing import Any, Callable, Iterable, List, Optional
 from urllib.parse import urlparse
@@ -397,7 +398,7 @@ def _file_size(path: str) -> Optional[int]:
         info = os.stat(os.path.expanduser(path))
     except (OSError, ValueError):
         return None
-    return info.st_size if not os.path.isdir(os.path.expanduser(path)) else None
+    return info.st_size if stat.S_ISREG(info.st_mode) else None
 
 
 def _matches(item: dict, kinds: Optional[tuple], query: str) -> bool:

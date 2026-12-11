@@ -813,10 +813,16 @@ def _withdrawn(request_id: str, relay_won: bool, writes: _UserWrites, before: An
                                 notice=SUPERSEDED_QUEUED_NOTICE if wrote == "queued" else SUPERSEDED_NOTICE)
 
 
+def _clarify_gateway_module() -> Any:
+    """Hermes' loaded clarify-gateway module without importing it (approval.clarify_gateway
+    on Hermes 1.0+, tools.clarify_gateway on older releases)."""
+    return sys.modules.get("approval.clarify_gateway") or sys.modules.get("tools.clarify_gateway")
+
+
 def _gateway_prompt_ids() -> frozenset[str]:
     """The questions Hermes' messaging gateway holds open right now."""
     try:
-        entries = getattr(sys.modules.get("tools.clarify_gateway"), "_entries", None)
+        entries = getattr(_clarify_gateway_module(), "_entries", None)
         return frozenset(dict(entries)) if isinstance(entries, dict) else frozenset()
     except Exception:  # noqa: BLE001
         return frozenset()
@@ -841,7 +847,7 @@ def _close_hermes_prompt(app_session: Any, before: Any, batch: list[dict[str, An
                     if record is app_session:
                         cancel(sid, reason, method="clarify")
                         break
-        gateway = sys.modules.get("tools.clarify_gateway")
+        gateway = _clarify_gateway_module()
         resolve = getattr(gateway, "resolve_gateway_clarify", None)
         get_pending = getattr(gateway, "get_pending", None)
         if callable(resolve) and callable(get_pending):
@@ -901,7 +907,10 @@ def _poll_delay(unanswered_polls: int) -> float:
 def _clarify_poll_budget() -> float:
     """Match the gateway's configured clarify timeout, capped for safety."""
     try:
-        from tools.clarify_gateway import get_clarify_timeout
+        try:
+            from approval.clarify_gateway import get_clarify_timeout
+        except ImportError:
+            from tools.clarify_gateway import get_clarify_timeout
 
         timeout = float(get_clarify_timeout())
     except Exception:
