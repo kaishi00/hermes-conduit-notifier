@@ -449,6 +449,21 @@ test('a start APNs refuses is forgotten, and a gone token is dropped', async () 
   assert.equal(sent.length, 2);
 });
 
+test('a start the phone never registered within its expiry is asked for again', async () => {
+  const { activities, sent, advance } = harness({ startTokens: { 'install-1': { token: START_TOKEN } } });
+  const start = { startedAgoS: 0 };
+  activities.report('install-1', 'session-1', { phase: 'thinking', tools: 0 }, undefined, { start, gatewayId: 'gw-1' });
+  advance(4 * 60 * 1000);
+  assert.equal(activities.report('install-1', 'session-1', { phase: 'tool', tool: 'web', tools: 1 }, undefined, { gatewayId: 'gw-1' }), true,
+    'within the push\'s expiry the card may still register');
+  advance(2 * 60 * 1000);
+  assert.equal(activities.report('install-1', 'session-1', { phase: 'tool', tool: 'web', tools: 1 }, undefined, { gatewayId: 'gw-1' }), false,
+    'past it the plugin hears nobody watches, so it asks again');
+  assert.equal(activities.report('install-1', 'session-1', { phase: 'thinking', tools: 1 }, undefined, { start, gatewayId: 'gw-1' }), true);
+  await settle();
+  assert.deepEqual(sent.map((s) => s.push.payload.aps.event), ['start', 'start']);
+});
+
 test('started cards the phone never registered are swept with the installation and after eight hours', () => {
   const { activities, advance } = harness({ startTokens: { 'install-1': { token: START_TOKEN }, 'install-2': { token: START_TOKEN } } });
   activities.report('install-1', 'session-1', { phase: 'thinking', tools: 0 }, undefined, { start: { startedAgoS: 0 } });
