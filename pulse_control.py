@@ -561,7 +561,10 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
     ``looks``: the app draws each card from its pick (pulse_picks): every
     card gets "look" (shape, facts, actions, line and detail; "plain" for
     one from before picks), "card_ref" (its permanent "pc_<id>") and
-    "subject"; an app that doesn't ask gets the cards as before."""
+    "subject"; an app that doesn't ask gets the cards as before. A morning
+    brief's look whose lines name remembered items (facts' today_items and
+    open_items) has facts' "line_marks": each named item's state by its id
+    (pulse_learning.brief_line_states), for its lines' Done and Not now."""
     # Pulse off: no chat stands behind the screen, whatever is titled Pulse.
     on = home is not None and pulse_store.get("enabled")
     chat = pulse.home_chat(pulse_store, Path(home))[0] if on else None
@@ -579,6 +582,7 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
     elsewhere = _do_it_elsewhere(home, cards, chat, workers, now)
     # Where Do it last got a card of the same kind done: the app offers it first.
     likes = _do_it_likes(pulse_store, home, cards, chat, workers, now)
+    line_states = pulse_learning.brief_line_states(pulse_store, cards) if looks else {}
     entries = []
     for card in cards:
         entry = pulse_learning.card_entry(card, marks.get(card["id"]), acts.get(card["id"]))
@@ -599,6 +603,8 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
             event_id = pulse_picks.calendar_event_id(card.get("subject"))
             if event_id:
                 shown = pulse_picks.calendar_look(shown, events.get(event_id))
+            if card["id"] in line_states and isinstance(shown.get("facts"), dict):
+                shown = {**shown, "facts": {**shown["facts"], "line_marks": line_states[card["id"]]}}
             entry.update(look=shown, card_ref=pulse_picks.card_id_text(card["id"]),
                          subject=card.get("subject") or "", updated_at=card.get("updated_at"))
         entries.append(entry)
@@ -714,6 +720,14 @@ def dismiss(pulse_store: Any, card_id: Any, dismissed: Any = True, now: Optional
         zone = pulse.report_zone(pulse_store, Path(home) if home else Path("."), now)
         rest_until = pulse_followup.rest_time(until, now, zone, pulse_store)
     return _learning(lambda: pulse_learning.dismiss(pulse_store, card_id, dismissed, now=now, rest_until=rest_until))
+
+
+def brief_line(pulse_store: Any, card_id: Any, item_id: Any, mark: Any, now: Optional[float] = None) -> bool:
+    """Done ("done") or Not now ("rest") on a morning brief's line about a
+    remembered item, or Undo (None); whether it changed
+    (pulse_learning.mark_brief_line)."""
+    return _learning(lambda: pulse_learning.mark_brief_line(pulse_store, card_id, item_id, mark,
+                                                            now=time.time() if now is None else now))
 
 
 def acted(pulse_store: Any, card_id: Any, now: Optional[float] = None, chat: Any = None,

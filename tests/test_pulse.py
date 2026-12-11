@@ -4465,7 +4465,21 @@ def test_an_app_the_user_never_connected_is_left_out(recording):
             sys.modules["conduit_push.pulse_followup"], stale)
     followups = sys.modules["conduit_push.pulse_followup"]
     for checks in (followups.INSTRUCTIONS, followups.COMMITMENT_INSTRUCTIONS, followups.WATCH_INSTRUCTIONS):
-        assert checks.endswith(ledger.UNSET_RULE)  # a check's news can be a card with no turn after it
+        assert ledger.UNSET_RULE in checks  # a check's news can be a card with no turn after it
+
+
+def test_every_pulse_prompt_the_user_reads_says_to_write_in_their_language():
+    """Notifier issue 1455: a Chinese user's cards came out in English. Each
+    prompt whose words reach the user says to write in the user's language,
+    names, paths, commands and numbers kept as they are."""
+    followups = sys.modules["conduit_push.pulse_followup"]
+    memory = sys.modules["conduit_push.pulse_memory"]
+    for prompt in (candidates.INSTRUCTIONS, report.REPORT_TEXT, sys.modules["conduit_push.pulse_ahead"].INSTRUCTIONS,
+                   sys.modules["conduit_push.pulse_brief"].NOTE, sys.modules["conduit_push.pulse_brief"].LOOK_NOTE,
+                   followups.NOTE, followups.LOOK_NOTE, followups.INSTRUCTIONS, followups.COMMITMENT_INSTRUCTIONS,
+                   followups.WATCH_INSTRUCTIONS, memory.INSTRUCTIONS, memory.INBOX_INSTRUCTIONS):
+        assert ledger.LANGUAGE_RULE in prompt
+    assert "Write in the language the user writes in." in ledger.LANGUAGE_RULE and "paths" in ledger.LANGUAGE_RULE
 
 
 @pytest.mark.parametrize("version, hint", [

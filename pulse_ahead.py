@@ -112,7 +112,7 @@ Return a JSON object {{"dates": [...], "ahead": [...]}}.
 
 What belongs in "ahead" is what needs getting ready for in time: a trip to book or pack for, a party that needs a gift, a deadline that needs starting on. Leave out what happens today or tomorrow (the morning brief covers it), the dates under "Dates that come back every year" and "Deadlines" (they come up in "dates" when it's time), and what the material shows done or covered.
 
-""" + ledger.UNSET_RULE
+""" + ledger.UNSET_RULE + " " + ledger.LANGUAGE_RULE
 
 # Added to INSTRUCTIONS when Pulse may hold a pick for a place (pulse_places).
 MOMENT_RULE = """

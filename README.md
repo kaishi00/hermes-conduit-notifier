@@ -5237,6 +5237,21 @@ for as long as it's open. From plugin 0.120.2:
   come in the brief once. From 0.249.7 its Still open never lists a
   remembered fact or interest, which have nothing to do; they still help
   with today's events.
+- **Done and Not now on the brief's lines** (0.253.0+). A brief line about
+  one remembered item ends with its number ("#12") in the reply, which the
+  brief's look takes off and keeps as `today_items` and `open_items` (the
+  item's id, or null, line by line), only for an item the brief's context
+  listed. `POST /pulse/brief_line` with `{"card", "item", "mark"}` marks a
+  line: `"done"` closes the item and stops its checks, `"rest"` (Not now)
+  keeps it out of the brief and the report for a week unless a chat brings
+  it up again, and `null` is Undo. Neither teaches Pulse anything. The
+  feed's look gives each marked line under `line_marks` (`by: "user"`), and
+  a line whose item got done elsewhere (`by: "pulse"`).
+- **In the user's language** (0.253.0+). Every Pulse prompt whose words the
+  user reads (memory's items, the candidate list, the report, the look
+  ahead, the morning brief, and the follow-up checks and turns) says to
+  write in the language the user writes in, keeping names, paths, commands
+  and numbers as they are, as Predictive replies already did.
 
 How Pulse knows what a card is about:
 
