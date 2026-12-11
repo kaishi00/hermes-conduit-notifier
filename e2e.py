@@ -49,6 +49,9 @@ _MAPS_ID = re.compile(r"^m_[A-Za-z0-9_-]{16,64}\Z")
 # A room invite's Link and room ids, as events.sanitize_room checks them.
 _ROOM_LINK = re.compile(r"^[A-Za-z0-9_-]{1,48}\Z")
 _ROOM_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
+# A feed report's ids, as events.sanitize_feed checks them.
+_FEED_ID = re.compile(r"^f_[0-9a-f]{12}\Z")
+_REPORT_ID = re.compile(r"^r_[0-9a-f]{16}\Z")
 
 VERSION = 1
 SALT = b"conduit-e2e-v1"
@@ -65,7 +68,8 @@ MAX_CT_CHARS = 2600
 # Fields that carry content. Everything else on an event stays visible to the
 # relay because it routes on it.
 INNER_FIELDS = ("title", "body", "session_id", "profile", "profile_name", "gateway", "stored_session_id", "decision", "call",
-                "locate", "maps", "title_label", "session_title", "headline", "count", "private", "room", "place")
+                "locate", "maps", "title_label", "session_title", "headline", "count", "private", "room", "place",
+                "feed")
 # How much a reply push may interrupt (events.PUSH_LEVELS): routing beside the envelope.
 # The body every push had before a reply's grew (events.BODY_MAX), for one that doesn't fit.
 SHORT_BODY = 500
@@ -282,7 +286,9 @@ def seal_event(
     # first session's, across compressions), or a slot's (events.slot_token:
     # a scheduled job, a conduit_notify key).
     slot = event.get("slot")
+    feed_ids = _feed_ids(event)
     tok = thread_token(keys, f"slot:{slot}" if isinstance(slot, str) and slot
+                       else f"feed:{feed_ids['id']}" if feed_ids
                        else str(event.get("chat") or event.get("session_id") or msg))
     inner = {field: event[field] for field in INNER_FIELDS if event.get(field) not in (None, "")}
 
@@ -341,6 +347,8 @@ def seal_event(
         room_ids = _room_ids(event)
         if room_ids:
             inner["room"] = room_ids
+        if feed_ids:
+            inner["feed"] = feed_ids
         envelope = attempt(inner)
     if envelope is None:
         raise E2EError("the event does not fit an encrypted push")
@@ -409,7 +417,23 @@ def content_free(event: dict[str, Any], keys: Keys | None = None) -> dict[str, A
     if room_ids:
         # A room invite's Link and room, which take the tap to the invite.
         outgoing["room"] = room_ids
+    feed_ids = _feed_ids(event)
+    if feed_ids:
+        # A feed report's feed and report, which take the tap to the report.
+        outgoing["feed"] = feed_ids
     return outgoing
+
+
+def _feed_ids(event: dict[str, Any]) -> dict[str, str] | None:
+    """A feed report's feed and report ids, without the feed's name."""
+    feed = event.get("feed") if event.get("type") == "feed.report" else None
+    if not isinstance(feed, dict):
+        return None
+    feed_id, report_id = feed.get("id"), feed.get("report")
+    if isinstance(feed_id, str) and _FEED_ID.match(feed_id) and isinstance(report_id, str) \
+            and _REPORT_ID.match(report_id):
+        return {"id": feed_id, "report": report_id}
+    return None
 
 
 # The pushes whose room id a turn's tap opens: events.ROOM_KINDS, kept here
@@ -437,15 +461,15 @@ def _room_ids(event: dict[str, Any]) -> dict[str, str] | None:
 def _copy_routing(event: dict[str, Any], outgoing: dict[str, Any]) -> None:
     """The fields the relay routes on, which stay outside the envelope: the
     plugin's version and capabilities, for phone.changes how to wake the
-    phone (``mode``: alert or background), and for a reply how much its push
-    may interrupt (``level``), and for a call that must not ring the Watch
+    phone (``mode``: alert or background), and for a reply or a feed report
+    how much its push may interrupt (``level``), and for a call that must not ring the Watch
     (a test call) ``ring_watch: false``."""
     for field in ("plugin_version", "plugin_capabilities"):
         if field in event:
             outgoing[field] = event[field]
     if event.get("type") == "phone.changes" and event.get("mode") in ("alert", "background"):
         outgoing["mode"] = event["mode"]
-    if event.get("type") == "response.ready" and event.get("level") in _PUSH_LEVELS:
+    if event.get("type") in ("response.ready", "feed.report") and event.get("level") in _PUSH_LEVELS:
         outgoing["level"] = event["level"]
     if event.get("type") == "call.requested" and event.get("ring_watch") is False:
         outgoing["ring_watch"] = False

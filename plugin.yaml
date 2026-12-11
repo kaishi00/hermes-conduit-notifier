@@ -40,6 +40,7 @@ provides_tools:
   - conduit_react
   - conduit_health
   - conduit_inbox
+  - conduit_feeds
   - conduit_location
   - conduit_user_computer
   - conduit_studio

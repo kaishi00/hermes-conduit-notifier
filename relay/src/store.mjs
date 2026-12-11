@@ -22,6 +22,9 @@ const defaultPreferences = Object.freeze({
   // Conduit that shows them turns it on: one from before them would show the
   // push as a reply, since its generic copy has none for an invite.
   room_invite: false,
+  // Reports to the user's Inbox feeds (feed.report), for the feeds set to
+  // notify. Off until a Conduit that shows them turns it on, as room_invite.
+  feed_report: false,
   completion_sound: true,
   // Sound for the notifications that wait on the user (approval.needed,
   // input.needed, call.requested, phone.changes, room.invite). Approvals time out and fail closed, so a silent banner

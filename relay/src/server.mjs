@@ -18,7 +18,7 @@ import { WATCH_TOOLS_CAPABILITY, WatchToolGrants, watchToolRoutes } from './watc
 
 // Self-reported relay version/capabilities, surfaced via GET /v1/meta so the
 // app can show compatibility state (keep the version in sync with package.json).
-const RELAY_CAPABILITIES = ['decisions', 'decision-cards', 'meta', 'e2e-v1', WATCH_TOOLS_CAPABILITY, WATCH_AUDIO_CAPABILITY, 'calls', 'voip-calls', 'watch-calls', 'ring-sessions', 'ring-controls', 'location-push', 'phone-changes', MAPS_TOKENS_CAPABILITY, LIVE_ACTIVITIES_CAPABILITY, LIVE_ACTIVITY_STARTS_CAPABILITY, TOKEN_PROOF_CAPABILITY, 'clarify-skip', 'push-levels', 'room-invites', 'device-gateway-removal'];
+const RELAY_CAPABILITIES = ['decisions', 'decision-cards', 'meta', 'e2e-v1', WATCH_TOOLS_CAPABILITY, WATCH_AUDIO_CAPABILITY, 'calls', 'voip-calls', 'watch-calls', 'ring-sessions', 'ring-controls', 'location-push', 'phone-changes', MAPS_TOKENS_CAPABILITY, LIVE_ACTIVITIES_CAPABILITY, LIVE_ACTIVITY_STARTS_CAPABILITY, TOKEN_PROOF_CAPABILITY, 'clarify-skip', 'push-levels', 'room-invites', 'device-gateway-removal', 'feed-reports'];
 const RELAY_INFO = (() => {
   try {
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -148,6 +148,12 @@ const ROOM_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 // A turn's reply, failure, background task or approval in a group room its
 // host hosts carries the room's id, which opens the room (hermes-conduit#2064).
 const ROOM_REPLY_TYPES = new Set(['response.ready', 'turn.failed', 'background_task.finished', 'approval.needed']);
+// The pushes that say how much they may interrupt (the plugin's events.LEVEL_KINDS).
+const LEVEL_TYPES = new Set(['response.ready', 'feed.report']);
+// A feed report's ids (the plugin's feed_store.FEED_ID and REPORT_ID) and severities.
+const FEED_ID_PATTERN = /^f_[0-9a-f]{12}$/;
+const REPORT_ID_PATTERN = /^r_[0-9a-f]{16}$/;
+const FEED_SEVERITIES = new Set(['info', 'warning', 'critical']);
 // The pushes about a chat's turn, which can say where the chat lives (place).
 const PLACE_TYPES = new Set(['response.ready', 'turn.failed', 'background_task.finished', 'approval.needed', 'input.needed']);
 // A location request is only worth answering right away.
@@ -1233,7 +1239,9 @@ function notificationFor(event, preferences, gateway = undefined) {
   // What threads and replaces this push on the phone: its slot, else its chat.
   // A chat's pushes thread and replace each other by its first session,
   // which a compression's continuation names as `chat` (hermes-conduit#3607).
-  const threadSeed = event.slot ? `slot:${event.slot}` : (event.chat ?? event.sessionId);
+  // A feed's reports thread by the feed.
+  const threadSeed = event.slot ? `slot:${event.slot}`
+    : event.type === 'feed.report' && event.feed ? `feed:${event.feed.id}` : (event.chat ?? event.sessionId);
   // Chat names (#1415) joins the chat's title to the generic one, as
   // Conduit's NotificationCopy.chatNames does, over the generic body: none
   // of Hermes' words, and never the plugin's own title, which may quote a
@@ -1262,7 +1270,8 @@ function notificationFor(event, preferences, gateway = undefined) {
   const attention = waitsOnUser(event.type);
   // A passive push (a quiet conduit_notify update) never makes a sound.
   const sound = event.level !== 'passive'
-    && ((completion && preferences.completion_sound) || (attention && preferences.attention_sound !== false));
+    && ((completion && preferences.completion_sound) || (attention && preferences.attention_sound !== false)
+      || event.type === 'feed.report');
   // `decision` carries structured approval card content so Conduit can render
   // an answerable card from the push payload alone — the one-shot gateway
   // stream event is missed while the app is backgrounded. It has its own
@@ -1300,7 +1309,12 @@ function notificationFor(event, preferences, gateway = undefined) {
   const room = event.type === 'room.invite' && event.room
     ? (preferences.show_previews ? event.room : { link: event.room.link, id: event.room.id })
     : event.room && ROOM_REPLY_TYPES.has(event.type) ? event.room : undefined;
-  const bodyConduit = { ...routing, ...(decision ? { decision } : {}), ...(call ? { call } : {}), ...(room ? { room } : {}) };
+  // A feed report's feed name and severity are content; its ids route.
+  const feed = event.type === 'feed.report' && event.feed
+    ? (preferences.show_previews ? event.feed : { id: event.feed.id, report: event.feed.report })
+    : undefined;
+  const bodyConduit = { ...routing, ...(decision ? { decision } : {}), ...(call ? { call } : {}), ...(room ? { room } : {}),
+    ...(feed ? { feed } : {}) };
   const aps = {
     alert: { title, ...(subtitle ? { subtitle } : {}), body },
     ...(sound ? { sound: 'default' } : {}),
@@ -1351,11 +1365,13 @@ function notificationFor(event, preferences, gateway = undefined) {
   // event_id values (the dedupe key now differs per gateway) must not
   // produce the same APNs collapse id. Gateway-LESS callers (direct/test
   // use of the pure builder) keep the exact pre-scoping shapes.
+  // A feed's reports share its thread, but each is a notification of its own.
+  const collapseSeed = event.type === 'feed.report' ? undefined : threadSeed;
   const collapseId = gatewayId
-    ? (threadSeed
-        ? `${collapseKind(event.type)}:${scopeToken(threadSeed)}`
+    ? (collapseSeed
+        ? `${collapseKind(event.type)}:${scopeToken(collapseSeed)}`
         : `${event.type}:${scopeToken(event.eventId)}`)
-    : (threadSeed ? `${collapseKind(event.type)}:${threadSeed}` : event.eventId);
+    : (collapseSeed ? `${collapseKind(event.type)}:${collapseSeed}` : event.eventId);
   const threadId = gatewayId
     ? (threadSeed ? scopeToken(threadSeed) : scopeToken('hermes'))
     : (threadSeed ?? 'hermes');
@@ -1615,7 +1631,8 @@ function encryptedNotificationFor(event, preferences, { gatewayId, dashboardId, 
   const completion = event.type === 'response.ready' || event.type === 'background_task.finished';
   const attention = waitsOnUser(event.type);
   const sound = event.level !== 'passive'
-    && ((completion && preferences.completion_sound) || (attention && preferences.attention_sound !== false));
+    && ((completion && preferences.completion_sound) || (attention && preferences.attention_sound !== false)
+      || event.type === 'feed.report');
   const threadId = scopeToken(event.e2e.tok) ?? event.e2e.tok;
   const routing = {
     type: event.type,
@@ -1641,7 +1658,11 @@ function encryptedNotificationFor(event, preferences, { gatewayId, dashboardId, 
     const { 'mutable-content': _unused, ...plainAps } = aps;
     payload = { aps: plainAps, body: { conduit: routing }, conduit: routing };
   }
-  return { collapseId: `${collapseKind(event.type)}:${threadId}`, payload, threadId };
+  // A feed's reports thread by the feed (the envelope's token), each its own notification.
+  const collapseId = event.type === 'feed.report'
+    ? `${event.type}:${scopeToken(event.eventId) ?? event.eventId}`.slice(0, 64)
+    : `${collapseKind(event.type)}:${threadId}`;
+  return { collapseId, payload, threadId };
 }
 
 // The kind part of a push's collapse id: the pushes that end a turn share one.
@@ -1730,6 +1751,7 @@ function genericCopy(type, name = 'Hermes') {
   if (type === 'call.requested') return { title: `${name} wants to talk`, body: `Tap to talk to ${name}.` };
   if (type === 'phone.changes') return { title: `${name} has a change for you`, body: 'Tap to review it in Conduit.' };
   if (type === 'room.invite') return { title: 'Room invite', body: "Someone you've linked with invited you to a room." };
+  if (type === 'feed.report') return { title: 'New report', body: 'One of your Inbox feeds has a new report.' };
   if (type === 'approval.needed') return { title: 'Approval needed', body: `${name} is waiting for your approval.` };
   if (type === 'input.needed') return { title: 'Input needed', body: `${name} needs your response before it can continue.` };
   if (type === 'turn.failed') return { title: 'Turn failed', body: 'A Hermes turn could not be completed.' };
@@ -1753,7 +1775,7 @@ function shouldDeliver(preferences, type) {
 }
 
 function validateEvent(body) {
-  const types = new Set(['approval.needed', 'input.needed', 'response.ready', 'turn.failed', 'background_task.finished', 'call.requested', 'location.requested', 'phone.changes', 'room.invite', 'plugin.hello']);
+  const types = new Set(['approval.needed', 'input.needed', 'response.ready', 'turn.failed', 'background_task.finished', 'call.requested', 'location.requested', 'phone.changes', 'room.invite', 'feed.report', 'plugin.hello']);
   if (!types.has(body.type)) throw httpError(400, 'invalid_event_type');
   const eventId = String(body.event_id ?? '');
   if (!/^[A-Za-z0-9:_-]{8,128}$/.test(eventId)) throw httpError(400, 'invalid_event_id');
@@ -1762,7 +1784,7 @@ function validateEvent(body) {
   const mode = body.type === 'phone.changes' ? validatePhoneMode(body.mode) : undefined;
   // How much a reply may interrupt (PUSH_LEVELS), readable beside any
   // envelope too.
-  const level = body.type === 'response.ready' ? validatePushLevel(body.level) : undefined;
+  const level = LEVEL_TYPES.has(body.type) ? validatePushLevel(body.level) : undefined;
   // A call the Apple Watch isn't rung for (Settings' test call), readable
   // beside any envelope.
   const ringWatch = body.type === 'call.requested' && body.ring_watch === false ? false : undefined;
@@ -1813,6 +1835,7 @@ function validateEvent(body) {
     maps: body.type === 'location.requested' ? validateMaps(body.maps) : undefined,
     room: body.type === 'room.invite' ? validateRoom(body.room)
       : ROOM_REPLY_TYPES.has(body.type) ? validateReplyRoom(body.room) : undefined,
+    feed: body.type === 'feed.report' ? validateFeed(body.feed) : undefined,
     ...(mode ? { mode } : {}),
     ...(level ? { level } : {}),
     ...(ringWatch === false ? { ringWatch } : {}),
@@ -1845,6 +1868,18 @@ function validateLocate(value) {
 function validateMaps(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   return typeof value.id === 'string' && /^m_[A-Za-z0-9_-]{16,64}$/.test(value.id) ? { id: value.id } : undefined;
+}
+
+// A feed report's feed, mirroring the plugin's events.sanitize_feed: its
+// feed's and report's ids, else none (the notification still shows), and
+// the feed's name and the report's severity when they're good.
+function validateFeed(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  if (typeof value.id !== 'string' || !FEED_ID_PATTERN.test(value.id)) return undefined;
+  if (typeof value.report !== 'string' || !REPORT_ID_PATTERN.test(value.report)) return undefined;
+  const name = cleanText(value.name, 60);
+  const severity = FEED_SEVERITIES.has(value.severity) ? value.severity : undefined;
+  return { id: value.id, report: value.report, ...(name ? { name } : {}), ...(severity ? { severity } : {}) };
 }
 
 // The room an invite is for (Linked Rooms), mirroring the plugin's

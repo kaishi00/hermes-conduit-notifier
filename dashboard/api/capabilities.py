@@ -333,6 +333,10 @@ ROUTE_CAPABILITIES = (
     # version's HTML and each page's data for window.hermes.storage (page_store,
     # page_tool; hermes-conduit: Pages).
     "pages",
+    # /feeds: Inbox feeds, the streams the user's scripts post reports to
+    # through the plugin's feed listener (feed_store, feed_listener,
+    # feed_tool; hermes-conduit: Inbox feeds).
+    "feeds",
     # /workspace/*: the Folder tab's listings, search, recent files and file actions.
     "workspace-files",
     # GET /workspace/resolve: where a file a reply names by its name is, from

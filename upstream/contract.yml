@@ -1134,6 +1134,17 @@ routes:
   - GET /e2e
   - POST /e2e
   - POST /e2e/rotate
+  - GET /feeds
+  - POST /feeds
+  - GET /feeds/listener
+  - PUT /feeds/listener
+  - GET /feeds/reports
+  - POST /feeds/reports/mark
+  - POST /feeds/reports/read-all
+  - GET /feeds/reports/{report_id}
+  - DELETE /feeds/{feed_id}
+  - PATCH /feeds/{feed_id}
+  - POST /feeds/{feed_id}/rotate
   - GET /gemini-live/status
   - POST /gemini-live/token
   - POST /gpt-live/session
