@@ -504,6 +504,14 @@ def _ops_problem(ops: Any) -> str:
                        + ", ".join(EASES) + ")."
             if isinstance(value, str) and len(value) > MAX_TEXT_CHARS:
                 return f"{op['op']}'s {key} is at most {MAX_TEXT_CHARS} characters."
+            kind = _OPS["items"]["properties"].get(key, {}).get("type")
+            if kind == "number" and not (isinstance(value, (int, float)) and not isinstance(value, bool)
+                                         and abs(value) < float("inf")):
+                return f"{op['op']}'s {key} is a number."
+            if kind == "boolean" and not isinstance(value, bool):
+                return f"{op['op']}'s {key} is true or false."
+            if kind == "string" and key != "op" and not (_named(value) if key == "asset" else _short(value)):
+                return f"{op['op']}'s {key} is a short text" + (", a shelf slot." if key == "asset" else ".")
             enum = _OPS["items"]["properties"].get(key, {}).get("enum") if key != "op" else None
             if enum and value not in enum:
                 return f"{op['op']}'s {key} is one of " + ", ".join(enum) + "."
@@ -594,7 +602,7 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
                     and "of" in item for item in args["copies"])):
         return (f"copies is a list of at most {MAX_COPIES} {{file, of}}: file is a copy of of, as sources names "
                 "them; of null unmarks it.")
-    if action == "plan" and "music" in args and args["music"] is not None and not isinstance(args["music"], str):
+    if action == "plan" and "music" in args and args["music"] is not None and not _named(args["music"]):
         return "music is a shelf slot, or null for no music."
     if action == "plan" and "musicIn" in args and not _seconds(args["musicIn"]):
         return "musicIn is a number of seconds, 0 or more."
@@ -605,7 +613,7 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
             return f"{key} is seconds, 0 or more, or null."
     if action == "plan" and args.get("audio") is not None and not (
             isinstance(args["audio"], list) and len(args["audio"]) <= MAX_SOUNDS
-            and all(isinstance(item, dict) and ("gain" not in item or _param(item["gain"]))
+            and all(isinstance(item, dict) and _named(item.get("asset")) and ("gain" not in item or _param(item["gain"]))
                     and all(_seconds(item[key]) for key in ("at", "in", "out", "fadeIn", "fadeOut") if key in item)
                     and all(_named(item[key]) for key in ("id", "asset", "scene") if key in item)
                     and ("version" not in item or item["version"] is None or _whole(item["version"]))

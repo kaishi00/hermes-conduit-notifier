@@ -331,7 +331,12 @@ def test_plan_operations_sounds_and_versions_go_to_the_computer(store, home):
                  {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "layer", "asset": "L", "version": -1}]}]},
                  {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "flip", "id": " "}]}]},
                  {"action": "plan", "audio": [{"asset": "Whoosh", "version": 1.5}]},
-                 {"action": "plan", "audio": [{"asset": " "}]},
+                 {"action": "plan", "audio": [{"asset": " "}]}, {"action": "plan", "audio": [{"at": 1}]},
+                 {"action": "plan", "music": " "},
+                 {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "freeze", "at": "soon"}]}]},
+                 {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "flip", "h": "yes"}]}]},
+                 {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "layer", "asset": 123}]}]},
+                 {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "layer", "asset": " "}]}]},
                  {"action": "plan", "edit": [{"id": "c1", "asset": ""}]},
                  {"action": "plan", "base_version": "v" * 65}):
         result, desktop = run_tool(store, home, args, answer=answer)
