@@ -42,6 +42,7 @@ CALL_WAIT_S = 60.0
 MOVE_WAIT_S = 600.0
 ACTIONS = ("join", "notes", "ack", "status", "publish", "find", "fetch", "plan", "sources", "transcript", "board")
 MAX_BEATS = 200
+MAX_BEAT_REFS = 50
 MAX_SEGMENTS = 20000
 # A whole transcript's words: small enough that reading it back fits in one answer from the computer.
 MAX_TRANSCRIPT_CHARS = 2_000_000
@@ -291,6 +292,10 @@ def _whole(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def _short(value: Any) -> bool:
+    return isinstance(value, str) and len(value) <= MAX_TEXT_CHARS
+
+
 def _seconds(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < float("inf")
 
@@ -334,25 +339,27 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
     if action == "board" and "beats" in args:
         beats = args["beats"]
         if not isinstance(beats, list) or len(beats) > MAX_BEATS or not all(
-                isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip()
-                and isinstance(item.get("title"), str) and item["title"].strip()
-                and all(item.get(key) is None or (isinstance(item[key], str) and len(item[key]) <= MAX_TEXT_CHARS)
-                        for key in ("what", "scene"))
+                isinstance(item, dict) and _short(item.get("id")) and item["id"].strip()
+                and _short(item.get("title")) and item["title"].strip()
+                and all(item.get(key) is None or _short(item[key]) for key in ("what", "scene"))
                 and (item.get("refs") is None
-                     or (isinstance(item["refs"], list) and all(isinstance(ref, str) for ref in item["refs"])))
+                     or (isinstance(item["refs"], list) and len(item["refs"]) <= MAX_BEAT_REFS
+                         and all(_short(ref) for ref in item["refs"])))
                 for item in beats):
             return (f"beats is a list of at most {MAX_BEATS}, each with id and title (text), and optional what, "
-                    "scene (text) and refs (shelf slots).")
+                    f"scene (text) and refs (at most {MAX_BEAT_REFS} shelf slots), each text at most "
+                    f"{MAX_TEXT_CHARS} characters.")
     if action == "transcript" and not text("source"):
         return "transcript needs source (from sources)."
     if action == "transcript" and "segments" in args:
         segments = args["segments"]
         if not isinstance(segments, list) or len(segments) > MAX_SEGMENTS or not all(
                 isinstance(item, dict) and _seconds(item.get("start")) and _seconds(item.get("end"))
+                and item["start"] < item["end"]
                 and isinstance(item.get("text"), str) and len(item["text"]) <= MAX_TEXT_CHARS
                 and (item.get("speaker") is None or isinstance(item["speaker"], str))
                 for item in segments):
-            return (f"segments is a list of at most {MAX_SEGMENTS}, each with start and end (seconds) and text "
+            return (f"segments is a list of at most {MAX_SEGMENTS}, each with start before end (seconds) and text "
                     f"(at most {MAX_TEXT_CHARS} characters).")
         if sum(len(item["text"]) + len(item.get("speaker") or "") for item in segments) > MAX_TRANSCRIPT_CHARS:
             return (f"that transcript is longer than {MAX_TRANSCRIPT_CHARS:,} characters in all; "

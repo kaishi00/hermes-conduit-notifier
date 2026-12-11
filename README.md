@@ -4583,9 +4583,9 @@ stretches the Cut uses and which it leaves out, and whether each has a
 transcript) and `transcript` (0.254+: read a source's transcript, or write
 one with `segments` of `{start, end, text, speaker?}` in the source's
 seconds) and `board` (0.254+: read the Board, or lay it out with `beats` of
-`{id, title, what?, refs?, scene?}`, refs naming shelf slots). The production and every file in it stay on the user's
-computer; a publish's file goes with the call and a fetch's comes back with
-its answer.
+`{id, title, what?, refs?, scene?}`, refs naming shelf slots). The
+production and every file in it stay on the user's computer; a publish's
+file goes with the call and a fetch's comes back with its answer.
 
 When the user sends a bot changes, Conduit says so in the chat the bot last
 used for Studio, as a hidden turn (a steer when a turn is running).
