@@ -30,8 +30,8 @@ EXCERPT_CHARS = 400
 MAX_BODY_SHOWN = 20000
 
 DESCRIPTION = (
-    "Read the user's Conduit Inbox feeds: streams their own scripts and services post reports to, such as "
-    "backup results, Home Assistant alerts, server health checks or a morning brief made outside Hermes. "
+    "Read the reports in the user's Conduit Inbox feeds. A feed is a stream their own scripts and services "
+    "post reports to, such as backup results, Home Assistant alerts, server health checks or a morning brief made outside Hermes. "
     "Each report has a title, a Markdown body, a severity (info, warning, critical) and maybe links. Read-only, "
     "and reading marks nothing read: what the user hasn't opened stays unread in Conduit. Use it when the user "
     "asks about one (\"did last night's backup work?\", \"anything critical today?\"), or opens a chat about a "

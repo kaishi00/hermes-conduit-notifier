@@ -43,6 +43,7 @@ import json
 import logging
 import os
 import re
+import socket
 import socketserver
 import threading
 import time
@@ -363,6 +364,14 @@ class Listener:
             logger.warning("conduit_push: feed report push failed", exc_info=True)
 
 
+def _cut(request: Any) -> None:
+    """Ends a connection that ran past its deadline; its thread's read fails and returns."""
+    try:
+        request.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
 def _error(code: str, message: str = "") -> dict[str, Any]:
     return {"ok": False, "error": code, **({"message": message} if message else {})}
 
@@ -465,9 +474,15 @@ class _Server(http.server.ThreadingHTTPServer):
             raise
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
+        # The whole request, its line and headers too, within REQUEST_TIMEOUT_S:
+        # a sender that dribbles a byte at a time loses its slot then.
+        deadline = threading.Timer(REQUEST_TIMEOUT_S, _cut, (request,))
+        deadline.daemon = True
+        deadline.start()
         try:
             super().process_request_thread(request, client_address)
         finally:
+            deadline.cancel()
             self._slots.release()
 
     def server_bind(self) -> None:

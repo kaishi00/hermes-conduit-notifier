@@ -832,7 +832,7 @@ def test_a_refused_sender_is_answered_before_its_body(listener, tmp_path):
 
 def test_the_listener_takes_only_so_many_connections_at_once(tmp_path, monkeypatch):
     monkeypatch.setattr(listener_module, "MAX_CONNECTIONS", 1)
-    monkeypatch.setattr(listener_module, "REQUEST_TIMEOUT_S", 2)
+    monkeypatch.setattr(listener_module, "REQUEST_TIMEOUT_S", 1)
     homes = Homes(tmp_path)
     port = _free_port()
     listener_module.write_settings(tmp_path, port=port, bind="local", enabled=True)
@@ -846,6 +846,13 @@ def test_the_listener_takes_only_so_many_connections_at_once(tmp_path, monkeypat
         second.sendall(b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n")
         assert second.recv(100) == b"", "closed at once while the slow one holds the only slot"
         second.close()
+        # Its headers never finish, yet the whole-request deadline ends it and frees the slot.
+        assert slow.recv(100) == b""
         slow.close()
+        time.sleep(0.2)
+        third = socket.create_connection(("127.0.0.1", port), timeout=5)
+        third.sendall(b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n")
+        assert third.recv(100).startswith(b"HTTP/1.")
+        third.close()
     finally:
         server.stop()

@@ -218,8 +218,12 @@ def create_feed(body: Any) -> Dict[str, Any]:
     module = _listener_module()
     # The first feed turns the listener on; one the owner turned off stays off
     # (only the owner turns it back on, PUT /feeds/listener).
-    if not module.enabled_chosen(_hermes_root()):
-        module.write_settings(_hermes_root(), enabled=True)
+    try:
+        if not module.enabled_chosen(_hermes_root()):
+            module.write_settings(_hermes_root(), enabled=True)
+    except OSError:
+        # The feed is made either way; the answer's listener says it's off.
+        logger.warning("conduit_push: couldn't turn the feed listener on", exc_info=True)
     _start_listener()
     return {"feed": _shown_feed(feed, _profile_name()), "listener": listener_status()}
 
