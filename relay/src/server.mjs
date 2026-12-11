@@ -8,7 +8,7 @@ import { ApnsClient } from './apns.mjs';
 import { CRASH_REPORTS_CAPABILITY, crashReportRoutes, crashReportsFromEnv } from './crash-reports.mjs';
 import { SWEEP_INTERVAL_MS } from './event-ledger.mjs';
 import { limitsFromEnv } from './limits.mjs';
-import { LIVE_ACTIVITIES_CAPABILITY, LiveActivities, validateRegistration, validateReport, validateToken } from './live-activities.mjs';
+import { LIVE_ACTIVITIES_CAPABILITY, LIVE_ACTIVITY_STARTS_CAPABILITY, LiveActivities, validateRegistration, validateReport, validateStartToken, validateToken } from './live-activities.mjs';
 import { MAPS_TOKEN_ROUTE, MAPS_TOKENS_CAPABILITY, mapsTokensFromEnv } from './maps-tokens.mjs';
 import { RING_CONTROL_ROUTE, RING_CONTROL_WAIT_MAX_MS, RING_ROUTE, RING_SESSION_MAX_CHARS, RING_SESSION_ROUTE, RING_SESSION_WAIT_MAX_MS, Rings, ringBearer, validControl, validSessionStore, validSettle } from './rings.mjs';
 import { normalizeDashboardId, preferenceDefault, RelayStore, sanitizeBatchQuestions } from './store.mjs';
@@ -18,7 +18,7 @@ import { WATCH_TOOLS_CAPABILITY, WatchToolGrants, watchToolRoutes } from './watc
 
 // Self-reported relay version/capabilities, surfaced via GET /v1/meta so the
 // app can show compatibility state (keep the version in sync with package.json).
-const RELAY_CAPABILITIES = ['decisions', 'decision-cards', 'meta', 'e2e-v1', WATCH_TOOLS_CAPABILITY, WATCH_AUDIO_CAPABILITY, 'calls', 'voip-calls', 'watch-calls', 'ring-sessions', 'ring-controls', 'location-push', 'phone-changes', MAPS_TOKENS_CAPABILITY, LIVE_ACTIVITIES_CAPABILITY, TOKEN_PROOF_CAPABILITY, 'clarify-skip', 'push-levels', 'room-invites', 'device-gateway-removal'];
+const RELAY_CAPABILITIES = ['decisions', 'decision-cards', 'meta', 'e2e-v1', WATCH_TOOLS_CAPABILITY, WATCH_AUDIO_CAPABILITY, 'calls', 'voip-calls', 'watch-calls', 'ring-sessions', 'ring-controls', 'location-push', 'phone-changes', MAPS_TOKENS_CAPABILITY, LIVE_ACTIVITIES_CAPABILITY, LIVE_ACTIVITY_STARTS_CAPABILITY, TOKEN_PROOF_CAPABILITY, 'clarify-skip', 'push-levels', 'room-invites', 'device-gateway-removal'];
 const RELAY_INFO = (() => {
   try {
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -295,6 +295,8 @@ function main() {
     maxPerInstallation: config.liveActivityLimits.maxPerInstallation,
     send: (token, push) => apnsSend(token, { ...push, topic: `${config.topic}.push-type.liveactivity` }),
     warn: (message, fields) => console.warn(JSON.stringify({ ...fields, level: 'warn', message })),
+    startTokenFor: (installationId) => store.liveActivityStartToken(installationId),
+    startTokenGone: (installationId, token) => store.clearLiveActivityStartToken(installationId, token),
   });
   setInterval(() => liveActivities.sweep(), 10 * 60_000).unref();
 
@@ -550,6 +552,27 @@ async function route(request, response) {
     return sendJson(response, 200, { registered: true });
   }
 
+  // The phone's push-to-start token (#3605, live-activities.mjs), with which
+  // the relay starts a card for a turn sent from another of the user's
+  // devices; DELETE when the phone stops wanting those.
+  const startTokenMatch = url.pathname.match(/^\/v1\/installations\/([0-9a-f-]+)\/live-activities\/start-token$/i);
+  if (startTokenMatch && (request.method === 'PUT' || request.method === 'DELETE')) {
+    enforceRateLimit(`live-activity-ip:${client}`, 120, 60_000);
+    const installation = authorize(request, startTokenMatch[1], 'device');
+    if (!installation) return sendJson(response, 401, { error: 'unauthorized' });
+    enforceRateLimit(`live-activity-device:${installation.id}`, 60, 60_000);
+    if (request.method === 'DELETE') {
+      store.setLiveActivityStartToken(installation.id, null);
+      response.writeHead(204).end();
+      return;
+    }
+    const registration = validateStartToken(await readJson(request, 4_096));
+    if (!registration) return sendJson(response, 400, { error: 'invalid_live_activity' });
+    enforceRateLimit('live-activity-registration-global', config.budgets.liveActivityRegistrationsPerMinute, 60_000);
+    store.setLiveActivityStartToken(installation.id, registration.token, registration.language);
+    return sendJson(response, 200, { registered: true });
+  }
+
   // The host reports a turn's progress; it goes to the phone only when the
   // phone registered an activity for that chat. `tracked` tells the host
   // whether anyone is watching, so it can stop reporting a turn nobody is.
@@ -557,14 +580,15 @@ async function route(request, response) {
     const gateway = authenticatedGateway(request);
     if (!gateway) return sendJson(response, 401, { error: 'unauthorized' });
     enforceRateLimit(`live-activity-host:${gateway.installationId}`, 120, 60_000);
-    const report = validateReport(await readJson(request, 4_096));
+    const report = validateReport(await readJson(request, 8_192));
     if (!report) return sendJson(response, 400, { error: 'invalid_live_activity_report' });
     if (!store.activeInstallation(gateway.installationId)) return sendJson(response, 200, { tracked: false });
     // Only the gateway that owns the chat's activity reaches it (notifier issue 156).
     const watched = liveActivities.find(gateway.installationId, report.sessionId, gateway.gatewayId);
-    if (watched) enforceRateLimit('live-activity-update-global', config.budgets.liveActivityUpdatesPerMinute, 60_000);
+    // A start is a push too, and counts against the same budget.
+    if (watched || report.start) enforceRateLimit('live-activity-update-global', config.budgets.liveActivityUpdatesPerMinute, 60_000);
     const tracked = liveActivities.report(gateway.installationId, report.sessionId, report.state, report.end,
-      { endedAgoS: report.endedAgoS, gatewayId: gateway.gatewayId });
+      { endedAgoS: report.endedAgoS, gatewayId: gateway.gatewayId, start: report.start });
     return sendJson(response, 200, { tracked });
   }
 
