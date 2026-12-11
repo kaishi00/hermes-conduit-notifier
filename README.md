@@ -4564,7 +4564,7 @@ typed or seen); requests and answers are deleted once the tool reads them.
 too, and its answer `stopped`. Capabilities `pc-control` and, from 0.205,
 `pc-asks`.
 
-## Conduit Studio: video productions on the user's computer (plugin 0.252+; sources, transcripts and the Board 0.254+)
+## Conduit Studio: video productions on the user's computer (plugin 0.252+; sources, transcripts and the Board 0.254+; frames, plan edits and rates 0.256+)
 
 Conduit Studio runs in Conduit for desktop: the user watches agents' scenes
 on its Stage and the assembled film in its Cut, and sends changes pinned to
@@ -4577,10 +4577,18 @@ changed; the answer shows the frames after the change), `status`, `publish`
 (a file on this host onto the production's shelf), `find`, `fetch` (a shelf
 file onto this host, by default under `<profile home>/studio/<production>/`)
 `plan` (read the Cut's plan, or set its scenes as shelf clips in order,
-its music and `musicIn`, where in the song the Cut starts), `sources`
+its music and `musicIn`, where in the song the Cut starts; 0.256+: `edit`
+changes or adds scenes by id with only the fields given, `remove` takes
+them out, `rate` sets the Cut's frames a second, and a scene's `in_s`,
+`out_s` and `xfade_s` are seconds, or `in` and `out` the clip's own
+frames as `{value, rate}`), `frames` (0.256+: pictures of the Cut at
+`at_s` seconds, up to 12, at full size, or a contact sheet of `from_s`
+to `to_s` with `count` frames, up to 48), `sources`
 (0.254+: the production's footage and audio, how long each is, which
 stretches the Cut uses and which it leaves out, and whether each has a
-transcript) and `transcript` (0.254+: read a source's transcript, or write
+transcript; 0.256+: each video's frame rate, `query` and `kind` to narrow
+it, and `copies` of `{file, of}` to mark a file as a copy of another, so
+the list shows the one kept) and `transcript` (0.254+: read a source's transcript, or write
 one with `segments` of `{start, end, text, speaker?}` in the source's
 seconds) and `board` (0.254+: read the Board, or lay it out with `beats` of
 `{id, title, what?, refs?, scene?}`, refs naming up to 12 shelf slots;
