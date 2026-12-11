@@ -20,7 +20,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from . import call_watches, calls, client
+from . import call_watches, calls, client, cron_runs
 
 logger = logging.getLogger("hermes.plugins.conduit_push")
 
@@ -161,7 +161,7 @@ def _handle(args: Any, session_id: Any, is_child: Callable[[Any], bool],
                              "them, call again with fits_rules true. If it doesn't, or you aren't sure, don't call: "
                              "put the news in your reply.")}
     try:
-        calls.tool_watch(session, reason, asked=asked)
+        calls.tool_watch(session, reason, asked=asked, scheduled=cron_runs.job_id(session, task_id) is not None)
     except ValueError as error:
         if str(error) == "calls_off":
             # Off as a whole ("Hermes can call me") or only this kind of call.

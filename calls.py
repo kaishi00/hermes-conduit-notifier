@@ -40,7 +40,7 @@ from typing import Any, Callable
 
 from hermes_constants import get_hermes_home
 
-from . import chat_on_screen, client, location_profiles, reply_sources, session_titles, stamps, turn_surface
+from . import chat_on_screen, client, cron_runs, location_profiles, reply_sources, session_titles, stamps, turn_surface
 # Bound at import, so a test that stands in for client still leaves the exit
 # order on the real one.
 from .client import run_before_exit_drain, stop_running_before_exit_drain
@@ -397,10 +397,12 @@ def settings() -> dict[str, Any]:
     return _store(get_hermes_home()).settings()
 
 
-def tool_watch(session_id: str, reason: str, *, asked: bool) -> dict[str, Any]:
+def tool_watch(session_id: str, reason: str, *, asked: bool, scheduled: bool = False) -> dict[str, Any]:
     """The conduit_call_user tool: call when this turn of ``session_id``
-    ends. The store's answer; raises ValueError like ``add_tool_watch``."""
-    return _store(get_hermes_home()).add_tool_watch(session_id, reason, asked)
+    ends. ``scheduled``: the turn is a scheduled job's run (a call watch's
+    included), whose chat takes no messages. The store's answer; raises
+    ValueError like ``add_tool_watch``."""
+    return _store(get_hermes_home()).add_tool_watch(session_id, reason, asked, scheduled=scheduled)
 
 
 def in_call() -> bool:
@@ -855,6 +857,12 @@ def call_event(watch: dict[str, Any], outcome: str, *, session_id: str, profile:
     call = {"id": watch["id"], "kind": outcome, "title": title, "session_ids": watch["session_ids"]}
     if reason:
         call["reason"] = reason
+    if outcome in ("done", "failed", "stopped") and _scheduled_run(watch):
+        # Hermes keeps a scheduled job's chat read-only (cron_session_read_only):
+        # the call's requests can't run there, so Conduit runs them in a new chat
+        # that knows the run (hermes-conduit issue 4376). A call about an approval
+        # or a question still answers it in the run.
+        call["scheduled"] = True
     if watch.get("origin") == "alert":
         call["origin"] = "alert"
     return push_event(
@@ -869,6 +877,15 @@ def call_event(watch: dict[str, Any], outcome: str, *, session_id: str, profile:
         body=body,
         call=call,
     )
+
+
+def _scheduled_run(watch: dict[str, Any]) -> bool:
+    """Whether a call comes from a scheduled job's run: its watch says so (the
+    call tool and call watches know the run by its task id), or a session id
+    is a run's own (``cron_<job>_<time>``), as a failed run's alert call is."""
+    if watch.get("scheduled") is True:
+        return True
+    return any(cron_runs.job_id(session_id) is not None for session_id in watch.get("session_ids") or [])
 
 
 def call_delivery(answer: Any) -> str:

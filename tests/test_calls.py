@@ -346,6 +346,19 @@ def test_failed_and_stopped_jobs_say_so(home, fake):
     assert event["call"]["kind"] == "stopped"
 
 
+def test_a_scheduled_runs_call_says_so_unless_it_waits_on_the_user(home, fake):
+    # A scheduled run's chat takes no messages, so the call says it came from one
+    # and Conduit runs its requests elsewhere (issue 4376); an approval or a
+    # question is still answered in the run.
+    told = {"id": "0123456789abcdef", "title": "", "session_ids": ["local-1"], "scheduled": True}
+    assert calls.call_event(told, "done", session_id="local-1", profile="default")["call"]["scheduled"] is True
+    by_id = {"id": "0123456789abcdef", "title": "", "session_ids": ["cron_abc123_20261211_101500"]}
+    assert calls.call_event(by_id, "failed", session_id=by_id["session_ids"][0], profile="default")["call"]["scheduled"] is True
+    assert "scheduled" not in calls.call_event(told, "approval", session_id="local-1", profile="default")["call"]
+    chat = {"id": "0123456789abcdef", "title": "", "session_ids": ["st-1"]}
+    assert "scheduled" not in calls.call_event(chat, "done", session_id="st-1", profile="default")["call"]
+
+
 def test_an_unwatched_turn_is_not_a_call(home, fake):
     _watch(home, "rt-1")
     assert calls.turn_ended("rt-2", "done", profile="default", fallback=READY) is False
@@ -874,6 +887,16 @@ def test_the_tool_calls_when_the_asking_turn_ends_with_its_reason(home, fake, pa
     assert event["call"]["session_ids"] == ["st-1"]
     assert "title" not in event["call"]
     assert fake.enqueued == [], "the call takes the ready push's place"
+
+
+def test_a_scheduled_runs_call_says_it_came_from_the_run(home, fake, paired):
+    # A gateway-owned run has a local-… session id; its task id names the job (issue 4376).
+    _settings(home)
+    assert _tool({"reason": "The backup finished.", "asked_by_user": True}, session_id="local-9",
+                 task_id="cron:abc123:1")["ok"] is True
+    _reply(session_id="local-9", turn_id="t1", assistant_response="Backed up.")
+    [event] = fake.sent
+    assert event["call"]["scheduled"] is True
 
 
 def test_the_tool_follows_the_users_settings(home, fake, paired):

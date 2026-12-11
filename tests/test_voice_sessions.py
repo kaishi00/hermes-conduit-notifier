@@ -1679,6 +1679,19 @@ def test_a_placed_calls_words_go_to_its_chat_once_per_save(client, hermes, hande
                       ("chat-1", [("assistant", "Great"), ("user", "Run the next one")])]
 
 
+def test_a_scheduled_runs_chat_is_handed_nothing(client, hermes, handed):
+    # Hermes refuses every message to a scheduled job's run (cron_session_read_only),
+    # so neither a placed call's words nor a side chat's recap go there (issue 4376).
+    store = chat(hermes)
+    store.sessions["chat-1"]["source"] = "cron"
+    body = save(client, chat_id="chat-1", ring_id="ring-7", side_chat_id="side-1",
+                turns=turns(("assistant", "Traffic is heavy on the bridge."), ("user", "Check it again"))).json()
+    assert body["ok"] and body["chat_id"] == "chat-1" and body["written"] == 2
+    assert handed == []
+    stored = _stored_call(store)
+    assert "placed" not in stored and "side_chat" not in stored and "handing" not in stored
+
+
 def test_only_what_came_after_the_last_hand_off_goes(client, hermes, handed):
     chat(hermes)
     save(client, chat_id="chat-1", ring_id="ring-7", turns=turns(

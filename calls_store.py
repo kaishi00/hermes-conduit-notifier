@@ -437,9 +437,10 @@ class CallStore:
             state["watches"].append(watch)
             return {"status": "watching", "id": watch["id"]}
 
-    def add_tool_watch(self, session_id: Any, reason: Any, asked: bool) -> dict[str, Any]:
+    def add_tool_watch(self, session_id: Any, reason: Any, asked: bool, *, scheduled: bool = False) -> dict[str, Any]:
         """Hermes asked to call the user when this turn of ``session_id``
-        ends (``asked``: because the user asked it to). ``{"status":
+        ends (``asked``: because the user asked it to; ``scheduled``: the turn
+        is a scheduled job's run, which the call says). ``{"status":
         "watching", "id"}``; a session already watched keeps its watch,
         taking the reason if it had none. Raises ValueError("calls_off") when
         calls, or this kind of call, are off, or ("too_many")."""
@@ -455,10 +456,14 @@ class CallStore:
                     if not watch["reason"]:
                         watch["reason"] = clean_reason
                     watch["asked"] = watch["asked"] or asked
+                    if scheduled:
+                        watch["scheduled"] = True
                     return {"status": "watching", "id": watch["id"]}
             if len(state["watches"]) >= MAX_WATCHES:
                 raise ValueError("too_many")
             watch = _new_watch(ids, now, origin="tool", reason=clean_reason, asked=asked)
+            if scheduled:
+                watch["scheduled"] = True
             state["watches"].append(watch)
             return {"status": "watching", "id": watch["id"]}
 
@@ -1280,6 +1285,7 @@ class CallStore:
             "name": _clip(name, 64),
             "heading": _clip(title, 120),
             "body": _clip(body, 500),
+            **({"scheduled": True} if call.get("scheduled") is True else {}),
         }
         with self._locked() as state:
             # A replay of the same call (a failure hook seeded to its id) keeps
@@ -1487,6 +1493,7 @@ def _normalized(raw: Any, now: float) -> dict[str, Any]:
                     "origin": origin,
                     "reason": _reason(watch.get("reason")),
                     "asked": watch.get("asked") is True,
+                    **({"scheduled": True} if watch.get("scheduled") is True else {}),
                 })
         except (KeyError, TypeError, ValueError):
             continue
@@ -1584,6 +1591,7 @@ def _ring_entry(entry: dict[str, Any], now: float) -> dict[str, Any] | None:
         "body": _clip(entry.get("body"), 500),
         "at": float(at),
         "state": entry.get("state") if entry.get("state") in RING_STATES else "ringing",
+        **({"scheduled": True} if entry.get("scheduled") is True else {}),
         "changed": float(changed) if isinstance(changed, (int, float)) and not isinstance(changed, bool) and changed >= at else float(at),
     }
 
