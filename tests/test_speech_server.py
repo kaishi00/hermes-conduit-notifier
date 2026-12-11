@@ -627,6 +627,53 @@ def test_a_name_that_resolves_to_a_metadata_address_is_never_dialled(monkeypatch
     assert dialled == []
 
 
+def test_the_socket_dials_the_address_the_check_resolved(monkeypatch):
+    dials = []
+
+    async def fake_dial(url, headers, max_size, open_timeout, pinned_address=None):
+        dials.append((url, pinned_address))
+        return FakeUpstream()
+
+    monkeypatch.setattr(api.grok_live, "_connect_realtime", fake_dial)
+    monkeypatch.setattr(api.speech_server.socket, "getaddrinfo",
+                        lambda h, p, type=0: [(0, 0, 0, "", ("10.0.0.5", p))])
+    monkeypatch.setattr(api.speech_server.urllib.request, "getproxies", lambda: {})
+    asyncio.run(api.speech_server._connect_speech_server("ws://voice.lan:8765/v1/realtime", {}))
+    assert dials == [("ws://voice.lan:8765/v1/realtime", "10.0.0.5")]
+    # Through the environment's proxy the proxy looks the name up, so nothing is pinned.
+    monkeypatch.setattr(api.speech_server.urllib.request, "getproxies", lambda: {"https": "http://proxy.lan:3128"})
+    monkeypatch.setattr(api.speech_server.urllib.request, "proxy_bypass", lambda host: False)
+    asyncio.run(api.speech_server._connect_speech_server("wss://voice.example/v1/realtime", {}))
+    assert dials[-1] == ("wss://voice.example/v1/realtime", None)
+
+
+def test_a_pinned_realtime_dial_connects_to_the_address_with_the_urls_name(monkeypatch):
+    calls = []
+
+    def connect(url, **kwargs):
+        calls.append((url, kwargs))
+
+        async def opened():
+            return "socket"
+        return opened()
+
+    connect_module = types.ModuleType("websockets.asyncio.client")
+    connect_module.connect = connect
+    monkeypatch.setitem(sys.modules, "websockets.asyncio.client", connect_module)
+    monkeypatch.setattr(api.core, "_proxy_websocket_kwargs", lambda url, c: {})
+    monkeypatch.setattr(api.core, "_same_origin_websocket_connect", lambda c: c)
+    assert asyncio.run(api.grok_live._connect_realtime("wss://voice.example/v1/realtime", {}, 1024, 5,
+                                                       pinned_address="203.0.113.7")) == "socket"
+    url, kwargs = calls[-1]
+    assert url == "wss://voice.example/v1/realtime"
+    assert kwargs["host"] == "203.0.113.7" and kwargs["port"] == 443
+    # CONDUIT_PUSH_PROXY dials for us: the proxy's own lookup, no pin.
+    monkeypatch.setattr(api.core, "_proxy_websocket_kwargs", lambda url, c: {"proxy": "http://proxy.lan:3128"})
+    asyncio.run(api.grok_live._connect_realtime("wss://voice.example/v1/realtime", {}, 1024, 5,
+                                                pinned_address="203.0.113.7"))
+    assert "host" not in calls[-1][1]
+
+
 def test_a_resolver_that_never_answers_times_out_off_the_speech_server_workers(monkeypatch):
     def slow(h, p, type=0):
         time.sleep(0.3)

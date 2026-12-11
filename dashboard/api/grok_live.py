@@ -265,9 +265,14 @@ async def _connect_xai(url: str, headers: Dict[str, str]) -> Any:
     return await _connect_realtime(url, headers, GROK_LIVE_MAX_SERVER_FRAME_BYTES, GROK_LIVE_CONNECT_TIMEOUT_S)
 
 
-async def _connect_realtime(url: str, headers: Dict[str, str], max_size: int, open_timeout: float) -> Any:
+async def _connect_realtime(url: str, headers: Dict[str, str], max_size: int, open_timeout: float,
+                            pinned_address: Optional[str] = None) -> Any:
     """Opens a realtime WebSocket with the `websockets` package Hermes ships;
-    RealtimeUpstreamRefused when the server answers the upgrade with an HTTP error."""
+    RealtimeUpstreamRefused when the server answers the upgrade with an HTTP error.
+
+    ``pinned_address``: the address a check already resolved the URL's name
+    to, which a direct dial connects to (TLS still checks the name); a dial
+    through CONDUIT_PUSH_PROXY leaves the lookup to the proxy."""
     try:
         from websockets.asyncio.client import connect
         kwargs: Dict[str, Any] = {"additional_headers": headers}
@@ -283,7 +288,14 @@ async def _connect_realtime(url: str, headers: Dict[str, str], max_size: int, op
     except ImportError:
         InvalidStatusCode = None  # type: ignore[assignment]
     try:
-        kwargs.update(core._proxy_websocket_kwargs(url, connect))
+        proxy_kwargs = core._proxy_websocket_kwargs(url, connect)
+        kwargs.update(proxy_kwargs)
+        if pinned_address and not proxy_kwargs:
+            kwargs["host"] = pinned_address
+            kwargs["port"] = core._websocket_origin(url)[2]
+            with contextlib.suppress(TypeError, ValueError):
+                if "proxy" in inspect.signature(connect).parameters:
+                    kwargs["proxy"] = None  # The caller found no proxy for this URL.
         # The headers hold a key, which stays on the origin it was for.
         return await core._same_origin_websocket_connect(connect)(
             url, max_size=max_size, open_timeout=open_timeout, **kwargs)

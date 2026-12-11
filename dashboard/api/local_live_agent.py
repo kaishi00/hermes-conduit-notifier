@@ -468,15 +468,21 @@ async def _local_live_front_stream(target: Tuple[str, str, str], messages: List[
 
     def ask(payload: Dict[str, Any]) -> Optional[int]:
         """Streams one request into the queue; the HTTP status of a refusal."""
-        speech_server._speech_server_check_resolved_host(url)
+        pinned = speech_server._speech_server_check_resolved_host(url)
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
         if key:
             headers["Authorization"] = f"Bearer {key}"
         request = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers,
                                          method="POST")
         try:
-            opener = _local_live_front_direct_opener if url.startswith("http:") \
-                else core._proxy_opener(_local_live_front_opener, gemini_qwen_live._proxied_opener)
+            if url.startswith("http:"):
+                # Never through a proxy: dial the address just checked.
+                opener = speech_server._speech_server_pinned_opener(pinned, gemini_qwen_live._NoRedirect) \
+                    if pinned else _local_live_front_direct_opener
+            else:
+                opener = core._proxy_opener(_local_live_front_opener, gemini_qwen_live._proxied_opener)
+                if pinned and opener is _local_live_front_opener and not speech_server._speech_server_env_proxied(url):
+                    opener = speech_server._speech_server_pinned_opener(pinned, gemini_qwen_live._NoRedirect)
             response = opener.open(request, timeout=LOCAL_LIVE_FRONT_TIMEOUT_S)
         except urllib.error.HTTPError as exc:
             exc.close()

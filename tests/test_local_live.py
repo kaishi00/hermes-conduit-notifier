@@ -1555,6 +1555,57 @@ def test_the_fast_model_stream_refuses_dns_resolving_to_metadata_ip(monkeypatch)
     assert opened == []
 
 
+def test_the_fast_model_dials_the_address_it_checked_not_a_second_lookup(monkeypatch):
+    import http.server
+    import socket as _socket
+
+    seen = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen["host"] = self.headers.get("Host")
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            body = json.dumps({"choices": [{"message": {"content": "hi"}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    real = _socket.getaddrinfo
+    lookups = []
+
+    def rebinding(host, p, *args, **kwargs):
+        if host == "speech.lan":
+            lookups.append(host)
+            # The first lookup is the check; any later one would land on metadata.
+            address = "127.0.0.1" if len(lookups) == 1 else "169.254.169.254"
+            return [(_socket.AF_INET, _socket.SOCK_STREAM, 6, "", (address, p))]
+        return real(host, p, *args, **kwargs)
+
+    monkeypatch.setattr(api.speech_server.socket, "getaddrinfo", rebinding)
+
+    async def consume():
+        async for _ in api.local_live_agent._local_live_front_stream(
+            (f"http://speech.lan:{port}/v1/chat/completions", "fast-1", ""), [{"role": "user", "content": "hi"}], []
+        ):
+            pass
+
+    try:
+        with contextlib.suppress(Exception):
+            asyncio.run(consume())
+    finally:
+        server.shutdown()
+    assert lookups == ["speech.lan"]
+    assert seen["host"] == f"speech.lan:{port}"
+
+
 def test_the_fast_models_key_file_cant_be_a_secret_unless_the_administrator_pins_it(tmp_path, monkeypatch):
     key = tmp_path / "front-token"
     key.write_text("sk-front-file\n")
@@ -2154,6 +2205,9 @@ def test_conduit_profile_must_match_profile(client, hermes):
     assert response.status_code == 400
     assert response.headers["cache-control"] == "no-store"
     assert client.get(f"{BASE}/local-live/status?profile=work&conduit_profile=work").status_code == 200
+    # A repeated conduit_profile naming two profiles is refused, as the forward check refuses it.
+    assert client.get(f"{BASE}/local-live/status?conduit_profile=work&conduit_profile=home").status_code == 400
+    assert client.get(f"{BASE}/local-live/status?conduit_profile=work&conduit_profile=work").status_code == 200
 
 
 def test_conduit_profile_takes_a_desktop_ticket_only_for_its_own_profile(hermes, monkeypatch, tmp_path):
