@@ -414,6 +414,10 @@ def test_next_marks_the_computer_online_and_hands_over_work(client):
                                                       "wait": 0})
     assert response.status_code == 200 and response.json()["requests"] == []
     assert response.headers["cache-control"] == "no-store"
+    # The hold-until-work-arrives wait is the contract: the route declares itself a
+    # long-poll so the dashboard's perf telemetry records the park as a stream aggregate,
+    # not a slow request (the X-Hermes-Perf-Kind header, hermes-agent ADR-293 telemetry).
+    assert response.headers["x-hermes-perf-kind"] == "long-poll"
     assert client.store.online()[PC]["name"] == "Asuka"
     request = client.store.add_request(PC, SESSION, "A", "capture", {"mode": "som"})
     taken = client.get(f"{BASE}/pc/next", params={"computer": PC, "wait": 0}).json()["requests"]

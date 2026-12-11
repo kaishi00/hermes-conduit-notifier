@@ -93,6 +93,12 @@ async def get_pc_next(response: Response, computer: str, name: str = "", platfor
                       wait: float = PC_WAIT_MAX_S, profile: Optional[str] = None) -> Dict[str, Any]:
     """The actions waiting for this computer, waiting up to ``wait`` seconds
     for one. Each call also says the computer is online, under ``name``."""
+    # A hold-until-work-arrives wait is this route's contract, so declare it a long-poll:
+    # the dashboard's perf telemetry then records the park as a stream aggregate instead of
+    # counting a designed wait as a slow request (the X-Hermes-Perf-Kind header that the
+    # ADR-293 perf contract reads; older Hermes hosts ignore it).
+    response.headers["X-Hermes-Perf-Kind"] = "long-poll"
+
     def first() -> Dict[str, Any]:
         store = _store()
         store.note_computer(computer, name, platform)
