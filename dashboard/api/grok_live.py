@@ -12,7 +12,7 @@ import re
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, Response, WebSocket
 
@@ -265,15 +265,53 @@ async def _connect_xai(url: str, headers: Dict[str, str]) -> Any:
     return await _connect_realtime(url, headers, GROK_LIVE_MAX_SERVER_FRAME_BYTES, GROK_LIVE_CONNECT_TIMEOUT_S)
 
 
-async def _connect_realtime(url: str, headers: Dict[str, str], max_size: int, open_timeout: float) -> Any:
-    """Opens a realtime WebSocket with the `websockets` package Hermes ships;
-    RealtimeUpstreamRefused when the server answers the upgrade with an HTTP error."""
+def _realtime_connect() -> Tuple[Any, str]:
+    """The `websockets` connect Hermes ships and its headers argument's name."""
     try:
         from websockets.asyncio.client import connect
-        kwargs: Dict[str, Any] = {"additional_headers": headers}
+        return connect, "additional_headers"
     except ImportError:  # websockets < 13
         from websockets import connect  # type: ignore[no-redef]
-        kwargs = {"extra_headers": headers}
+        return connect, "extra_headers"
+
+
+def _connect_takes_proxy(connect: Any) -> bool:
+    try:
+        return "proxy" in inspect.signature(connect).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _realtime_dial_is_direct(url: str) -> bool:
+    """Whether a realtime socket to ``url`` connects straight to the server:
+    neither CONDUIT_PUSH_PROXY nor, on websockets 15+ (the first to read
+    them), the environment's proxy settings send it through a proxy."""
+    connect, _ = _realtime_connect()
+    if core._proxy_websocket_kwargs(url, connect):
+        return False
+    if not _connect_takes_proxy(connect):
+        return True
+    try:
+        from websockets.proxy import get_proxy
+        from websockets.uri import parse_uri
+    except ImportError:
+        return True
+    try:
+        return get_proxy(parse_uri(url)) is None
+    except Exception:
+        return True
+
+
+async def _connect_realtime(url: str, headers: Dict[str, str], max_size: int, open_timeout: float,
+                            pinned_addresses: Optional[List[str]] = None) -> Any:
+    """Opens a realtime WebSocket with the `websockets` package Hermes ships;
+    RealtimeUpstreamRefused when the server answers the upgrade with an HTTP error.
+
+    ``pinned_addresses``: for a direct dial (_realtime_dial_is_direct), the
+    addresses a check already resolved the URL's name to, tried in turn
+    (TLS still checks the name), so the dial never looks the name up again."""
+    connect, headers_arg = _realtime_connect()
+    kwargs: Dict[str, Any] = {headers_arg: headers}
     try:
         from websockets.exceptions import InvalidStatus
     except ImportError:
@@ -284,9 +322,21 @@ async def _connect_realtime(url: str, headers: Dict[str, str], max_size: int, op
         InvalidStatusCode = None  # type: ignore[assignment]
     try:
         kwargs.update(core._proxy_websocket_kwargs(url, connect))
-        # The headers hold a key, which stays on the origin it was for.
-        return await core._same_origin_websocket_connect(connect)(
-            url, max_size=max_size, open_timeout=open_timeout, **kwargs)
+        if not pinned_addresses:
+            # The headers hold a key, which stays on the origin it was for.
+            return await core._same_origin_websocket_connect(connect)(
+                url, max_size=max_size, open_timeout=open_timeout, **kwargs)
+        kwargs["port"] = core._websocket_origin(url)[2]
+        if _connect_takes_proxy(connect):
+            kwargs["proxy"] = None  # A direct dial: no proxy applies to this URL.
+        refused: Optional[OSError] = None
+        for address in pinned_addresses:
+            try:
+                return await core._same_origin_websocket_connect(connect)(
+                    url, max_size=max_size, open_timeout=open_timeout, host=address, **kwargs)
+            except OSError as exc:  # This address didn't connect: the next one.
+                refused = exc
+        raise refused or OSError("no address to connect to")
     except core.WebSocketRedirectRefused as exc:
         raise RealtimeUpstreamRefused(exc.status)
     except Exception as exc:

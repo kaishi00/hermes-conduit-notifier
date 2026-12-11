@@ -468,15 +468,26 @@ async def _local_live_front_stream(target: Tuple[str, str, str], messages: List[
 
     def ask(payload: Dict[str, Any]) -> Optional[int]:
         """Streams one request into the queue; the HTTP status of a refusal."""
-        speech_server._speech_server_check_resolved_host(url)
+        addresses = speech_server._speech_server_check_resolved_host(url)
+        if url.startswith("http:"):
+            # Never through a proxy: dial the addresses just checked.
+            direct, opener = True, _local_live_front_direct_opener
+        else:
+            opener = core._proxy_opener(_local_live_front_opener, gemini_qwen_live._proxied_opener)
+            # Direct unless a proxy will really take it: CONDUIT_PUSH_PROXY or
+            # the environment's, either skipped for a NO_PROXY host.
+            push_proxy = core._push_proxy()
+            pushed = push_proxy is not None and push_proxy.proxies("https", urllib.parse.urlsplit(url).hostname or "")
+            direct = not pushed and not speech_server._speech_server_https_proxied(url)
+        pinned = speech_server._speech_server_pinned(url, addresses, direct)
+        if pinned is not None:
+            opener = speech_server._speech_server_pinned_opener(pinned, gemini_qwen_live._NoRedirect)
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
         if key:
             headers["Authorization"] = f"Bearer {key}"
         request = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers,
                                          method="POST")
         try:
-            opener = _local_live_front_direct_opener if url.startswith("http:") \
-                else core._proxy_opener(_local_live_front_opener, gemini_qwen_live._proxied_opener)
             response = opener.open(request, timeout=LOCAL_LIVE_FRONT_TIMEOUT_S)
         except urllib.error.HTTPError as exc:
             exc.close()

@@ -246,10 +246,9 @@ def _single_query_param(query_params: Any, name: str) -> Optional[str]:
 async def _conduit_route_profile(conn: HTTPConnection, profile: Optional[str]) -> Optional[str]:
     """The profile a route acts for: ?conduit_profile= when sent, else ``profile``
     (?profile=). Raises HTTPException when the request can't act for it."""
-    named = conn.query_params.get(CONDUIT_PROFILE_PARAM)
+    named = _single_query_param(conn.query_params, CONDUIT_PROFILE_PARAM)
     if named is None:
         return profile
-    named = named.strip()
     if (profile or "").strip() and profile.strip() != named:
         raise HTTPException(status_code=400, detail="profile and conduit_profile name different profiles")
     if not named:

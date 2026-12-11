@@ -478,6 +478,12 @@ def test_source_control_is_off_on_a_hosted_hermes(repo, client, monkeypatch):
     ):
         assert resp.status_code == 403
         assert resp.json()["detail"] == "Source control is off on a hosted Hermes"
+    # The refusals took no slot of the Git limit.
+    acquired = []
+    with monkeypatch.context() as patched:
+        patched.setattr(api.core, "_scoped_acquire", lambda limiter, profile: acquired.append(profile))
+        assert client.get(f"{BASE}/workspace/git/status", params={"root": root}).status_code == 403
+    assert acquired == []
 
     def unknown():
         raise api.workspace._BoundaryUnknown()

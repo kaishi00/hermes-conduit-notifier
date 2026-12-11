@@ -89,14 +89,23 @@ async def _git_call(profile: Optional[str], root: Optional[str], op: Callable[[A
                     name: str) -> Dict[str, Any]:
     if not isinstance(root, str) or not root.strip():
         raise HTTPException(status_code=400, detail="root is required", headers=NO_STORE)
+    # A refusal (a hosted Hermes) costs no slot of the Git limit.
+    # On the default pool, under Git's timeout: a quick read of Hermes'
+    # policy never waits behind slow Git work on the Git workers.
+    try:
+        refused = await asyncio.wait_for(core._run_scoped(profile, _why_not), timeout=GIT_TIMEOUT_S)
+    except core.TokenError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc), headers=NO_STORE)
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=503, detail="Hermes couldn't read which folder its files are kept in",
+                            headers=NO_STORE)
+    if refused is not None:
+        raise HTTPException(status_code=refused[0], detail=refused[1], headers=NO_STORE)
     await core._scoped_acquire(_git_limiter, profile)
     started = threading.Event()
 
     def job() -> Dict[str, Any]:
         started.set()
-        refused = _why_not()
-        if refused is not None:
-            raise core.TokenError(*refused)
         return op(_repo(profile, root))
 
     try:

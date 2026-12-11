@@ -523,6 +523,17 @@ def test_socket_maps_an_unreachable_server_to_retryable(client, server):
     assert close.code == api.speech_server.SPEECH_SERVER_CLOSE_UNREACHABLE
 
 
+def test_socket_maps_a_name_that_didnt_resolve_to_retryable(client, server):
+    server.error = api.core.TokenError(503, api.speech_server.SPEECH_SERVER_NAME_UNRESOLVED)
+    with client.websocket_connect(f"{BASE}/speech-server/socket") as ws:
+        close = _wait_close(ws)
+    assert close.code == api.speech_server.SPEECH_SERVER_CLOSE_UNREACHABLE
+    server.error = api.core.TokenError(503, api.speech_server.SPEECH_SERVER_METADATA_REFUSED)
+    with client.websocket_connect(f"{BASE}/speech-server/socket") as ws:
+        close = _wait_close(ws)
+    assert close.code == api.speech_server.SPEECH_SERVER_CLOSE_REFUSED
+
+
 def test_socket_maps_a_dropped_server_to_retryable(client, server):
     server.upstream = FakeUpstream(close_code=1006)
     server.upstream.release.set()
@@ -625,6 +636,98 @@ def test_a_name_that_resolves_to_a_metadata_address_is_never_dialled(monkeypatch
     with pytest.raises(api.core.TokenError, match="metadata"):
         asyncio.run(api.speech_server._connect_speech_server("wss://rebind.example/v1/realtime", {}))
     assert dialled == []
+
+
+def test_the_socket_dials_the_addresses_the_check_resolved(monkeypatch):
+    dials = []
+
+    async def fake_dial(url, headers, max_size, open_timeout, pinned_addresses=None):
+        dials.append((url, pinned_addresses))
+        return FakeUpstream()
+
+    monkeypatch.setattr(api.grok_live, "_connect_realtime", fake_dial)
+    monkeypatch.setattr(api.speech_server.socket, "getaddrinfo",
+                        lambda h, p, type=0: [(0, 0, 0, "", ("::1", p, 0, 0)), (0, 0, 0, "", ("127.0.0.1", p)),
+                                              (0, 0, 0, "", ("127.0.0.1", p))])
+    monkeypatch.setattr(api.grok_live, "_realtime_dial_is_direct", lambda url: True)
+    asyncio.run(api.speech_server._connect_speech_server("ws://localhost:8765/v1/realtime", {}))
+    assert dials == [("ws://localhost:8765/v1/realtime", ["::1", "127.0.0.1"])]
+    # Through a proxy the proxy looks the name up, so nothing is pinned.
+    monkeypatch.setattr(api.grok_live, "_realtime_dial_is_direct", lambda url: False)
+    asyncio.run(api.speech_server._connect_speech_server("wss://voice.example/v1/realtime", {}))
+    assert dials[-1] == ("wss://voice.example/v1/realtime", None)
+
+
+def test_a_direct_dial_whose_name_didnt_resolve_is_refused_not_looked_up_again(monkeypatch):
+    dials = []
+
+    async def fake_dial(*args, **kwargs):
+        dials.append(kwargs)
+        return FakeUpstream()
+
+    def unresolved(*args, **kwargs):
+        raise OSError("temporary failure in name resolution")
+
+    monkeypatch.setattr(api.grok_live, "_connect_realtime", fake_dial)
+    monkeypatch.setattr(api.speech_server.socket, "getaddrinfo", unresolved)
+    monkeypatch.setattr(api.grok_live, "_realtime_dial_is_direct", lambda url: True)
+    with pytest.raises(api.core.TokenError, match="didn't resolve"):
+        asyncio.run(api.speech_server._connect_speech_server("ws://voice.lan:8765/v1/realtime", {}))
+    assert dials == []
+    # A proxy can still reach a name this host can't look up.
+    monkeypatch.setattr(api.grok_live, "_realtime_dial_is_direct", lambda url: False)
+    asyncio.run(api.speech_server._connect_speech_server("wss://voice.example/v1/realtime", {}))
+    assert dials == [{"pinned_addresses": None}]
+
+
+def test_websockets_before_15_dial_directly_whatever_the_environment_says(monkeypatch):
+    def old_connect(url, **kwargs):  # No proxy argument: it never reads the environment.
+        pass
+
+    monkeypatch.setattr(api.grok_live, "_realtime_connect", lambda: (old_connect, "additional_headers"))
+    monkeypatch.setattr(api.core, "_proxy_websocket_kwargs", lambda url, c: {})
+    monkeypatch.setenv("https_proxy", "http://proxy.lan:3128")
+    assert api.grok_live._realtime_dial_is_direct("wss://voice.example/v1/realtime") is True
+    # CONDUIT_PUSH_PROXY always dials for us.
+    monkeypatch.setattr(api.core, "_proxy_websocket_kwargs", lambda url, c: {"sock": object()})
+    assert api.grok_live._realtime_dial_is_direct("wss://voice.example/v1/realtime") is False
+
+
+def test_a_pinned_realtime_dial_tries_each_address_with_the_urls_name(monkeypatch):
+    calls = []
+
+    def connect(url, **kwargs):
+        calls.append((url, kwargs))
+
+        async def opened():
+            if kwargs["host"] == "::1":
+                raise ConnectionRefusedError("nothing on ::1")
+            return "socket"
+        return opened()
+
+    monkeypatch.setattr(api.grok_live, "_realtime_connect", lambda: (connect, "additional_headers"))
+    monkeypatch.setattr(api.core, "_proxy_websocket_kwargs", lambda url, c: {})
+    monkeypatch.setattr(api.core, "_same_origin_websocket_connect", lambda c: c)
+    assert asyncio.run(api.grok_live._connect_realtime("wss://localhost/v1/realtime", {}, 1024, 5,
+                                                       pinned_addresses=["::1", "127.0.0.1"])) == "socket"
+    assert [(url, kwargs["host"], kwargs["port"]) for url, kwargs in calls] == [
+        ("wss://localhost/v1/realtime", "::1", 443), ("wss://localhost/v1/realtime", "127.0.0.1", 443)]
+
+
+def test_a_pinned_http_dial_tries_the_next_checked_address():
+    import socket as _socket
+    listener = _socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+    try:
+        # 127.0.0.2 is loopback too, but nothing listens there for this port.
+        create = api.speech_server._pinned_create_connection(["127.0.0.2", "127.0.0.1"])
+        sock = create(("voice.lan", port), 2)
+        assert sock.getpeername() == ("127.0.0.1", port)
+        sock.close()
+    finally:
+        listener.close()
 
 
 def test_a_resolver_that_never_answers_times_out_off_the_speech_server_workers(monkeypatch):

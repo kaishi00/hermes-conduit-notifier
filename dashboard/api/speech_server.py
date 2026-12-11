@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import http.client
 import ipaddress
 import json
 import os
@@ -11,6 +12,7 @@ import stat
 import threading
 import time
 import urllib.parse
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 from pathlib import Path
@@ -425,16 +427,102 @@ def _speech_server_host_is_metadata(host: str) -> bool:
     return bool(pairing._relay_urls().is_metadata(host))
 
 
-def _speech_server_check_resolved_host(url: str) -> None:
-    """At dial time: refuse a name that resolves to a metadata address."""
+SPEECH_SERVER_NAME_UNRESOLVED = "The speech server's name didn't resolve."
+
+
+def _speech_server_check_resolved_host(url: str) -> List[str]:
+    """At dial time: refuse a name that resolves to a metadata address, and
+    return the addresses checked, in the resolver's order, which a direct
+    dial then connects to so a second lookup can't answer differently.
+    Empty when the name doesn't resolve here (a proxy may still reach it)."""
     parts = urllib.parse.urlsplit(url)
     host = parts.hostname or ""
     try:
         infos = socket.getaddrinfo(host, parts.port or 443, type=socket.SOCK_STREAM)
     except OSError:
-        return  # The dial says it can't reach the server.
-    if any(info[4] and _speech_server_host_is_metadata(str(info[4][0])) for info in infos):
+        return []
+    addresses = list(dict.fromkeys(str(info[4][0]) for info in infos if info[4]))
+    if any(_speech_server_host_is_metadata(address) for address in addresses):
         raise core.TokenError(503, SPEECH_SERVER_METADATA_REFUSED)
+    return addresses
+
+
+def _speech_server_pinned(url: str, addresses: List[str], direct: bool) -> Optional[List[str]]:
+    """The addresses a dial connects to: the checked ones when it dials
+    directly (refused when none were checked, rather than let the dial look
+    the name up itself), None when a proxy does the lookup."""
+    if not direct:
+        return None
+    if not addresses:
+        raise core.TokenError(503, SPEECH_SERVER_NAME_UNRESOLVED)
+    return addresses
+
+
+def _speech_server_https_proxied(url: str) -> bool:
+    """Whether urllib's default opener sends this https request through the
+    environment's proxy (its own lookup then)."""
+    host = urllib.parse.urlsplit(url).hostname or ""
+    if not urllib.request.getproxies().get("https"):
+        return False
+    try:
+        return not urllib.request.proxy_bypass(host)
+    except Exception:  # Platform settings it can't read: proxied, as push_proxy takes them.
+        return True
+
+
+def _pinned_create_connection(addresses: List[str]) -> Callable[..., socket.socket]:
+    """socket.create_connection that tries each checked address in turn for
+    the URL's port, never looking the name up."""
+    def create(address: Tuple[str, int], *rest: Any, **kwargs: Any) -> socket.socket:
+        error: Optional[OSError] = None
+        for pinned in addresses:
+            try:
+                return socket.create_connection((pinned, address[1]), *rest, **kwargs)
+            except OSError as exc:
+                error = exc
+        raise error or OSError("no address to connect to")
+    return create
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """Connects to the checked addresses while the Host header stays the URL's name."""
+
+    def __init__(self, *args: Any, pinned: List[str], **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._create_connection = _pinned_create_connection(pinned)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """As _PinnedHTTPConnection; the certificate is still checked for the URL's name."""
+
+    def __init__(self, *args: Any, pinned: List[str], **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._create_connection = _pinned_create_connection(pinned)
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, pinned: List[str]) -> None:
+        super().__init__()
+        self._pinned = pinned
+
+    def http_open(self, req: Any) -> Any:
+        return self.do_open(lambda host, **kw: _PinnedHTTPConnection(host, pinned=self._pinned, **kw), req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, pinned: List[str]) -> None:
+        super().__init__()
+        self._pinned = pinned
+
+    def https_open(self, req: Any) -> Any:
+        return self.do_open(lambda host, **kw: _PinnedHTTPSConnection(host, pinned=self._pinned, **kw), req,
+                            context=self._context)
+
+
+def _speech_server_pinned_opener(pinned: List[str], *handlers: Any) -> Any:
+    """An opener that dials the checked addresses for every http(s) request, through no proxy."""
+    return urllib.request.build_opener(*handlers, urllib.request.ProxyHandler({}),
+                                       _PinnedHTTPHandler(pinned), _PinnedHTTPSHandler(pinned))
 
 
 def _speech_server_host_is_private(host: str) -> bool:
@@ -615,12 +703,14 @@ async def _connect_speech_server(url: str, headers: Dict[str, str]) -> Any:
     # The default pool, under the dial's own timeout: a resolver that never
     # answers mustn't hold the speech server's two workers.
     try:
-        await asyncio.wait_for(
+        addresses = await asyncio.wait_for(
             asyncio.get_running_loop().run_in_executor(None, _speech_server_check_resolved_host, url),
             timeout=SPEECH_SERVER_CONNECT_TIMEOUT_S)
     except asyncio.TimeoutError:
         raise core.TokenError(503, SPEECH_SERVER_NAME_TIMED_OUT)
-    return await grok_live._connect_realtime(url, headers, SPEECH_SERVER_MAX_SERVER_FRAME_BYTES, SPEECH_SERVER_CONNECT_TIMEOUT_S)
+    pinned = _speech_server_pinned(url, addresses, grok_live._realtime_dial_is_direct(url))
+    return await grok_live._connect_realtime(url, headers, SPEECH_SERVER_MAX_SERVER_FRAME_BYTES, SPEECH_SERVER_CONNECT_TIMEOUT_S,
+                                             pinned_addresses=pinned)
 
 
 def _speech_server_headers(key: str) -> Dict[str, str]:
@@ -864,7 +954,10 @@ async def _speech_server_relay(ws: WebSocket, refuse: Callable[[int, str], Any],
     try:
         upstream = await _connect_speech_server(url, _speech_server_headers(key))
     except core.TokenError as exc:
-        await refuse(SPEECH_SERVER_CLOSE_REFUSED, str(exc))
+        # A name that didn't resolve may resolve on the next try (a resolver
+        # outage); every other refusal stays the same until settings change.
+        transient = str(exc) in (SPEECH_SERVER_NAME_UNRESOLVED, SPEECH_SERVER_NAME_TIMED_OUT)
+        await refuse(SPEECH_SERVER_CLOSE_UNREACHABLE if transient else SPEECH_SERVER_CLOSE_REFUSED, str(exc))
         return
     except grok_live.RealtimeUpstreamRefused as exc:
         logger.warning("The speech server refused the relay: HTTP %s", exc.status)

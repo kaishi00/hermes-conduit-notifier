@@ -13,6 +13,17 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.255.1 (2026-12-11)
+
+### Security
+
+- The speech server and Local Live's fast model connect to the address Conduit checked, so a name that looks up differently the second time can't send them somewhere else.
+
+### Fixes
+
+- On a hosted Hermes, asking for source control no longer counts against the Git rate limit.
+- A request that names two different profiles in conduit_profile is refused instead of acting for one of them.
+
 ## 0.255.0 (2026-12-11)
 
 ### Security
