@@ -160,6 +160,14 @@ def test_the_same_computer_back_under_a_new_id_is_found_by_its_name(home):
     store.note_computer("asuka-computer-3", "asuka", "windows")
     answer = json.loads(run_tool(store, home, {"action": "notes"})[0])
     assert answer["error"] == "which_computer" and "More than one computer called Asuka" in answer["note"]
+    assert sorted(c["id"] for c in answer["candidates"]) == ["asuka-computer-2", "asuka-computer-3"]
+    # naming the shared name still doesn't guess; the id from candidates reaches that one computer
+    by_name = json.loads(run_tool(store, home, {"action": "notes", "computer": "Asuka"})[0])
+    assert by_name["error"] == "which_computer" and len(by_name["candidates"]) == 2
+    result, desktop = run_tool(store, home, {"action": "notes", "computer": "asuka-computer-3"}, computer="asuka-computer-3",
+                               answer=lambda r: {"ok": True, "production": "Opening", "data": {"notes": []}})
+    assert json.loads(result)["ok"] is True and desktop.seen
+    assert store.member("nahida")["computer"] == "asuka-computer-3"
 
 
 def test_a_call_never_moves_quietly_to_another_computer(home):
