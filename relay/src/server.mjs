@@ -475,11 +475,11 @@ async function route(request, response) {
     store.assertInstallationRoom();
     // Proof before budget and reclaiming: only a registration that can
     // succeed may spend the global registration budget or take an inactive
-    // installation's slot, and a transient 429 never consumes the nonce.
-    const proven = proveDeviceToken(deviceToken, body.token_proof, { consume: false });
+    // installation's slot, and a transient 429 or a failed save never consumes
+    // the nonce.
+    const proven = proveDeviceToken(deviceToken, body.token_proof);
     enforceRegistrationBudget();
     store.assertInstallationCapacity();
-    if (proven) tokenChallenges.forget(deviceToken);
     // A proven phone's earlier installations are its own stale records:
     // their tokens are its own, and they're retired once this one exists.
     const sameDeviceToken = proven ? deviceToken : undefined;
@@ -489,6 +489,9 @@ async function route(request, response) {
     const wantedWatchVoipToken = askedWatchVoipToken && !watchVoipToken ? askedWatchVoipToken : undefined;
     locationToken = unclaimedToken('locationToken', locationToken, undefined, sameDeviceToken) ?? undefined;
     const created = store.createInstallation({ bundleId: body.bundle_id, deviceToken, voipToken, watchVoipToken, wantedWatchVoipToken, locationToken, environment: body.environment, preferences: body.preferences });
+    // Used up only once the installation is saved (nothing awaits in between),
+    // so a failed save leaves the phone its proof for the retry.
+    if (proven) tokenChallenges.forget(deviceToken);
     if (proven) retireOtherInstallations(deviceToken, created.installation.id);
     return sendJson(response, 201, {
       installation: created.installation,
@@ -523,10 +526,9 @@ async function route(request, response) {
     if (moving) {
       // Moving to another device token takes the same proof as registering it,
       // checked before spending the shared device-change budget and consumed
-      // only once the budget admits the move.
-      proven = proveDeviceToken(deviceToken, body.token_proof, { consume: false });
+      // only once the move is saved.
+      proven = proveDeviceToken(deviceToken, body.token_proof);
       enforceDeviceChangeBudget();
-      if (proven) tokenChallenges.forget(deviceToken);
       changes = changesFor(proven ? deviceToken : undefined);
     } else {
       changes = changesFor();
@@ -538,6 +540,7 @@ async function route(request, response) {
       store.setWantedWatchVoipToken(installation.id, watchVoipToken && changes.watchVoipToken === undefined ? watchVoipToken : null);
     }
     const updated = store.updateInstallation(installation.id, changes);
+    if (proven) tokenChallenges.forget(deviceToken);
     if (proven) retireOtherInstallations(deviceToken, installation.id);
     return sendJson(response, 200, { installation: updated });
   }
@@ -1131,13 +1134,14 @@ async function route(request, response) {
 // True when `proof` is the nonce last pushed to `deviceToken`. Without one,
 // a relay in `optional` mode (the rollout window for phones that predate
 // token proof) still accepts the token unproven; `required` refuses it so
-// the phone asks for a challenge. A wrong or expired proof always fails.
-function proveDeviceToken(deviceToken, proof, { consume = true } = {}) {
+// the phone asks for a challenge. A wrong or expired proof always fails. The
+// nonce stays until the caller saves what it proved (tokenChallenges.forget).
+function proveDeviceToken(deviceToken, proof) {
   if (proof === undefined || proof === null) {
     if (config.tokenProof === 'required') throw httpError(403, 'token_proof_required');
     return false;
   }
-  if (!tokenChallenges.verify(deviceToken, proof, { consume })) throw httpError(403, 'token_proof_invalid');
+  if (!tokenChallenges.verify(deviceToken, proof, { consume: false })) throw httpError(403, 'token_proof_invalid');
   return true;
 }
 
