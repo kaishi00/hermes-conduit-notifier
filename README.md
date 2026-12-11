@@ -650,7 +650,10 @@ relay (relay 0.15+), and the end of the turn ends it.
   purpose: the session id, a phase, a tool category from a fixed list
   (`terminal`, `files`, `web`, `browser`, `connector`…, never a tool's name,
   arguments or output), a tool count and a context percentage. The chat's
-  title stays on the phone. With `redact on` the tool category is left out
+  title stays on the phone, except on a card the relay starts for a turn sent
+  from Conduit for desktop: there the title, the bot's name and its profile
+  ride sealed with the pairing's end-to-end key, unreadable to the relay and
+  APNs. With `redact on` the tool category and those details are left out
   too.
 - One phone can pair with several hosts. The first host to report on an
   activity owns it (relay 0.28.1+); another host paired with the same phone
