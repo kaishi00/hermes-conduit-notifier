@@ -2526,6 +2526,31 @@ def test_an_event_hermes_sends_before_closing_a_busy_bot_chat_sets_no_state_agai
     assert grant.jobs.chat_running == {} and grant.jobs.chat_queued == {}
 
 
+def test_a_failed_close_of_a_busy_bot_chat_leaves_no_stale_wait(monkeypatch):
+    """Notifier #1457: the close goes unanswered (Hermes may close the view
+    anyway): its events set no state, and a later one heard before Hermes let
+    the view go never makes the next request wait out a turn that ended."""
+    monkeypatch.setattr(api.watch_jobs, "WATCH_BOT_CHAT_BUSY_WAIT_S", 0.1)
+    server = BotChatHermes(running=True)
+    server.fail["session.close"] = "rpc timeout"
+    server.on_close = lambda: server.emit("bot-run", "session.info", {"pending": [{"status": "queued"}]})
+    grant = make_jobs(server)
+    answer = start_joining(grant, "check the deploy")
+    assert answer["status"] == "not_started"
+    assert server.methods("session.close") == [{"session_id": "bot-run"}]
+    assert grant.jobs.chat_running == {} and grant.jobs.chat_queued == {}
+    # The view lingered: a turn's start reaches it, and its end never does.
+    server.emit("bot-run", "message.start", {})
+    assert grant.jobs.chat_running == {"bot-run": True}
+    server.running = False
+    monkeypatch.setattr(api.watch_jobs, "WATCH_BOT_CHAT_BUSY_WAIT_S", 30)
+    began = time.monotonic()
+    assert start_joining(grant, "then tag it")["status"] == "started"
+    assert time.monotonic() - began < 5
+    assert len(server.methods("prompt.submit")) == 1
+    assert grant.jobs.chat_unclosed == set()
+
+
 def test_an_event_hermes_sends_before_closing_the_calls_bot_chat_sets_no_state_again():
     """The same once the call ends and its Bot Chat's view closes."""
     server = BotChatHermes()

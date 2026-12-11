@@ -13,6 +13,13 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.254.2 (2026-12-11)
+
+### Fixes
+
+- A Watch call to a bot no longer waits up to 10 minutes for its Bot Chat to finish a turn that already ended. This could happen after Hermes was slow to let go of the chat while another device's reply was still streaming.
+- A Bot Chat no longer rereads finished work older than 30 days on every turn; that work was never shown, only read and set aside.
+
 ## 0.254.1 (2026-12-11)
 
 ### Fixes

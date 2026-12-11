@@ -1383,3 +1383,42 @@ def test_surplus_finishers_still_reach_the_note_after_a_quiet_day(on, hermes, mo
         note = work.digest(BOT_CHAT)
         told |= {n for n in range(count) if f"Result number {n}." in note}
     assert len(told) == count
+
+
+def test_unheard_finishers_reach_the_note_oldest_first_and_age_out(on, hermes, monkeypatch):
+    # Notifier #1450: the six oldest unheard finishers take the first note's slots,
+    # and one past UNHEARD_AGE_S never shows (nor is it read at all).
+    on.set_coordination("off")
+    start()
+    base = time.time()
+    clock = [base]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    ancient = on.add("workstream", title="Ancient", goal="Do the long forgotten thing.", coordinator=BOT_CHAT).ref
+    clock[0] += 1
+    on.update(ancient, status="done", last_result="Ancient result.")
+    clock[0] = base + coord.UNHEARD_AGE_S - 3 * 24 * 3600
+    fillers = []
+    for n in range(work.DIGEST_ITEMS):
+        ref = on.add("workstream", title=f"Task {n}", goal=f"Do the separate thing number {n}.",
+                     coordinator=BOT_CHAT).ref
+        on.update(ref, status="ready")
+        fillers.append(ref)
+    on.mark_seen(fillers)
+    count = work.DIGEST_HEARD_ITEMS + 3
+    # Made newest first, so creation order can't stand in for finish order.
+    for n in reversed(range(count)):
+        clock[0] = base + coord.UNHEARD_AGE_S - 2 * 24 * 3600 + n * 60
+        ref = on.add("workstream", title=f"Finisher {n}", goal=f"Do the finishing thing number {n}.",
+                     coordinator=BOT_CHAT).ref
+        clock[0] += 1  # finished after it was made, so the bot hasn't heard
+        on.update(ref, status="done", last_result=f"Result number {n}.")
+    clock[0] = base + coord.UNHEARD_AGE_S + 3600
+    note = work.digest(BOT_CHAT)
+    assert {n for n in range(count) if f"Result number {n}." in note} == set(range(work.DIGEST_HEARD_ITEMS))
+    assert "Ancient" not in note
+    told = set()
+    for _ in range(3):
+        note = work.digest(BOT_CHAT)
+        assert "Ancient" not in note
+        told |= {n for n in range(count) if f"Result number {n}." in note}
+    assert told == set(range(work.DIGEST_HEARD_ITEMS, count))

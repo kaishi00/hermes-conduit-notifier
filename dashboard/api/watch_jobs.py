@@ -600,6 +600,11 @@ class _WatchJobs:
         self.chat_running: Dict[str, bool] = {}
         # And the turns waiting in its line, from its snapshot and session.info.
         self.chat_queued: Dict[str, int] = {}
+        # Chats whose view the call closed with no answer (a timeout while a
+        # turn streams there): Hermes may have closed it anyway, after events
+        # set state again that nothing will clear, so the next resume's
+        # snapshot wins over what the call kept.
+        self.chat_unclosed: Set[str] = set()
 
     # Hermes' session API
 
@@ -1101,7 +1106,12 @@ class _WatchJobs:
         stored = stored if isinstance(stored, str) and stored else found
         deadline = time.monotonic() + WATCH_BOT_CHAT_BUSY_WAIT_S
         with self.changed:
-            # Its events since the resume know better than the snapshot.
+            if sid in self.chat_unclosed:
+                # What the call kept may outlive a view Hermes closed after all.
+                self.chat_unclosed.discard(sid)
+                self.chat_running[sid] = resumed.get("running") is True
+                self.chat_queued[sid] = queued_turns(resumed) or 0
+            # Otherwise its events since the resume know better than the snapshot.
             self.chat_running.setdefault(sid, resumed.get("running") is True)
             self.chat_queued.setdefault(sid, queued_turns(resumed) or 0)
             while self._bot_chat_taken(sid) and job.status == "starting":
@@ -1120,6 +1130,8 @@ class _WatchJobs:
             self.rpc("session.close", {"session_id": sid})
         except Exception as exc:  # noqa: BLE001 — Hermes' reaper closes it once our transport closes
             watch_tools._log_watch_failure("Closing a Watch call's Bot Chat failed", exc)
+            with self.changed:
+                self.chat_unclosed.add(sid)
         self._forget_chat_state(sid)
 
     def _forget_chat_state(self, sid: str) -> None:
