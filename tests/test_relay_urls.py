@@ -320,15 +320,20 @@ def test_test_prints_one_line_for_a_broken_saved_pairing(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("url", ["https://metadata.google.internal", "https://169.254.169.254",
-                                 "https://sub.metadata.google.internal", "http://metadata.google.internal"])
+                                 "https://sub.metadata.google.internal", "http://metadata.google.internal",
+                                 "https://169.254.170.23", "https://168.63.129.16", "http://[fd00:ec2::23]",
+                                 "https://metadata.goog", "http://2852039166", "https://0xa9fea9fe",
+                                 "http://169.254.43518", "https://0251.0376.0251.0376"])
 def test_metadata_addresses_are_refused_over_any_scheme(url):
     for check in (urls.check_claim_base, urls.check_request_url):
         with pytest.raises(urls.RelayURLError):
             check(url)
 
 
-def test_metadata_addresses_still_count_as_private():
-    assert urls.is_private("169.254.169.254") and urls.is_private("metadata.google.internal")
+def test_metadata_addresses_dont_count_as_private_and_shorthand_ipv4_is_read():
+    assert not urls.is_private("169.254.169.254") and not urls.is_private("metadata.google.internal")
+    assert urls.is_metadata("[fd00:ec2::254]") and not urls.is_metadata("169.254.10.20")
+    assert urls.is_loopback("127.1") and urls.is_private("169.254.10.20")
 
 
 def test_status_strips_control_characters(monkeypatch, capsys):

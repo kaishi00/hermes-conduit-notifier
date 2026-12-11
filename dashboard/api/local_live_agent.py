@@ -118,6 +118,8 @@ def local_live_front_model_url(raw: Any) -> str:
     if scheme not in ("http", "https") or not host or parts.username or parts.password or parts.fragment \
             or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in text):
         raise core.TokenError(503, "The fast model's address must look like http://host:8080/v1.")
+    if speech_server._speech_server_host_is_metadata(host):
+        raise core.TokenError(503, "The fast model's address can't be a cloud metadata address.")
     if scheme == "http" and not speech_server._speech_server_host_is_private(host):
         raise core.TokenError(503, f"{host} is a public address, so the fast model needs https://.")
     netloc = f"[{host}]" if ":" in host else host
@@ -138,7 +140,7 @@ def local_live_front_model_target(settings: Optional[Dict[str, Any]] = None) -> 
     if not model:
         raise core.TokenError(503, "Local Live's fast model has no model name (voice.local_live.front_model.model).")
     try:
-        key = speech_server._speech_server_key(settings)
+        key = speech_server._speech_server_key(settings, config_key="voice.local_live.front_model.api_key_file")
     except core.TokenError:
         raise core.TokenError(503, "The fast model's key file (voice.local_live.front_model.api_key_file) can't be used.")
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in key + model):
@@ -466,6 +468,7 @@ async def _local_live_front_stream(target: Tuple[str, str, str], messages: List[
 
     def ask(payload: Dict[str, Any]) -> Optional[int]:
         """Streams one request into the queue; the HTTP status of a refusal."""
+        speech_server._speech_server_check_resolved_host(url)
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
         if key:
             headers["Authorization"] = f"Bearer {key}"

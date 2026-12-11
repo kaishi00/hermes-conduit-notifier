@@ -174,24 +174,27 @@ class StudioStore:
         return secrets.token_urlsafe(12)
 
     def add_request(self, computer: str, profile: str, bot: str, session: str, chat: str, tool: str,
-                    args: dict[str, Any], request_id: str = "", upload: Path | None = None) -> dict[str, Any]:
+                    args: dict[str, Any], request_id: str = "", upload: Path | None = None,
+                    upload_name: str = "") -> dict[str, Any]:
         """``upload``: a file the computer downloads with the call (a publish),
-        copied into the queue first so the bot can go on changing its own."""
+        copied into the queue first so the bot can go on changing its own.
+        ``upload_name``: the name the bot gave it, when ``upload`` is the file a link points to."""
         request_id = request_id or self.new_id()
         request: dict[str, Any] = {"id": request_id, "computer": computer, "profile": profile,
                                    "bot": clean_name(bot) if bot else "", "session": session,
                                    "chat": chat[:MAX_TITLE_CHARS], "tool": tool, "args": args, "at": self.clock()}
         if upload is not None:
+            name = upload_name or upload.name
             size = upload.stat().st_size
             if size > MAX_BLOB_BYTES:
-                raise StudioError(413, f"{upload.name} is larger than {MAX_BLOB_BYTES // (1024 * 1024)} MB")
+                raise StudioError(413, f"{name} is larger than {MAX_BLOB_BYTES // (1024 * 1024)} MB")
             target = self.blob_path(request_id, "up")
             try:
                 shutil.copyfile(upload, target)
             except BaseException:
                 self._unlink(target)
                 raise
-            request["blob"] = {"name": upload.name[:200], "bytes": size}
+            request["blob"] = {"name": name[:200], "bytes": size}
         try:
             with _file_lock(self.root / "requests"):
                 self._write_file(self._dir("requests") / f"{request_id}.json", request)

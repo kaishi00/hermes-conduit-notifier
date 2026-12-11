@@ -285,3 +285,11 @@ def test_a_missing_folder_or_body_is_refused(client, tmp_path):
 
 def test_the_plugin_says_it_serves_terminals():
     assert "terminals" in api.capabilities.ROUTE_CAPABILITIES
+
+
+def test_terminal_settings_post_refuses_native_ticket(client, monkeypatch):
+    monkeypatch.setattr(api.core, "_native_ticket_home", lambda request: "/home/x/.hermes/profiles/work")
+    refused = client.post(f"{BASE}/terminals/settings", json={"enabled": False})
+    assert refused.status_code == 403
+    assert refused.headers["cache-control"] == "no-store"
+    assert api.terminals.terminals_enabled() is True

@@ -230,6 +230,9 @@ def _answer_headers(answer: http.client.HTTPResponse) -> List[List[str]]:
 @router.api_route("/workspace/preview/{port}/{path:path}", methods=METHODS)
 async def workspace_preview(request: Request, port: str, path: str = "") -> Any:  # noqa: ARG001 — read raw
     headers_out = {"Cache-Control": "no-store"}
+    if core._native_ticket_home(request) is not None:
+        raise HTTPException(status_code=403, detail="Pages from the host answer the dashboard's owner only",
+                            headers=headers_out)
     try:
         number = int(port)
     except ValueError:

@@ -1524,11 +1524,52 @@ def test_the_fast_models_address():
         "https://api.example.com/v1/chat/completions"
     assert api.local_live_agent.local_live_front_model_url("box.lan:11434/v1/chat/completions") == \
         "http://box.lan:11434/v1/chat/completions"
-    for bad in ("", "http://api.example.com/v1", "ftp://box/v1", "http://user:pw@box/v1"):
+    for bad in ("", "http://api.example.com/v1", "ftp://box/v1", "http://user:pw@box/v1",
+                "http://169.254.169.254/v1", "https://169.254.169.254/v1",
+                "http://169.254.170.2/v1", "http://169.254.170.23/v1", "https://168.63.129.16/v1",
+                "https://100.100.100.200/v1", "http://[fd00:ec2::254]/v1", "https://[fd00:ec2::23]/v1",
+                "http://2852039166/v1", "https://0xa9fea9fe/v1",
+                "http://metadata.google.internal/v1", "https://metadata.google.internal/v1",
+                "http://metadata.goog/v1", "https://metadata.goog/v1"):
         with pytest.raises(api.core.TokenError):
             api.local_live_agent.local_live_front_model_url(bad)
     with pytest.raises(api.core.TokenError, match="model name"):
         api.local_live_agent.local_live_front_model_target({"base_url": "http://box.lan/v1"})
+
+
+def test_the_fast_model_stream_refuses_dns_resolving_to_metadata_ip(monkeypatch):
+    opened = []
+    monkeypatch.setattr(api.speech_server.socket, "getaddrinfo",
+                        lambda h, p, type=0: [(0, 0, 0, "", ("169.254.169.254", p))])
+    monkeypatch.setattr(api.local_live_agent._local_live_front_opener, "open",
+                        lambda *a, **k: opened.append(a))
+
+    async def consume():
+        async for _ in api.local_live_agent._local_live_front_stream(
+            ("https://rebind.example/v1/chat/completions", "fast-1", ""), [{"role": "user", "content": "hi"}], []
+        ):
+            pass
+
+    with pytest.raises(api.local_live_agent._LocalLiveFrontUnavailable):
+        asyncio.run(consume())
+    assert opened == []
+
+
+def test_the_fast_models_key_file_cant_be_a_secret_unless_the_administrator_pins_it(tmp_path, monkeypatch):
+    key = tmp_path / "front-token"
+    key.write_text("sk-front-file\n")
+    settings = {"base_url": "http://10.1.10.52:8080/v1", "model": "fast-1", "api_key_file": str(key)}
+    assert api.local_live_agent.local_live_front_model_target(settings)[2] == "sk-front-file"
+
+    secret = tmp_path / "conduit-push.json"
+    secret.write_text("sk-secret\n")
+    with pytest.raises(api.core.TokenError, match="voice.local_live.front_model.api_key_file"):
+        api.local_live_agent.local_live_front_model_target({**settings, "api_key_file": str(secret)})
+
+    managed_scope = types.ModuleType("hermes_cli.managed_scope")
+    managed_scope.is_key_managed = lambda k: k == "voice.local_live.front_model.api_key_file"
+    monkeypatch.setitem(sys.modules, "hermes_cli.managed_scope", managed_scope)
+    assert api.local_live_agent.local_live_front_model_target({**settings, "api_key_file": str(secret)})[2] == "sk-secret"
 
 
 def test_agent_mode_answers_with_the_fast_model_not_a_hermes_turn(client, hermes, server, front):

@@ -386,8 +386,65 @@ def test_preparing_leaves_out_hermes_import_path(tmp_path, monkeypatch, uv):
     runtime = _runtime(tmp_path, run=run, which=lambda name: "/opt/uv" if uv else None)
     assert runtime.prepare(start=lambda target: target())["runtime"] == "ready"
     assert all(env is not None and "PYTHONPATH" not in env for env in run.envs)
-    # Everything else, a proxy pip needs say, still gets through.
-    assert all(env["HTTPS_PROXY"] == "http://proxy:3128" for env in run.envs)
+    # Build steps (venv/pip/uv) get proxy settings; final aiortc probe runs with the minimal helper env.
+    assert run.envs[:-1] and all(env["HTTPS_PROXY"] == "http://proxy:3128" for env in run.envs[:-1])
+    assert "HTTPS_PROXY" not in run.envs[-1]
+
+
+@pytest.mark.parametrize("uv", [False, True])
+def test_preparing_keeps_keys_out_and_pip_settings_in(tmp_path, monkeypatch, uv):
+    secrets = {
+        "OPENAI_API_KEY": "sk-openai-secret",
+        "ANTHROPIC_API_KEY": "sk-ant-secret",
+        "XAI_API_KEY": "xai-secret",
+        "HERMES_DASHBOARD_TOKEN": "dash-secret",
+        "UV_PUBLISH_TOKEN": "pypi-secret-token",
+        "VIRTUAL_ENV": "/tmp/other-venv",
+        "PYTHONPATH": "/hermes/site-packages",
+    }
+    build_allowed = {
+        "HTTP_PROXY": "http://proxy:8080",
+        "https_proxy": "http://proxy:8443",
+        "NO_PROXY": "localhost,127.0.0.1",
+        "SSL_CERT_FILE": "/etc/ssl/cert.pem",
+        "REQUESTS_CA_BUNDLE": "/etc/ssl/ca.pem",
+        "LC_ALL": "C.UTF-8",
+        "PIP_CACHE_DIR": "/tmp/pip-cache",
+        "PIP_INDEX_URL": "https://user:pass@mirror.example/simple",
+        "UV_DEFAULT_INDEX": "https://mirror.example/simple",
+        "UV_CACHE_DIR": "/tmp/uv-cache",
+        "LD_LIBRARY_PATH": "/usr/local/lib",
+        "DYLD_LIBRARY_PATH": "/opt/lib",
+    }
+    for k, v in {**secrets, **build_allowed}.items():
+        monkeypatch.setenv(k, v)
+    run = FakeRun(fail=("-m venv",) if uv else ())
+    runtime = _runtime(tmp_path, run=run, which=lambda name: "/opt/uv" if uv else None)
+    assert runtime.prepare(start=lambda target: target())["runtime"] == "ready"
+    assert len(run.envs) >= 3
+    for env in run.envs:
+        for secret_key in secrets:
+            assert secret_key not in env
+    for env in run.envs[:-1]:
+        for allowed_key, allowed_val in build_allowed.items():
+            assert env[allowed_key] == allowed_val
+    # Final python -I -c "import aiortc, av" probe uses _watch_audio_helper_env().
+    probe_env = run.envs[-1]
+    assert probe_env["LC_ALL"] == "C.UTF-8" and probe_env["LD_LIBRARY_PATH"] == "/usr/local/lib"
+    assert "PIP_CACHE_DIR" not in probe_env and "UV_CACHE_DIR" not in probe_env and "HTTP_PROXY" not in probe_env
+
+
+def test_watch_audio_prepare_route_refuses_native_ticket(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(api.core, "_native_ticket_home", lambda request: "/home/x/.hermes/profiles/work")
+    monkeypatch.setattr(api.watch_audio._watch_audio_runtime, "prepare", lambda: pytest.fail("should not prepare"))
+    app = FastAPI()
+    app.include_router(api.router, prefix="/api/plugins/conduit_push")
+    ans = TestClient(app).post("/api/plugins/conduit_push/watch-audio/prepare")
+    assert ans.status_code == 403
+    assert ans.headers["cache-control"] == "no-store"
 
 
 def test_a_failed_prepare_says_why_and_can_be_asked_again(tmp_path):

@@ -305,3 +305,77 @@ def test_relaying_is_hermes_session_relay_on_a_dashboard_without_a_gateway(monke
     web_server.app.state.session_relay = object()
     monkeypatch.setattr(core, "_gateway_runner", lambda: object())
     assert not core._relays_chats()
+
+
+def _client_with_ticket(grant):
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def stamp_ticket(request, call_next):
+        request.state.native_http_principal = grant
+        return await call_next(request)
+
+    app.include_router(api.router, prefix=BASE)
+    return TestClient(app)
+
+
+def test_native_ticket_forward_blocks_cross_profile_and_omits_forward_key(relaying, monkeypatch, tmp_path):
+    default_home = tmp_path / "default"
+    other_home = tmp_path / "profiles" / "other"
+    default_home.mkdir(parents=True)
+    other_home.mkdir(parents=True)
+    monkeypatch.setattr(core, "_chats_gateway_home", lambda: default_home)
+    monkeypatch.setattr(core, "_profile_dir", lambda name: default_home if name == "default" else tmp_path / "profiles" / name)
+    noted = []
+    monkeypatch.setattr(core.link_status, "_note_app_request", lambda req: noted.append(req))
+
+    # Ticket for default_home cannot forward to another profile via ?conduit_profile= or ?profile=.
+    client = _client_with_ticket({"profile_id": str(default_home)})
+    for query in ("?conduit_profile=other", "?profile=other"):
+        ans = client.post(f"{BASE}/turn-surface{query}", json={"session_id": "s1", "text_sha256": "a" * 64})
+        assert ans.status_code == 403
+        assert ans.headers["cache-control"] == "no-store"
+    assert relaying.calls == [] and relaying.homes == [] and noted == []
+
+    # Mismatched or duplicate conflicting ?profile= / ?conduit_profile= is refused with 400 before gateway/link note.
+    for query in (
+        "?profile=default&conduit_profile=other",
+        "?profile=default&profile=other",
+        "?conduit_profile=default&conduit_profile=other",
+    ):
+        bad = client.post(f"{BASE}/turn-surface{query}", json={"session_id": "s1", "text_sha256": "a" * 64})
+        assert bad.status_code == 400
+    assert relaying.calls == [] and relaying.homes == [] and noted == []
+
+    # Unreadable ticket principal is refused with 403 before gateway/link note.
+    bad_ticket_client = _client_with_ticket({})
+    assert bad_ticket_client.post(f"{BASE}/turn-surface", json={"session_id": "s1", "text_sha256": "a" * 64}).status_code == 403
+    assert relaying.calls == [] and relaying.homes == [] and noted == []
+
+    # Ticket for another profile cannot forward through default_home's gateway ticket, and never starts the gateway.
+    other_client = _client_with_ticket({"profile_id": str(other_home)})
+    for query in ("", "?conduit_profile=other", "?profile=default"):
+        ans = other_client.post(f"{BASE}/turn-surface{query}", json={"session_id": "s1", "text_sha256": "a" * 64})
+        assert ans.status_code == 403
+    assert relaying.calls == [] and relaying.homes == [] and noted == []
+
+    # When gateway_profile_home(home) differs from ticket_home, refuse BEFORE starting gateway / minting ticket.
+    gw_rt = types.ModuleType("hermes_cli.gateway_runtime")
+    gw_rt.gateway_profile_home = lambda h: other_home
+    monkeypatch.setitem(sys.modules, "hermes_cli", types.ModuleType("hermes_cli"))
+    monkeypatch.setitem(sys.modules, "hermes_cli.gateway_runtime", gw_rt)
+    assert client.post(f"{BASE}/turn-surface", json={"session_id": "s1", "text_sha256": "a" * 64}).status_code == 403
+    assert relaying.calls == [] and relaying.homes == [] and noted == []
+    gw_rt.gateway_profile_home = lambda h: default_home
+
+    # Ticket for default_home forwarding to its own profile succeeds WITHOUT FORWARD_KEY_HEADER.
+    for query in ("", "?profile=default", "?conduit_profile=default"):
+        ans = client.post(f"{BASE}/turn-surface{query}", json={"session_id": "s1", "text_sha256": "a" * 64},
+                          headers={"X-Conduit-Dashboard-Forward": "forged", "X-Conduit-Client": "conduit"})
+        assert ans.status_code == 200
+    assert len(relaying.calls) == 3
+    assert len(relaying.homes) == 3
+    for call in relaying.calls:
+        headers = {k.lower(): v for k, v in call["headers"].items()}
+        assert headers["x-hermes-gateway-ticket"] == "T1"
+        assert core.FORWARD_KEY_HEADER not in headers

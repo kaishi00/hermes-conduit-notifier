@@ -489,6 +489,25 @@ test('bogus-proof registrations and token moves do not exhaust global budgets, p
       body: { preferences: { show_previews: true } },
     });
     assert.equal(legitUpdate.status, 200, 'bogus moves did not exhaust global device-change budget');
+    // A proven move that meets a spent device-change budget keeps its proof: the
+    // same nonce is answered 429 again, never 403 token_proof_invalid.
+    let moveStatus = 200;
+    let movedTo;
+    let moveNonce;
+    for (let i = 1; i <= 4 && moveStatus === 200; i += 1) {
+      movedTo = `${(0x60 + i).toString(16).repeat(32)}`;
+      moveNonce = await proveAndGetNonce(movedTo, `198.18.${i}.1`);
+      moveStatus = (await call(`/v1/installations/${seededInst.installation.id}`, {
+        method: 'PUT', ip: '198.51.100.4', credential: seededDevice,
+        body: { device_token: movedTo, token_proof: moveNonce },
+      })).status;
+    }
+    assert.equal(moveStatus, 429, 'proven moves reach the device-change budget');
+    const movedAgain = await call(`/v1/installations/${seededInst.installation.id}`, {
+      method: 'PUT', ip: '198.51.100.4', credential: seededDevice,
+      body: { device_token: movedTo, token_proof: moveNonce },
+    });
+    assert.equal(movedAgain.status, 429, 'a 429 must not consume a move\'s token proof');
 
     // 3. Per-network (/24 IPv4 and /48 IPv6) rate limiting on POST /v1/token-challenges (capped at 3/min).
     for (let i = 1; i <= 3; i += 1) {

@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import os
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -590,3 +591,86 @@ def test_socket_caps_open_relays_per_profile(client, server, monkeypatch):
 
 def test_capability_is_advertised():
     assert "speech-server" in api.capabilities.ROUTE_CAPABILITIES
+
+
+# --- Cloud metadata addresses and the key file -----------------------------------
+
+
+@pytest.mark.parametrize("host", [
+    "169.254.169.254", "169.254.170.2", "169.254.170.23", "168.63.129.16", "100.100.100.200",
+    "[fd00:ec2::254]", "[::ffff:169.254.169.254]", "2852039166", "0xa9fea9fe",
+    "metadata.google.internal", "sub.metadata.google.internal", "metadata.goog",
+])
+@pytest.mark.parametrize("scheme", ["ws", "wss", "https"])
+def test_cloud_metadata_addresses_are_refused_over_any_scheme(host, scheme):
+    with pytest.raises(api.core.TokenError) as caught:
+        api.speech_server.speech_server_url(f"{scheme}://{host}/v1/realtime")
+    assert caught.value.status == 503 and "metadata" in str(caught.value)
+
+
+def test_other_link_local_speech_servers_still_work():
+    assert api.speech_server.speech_server_url("ws://169.254.10.20:8765").startswith("ws://169.254.10.20:8765")
+
+
+def test_a_name_that_resolves_to_a_metadata_address_is_never_dialled(monkeypatch):
+    dialled = []
+
+    async def fake_dial(*args, **kwargs):
+        dialled.append(args)
+        return FakeUpstream()
+
+    monkeypatch.setattr(api.grok_live, "_connect_realtime", fake_dial)
+    monkeypatch.setattr(api.speech_server.socket, "getaddrinfo",
+                        lambda h, p, type=0: [(0, 0, 0, "", ("169.254.169.254", p))])
+    with pytest.raises(api.core.TokenError, match="metadata"):
+        asyncio.run(api.speech_server._connect_speech_server("wss://rebind.example/v1/realtime", {}))
+    assert dialled == []
+
+
+def test_a_resolver_that_never_answers_times_out_off_the_speech_server_workers(monkeypatch):
+    def slow(h, p, type=0):
+        time.sleep(0.3)
+        return [(0, 0, 0, "", ("10.0.0.5", p))]
+
+    monkeypatch.setattr(api.speech_server, "SPEECH_SERVER_CONNECT_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(api.speech_server.socket, "getaddrinfo", slow)
+    with pytest.raises(api.core.TokenError, match="resolve in time"):
+        asyncio.run(api.speech_server._connect_speech_server("wss://slow.example/v1/realtime", {}))
+
+
+def test_the_key_file_cant_be_one_of_hermes_or_conduits_own_secrets(hermes, tmp_path, monkeypatch):
+    for rel in (".env", "conduit-push.json", ".ssh/id_rsa"):
+        secret = tmp_path / rel
+        secret.parent.mkdir(parents=True, exist_ok=True)
+        secret.write_text("secret-value\n")
+        _settings(hermes, url="ws://10.0.0.5:8765", api_key_file=str(secret))
+        with pytest.raises(api.core.TokenError):
+            api.speech_server.speech_server_target()
+    link = tmp_path / "token-link"
+    link.symlink_to(tmp_path / "conduit-push.json")
+    _settings(hermes, url="ws://10.0.0.5:8765", api_key_file=str(link))
+    with pytest.raises(api.core.TokenError):
+        api.speech_server.speech_server_target()
+    for blocked in ("/etc/hermes/secret.key", "/proc/" + "self/environ"):
+        assert api.speech_server._speech_server_key_file_refused(blocked) is True
+    assert api.speech_server._speech_server_key_file_refused("/run/secrets/speech_key") is False
+
+    # A plain key file, and one reached through a link (a mounted secret), still work.
+    key = tmp_path / "secrets" / "speech.key"
+    key.parent.mkdir()
+    key.write_text("good-key\n")
+    mounted = tmp_path / "mounted.key"
+    mounted.symlink_to(key)
+    for path in (key, mounted):
+        _settings(hermes, url="ws://10.0.0.5:8765", api_key_file=str(path))
+        assert api.speech_server.speech_server_target()[1] == "good-key"
+
+    # A file the administrator pins in Hermes' managed config is read as set.
+    managed_scope = types.ModuleType("hermes_cli.managed_scope")
+    managed_scope.is_key_managed = lambda name: name == "voice.speech_server.api_key_file"
+    monkeypatch.setitem(sys.modules, "hermes_cli.managed_scope", managed_scope)
+    pinned = tmp_path / "pinned" / ".env"
+    pinned.parent.mkdir()
+    pinned.write_text("pinned-key\n")
+    _settings(hermes, url="ws://10.0.0.5:8765", api_key_file=str(pinned))
+    assert api.speech_server.speech_server_target()[1] == "pinned-key"
