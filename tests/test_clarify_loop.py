@@ -965,7 +965,8 @@ def test_enqueued_events_are_redacted_once_on_delivery(monkeypatch, tmp_path):
     assert len(sent) == 1
     assert "body" not in sent[0]
     assert "Deploy to prod?" not in json.dumps(sent[0])
-    assert sent[0]["decision"]["choices"] == ["Yes", "No"]
+    assert "choices" not in sent[0]["decision"]
+    assert "Yes" not in json.dumps(sent[0]) and "No" not in json.dumps(sent[0])
 
 
 def test_redacted_event_ids_are_keyed_but_stable(monkeypatch):
