@@ -2850,8 +2850,11 @@ class _FrontResponse:
 
 
 def _front_items(monkeypatch, response):
-    monkeypatch.setattr(api.local_live_agent, "_local_live_front_direct_opener",
-                        types.SimpleNamespace(open=lambda *_a, **_k: response))
+    opener = types.SimpleNamespace(open=lambda *_a, **_k: response)
+    monkeypatch.setattr(api.local_live_agent, "_local_live_front_direct_opener", opener)
+    # front.invalid "resolves" for the dial-time check, and the pinned dial answers with `response`.
+    monkeypatch.setattr(api.speech_server, "_speech_server_check_resolved_host", lambda url: ["10.0.0.9"])
+    monkeypatch.setattr(api.speech_server, "_speech_server_pinned_opener", lambda pinned, *handlers: opener)
 
     async def run():
         return [item async for item in api.local_live_agent._local_live_front_stream(
