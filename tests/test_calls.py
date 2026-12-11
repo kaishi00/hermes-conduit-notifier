@@ -250,6 +250,36 @@ def test_a_call_that_rings_after_a_relay_retry_is_kept_once(home, fake):
     assert [ring["id"] for ring in rings] == [watch_id]
 
 
+def test_a_call_from_a_process_running_an_older_build_says_so_once(home, fake, monkeypatch, caplog):
+    # A process started before an install keeps its old deliver() (a gateway
+    # the dashboard restart never touched): say so once, as Pulse does, where
+    # a call goes out instead of losing the rings-feed record silently. This
+    # build still records its exhausted call.
+    monkeypatch.setattr(calls, "_build_stamp", lambda: "newer-build")
+    monkeypatch.setattr(calls, "_said_stale_build", False)
+    fake.failures = [_Rejected(502)] * 6
+    first = _watch(home, "st-1")
+    CallStore(home).note_computer()
+    with caplog.at_level("WARNING"):
+        assert calls.turn_ended("st-1", "done", profile="default", fallback=READY) is True
+        # A second delivery (directly, past turn_ended's gap) says it no more.
+        second = _watch(home, "st-1")
+        calls.deliver({**fake.sent[-1], "call": {**fake.sent[-1]["call"], "id": second}}, READY)
+    assert caplog.text.count("newer build of the plugin is installed") == 1
+    rings = CallStore(home).rings()["rings"]
+    assert [ring["id"] for ring in rings] == [first, second]
+
+
+def test_a_test_call_from_a_process_running_an_older_build_says_so(home, fake, monkeypatch, caplog):
+    monkeypatch.setattr(calls, "_build_stamp", lambda: "newer-build")
+    monkeypatch.setattr(calls, "_said_stale_build", False)
+    fake.failures = [OSError("down")]
+    with caplog.at_level("WARNING"):
+        result = calls.test_call(profile="default")
+    assert result["outcome"] == "relay_failed"
+    assert "newer build of the plugin is installed" in caplog.text
+
+
 def test_a_call_the_relay_refuses_goes_to_the_device_main_moved_to(home, fake):
     # The relay no longer knows the main pairing (the iPhone registered again):
     # the plugin moves the main pairing to the next device, and the call goes
