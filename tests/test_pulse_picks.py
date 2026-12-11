@@ -281,6 +281,8 @@ def test_a_brief_line_names_the_remembered_item_it_listed():
     single = "Call the dentist before noon #12.\nToday:\n- Call the dentist before noon #12"
     assert pulse.brief.summary_line(single, [12]) == "Call the dentist before noon."
     assert pulse.brief.look(single, held=0, items=[12])["line"] == "Call the dentist before noon."
+    assert pulse.brief.plain(single, [12]).splitlines() == [
+        "Call the dentist before noon.", "Today:", "- Call the dentist before noon"]
     assert pulse.brief.summary_line("Two calls today, one about PR #2059", [12]) == "Two calls today, one about PR #2059"
 
 

@@ -237,10 +237,16 @@ def plain(reply: str, items: Collection[int]) -> str:
     """The brief's reply with each line's closing "#12" taken off where it
     names a listed item: the card's words, which an app that doesn't lay the
     brief out shows as they are."""
-    lines = []
+    lines, first = [], True
     for text in (reply or "").splitlines():
         item = _ITEM.match(text)
-        lines.append(text[:item.start(1)] + _line_item(item.group(1), items)[0] if item else text)
+        if item:
+            text = text[:item.start(1)] + _line_item(item.group(1), items)[0]
+        elif first and text.strip():  # the summary sentence, as summary_line
+            unmarked, named = _line_item(text, items)
+            text = unmarked if named is not None else text
+        first = first and not text.strip()
+        lines.append(text)
     return "\n".join(lines)
 
 
