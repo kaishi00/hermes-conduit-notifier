@@ -125,7 +125,7 @@ SCHEMA: dict[str, Any] = {
         "retime, freeze, shake, dip, layers), so change those numbers here rather than make the clip again; set "
         "changes one value alone. plan answers with its version: send it back as base_version, and a change "
         "made against an older plan is refused. frames looks at the Cut: pictures at at_s seconds (up to "
-        f"{MAX_LOOKS}, at full size), or a contact sheet of from_s to to_s (count up to {MAX_SHEET}), each saying "
+        f"{MAX_LOOKS}, at full size), or one contact-sheet picture of from_s to to_s (count frames, up to {MAX_SHEET}), each saying "
         "which scene and how far into it; check a trim or a pass with it. rhythm gives the Cut's music's beats and "
         "hits (not the Board's story beats) in Cut seconds, its tempo (also_bpm: double or half, when as strong), "
         "steadiness (0 to 1; low means no steady pulse to cut to), and each cut with the nearest beat and how far "
@@ -535,9 +535,9 @@ def _scene_problem(item: dict[str, Any]) -> str:
             return f"a scene's {key} is seconds, 0 or more."
     if "version" in item and item["version"] is not None and not _whole(item["version"]):
         return "a scene's version is a whole number."
-    if "asset" in item and item["asset"] is not None and not isinstance(item["asset"], str):
+    if "asset" in item and item["asset"] is not None and not _named(item["asset"]):
         return "a scene's asset is a shelf slot."
-    if "after" in item and item["after"] is not None and not isinstance(item["after"], str):
+    if "after" in item and item["after"] is not None and not _named(item["after"]):
         return "a scene's after is the id of the scene it follows, or null for first."
     return ""
 
@@ -568,8 +568,7 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
             continue
         scenes = args[list_key]
         if not isinstance(scenes, list) or len(scenes) > MAX_SCENES \
-                or not all(isinstance(item, dict) and _named(item.get("id"))
-                           and (item.get("after") is None or _named(item["after"])) for item in scenes):
+                or not all(isinstance(item, dict) and _named(item.get("id")) for item in scenes):
             return f"{list_key} is a list of at most {MAX_SCENES} scenes, each with an id."
         for item in scenes:
             problem = _scene_problem(item)
@@ -620,7 +619,7 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
             isinstance(args["audio"], list) and len(args["audio"]) <= MAX_SOUNDS
             and all(isinstance(item, dict) and ("gain" not in item or _param(item["gain"]))
                     and all(_seconds(item[key]) for key in ("at", "in", "out", "fadeIn", "fadeOut") if key in item)
-                    and all(_short(item[key]) for key in ("id", "asset", "scene") if key in item)
+                    and all(_named(item[key]) for key in ("id", "asset", "scene") if key in item)
                     and ("version" not in item or item["version"] is None or _whole(item["version"]))
                     for item in args["audio"])):
         return (f"audio is a list of at most {MAX_SOUNDS} sounds, each a shelf asset with at, in, out, fadeIn and "

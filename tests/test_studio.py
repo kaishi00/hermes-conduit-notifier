@@ -297,7 +297,12 @@ def test_plan_operations_sounds_and_versions_go_to_the_computer(store, home):
              "set": [{"scene": "s12", "op": "transform1", "param": "scale", "value": 1.2},
                      {"sound": "sound1", "param": "gain", "value": None}]},
             {"action": "plan", "scenes": [{"id": "still", "asset": "Poster", "out_s": 3, "ops": None}],
-             "audio": None, "musicGain": None}]
+             "audio": None, "musicGain": None},
+            # null clears a field of a scene
+            {"action": "plan", "edit": [{"id": "s12", "asset": None, "version": None, "in": None, "out": None,
+                                         "xfadeIn": None, "ops": None}]}]
+    edit = tool.SCHEMA["parameters"]["properties"]["edit"]["items"]["properties"]
+    assert all("null" in edit[key]["type"] for key in ("asset", "version", "in", "out", "xfadeIn", "ops"))
     for args in sent:
         assert json.loads(run_tool(store, home, args, answer=answer)[0])["ok"] is True, args
     assert seen == [("plan", {key: value for key, value in args.items() if key != "action"}) for args in sent]
@@ -326,6 +331,8 @@ def test_plan_operations_sounds_and_versions_go_to_the_computer(store, home):
                  {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "layer", "asset": "L", "version": -1}]}]},
                  {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "flip", "id": " "}]}]},
                  {"action": "plan", "audio": [{"asset": "Whoosh", "version": 1.5}]},
+                 {"action": "plan", "audio": [{"asset": " "}]},
+                 {"action": "plan", "edit": [{"id": "c1", "asset": ""}]},
                  {"action": "plan", "base_version": "v" * 65}):
         result, desktop = run_tool(store, home, args, answer=answer)
         assert json.loads(result)["ok"] is False and not desktop.seen, args
