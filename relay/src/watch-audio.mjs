@@ -388,6 +388,7 @@ export function watchAudioUpgrade({
   bridges,
   grants,
   enforceRateLimit,
+  enforcePublicRateLimit = enforceRateLimit,
   authenticateGateway,
   clientAddress,
   socketOptions = {},
@@ -410,7 +411,7 @@ export function watchAudioUpgrade({
       let grant;
       if (side === 'host') {
         // Rate-limited before the credential is checked, like the Watch's side.
-        enforceRateLimit(`watch-audio-host-ip:${clientAddress(request)}`, 120, 60_000);
+        enforcePublicRateLimit(`watch-audio-host-ip:${clientAddress(request)}`, 120, 60_000);
         const gateway = authenticateGateway(request);
         if (!gateway) return refuse(socket, 401, 'unauthorized');
         grant = grants.owned(id, gateway.installationId, gateway.gatewayId);
@@ -418,7 +419,7 @@ export function watchAudioUpgrade({
         enforceRateLimit(`watch-audio-host:${grant.id}`, 30, 60_000);
       } else {
         // Public route: rate-limited before the key is checked.
-        enforceRateLimit(`watch-audio-ip:${clientAddress(request)}`, 60, 60_000);
+        enforcePublicRateLimit(`watch-audio-ip:${clientAddress(request)}`, 60, 60_000);
         grant = grants.authorizedWatch(id, bearerToken(request));
         if (!grant) return refuse(socket, 401, 'unauthorized');
         enforceRateLimit(`watch-audio-watch:${grant.id}`, 30, 60_000);

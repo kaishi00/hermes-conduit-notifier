@@ -504,3 +504,21 @@ test('the start push names only the session id the relay already sees', () => {
   assert.equal(push.payload.aps['stale-date'], 20 + STALE_AFTER_S);
   assert.deepEqual(push.payload.aps['content-state'], { phase: 'tool', tools: 2, tool: 'files', context: 7 });
 });
+
+test('another installation cannot hijack or evict an active live activity token', async () => {
+  const { activities, sent } = harness();
+  const original = activities.register('install-1', TOKEN_A, ['session-1']);
+  assert.ok(original);
+
+  const hijacked = activities.register('install-2', TOKEN_A, ['attacker-session']);
+  assert.equal(hijacked, null, 'cross-installation registration of an active token is refused');
+  assert.equal(activities.find('install-2', 'attacker-session'), undefined);
+  assert.equal(activities.find('install-1', 'session-1')?.token, TOKEN_A, 'original owner keeps its activity');
+
+  assert.equal(activities.report('install-2', 'attacker-session', { phase: 'thinking', tools: 0 }), false);
+  assert.equal(activities.report('install-1', 'session-1', { phase: 'tool', tool: 'web', tools: 1 }), true);
+  await settle();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].token, TOKEN_A);
+  assert.deepEqual(sent[0].push.payload.aps['content-state'], { phase: 'tool', tools: 1, tool: 'web' });
+});

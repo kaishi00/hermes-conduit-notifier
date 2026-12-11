@@ -147,7 +147,7 @@ test('reports are kept as private files, newest kept, old ones pruned', () => {
   }
 });
 
-test('only a valid post spends the daily budget', async () => {
+test('only a valid post spends the hourly and daily budgets', async () => {
   const spent = [];
   const routes = crashReportRoutes({
     reports: { save: () => 'id' },
@@ -158,9 +158,9 @@ test('only a valid post spends the daily budget', async () => {
   });
   const send = (body) => routes({ method: 'POST', body, headers: {} }, {}, new URL('http://relay/v1/crash-reports'), () => {});
   await assert.rejects(send(post({ kind: 'nope' })), /invalid_kind/);
-  assert.deepEqual(spent, ['crash-report'], 'refused before the daily budget');
+  assert.deepEqual(spent, ['crash-report-ip'], 'refused before the hourly and daily budgets');
   await send(post());
-  assert.deepEqual(spent, ['crash-report', 'crash-report', 'crash-report-global']);
+  assert.deepEqual(spent, ['crash-report-ip', 'crash-report-ip', 'crash-report', 'crash-report-global']);
 });
 
 test('a heading without its report is dropped on start', () => {

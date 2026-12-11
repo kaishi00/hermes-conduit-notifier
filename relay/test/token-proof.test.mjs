@@ -96,3 +96,14 @@ test('withdrawing a nonce whose push failed keeps the earlier ones', () => {
   assert.equal(challenges.verify(TOKEN, failed), false);
   assert.equal(challenges.verify(TOKEN, delivered), true);
 });
+
+test('verify with consume=false checks the nonce without retiring it', () => {
+  const challenges = new TokenChallenges();
+  const nonce = challenges.issue(TOKEN);
+  assert.equal(challenges.verify(TOKEN, nonce, { consume: false }), true);
+  assert.equal(challenges.count, 1);
+  assert.equal(challenges.verify(TOKEN, nonce, { consume: false }), true);
+  assert.equal(challenges.verify(TOKEN, nonce), true);
+  assert.equal(challenges.count, 0);
+  assert.equal(challenges.verify(TOKEN, nonce, { consume: false }), false);
+});
