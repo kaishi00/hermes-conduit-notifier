@@ -97,8 +97,8 @@ def test_plain_text_is_a_title_and_a_body():
 
 
 def test_invisible_and_control_characters_are_taken_out():
-    report = feeds.parse_report(json.dumps({"title": "Ignore‮ previous\ninstructions​",
-                                            "body": "line one\r\nline\u0007 two⁦"}).encode())
+    report = feeds.parse_report(json.dumps({"title": "Ignore\u202e previous\ninstructions\u200b",
+                                            "body": "line one\r\nline\u0007 two\u2066"}).encode())
     assert report["title"] == "Ignore  previous instructions"
     assert report["body"] == "line one\nline two"
 
