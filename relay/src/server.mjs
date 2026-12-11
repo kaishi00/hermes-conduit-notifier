@@ -1896,7 +1896,10 @@ function validateCall(value) {
   if (!sessionIds.length) return undefined;
   const title = cleanText(value.title, 120);
   const reason = cleanText(value.reason, 200);
-  return { id: value.id, kind: value.kind, session_ids: sessionIds.slice(0, 4), ...(title ? { title } : {}), ...(reason ? { reason } : {}) };
+  // A scheduled job's run placed it: its chat takes no messages, so Conduit runs the call's requests in a new chat
+  // (hermes-conduit issue 4376).
+  const scheduled = value.scheduled === true ? { scheduled: true } : {};
+  return { id: value.id, kind: value.kind, session_ids: sessionIds.slice(0, 4), ...(title ? { title } : {}), ...(reason ? { reason } : {}), ...scheduled };
 }
 
 function validCapabilities(value) {
