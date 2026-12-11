@@ -425,8 +425,12 @@ def client(monkeypatch):
     monkeypatch.setattr(api.workspace, "_workspace_module", wf)
     monkeypatch.setattr(api.workspace, "_workspace", lambda profile: wf.LocalWorkspace())
     monkeypatch.setattr(api.source_control, "_git_module", lambda: wg)
+    # The Folder's boundary check notes its state in degraded.py (#1473): the
+    # real module answers that; any other module asked for is a surprise.
+    real = api.core._plugin_package_module
     monkeypatch.setattr(api.core, "_plugin_package_module",
-                        lambda name: wg if name == "workspace_git" else pytest.fail(name))
+                        lambda name: wg if name == "workspace_git" else real(name) if name == "degraded"
+                        else pytest.fail(name))
     app = FastAPI()
     app.include_router(api.router, prefix=BASE)
     return TestClient(app)
