@@ -2350,7 +2350,7 @@ def test_strict_keeps_tools_to_workstreams(on, hermes, tool):
 
 @pytest.mark.parametrize("tool", ["work_start", "work_send", "clarify", "memory", "tool_search", "tool_describe",
                                   "conduit_show", "conduit_maps", "browser_vault", "conduit_react",
-                                  "desktop_preview", "drive_preview", "annotate_preview"])
+                                  "desktop_preview", "drive_preview", "annotate_preview", "conduit_studio"])
 def test_strict_allows_the_coordinators_own_tools(on, hermes, tool):
     assert work.tool_block(BOT_CHAT, tool, {}) is None
 
@@ -2680,6 +2680,23 @@ def test_each_setting_tells_the_coordinator_what_it_does_itself(on, home, hermes
             assert tool in rules
         assert "for as many steps as the task takes, never through a workstream" in rules
         assert "asks for something to run in the background, start a workstream" in rules
+
+
+@pytest.mark.parametrize("setting", ["strict", "lookups", "open"])
+def test_the_bot_chat_works_in_studio_itself_however_long_it_takes(on, hermes, setting):
+    # Eric 2026-12-11: "if i use a bot for studio, it shouldn't count towards the workstream tool limit
+    # like shared browser doesn't". Studio's notes come to the chat that joined the production.
+    on.set_policy(setting)
+    calls = [{"action": "join", "title": "Rough cut"}, {"action": "notes"}, {"action": "plan", "cut": {}},
+             {"action": "ack", "id": "B-1", "summary": "done"}, {"action": "publish", "path": "a.mp4"}]
+    for _ in range(4):  # twenty steps, past every setting's count
+        for args in calls:
+            assert work.tool_block(BOT_CHAT, "conduit_studio", args, turn_id="t1") is None
+            assert work.tool_block(BOT_CHAT, "tool_call", {"name": "conduit_studio", "arguments": args},
+                                   turn_id="t1") is None
+    assert work._steps == {}  # none of it took a quick step
+    rules = work.digest(BOT_CHAT)
+    assert "conduit_studio" in rules and "work in it here yourself, never through a workstream" in rules
 
 
 def test_the_coordinator_draws_its_own_cards(on, home, hermes):
