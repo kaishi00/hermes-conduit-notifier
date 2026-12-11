@@ -43,6 +43,8 @@ MOVE_WAIT_S = 600.0
 ACTIONS = ("join", "notes", "ack", "status", "publish", "find", "fetch", "plan", "sources", "transcript", "board")
 MAX_BEATS = 200
 MAX_SEGMENTS = 20000
+# A whole transcript's words: small enough that reading it back fits in one answer from the computer.
+MAX_TRANSCRIPT_CHARS = 2_000_000
 MAX_TEXT_CHARS = 2000
 MAX_SCENES = 400
 
@@ -290,7 +292,7 @@ def _whole(value: Any) -> bool:
 
 
 def _seconds(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0 and value == value
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < float("inf")
 
 
 def _check_args(action: str, args: dict[str, Any]) -> str:
@@ -352,6 +354,9 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
                 for item in segments):
             return (f"segments is a list of at most {MAX_SEGMENTS}, each with start and end (seconds) and text "
                     f"(at most {MAX_TEXT_CHARS} characters).")
+        if sum(len(item["text"]) + len(item.get("speaker") or "") for item in segments) > MAX_TRANSCRIPT_CHARS:
+            return (f"that transcript is longer than {MAX_TRANSCRIPT_CHARS:,} characters in all; "
+                    "split the source or write the part the user is working on.")
     return ""
 
 

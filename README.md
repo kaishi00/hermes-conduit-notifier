@@ -4578,11 +4578,11 @@ changed; the answer shows the frames after the change), `status`, `publish`
 file onto this host, by default under `<profile home>/studio/<production>/`)
 `plan` (read the Cut's plan, or set its scenes as shelf clips in order,
 its music and `musicIn`, where in the song the Cut starts), `sources`
-(0.252+: the production's footage and audio, how long each is, which
+(0.253+: the production's footage and audio, how long each is, which
 stretches the Cut uses and which it leaves out, and whether each has a
-transcript) and `transcript` (0.252+: read a source's transcript, or write
+transcript) and `transcript` (0.253+: read a source's transcript, or write
 one with `segments` of `{start, end, text, speaker?}` in the source's
-seconds) and `board` (0.252+: read the Board, or lay it out with `beats` of
+seconds) and `board` (0.253+: read the Board, or lay it out with `beats` of
 `{id, title, what?, refs?, scene?}`, refs naming shelf slots). The production and every file in it stay on the user's
 computer; a publish's file goes with the call and a fetch's comes back with
 its answer.

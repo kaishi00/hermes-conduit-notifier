@@ -221,6 +221,9 @@ def test_sources_and_transcripts_go_to_the_computer(store, home):
                  {"action": "transcript", "source": "a", "segments": [{"start": -1, "end": 1, "text": "x"}]},
                  {"action": "transcript", "source": "a", "segments": "words"},
                  {"action": "plan", "musicIn": "late"}, {"action": "plan", "musicIn": -2},
+                 {"action": "plan", "musicIn": float("inf")}, {"action": "plan", "musicIn": float("nan")},
+                 {"action": "transcript", "source": "a",
+                  "segments": [{"start": i, "end": i + 1, "text": "w" * 1500} for i in range(1400)]},
                  {"action": "board", "beats": [{"id": "a"}]}, {"action": "board", "beats": [{"id": "a", "title": "A", "refs": "x"}]}):
         assert json.loads(run_tool(store, home, args)[0])["ok"] is False, args
 
