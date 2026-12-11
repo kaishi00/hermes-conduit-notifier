@@ -11,15 +11,21 @@ stand in for each other.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import errno
 import http.client
 import inspect
 import json
+import os
 import re
+import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from fastapi import HTTPException, Request, Response
@@ -111,11 +117,13 @@ GPT_LIVE_API_DEFAULT_MODEL = "gpt-live-1"
 GPT_LIVE_API_DEFAULT_VOICE = "marin"
 # The profile's own switch for API-billed calls from Conduit.
 GPT_LIVE_API_SWITCH = "conduit_api_billing"
-# API-billed calls one profile may start per day unless voice.gpt_live
-# .conduit_api_daily_calls says otherwise. Counted in memory: a restart of the
-# dashboard starts the count again.
+# API-billed calls one profile may start per UTC day unless voice.gpt_live
+# .conduit_api_daily_calls says otherwise. Persisted atomically (0o600) under
+# the profile's plugin data dir with a cross-process file lock so restarts and
+# multiple dashboard workers share the day's count.
 GPT_LIVE_API_DAILY_CALLS = 20
 GPT_LIVE_API_DAILY_KEY = "conduit_api_daily_calls"
+GPT_LIVE_API_DAILY_FILE = "gpt-live-api-daily.json"
 GPT_LIVE_API_HOST = "api.openai.com"
 GPT_LIVE_DAY_S = 24 * 60 * 60
 GPT_LIVE_NO_SUBSCRIPTION = "The ChatGPT subscription was not used."
@@ -155,11 +163,231 @@ _gpt_live_status_executor = ThreadPoolExecutor(max_workers=GPT_LIVE_STATUS_WORKE
 # A timed-out status read keeps its worker until Hermes answers, so a check
 # finding every worker busy is turned away (503) rather than queued behind them.
 _gpt_live_status_slots = threading.BoundedSemaphore(GPT_LIVE_STATUS_WORKERS)
+
+
+def _gpt_live_api_daily_path() -> Optional[Path]:
+    """This profile's persisted daily API-billed call counter, under its plugin
+    data dir; None when Hermes' home isn't available (e.g. minimal tests)."""
+    try:
+        home = Path(core._calls_home())
+    except ImportError as exc:
+        if exc.name != "hermes_constants":
+            raise
+        return None
+    except Exception:  # noqa: BLE001 — fall back to in-memory cap if home can't be resolved
+        logger.warning("GPT-Live could not resolve profile home for daily cap persistence", exc_info=True)
+        return None
+    return home / "plugin-data" / core.PLUGIN_NAME / GPT_LIVE_API_DAILY_FILE
+
+
+@contextlib.contextmanager
+def _daily_cap_lock(path: Path):
+    """Cross-process exclusive lock on ``path.with_suffix('.lock')`` (flock on POSIX,
+    first-byte msvcrt lock on Windows), opened owner-only and never through a symlink."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_suffix(".lock")
+    flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        handle = os.fdopen(fd, "a+b")
+    except BaseException:
+        os.close(fd)
+        raise
+    with handle:
+        try:
+            import fcntl
+        except ImportError:
+            fcntl = None
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            return
+        try:
+            import msvcrt
+        except ImportError:
+            yield
+            return
+        handle.seek(0)
+        for attempt in range(6):
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EDEADLK) or attempt == 5:
+                    raise
+        try:
+            yield
+        finally:
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def _read_daily_counts(path: Path, today: str) -> Dict[str, int]:
+    """Reads today's per-profile counts from ``path``; previous days or damaged files read as empty."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError):
+        logger.warning("GPT-Live could not read daily cap file %s; starting fresh for today", path)
+        return {}
+    if not isinstance(raw, dict) or raw.get("day") != today:
+        return {}
+    counts = raw.get("counts")
+    if not isinstance(counts, dict):
+        return {}
+    return {k: v for k, v in counts.items() if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) and v > 0}
+
+
+def _write_daily_counts(path: Path, today: str, counts: Dict[str, int]) -> None:
+    """Atomically persists only ``today``'s non-zero counts (0o600), pruning previous days."""
+    payload = {"version": 1, "day": today, "counts": {k: v for k, v in counts.items() if v > 0}}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+class _PersistentDailyLimiter:
+    """Per-profile UTC daily call cap persisted atomically (0o600) under the
+    profile's plugin data dir with cross-process locking, with an in-memory
+    fallback when no profile home is available."""
+
+    def __init__(
+        self,
+        limit: int,
+        *,
+        message: str,
+        clock: Callable[[], float] = time.time,
+        path_fn: Optional[Callable[[], Optional[Path]]] = None,
+        max_keys: int = core.LIMITER_MAX_KEYS,
+    ) -> None:
+        self.limit = limit
+        self.message = message
+        self.clock = clock
+        self.path_fn = path_fn
+        self.max_keys = max_keys
+        self._lock = threading.Lock()
+        self._day = ""
+        # Used strictly when path is None (or on OSError fallback).
+        self._counts: Dict[str, Dict[str, int]] = {}
+        self._active: Dict[int, tuple] = {}
+        self._seq = 0
+
+    def _today(self) -> str:
+        return time.strftime("%Y-%m-%d", time.gmtime(self.clock()))
+
+    def _resolve_path(self) -> Optional[Path]:
+        fn = self.path_fn if self.path_fn is not None else _gpt_live_api_daily_path
+        return fn()
+
+    def acquire(self, key: str, limit: Optional[int] = None) -> int:
+        cap = self.limit if limit is None else limit
+        today = self._today()
+        path = self._resolve_path()
+        with self._lock:
+            if self._day != today:
+                self._day = today
+                self._counts.clear()
+                self._active.clear()
+            if cap <= 0:
+                raise core.TokenError(429, self.message)
+            if path is not None:
+                # The file path is already scoped to this profile's HERMES_HOME,
+                # so aliases for the same home ("", "current", "default") share one counter.
+                slot_key = ""
+                persisted = False
+                try:
+                    with _daily_cap_lock(path):
+                        counts = _read_daily_counts(path, today)
+                        used = counts.get(slot_key, 0)
+                        if used >= cap:
+                            raise core.TokenError(429, self.message)
+                        counts[slot_key] = used + 1
+                        _write_daily_counts(path, today, counts)
+                        persisted = True
+                except core.TokenError:
+                    raise
+                except OSError:
+                    logger.warning("GPT-Live could not persist daily cap file %s; using in-memory fallback",
+                                   path, exc_info=True)
+                if persisted:
+                    self._seq += 1
+                    mint = self._seq
+                    self._active[mint] = (path, today, slot_key, True)
+                    return mint
+                bucket_key = str(path)
+                if bucket_key not in self._counts and len(self._counts) >= self.max_keys:
+                    self._counts.clear()
+            else:
+                slot_key = key
+                bucket_key = ""
+            bucket = self._counts.setdefault(bucket_key, {})
+            if slot_key and slot_key not in bucket and len(bucket) >= self.max_keys:
+                raise core.TokenError(429, self.message)
+            used = bucket.get(slot_key, 0)
+            if used >= cap:
+                raise core.TokenError(429, self.message)
+            bucket[slot_key] = used + 1
+            self._seq += 1
+            mint = self._seq
+            self._active[mint] = (path, today, slot_key, False)
+            return mint
+
+    def release(self, key: str, mint: Any) -> None:
+        with self._lock:
+            entry = self._active.pop(mint, None)
+            if entry is None:
+                return
+            path, day, slot_key, persisted = entry
+            effective_key = "" if path is not None else key
+            if day != self._today() or slot_key != effective_key:
+                return
+            if persisted and path is not None:
+                try:
+                    with _daily_cap_lock(path):
+                        counts = _read_daily_counts(path, day)
+                        used = counts.get(slot_key, 0)
+                        if used <= 0:
+                            return
+                        if used <= 1:
+                            counts.pop(slot_key, None)
+                        else:
+                            counts[slot_key] = used - 1
+                        _write_daily_counts(path, day, counts)
+                except OSError:
+                    logger.warning("GPT-Live could not update daily cap file %s on release", path, exc_info=True)
+                return
+            bucket_key = str(path) if path is not None else ""
+            bucket = self._counts.get(bucket_key)
+            if bucket is None:
+                return
+            used = bucket.get(slot_key, 0)
+            if used <= 1:
+                bucket.pop(slot_key, None)
+            else:
+                bucket[slot_key] = used - 1
+
+
 _gpt_live_limiter = core._MintLimiter(GPT_LIVE_LIMIT, GPT_LIVE_WINDOW_S,
                                  message="Too many GPT-Live session requests; try again shortly")
-_gpt_live_api_daily = core._MintLimiter(GPT_LIVE_API_DAILY_CALLS, GPT_LIVE_DAY_S,
-                                   message="This profile reached its daily limit of GPT-Live calls on the API key "
-                                           "(voice.gpt_live.conduit_api_daily_calls). Nothing was billed.")
+_gpt_live_api_daily = _PersistentDailyLimiter(
+    GPT_LIVE_API_DAILY_CALLS,
+    message="This profile reached its daily limit of GPT-Live calls on the API key "
+            "(voice.gpt_live.conduit_api_daily_calls). Nothing was billed.",
+)
 
 
 def _hermes_voice_live() -> Any:

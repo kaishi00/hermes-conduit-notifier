@@ -186,7 +186,8 @@ SCHEMA: dict[str, Any] = {
                                                   "text": {"type": "string"}, "speaker": {"type": "string"}},
                                    "required": ["start", "end", "text"]}},
             "computer": {"type": "string",
-                         "description": "Which computer, by name, when more than one has Studio on."},
+                         "description": "Which computer, by name, when more than one has Studio on (by the id "
+                                        "from candidates when two share a name)."},
         },
         "required": ["action"],
     },
@@ -323,26 +324,52 @@ def _pick_computer(store: StudioStore, profile: str, wanted: Any) -> tuple[str, 
                        note="Conduit Studio isn't open on any of the user's computers. Ask them to open Conduit "
                             "there (Studio is on unless they turned it off in Settings).")
     if isinstance(wanted, str) and wanted.strip():
+        # a computer's id names it exactly, for two open under one name
+        if wanted.strip() in online:
+            return wanted.strip(), online[wanted.strip()]
         name = wanted.strip().casefold()
         matches = [(key, value) for key, value in online.items() if str(value.get("name", "")).casefold() == name]
         if not matches:
             return _answer(ok=False, error="unknown_computer", online=[value["name"] for value in online.values()],
                            note=f"No computer with Studio open is called {wanted.strip()!r}. Pick one of online.")
+        if len(matches) > 1:
+            return _answer(ok=False, error="which_computer", computer=wanted.strip(), candidates=_candidates(matches),
+                           note=f"More than one computer called {wanted.strip()} has Studio open. Ask the user "
+                                "which (by its platform), then name it in computer by its id from candidates.")
         return matches[0]
     member = store.member(profile)["computer"]
     if member in online:
         return member, online[member]
     if member:
         # the production lives on that computer: another one has other productions, so never switch quietly
-        name = str(store.computers().get(member, {}).get("name") or "the computer you worked with")
+        recorded = str(store.computers().get(member, {}).get("name") or "")
+        # The same computer can come back under another id (a reinstall, a copy of Conduit with its own data
+        # folder): one computer online under the same name is that one (Nahida, 2026-12-11: "Studio isn't open
+        # on Asuka" while Asuka was the one computer with Studio open).
+        same = [(key, value) for key, value in online.items()
+                if recorded and str(value.get("name", "")).casefold() == recorded.casefold()]
+        if len(same) == 1:
+            return same[0]
+        name = recorded or "the computer you worked with"
+        if same:
+            return _answer(ok=False, error="which_computer", computer=name, candidates=_candidates(same),
+                           note=f"More than one computer called {name} has Studio open, and none is the one you last "
+                                "worked with. Ask the user which (by its platform), then name it in computer by its "
+                                "id from candidates.")
         return _answer(ok=False, error="offline", computer=name, online=[value["name"] for value in online.values()],
-                       note=f"Studio isn't open on {name}, where your production is. Ask the user to open Conduit "
-                            "there, or name another computer in computer (its productions are separate).")
+                       note=f"{name}, where your production is, hasn't asked for Studio work lately: Conduit may be "
+                            "closed there, or the computer asleep. Ask the user to open Conduit there, or name "
+                            "another computer in computer (its productions are separate).")
     if len(online) > 1:
         return _answer(ok=False, error="which_computer", online=[value["name"] for value in online.values()],
                        note="Studio is open on more than one of the user's computers: name one in computer, or "
                             "ask them which.")
     return next(iter(online.items()))
+
+
+def _candidates(matches: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
+    """Computers that share a name, each with the id that names it exactly in computer."""
+    return [{"id": key, "name": value.get("name"), "platform": value.get("platform")} for key, value in matches]
 
 
 def _whole(value: Any) -> bool:

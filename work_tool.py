@@ -99,11 +99,17 @@ SHOWS_OR_ASKS = frozenset({"clarify", "conduit_notify", SHOW, "conduit_maps", "b
 # 2026-11-29: "an exception for bot mode to use the browser and not get it
 # delegated to a workstream").
 SHARED_BROWSER = frozenset({"desktop_preview", "drive_preview", "annotate_preview"})
+# Conduit Studio, where the bot makes a video with the user: Studio tells the
+# chat that joined a production about the user's notes, and a production runs
+# for many steps. The Bot Chat works in it itself under every setting, never
+# counted as a step (Eric 2026-12-11: "if i use a bot for studio, it shouldn't
+# count towards the workstream tool limit like shared browser doesn't").
+STUDIO = frozenset({"conduit_studio"})
 # The Bot Chat's own under every setting, never counted as a step: its work
 # tools, its memory, Tool Search's bridge (checked by what it calls), what
-# shows or asks (C.4) and the browser it shares with the user. Strict, "Only
-# Coordinates", allows only these.
-STRICT = frozenset({*TOOLS, *WORKER_TOOLS, "memory", *BRIDGE}) | SHOWS_OR_ASKS | SHARED_BROWSER
+# shows or asks (C.4), the browser it shares with the user and Studio.
+# Strict, "Only Coordinates", allows only these.
+STRICT = frozenset({*TOOLS, *WORKER_TOOLS, "memory", *BRIDGE}) | SHOWS_OR_ASKS | SHARED_BROWSER | STUDIO
 # What Hermes' review after a turn runs in its fork of the chat (its
 # dispatch whitelist, agent.background_review): reading and keeping the bot's
 # skills. Refused there, each review of a Bot Chat turn spent its tokens on
@@ -4361,11 +4367,9 @@ def _call_went(result: Any) -> bool:
     return any(not (isinstance(item, dict) and item.get("ok") is False) for item in answers)
 
 
-# Reads in a row the reply check couldn't make, by bot: past UNREAD_MAX the
-# check stops waking the Bot Chat (each wake is a whole Bot Chat turn) until
-# one reads again.
+# Reads in a row the reply check couldn't make, by bot (for logging): unread
+# replies fail closed and never wake the Bot Chat for a hidden turn.
 _unread: dict[str, int] = {}
-UNREAD_MAX = 3
 
 
 def linked_work(text: Any, home: Path) -> list[work_store.Work]:
@@ -4430,13 +4434,12 @@ def _check_claim(home: Path, coordinator: str, ask: str, reply: str, works: list
                     {True: "a claimed start", False: "a pointer", None: "nothing"}[claims])
         with _steps_lock:
             unread = _unread[str(home)] = 0 if claims is not None else _unread.get(str(home), 0) + 1
+        if claims is None:
+            logger.warning("conduit_push: the reply check couldn't read a Bot Chat reply linking %s (%d in a row); "
+                           "not waking the Bot Chat", ", ".join(work.ref for work in works), unread)
+            return
         if claims is False:
             return
-        if unread > UNREAD_MAX:
-            logger.warning("conduit_push: the reply check couldn't read %s replies in a row; not waking the Bot "
-                           "Chat until it reads one", unread)
-            return
-        # Unread, the Bot Chat checks its reply itself (CHECK_TAIL lets it stay silent).
         _queue_wake(home, coordinator, "\n".join(lines), kind="check")
     except Exception:  # noqa: BLE001 — a check must never break anything
         logger.warning("conduit_push: couldn't check a Bot Chat reply's work links", exc_info=True)
@@ -6771,6 +6774,8 @@ def digest(session_id: Any) -> Optional[str]:
                 "annotate_preview; a message's Conduit line says when this chat has it) answers only the chat on "
                 "their screen: use it here yourself, for as many steps as the task takes, never through a "
                 "workstream. "
+                "The same goes for Conduit Studio (conduit_studio): the user's notes come to the chat that joined "
+                "the production, so work in it here yourself, never through a workstream. "
                 "When the user asks for something to run in the "
                 "background, start a workstream for it. ")
     routing += SHOW_RULE + " "

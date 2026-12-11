@@ -21,6 +21,13 @@ checks it). The format is fixed, because Conduit reads it:
 - A bot can look at the Cut in Studio: frames at any moment, at full size, or a contact sheet of a stretch, each saying which scene it is.
 - A bot can narrow Studio's sources list and mark files that are copies of the same clip, so each clip is listed once.
 
+## 0.255.3 (2026-12-11)
+
+### Fixes
+
+- A bot that worked in Conduit Studio before finds the computer again after Conduit there comes back under a new id, instead of saying Studio isn't open while it is.
+- A bot working with you in Conduit Studio does it in its own chat, however many steps it takes, instead of handing the work to a workstream.
+
 ## 0.255.2 (2026-12-11)
 
 ### Fixes
