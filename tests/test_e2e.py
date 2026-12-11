@@ -387,6 +387,9 @@ def test_ciphertext_cap_matches_the_relay():
     # relay/src/server.mjs E2E_MAX_CT_CHARS: the relay refuses anything larger.
     source = (ROOT / "relay" / "src" / "server.mjs").read_text()
     assert f"E2E_MAX_CT_CHARS = {e2e.MAX_CT_CHARS:_}" in source or f"E2E_MAX_CT_CHARS = {e2e.MAX_CT_CHARS}" in source
+    # relay/src/live-activities.mjs MAX_SEALED_CT_CHARS: a start's sealed card details.
+    source = (ROOT / "relay" / "src" / "live-activities.mjs").read_text()
+    assert f"MAX_SEALED_CT_CHARS = {e2e.MAX_CT_CHARS:_}" in source or f"MAX_SEALED_CT_CHARS = {e2e.MAX_CT_CHARS}" in source
 
 
 def test_client_and_dashboard_agree_on_the_kid_shape():
