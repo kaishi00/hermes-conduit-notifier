@@ -204,8 +204,9 @@ notes:
     dashboard.basic_auth.secret held a usable secret (unset, or unexpanded shell text), the rule the
     basic provider applies before falling back to a per-process key. As the plugin loads, it saves
     a random dashboard.basic_auth.secret in that case (hermes_cli.config: is_managed,
-    require_readable_config_before_write or read_raw_config, save_config, under web_server's
-    _CONFIG_MUTATION_LOCK when it has one), as hermes dashboard password does, when the section has
+    require_readable_config_before_write or read_raw_config, save_config, under
+    hermes_cli.config_backend.CONFIG_MUTATION_LOCK or web_server's _CONFIG_MUTATION_LOCK when
+    present), as hermes dashboard password does, when the section has
     a username and a password or its hash, and then leaves the flag out: the next start reads it.
     The flag stays when it couldn't save one, and Conduit then says on its sign-in screen why a
     restart signed the user out (feature map: "Connection failure messages"), naming the variable
@@ -288,7 +289,8 @@ notes:
     dashboard/api/config_unset.py reads a profile's config.yaml with
     hermes_cli.config.require_readable_config_before_write (read_raw_config before it), takes keys
     under stt and tts out and writes the rest with save_config, which must not merge the file back
-    in, holding hermes_cli.web_server._CONFIG_MUTATION_LOCK (read through sys.modules) in the
+    in, holding hermes_cli.config_backend.CONFIG_MUTATION_LOCK (or
+    hermes_cli.web_server._CONFIG_MUTATION_LOCK on older Hermes) in the
     dashboard's process (feature map: "Profile config saves", hermes-conduit issue 3155). Hermes'
     PUT /api/config deep-merges, so without the route a cleared speech field keeps its old value
     (upstream/test_speech_config_unset.py).
@@ -298,7 +300,8 @@ notes:
     and _toolset_model_catalog (what GET /api/tools/toolsets/<name>/models answers), and saves a pick
     to <section>.model and, where the backend reads it (xAI's and DeepInfra's image backends read only
     image_gen.<backend>.model), the backend's own key, with save_config under
-    hermes_cli.web_server._CONFIG_MUTATION_LOCK (feature map: "Image and video generation models").
+    hermes_cli.config_backend.CONFIG_MUTATION_LOCK (or hermes_cli.web_server._CONFIG_MUTATION_LOCK
+    on older Hermes; feature map: "Image and video generation models").
     Hermes' own pick writes image_gen.model alone, so an xAI pick never reached xAI; without the
     helpers the route answers 501 and Conduit falls back to Hermes' route
     (upstream/test_media_models.py).
@@ -408,7 +411,9 @@ notes:
     profile's SSH workspace through hermes_cli.web_routers.files._fs_backend (and the adapter's
     normalize, _normalize before Hermes made it public, and _execute), maps a Docker profile's container paths with
     hermes_cli.web_server_files._agent_fs_path, keeps a locked or hosted install's roots inside
-    the folder _managed_files_policy names, and keeps out what _is_sensitive_path keeps out of
+    the folder _managed_files_policy names (falling back to a loaded hermes_cli.web_server's
+    _managed_files_policy, and failing closed when HERMES_DASHBOARD_FILES_ROOT is set without
+    either), and keeps out what _is_sensitive_path keeps out of
     Hermes' own file routes.
   bot workstreams: >-
     A bot's Bot Chat coordinating work sessions of its own (designs/bot-mode-coordinator, branch
@@ -693,6 +698,7 @@ moved_modules:
   tools.interrupt: tools.context  # v0.23.6
   toolsets: tools.toolsets  # v0.23.6
   hermes_state_wal: sqlite_support  # v0.23.6
+  tools.clarify_gateway: approval.clarify_gateway  # v1.0.0
 
 # Upstream behaviors we know are broken, keyed by test and failure signature.
 # A listed test xfails while it fails with this signature, and fails when it
@@ -827,6 +833,8 @@ imports:
     optional: ["generate_title"]
   agent.web_search_registry:
     optional: ["get_active_search_provider"]
+  approval.clarify_gateway:
+    optional: ["get_clarify_timeout"]
   cron:
     optional: ["jobs"]
   cron.jobs:
@@ -869,6 +877,8 @@ imports:
   hermes_cli.config:
     required: ["load_config"]
     optional: ["get_env_value", "get_project_root"]
+  hermes_cli.config_backend:
+    optional: ["CONFIG_MUTATION_LOCK"]
   hermes_cli.config_effective:
     required: ["load_user_config_effective"]
   hermes_cli.dashboard_auth:
@@ -1001,6 +1011,7 @@ module_paths:
   - agent/subagents/registry
   - agent/title_generator
   - agent/web_search_registry
+  - approval/clarify_gateway
   - cron
   - cron/jobs
   - gateway
@@ -1021,6 +1032,7 @@ module_paths:
   - hermes_cli/auth_constants
   - hermes_cli/auth_xai
   - hermes_cli/config
+  - hermes_cli/config_backend
   - hermes_cli/config_effective
   - hermes_cli/dashboard_auth
   - hermes_cli/dashboard_auth/base

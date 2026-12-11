@@ -708,7 +708,10 @@ def _approval_timeout() -> float:
 def _clarify_timeout() -> float:
     """Hermes' clarify timeout (0: none), else its default."""
     try:
-        from tools.clarify_gateway import get_clarify_timeout
+        try:
+            from approval.clarify_gateway import get_clarify_timeout
+        except ImportError:
+            from tools.clarify_gateway import get_clarify_timeout
         return float(get_clarify_timeout())
     except Exception:  # noqa: BLE001 — an older or different Hermes
         return CLARIFY_TIMEOUT_S

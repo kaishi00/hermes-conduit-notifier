@@ -2303,3 +2303,27 @@ def test_a_test_call_with_no_iphone_rings_a_computer_or_nowhere(home, fake):
 ])
 def test_a_test_calls_summary_says_where_it_stopped(result, words):
     assert words in calls.test_call_summary(result)
+
+
+def test_clarify_timeout_prefers_approval_gateway_with_tools_fallback(monkeypatch):
+    approval_pkg = types.ModuleType("approval")
+    approval_pkg.__path__ = []
+    approval_gw = types.ModuleType("approval.clarify_gateway")
+    approval_gw.get_clarify_timeout = lambda: 180
+    approval_pkg.clarify_gateway = approval_gw
+
+    tools_pkg = types.ModuleType("tools")
+    tools_pkg.__path__ = []
+    tools_gw = types.ModuleType("tools.clarify_gateway")
+    tools_gw.get_clarify_timeout = lambda: 420
+    tools_pkg.clarify_gateway = tools_gw
+
+    monkeypatch.setitem(sys.modules, "approval", approval_pkg)
+    monkeypatch.setitem(sys.modules, "approval.clarify_gateway", approval_gw)
+    monkeypatch.setitem(sys.modules, "tools", tools_pkg)
+    monkeypatch.setitem(sys.modules, "tools.clarify_gateway", tools_gw)
+    assert calls._clarify_timeout() == 180.0
+
+    monkeypatch.delitem(sys.modules, "approval.clarify_gateway")
+    monkeypatch.delitem(sys.modules, "approval")
+    assert calls._clarify_timeout() == 420.0

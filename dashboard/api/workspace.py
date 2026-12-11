@@ -10,6 +10,7 @@ import math
 import os
 import sqlite3
 import stat
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -118,6 +119,11 @@ def _artifact_stat(profile: Optional[str]) -> Optional[Callable[[str], Optional[
             # An older Hermes without Docker path mapping: paths are this host's.
             _agent_fs_path = None
 
+    try:
+        index = _artifacts_index()
+    except core.TokenError:
+        index = None
+
     def file_size(path: str) -> Optional[int]:
         try:
             target = str(_agent_fs_path(path, profile_home=home)) if _agent_fs_path is not None else path
@@ -125,6 +131,8 @@ def _artifact_stat(profile: Optional[str]) -> Optional[Callable[[str], Optional[
             # Hermes refuses a path it can't place (a container path with no
             # mount): not a file on this host, so it isn't there.
             return None
+        if index is not None:
+            return index._file_size(target)
         try:
             info = os.stat(os.path.expanduser(target))
         except (OSError, ValueError):
@@ -303,19 +311,32 @@ def _managed_boundary() -> Optional[str]:
     Hermes' own file routes do there (its real path), or None on an install
     with none: a personal one, or a Hermes from before the policy existed.
     A policy Hermes has but can't read (an unreadable file, an upstream
-    change) raises _BoundaryUnknown: an unknown limit is never no limit
+    change, or HERMES_DASHBOARD_FILES_ROOT set without Hermes' policy helper)
+    raises _BoundaryUnknown: an unknown limit is never no limit
     (notifier issue 834)."""
+    global _boundary_unknown_logged
     try:
         from hermes_cli.web_server_files import _managed_files_policy
-    except ImportError:
-        return None
+    except ImportError as exc:
+        _managed_files_policy = getattr(sys.modules.get("hermes_cli.web_server"), "_managed_files_policy", None)
+        if not callable(_managed_files_policy):
+            if os.environ.get("HERMES_DASHBOARD_FILES_ROOT", "").strip():
+                _note_degraded(True)
+                if not _boundary_unknown_logged:
+                    _boundary_unknown_logged = True
+                    logger.warning(
+                        "Conduit workspace files: HERMES_DASHBOARD_FILES_ROOT is set but Hermes' "
+                        "managed-files policy couldn't be imported (%s); workspace files are refused until it can",
+                        type(exc).__name__)
+                raise _BoundaryUnknown() from exc
+            _note_degraded(False)
+            return None
     try:
         locked = _managed_files_policy(None, create_root=False).locked_root
         boundary = os.path.realpath(str(locked)) if locked is not None else None
     except Exception as exc:
         # On Conduit's plugin page too, until the policy reads again.
         _note_degraded(True)
-        global _boundary_unknown_logged
         if not _boundary_unknown_logged:
             _boundary_unknown_logged = True
             logger.warning("Conduit workspace files: Hermes' managed-files policy couldn't be read (%s); "

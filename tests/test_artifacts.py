@@ -1225,3 +1225,60 @@ def test_a_name_that_isnt_utf8_leaves_its_row_out_not_the_page(tmp_path, monkeyp
     app.include_router(api.router, prefix=BASE)
     answer = TestClient(app).get(f"{BASE}/artifacts")
     assert answer.status_code == 200 and [i["name"] for i in answer.json()["items"]] == ["map.png"]
+
+
+def test_artifact_stat_delegates_through_artifacts_index_file_size(tmp_path, monkeypatch):
+    # Custom/sandbox Hermes hosts (e.g. Farm) hook artifacts_index._file_size; workspace._artifact_stat
+    # must delegate to it instead of calling os.stat directly and bypassing the hook.
+    _no_gateway(monkeypatch)
+    _hermes_file_routes(monkeypatch)
+    server_files = types.ModuleType("hermes_cli.web_server_files")
+    server_files._managed_files_policy = lambda *a, **k: types.SimpleNamespace(locked_root=None)
+    server_files._agent_fs_path = lambda path, profile_home=None: pathlib.Path("/mapped" + str(path))
+    monkeypatch.setitem(sys.modules, "hermes_cli.web_server_files", server_files)
+    seen = []
+
+    def hooked_size(path):
+        seen.append(path)
+        return 4242 if path == "/mapped/workspace/report.pdf" else None
+
+    monkeypatch.setattr(index, "_file_size", hooked_size)
+    monkeypatch.setattr(api.workspace, "_artifacts_index", lambda: index)
+    _db(tmp_path, [("s1", "assistant", "MEDIA:/workspace/report.pdf")]).close()
+    monkeypatch.setattr(sys.modules["hermes_constants"], "get_hermes_home", lambda: tmp_path)
+    app = FastAPI()
+    app.include_router(api.router, prefix=BASE)
+    item = TestClient(app).get(f"{BASE}/artifacts").json()["items"][0]
+    assert item["exists"] is True and item["size"] == 4242
+    assert seen == ["/mapped/workspace/report.pdf"]
+
+
+def test_non_regular_files_report_none_for_size_and_stat_falls_back_without_index(tmp_path, monkeypatch):
+    # PR #1363 invariant: FIFOs and directories are not regular files, so _file_size and _artifact_stat
+    # both return None; and _artifact_stat still works if artifacts_index.py is unavailable.
+    regular = tmp_path / "regular.txt"
+    regular.write_bytes(b"abcde")
+    folder = tmp_path / "subdir"
+    folder.mkdir()
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+
+    assert index._file_size(str(regular)) == 5
+    assert index._file_size(str(folder)) is None
+    assert index._file_size(str(fifo)) is None
+
+    _hermes_file_routes(monkeypatch)
+    monkeypatch.setattr(api.workspace, "_artifacts_index", lambda: index)
+    stat_fn = api.workspace._artifact_stat(None)
+    assert stat_fn(str(regular)) == 5
+    assert stat_fn(str(folder)) is None
+    assert stat_fn(str(fifo)) is None
+
+    def missing_index():
+        raise api.core.TokenError(501, "missing artifacts_index.py")
+
+    monkeypatch.setattr(api.workspace, "_artifacts_index", missing_index)
+    fallback_stat = api.workspace._artifact_stat(None)
+    assert fallback_stat(str(regular)) == 5
+    assert fallback_stat(str(folder)) is None
+    assert fallback_stat(str(fifo)) is None

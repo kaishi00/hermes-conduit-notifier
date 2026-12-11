@@ -678,3 +678,27 @@ def test_a_test_call_answers_what_the_plugin_said(home, monkeypatch):
     response = _http().post(f"{BASE}/calls/test?profile=furina")
     assert response.json() == {"ok": True, "test": {"outcome": "rang", "device": {"name": "Ul'dah"}, "watch": False}}
     assert seen == {"profile": "furina"}
+
+
+def test_waiting_clarify_timeout_prefers_approval_gateway_with_tools_fallback(monkeypatch):
+    approval_pkg = types.ModuleType("approval")
+    approval_pkg.__path__ = []
+    approval_gw = types.ModuleType("approval.clarify_gateway")
+    approval_gw.get_clarify_timeout = lambda: 180
+    approval_pkg.clarify_gateway = approval_gw
+
+    tools_pkg = types.ModuleType("tools")
+    tools_pkg.__path__ = []
+    tools_gw = types.ModuleType("tools.clarify_gateway")
+    tools_gw.get_clarify_timeout = lambda: 420
+    tools_pkg.clarify_gateway = tools_gw
+
+    monkeypatch.setitem(sys.modules, "approval", approval_pkg)
+    monkeypatch.setitem(sys.modules, "approval.clarify_gateway", approval_gw)
+    monkeypatch.setitem(sys.modules, "tools", tools_pkg)
+    monkeypatch.setitem(sys.modules, "tools.clarify_gateway", tools_gw)
+    assert api.waiting._clarify_timeout() == 180.0
+
+    monkeypatch.delitem(sys.modules, "approval.clarify_gateway")
+    monkeypatch.delitem(sys.modules, "approval")
+    assert api.waiting._clarify_timeout() == 420.0

@@ -557,3 +557,50 @@ def test_a_saved_secret_clears_the_flag_though_this_process_still_signs_with_its
     _fake_basic_sign_in(monkeypatch, basic=True, config={"dashboard": {"basic_auth": {"username": "me"}}})
     monkeypatch.setattr(api.capabilities, "_SECRET_SAVED", True)
     assert "sign_in_ends_on_restart" not in _client().get(f"{BASE}/capabilities").json()
+
+
+def test_save_missing_secret_prefers_config_backend_lock_and_falls_back_to_web_server(monkeypatch):
+    class Lock:
+        def __init__(self):
+            self.held = False
+            self.entered = 0
+
+        def __enter__(self):
+            self.held = True
+            self.entered += 1
+
+        def __exit__(self, *exc):
+            self.held = False
+
+    backend_lock = Lock()
+    legacy_lock = Lock()
+    config_backend = types.ModuleType("hermes_cli.config_backend")
+    config_backend.CONFIG_MUTATION_LOCK = backend_lock
+    web_server = types.ModuleType("hermes_cli.web_server")
+    web_server._CONFIG_MUTATION_LOCK = legacy_lock
+    monkeypatch.setitem(sys.modules, "hermes_cli.config_backend", config_backend)
+    monkeypatch.setitem(sys.modules, "hermes_cli.web_server", web_server)
+
+    saved = _fake_config_file(monkeypatch, _password_config(secret=""))
+    orig_save = sys.modules["hermes_cli.config"].save_config
+
+    def save_checking_backend(value):
+        assert backend_lock.held
+        orig_save(value)
+
+    sys.modules["hermes_cli.config"].save_config = save_checking_backend
+    assert api.capabilities.save_missing_secret() is True
+    assert len(saved) == 1 and backend_lock.entered == 1 and legacy_lock.entered == 0
+
+    # Without config_backend, falls back to web_server._CONFIG_MUTATION_LOCK.
+    monkeypatch.delitem(sys.modules, "hermes_cli.config_backend", raising=False)
+    saved2 = _fake_config_file(monkeypatch, _password_config(secret=""))
+    orig_save2 = sys.modules["hermes_cli.config"].save_config
+
+    def save_checking_legacy(value):
+        assert legacy_lock.held
+        orig_save2(value)
+
+    sys.modules["hermes_cli.config"].save_config = save_checking_legacy
+    assert api.capabilities.save_missing_secret() is True
+    assert len(saved2) == 1 and legacy_lock.entered == 1

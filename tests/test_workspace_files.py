@@ -947,6 +947,7 @@ def test_a_files_policy_hermes_cant_read_refuses_rather_than_lifting_the_limit(t
 
 
 def test_a_hermes_from_before_the_files_policy_or_with_no_locked_folder_has_no_limit(tree, monkeypatch):
+    monkeypatch.delenv("HERMES_DASHBOARD_FILES_ROOT", raising=False)
     monkeypatch.setattr(api.workspace, "_workspace_files", lambda: wf)
     _hermes_files(monkeypatch, None)
     assert names(api.workspace._workspace(None).list_dir(str(tree), str(tree))) == ["docs", "notes.txt"]
@@ -956,6 +957,40 @@ def test_a_hermes_from_before_the_files_policy_or_with_no_locked_folder_has_no_l
     with pytest.raises(wf.WorkspaceError) as exc:
         api.workspace._workspace(None).list_dir(str(tree), str(tree))
     assert exc.value.status == 403
+
+
+def test_managed_boundary_falls_back_to_web_server_and_fails_closed_when_env_root_is_set(tree, monkeypatch):
+    monkeypatch.setattr(api.workspace, "_workspace_files", lambda: wf)
+    _hermes_files(monkeypatch, None)
+    degraded = api.core._plugin_package_module("degraded")
+    monkeypatch.setitem(sys.modules, degraded._HOLDER, types.ModuleType(degraded._HOLDER))
+
+    # Pre-split Hermes (e.g. Farm) keeps _managed_files_policy on hermes_cli.web_server.
+    web_server = types.ModuleType("hermes_cli.web_server")
+    web_server._managed_files_policy = lambda *a, **k: types.SimpleNamespace(locked_root=tree / "docs")
+    monkeypatch.setitem(sys.modules, "hermes_cli.web_server", web_server)
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", str(tree / "docs"))
+    with pytest.raises(wf.WorkspaceError) as exc:
+        api.workspace._workspace(None).list_dir(str(tree), str(tree))
+    assert exc.value.status == 403
+    assert degraded.current() == []
+
+    # When neither web_server_files nor web_server exposes _managed_files_policy,
+    # HERMES_DASHBOARD_FILES_ROOT must fail closed (degraded + 503) rather than lift the limit.
+    monkeypatch.delitem(sys.modules, "hermes_cli.web_server", raising=False)
+    with pytest.raises(api.core.TokenError) as exc:
+        api.workspace._workspace(None)
+    assert exc.value.status == 503
+    assert "hermes_cli.web_server" not in sys.modules
+    assert degraded.current() == ["workspace-files"]
+    assert api.workspace._host_file_check(None)(str(tree / "notes.txt")) is False
+    assert api.workspace._pin_source(None)(str(tree / "notes.txt")) == (None, "unreadable")
+
+    # Clearing HERMES_DASHBOARD_FILES_ROOT on an older Hermes clears the degraded flag too.
+    monkeypatch.delenv("HERMES_DASHBOARD_FILES_ROOT", raising=False)
+    assert api.workspace._managed_boundary() is None
+    assert degraded.current() == []
+    assert "hermes_cli.web_server" not in sys.modules
 
 
 def test_a_save_refuses_an_edit_that_landed_while_it_was_writing(tree, monkeypatch):

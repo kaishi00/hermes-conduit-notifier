@@ -46,7 +46,10 @@ def _clarify_timeout() -> Optional[float]:
     """Hermes' clarify timeout, None when it has none (0). Call in the
     profile's scope."""
     try:
-        from tools.clarify_gateway import get_clarify_timeout
+        try:
+            from approval.clarify_gateway import get_clarify_timeout
+        except ImportError:
+            from tools.clarify_gateway import get_clarify_timeout
 
         value = float(get_clarify_timeout())
     except Exception:  # noqa: BLE001 — an older or different Hermes

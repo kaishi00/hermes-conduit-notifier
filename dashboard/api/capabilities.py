@@ -626,7 +626,19 @@ def _config_lock() -> Any:
     dashboard's process; none elsewhere (save_config still takes its own).
     config_unset has the same helper, but this runs as the plugin loads,
     before config_unset (later in MODULES) has."""
-    lock = getattr(sys.modules.get("hermes_cli.web_server"), "_CONFIG_MUTATION_LOCK", None)
+    config_backend = sys.modules.get("hermes_cli.config_backend")
+    lock = getattr(config_backend, "CONFIG_MUTATION_LOCK", None)
+    if hasattr(lock, "__enter__"):
+        return lock
+    web_server = sys.modules.get("hermes_cli.web_server")
+    if web_server is not None and config_backend is None:
+        try:
+            from hermes_cli.config_backend import CONFIG_MUTATION_LOCK as lock
+        except Exception:  # noqa: BLE001 - older Hermes kept the lock on web_server
+            lock = None
+        if hasattr(lock, "__enter__"):
+            return lock
+    lock = getattr(web_server, "_CONFIG_MUTATION_LOCK", None)
     return lock if hasattr(lock, "__enter__") else nullcontext()
 
 

@@ -171,3 +171,63 @@ def test_only_a_hermes_without_the_module_says_to_update(hermes, client, monkeyp
     assert response.status_code == status
     assert ("update Hermes" in response.json()["detail"]) == (status == 501)
     assert hermes.saves == []
+
+
+def test_config_backend_mutation_lock_is_preferred_over_legacy_web_server_lock(hermes, client, monkeypatch):
+    # Hermes 1.0+ moved _CONFIG_MUTATION_LOCK from web_server to config_backend.CONFIG_MUTATION_LOCK.
+    # Keep web_server._CONFIG_MUTATION_LOCK present too so preference is exercised directly.
+    backend_lock = Lock()
+    config_backend = types.ModuleType("hermes_cli.config_backend")
+    config_backend.CONFIG_MUTATION_LOCK = backend_lock
+    monkeypatch.setitem(sys.modules, "hermes_cli.config_backend", config_backend)
+    assert hasattr(sys.modules["hermes_cli.web_server"], "_CONFIG_MUTATION_LOCK")
+
+    def save_config(data):
+        assert backend_lock.held, "saved outside config_backend.CONFIG_MUTATION_LOCK"
+        assert not hermes.lock.held, "legacy web_server lock must not be taken when config_backend has one"
+        hermes.saves.append(data)
+        hermes.file = data
+
+    hermes.save_config = save_config
+    answer = client.post(f"{BASE}/config/unset", json={"keys": ["tts.openai.voice"]})
+    assert answer.status_code == 200, answer.text
+    assert backend_lock.entered == 1
+    assert hermes.lock.entered == 0
+
+
+def test_missing_lock_logs_warning_when_config_backend_is_loaded_without_web_server(hermes, client, monkeypatch, caplog):
+    monkeypatch.delitem(sys.modules, "hermes_cli.web_server", raising=False)
+    monkeypatch.setitem(sys.modules, "hermes_cli.config_backend", types.ModuleType("hermes_cli.config_backend"))
+    hermes.save_config = lambda data: hermes.saves.append(data)
+    with caplog.at_level("WARNING"):
+        answer = client.post(f"{BASE}/config/unset", json={"keys": ["tts.openai.voice"]})
+    assert answer.status_code == 200, answer.text
+    assert any("CONFIG_MUTATION_LOCK" in rec.message for rec in caplog.records)
+
+
+def test_config_backend_lock_is_imported_lazily_when_web_server_is_loaded(hermes, client, monkeypatch):
+    # Even if config_backend isn't in sys.modules yet when web_server is loaded, a guarded import finds it.
+    backend_lock = Lock()
+    config_backend = types.ModuleType("hermes_cli.config_backend")
+    config_backend.CONFIG_MUTATION_LOCK = backend_lock
+    monkeypatch.delitem(sys.modules, "hermes_cli.config_backend", raising=False)
+    del sys.modules["hermes_cli.web_server"]._CONFIG_MUTATION_LOCK
+    real_import = __import__
+
+    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "hermes_cli.config_backend":
+            monkeypatch.setitem(sys.modules, "hermes_cli.config_backend", config_backend)
+            return config_backend
+        return real_import(name, globals, locals, fromlist, level)
+
+    def save_config(data):
+        assert backend_lock.held, "saved outside lazily imported CONFIG_MUTATION_LOCK"
+        hermes.saves.append(data)
+        hermes.file = data
+
+    hermes.save_config = save_config
+    with monkeypatch.context() as patch:
+        patch.setattr("builtins.__import__", fake_import)
+        answer = client.post(f"{BASE}/config/unset", json={"keys": ["tts.openai.voice"]})
+    assert answer.status_code == 200, answer.text
+    assert backend_lock.entered == 1

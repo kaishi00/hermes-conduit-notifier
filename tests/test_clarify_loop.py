@@ -1766,3 +1766,56 @@ def test_two_new_questions_with_the_same_wording_are_left_alone(monkeypatch):
     batch = [{"question": "Which color?"}, {"question": "Which size?"}]
     loop._close_hermes_prompt(None, frozenset(), batch, loop.RESOLVED)
     assert resolved == ["c"]
+
+
+def test_approval_clarify_gateway_is_resolved_before_legacy_tools_shim(monkeypatch):
+    # Hermes 1.0+ moved tools.clarify_gateway to approval.clarify_gateway; active prompts
+    # must be seen and cancelled when the legacy shim is unloaded, AND preferred when both exist.
+    fake = _FakeState([{"status": "pending"}, {"status": "answered", "answer": "Blue"}])
+    _install(fake)
+    monkeypatch.setattr(loop, "_poll_delay", lambda polls: 0.01)
+    monkeypatch.setattr(loop.turn_surface, "current_session", lambda: None)
+    monkeypatch.delitem(sys.modules, "tools.clarify_gateway", raising=False)
+    approval_pkg = types.ModuleType("approval")
+    approval_pkg.__path__ = []
+    gateway = types.ModuleType("approval.clarify_gateway")
+    gateway.CANCELLED = "\x00cancelled"
+    gateway._entries = {"old": types.SimpleNamespace(question="Which color?")}
+    resolved = []
+    gateway.get_pending = lambda clarify_id: gateway._entries.get(clarify_id)
+    gateway.resolve_gateway_clarify = lambda clarify_id, response: resolved.append((clarify_id, response)) or True
+    gateway.get_clarify_timeout = lambda: 120
+    approval_pkg.clarify_gateway = gateway
+    monkeypatch.setitem(sys.modules, "approval", approval_pkg)
+    monkeypatch.setitem(sys.modules, "approval.clarify_gateway", gateway)
+
+    assert loop._clarify_poll_budget() == 150.0
+    release = threading.Event()
+
+    def original(args):
+        gateway._entries["new"] = types.SimpleNamespace(question="Which color?")
+        release.wait(5)
+        return "never used"
+
+    result = loop.middleware(**_kwargs(original, {"question": "Which color?", "choices": ["Red", "Blue"]}))
+    release.set()
+    assert json.loads(result)["user_response"] == "Blue"
+    assert resolved == [("new", "\x00cancelled")]
+
+    # When BOTH approval.clarify_gateway and legacy tools.clarify_gateway are loaded,
+    # approval.clarify_gateway takes precedence for prompts, cancellation, and timeout.
+    legacy = types.ModuleType("tools.clarify_gateway")
+    legacy.CANCELLED = "\x00cancelled"
+    legacy._entries = {"legacy-id": types.SimpleNamespace(question="Which color?")}
+    legacy_resolved = []
+    legacy.get_pending = lambda clarify_id: legacy._entries.get(clarify_id)
+    legacy.resolve_gateway_clarify = lambda clarify_id, response: legacy_resolved.append(clarify_id) or True
+    legacy.get_clarify_timeout = lambda: 999
+    monkeypatch.setitem(sys.modules, "tools.clarify_gateway", legacy)
+
+    assert loop._clarify_poll_budget() == 150.0
+    assert "new" in loop._gateway_prompt_ids() and "legacy-id" not in loop._gateway_prompt_ids()
+    resolved.clear()
+    loop._close_hermes_prompt(None, frozenset({"old"}), [{"question": "Which color?"}], loop.RESOLVED)
+    assert resolved == [("new", "\x00cancelled")]
+    assert legacy_resolved == []
