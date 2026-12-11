@@ -208,7 +208,8 @@ def _take(session_id: Any, turn_id: Any) -> Optional[Tagged]:
         return _turns.pop(session)
 
 
-def read(message: str, ask: Optional[Callable[..., tuple[Any, int]]], *, now: float, zone: Any) -> Optional[dict[str, Any]]:
+def read(message: str, ask: Optional[Callable[..., tuple[Any, int]]], *, now: float, zone: Any,
+         tokens_out: Optional[list[int]] = None) -> Optional[dict[str, Any]]:
     """What and when, as Pulse's model reads them from ``message``:
     {"asks", "what", "when"}, or None when it can't be asked or said
     nothing usable."""
@@ -218,9 +219,11 @@ def read(message: str, ask: Optional[Callable[..., tuple[Any, int]]], *, now: fl
     text = (f"Now: {local.strftime('%A %Y-%m-%d %H:%M')} ({getattr(zone, 'key', None) or local.tzname() or 'local'})\n\n"
             f"The message:\n{message}")
     try:
-        parsed, _ = ask(READ_INSTRUCTIONS, text)
+        parsed, tokens = ask(READ_INSTRUCTIONS, text)
     except Exception:  # noqa: BLE001 — the message goes in as written
         return None
+    if tokens_out is not None and isinstance(tokens, int) and not isinstance(tokens, bool) and tokens > 0:
+        tokens_out.append(tokens)
     if not isinstance(parsed, dict) or not isinstance(parsed.get("asks"), bool):
         return None
     what = parsed.get("what") if isinstance(parsed.get("what"), str) else ""
@@ -243,7 +246,24 @@ def add_from(message: str, *, session_id: str, home: Path, ask: Optional[Callabl
     zone = pulse.report_zone(pulse_store, root, now) if zone is None else zone
     if not pulse_store.get("enabled"):
         return None, "pulse_off"
-    found = read(message, ask, now=now, zone=zone)
+    day = datetime.fromtimestamp(now, zone).strftime("%Y-%m-%d")
+    mem_used, mem_cap = pulse._spent_today(pulse_store, "memory", day)
+    res_used, res_cap = pulse._spent_today(pulse_store, "reserve", day)
+    over_memory_cap = mem_used >= mem_cap
+    if ask is not None and over_memory_cap and res_used >= res_cap:
+        logger.info("conduit_push: Pulse: skipping @pulse tag read; daily token and reserve budgets are spent")
+        found = None
+    else:
+        spent: list[int] = []
+        found = read(message, ask, now=now, zone=zone, tokens_out=spent)
+        total = sum(spent)
+        if total > 0:
+            try:
+                pulse_store.add_daily_tokens("memory_today", day, total)
+                if over_memory_cap:
+                    pulse_store.add_daily_tokens("reserve_today", day, total)
+            except Exception:  # noqa: BLE001 — token accounting must never break adding the tag
+                logger.debug("conduit_push: Pulse couldn't record @pulse tag tokens", exc_info=True)
     if found is not None and not found["asks"]:
         return None, ""
     words = without_tag(message)
