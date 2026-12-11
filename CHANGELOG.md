@@ -23,12 +23,18 @@ checks it). The format is fixed, because Conduit reads it:
 
 - A Watch call to a bot now runs in that bot's Bot Chat, with your typed messages, instead of a separate "Watch call" chat: Local Live's turns and the requests a call hands to Hermes alike. A bot with no Bot Chat yet keeps a chat of the call's own.
 
+## 0.249.8 (2026-12-10)
+
+### Fixes
+
+- On a morning with nothing still open, the brief no longer says that what it remembers about you is waiting on a card, and it keeps what it remembers about today's events with them.
+
 ## 0.249.7 (2026-12-10)
 
 ### Fixes
 
 - A reminder for something Pulse already had a card about no longer adds a second card beside it, the same thing under Today and Overdue. The reminder now goes on that card, at the top as new.
-- The morning brief's Still open no longer lists things Pulse remembers about you, or things you're interested in, as if they were unfinished. Only promises, things you said you'd do, watches and plans are listed there.
+- The morning brief's Still open no longer lists things Pulse remembers about you, or things you're interested in, as if they were unfinished. They have nothing to do, so they're left out there.
 
 ## 0.249.6 (2026-12-10)
 
