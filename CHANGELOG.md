@@ -29,7 +29,7 @@ checks it). The format is fixed, because Conduit reads it:
 
 ### New and improved
 
-- Cost limits: the work watch reads at most 30 reports an hour, Pulse spends at most 60,000 tokens a day from its reserve, GPT-Live's 20 API calls a day now hold across restarts, and a Bot Chat isn't woken when Conduit can't check what its reply claimed.
+- Cost limits: the work watch reads at most 30 reports an hour, Pulse starts no new reserve work once it has spent its daily 60,000 tokens (work already running can go past it), GPT-Live's 20 API calls a day now hold across restarts, and a Bot Chat isn't woken when Conduit can't check what its reply claimed.
 
 ## 0.255.3 (2026-12-11)
 
