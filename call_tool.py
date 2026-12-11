@@ -34,7 +34,8 @@ SCHEMA: dict[str, Any] = {
     "name": TOOL_NAME,
     "description": (
         "Phone the user through Conduit when this turn ends. Their iPhone or Conduit on their computer rings, "
-        "and when they answer, a live voice conversation opens in this chat. The call goes out when this turn "
+        "and when they answer, a live voice conversation opens in this chat (from a scheduled job's run, whose chat takes "
+        "no messages, the call's requests run in a new chat with the run's latest messages). The call goes out when this turn "
         "ends, so finish the work first and end the turn with the result as your final reply; the call opens "
         "with your reason and that reply. Use it when the user asked to be called, phoned or rung about what "
         "this turn does (\"call me when it's done\"), with asked_by_user true. Without such a request, only "

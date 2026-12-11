@@ -713,6 +713,15 @@ def test_an_alert_call_says_so_and_keeps_it_through_redaction():
     assert "origin" not in sanitize_call({**CALL, "origin": "something else"})
 
 
+def test_a_scheduled_runs_call_keeps_its_mark_through_redaction():
+    # hermes-conduit issue 4376: the phone runs its requests in a new chat.
+    event = push_event("call.requested", identifier="call:0123456789abcdef01234567", session_id="rt-1",
+                       title="Hermes wants to talk", title_label="call.requested", call={**CALL, "scheduled": True})
+    assert event["call"]["scheduled"] is True
+    assert redact_event(event)["call"]["scheduled"] is True
+    assert "scheduled" not in sanitize_call({**CALL, "scheduled": "yes"})
+
+
 def test_redact_event_drops_a_hand_built_malformed_title_label():
     event = {"event_id": "approval:1", "type": "approval.needed", "title_label": "approval.needed\nINJECTED"}
     assert "title_label" not in redact_event(event)
