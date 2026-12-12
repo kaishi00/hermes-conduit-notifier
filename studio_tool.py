@@ -237,7 +237,8 @@ SCHEMA: dict[str, Any] = {
                                                "version": {"type": "integer"}, "scene": {"type": "string"},
                                                "at": {"type": "number"}, "in": {"type": "number"},
                                                "out": {"type": "number"}, "gain": _PARAM,
-                                               "fadeIn": {"type": "number"}, "fadeOut": {"type": "number"}}}},
+                                               "fadeIn": {"type": "number"}, "fadeOut": {"type": "number"}},
+                                "required": ["asset"]}},
             "set": {"type": "array", "maxItems": MAX_SCENES,
                     "description": "plan: values changed alone, each {scene, op (the operation's id), param, value} "
                                    "or {sound (its id), param, value}; value a number, keys [{t, v, ease}], or null "
@@ -595,6 +596,8 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
         for key in ("from_s", "to_s"):
             if key in args and not _seconds(args[key]):
                 return f"{key} is seconds, 0 or more."
+        if _seconds(args.get("from_s")) and _seconds(args.get("to_s")) and args["from_s"] > args["to_s"]:
+            return "from_s comes before to_s."
     if action == "frames":
         looks = args.get("at_s")
         if "at_s" in args and not (_seconds(looks) or (isinstance(looks, list) and 0 < len(looks) <= MAX_LOOKS
@@ -640,7 +643,7 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
                                              or _short(item["value"]) or _param(item["value"]))
                     for item in args["set"])):
         return ("set is a list of {scene, op, param, value} or {sound, param, value}; value a number, keys "
-                "[{t, v, ease}], or null.")
+                f"[{{t, v, ease}}], a text of at most {MAX_TEXT_CHARS} characters, or null.")
     if action == "plan" and "base_version" in args and not (
             isinstance(args["base_version"], str) and 0 < len(args["base_version"]) <= 64):
         return "base_version is the plan's version from its last answer."
