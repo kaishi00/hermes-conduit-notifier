@@ -13,11 +13,19 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.255.5 (2026-12-11)
+## 0.256.1 (2026-12-12)
 
 ### Fixes
 
-- A call from a call watch or another scheduled job now gets your requests done. The job's own chat takes no messages, so Conduit runs what you ask on the call in a new chat of its own, with the job's latest messages for context, instead of handing it to the job where Hermes refused it and the call went quiet. Needs Conduit's update too.
+- A call from a call watch or another scheduled job now gets your requests done. The job's own chat takes no messages, so Conduit runs what you ask on the call in a new chat of its own, with the job's latest messages for context, instead of handing it to the job where Hermes refused it and the call went quiet. Needs Conduit's update too, and relay 0.30.5 for a pairing without end-to-end encryption.
+
+## 0.256.0 (2026-12-11)
+
+### New and improved
+
+- A bot working in Conduit Studio can trim in seconds or in a clip's own frames, change one scene without sending the whole plan, and set the Cut's frame rate to the footage's, so 24 fps clips are cut on their exact frames.
+- A bot can look at the Cut in Studio: frames at any moment, at full size, or a contact sheet of a stretch, each saying which scene it is.
+- A bot can narrow Studio's sources list and mark files that are copies of the same clip, so each clip is listed once.
 
 ## 0.255.4 (2026-12-11)
 
