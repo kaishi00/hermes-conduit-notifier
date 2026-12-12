@@ -741,7 +741,10 @@ def _plugin_gpt_live_ga_session(sdp: str, config: Dict[str, Any], post: Callable
     (with the GA refusal, or ``old_status``, a bare 404)."""
     if old_status is None:
         logger.info("GPT-Live: this account is on Codex's GA endpoint")
-    status, text, location = post(GPT_LIVE_GA_URL, headers,
+    # GA answers 400 "Live sessions do not accept `OpenAI-Alpha`" to the header the legacy call
+    # sends, so the GA request goes without it.
+    ga_headers = {name: value for name, value in headers.items() if name != "OpenAI-Alpha"}
+    status, text, location = post(GPT_LIVE_GA_URL, ga_headers,
                                   {"session": config, "transport": {"type": "webrtc", "sdp": sdp}})
     if not 200 <= status < 300:
         logger.warning("GPT-Live GA session was rejected: HTTP %s", status)
