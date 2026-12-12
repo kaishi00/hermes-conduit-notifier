@@ -40,8 +40,8 @@ POLL_S = 0.1
 CALL_WAIT_S = 60.0
 # A publish or fetch moves a whole clip over the user's connection.
 MOVE_WAIT_S = 600.0
-ACTIONS = ("join", "notes", "ack", "status", "publish", "find", "fetch", "plan", "frames", "sources", "transcript",
-           "board")
+ACTIONS = ("join", "notes", "ack", "status", "publish", "find", "fetch", "plan", "frames", "rhythm", "sources",
+           "transcript", "board")
 MAX_BEATS = 200
 MAX_BEAT_REFS = 12
 MAX_SEGMENTS = 20000
@@ -126,7 +126,12 @@ SCHEMA: dict[str, Any] = {
         "changes one value alone. plan answers with its version: send it back as base_version, and a change "
         "made against an older plan is refused. frames looks at the Cut: pictures at at_s seconds (up to "
         f"{MAX_LOOKS}, at full size), or one contact-sheet picture of from_s to to_s (count frames, up to {MAX_SHEET}), each saying "
-        "which scene and how far into it; check a trim or a pass with it. sources lists the production's footage "
+        "which scene and how far into it; check a trim or a pass with it. rhythm gives the Cut's music's beats and "
+        "hits (not the Board's story beats) in Cut seconds, its tempo (also_bpm: double or half, when as strong), "
+        "steadiness (0 to 1; low means no steady pulse to cut to), and each cut with the nearest beat and how far "
+        "off it is in seconds and frames (off_frames: move the scene before's out by that much to put the cut on "
+        "the beat); source gives "
+        "another song's or clip's in its own seconds. sources lists the production's footage "
         "and audio, how long each is, a video's frame rate, which stretches the Cut uses and which it leaves out: "
         "use it to find a better take or an unused moment, and to read a change that points at a source; query "
         "and kind narrow it, and copies marks files that are the same clip as another (an upscale, a second "
@@ -205,8 +210,9 @@ SCHEMA: dict[str, Any] = {
                      "description": "frames: seconds in the Cut to look at."},
             "full": {"type": "boolean",
                      "description": "frames: false for the Cut's own frames at its preview size, as assembled."},
-            "from_s": {"type": "number", "description": "frames: where the contact sheet starts, seconds."},
-            "to_s": {"type": "number", "description": "frames: where it ends, seconds."},
+            "from_s": {"type": "number",
+                       "description": "frames: where the contact sheet starts, seconds. rhythm: only from here."},
+            "to_s": {"type": "number", "description": "frames: where it ends, seconds. rhythm: only up to here."},
             "count": {"type": "integer", "minimum": 1, "maximum": MAX_SHEET,
                       "description": "frames: how many frames the contact sheet holds (default 12)."},
             "music": {"type": ["string", "null"],
@@ -231,7 +237,8 @@ SCHEMA: dict[str, Any] = {
                                                "version": {"type": "integer"}, "scene": {"type": "string"},
                                                "at": {"type": "number"}, "in": {"type": "number"},
                                                "out": {"type": "number"}, "gain": _PARAM,
-                                               "fadeIn": {"type": "number"}, "fadeOut": {"type": "number"}}}},
+                                               "fadeIn": {"type": "number"}, "fadeOut": {"type": "number"}},
+                                "required": ["asset"]}},
             "set": {"type": "array", "maxItems": MAX_SCENES,
                     "description": "plan: values changed alone, each {scene, op (the operation's id), param, value} "
                                    "or {sound (its id), param, value}; value a number, keys [{t, v, ease}], or null "
@@ -259,7 +266,8 @@ SCHEMA: dict[str, Any] = {
                                                          "description": "the plan's scene that makes it"}},
                                 "required": ["id", "title"]}},
             "source": {"type": "string",
-                       "description": "transcript: the source as sources names it (its file, or a shelf slot)."},
+                       "description": "transcript: the source as sources names it (its file, or a shelf slot). "
+                                      "rhythm: a song or clip to find the beats of instead of the Cut's music."},
             "segments": {"type": "array", "maxItems": MAX_SEGMENTS,
                          "description": "transcript: writes it, in the source's seconds.",
                          "items": {"type": "object",
@@ -285,6 +293,7 @@ _ARG_KEYS = {
     "plan": ("scenes", "edit", "remove", "rate", "music", "musicIn", "musicGain", "musicFadeIn", "musicFadeOut",
              "audio", "set", "base_version"),
     "frames": ("cut", "at_s", "full", "from_s", "to_s", "count"),
+    "rhythm": ("source", "from_s", "to_s"),
     "sources": ("query", "kind", "copies"),
     "transcript": ("source", "segments"),
     "board": ("beats",),
@@ -583,6 +592,12 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
     if action == "plan" and "rate" in args and not (
             _seconds(args["rate"]) and any(abs(args["rate"] - rate) < 0.01 for rate in RATES)):
         return "rate is the Cut's frames a second: " + ", ".join(str(rate) for rate in RATES) + "."
+    if action == "rhythm":
+        for key in ("from_s", "to_s"):
+            if key in args and not _seconds(args[key]):
+                return f"{key} is seconds, 0 or more."
+        if _seconds(args.get("from_s")) and _seconds(args.get("to_s")) and args["from_s"] > args["to_s"]:
+            return "from_s comes before to_s."
     if action == "frames":
         looks = args.get("at_s")
         if "at_s" in args and not (_seconds(looks) or (isinstance(looks, list) and 0 < len(looks) <= MAX_LOOKS
@@ -628,7 +643,7 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
                                              or _short(item["value"]) or _param(item["value"]))
                     for item in args["set"])):
         return ("set is a list of {scene, op, param, value} or {sound, param, value}; value a number, keys "
-                "[{t, v, ease}], or null.")
+                f"[{{t, v, ease}}], a text of at most {MAX_TEXT_CHARS} characters, or null.")
     if action == "plan" and "base_version" in args and not (
             isinstance(args["base_version"], str) and 0 < len(args["base_version"]) <= 64):
         return "base_version is the plan's version from its last answer."
