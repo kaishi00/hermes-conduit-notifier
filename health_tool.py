@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 
@@ -35,6 +36,8 @@ SETTINGS_LINK = "[Health settings](conduit://settings/health)"
 
 _BUCKET_METRICS = sorted(metric for metric, (_, _, aggregation) in METRICS.items() if aggregation in ("sum", "stats"))
 _RECORD_TYPES = sorted(RECORDS)
+_SAMPLE_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+                          r"(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])")
 # What records reads when no types are asked for: everything but symptoms
 # (their own action) and stand hours, up to 24 a day, which would crowd out the rest.
 _DEFAULT_RECORDS = [name for name in _RECORD_TYPES if name not in SYMPTOMS and name != "stand_hour"]
@@ -90,6 +93,22 @@ SCHEMA: dict[str, Any] = {
             "from": {"type": "string", "description": f"First local date, YYYY-MM-DD. Default: 6 days before to. "
                                                       f"At most {MAX_DAYS} days per call."},
             "to": {"type": "string", "description": "Last local date, YYYY-MM-DD, inclusive. Default: today."},
+            "sample_start": {
+                "type": "string",
+                "description": ("For samples: inclusive lower bound on the reading's start, within from/to. "
+                                "Use with sample_end. ISO 8601 with whole seconds and Z or ±HH:MM offset, "
+                                "e.g. 2026-10-12T15:00:00-05:00."),
+            },
+            "sample_end": {
+                "type": "string",
+                "description": ("For samples: exclusive upper bound on the reading's start. "
+                                "Use with sample_start, in the same format."),
+            },
+            "sample_offset": {
+                "type": "integer", "minimum": 0,
+                "description": (f"For samples: matching rows to skip. Defaults to 0. Up to {MAX_SAMPLES} rows "
+                                "per call. For another page, keep the query the same and use next_sample_offset."),
+            },
             "date": {"type": "string", "description": "For hourly: the local date. Default: today."},
             "activity": {"type": "string", "description": "For workouts: only this activity (e.g. running)."},
             "device": {"type": "string", "description": "Which device, by id or name from overview. Leave out for "
@@ -267,14 +286,21 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
         metrics = _metrics(args.get("metrics"), default=[])
         if len(metrics) != 1:
             return {"ok": False, "error": "one_metric", "note": "samples reads one metric at a time."}
-        found, more = store.events(db, device_id, "sample", metrics[0], start, end, MAX_SAMPLES)
+        sample_window = _sample_window(args)
+        sample_offset = args.get("sample_offset", 0)
+        if isinstance(sample_offset, bool) or not isinstance(sample_offset, int) or sample_offset < 0:
+            raise HealthError("malformed", "sample_offset must be a nonnegative integer")
+        found, more = store.events(db, device_id, "sample", metrics[0], start, end, MAX_SAMPLES,
+                                   sample_window=sample_window, sample_offset=sample_offset)
         answer = {**base, "from": start, "to": end, "metric": metrics[0], "samples": found}
         if more:
             answer["truncated"] = True
-            answer["note"] = f"Only the first {MAX_SAMPLES} readings; ask for a shorter range."
-        if not found:
-            answer["note"] = ("No raw readings. They're only shared for categories where the user turned on "
-                              f"detailed readings in Conduit's {SETTINGS_LINK}; daily and hourly totals may still "
+            answer["next_sample_offset"] = sample_offset + len(found)
+            answer["note"] = "For another page, repeat the same query with sample_offset set to next_sample_offset."
+        elif not found:
+            answer["note"] = ("No readings at this offset." if sample_offset else
+                              "No raw readings. They're only shared for categories where the user turned on "
+                              f"detailed readings in Conduit's {SETTINGS_LINK}. Daily and hourly totals may still "
                               "answer the question.")
         return answer
 
@@ -346,6 +372,27 @@ def _range(args: dict[str, Any], today: date) -> tuple[str, str]:
     if (end - start).days >= MAX_DAYS:
         raise HealthError("too_long", f"At most {MAX_DAYS} days per call; split the range")
     return start.isoformat(), end.isoformat()
+
+
+def _sample_window(args: dict[str, Any]) -> tuple[int, int] | None:
+    if "sample_start" not in args and "sample_end" not in args:
+        return None
+    if "sample_start" not in args or "sample_end" not in args:
+        raise HealthError("malformed", "sample_start and sample_end must be given together")
+    start = _sample_timestamp(args["sample_start"], "sample_start")
+    end = _sample_timestamp(args["sample_end"], "sample_end")
+    if start >= end:
+        raise HealthError("malformed", "sample_start must be before sample_end")
+    return start, end
+
+
+def _sample_timestamp(value: Any, field: str) -> int:
+    if isinstance(value, str) and _SAMPLE_TIME.fullmatch(value):
+        try:
+            return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp())
+        except ValueError:
+            pass
+    raise HealthError("malformed", f"{field} must be an ISO 8601 timestamp with whole seconds and a UTC offset")
 
 
 def _local_today(db: Any, device_id: str, today: Callable[[], date] | None) -> date:

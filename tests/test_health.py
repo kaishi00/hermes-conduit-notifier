@@ -116,6 +116,11 @@ def _batch(batch_id="batch-0001", computed_at="2026-10-13T12:00:00+02:00", steps
     return batch
 
 
+def _sample(event_id, start, value, *, end=None, metric="heart_rate"):
+    return {"id": event_id, "kind": "sample", "metric": metric, "start": start, "end": end or start,
+            "value": value, "unit": health.METRICS[metric][1]}
+
+
 @pytest.fixture()
 def store(tmp_path):
     return health.HealthStore(tmp_path, clock=lambda: NOW)
@@ -421,6 +426,75 @@ def test_the_tool_answers_from_the_store(home):
     assert "detailed readings" in _call({"action": "samples", "metrics": ["heart_rate"]})["note"]
     assert _call({"action": "daily", "from": "2026-01-01", "to": "2026-10-12"})["error"] == "too_long"
     assert _call({"action": "daily", "metrics": ["cholesterol"]})["error"] == "unknown_metric"
+
+
+def test_sample_window_uses_utc_start_within_local_dates(home, store, phone):
+    readings = [
+        _sample("previous-local-day", "2026-10-11T20:05:00-05:00", 50),
+        _sample("overlaps-start", "2026-10-12T02:59:59+02:00", 51, end="2026-10-12T03:02:00+02:00"),
+        _sample("at-start", "2026-10-12T03:00:00+02:00", 52),
+        _sample("inside", "2026-10-12T04:09:59+03:00", 53),
+        _sample("at-end", "2026-10-12T02:10:00+01:00", 54),
+        _sample("different-metric", "2026-10-12T03:05:00+02:00", 55, metric="resting_heart_rate"),
+    ]
+    store.ingest(phone.seal(_batch(detailed=["heart"], events=readings)))
+    query = {"action": "samples", "metrics": ["heart_rate"], "from": "2026-10-12", "to": "2026-10-12"}
+    assert [row["value"] for row in _call(query)["samples"]] == [51, 52, 53, 54]
+    answer = _call({**query, "sample_start": "2026-10-12T01:00:00Z", "sample_end": "2026-10-11T20:10:00-05:00"})
+    assert [row["value"] for row in answer["samples"]] == [52, 53]
+    assert answer["samples"][0]["start"] == "2026-10-12T03:00:00+02:00"
+    assert all("id" not in row for row in answer["samples"])
+
+
+def test_sample_pages_are_bounded_and_ordered_through_ties(home, store, phone):
+    # The tie crosses the page boundary. Ingest in reverse id order.
+    readings = [_sample(f"reading-{index:04}", "2026-10-12T03:00:00+02:00", index)
+                for index in reversed(range(502))]
+    readings.append(_sample("before-window", "2026-10-12T02:59:59+02:00", 700))
+    store.ingest(phone.seal(_batch(detailed=["heart"], events=readings)))
+    query = {"action": "samples", "metrics": ["heart_rate"], "sample_start": "2026-10-12T01:00:00Z",
+             "sample_end": "2026-10-12T01:00:01Z"}
+    first = _call(query)
+    assert first["truncated"] is True and first["next_sample_offset"] == 500
+    assert [row["value"] for row in first["samples"]] == list(range(500))
+    second = _call({**query, "sample_offset": first["next_sample_offset"]})
+    assert [row["value"] for row in second["samples"]] == [500, 501]
+    assert "truncated" not in second and "next_sample_offset" not in second
+    assert _call({**query, "sample_offset": 1})["next_sample_offset"] == 501
+    assert "next_sample_offset" not in _call({**query, "sample_offset": 2})
+    for offset in (502, 2**63):
+        exhausted = _call({**query, "sample_offset": offset})
+        assert exhausted["samples"] == [] and "next_sample_offset" not in exhausted
+    # An offset also works with the date-only filter.
+    assert _call({"action": "samples", "metrics": ["heart_rate"], "sample_offset": 501})["samples"] == second["samples"]
+
+
+@pytest.mark.parametrize("value", [None, 1791766800, "2026-10-12", "2026-10-12T01:00:00", "2026-10-12T01:00Z",
+                                   "2026-10-12T01:00:00.000Z", "2026-10-12 01:00:00Z", "2026-10-32T01:00:00Z",
+                                   "2026-10-12T01:00:00+00:60", "2026-10-12T01:00:00Z\n"])
+def test_sample_window_requires_whole_second_timestamps_with_offsets(home, store, phone, value):
+    store.ingest(phone.seal(_batch()))
+    answer = _call({"action": "samples", "metrics": ["heart_rate"], "sample_start": value,
+                    "sample_end": "2026-10-12T02:00:00Z"})
+    assert answer["error"] == "malformed" and "sample_start" in answer["note"]
+
+
+@pytest.mark.parametrize("bounds", [
+    {"sample_start": "2026-10-12T01:00:00Z"},
+    {"sample_end": "2026-10-12T01:00:00Z"},
+    {"sample_start": "2026-10-12T02:00:00+01:00", "sample_end": "2026-10-12T01:00:00Z"},
+    {"sample_start": "2026-10-12T01:00:00Z", "sample_end": "2026-10-12T02:00:00+02:00"},
+])
+def test_sample_window_requires_both_bounds_in_utc_order(home, store, phone, bounds):
+    store.ingest(phone.seal(_batch()))
+    assert _call({"action": "samples", "metrics": ["heart_rate"], **bounds})["error"] == "malformed"
+
+
+@pytest.mark.parametrize("offset", [-1, False, True, "1", 1.0, 1.5, None])
+def test_sample_offset_requires_nonnegative_integer(home, store, phone, offset):
+    store.ingest(phone.seal(_batch()))
+    answer = _call({"action": "samples", "metrics": ["heart_rate"], "sample_offset": offset})
+    assert answer["error"] == "malformed" and "sample_offset" in answer["note"]
 
 
 def test_subagents_cannot_read_health(home):
