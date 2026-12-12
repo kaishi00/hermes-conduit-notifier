@@ -79,6 +79,10 @@ NOTE = (
     "Pulse for nothing, don't call it.]"
 )
 
+OFF_NOTE = ("[Conduit: the user typed @pulse in this message, but Pulse is off on this host, so nothing can be "
+            "added to it. A line saying so, and where to turn it on, ends your reply: don't call any Pulse tool and "
+            "don't repeat it.]")
+
 READ_INSTRUCTIONS = """A user typed a message with the tag @pulse in a chat with Hermes, their AI assistant. The tag asks Pulse, the part of Hermes that speaks up on its own, to bring something up later as a reminder. Read the message and say what Pulse should bring up and when.
 
 Reply with JSON only:
@@ -171,7 +175,16 @@ def start(session_id: Any, turn_id: Any, message: Any, clock: Callable[[], float
         while len(_turns) >= MAX_KEPT:
             del _turns[min(_turns, key=lambda key: _turns[key].at)]
         _turns[session] = Tagged(turn_id=str(turn_id or ""), message=message_text(message)[:MESSAGE_LIMIT], at=now)
-    return NOTE
+    # With Pulse off the tool isn't offered (notifier#1476): the turn is kept,
+    # so its end still answers that Pulse is off, but the model isn't told to
+    # call a tool it doesn't have.
+    return NOTE if _pulse_on() else OFF_NOTE
+
+
+def _pulse_on() -> bool:
+    from . import pulse_asks
+
+    return pulse_asks.available()
 
 
 def added(session_id: Any, item: dict[str, Any], clock: Callable[[], float] = time.monotonic) -> None:

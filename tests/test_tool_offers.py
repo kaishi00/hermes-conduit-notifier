@@ -1,4 +1,5 @@
 """Tools that only Conduit can act on are offered once a Conduit uses the profile (notifier#1476)."""
+import importlib
 import types
 
 import pytest
@@ -51,14 +52,19 @@ def test_a_store_that_cant_be_read_offers_nothing(monkeypatch):
     assert plugin.conduit_here.available() is False
 
 
-def test_pulse_add_is_offered_only_while_pulse_is_on(monkeypatch):
-    store = {"enabled": False}
-    monkeypatch.setattr(plugin.pulse, "open_store", lambda _root: types.SimpleNamespace(get=store.get))
+def test_pulse_add_is_offered_only_while_pulse_is_on(monkeypatch, tmp_path):
+    pulse_store = importlib.import_module(plugin.pulse_asks.__package__ + ".pulse_store")
+    monkeypatch.setattr(plugin.pulse_asks, "pulse_home", lambda *_args: (tmp_path, None))
     check = _registered()["conduit_pulse_add"]["check_fn"]
+    db = tmp_path / pulse_store.DB_NAME
+    assert check() is False and not db.exists(), "a host that never turned Pulse on keeps no store"
+    store = plugin.pulse.open_store(tmp_path)
     assert check() is False
-    store["enabled"] = True
+    store.set("enabled", True)
     assert check() is True
-    monkeypatch.setattr(plugin.pulse, "open_store", lambda _root: (_ for _ in ()).throw(OSError("gone")))
+    store.set("enabled", False)
+    assert check() is False
+    monkeypatch.setattr(pulse_store, "enabled_read_only", lambda *_a, **_k: (_ for _ in ()).throw(OSError("gone")))
     assert check() is False
 
 

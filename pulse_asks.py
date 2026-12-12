@@ -168,13 +168,14 @@ def available() -> bool:
     """Shown to the model only while Pulse is on for this host: with it off the tool only refuses
     (notifier#1476). An "@pulse" the user types still reaches Pulse's answer (pulse_tag)."""
     try:
-        from . import pulse
+        from . import pulse_store as store
 
         root, _profile = pulse_home()
-        return bool(pulse.open_store(root).get("enabled"))
+        return store.enabled_read_only(root / store.DB_NAME)
     except Exception:  # noqa: BLE001
         logger.debug("conduit_push: couldn't read whether Pulse is on", exc_info=True)
         return False
+
 
 def register(ctx: Any, *, is_child: Callable[[Any], bool]) -> None:
     """Registers the tool, if this Hermes supports plugin tools."""
