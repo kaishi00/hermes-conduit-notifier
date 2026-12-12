@@ -1303,7 +1303,7 @@ def _on_session_end(**kwargs: Any) -> None:
         return
     if _session_closed_after_turn(session_id, kwargs):
         return
-    calls.note_scheduled_run(session_id, kwargs.get("task_id"))
+    calls.note_scheduled_run(session_id, kwargs.get("task_id"), ended=True)
     _note_turn_ended(session_id)
     _quietly(live_steps.ended, session_id)
     # Its turn is over: the screen is free for the bot's other chats.

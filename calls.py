@@ -886,32 +886,39 @@ def call_event(watch: dict[str, Any], outcome: str, *, session_id: str, profile:
     )
 
 
-# Sessions a scheduled job's run was seen in by its turn's task id, newest
-# last: an end that comes without one (a chat close ending the turn) still
-# knows the run.
+# Sessions of scheduled jobs' runs still going, seen by a turn's task id,
+# newest last: an end that comes without one (a chat close ending the turn)
+# still knows the run. An end lets its session go, as its watches keep the mark.
 _SCHEDULED_SESSIONS: dict[str, None] = {}
 _SCHEDULED_SESSIONS_KEPT = 256
+_scheduled_sessions_lock = threading.Lock()
 
 
-def note_scheduled_run(session_id: Any, task_id: Any, *, mark: bool = True) -> None:
+def note_scheduled_run(session_id: Any, task_id: Any, *, mark: bool = True, ended: bool = False) -> None:
     """A turn of a scheduled job's run marks the watches on its session, so a
     watch the app registered on a gateway-owned run (a ``local-…`` session the
     id doesn't tell) still calls from the run (hermes-conduit issue 4376).
     ``mark=False`` (a turn's start) only remembers the run, for an end that
-    comes without its task id."""
+    comes without its task id; ``ended`` (the turn's end) forgets it once its
+    watches are marked."""
     if not isinstance(session_id, str) or not session_id:
         return
-    if cron_runs.job_id(session_id, task_id) is not None:
-        _SCHEDULED_SESSIONS.pop(session_id, None)
-        _SCHEDULED_SESSIONS[session_id] = None
-        while len(_SCHEDULED_SESSIONS) > _SCHEDULED_SESSIONS_KEPT:
-            del _SCHEDULED_SESSIONS[next(iter(_SCHEDULED_SESSIONS))]
-    elif session_id not in _SCHEDULED_SESSIONS:
-        return
-    if not mark:
-        return
     try:
+        run = cron_runs.job_id(session_id, task_id) is not None
+        with _scheduled_sessions_lock:
+            if run:
+                _SCHEDULED_SESSIONS.pop(session_id, None)
+                _SCHEDULED_SESSIONS[session_id] = None
+                while len(_SCHEDULED_SESSIONS) > _SCHEDULED_SESSIONS_KEPT:
+                    _SCHEDULED_SESSIONS.pop(next(iter(_SCHEDULED_SESSIONS)), None)
+            elif session_id not in _SCHEDULED_SESSIONS:
+                return
+        if not mark:
+            return
         _store(get_hermes_home()).mark_scheduled(session_id)
+        if ended:
+            with _scheduled_sessions_lock:
+                _SCHEDULED_SESSIONS.pop(session_id, None)
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         logger.warning("Conduit could not mark a scheduled run's call watches", exc_info=True)
 

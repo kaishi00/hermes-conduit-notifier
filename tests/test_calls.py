@@ -1239,6 +1239,24 @@ def test_a_run_whose_end_comes_without_its_task_still_calls_from_the_run(home, f
     assert event["call"]["scheduled"] is True
 
 
+def test_a_run_closed_mid_turn_still_calls_from_the_run(home, fake, turns_marked):
+    # The production close: Hermes' finalize ends the run's turn stopped, naming no turn or task.
+    _watch(home, "local-7")
+    plugin._pre_llm_call(session_id="local-7", task_id="cron:abc123:3", turn_id="t1", user_message="Watch the deploy")
+    plugin._on_session_finalize(session_id="local-7")
+    [event] = fake.sent
+    assert event["call"]["kind"] == "stopped"
+    assert event["call"]["scheduled"] is True
+
+
+def test_a_run_s_end_lets_its_session_go(home, fake):
+    # Finished runs never crowd out a run still going, whose close may come without its task.
+    plugin._pre_llm_call(session_id="local-6", task_id="cron:abc123:4", turn_id="t1", user_message="Watch")
+    assert "local-6" in calls._SCHEDULED_SESSIONS
+    plugin._on_session_end(session_id="local-6", task_id="cron:abc123:4", turn_id="t1", completed=True)
+    assert "local-6" not in calls._SCHEDULED_SESSIONS
+
+
 def test_nothing_rings_during_a_live_voice_call(home, fake, paired):
     _settings(home)
     _tool({"reason": "Done.", "asked_by_user": True})
