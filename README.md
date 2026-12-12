@@ -4567,7 +4567,7 @@ typed or seen); requests and answers are deleted once the tool reads them.
 too, and its answer `stopped`. Capabilities `pc-control` and, from 0.205,
 `pc-asks`.
 
-## Conduit Studio: video productions on the user's computer (plugin 0.252+; sources, transcripts and the Board 0.254+; frames, plan edits and rates 0.256+)
+## Conduit Studio: video productions on the user's computer (plugin 0.252+; sources, transcripts and the Board 0.254+; frames, plan edits and rates 0.256+; operations, sounds and plan versions 0.257+)
 
 Conduit Studio runs in Conduit for desktop: the user watches agents' scenes
 on its Stage and the assembled film in its Cut, and sends changes pinned to
@@ -4584,7 +4584,13 @@ its music and `musicIn`, where in the song the Cut starts; 0.256+: `edit`
 changes or adds scenes by id with only the fields given, `remove` takes
 them out, `rate` sets the Cut's frames a second, and a scene's `in_s`,
 `out_s` and `xfade_s` are seconds, or `in` and `out` the clip's own
-frames as `{value, rate}`), `frames` (0.256+: pictures of the Cut at
+frames as `{value, rate}`; 0.257+: a scene's `ops`, Studio's own
+operations in order (`speed`, `reverse`, `freeze`, `remap`, `flip`, `crop`,
+`transform`, `shake`, `dip`, `layer`), each number a constant or keys of
+`{t, v, ease}`; `audio`, the sounds under the Cut by shelf slot; `musicGain`,
+`musicFadeIn` and `musicFadeOut`; `set`, one value changed alone; and
+`base_version`, the version the plan answered with, so a change made
+against an older plan is refused), `frames` (0.256+: pictures of the Cut at
 `at_s` seconds, up to 12, at full size, or a contact sheet of `from_s`
 to `to_s` with `count` frames, up to 48), `sources`
 (0.254+: the production's footage and audio, how long each is, which

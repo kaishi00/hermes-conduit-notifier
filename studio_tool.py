@@ -60,6 +60,45 @@ _TIME: dict[str, Any] = {"type": ["integer", "object"],
                          "properties": {"value": {"type": "number"}, "rate": {"type": "number"}}}
 _NULLABLE_TIME: dict[str, Any] = {**_TIME, "type": ["integer", "object", "null"]}
 MAX_IMAGES = 24
+MAX_OPS = 32
+MAX_KEYS = 500
+MAX_SOUNDS = 200
+OPS = ("speed", "reverse", "freeze", "remap", "flip", "crop", "transform", "shake", "dip", "layer")
+EASES = ("linear", "easeIn", "easeOut", "easeInOut", "hold")
+# A number an operation takes: a constant, or keys of {t (seconds), v, ease}.
+_PARAM: dict[str, Any] = {"type": ["number", "array"], "maxItems": MAX_KEYS,
+                          "items": {"type": "object",
+                                    "properties": {"t": {"type": "number"}, "v": {"type": "number"},
+                                                   "ease": {"type": "string", "enum": list(EASES)}},
+                                    "required": ["t", "v"]}}
+_OPS: dict[str, Any] = {
+    "type": ["array", "null"], "maxItems": MAX_OPS,
+    "description": (
+        "Studio's own operations on the scene, in order, replacing its list (null for none; change one value "
+        "with set). Every number is a constant or keys [{t, v, ease}], t in seconds into the scene (into the "
+        "layer, for a layer's placement); ease linear (unless set), easeIn, easeOut, easeInOut or hold. Timing "
+        "ops pick which source frame each frame shows, in their order: speed {rate} (2 is twice as fast), "
+        "reverse, freeze {at: seconds in the clip, for: seconds}, remap {src: keys of seconds in the clip, the "
+        "last key the scene's end}. Picture ops then work on the frame in their order: flip {h, v}, crop "
+        "{left, right, top, bottom: pixels}, transform {x, y (pixels from the centre, right and down), scale, "
+        "rotate (degrees, clockwise), anchorX, anchorY (the point it scales and turns about, from the centre), "
+        "opacity}, shake {amount: pixels, freq: a second, seed}, dip {color: #rrggbb, amount 0 to 1: key it "
+        "for a flash or a dip to black}, layer {asset: a shelf video with alpha or a still; at: seconds into "
+        "the scene; in: into its own file; for: how long; fit none, contain or cover; blend normal, add, "
+        "screen or multiply; and a transform's placement}. Each op has an id (given, or its name and a "
+        "number, like transform1) for set."),
+    "items": {"type": "object",
+              "properties": {"op": {"type": "string", "enum": list(OPS)}, "id": {"type": "string"},
+                             **{key: _PARAM for key in ("rate", "src", "left", "right", "top", "bottom", "x", "y",
+                                                        "scale", "rotate", "anchorX", "anchorY", "opacity",
+                                                        "amount", "freq")},
+                             "at": {"type": "number"}, "for": {"type": "number"}, "in": {"type": "number"},
+                             "h": {"type": "boolean"}, "v": {"type": "boolean"}, "seed": {"type": "number"},
+                             "color": {"type": "string"}, "asset": {"type": "string"},
+                             "version": {"type": "integer"},
+                             "fit": {"type": "string", "enum": ["none", "contain", "cover"]},
+                             "blend": {"type": "string", "enum": ["normal", "add", "screen", "multiply"]}},
+              "required": ["op"]}}
 
 SCHEMA: dict[str, Any] = {
     "name": TOOL_NAME,
@@ -80,8 +119,13 @@ SCHEMA: dict[str, Any] = {
         "starts and stops in its clip in seconds (or in and out as the clip's own frames, {value: 37, rate: 24}), "
         "and xfade_s, a crossfade from the scene before. rate is the Cut's frames a second (30 unless set): set "
         "it to the footage's own rate, which sources gives, so cuts land on its exact frames. musicIn is where in "
-        "the song the Cut starts, in seconds. frames looks at the Cut: pictures at at_s seconds (up to "
-        f"{MAX_LOOKS}, at full size), or a contact sheet of from_s to to_s (count up to {MAX_SHEET}), each saying "
+        "the song the Cut starts, in seconds, musicGain its level in dB (or keys to duck it), musicFadeIn and "
+        "musicFadeOut seconds; audio lists the sounds under the Cut (effects, a voice) by shelf slot, at seconds "
+        "into the Cut or into a scene. ops is a scene's stack of Studio's own operations (flip, crop, move, "
+        "retime, freeze, shake, dip, layers), so change those numbers here rather than make the clip again; set "
+        "changes one value alone. plan answers with its version: send it back as base_version, and a change "
+        "made against an older plan is refused. frames looks at the Cut: pictures at at_s seconds (up to "
+        f"{MAX_LOOKS}, at full size), or one contact-sheet picture of from_s to to_s (count frames, up to {MAX_SHEET}), each saying "
         "which scene and how far into it; check a trim or a pass with it. sources lists the production's footage "
         "and audio, how long each is, a video's frame rate, which stretches the Cut uses and which it leaves out: "
         "use it to find a better take or an unused moment, and to read a change that points at a source; query "
@@ -137,7 +181,7 @@ SCHEMA: dict[str, Any] = {
                                                           "description": "where it stops in its clip, seconds"},
                                                 "xfade_s": {"type": "number",
                                                             "description": "crossfade from the scene before, seconds"},
-                                                "in": _TIME, "out": _TIME, "xfadeIn": _TIME},
+                                                "in": _TIME, "out": _TIME, "xfadeIn": _TIME, "ops": _OPS},
                                  "required": ["id"]}},
             "edit": {"type": "array", "maxItems": MAX_SCENES,
                      "description": "plan: scenes to change or add by id, only the fields given (null clears one); "
@@ -150,7 +194,7 @@ SCHEMA: dict[str, Any] = {
                                               "out_s": {"type": ["number", "null"]},
                                               "xfade_s": {"type": ["number", "null"]},
                                               "in": _NULLABLE_TIME, "out": _NULLABLE_TIME,
-                                              "xfadeIn": _NULLABLE_TIME},
+                                              "xfadeIn": _NULLABLE_TIME, "ops": _OPS},
                                "required": ["id"]}},
             "remove": {"type": "array", "maxItems": MAX_SCENES, "items": {"type": "string"},
                        "description": "plan: ids of scenes to take out."},
@@ -169,6 +213,39 @@ SCHEMA: dict[str, Any] = {
                       "description": "plan: the shelf audio's slot for the Cut's music, or null for none."},
             "musicIn": {"type": "number", "minimum": 0,
                         "description": "plan: where in the song the Cut starts, in seconds."},
+            "musicGain": {**_PARAM, "type": ["number", "array", "null"],
+                          "description": "plan: the music's level in dB, -60 to 24 (0 as it is), or keys "
+                                         "[{t: seconds into the Cut, v: dB}] to duck it under a line."},
+            "musicFadeIn": {"type": ["number", "null"], "minimum": 0,
+                            "description": "plan: seconds the music fades in over from the first frame."},
+            "musicFadeOut": {"type": ["number", "null"], "minimum": 0,
+                             "description": "plan: seconds the music fades out over before the last frame."},
+            "audio": {"type": ["array", "null"], "maxItems": MAX_SOUNDS,
+                      "description": "plan: the sounds under the Cut, replacing the list (null for none): each a "
+                                     "shelf asset (audio, or a video's sound) at seconds into the Cut, or into "
+                                     "scene (its id) so it moves with it; in and out seconds in its own file; gain "
+                                     "dB or keys [{t: seconds into the sound, v: dB}]; fadeIn and fadeOut seconds; "
+                                     "an id (given, or sound1, sound2...).",
+                      "items": {"type": "object",
+                                "properties": {"id": {"type": "string"}, "asset": {"type": "string"},
+                                               "version": {"type": "integer"}, "scene": {"type": "string"},
+                                               "at": {"type": "number"}, "in": {"type": "number"},
+                                               "out": {"type": "number"}, "gain": _PARAM,
+                                               "fadeIn": {"type": "number"}, "fadeOut": {"type": "number"}}}},
+            "set": {"type": "array", "maxItems": MAX_SCENES,
+                    "description": "plan: values changed alone, each {scene, op (the operation's id), param, value} "
+                                   "or {sound (its id), param, value}; value a number, keys [{t, v, ease}], or null "
+                                   "to take it away. E.g. {\"scene\": \"s12\", \"op\": \"transform1\", "
+                                   "\"param\": \"scale\", \"value\": [{\"t\": 0, \"v\": 1}, "
+                                   "{\"t\": 3, \"v\": 1.1, \"ease\": \"easeInOut\"}]}.",
+                    "items": {"type": "object",
+                              "properties": {"scene": {"type": "string"}, "op": {"type": "string"},
+                                             "sound": {"type": "string"}, "param": {"type": "string"},
+                                             "value": {"type": ["number", "array", "string", "boolean", "null"]}},
+                              "required": ["param"]}},
+            "base_version": {"type": "string",
+                             "description": "plan: the plan version (from the last answer) this change is made "
+                                            "against; refused if the plan changed since."},
             "beats": {"type": "array", "maxItems": MAX_BEATS,
                       "description": "board: the whole Board in order, replacing it.",
                       "items": {"type": "object",
@@ -205,7 +282,8 @@ _ARG_KEYS = {
     "publish": ("title", "slot", "note"),
     "find": ("query",),
     "fetch": ("slot", "version"),
-    "plan": ("scenes", "edit", "remove", "rate", "music", "musicIn"),
+    "plan": ("scenes", "edit", "remove", "rate", "music", "musicIn", "musicGain", "musicFadeIn", "musicFadeOut",
+             "audio", "set", "base_version"),
     "frames": ("cut", "at_s", "full", "from_s", "to_s", "count"),
     "sources": ("query", "kind", "copies"),
     "transcript": ("source", "segments"),
@@ -401,7 +479,54 @@ def _time(value: Any) -> bool:
             and _seconds(value.get("rate")) and value["rate"] > 0)
 
 
+def _param(value: Any) -> bool:
+    """A number an operation takes: a constant, or up to MAX_KEYS keys of {t, v, ease?}."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return abs(value) < float("inf")
+    return (isinstance(value, list) and 0 < len(value) <= MAX_KEYS
+            and all(isinstance(key, dict) and _seconds(key.get("t"))
+                    and isinstance(key.get("v"), (int, float)) and not isinstance(key["v"], bool)
+                    and abs(key["v"]) < float("inf") and key.get("ease", "linear") in EASES for key in value))
+
+
+def _ops_problem(ops: Any) -> str:
+    """Only the shape: Conduit on the computer checks each value's range and answers in its own words."""
+    if ops is None:
+        return ""
+    if not isinstance(ops, list) or len(ops) > MAX_OPS or not all(
+            isinstance(op, dict) and op.get("op") in OPS for op in ops):
+        return f"a scene's ops is a list of at most {MAX_OPS} operations, each with op: " + ", ".join(OPS) + "."
+    for op in ops:
+        for key, value in op.items():
+            if key in _OPS["items"]["properties"] and _OPS["items"]["properties"][key] is _PARAM \
+                    and not _param(value):
+                return f"{op['op']}'s {key} is a number, or keys [{{t, v, ease}}] (t seconds, ease one of " \
+                       + ", ".join(EASES) + ")."
+            if isinstance(value, str) and len(value) > MAX_TEXT_CHARS:
+                return f"{op['op']}'s {key} is at most {MAX_TEXT_CHARS} characters."
+            kind = _OPS["items"]["properties"].get(key, {}).get("type")
+            if kind == "number" and not (isinstance(value, (int, float)) and not isinstance(value, bool)
+                                         and abs(value) < float("inf")):
+                return f"{op['op']}'s {key} is a number."
+            if kind == "boolean" and not isinstance(value, bool):
+                return f"{op['op']}'s {key} is true or false."
+            if kind == "string" and key != "op" and not (_named(value) if key == "asset" else _short(value)):
+                return f"{op['op']}'s {key} is a short text" + (", a shelf slot." if key == "asset" else ".")
+            enum = _OPS["items"]["properties"].get(key, {}).get("enum") if key != "op" else None
+            if enum and value not in enum:
+                return f"{op['op']}'s {key} is one of " + ", ".join(enum) + "."
+        if "version" in op and op["version"] is not None and not _whole(op["version"]):
+            return f"{op['op']}'s version is a whole number."
+        if "id" in op and not (_short(op["id"]) and op["id"].strip()):
+            return f"{op['op']}'s id is a short name, like {op['op']}1."
+    return ""
+
+
 def _scene_problem(item: dict[str, Any]) -> str:
+    if "ops" in item:
+        problem = _ops_problem(item["ops"])
+        if problem:
+            return problem
     for key in ("in", "out", "xfadeIn"):
         if key in item and item[key] is not None and not _time(item[key]):
             return f"a scene's {key} is a whole number of frames, or {{value, rate}} (its clip's own frames)."
@@ -410,9 +535,9 @@ def _scene_problem(item: dict[str, Any]) -> str:
             return f"a scene's {key} is seconds, 0 or more."
     if "version" in item and item["version"] is not None and not _whole(item["version"]):
         return "a scene's version is a whole number."
-    if "asset" in item and item["asset"] is not None and not isinstance(item["asset"], str):
+    if "asset" in item and item["asset"] is not None and not _named(item["asset"]):
         return "a scene's asset is a shelf slot."
-    if "after" in item and item["after"] is not None and not isinstance(item["after"], str):
+    if "after" in item and item["after"] is not None and not _named(item["after"]):
         return "a scene's after is the id of the scene it follows, or null for first."
     return ""
 
@@ -443,8 +568,7 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
             continue
         scenes = args[list_key]
         if not isinstance(scenes, list) or len(scenes) > MAX_SCENES \
-                or not all(isinstance(item, dict) and _named(item.get("id"))
-                           and (item.get("after") is None or _named(item["after"])) for item in scenes):
+                or not all(isinstance(item, dict) and _named(item.get("id")) for item in scenes):
             return f"{list_key} is a list of at most {MAX_SCENES} scenes, each with an id."
         for item in scenes:
             problem = _scene_problem(item)
@@ -478,10 +602,36 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
                     and "of" in item for item in args["copies"])):
         return (f"copies is a list of at most {MAX_COPIES} {{file, of}}: file is a copy of of, as sources names "
                 "them; of null unmarks it.")
-    if action == "plan" and "music" in args and args["music"] is not None and not isinstance(args["music"], str):
+    if action == "plan" and "music" in args and args["music"] is not None and not _named(args["music"]):
         return "music is a shelf slot, or null for no music."
     if action == "plan" and "musicIn" in args and not _seconds(args["musicIn"]):
         return "musicIn is a number of seconds, 0 or more."
+    if action == "plan" and args.get("musicGain") is not None and not _param(args["musicGain"]):
+        return "musicGain is dB, or keys [{t: seconds into the Cut, v: dB}], or null."
+    for key in ("musicFadeIn", "musicFadeOut"):
+        if action == "plan" and args.get(key) is not None and not _seconds(args[key]):
+            return f"{key} is seconds, 0 or more, or null."
+    if action == "plan" and args.get("audio") is not None and not (
+            isinstance(args["audio"], list) and len(args["audio"]) <= MAX_SOUNDS
+            and all(isinstance(item, dict) and _named(item.get("asset")) and ("gain" not in item or _param(item["gain"]))
+                    and all(_seconds(item[key]) for key in ("at", "in", "out", "fadeIn", "fadeOut") if key in item)
+                    and all(_named(item[key]) for key in ("id", "asset", "scene") if key in item)
+                    and ("version" not in item or item["version"] is None or _whole(item["version"]))
+                    for item in args["audio"])):
+        return (f"audio is a list of at most {MAX_SOUNDS} sounds, each a shelf asset with at, in, out, fadeIn and "
+                "fadeOut in seconds and gain in dB (or keys), or null for none.")
+    if action == "plan" and "set" in args and not (
+            isinstance(args["set"], list) and 0 < len(args["set"]) <= MAX_SCENES
+            and all(isinstance(item, dict) and _named(item.get("param"))
+                    and ((_named(item.get("scene")) and _named(item.get("op"))) or _named(item.get("sound")))
+                    and "value" in item and (item["value"] is None or isinstance(item["value"], bool)
+                                             or _short(item["value"]) or _param(item["value"]))
+                    for item in args["set"])):
+        return ("set is a list of {scene, op, param, value} or {sound, param, value}; value a number, keys "
+                "[{t, v, ease}], or null.")
+    if action == "plan" and "base_version" in args and not (
+            isinstance(args["base_version"], str) and 0 < len(args["base_version"]) <= 64):
+        return "base_version is the plan's version from its last answer."
     if action == "board" and "beats" in args:
         beats = args["beats"]
         if not isinstance(beats, list) or len(beats) > MAX_BEATS or not all(

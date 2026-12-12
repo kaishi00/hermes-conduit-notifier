@@ -13,6 +13,14 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.257.0 (2026-12-11)
+
+### New and improved
+
+- A bot working in Conduit Studio can flip, crop, move, zoom, turn, shake, speed up, slow down, reverse and freeze a scene, lay a picture or clip over it, and flash or dip to a colour, with values that change over time, instead of making the clip again outside Studio.
+- A bot can put sound effects and a voice under the Cut, set the music's level and fades, and lower the music under a line.
+- A bot can change one value on one scene alone, and a change made against an older plan is refused, so two bots never undo each other.
+
 ## 0.256.0 (2026-12-11)
 
 ### New and improved
