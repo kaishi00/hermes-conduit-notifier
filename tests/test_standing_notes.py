@@ -46,6 +46,23 @@ def test_a_note_that_shrank_to_a_prefix_of_its_older_copy_is_told_again():
     assert standing.unless_told(rule, told) is None
 
 
+def test_the_real_board_rule_is_told_again_once_its_last_template_is_deleted(monkeypatch):
+    # The shape the review found (#1502): the board rule with its saved-templates
+    # line, then without it once the last template is gone.
+    show = plugin.show_tool
+    names = ["weekly"]
+    monkeypatch.setattr(show.card_templates, "TemplateStore",
+                        lambda _home: type("Store", (), {"names": lambda self: list(names)})())
+    with_templates = show._with_templates(show.BOARD_RULE)
+    assert with_templates.startswith(show.BOARD_RULE + "\n[Your saved card templates")
+    told = standing.told_by([f"earlier message\n\n{with_templates}"])
+    assert standing.unless_told(with_templates, told) is None
+    names.clear()
+    bare = show._with_templates(show.BOARD_RULE)
+    assert bare == show.BOARD_RULE
+    assert standing.unless_told(bare, told) == bare, "the shorter rule corrects the replayed one"
+
+
 def test_a_told_check_that_raises_keeps_the_note():
     def broken(_note):
         raise RuntimeError("boom")
