@@ -1,0 +1,64 @@
+name: Release
+
+# Every merge that brings a change note (changes/*.md) is a plugin version.
+# PRs never bump the version themselves, so two in flight together no longer
+# pick the same number and conflict on plugin.yaml, the manifest and
+# CHANGELOG.md. This folds the notes on main into the next version
+# (scripts/release_notes.py: a New and improved line makes a minor, Fixes and
+# Security a patch), writes it to plugin.yaml, dashboard/manifest.json and the
+# top of CHANGELOG.md, removes the notes, and pushes that commit to main.
+#
+# Runs one at a time and always reads the newest main, so notes that land
+# together go out as one version and a run that finds none does nothing. Its
+# own commit pushes with GITHUB_TOKEN, which starts no workflow, so it never
+# runs itself again. Conduit reads plugin.yaml and CHANGELOG.md from main, so
+# the version shows there within a minute of the merge.
+
+on:
+  push:
+    branches: [main]
+    paths: ["changes/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Release the change notes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+
+      - name: Fold the notes into the next version and push it
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Another merge can land between reading main and pushing: start over
+          # from the new main, which may bring more notes into this version.
+          for attempt in 1 2 3 4 5; do
+            git fetch --quiet origin main
+            git reset --quiet --hard origin/main
+            version=$(python3 scripts/release_notes.py release)
+            if [ -z "$version" ]; then
+              echo "No change notes on main; nothing to release."
+              exit 0
+            fi
+            git add -A plugin.yaml dashboard/manifest.json CHANGELOG.md changes
+            git commit --quiet -m "Plugin $version"
+            if git push --quiet origin HEAD:main; then
+              echo "- released plugin \`$version\`" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep $((attempt * 5))
+          done
+          echo "::error::Couldn't push the release to main after 5 tries; run this workflow again."
+          exit 1
