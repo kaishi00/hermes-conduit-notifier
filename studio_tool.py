@@ -40,7 +40,7 @@ POLL_S = 0.1
 CALL_WAIT_S = 60.0
 # A publish or fetch moves a whole clip over the user's connection.
 MOVE_WAIT_S = 600.0
-ACTIONS = ("join", "notes", "ack", "reply", "suggest", "status", "publish", "find", "fetch", "plan", "frames", "rhythm", "sources",
+ACTIONS = ("join", "notes", "ack", "reply", "suggest", "need", "status", "publish", "find", "fetch", "plan", "frames", "rhythm", "sources",
            "transcript", "board")
 MAX_BEATS = 200
 MAX_STEPS = 12
@@ -124,6 +124,9 @@ SCHEMA: dict[str, Any] = {
         "it in the Working Cut, keeps it or dismisses it there, and notes lists what they decided "
         "(suggestion_decisions). Suggest instead of changing the plan yourself when the call is the user's "
         "(taste, timing, what to cut). "
+        "need (slot, prompt, kind image, video or audio, shape, seconds) asks the user for an asset you can't make: "
+        "Studio shows it on the shelf with your prompt to copy, the user makes it elsewhere and drops the file on "
+        "it, and it becomes that slot's version, approved; you're told at once, and notes carries needs_answered. "
         "publish puts a file from this host (an image, clip or audio) on the shelf, where the user reviews it in "
         "Studio: publish everything you make for the production as soon as it exists, before asking about it, "
         "and set approved_in_chat only when the user told you in this chat that they approve that exact file "
@@ -196,14 +199,20 @@ SCHEMA: dict[str, Any] = {
             "path": {"type": "string", "description": "publish: the file on this host, an absolute path."},
             "slot": {"type": "string",
                      "description": "publish: what it is for, e.g. 'Closing card background'; versions share a "
-                                    "slot. fetch: the slot or title from find."},
-            "note": {"type": "string", "description": "publish: a line for the user and the other agents."},
+                                    "slot. fetch: the slot or title from find. need: the slot the user's file fills."},
+            "note": {"type": "string", "description": "publish: a line for the user and the other agents. need: "
+                                                     "anything else the user should know."},
             "approved_in_chat": {"type": "boolean",
                                  "description": "publish: true only when the user told you in this chat that they "
                                                 "approve this exact file."},
             "query": {"type": "string",
                       "description": "find: words in a title, slot, note or maker. sources: words in a name or file."},
-            "kind": {"type": "string", "enum": ["video", "audio"], "description": "sources: only video, or audio."},
+            "kind": {"type": "string", "enum": ["image", "video", "audio"],
+                     "description": "sources: only video, or audio. need: what you need, image, video or audio."},
+            "prompt": {"type": "string",
+                       "description": "need: what to make, as you would prompt a generator, for the user to copy."},
+            "shape": {"type": "string", "description": "need: its shape or size, e.g. 16:9 or 1920x1080."},
+            "seconds": {"type": "number", "minimum": 0, "description": "need: how long a clip or sound runs."},
             "copies": {"type": "array", "maxItems": MAX_COPIES,
                        "description": "sources: file is a copy of of (as sources names them); of null unmarks it.",
                        "items": {"type": "object",
@@ -334,6 +343,7 @@ _ARG_KEYS = {
     "ack": ("id", "summary", "done"),
     "reply": ("id", "text"),
     "suggest": ("text", "at_s", "to_s", "point", "box", "plan"),
+    "need": ("slot", "prompt", "kind", "shape", "seconds", "note"),
     "status": ("text", "steps"),
     "publish": ("title", "slot", "note", "approved_in_chat"),
     "find": ("query",),
@@ -630,6 +640,13 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
                 return f"{key} is {size} fractions of the frame, each 0 to 1."
         if "plan" in args and not isinstance(args["plan"], dict):
             return "plan is an object with the fields plan takes (edit, remove, set, audio, music...)."
+    if action == "need":
+        if not (text("slot") and text("prompt")):
+            return "need needs slot (what it fills) and prompt (what to make, for the user to copy)."
+        if "kind" in args and args["kind"] not in ("image", "video", "audio"):
+            return "kind is image, video or audio."
+        if "seconds" in args and not _seconds(args["seconds"]):
+            return "seconds is how long it runs."
     if action == "status" and "steps" in args:
         steps = args["steps"]
         if not isinstance(steps, list) or len(steps) > MAX_STEPS or not all(

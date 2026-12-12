@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.265.0 (2026-12-12)
+
+### New and improved
+
+- In Conduit Studio, a bot can ask you for something it can't make, like a shot you generate elsewhere: it shows on the shelf with the prompt to copy, and the file you drop there goes straight to the bot.
+
 ## 0.264.0 (2026-12-12)
 
 ### New and improved
