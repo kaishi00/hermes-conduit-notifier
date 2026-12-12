@@ -2029,6 +2029,17 @@ def test_a_resumed_calls_new_turns_recap_to_its_home(client, hermes, handed):
     assert _stored_row_recap(store)["side_chat"] == "side-2"
 
 
+def test_a_resumed_call_from_a_scheduled_run_recaps_nothing_to_it(client, hermes, handed):
+    # A scheduled job's run takes no messages (issue 4376): a resumed call homed there hands it no recap.
+    store = chat(hermes)
+    store.sessions["chat-1"]["source"] = "cron"
+    row = _standalone_row(client)
+    body = save(client, session_id=row, call_id="call-2", chat_id="chat-1", side_chat_id="side-2",
+                turns=turns(("user", "Check the bridge again"), ("assistant", "Still closed."))).json()
+    assert body["ok"] and body["session_id"] == row and body["written"] == 2
+    assert handed == []
+
+
 def test_a_resumed_calls_retry_recaps_nothing_again(client, hermes, handed):
     chat(hermes)
     row = _standalone_row(client)

@@ -467,6 +467,19 @@ class CallStore:
             state["watches"].append(watch)
             return {"status": "watching", "id": watch["id"]}
 
+    def mark_scheduled(self, session_id: Any) -> None:
+        """A turn of ``session_id`` is a scheduled job's run: every watch on
+        it says so, so its call runs its requests in a chat of its own. A
+        gateway-owned run's ``local-…`` id doesn't show it; the turn's task id
+        does (hermes-conduit issue 4376)."""
+        if not isinstance(session_id, str) or not session_id.strip() or not self.path.exists():
+            return
+        session_id = session_id.strip()
+        with self._locked() as state:
+            for watch in state["watches"]:
+                if session_id in watch["session_ids"]:
+                    watch["scheduled"] = True
+
     def add_alert(self, session_id: str | list[str], kind: str, reason: Any,
                   delay_s: int = ALERT_DELAY_S) -> str | None:
         """Hermes is waiting on the user's approval or answer in

@@ -894,7 +894,7 @@ def test_a_scheduled_runs_call_says_it_came_from_the_run(home, fake, paired):
     _settings(home)
     assert _tool({"reason": "The backup finished.", "asked_by_user": True}, session_id="local-9",
                  task_id="cron:abc123:1")["ok"] is True
-    _reply(session_id="local-9", turn_id="t1", assistant_response="Backed up.")
+    _reply(session_id="local-9", task_id="cron:abc123:1", turn_id="t1", assistant_response="Backed up.")
     [event] = fake.sent
     assert event["call"]["scheduled"] is True
 
@@ -1220,6 +1220,14 @@ def test_a_scheduled_runs_failed_turn_call_says_it_came_from_the_run(home, fake)
     fake.sent.clear()
     plugin._on_session_end(session_id="st-9", turn_id="t2", completed=False, interrupted=False)
     assert all("scheduled" not in event.get("call", {}) for event in fake.sent)
+
+
+def test_a_watch_the_app_set_on_a_gateway_owned_run_calls_from_the_run(home, fake):
+    # hermes-conduit issue 4376: the app's watch on a local-… session can't tell a run by its id; the turn's task can.
+    _watch(home, "local-9")
+    _reply(session_id="local-9", task_id="cron:abc123:1", turn_id="t1", assistant_response="The bridge is closed.")
+    [event] = fake.sent
+    assert event["call"]["scheduled"] is True
 
 
 def test_nothing_rings_during_a_live_voice_call(home, fake, paired):

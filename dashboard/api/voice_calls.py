@@ -1158,6 +1158,10 @@ def _recap_resumed_row(db: Any, session_id: str, call_id: str, engine: str, turn
         logger.warning("Conduit voice: resumed call %s names a chat that isn't one; "
                        "not recapping its call", call_id)
         return None
+    # A scheduled job's run takes no messages: no recap is handed to it
+    # (hermes-conduit issue 4376), as for a chat call's save.
+    if isinstance(home, dict) and home.get("source") == "cron":
+        return None
     record = _row_recap(db, call_id)
     if record is None:
         # Nothing to recap from a save with no turns, and a base seeded at 0

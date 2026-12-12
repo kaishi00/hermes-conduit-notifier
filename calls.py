@@ -886,6 +886,18 @@ def call_event(watch: dict[str, Any], outcome: str, *, session_id: str, profile:
     )
 
 
+def note_scheduled_run(session_id: Any, task_id: Any) -> None:
+    """A turn of a scheduled job's run marks the watches on its session, so a
+    watch the app registered on a gateway-owned run (a ``local-…`` session the
+    id doesn't tell) still calls from the run (hermes-conduit issue 4376)."""
+    if not session_id or cron_runs.job_id(session_id, task_id) is None:
+        return
+    try:
+        _store(get_hermes_home()).mark_scheduled(session_id)
+    except Exception:  # noqa: BLE001 — a hook must never break the turn
+        logger.warning("Conduit could not mark a scheduled run's call watches", exc_info=True)
+
+
 def _scheduled_run(watch: dict[str, Any]) -> bool:
     """Whether a call comes from a scheduled job's run: its watch says so (the
     call tool and call watches know the run by its task id), or a session id

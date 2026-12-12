@@ -754,6 +754,8 @@ def _post_llm_call(**kwargs: Any) -> None:
     response = kwargs.get("assistant_response")
     if _is_child(session_id):
         return
+    # Before any call this turn sends: a scheduled run's watch says it is one.
+    calls.note_scheduled_run(session_id, kwargs.get("task_id"))
     # A room turn that replied read its owner's answers (room_asks), heard once on_session_end says it didn't fail.
     _quietly(room_asks.replied, session_id, isinstance(response, str) and bool(response.strip()))
     _quietly(work_tool.room_turn_replied, session_id, isinstance(response, str) and bool(response.strip()))
@@ -1298,6 +1300,7 @@ def _on_session_end(**kwargs: Any) -> None:
         return
     if _session_closed_after_turn(session_id, kwargs):
         return
+    calls.note_scheduled_run(session_id, kwargs.get("task_id"))
     _note_turn_ended(session_id)
     _quietly(live_steps.ended, session_id)
     # Its turn is over: the screen is free for the bot's other chats.
