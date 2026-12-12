@@ -222,6 +222,7 @@ def test_bad_arguments_never_reach_the_computer(store, home):
                  {"action": "fetch", "slot": "X", "version": "two"}, {"action": "join", "start": "yes"},
                  {"action": "ack", "id": "N-1", "summary": "s", "done": 0},
                  {"action": "reply", "id": "N-1"}, {"action": "reply", "text": "   "},
+                 {"action": "publish", "path": "/x", "title": "X", "approved_in_chat": "yes"},
                  {"action": "plan", "scenes": [{"id": "a", "in": 1.5}]},
                  {"action": "plan", "scenes": [{"id": "a", "xfadeIn": -3}]},
                  {"action": "plan", "scenes": [{"id": "a", "asset": 4}]}):
@@ -461,6 +462,10 @@ def test_publish_sends_a_copy_of_the_file(store, home, tmp_path):
     assert not list((store.root / "blobs").iterdir())
     result, _ = run_tool(store, home, {"action": "publish", "path": str(tmp_path / "missing.mp4"), "title": "X"})
     assert json.loads(result)["error"] == "no_file"
+    # What the user approved in the chat goes along, for them to confirm in Studio.
+    run_tool(store, home, {"action": "publish", "path": str(clip), "title": "Shot 4", "approved_in_chat": True},
+             answer=answer)
+    assert got["request"]["args"] == {"title": "Shot 4", "approved_in_chat": True}
 
 
 def test_fetch_moves_the_uploaded_file_where_asked(store, home, tmp_path):
