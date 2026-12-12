@@ -30,6 +30,7 @@ from typing import Any, Callable, Collection, Optional, Sequence
 
 from . import pulse_dates
 from . import pulse_evidence as evidence
+from . import pulse_feeds as feeds_section
 from . import pulse_hermes as hermes
 from . import pulse_learning as learning
 from . import pulse_ledger as ledger
@@ -1019,6 +1020,9 @@ class Gathered:
     # of it ("" when it runs fine), so a pick naming it as failing is checked
     # against the record (pulse_picks.unbacked_failing).
     jobs_health: dict[str, str] = field(default_factory=dict)
+    # With ``keyed``: the unread critical feed reports listed (by key, "f1"),
+    # each as its lasting subject (pulse_feeds.subject).
+    feeds: dict[str, str] = field(default_factory=dict)
 
 
 def build(home: Path, pulse_store: store.PulseStore, *, home_chat_id: str, now: float,
@@ -1045,6 +1049,7 @@ def gather(home: Path, pulse_store: store.PulseStore, *, home_chat_id: str, now:
     upcoming: Optional[list[dict]] = [] if keyed else None
     jobs: Optional[dict[str, str]] = {} if keyed else None
     jobs_health: dict[str, str] = {}
+    feeds: Optional[dict[str, str]] = {} if keyed else None
     chosen = pulse_store.get("time_zone")
     phone, zone_name = phone_context(home, now, reminders=reminders, events=events, upcoming=upcoming,
                                      zone=zone_for(chosen) if chosen else None)
@@ -1069,6 +1074,7 @@ def gather(home: Path, pulse_store: store.PulseStore, *, home_chat_id: str, now:
     sections = [header, ratings_section(pulse_store) if ratings else "", listed, later, done_text, after_done,
                 ended_text, extra, phone,
                 inbox_context(home, since),
+                feeds_section.section([(own_name(home), home), *others], since, keys=feeds),
                 evidence.background(home, zone),
                 cron_jobs(home, others, keys=jobs, health=jobs_health if keyed else None), failed_calls(pulse_store, since, zone), memory_files(home, others)]
     sections = [section for section in sections if section]
@@ -1102,10 +1108,11 @@ def gather(home: Path, pulse_store: store.PulseStore, *, home_chat_id: str, now:
         reminders = {key: r for key, r in (reminders or {}).items() if f"\n- {key} " in rest}
         events = {key: e for key, e in (events or {}).items() if f"\n- {key} " in rest}
         jobs = {key: job for key, job in (jobs or {}).items() if f"\n- {key} " in rest}
+        feeds = {key: report for key, report in (feeds or {}).items() if f"\n- {key} " in rest}
         kept = set((jobs or {}).values())
         jobs_health = {subject: said for subject, said in jobs_health.items() if subject in kept}
     return Gathered(rest + "\n\n" + chats, start, shown, resting, keys or {}, zone, done, ended, reminders or {},
-                    events or {}, upcoming or [], jobs or {}, jobs_health)
+                    events or {}, upcoming or [], jobs or {}, jobs_health, feeds or {})
 
 
 def report_room(note: str = "") -> int:

@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.260.0 (2026-12-12)
+
+### New and improved
+
+- Pulse can bring up a critical report from your Inbox feeds that nobody has read yet, with Open Report on its card. The card goes away once you read the report, on any device.
+
 ## 0.259.1 (2026-12-12)
 
 ### Fixes
