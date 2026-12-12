@@ -1122,6 +1122,16 @@ def test_an_account_on_the_ga_endpoint_gets_its_call_there_with_ga_events(client
     assert "GA Live requests" not in response.text
 
 
+def test_the_ga_request_goes_without_the_legacy_alpha_header(client, monkeypatch):
+    calls = _ga_openai(monkeypatch)
+    response = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER})
+    assert response.status_code == 200
+    legacy_headers, ga_headers = calls[0][1], calls[1][1]
+    assert legacy_headers["OpenAI-Alpha"] == "quicksilver=v2"
+    assert "OpenAI-Alpha" not in ga_headers
+    assert ga_headers["Authorization"] == f"Bearer {GOOD_TOKEN}" and ga_headers["ChatGPT-Account-Id"] == "acct-1"
+
+
 def test_the_ga_endpoint_answering_with_the_sdp_itself_is_read_too(client, monkeypatch):
     def post(url, headers, body):
         if url == api.gpt_live.GPT_LIVE_URL:
