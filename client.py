@@ -1359,7 +1359,7 @@ def _clear_refusal(credential: Any = None) -> None:
 # for the pairing's own credential, and a relay from before answers it 401,
 # which counts as taking none. What a pairing's relay takes is held for
 # RELAY_TAKES_S, a refused read as long.
-RELAY_GATED = {"room.invite": "room-invites"}
+RELAY_GATED = {"room.invite": "room-invites", "feed.report": "feed-reports"}
 RELAY_TAKES_S = 60 * 60.0
 _relay_takes: dict[tuple[str, str], tuple[float, frozenset[str]]] = {}
 _relay_takes_lock = threading.Lock()

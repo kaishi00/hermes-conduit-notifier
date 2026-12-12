@@ -1417,3 +1417,46 @@ def test_a_command_too_big_for_the_push_leaves_the_card_without_it(monkeypatch):
     inner = e2e.open_event(sealed, keys, installation_id=INSTALLATION, gateway_id=GATEWAY)
     assert inner["decision"]["session_key"] == "sess-1" and inner["decision"]["choices"] == ["once", "deny"]
     assert "command" not in inner["decision"] and "command_sha" not in inner["decision"]
+
+
+FEED = {"id": "f_0123456789ab", "report": "r_0123456789abcdef", "name": "Backups", "severity": "critical"}
+
+
+def _feed_report(**changes):
+    return {"event_id": "feed-report:0123456789abcdef0123456789abcdef", "type": "feed.report", "profile": "work",
+            "title": "Backups", "body": "Backup failed on nas", "title_label": "feed.report", "level": "active",
+            "feed": dict(FEED), **changes}
+
+
+def test_a_sealed_feed_report_carries_its_feed_inside_and_threads_by_the_feed():
+    keys = _keys()
+    sealed = e2e.seal_event(_feed_report(), keys, installation_id=INSTALLATION, gateway_id=GATEWAY, now=1_760_000_000)
+    wire = json.dumps(sealed)
+    for shown in ("Backups", "nas", FEED["id"], FEED["report"]):
+        assert shown not in wire, shown
+    assert sealed["level"] == "active", "the level routes beside the envelope"
+    inner = e2e.open_event(sealed, keys, installation_id=INSTALLATION, gateway_id=GATEWAY)
+    assert inner["feed"] == FEED and inner["title"] == "Backups"
+    other = e2e.seal_event(_feed_report(event_id="feed-report:fedcba9876543210fedcba9876543210",
+                                        feed={**FEED, "report": "r_fedcba9876543210"}), keys,
+                           installation_id=INSTALLATION, gateway_id=GATEWAY, now=1_760_000_000)
+    assert other["e2e"]["tok"] == sealed["e2e"]["tok"], "one thread per feed"
+    elsewhere = e2e.seal_event(_feed_report(feed={**FEED, "id": "f_ba9876543210"}), keys,
+                               installation_id=INSTALLATION, gateway_id=GATEWAY, now=1_760_000_000)
+    assert elsewhere["e2e"]["tok"] != sealed["e2e"]["tok"]
+
+
+def test_a_feed_report_too_big_to_seal_whole_keeps_its_ids():
+    keys = _keys()
+    sealed = e2e.seal_event(_feed_report(title=os.urandom(3000).hex()), keys, installation_id=INSTALLATION,
+                            gateway_id=GATEWAY)
+    inner = e2e.open_event(sealed, keys, installation_id=INSTALLATION, gateway_id=GATEWAY)
+    assert inner == {"profile": "work", "feed": {"id": FEED["id"], "report": FEED["report"]}}
+
+
+def test_a_content_free_feed_report_carries_only_its_ids():
+    outgoing = e2e.content_free(_feed_report())
+    assert outgoing["feed"] == {"id": FEED["id"], "report": FEED["report"]} and outgoing["level"] == "active"
+    assert "title" not in outgoing and "body" not in outgoing
+    assert "feed" not in e2e.content_free(_feed_report(feed={**FEED, "id": "bad"}))
+    assert "feed" not in e2e.content_free({**_feed_report(), "type": "response.ready"})

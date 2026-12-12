@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.258.0 (2026-12-12)
+
+### New and improved
+
+- Inbox feeds: give your own scripts and services (a backup job, Home Assistant, a server check) a feed each in Conduit's Inbox and they post reports to it over HTTP, with a title, a Markdown body, a severity and links. Each feed has its own unread count and push setting, a report stays unread until you open it, and Hermes can read them with the new conduit_feeds tool. Feeds need nothing from Hermes' own config and never restart it.
+
 ## 0.257.0 (2026-12-11)
 
 ### New and improved

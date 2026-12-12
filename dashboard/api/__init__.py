@@ -73,6 +73,7 @@ MODULES = (
     "directory",
     "desktop_plugins",
     "studio",
+    "feeds",
 )
 
 

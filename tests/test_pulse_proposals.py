@@ -49,6 +49,10 @@ def handset(live, monkeypatch):
         batch = _batch(f"batch-{next(calls)[5:]}", sent_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                        sharing=_sharing(**{"focus": False, **sharing}),
                        **({"events": {"full": False, "upsert": events, "delete": []}} if events else {}))
+        if not events:
+            # The full set's window reaches past TOMORROW whatever the day, so
+            # a later diff's event for then is kept.
+            batch["events"]["to"] = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(timespec="seconds")
         phone_store.ingest(device.seal(batch))
 
     def waiting():
