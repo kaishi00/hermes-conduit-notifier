@@ -35,6 +35,17 @@ def test_told_by_matches_word_for_word_only():
     assert standing.unless_told(None, told) is None
 
 
+def test_a_note_that_shrank_to_a_prefix_of_its_older_copy_is_told_again():
+    # The board rule loses its saved-templates line when the last template is
+    # deleted: the new rule is a prefix of the replayed one, not a copy of it.
+    rule = "[Conduit: draw a board when it helps.]"
+    told = standing.told_by([f"hi\n\n{rule}\n[Your saved card templates: weekly.]\n\n[Conduit: other.]"])
+    assert told(rule)  # a part of a block is still found, for the browser how-to
+    assert standing.unless_told(rule, told) == rule
+    told = standing.told_by([f"hi\n\n{rule}\n\n[Conduit: other.]", f"hi\n\n{rule}"])
+    assert standing.unless_told(rule, told) is None
+
+
 def test_a_told_check_that_raises_keeps_the_note():
     def broken(_note):
         raise RuntimeError("boom")

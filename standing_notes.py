@@ -24,8 +24,6 @@ from __future__ import annotations
 
 from typing import Any, Callable, Iterable, Optional
 
-# The pre_llm_call steps whose note is standing guidance, not news of this turn.
-STANDING_STEPS = frozenset({"progress", "conduit_first", "computer", "board"})
 # Earlier messages read for a copy, newest first: a chat longer than this has
 # been compacted many times over, and a note told that far back is told again.
 SCAN_MESSAGES = 400
@@ -49,14 +47,44 @@ def replayed(history: Any) -> list[str]:
     return texts
 
 
+# Hermes joins the message and each injected block with a blank line, and the
+# hook joins its notes the same way (agent/turn_context.py).
+SEPARATOR = "\n\n"
+
+
+def whole_in(note: str, text: str) -> bool:
+    """Whether *note* is in *text* as a block of its own: between blank lines
+    or the text's ends, not as the start or the end of a longer block. A note
+    that shrank (the board rule once the last saved card template is deleted)
+    is a prefix of its older copy, and must still be told again."""
+    start = text.find(note)
+    while start != -1:
+        end = start + len(note)
+        if ((start == 0 or text.endswith(SEPARATOR, 0, start))
+                and (end == len(text) or text.startswith(SEPARATOR, end))):
+            return True
+        start = text.find(note, start + 1)
+    return False
+
+
+class _Told:
+    """Whether a text is already in the replayed context, word for word:
+    called, anywhere in it (a part of a note, such as the browser how-to);
+    ``whole``, as a block of its own (a note the hook adds whole)."""
+
+    def __init__(self, texts: Iterable[str]):
+        self._texts = [text for text in texts if text]
+
+    def __call__(self, text: str) -> bool:
+        return bool(text) and any(text in kept for kept in self._texts)
+
+    def whole(self, note: str) -> bool:
+        return bool(note) and any(whole_in(note, kept) for kept in self._texts)
+
+
 def told_by(texts: Iterable[str]) -> Told:
-    """Whether a note is already in one of *texts*, word for word."""
-    kept = [text for text in texts if text]
-
-    def told(note: str) -> bool:
-        return bool(note) and any(note in text for text in kept)
-
-    return told
+    """Whether a text is already in one of *texts*, word for word (see _Told)."""
+    return _Told(texts)
 
 
 def never_told(_note: str) -> bool:
@@ -68,6 +96,8 @@ def unless_told(note: Optional[str], told: Told) -> Optional[str]:
     if not note:
         return note
     try:
-        return None if told(note) else note
+        # A whole note is told only as a block of its own, so one that shrank
+        # to a prefix of its older copy is told again.
+        return None if getattr(told, "whole", told)(note) else note
     except Exception:  # noqa: BLE001 — a note told twice is the safe side
         return note
