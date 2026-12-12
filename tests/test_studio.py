@@ -221,6 +221,7 @@ def test_bad_arguments_never_reach_the_computer(store, home):
                  {"action": "plan", "scenes": [{"asset": "a"}]}, {"action": "plan", "music": 3},
                  {"action": "fetch", "slot": "X", "version": "two"}, {"action": "join", "start": "yes"},
                  {"action": "ack", "id": "N-1", "summary": "s", "done": 0},
+                 {"action": "reply", "id": "N-1"}, {"action": "reply", "text": "   "},
                  {"action": "plan", "scenes": [{"id": "a", "in": 1.5}]},
                  {"action": "plan", "scenes": [{"id": "a", "xfadeIn": -3}]},
                  {"action": "plan", "scenes": [{"id": "a", "asset": 4}]}):
@@ -864,3 +865,18 @@ def test_a_personal_host_publishes_through_a_link(store, home, tmp_path):
     assert json.loads(result)["ok"] is True
     # The link's own name goes with the file, not the name of what it points to.
     assert got["request"]["blob"] == {"name": "final.mp4", "bytes": 4}
+
+
+def test_reply_reaches_the_computer_with_its_note(store, home):
+    store.note_computer(PC, "Asuka", "windows")
+    seen = []
+
+    def answer(request):
+        seen.append((request["tool"], request["args"]))
+        return {"ok": True, "production": "P", "data": {"ok": True, "note": request["args"].get("id") or "N-4"}}
+
+    result, _ = run_tool(store, home, {"action": "reply", "id": "N-2", "text": "Trim it, or cut it out?"}, answer=answer)
+    assert json.loads(result)["note"] == "N-2"
+    result, _ = run_tool(store, home, {"action": "reply", "text": "Want it under 2:00?"}, answer=answer)
+    assert json.loads(result)["note"] == "N-4"
+    assert seen == [("reply", {"id": "N-2", "text": "Trim it, or cut it out?"}), ("reply", {"text": "Want it under 2:00?"})]

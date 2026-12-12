@@ -4657,7 +4657,7 @@ typed or seen); requests and answers are deleted once the tool reads them.
 too, and its answer `stopped`. Capabilities `pc-control` and, from 0.205,
 `pc-asks`.
 
-## Conduit Studio: video productions on the user's computer (plugin 0.252+; sources, transcripts and the Board 0.254+; frames, plan edits and rates 0.256+; operations, sounds and plan versions 0.257+; rhythm 0.259+)
+## Conduit Studio: video productions on the user's computer (plugin 0.252+; sources, transcripts and the Board 0.254+; frames, plan edits and rates 0.256+; operations, sounds and plan versions 0.257+; rhythm 0.259+; reply 0.262+)
 
 Conduit Studio runs in Conduit for desktop: the user watches agents' scenes
 on its Stage and the assembled film in its Cut, and sends changes pinned to
@@ -4666,7 +4666,10 @@ over MCP. A bot on this host joins with `conduit_studio`, the same verbs as
 actions: `join` (the brief; `start: true` with `title` starts a production),
 `notes` (the user's open changes for this bot, with pictures of the frames
 they mean and what they pinned), `ack` (close one with a line on what
-changed; the answer shows the frames after the change), `status`, `publish`
+changed; the answer shows the frames after the change), `reply` (0.262+:
+say something to the user in Studio, on a note's thread with `id` without
+closing it, or with no `id` a thread of its own about the whole film; the
+user's answers come back on the same thread in `notes`), `status`, `publish`
 (a file on this host onto the production's shelf), `find`, `fetch` (a shelf
 file onto this host, by default under `<profile home>/studio/<production>/`)
 `plan` (read the Cut's plan, or set its scenes as shelf clips in order,

@@ -40,7 +40,7 @@ POLL_S = 0.1
 CALL_WAIT_S = 60.0
 # A publish or fetch moves a whole clip over the user's connection.
 MOVE_WAIT_S = 600.0
-ACTIONS = ("join", "notes", "ack", "status", "publish", "find", "fetch", "plan", "frames", "rhythm", "sources",
+ACTIONS = ("join", "notes", "ack", "reply", "status", "publish", "find", "fetch", "plan", "frames", "rhythm", "sources",
            "transcript", "board")
 MAX_BEATS = 200
 MAX_STEPS = 12
@@ -115,6 +115,9 @@ SCHEMA: dict[str, Any] = {
         "they drew, also drawn in gold on the picture; join: the cut from one scene into the next; whole_film: "
         "about the whole film; sounds: the sounds under the Cut a range of the sound lane covers); changes that share a batch were decided together, so "
         "work out how they affect each other first. Close each with ack and one line on what you changed. "
+        "The user stays in Studio and doesn't read your chat while working there: reply (id, text) asks or answers "
+        "on a note's thread without closing it, and reply with no id starts a thread about the whole film; their "
+        "answer comes back on the same thread, which notes includes. "
         "publish puts a finished file from this host (an image, clip or audio) on the shelf; a new version in "
         "the same slot never replaces one the user approved. find and fetch get shelf files (yours or other "
         "agents') onto this host. plan reads the Cut's plan, and changes it: edit changes one or a few scenes "
@@ -157,12 +160,13 @@ SCHEMA: dict[str, Any] = {
             "start": {"type": "boolean", "description": "join: start a production if none is open."},
             "title": {"type": "string",
                       "description": "join with start: the production's name. publish: the file's title."},
-            "id": {"type": "string", "description": "ack: the note's id, like N-3."},
+            "id": {"type": "string", "description": "ack, reply: the note's id, like N-3 (reply without it starts "
+                                                 "a thread about the whole film)."},
             "summary": {"type": "string", "description": "ack: one line on what you changed."},
             "done": {"type": "boolean",
                      "description": "ack: false says you are still on it, or reopens a note the frames show "
                                     "isn't fixed."},
-            "text": {"type": "string", "description": "status: one line."},
+            "text": {"type": "string", "description": "status: one line. reply: what you say to the user."},
             "steps": {"type": "array", "maxItems": MAX_STEPS,
                       "description": "status: your plan for this work in order.",
                       "items": {"type": "object",
@@ -304,6 +308,7 @@ _ARG_KEYS = {
     "join": ("production", "start", "title"),
     "notes": (),
     "ack": ("id", "summary", "done"),
+    "reply": ("id", "text"),
     "status": ("text", "steps"),
     "publish": ("title", "slot", "note"),
     "find": ("query",),
@@ -586,6 +591,8 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
         return "ack needs id (from notes) and summary."
     if action == "status" and not text("text"):
         return "status needs text."
+    if action == "reply" and not text("text"):
+        return "reply needs text (what you say to the user), and id for a note's thread."
     if action == "status" and "steps" in args:
         steps = args["steps"]
         if not isinstance(steps, list) or len(steps) > MAX_STEPS or not all(
