@@ -4138,6 +4138,11 @@ Plugins as "Conduit boards", off until you turn it on there.
   in to the dashboard is enough: cards go through the dashboard, not the
   relay. A Conduit says which cards it draws in its exchange, and any other
   kind is left out for Hermes to give in its reply.
+  The tool's schema lists each card field by what it is, not what goes
+  inside it (about 14 KB instead of 35 KB on every request, notifier#1476):
+  `card_fields` (up to 8 field names, such as `places` or `sections`) answers
+  their full shape from `cards/card-schema.json` and shows nothing, and the
+  drawing-boards skill tells Hermes to ask before it first fills a field.
 - **The line in Conduit (plugin 0.196+).** In a chat in Conduit the board
   is drawn from the tool call, so it never needed the line. A Conduit that
   says `placed-boards` in its exchange draws the board where the reply
