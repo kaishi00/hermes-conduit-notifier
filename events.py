@@ -385,6 +385,10 @@ def sanitize_call(value: Any) -> dict[str, Any] | None:
     reason = _shown_clean(value.get("reason") if isinstance(value.get("reason"), str) else "", 200)
     if reason:
         call["reason"] = reason
+    if value.get("scheduled") is True:
+        # A scheduled job's run placed it: its chat takes no messages, so the
+        # call's requests run in a new chat (hermes-conduit issue 4376).
+        call["scheduled"] = True
     return call
 
 
@@ -463,7 +467,7 @@ def redact_event(event: dict[str, Any]) -> dict[str, Any]:
     if call:
         # The job's title and the reason are chat content; its id, outcome
         # and sessions route.
-        redacted["call"] = {key: call[key] for key in ("id", "kind", "session_ids", "origin") if key in call}
+        redacted["call"] = {key: call[key] for key in ("id", "kind", "session_ids", "origin", "scheduled") if key in call}
     locate = event.get("locate") if event.get("type") == "location.requested" else None
     locate_id = locate.get("id") if isinstance(locate, dict) else None
     if isinstance(locate_id, str) and _LOCATE_ID.match(locate_id):

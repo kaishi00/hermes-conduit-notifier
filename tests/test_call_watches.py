@@ -412,6 +412,8 @@ def test_a_run_reports_and_the_plugin_calls_once_it_lasted(home, hermes, clock):
     [watch] = _rang(home)
     assert watch["session_ids"] == [RUN.format(job_id)] and watch["asked"] is True
     assert watch["reason"] == "The homelab has been down for 10 minutes."
+    # Its chat is the run's, which takes no messages: the call says so (issue 4376).
+    assert watch["scheduled"] is True
     clock.now[0] += 5 * 60
     assert _report(job_id, True)["status"] == "already_called", "once per incident"
     cleared = _report(job_id, False)

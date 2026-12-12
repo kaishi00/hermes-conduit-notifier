@@ -822,6 +822,16 @@ def test_a_call_that_went_out_rings_computers_for_two_minutes(tmp_path):
     assert store.rings()["rings"] == []
 
 
+def test_a_ring_from_a_scheduled_run_keeps_its_mark(tmp_path):
+    # Conduit on a computer reads it from the rings feed (hermes-conduit issue 4376).
+    store = _store(tmp_path)
+    store.add_ring({"id": "watch_abcdefgh", "kind": "done", "session_ids": ["cron_abc123_20261211_120000"], "scheduled": True})
+    store.add_ring({"id": "watch_bcdefghi", "kind": "done", "session_ids": ["s1"]})
+    rings = {ring["id"]: ring for ring in store.rings()["rings"]}
+    assert rings["watch_abcdefgh"]["scheduled"] is True
+    assert "scheduled" not in rings["watch_bcdefghi"]
+
+
 def test_a_ring_without_sessions_or_a_bad_id_is_handled(tmp_path):
     store = _store(tmp_path)
     store.add_ring({"id": "watch_abcdefgh", "kind": "nonsense", "session_ids": []})

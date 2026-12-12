@@ -770,6 +770,12 @@ test('validateEvent bounds the call and drops a malformed one', () => {
   assert.equal(validateEvent({ ...callBody, type: 'response.ready' }).call, undefined);
 });
 
+test("a call request keeps a scheduled run's mark, and only a true one (hermes-conduit issue 4376)", () => {
+  assert.equal(validateEvent({ ...callBody, call: { ...callBody.call, scheduled: true } }).call.scheduled, true);
+  assert.equal(validateEvent({ ...callBody, call: { ...callBody.call, scheduled: 'yes' } }).call.scheduled, undefined);
+  assert.equal(validateEvent(callBody).call.scheduled, undefined);
+});
+
 test('a call request keeps gateway session keys whole', () => {
   const event = validateEvent({ ...callBody, call: { ...callBody.call, session_ids: gatewaySessionKeys.slice(0, 4) } });
   assert.deepEqual(event.call.session_ids, gatewaySessionKeys.slice(0, 4));

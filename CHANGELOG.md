@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.258.1 (2026-12-12)
+
+### Fixes
+
+- A call from a call watch or another scheduled job now gets your requests done. The job's own chat takes no messages, so Conduit runs what you ask on the call in a new chat of its own, with the job's latest messages for context, instead of handing it to the job where Hermes refused it and the call went quiet. Needs Conduit's update too, and relay 0.31.1 for a pairing without end-to-end encryption.
+
 ## 0.258.0 (2026-12-12)
 
 ### New and improved

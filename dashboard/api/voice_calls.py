@@ -1158,6 +1158,10 @@ def _recap_resumed_row(db: Any, session_id: str, call_id: str, engine: str, turn
         logger.warning("Conduit voice: resumed call %s names a chat that isn't one; "
                        "not recapping its call", call_id)
         return None
+    # A scheduled job's run takes no messages: no recap is handed to it
+    # (hermes-conduit issue 4376), as for a chat call's save.
+    if isinstance(home, dict) and home.get("source") == "cron":
+        return None
     record = _row_recap(db, call_id)
     if record is None:
         # Nothing to recap from a save with no turns, and a base seeded at 0
@@ -1274,6 +1278,11 @@ def _save_chat_call_turns(chat_id: str, call_id: str, engine: str, turns: list,
             # resumed call starts a new side chat: the save names it, and the
             # recap names that one (hermes-conduit issue 3916).
             side_chat = None if placed else (side_chat or _call_side_chat(call))
+            # A scheduled job's run takes no messages (Hermes refuses them,
+            # cron_session_read_only): nothing is handed to it, the call's
+            # words or a recap (hermes-conduit issue 4376).
+            if isinstance(row, dict) and row.get("source") == "cron":
+                placed, side_chat = False, None
             recaps = placed or bool(side_chat)
             # How many of its turns already reached the chat (notifier#1209).
             handed = min(_handed_count(call), len(stored))

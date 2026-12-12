@@ -909,7 +909,7 @@ def _place_call(store: "WatchStore", job_id: str, session_id: Any, saw: str, *, 
         return {"ok": True, "status": "not_called", "note": (
             "It's time to call, but the call couldn't be set up. End with what you found in a few short lines.")}
     try:
-        calls.tool_watch(session_id, saw, asked=True)
+        calls.tool_watch(session_id, saw, asked=True, scheduled=True)
     except Exception as error:  # noqa: BLE001 — the run still tells the user in its reply
         if isinstance(error, ValueError) and str(error) == "calls_off":
             # A recurring watch keeps its incident open: told once, it rings
