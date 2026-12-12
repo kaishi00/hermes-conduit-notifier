@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.261.1 (2026-12-12)
+
+### New and improved
+
+- In Conduit Studio, a bot can write the film's idea in a sentence or two at the top of the Board, and it hears which sounds you meant when you select part of the sound lane.
+
 ## 0.261.0 (2026-12-12)
 
 ### New and improved

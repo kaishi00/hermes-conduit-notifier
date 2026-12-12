@@ -401,13 +401,17 @@ def test_sources_and_transcripts_go_to_the_computer(store, home):
                  {"action": "transcript", "source": "talk.mp4",
                   "segments": [{"start": 0, "end": 2.5, "text": "Hi", "speaker": "Ana"}]},
                  {"action": "plan", "music": "Song", "musicIn": 12.5},
-                 {"action": "board", "beats": [{"id": "open", "title": "Hands on clay", "refs": ["Mug photo"]}]}):
+                 {"action": "board", "beats": [{"id": "open", "title": "Hands on clay", "refs": ["Mug photo"]}]},
+                 {"action": "board", "idea": "A mug made by hand, in thirty seconds"},
+                 {"action": "board", "idea": None}):
         assert json.loads(run_tool(store, home, args, answer=answer)[0])["ok"] is True, args
     assert seen == [("sources", {}),
                     ("transcript", {"source": "talk.mp4",
                                     "segments": [{"start": 0, "end": 2.5, "text": "Hi", "speaker": "Ana"}]}),
                     ("plan", {"music": "Song", "musicIn": 12.5}),
-                    ("board", {"beats": [{"id": "open", "title": "Hands on clay", "refs": ["Mug photo"]}]})]
+                    ("board", {"beats": [{"id": "open", "title": "Hands on clay", "refs": ["Mug photo"]}]}),
+                    ("board", {"idea": "A mug made by hand, in thirty seconds"}),
+                    ("board", {"idea": None})]
     for args in ({"action": "transcript"}, {"action": "transcript", "source": "a", "segments": [{"start": 0}]},
                  {"action": "transcript", "source": "a", "segments": [{"start": -1, "end": 1, "text": "x"}]},
                  {"action": "transcript", "source": "a", "segments": "words"},
@@ -416,6 +420,7 @@ def test_sources_and_transcripts_go_to_the_computer(store, home):
                  {"action": "transcript", "source": "a",
                   "segments": [{"start": i, "end": i + 1, "text": "w" * 1500} for i in range(1400)]},
                  {"action": "board", "beats": [{"id": "a"}]}, {"action": "board", "beats": [{"id": "a", "title": "A", "refs": "x"}]},
+                 {"action": "board", "idea": "i" * (tool.MAX_IDEA_CHARS + 1)}, {"action": "board", "idea": 3},
                  {"action": "board", "beats": [{"id": str(i), "title": "b"} for i in range(tool.MAX_BEATS + 1)]},
                  {"action": "board", "beats": [{"id": "a", "title": "t" * (tool.MAX_TEXT_CHARS + 1)}]},
                  {"action": "board", "beats": [{"id": "a", "title": "A", "refs": ["r"] * (tool.MAX_BEAT_REFS + 1)}]},
