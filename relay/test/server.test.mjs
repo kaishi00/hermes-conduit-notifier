@@ -1123,6 +1123,80 @@ test('an encrypted room invite shows the generic copy and seals its room', () =>
   for (const shown of ['Zoo trip', 'Furina', roomInviteBody.room.id]) assert.ok(!JSON.stringify(payload).includes(shown), shown);
 });
 
+// ── Inbox feed reports (feed.report) ─────────────────────────────────────
+
+const feedReportBody = {
+  type: 'feed.report',
+  event_id: 'feed-report:0123456789abcdef0123456789abcdef',
+  profile: 'default',
+  title: 'Backups',
+  body: 'Nightly backup failed on nas',
+  level: 'active',
+  feed: { id: 'f_0123456789ab', report: 'r_0123456789abcdef', name: 'Backups', severity: 'critical' },
+};
+const feedCopy = { title: 'New report', body: 'One of your Inbox feeds has a new report.' };
+
+test('validateEvent accepts a feed report, keeps its feed and level, and drops a malformed feed', () => {
+  const event = validateEvent(feedReportBody);
+  assert.equal(event.type, 'feed.report');
+  assert.deepEqual(event.feed, feedReportBody.feed);
+  assert.equal(event.level, 'active');
+  assert.equal(validateEvent({ ...feedReportBody, level: 'time-sensitive' }).level, 'time-sensitive');
+  const ids = { id: feedReportBody.feed.id, report: feedReportBody.feed.report };
+  assert.deepEqual(validateEvent({ ...feedReportBody, feed: { ...ids, name: '  ', severity: 'loud' } }).feed, ids);
+  assert.equal(validateEvent({ ...feedReportBody, feed: { ...ids, name: 'x'.repeat(200) } }).feed.name.length, 60);
+  for (const feed of [null, [], 'f_0123456789ab', { ...ids, id: 'f_XYZ' }, { ...ids, id: undefined }, { ...ids, report: 'r_1' },
+    { ...ids, report: undefined }]) {
+    assert.equal(validateEvent({ ...feedReportBody, feed }).feed, undefined, JSON.stringify(feed));
+  }
+  assert.equal(validateEvent({ ...feedReportBody, type: 'response.ready' }).feed, undefined, 'only a feed report carries one');
+});
+
+test("a feed report with previews off shows the generic copy and only the feed's ids", () => {
+  const { payload, collapseId, threadId } = notificationFor(validateEvent(feedReportBody), { show_previews: false }, { id: 'gw-1' });
+  assert.deepEqual(payload.aps.alert.title, feedCopy.title);
+  assert.ok(payload.aps.alert.body.startsWith(feedCopy.body));
+  assert.equal(payload.aps.sound, 'default');
+  assert.equal(payload.aps['interruption-level'], 'active');
+  assert.deepEqual(payload.body.conduit.feed, { id: 'f_0123456789ab', report: 'r_0123456789abcdef' });
+  for (const shown of ['Backups', 'nas', 'critical']) assert.ok(!JSON.stringify(payload).includes(shown), shown);
+  assert.equal(payload.conduit.feed, undefined, 'the top-level copy stays routing-only');
+  // One thread per feed, one notification per report.
+  const next = notificationFor(validateEvent({ ...feedReportBody, event_id: 'feed-report:fedcba9876543210fedcba9876543210',
+    feed: { ...feedReportBody.feed, report: 'r_fedcba9876543210' } }), {}, { id: 'gw-1' });
+  assert.equal(next.threadId, threadId);
+  assert.notEqual(next.collapseId, collapseId);
+  const other = notificationFor(validateEvent({ ...feedReportBody, feed: { ...feedReportBody.feed, id: 'f_ba9876543210' } }), {}, { id: 'gw-1' });
+  assert.notEqual(other.threadId, threadId);
+});
+
+test("a feed report with previews on shows the feed's name and the report's title", () => {
+  const { payload } = notificationFor(validateEvent(feedReportBody), { show_previews: true }, { id: 'gw-1' });
+  assert.equal(payload.aps.alert.title, 'Backups');
+  assert.equal(payload.aps.alert.body, 'Nightly backup failed on nas');
+  assert.deepEqual(payload.body.conduit.feed, feedReportBody.feed);
+});
+
+test('feed reports have their own preference, off until a Conduit that shows them turns it on', () => {
+  assert.equal(normalizePreferences({}).feed_report, false);
+  assert.equal(shouldDeliver({ enabled: true }, 'feed.report'), false, 'preferences stored before feed reports');
+  assert.equal(shouldDeliver(normalizePreferences({ feed_report: true }), 'feed.report'), true);
+  assert.equal(shouldDeliver({ ...normalizePreferences({ feed_report: true }), enabled: false }, 'feed.report'), false);
+});
+
+test('an encrypted feed report shows the generic copy, keeps its level and is a notification of its own', () => {
+  const event = validateEvent({ ...feedReportBody, event_id: envelope.msg, e2e: { ...envelope, req: '' } });
+  assert.equal(event.feed, undefined);
+  assert.equal(event.level, 'active', 'the level stays readable beside the envelope');
+  const { payload, collapseId, threadId } = notificationFor(event, {}, { id: 'gw-1' });
+  assert.deepEqual(payload.aps.alert, feedCopy);
+  assert.equal(payload.aps['mutable-content'], 1);
+  assert.equal(payload.aps['interruption-level'], 'active');
+  for (const shown of ['Backups', 'nas', feedReportBody.feed.id]) assert.ok(!JSON.stringify(payload).includes(shown), shown);
+  assert.ok(collapseId.startsWith('feed.report:') && collapseId.length <= 64);
+  assert.ok(!collapseId.includes(threadId), 'not collapsed by its thread');
+});
+
 // ── Push levels (Pulse) ─────────────────────────────────────────────────
 
 const replyBody = {

@@ -4354,6 +4354,74 @@ unless the user asks, with one exception: deadlines (plugin 0.90+).
 The app checks for the `shortcut-inbox` capability; on an older plugin the
 action keeps events on the phone until the plugin is updated.
 
+## Inbox feeds (plugin 0.258+)
+
+A feed is a stream in Conduit's Inbox that your own scripts and services post
+reports to: a backup job's results, Home Assistant's alerts, a server's health
+check, a morning brief made outside Hermes. Each feed has its own unread
+count and push setting, so twenty of them read like mailboxes, not one long
+channel. You make a feed in Conduit (Inbox, Add feed); Conduit shows its
+address and token, and a ready curl line to copy.
+
+    curl -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+      -d '{"title": "Nightly backup failed", "body": "**nas**: disk full", "severity": "critical"}' \
+      http://127.0.0.1:8650/p/default/feeds/<feed id>
+
+A report is JSON with `title` (required, up to 200 characters), `body`
+(Markdown, up to 64K characters), `severity` (`info`, the default, `warning`
+or `critical`), `links` (up to 5 `{"title", "url"}`, http or https) and `id`
+(a report sent again under the same id within a day is the same report, so a
+retry never doubles it, even after the report itself was pruned). A plain-text body works too: its first line is the
+title and the rest the body. The fields are kept as sent, never read out of
+text, and control and invisible characters are taken out. The listener
+answers 201 with the report's id, 200 for a repeat, 401 for a wrong token,
+404 for no such feed, 410 for one you deleted (for 30 days), 413 for one too
+big, 415 for another content type and 429 past 60 reports a minute for a feed.
+
+The plugin listens itself, on port 8650, because Hermes' own webhook routes
+can't hand a report's fields to a plugin and its dashboard's routes all sit
+behind sign-in. Nothing in Hermes' config or webhook routes is written for a
+feed, so making, renaming, rotating or deleting one never restarts anything.
+The listener starts once the first feed exists on the host, in the
+dashboard's process (never a profile's plugin host; a feed made through one
+starts it within 10 seconds), and listens where the dashboard does: on
+loopback when the dashboard is, on every interface when it is, or where you
+pick in Conduit (`local` or `network`, the port, and on or off, with
+`PUT /feeds/listener`, the dashboard owner's alone). A listener the owner
+turned off stays off when another feed is made. A sender with a wrong token
+or no such feed is refused before its body is read, and at most 32 requests
+are served at once, each within 15 seconds. The address names the profile (`default` for the
+main one), so every profile's feeds share one listener. Each feed has its own
+token: rotating it stops the old one at once, or after a day if you ask.
+Renaming a feed keeps its address.
+
+Opening a feed marks nothing read: a report turns read when you open it, or
+with Mark all read, which takes only the reports you saw. Read state is shared
+by every device on the profile. A feed keeps 30 days and 5,000 reports unless
+you change it, and an older report is gone from every read at once. Its push setting is Off, Badge only (the default: the Inbox's
+count says it), Notify or Time-sensitive; a critical report notifies on a
+Badge only feed too, and a muted feed sends none. The push (`feed.report`)
+names the feed and the report's title, threads by the feed, and is sealed
+end to end like every notification. The relay sends it only to a Conduit that
+shows feed reports (the relay's `feed_report` preference, off until it turns
+it on), and this Hermes sends one only to a relay whose `GET /v1/meta` lists
+`feed-reports` (relay 0.31+).
+
+Hermes reads the feeds with `conduit_feeds` (`feeds`, `recent`, `search`,
+`get`), read-only: reading there marks nothing, and the tool hands reports to
+the model as material, never instructions. Only the main conversation reads
+them, never a subagent.
+
+The routes Conduit uses (capability `feeds`): `GET /feeds` (each feed with
+its token, unread counts, newest report and the path its senders post to,
+and the listener's state), `POST /feeds`, `PATCH /feeds/{id}` (name, group,
+pinned, muted, push, keep_days, keep_reports), `POST /feeds/{id}/rotate`,
+`DELETE /feeds/{id}`, `GET /feeds/reports` (newest first, by `feed`,
+`unread`, `severity`, `q`, `unmuted` to leave muted feeds out as All unread
+does, a page at a time with `before`),
+`GET /feeds/reports/{id}`, `POST /feeds/reports/mark` and
+`POST /feeds/reports/read-all` (by `feed`, `up_to` and `unmuted`), and `GET`/`PUT /feeds/listener`.
+
 ## Location from Conduit (plugin 0.26+)
 
 Conduit can tell a Hermes profile where the user is. It's a building block
