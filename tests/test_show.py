@@ -218,8 +218,29 @@ def test_the_schema_matches_the_store():
     assert tool.SCHEMA["parameters"]["required"] == ["title"]
     assert "voice call" in tool.SCHEMA["description"]
     assert properties["cards"] == tool.card_schema.tool_parameter(
-        properties["cards"]["description"], {"template": tool.card_templates.TEMPLATE_INPUT}), \
-        "the card schema comes from the one file"
+        properties["cards"]["description"], {"template": tool.card_templates.TEMPLATE_INPUT},
+        fields_on_request=True), "the card schema comes from the one file"
+
+
+def test_the_schema_outlines_card_fields_and_answers_their_shape_on_request(tool_home):
+    # notifier#1476: the whole card schema rode every request (~35 KB); the fields' insides are asked for.
+    size = len(json.dumps(tool.SCHEMA, ensure_ascii=False, separators=(",", ":")))
+    print("conduit_show schema:", size)
+    assert size < 16000
+    cards = tool.SCHEMA["parameters"]["properties"]["cards"]["items"]["properties"]
+    whole = tool.card_schema._card_properties({"template": tool.card_templates.TEMPLATE_INPUT})
+    assert cards["type"] == whole["type"] and cards["title"] == whole["title"]
+    assert "properties" not in json.dumps(cards["places"]) and cards["places"]["items"] == {"type": "object"}
+    for name, spec in cards.items():
+        if spec.get("type") == "array":
+            assert spec.get("items"), name  # providers refuse an array without items
+    asked = tool.SCHEMA["parameters"]["properties"]["card_fields"]["items"]["enum"]
+    assert "places" in asked and "sections" in asked and "type" not in asked
+    answer = json.loads(tool.handle({"title": "x", "card_fields": ["places", "weather", "nope"]}))
+    assert answer["ok"] is True and answer["card_fields"]["places"] == whole["places"]
+    assert set(answer["card_fields"]) == {"places", "weather"}
+    assert "isn't a card field" in answer["problems"][0] and "Nothing was shown" in answer["note"]
+    assert json.loads(tool.handle({"title": "x", "card_fields": ["nope"]}))["ok"] is False
 
 
 MAP = {"type": "map", "places": [{"name": "Kin Khao", "lat": 37.7853, "lon": -122.4089,

@@ -109,7 +109,9 @@ SCHEMA: dict[str, Any] = {
         "URLs you actually found) and [title](url) for links. Then say in a sentence that it's on their screen and "
         "give the gist; don't read it out, and don't repeat it in your reply. In a typed chat, use it only for "
         "cards and write the rest in your reply: Markdown alone shows nothing there. If the answer lists "
-        f"problems, fix those cards and show the whole board again. For a trip plan, a comparison, a dashboard, a tracker or "
+        f"problems, fix those cards and show the whole board again. The cards parameter lists each card field "
+        f"without its inside: before you first fill a field in this chat, call with card_fields naming it (and "
+        f"no cards) to read its shape. For a trip plan, a comparison, a dashboard, a tracker or "
         f"options to choose between, load "
         f"skill_view(\"conduit_push:{SKILL_NAME}\") first."
     ),
@@ -122,8 +124,16 @@ SCHEMA: dict[str, Any] = {
                          "description": f"What to show, as Markdown (up to {MAX_CARD_MARKDOWN_CHARS} characters). "
                                         "Leave it out when cards say it all."},
             "cards": card_schema.tool_parameter("Cards for Conduit to draw, shown above the Markdown: an array of "
-                                                "card objects, not a JSON string.",
-                                                {"template": card_templates.TEMPLATE_INPUT}),
+                                                "card objects, not a JSON string. Each card field here says what "
+                                                "it is, not what goes inside it: read that with card_fields first.",
+                                                {"template": card_templates.TEMPLATE_INPUT}, fields_on_request=True),
+            "card_fields": {
+                "type": "array", "maxItems": 8,
+                "items": {"type": "string",
+                          "enum": card_schema.outlined_fields({"template": card_templates.TEMPLATE_INPUT})},
+                "description": ("The card fields whose full shape you need (places, weather, sections and the "
+                                "rest): the answer gives each one's schema and shows nothing. Ask once per chat, "
+                                "before you first fill a field, then call again with the cards.")},
             "from_work": {"type": "string",
                           "description": "In a Bot Chat: a workstream's ref (\"W3\") whose update says it showed "
                                          "cards in its own chat, or that its report names options to choose "
@@ -141,7 +151,8 @@ INVALID_CARDS_NOTE = ("None of the cards could be shown: each needs a type and t
                       "names for map, place and places, people for contact; stats, chart, weather, options, steps, "
                       "media, status, table (columns and rows), timeline, checklist, list, progress, callout or diff "
                       "(a patch, a patch_file, or before and after) for the others), "
-                      "and a forecast and media need their source.")
+                      "and a forecast and media need their source. To read a field's shape, call with card_fields "
+                      "naming it.")
 UNSUPPORTED_CARDS_NOTE = ("This version of Conduit can't draw these cards. On a call, show it as Markdown instead; "
                           "in a typed chat, write it in your reply.")
 LEFT_OUT_NOTE = ("This version of Conduit can't draw {kinds} cards, so they weren't shown: give what they held in "
@@ -381,6 +392,18 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
     if is_child(session):
         return {"ok": False, "error": "subagent",
                 "note": "Only the main conversation can show things on the user's screen. Report back instead."}
+    if args.get("card_fields") is not None:
+        # The full shape of the card fields asked for (card_schema.field_shapes, notifier#1476).
+        notes: list[str] = []
+        shapes = card_schema.field_shapes(args["card_fields"], {"template": card_templates.TEMPLATE_INPUT}, notes)
+        if not any(args.get(key) not in (None, "", []) for key in ("cards", "markdown", "from_work")):
+            return {"ok": bool(shapes), "card_fields": shapes,
+                    "note": ("Nothing was shown. Fill the cards with these fields, then call conduit_show again."
+                             if shapes else "None of those is a card field."), **({"problems": notes} if notes else {})}
+        args = {key: value for key, value in args.items() if key != "card_fields"}
+        answered = _handle(args, session_id, is_child, is_room, room_board, desktop_board, keep_diff, reviews,
+                           line_board)
+        return {**answered, "card_fields": shapes}
     if args.get("from_work") is not None:
         # A workstream's cards, shown in the Bot Chat, where the user is.
         from . import work_tool

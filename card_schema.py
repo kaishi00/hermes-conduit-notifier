@@ -82,21 +82,72 @@ MAX_CARDS: int = DEFINITION["max_cards"]
 VERSION: int = DEFINITION["version"]
 
 
-def tool_parameter(description: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+def tool_parameter(description: str, extra: dict[str, Any] | None = None, *,
+                   fields_on_request: bool = False) -> dict[str, Any]:
     """The ``cards`` parameter of a tool: a short list of cards. A diff card
     takes its changes as ``inputs.diff`` (a patch, a patch file or two
     texts), which normalizing reads into the card's diff, and a review card
     its options as ``inputs.review`` (pages and pictures), which the tool
     keeps on the host before normalizing (show_tool). ``extra`` adds
     card types the tool fills in itself before normalizing (conduit_show's
-    saved templates), each named by its field."""
+    saved templates), each named by its field.
+
+    With ``fields_on_request``, each card field says only what it is (its
+    kind and description, not what's inside it): the full shape is the
+    tool's to answer when asked (``field_shapes``), so a model pays for the
+    fields it fills, not for all of them on every request (notifier#1476)."""
+    properties = _card_properties(extra)
+    if fields_on_request:
+        properties = {name: (spec if name in WHOLE_FIELDS else _outline(spec)) for name, spec in properties.items()}
+    return {"type": "array", "maxItems": MAX_CARDS, "description": description,
+            "items": {**CARD_SCHEMA, "properties": properties}}
+
+
+# Card fields whose whole schema stays in the outline: small, and needed on every card.
+WHOLE_FIELDS = frozenset({"type", "title", "live", "ranked"})
+# What an outline keeps of a field's schema: what it is and its limits, never what's inside it.
+_OUTLINE_KEYS = ("type", "description", "enum", "maxItems", "minItems", "maxLength", "minimum", "maximum")
+
+
+def _card_properties(extra: dict[str, Any] | None = None) -> dict[str, Any]:
     properties = {**CARD_SCHEMA["properties"], "diff": DEFINITION["inputs"]["diff"],
                   "review": DEFINITION["inputs"]["review"], **(extra or {})}
     if extra:
         kind = properties["type"]
         properties["type"] = {**kind, "enum": [*kind["enum"], *extra]}
-    return {"type": "array", "maxItems": MAX_CARDS, "description": description,
-            "items": {**CARD_SCHEMA, "properties": properties}}
+    return properties
+
+
+def _outline(spec: Any) -> Any:
+    """A field's schema without what's inside it. An array still says what
+    its items are (providers refuse an array without ``items``)."""
+    if not isinstance(spec, dict):
+        return spec
+    outline = {key: spec[key] for key in _OUTLINE_KEYS if key in spec}
+    if spec.get("type") == "array":
+        items = spec.get("items") if isinstance(spec.get("items"), dict) else {}
+        outline["items"] = {key: items[key] for key in ("type", "enum") if key in items} or {"type": "object"}
+    return outline
+
+
+def outlined_fields(extra: dict[str, Any] | None = None) -> list[str]:
+    """The card fields an outline leaves the inside of out, in schema order."""
+    return [name for name, spec in _card_properties(extra).items()
+            if name not in WHOLE_FIELDS and _outline(spec) != spec]
+
+
+def field_shapes(names: Any, extra: dict[str, Any] | None = None,
+                 notes: list[str] | None = None) -> dict[str, Any]:
+    """The whole schema of each card field in ``names``, by name. A name that
+    isn't a card field is left out, with a note."""
+    properties = _card_properties(extra)
+    shapes: dict[str, Any] = {}
+    for name in names if isinstance(names, list) else [names]:
+        if isinstance(name, str) and name in properties:
+            shapes[name] = properties[name]
+        elif notes is not None:
+            notes.append(f"card_fields: {name!r} isn't a card field, left out")
+    return shapes
 
 
 def normalize_cards(value: Any, notes: list[str] | None = None) -> list[dict[str, Any]]:

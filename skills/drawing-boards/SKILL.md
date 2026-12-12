@@ -18,6 +18,12 @@ the tool answers with the same line, and Desktop draws the board only where
 you write it. Anywhere else outside Conduit the tool hands you that Markdown
 for your reply instead.
 
+The tool's schema lists each card field (`places`, `weather`, `sections`,
+`options` and the rest) by what it is, not by what goes inside it. Before you
+first fill a field in a chat, call `conduit_show` with `card_fields` naming
+the fields you'll use (and no cards): the answer gives their full shape and
+shows nothing. Then call it again with the board.
+
 ## Ground rules
 
 - **Only when it helps.** Most answers are plain text. Draw a board when the
