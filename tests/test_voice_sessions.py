@@ -1679,6 +1679,19 @@ def test_a_placed_calls_words_go_to_its_chat_once_per_save(client, hermes, hande
                       ("chat-1", [("assistant", "Great"), ("user", "Run the next one")])]
 
 
+def test_a_scheduled_runs_chat_is_handed_nothing(client, hermes, handed):
+    # Hermes refuses every message to a scheduled job's run (cron_session_read_only),
+    # so neither a placed call's words nor a side chat's recap go there (issue 4376).
+    store = chat(hermes)
+    store.sessions["chat-1"]["source"] = "cron"
+    body = save(client, chat_id="chat-1", ring_id="ring-7", side_chat_id="side-1",
+                turns=turns(("assistant", "Traffic is heavy on the bridge."), ("user", "Check it again"))).json()
+    assert body["ok"] and body["chat_id"] == "chat-1" and body["written"] == 2
+    assert handed == []
+    stored = _stored_call(store)
+    assert "placed" not in stored and "side_chat" not in stored and "handing" not in stored
+
+
 def test_only_what_came_after_the_last_hand_off_goes(client, hermes, handed):
     chat(hermes)
     save(client, chat_id="chat-1", ring_id="ring-7", turns=turns(
@@ -2014,6 +2027,17 @@ def test_a_resumed_calls_new_turns_recap_to_its_home(client, hermes, handed):
     # The row holds the new call's turns too.
     assert [m["content"] for m in store.messages[row]][-2:] == [text for _, text in said]
     assert _stored_row_recap(store)["side_chat"] == "side-2"
+
+
+def test_a_resumed_call_from_a_scheduled_run_recaps_nothing_to_it(client, hermes, handed):
+    # A scheduled job's run takes no messages (issue 4376): a resumed call homed there hands it no recap.
+    store = chat(hermes)
+    store.sessions["chat-1"]["source"] = "cron"
+    row = _standalone_row(client)
+    body = save(client, session_id=row, call_id="call-2", chat_id="chat-1", side_chat_id="side-2",
+                turns=turns(("user", "Check the bridge again"), ("assistant", "Still closed."))).json()
+    assert body["ok"] and body["session_id"] == row and body["written"] == 2
+    assert handed == []
 
 
 def test_a_resumed_calls_retry_recaps_nothing_again(client, hermes, handed):

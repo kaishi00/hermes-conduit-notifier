@@ -117,6 +117,9 @@ they run:
                           for Conduit for desktop to run
     studio                Conduit Studio: Conduit for desktop runs a bot's
                           conduit_studio calls against a production there
+    feeds                 Inbox feeds: the streams the user's scripts post
+                          reports to, their read state and settings, and
+                          the feed listener they post through
 
 A module takes what it uses from another by module (``core.TokenError``), never
 by name, so a test that replaces ``plugin_api.core._calls_home`` replaces it

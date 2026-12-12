@@ -17,7 +17,7 @@ from typing import Any, Iterator
 from hermes_constants import get_hermes_home
 
 from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, call_tool, carried_display, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, cron_bot_chat, cron_recovery_scope, cron_runs, goal_continuations,
-               desktop_selected, forks, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
+               desktop_selected, feed_tool, forks, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notify_tool, page_tool, pc_control_tool, phone_tool, present_tool, profile_copies, pulse, pulse_tag,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
@@ -238,6 +238,9 @@ def register(ctx: Any) -> None:
     # What the user's Shortcuts automations logged through Conduit's Log to
     # Hermes action (notifications, messages, emails, payments...), read-only.
     inbox_tool.register(ctx, is_child=_is_child)
+    # The user's Inbox feeds: reports their own scripts and services post to
+    # the plugin's feed listener (backups, Home Assistant...), read-only.
+    feed_tool.register(ctx, is_child=_is_child)
     # The agent marks its chat done in Conduit's Sessions list, when the user
     # or their own instructions ask (hermes-conduit: Done chats).
     chat_done_tool.register(ctx, is_child=_is_child)
@@ -754,6 +757,8 @@ def _post_llm_call(**kwargs: Any) -> None:
     response = kwargs.get("assistant_response")
     if _is_child(session_id):
         return
+    # Before any call this turn sends: a scheduled run's watch says it is one.
+    calls.note_scheduled_run(session_id, kwargs.get("task_id"))
     # A room turn that replied read its owner's answers (room_asks), heard once on_session_end says it didn't fail.
     _quietly(room_asks.replied, session_id, isinstance(response, str) and bool(response.strip()))
     _quietly(work_tool.room_turn_replied, session_id, isinstance(response, str) and bool(response.strip()))
@@ -1298,6 +1303,7 @@ def _on_session_end(**kwargs: Any) -> None:
         return
     if _session_closed_after_turn(session_id, kwargs):
         return
+    calls.note_scheduled_run(session_id, kwargs.get("task_id"), ended=True)
     _note_turn_ended(session_id)
     _quietly(live_steps.ended, session_id)
     # Its turn is over: the screen is free for the bot's other chats.
@@ -1397,7 +1403,8 @@ def _on_session_end(**kwargs: Any) -> None:
     if calls.turn_ended(session_id, "failed", profile=_current_profile(), fallback=failed):
         return
     # With alert calls on, a failed turn calls instead.
-    if calls.failed_turn(session_id, profile=_current_profile(), fallback=failed, turn_id=kwargs.get("turn_id")):
+    if calls.failed_turn(session_id, profile=_current_profile(), fallback=failed, turn_id=kwargs.get("turn_id"),
+                         task_id=kwargs.get("task_id")):
         return
     enqueue(failed)
 
@@ -1773,6 +1780,9 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         # A fork takes its chat's id but isn't a turn of it: the running
         # turn's entry stays for its tools.
         turn_surface.start_turn(session_id, kwargs.get("user_message"))
+        # A scheduled run's turn is known by its task id from the start, for
+        # an end that comes without it (hermes-conduit issue 4376).
+        calls.note_scheduled_run(session_id, kwargs.get("task_id"), mark=False)
     if forks.inside():
         # Pulse holds a fork of its home chat as it holds the chat's turns:
         # only one that started after its attempt (pulse._held_home_turn).

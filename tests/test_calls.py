@@ -346,6 +346,19 @@ def test_failed_and_stopped_jobs_say_so(home, fake):
     assert event["call"]["kind"] == "stopped"
 
 
+def test_a_scheduled_runs_call_says_so_unless_it_waits_on_the_user(home, fake):
+    # A scheduled run's chat takes no messages, so the call says it came from one
+    # and Conduit runs its requests elsewhere (issue 4376); an approval or a
+    # question is still answered in the run.
+    told = {"id": "0123456789abcdef", "title": "", "session_ids": ["local-1"], "scheduled": True}
+    assert calls.call_event(told, "done", session_id="local-1", profile="default")["call"]["scheduled"] is True
+    by_id = {"id": "0123456789abcdef", "title": "", "session_ids": ["cron_abc123_20261211_101500"]}
+    assert calls.call_event(by_id, "failed", session_id=by_id["session_ids"][0], profile="default")["call"]["scheduled"] is True
+    assert "scheduled" not in calls.call_event(told, "approval", session_id="local-1", profile="default")["call"]
+    chat = {"id": "0123456789abcdef", "title": "", "session_ids": ["st-1"]}
+    assert "scheduled" not in calls.call_event(chat, "done", session_id="st-1", profile="default")["call"]
+
+
 def test_an_unwatched_turn_is_not_a_call(home, fake):
     _watch(home, "rt-1")
     assert calls.turn_ended("rt-2", "done", profile="default", fallback=READY) is False
@@ -876,6 +889,16 @@ def test_the_tool_calls_when_the_asking_turn_ends_with_its_reason(home, fake, pa
     assert fake.enqueued == [], "the call takes the ready push's place"
 
 
+def test_a_scheduled_runs_call_says_it_came_from_the_run(home, fake, paired):
+    # A gateway-owned run has a local-… session id; its task id names the job (issue 4376).
+    _settings(home)
+    assert _tool({"reason": "The backup finished.", "asked_by_user": True}, session_id="local-9",
+                 task_id="cron:abc123:1")["ok"] is True
+    _reply(session_id="local-9", task_id="cron:abc123:1", turn_id="t1", assistant_response="Backed up.")
+    [event] = fake.sent
+    assert event["call"]["scheduled"] is True
+
+
 def test_the_tool_follows_the_users_settings(home, fake, paired):
     assert _tool({"reason": "Done.", "asked_by_user": True})["error"] == "calls_off"
     _settings(home)
@@ -981,7 +1004,7 @@ def test_register_adds_the_tool_and_its_skill():
     plugin.register(ctx)
     assert [tool["name"] for tool in tools] == ["conduit_call_user", "conduit_call_watch", "conduit_watch_report",
                                                   "conduit_settings", "conduit_present", "conduit_show", "conduit_notify", "conduit_health",
-                                                  "conduit_inbox", "conduit_chat_done", "conduit_page_publish", "conduit_page_list", "conduit_page_read", "conduit_page_data", "conduit_pulse_add", "conduit_react", "conduit_location", "conduit_user_computer", "conduit_studio", "conduit_maps", "conduit_calendar",
+                                                  "conduit_inbox", "conduit_feeds", "conduit_chat_done", "conduit_page_publish", "conduit_page_list", "conduit_page_read", "conduit_page_data", "conduit_pulse_add", "conduit_react", "conduit_location", "conduit_user_computer", "conduit_studio", "conduit_maps", "conduit_calendar",
                                                   "conduit_phone", "conduit_contacts", "conduit_photos", "conduit_room",
                                                   "conduit_ask_owner", "conduit_free_busy", "conduit_ask_linked",
                                                       "work_list", "work_start", "work_send", "work_stop", "work_read",
@@ -1021,7 +1044,7 @@ def test_a_hermes_without_the_display_fields_still_gets_the_tool(home, paired):
                                 register_cli_command=lambda **kwargs: None, register_tool=register_tool)
     plugin.register(ctx)
     assert [name for name, _ in tools] == ["conduit_call_user", "conduit_call_watch", "conduit_watch_report", "conduit_settings",
-                                           "conduit_present", "conduit_show", "conduit_notify", "conduit_health", "conduit_inbox", "conduit_chat_done", "conduit_page_publish", "conduit_page_list", "conduit_page_read", "conduit_page_data", "conduit_pulse_add", "conduit_react", "conduit_location", "conduit_user_computer", "conduit_studio", "conduit_maps", "conduit_calendar", "conduit_phone",
+                                           "conduit_present", "conduit_show", "conduit_notify", "conduit_health", "conduit_inbox", "conduit_feeds", "conduit_chat_done", "conduit_page_publish", "conduit_page_list", "conduit_page_read", "conduit_page_data", "conduit_pulse_add", "conduit_react", "conduit_location", "conduit_user_computer", "conduit_studio", "conduit_maps", "conduit_calendar", "conduit_phone",
                                            "conduit_contacts", "conduit_photos", "conduit_room", "conduit_ask_owner",
                                            "conduit_free_busy", "conduit_ask_linked", "work_list", "work_start",
                                            "work_send", "work_stop", "work_read", "work_close", "work_ask",
@@ -1185,6 +1208,53 @@ def test_a_failed_turn_calls_in_place_of_its_push_with_alerts_on(home, fake):
     # Within the gap: the usual failure push.
     plugin._on_session_end(session_id="st-8", turn_id="t2", completed=False, interrupted=False)
     assert [event["type"] for event in fake.enqueued] == ["turn.failed"]
+
+
+def test_a_scheduled_runs_failed_turn_call_says_it_came_from_the_run(home, fake):
+    # hermes-conduit issue 4376: a gateway-owned cron run's session is local-…, so its task tells it.
+    _settings(home, alerts=True)
+    plugin._on_session_end(session_id="local-9", task_id="cron:abc123:1", turn_id="t1", completed=False, interrupted=False)
+    [event] = fake.sent
+    assert event["call"]["scheduled"] is True
+    # A chat's failed turn isn't marked.
+    fake.sent.clear()
+    plugin._on_session_end(session_id="st-9", turn_id="t2", completed=False, interrupted=False)
+    assert all("scheduled" not in event.get("call", {}) for event in fake.sent)
+
+
+def test_a_watch_the_app_set_on_a_gateway_owned_run_calls_from_the_run(home, fake):
+    # hermes-conduit issue 4376: the app's watch on a local-… session can't tell a run by its id; the turn's task can.
+    _watch(home, "local-9")
+    _reply(session_id="local-9", task_id="cron:abc123:1", turn_id="t1", assistant_response="The bridge is closed.")
+    [event] = fake.sent
+    assert event["call"]["scheduled"] is True
+
+
+def test_a_run_whose_end_comes_without_its_task_still_calls_from_the_run(home, fake):
+    # A chat close can end the run's turn with no task id (session finalize): its start told the run.
+    _watch(home, "local-8")
+    plugin._pre_llm_call(session_id="local-8", task_id="cron:abc123:2", turn_id="t1", user_message="Watch the deploy")
+    plugin._on_session_end(session_id="local-8", turn_id="t1", interrupted=True)
+    [event] = fake.sent
+    assert event["call"]["scheduled"] is True
+
+
+def test_a_run_closed_mid_turn_still_calls_from_the_run(home, fake, turns_marked):
+    # The production close: Hermes' finalize ends the run's turn stopped, naming no turn or task.
+    _watch(home, "local-7")
+    plugin._pre_llm_call(session_id="local-7", task_id="cron:abc123:3", turn_id="t1", user_message="Watch the deploy")
+    plugin._on_session_finalize(session_id="local-7")
+    [event] = fake.sent
+    assert event["call"]["kind"] == "stopped"
+    assert event["call"]["scheduled"] is True
+
+
+def test_a_run_s_end_lets_its_session_go(home, fake):
+    # Finished runs never crowd out a run still going, whose close may come without its task.
+    plugin._pre_llm_call(session_id="local-6", task_id="cron:abc123:4", turn_id="t1", user_message="Watch")
+    assert "local-6" in calls._SCHEDULED_SESSIONS
+    plugin._on_session_end(session_id="local-6", task_id="cron:abc123:4", turn_id="t1", completed=True)
+    assert "local-6" not in calls._SCHEDULED_SESSIONS
 
 
 def test_nothing_rings_during_a_live_voice_call(home, fake, paired):

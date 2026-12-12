@@ -713,6 +713,15 @@ def test_an_alert_call_says_so_and_keeps_it_through_redaction():
     assert "origin" not in sanitize_call({**CALL, "origin": "something else"})
 
 
+def test_a_scheduled_runs_call_keeps_its_mark_through_redaction():
+    # hermes-conduit issue 4376: the phone runs its requests in a new chat.
+    event = push_event("call.requested", identifier="call:0123456789abcdef01234567", session_id="rt-1",
+                       title="Hermes wants to talk", title_label="call.requested", call={**CALL, "scheduled": True})
+    assert event["call"]["scheduled"] is True
+    assert redact_event(event)["call"]["scheduled"] is True
+    assert "scheduled" not in sanitize_call({**CALL, "scheduled": "yes"})
+
+
 def test_redact_event_drops_a_hand_built_malformed_title_label():
     event = {"event_id": "approval:1", "type": "approval.needed", "title_label": "approval.needed\nINJECTED"}
     assert "title_label" not in redact_event(event)
@@ -913,3 +922,46 @@ def test_no_push_shows_a_work_links_desktop_reference():
     assert push_event("response.ready", identifier="r", body=reply)["body"] == "W1 is waiting on you. Open W1"
     # Another chat's reference, not after a work link, stays as written.
     assert plain_text("See @session:old1 too.") == "See @session:old1 too."
+
+
+# --- Inbox feed reports (feed.report) -----------------------------------------------
+
+FEED = {"id": "f_0123456789ab", "report": "r_0123456789abcdef", "name": "Backups", "severity": "critical"}
+
+
+def test_a_feed_report_carries_its_feed_bounded_and_its_level():
+    from events import sanitize_feed
+
+    event = push_event("feed.report", identifier=event_id("feed-report", FEED["id"], FEED["report"]), profile="work",
+                       title="Backups", body="Backup failed", title_label="feed.report", level="time-sensitive",
+                       feed={**FEED, "name": "B" * 100, "extra": "dropped"})
+    assert event["feed"] == {**FEED, "name": "B" * 60}
+    assert event["level"] == "time-sensitive" and event["title_label"] == "feed.report"
+    assert sanitize_feed({**FEED, "severity": "loud", "name": " "}) == {"id": FEED["id"], "report": FEED["report"]}
+    for feed in ("f_0123456789ab", {**FEED, "id": "f_XYZ"}, {**FEED, "report": None}, [FEED]):
+        assert sanitize_feed(feed) is None
+    assert "feed" not in push_event("response.ready", identifier="response:12345678", feed=FEED)
+    assert "level" not in push_event("turn.failed", identifier="failed:12345678", level="active")
+
+
+def test_redact_event_keeps_only_a_feed_reports_ids_and_level():
+    event = push_event("feed.report", identifier="feed-report:0123456789abcdef", profile="work", title="Backups",
+                       body="Backup failed", title_label="feed.report", level="active", feed=FEED)
+    redacted = redact_event(event)
+    assert redacted["feed"] == {"id": FEED["id"], "report": FEED["report"]}
+    assert redacted["level"] == "active"
+    assert "title" not in redacted and "body" not in redacted
+
+
+def test_every_copy_of_the_level_kinds_agrees():
+    import re
+
+    import e2e
+    from events import LEVEL_KINDS
+    relay = (Path(__file__).resolve().parents[1] / "relay" / "src" / "server.mjs").read_text(encoding="utf-8")
+    [listed] = re.findall(r"const LEVEL_TYPES = new Set\(\[([^\]]*)\]\)", relay)
+    assert tuple(re.findall(r"'([^']+)'", listed)) == LEVEL_KINDS
+    for kind in LEVEL_KINDS:
+        outgoing = {}
+        e2e._copy_routing({"type": kind, "level": "active"}, outgoing)
+        assert outgoing == {"level": "active"}, kind
