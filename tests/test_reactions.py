@@ -175,7 +175,7 @@ def test_a_strict_bot_chat_can_still_react():
 def test_an_older_hermes_without_the_display_fields_still_gets_the_tool():
     registered = []
 
-    def register_tool(name, toolset, schema, handler):
+    def register_tool(name, toolset, schema, handler, check_fn=None):
         registered.append(name)
     reactions.register(types.SimpleNamespace(register_tool=register_tool), is_child=lambda s: False)
     assert registered == ["conduit_react"]

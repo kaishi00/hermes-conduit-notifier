@@ -163,6 +163,23 @@ def add(pulse_store: Any, home: Path, *, what: Any, when: Any = None, source: st
 
 # The tool ------------------------------------------------------------------------
 
+
+def available() -> bool:
+    """Shown to the model only while Pulse is on for this host: with it off the tool only refuses
+    (notifier#1476). An "@pulse" the user types still reaches Pulse's answer (pulse_tag). Off only
+    when the read says so (or there's no store); a read that fails (the store busy past its timeout)
+    counts as on, so the offer and pulse_tag's note agree, and the tool's own answer says what
+    happened."""
+    try:
+        from . import pulse_store as store
+
+        root, _profile = pulse_home()
+        return store.enabled_read_only(root / store.DB_NAME)
+    except Exception:  # noqa: BLE001
+        logger.debug("conduit_push: couldn't read whether Pulse is on", exc_info=True)
+        return True
+
+
 def register(ctx: Any, *, is_child: Callable[[Any], bool]) -> None:
     """Registers the tool, if this Hermes supports plugin tools."""
     if not hasattr(ctx, "register_tool"):
@@ -171,7 +188,7 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool]) -> None:
     def handler(args: Any, session_id: Any = None, **_: Any) -> str:
         return handle(args, session_id=session_id, is_child=is_child)
 
-    tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler}
+    tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler, "check_fn": available}
     try:
         try:
             ctx.register_tool(**tool, description=SCHEMA["description"], emoji="💓")

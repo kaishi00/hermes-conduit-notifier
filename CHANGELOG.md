@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.261.2 (2026-12-12)
+
+### New and improved
+
+- On a Hermes no Conduit uses yet, your bot isn't offered the tools only Conduit can act on (pages, reactions, Done chats, workstreams), so its requests are smaller; Pulse's add tool is offered only while Pulse is on.
+
 ## 0.261.1 (2026-12-12)
 
 ### New and improved
