@@ -747,7 +747,8 @@ jobs:
             - General: error messages leaking internals, missing rate limits,
               race conditions in shared state
             - Connected features: CONTRIBUTING.md lists what changes together
-              (the plugin version files, and the app-side siblings). A sibling
+              (the app-side siblings; a PR leaves the plugin version alone and adds
+              a note in changes/ instead, see changes/README.md). A sibling
               the PR leaves behind without saying why in its Siblings section,
               so it now behaves differently in a way a user will hit, is a
               major finding. A sibling the code handles but the Siblings
