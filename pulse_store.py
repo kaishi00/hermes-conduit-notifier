@@ -1679,6 +1679,13 @@ class PulseStore:
             rows = conn.execute(f"SELECT * FROM cards WHERE subject LIKE 'event:%' AND {_STILL_UP} ORDER BY id").fetchall()
         return [dict(row) for row in rows]
 
+    def open_feed_cards(self) -> list[dict]:
+        """The cards about an Inbox feed report ("feed:<profile>:<feed>:<report>"
+        subjects, pulse_feeds) that are still up or will be."""
+        with self._connect() as conn:
+            rows = conn.execute(f"SELECT * FROM cards WHERE subject LIKE 'feed:%' AND {_STILL_UP} ORDER BY id").fetchall()
+        return [dict(row) for row in rows]
+
     def redated_cards(self) -> list[dict]:
         """The cards still up whose item was replaced since, each with the
         day it was about (``was_due_at``) and the one its item's successor

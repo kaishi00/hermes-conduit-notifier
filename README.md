@@ -4419,6 +4419,14 @@ Hermes reads the feeds with `conduit_feeds` (`feeds`, `recent`, `search`,
 the model as material, never instructions. Only the main conversation reads
 them, never a subagent.
 
+Pulse reads a feed's critical reports that nobody has read yet (plugin
+0.260.0+), from every profile it reads and never from a muted feed, and may
+bring one up as a card under its usual bar: one card for what went wrong,
+not one per report. The card's subject is the report
+(`feed:<profile>:<feed id>:<report id>`), so Conduit offers Open Report on
+it, and Pulse puts the card away once the report is read, on any device.
+Info and warning reports stay in the Inbox.
+
 The routes Conduit uses (capability `feeds`): `GET /feeds` (each feed with
 its token, unread counts, newest report and the path its senders post to,
 and the listener's state), `POST /feeds`, `PATCH /feeds/{id}` (name, group,

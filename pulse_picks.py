@@ -79,7 +79,7 @@ CLOSE = "close"
 PICK_RULES = """Each thing you bring up is a pick:
 {{"line": "...", "detail": "...", "subject": "#41", "incident": {{"card": "new"}}, "shape": "plain", "facts": {{}}, "actions": [{{"label": "...", "does": "ask", "say": "..."}}]}}
 - "line": the headline, written to the user, at most one sentence, short (under 15 words), saying the thing itself, never a reason or advice the context doesn't give ("so you can plan around it"). "detail": one more sentence that adds what the line doesn't say (what to do, a number, a name), or "", never the line said again. The card draws the shape's facts under them, so neither needs to repeat them.
-- "subject": the key of what it's about, as the context gives it: a remembered thing (#41), a reminder (r2), a calendar entry (v1), a scheduled job (j3); "" when it has none. The key is for "subject" alone: in the line, detail and button words, name the thing by its own name ("the PR watcher"), never by its key.
+- "subject": the key of what it's about, as the context gives it: a remembered thing (#41), a reminder (r2), a calendar entry (v1), a scheduled job (j3), a feed report (f1); "" when it has none. The key is for "subject" alone: in the line, detail and button words, name the thing by its own name ("the PR watcher"), never by its key.
 - "incident": {{"card": "new"}} for something new. When a card under "What Pulse brought up lately" is still open and this is more about that same occurrence (another failed run, a new step), {{"card": "pc_1834"}} with that card's id updates it. When that occurrence is over (the job recovered, it arrived), {{"close": "pc_1834"}} closes it. Something that happened again after it was over is new, not an update.
 - "shape" and its "facts", only what the context states, else "plain" with {{}}:
   "date" {{"day": "YYYY-MM-DD", "what": "birthday", "whose": "Kwan"}} ("whose": a person's name, or "" for the user's own); "due" {{"due": "YYYY-MM-DD", "noticed": "YYYY-MM-DD"}} (something to get done by a day; "noticed": the earlier day it first came up, left out when that's the due day); "runs" {{"job": "name", "results": ["ok", "fail"]}} (a scheduled job's recent runs, oldest first, at most 10: use it rather than "status" when the context shows its runs); "promise" {{"person": "Mara", "said": "their words, quoted", "where": "chat title", "when": "Fri"}}; "status" {{"label": "what", "state": "ok" | "warn" | "fail"}} ("label": the thing in two to four words, like "Nightly backup"); "steps" {{"names": ["Ordered", "Shipped", "Out today", "Delivered"], "at": 2}} (at = the current step, counted from 0). Pick the shape the facts support: a next step after something done is "steps" (what's done, then what's next); something the user or Hermes said they'd do, or the user asked to be reminded of, with no day, is "promise" in the words they said; something that went wrong is "status" or "runs". Never make up a fact to fit a shape. Something is missing or failing only when the context's own record says so (a job list that marks it failing, a check that came back absent, the failed tool calls it lists), never because a tool call failed inside a chat: a read at a wrong path fails while the file sits there.
@@ -553,13 +553,25 @@ DUE_AGAIN = "due_again"
 DATE_SUBJECTS = ("person:", "fact:", "deadline:")
 
 
+# A feed report's subject (pulse_feeds.subject): its profile, feed and id.
+FEED_SUBJECT = re.compile(r"^feed:(.{1,40}):(f_[0-9a-f]{12}):(r_[0-9a-f]{16})\Z")
+
+
+def same_feed(card_subject: Any, subject: Any) -> bool:
+    """Whether two subjects are two reports of one feed (a profile's)."""
+    one, two = (FEED_SUBJECT.match(value) if isinstance(value, str) else None for value in (card_subject, subject))
+    return bool(one and two and one.group(1, 2) == two.group(1, 2))
+
+
 def same_subject(card_subject: str, subject: str) -> bool:
     """Whether a pick about ``subject`` may change a card about
-    ``card_subject`` it names by id: either has none, they're the same, or
-    one is a look ahead's date (person:, fact:, deadline:) and the other a
-    remembered item (item:), which a report keys the same day by: the id
-    named wins there. Otherwise two subjects are two things."""
-    if not card_subject or not subject or card_subject == subject:
+    ``card_subject`` it names by id: either has none, they're the same, they
+    are two reports of one feed (a later report on the same outage: the card
+    moves to it, updated_card), or one is a look ahead's date (person:,
+    fact:, deadline:) and the other a remembered item (item:), which a
+    report keys the same day by: the id named wins there. Otherwise two
+    subjects are two things."""
+    if not card_subject or not subject or card_subject == subject or same_feed(card_subject, subject):
         return True
     pair = {card_subject.startswith(DATE_SUBJECTS), subject.startswith(DATE_SUBJECTS)}
     return pair == {True, False} and ITEM_SUBJECT in (card_subject[:len(ITEM_SUBJECT)], subject[:len(ITEM_SUBJECT)])
@@ -575,7 +587,8 @@ def resolve(pulse_store: Any, pick: Mapping[str, Any], subject: str, now: float,
     has a card open from the last HOLD_S is held for that card (DROP, HOLD):
     only an update by the card's id changes it. One about a subject whose
     open card is older updates that card (UPDATE, card, OPEN_SUBJECT), so a
-    subject has one open card whatever its kind. ``closing``: cards a pick
+    subject has one open card whatever its kind, and a feed one card for
+    its reports (a later report updates the earlier one's). ``closing``: cards a pick
     in the same batch closes (``closed_in``), which hold nothing back (a job
     that recovered and failed again since the last report) and take no
     update."""
@@ -616,6 +629,15 @@ def resolve(pulse_store: Any, pick: Mapping[str, Any], subject: str, now: float,
             # second card beside it. Not a deliberate update: the open-card
             # rules still keep out one with nothing new (decide).
             return UPDATE, int(open_cards[0]["id"]), OPEN_SUBJECT
+        if FEED_SUBJECT.match(subject):
+            # A later report of a feed whose card is still up, picked as new
+            # (no card named): the same outage, so that card is updated and
+            # moves to it (updated_card), never a second card beside it.
+            others = [str(card["subject"]) for card in pulse_store.open_feed_cards()
+                      if same_feed(card.get("subject"), subject)]
+            feed_cards = [card for card in pulse_store.open_cards_with(others, 0.0) if int(card["id"]) not in closing]
+            if feed_cards:
+                return UPDATE, int(feed_cards[0]["id"]), OPEN_SUBJECT
     return NEW, None, why
 
 
@@ -639,7 +661,8 @@ def updated_card(card: Mapping[str, Any], pick: Mapping[str, Any], subject: str 
     """The columns an update rewrites on ``card``: its words and its look,
     the facts built up on the card's when the shape stays, and ``subject``
     when the card had none (one from before picks), so a later pick about it
-    is held for it."""
+    is held for it, or when it's a later report of the card's feed, so the
+    card opens, and is put away by reading, the newest report."""
     old = loads(card.get("look")) or {}
     merged = dict(pick)
     if old.get("shape") == pick.get("shape") and isinstance(old.get("facts"), dict):
@@ -650,7 +673,7 @@ def updated_card(card: Mapping[str, Any], pick: Mapping[str, Any], subject: str 
         merged["actions"] = off_calendar(merged.get("actions"))
     merged["incident"] = {"card": card_id_text(int(card["id"]))}
     columns = {"news": news(merged), "look": dumps(merged)}
-    if subject and not card.get("subject"):
+    if subject and (not card.get("subject") or same_feed(card.get("subject"), subject)):
         columns["subject"] = subject
     return columns
 

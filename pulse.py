@@ -61,6 +61,7 @@ from . import pulse_brief as brief
 from . import pulse_calendar as calendar
 from . import pulse_candidates as candidates
 from . import pulse_claims as claims
+from . import pulse_feeds as feeds
 from . import pulse_followup as followup
 from . import pulse_hermes as hermes
 from . import pulse_host as host
@@ -808,6 +809,11 @@ def tick(now: Optional[float] = None) -> None:
         calendar.reconcile(pulse_store, home, now, report_zone(pulse_store, home, now))
     except Exception:  # noqa: BLE001 — the cards stay as they were until the next pass
         logger.exception("Pulse couldn't follow the phone's calendar")
+    # A card about an Inbox feed report goes once the report is read, wherever.
+    try:
+        feeds.reconcile(pulse_store, home, now)
+    except Exception:  # noqa: BLE001 — the cards stay until the next pass
+        logger.exception("Pulse couldn't follow the Inbox feeds")
     # A look ahead's card held for a brief that didn't take it that day (it
     # failed, or Pulse went quiet) goes to the screen at midnight, so a later
     # brief doesn't say "tomorrow" about today.
