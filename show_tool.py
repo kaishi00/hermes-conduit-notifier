@@ -132,8 +132,8 @@ SCHEMA: dict[str, Any] = {
                 "items": {"type": "string",
                           "enum": card_schema.outlined_fields({"template": card_templates.TEMPLATE_INPUT})},
                 "description": ("The card fields whose full shape you need (places, weather, sections and the "
-                                "rest): the answer gives each one's schema and shows nothing. Ask once per chat, "
-                                "before you first fill a field, then call again with the cards.")},
+                                "rest): the answer gives each one's schema, and shows nothing when you pass no cards. Ask "
+                                "once per chat, before you first fill a field, then call again with the cards.")},
             "from_work": {"type": "string",
                           "description": "In a Bot Chat: a workstream's ref (\"W3\") whose update says it showed "
                                          "cards in its own chat, or that its report names options to choose "
@@ -397,13 +397,17 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
         notes: list[str] = []
         shapes = card_schema.field_shapes(args["card_fields"], {"template": card_templates.TEMPLATE_INPUT}, notes)
         if not any(args.get(key) not in (None, "", []) for key in ("cards", "markdown", "from_work")):
+            if args.get("save_templates") not in (None, []):
+                notes.append("save_templates: nothing saved, since nothing was shown; send it with the cards")
             return {"ok": bool(shapes), "card_fields": shapes,
                     "note": ("Nothing was shown. Fill the cards with these fields, then call conduit_show again."
-                             if shapes else "None of those is a card field."), **({"problems": notes} if notes else {})}
+                             if shapes else "None of those is a card field."),
+                    **({"problems": notes[:20]} if notes else {})}
         args = {key: value for key, value in args.items() if key != "card_fields"}
         answered = _handle(args, session_id, is_child, is_room, room_board, desktop_board, keep_diff, reviews,
                            line_board)
-        return {**answered, "card_fields": shapes}
+        problems = [*notes, *answered.get("problems", [])][:20]
+        return {**answered, "card_fields": shapes, **({"problems": problems} if problems else {})}
     if args.get("from_work") is not None:
         # A workstream's cards, shown in the Bot Chat, where the user is.
         from . import work_tool

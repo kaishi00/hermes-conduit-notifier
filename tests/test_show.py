@@ -248,6 +248,19 @@ MAP = {"type": "map", "places": [{"name": "Kin Khao", "lat": 37.7853, "lon": -12
 CLEAN_MAP = {"type": "map", "places": [{"name": "Kin Khao", "lat": 37.7853, "lon": -122.4089}]}
 
 
+def test_card_fields_beside_a_board_answer_the_shapes_and_name_what_was_left_out(tool_home):
+    _exchange(PresentStore(tool_home))
+    answer = _call({"title": "Dinner", "cards": [MAP], "card_fields": ["places", "wether"]})
+    assert answer["ok"] is True and answer["cards"] == [CLEAN_MAP]
+    assert set(answer["card_fields"]) == {"places"}
+    assert any("'wether' isn't a card field" in problem for problem in answer["problems"])
+    shapes_only = json.loads(tool.handle({"title": "x", "card_fields": ["places"],
+                                          "save_templates": [{"name": "t", "card": CLEAN_MAP}]}))
+    assert "nothing saved" in shapes_only["problems"][0] and "saved" not in shapes_only
+    many = json.loads(tool.handle({"title": "x", "card_fields": [f"no{n}" for n in range(30)]}))
+    assert len(many["problems"]) == 20
+
+
 def test_cards_go_to_the_call_screen_and_come_back_normalized(tool_home):
     _exchange(PresentStore(tool_home))
     answer = _call({"title": "Dinner", "cards": [MAP]})
