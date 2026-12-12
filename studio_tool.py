@@ -607,7 +607,7 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
                 "cut"):
         if key in args and (not isinstance(args[key], str) or len(args[key]) > MAX_TEXT_CHARS):
             return f"{key} is text, at most {MAX_TEXT_CHARS} characters."
-    for key in ("start", "done", "full"):
+    for key in ("start", "done", "full", "approved_in_chat"):
         if key in args and not isinstance(args[key], bool):
             return f"{key} is true or false."
     if "version" in args and not _whole(args["version"]):
@@ -628,8 +628,15 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
             if key in args and not (isinstance(args[key], list) and len(args[key]) == size and all(
                     isinstance(x, (int, float)) and not isinstance(x, bool) and 0 <= x <= 1 for x in args[key])):
                 return f"{key} is {size} fractions of the frame, each 0 to 1."
-        if "plan" in args and not isinstance(args["plan"], dict):
-            return "plan is an object with the fields plan takes (edit, remove, set, audio, music...)."
+        if "at_s" in args and "to_s" in args and args["at_s"] > args["to_s"]:
+            return "at_s comes before to_s."
+        if "plan" in args:
+            if not isinstance(args["plan"], dict):
+                return "plan is an object with the fields plan takes (edit, remove, set, audio, music...)."
+            # the same shape checks the plan action makes, so a bad suggestion never reaches the computer
+            problem = _check_args("plan", args["plan"])
+            if problem:
+                return f"plan: {problem}"
     if action == "status" and "steps" in args:
         steps = args["steps"]
         if not isinstance(steps, list) or len(steps) > MAX_STEPS or not all(
