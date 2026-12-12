@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.262.0 (2026-12-12)
+
+### New and improved
+
+- In Conduit Studio, a bot can ask you about a change, or answer what you wrote, right on that change in Studio, and start a conversation about the whole film there, so you never have to switch to its chat while you work on the video.
+
 ## 0.261.1 (2026-12-12)
 
 ### New and improved
