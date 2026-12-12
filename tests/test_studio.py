@@ -897,6 +897,27 @@ def test_suggest_reaches_the_computer_with_where_it_points_and_its_plan(store, h
     assert seen[-1] == ("suggest", {"text": "x", "plan": {"remove": ["s2"]}})
 
 
+def test_need_asks_the_computer_for_an_asset_with_its_prompt(store, home):
+    store.note_computer(PC, "Asuka", "windows")
+    seen = []
+
+    def answer(request):
+        seen.append((request["tool"], request["args"]))
+        return {"ok": True, "production": "P", "data": {"ok": True, "slot": request["args"]["slot"]}}
+
+    args = {"slot": "Lantern sky", "prompt": "Paper lanterns drifting up over a market at night", "kind": "video",
+            "shape": "16:9", "seconds": 4}
+    result, _ = run_tool(store, home, {"action": "need", **args}, answer=answer)
+    assert json.loads(result)["slot"] == "Lantern sky"
+    assert seen == [("need", args)]
+    for bad in ({"slot": "x"}, {"prompt": "x"}, {"slot": "x", "prompt": "y", "kind": "gif"},
+                {"slot": "x", "prompt": "y", "seconds": -2}, {"slot": "x", "prompt": "y" * 4001},
+                {"slot": "x", "prompt": "y", "shape": {}}, {"slot": "x", "prompt": "y", "shape": "z" * 41}):
+        result, _ = run_tool(store, home, {"action": "need", **bad}, answer=answer)
+        assert json.loads(result)["error"] == "bad_args", bad
+    assert len(seen) == 1
+
+
 def test_reply_reaches_the_computer_with_its_note(store, home):
     store.note_computer(PC, "Asuka", "windows")
     seen = []
