@@ -92,6 +92,8 @@ def test_a_pulse_read_that_fails_isnt_taken_for_pulse_off(monkeypatch):
 
     monkeypatch.setattr(store, "enabled_read_only", busy)
     assert tag.start(CHAT, "t1", "@pulse call Sam friday") == tag.NOTE
+    asks_module = importlib.import_module(tag.__package__ + ".pulse_asks")
+    assert asks_module.available() is True, "the note and the tool's offer read it the same way"
 
 
 def test_the_models_add_ends_the_reply_with_its_line(live):

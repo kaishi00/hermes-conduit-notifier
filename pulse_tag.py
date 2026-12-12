@@ -182,17 +182,12 @@ def start(session_id: Any, turn_id: Any, message: Any, clock: Callable[[], float
 
 
 def _pulse_on() -> bool:
-    """Whether Pulse is on. A read that fails (the store busy past the read's
-    timeout) counts as on: the turn's end, which reads the store again, says
-    what happened, and the model isn't told Pulse is off when it may not be."""
-    from . import pulse_asks, pulse_store as store
+    """Whether Pulse is on, as the tool's offer reads it (pulse_asks.available:
+    a read that fails counts as on), so the note never names a tool the
+    request doesn't have."""
+    from . import pulse_asks
 
-    try:
-        root, _profile = pulse_asks.pulse_home()
-        return store.enabled_read_only(root / store.DB_NAME)
-    except Exception:  # noqa: BLE001
-        logger.debug("conduit_push: couldn't read whether Pulse is on", exc_info=True)
-        return True
+    return pulse_asks.available()
 
 
 def added(session_id: Any, item: dict[str, Any], clock: Callable[[], float] = time.monotonic) -> None:

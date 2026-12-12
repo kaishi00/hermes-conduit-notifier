@@ -64,8 +64,9 @@ def test_pulse_add_is_offered_only_while_pulse_is_on(monkeypatch, tmp_path):
     assert check() is True
     store.set("enabled", False)
     assert check() is False
-    monkeypatch.setattr(pulse_store, "enabled_read_only", lambda *_a, **_k: (_ for _ in ()).throw(OSError("gone")))
-    assert check() is False
+    store.set("enabled", True)
+    monkeypatch.setattr(pulse_store, "enabled_read_only", lambda *_a, **_k: (_ for _ in ()).throw(OSError("busy")))
+    assert check() is True, "a read that fails isn't taken for off: the tool's answer says what happened"
 
 
 def test_work_tools_need_conduit_or_work_under_way(conduit, monkeypatch):
