@@ -168,6 +168,9 @@ DIGEST_RESULT_CHARS = 240
 # note shares that with the plugin's other notes on the turn, so the board
 # takes only what's left under this.
 NOTE_CHARS = 8000
+# The coordination rules (work_coord.RULES), once this Bot Chat's replayed
+# context already holds them word for word (standing_notes, notifier#1476).
+COORDINATION_TOLD = "Coordinate the workstreams by the rules told earlier in this chat (they still hold)."
 # Open workstreams the Bot Chat has already heard from that stay in its note.
 DIGEST_HEARD_ITEMS = 6
 READ_MESSAGES = 12
@@ -6646,9 +6649,11 @@ def _chat_title(session_id: str) -> str:
         return ""
 
 
-def digest(session_id: Any) -> Optional[str]:
+def digest(session_id: Any, told: Callable[[str], bool] = lambda _text: False) -> Optional[str]:
     """The note for a Bot Chat turn: the bot's open work and what changed,
-    with how to reach it. None outside a coordinator."""
+    with how to reach it. None outside a coordinator. *told*: whether the
+    chat's replayed context already holds a text word for word; the
+    coordination rules it holds are named, not repeated (standing_notes)."""
     home = _home()
     if home is None or policy(home) == "off" or not is_bot_chat(session_id, home):
         return None
@@ -6808,11 +6813,17 @@ def digest(session_id: Any) -> Optional[str]:
     # has on it, within what the note has room for.
     asked = work_coord.proposals_lines(store, _ago)
     # The answered ones go first when the rest of the note leaves no room.
-    room_for = NOTE_CHARS - len(rules) - len(work_coord.RULES[setting]) - sum(len(line) for line, _ in lines)
+    coordination = work_coord.RULES[setting]
+    try:
+        if told(coordination):
+            coordination = COORDINATION_TOLD
+    except Exception:  # noqa: BLE001 — the full rules are the safe side
+        logger.debug("conduit_push: couldn't check the replayed rules", exc_info=True)
+    room_for = NOTE_CHARS - len(rules) - len(coordination) - sum(len(line) for line, _ in lines)
     while asked and sum(len(line) for line in asked) > max(0, room_for):
         closed = next((line for line in asked if "no answer yet" not in line), asked[0])
         asked.remove(closed)
-    fixed = len(rules) + len(work_coord.RULES[setting]) + sum(len(line) for line, _ in lines) \
+    fixed = len(rules) + len(coordination) + sum(len(line) for line, _ in lines) \
         + sum(len(line) for line in asked) + len(screen)
     # Not a workstream whose result waits for its call to end: what it found waits with it.
     drawn = work_coord.board(home, store, [work for _, work in lines if work.ref not in unseen], _ago, _in_transcript,
@@ -6838,7 +6849,7 @@ def digest(session_id: Any) -> Optional[str]:
         directory = []
     if directory:
         proposals += "\n" + "\n".join(directory)
-    return (f"Bot workstreams.\n{rules}\n{work_coord.RULES[setting]}\nYour work (each line's age is how fresh "
+    return (f"Bot workstreams.\n{rules}\n{coordination}\nYour work (each line's age is how fresh "
             f"it is):\n{body}{proposals}" + (f"\n{screen}" if screen else ""))
 
 

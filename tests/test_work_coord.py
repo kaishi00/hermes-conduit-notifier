@@ -621,6 +621,20 @@ def test_the_note_says_how_the_user_set_coordination(on, hermes, setting, words)
     assert words in note and coord.RULES[setting] in note
 
 
+def test_the_coordination_rules_are_named_once_the_bot_chat_holds_them(on, hermes):
+    # notifier#1476: the replayed context already holds the rules, so the digest names them in a line.
+    standing = sys.modules[work.__package__ + ".standing_notes"]
+    on.set_coordination("ask")
+    full = work.digest(BOT_CHAT)
+    assert coord.RULES["ask"] in full and work.COORDINATION_TOLD not in full
+    short = work.digest(BOT_CHAT, told=standing.told_by([f"earlier message\n\n{full}"]))
+    assert work.COORDINATION_TOLD in short and coord.RULES["ask"] not in short
+    assert short.startswith("Bot workstreams.") and len(short) < len(full)
+    # Another setting is told whole again: the chat holds the old one only.
+    on.set_coordination("auto")
+    assert coord.RULES["auto"] in work.digest(BOT_CHAT, told=standing.told_by([f"earlier message\n\n{full}"]))
+
+
 def test_under_ask_a_turn_the_user_just_started_isnt_interrupted(on, hermes, home):
     """The row says the work is idle, but the user started a turn in its
     chat since: the Bot Chat's own words are added to that turn."""

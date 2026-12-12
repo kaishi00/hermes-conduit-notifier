@@ -21,7 +21,7 @@ from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, 
                location_tool, maps_tool, memory_scan, notify_tool, page_tool, pc_control_tool, phone_tool, present_tool, profile_copies, pulse, pulse_tag,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
-               room_memory, room_planner, room_posts, room_rules, room_tool,
+               room_memory, room_planner, room_posts, room_rules, room_tool, standing_notes,
                push_place, room_wakeups, screen_lock, session_titles, settings_tool, show_tool, studio_tool, tool_dispatch, turn_surface, voice_archive,
                work_tool)
 from .session_titles import bot_name as _bot_name, title as _session_title, titled as _titled
@@ -1840,14 +1840,17 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
     room_framing = _room_framing(session_id, kwargs.get("platform"), kwargs.get("user_message"))
     if room_framing:
         return {"context": room_framing}
+    # Standing guidance an earlier turn's replayed context still holds is
+    # left out (standing_notes, notifier#1476).
+    told = _told(kwargs.get("conversation_history"))
     steps = [
         ("outcome", None if child else (lambda: calls.outcome_note(session_id))),
-        ("turn_surface", None if child else (lambda: _turn_surface_note(kwargs.get("platform"), kwargs.get("user_message"), session_id))),
+        ("turn_surface", None if child else (lambda: _turn_surface_note(kwargs.get("platform"), kwargs.get("user_message"), session_id, told))),
         ("voice", lambda: _voice_persona_note(kwargs.get("conversation_history"))),
         # Subagents can't use the shared data (each tool refuses them).
-        ("conduit_first", None if child else (lambda: conduit_first.note())),
+        ("conduit_first", None if child else (lambda: standing_notes.unless_told(conduit_first.note(), told))),
         # The user's computers this profile may drive (pc_control_tool), while one is on.
-        ("computer", None if child else (lambda: _computer_note())),
+        ("computer", None if child else (lambda: standing_notes.unless_told(_computer_note(), told))),
         # A room's private chat is told which room it's about (room_chats).
         ("room_chat", None if child else (lambda: _room_chat_note(session_id))),
         # A room of only the owner's own Hermes runs as at home, which its turn is told (room_rules.OWN_FRAMING).
@@ -1855,7 +1858,7 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         # What linked people answered this chat's asks since (link_ask_tool), once.
         ("link_answers", None if child else (lambda: _link_answers_note(session_id))),
         # A coordinator Bot Chat's open work (work_tool).
-        ("work_digest", None if child else (lambda: _work_digest(session_id))),
+        ("work_digest", None if child else (lambda: _work_digest(session_id, told))),
         # Another chat's own questions that still wait on the user (work_tool).
         ("asked", None if child else (lambda: _asked_note(session_id, turn_surface.turn_entry(session_id) == "spoken"))),
         # Reactions the user added to messages since (reactions), once.
@@ -1870,10 +1873,10 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         # Reviews this chat showed that still wait on a round or the user's marks (show_tool), by id.
         ("review", None if child else (lambda: _review_note(session_id))),
         # When to draw a board instead of writing it out (show_tool).
-        ("board", None if child else (lambda: _board_rule(kwargs.get("platform"), session_id))),
+        ("board", None if child else (lambda: standing_notes.unless_told(_board_rule(kwargs.get("platform"), session_id), told))),
         # A call watch's run on an older prompt: how to reach the report (call_watches).
         ("watch_run", None if child else (lambda: _watch_run_note(session_id, kwargs.get("task_id")))),
-        ("progress", None if child or forks.inside() else (lambda: notify_tool.progress_note())),
+        ("progress", None if child or forks.inside() else (lambda: standing_notes.unless_told(notify_tool.progress_note(), told))),
     ]
     context = "\n\n".join(note for note in _run_notes(steps, started) if note)
     return {"context": context} if context else None
@@ -1964,9 +1967,18 @@ def _board_rule(platform: Any, session_id: str = "") -> str | None:
         return None
 
 
-def _work_digest(session_id: str) -> str | None:
+def _told(history: Any) -> standing_notes.Told:
+    """Whether this chat's replayed context already holds a note (standing_notes)."""
     try:
-        return work_tool.digest(session_id)
+        return standing_notes.told_by(standing_notes.replayed(history))
+    except Exception:  # noqa: BLE001 — a hook must never break the turn; every note is told
+        logger.debug("conduit_push: couldn't read the replayed context", exc_info=True)
+        return standing_notes.never_told
+
+
+def _work_digest(session_id: str, told: standing_notes.Told = standing_notes.never_told) -> str | None:
+    try:
+        return work_tool.digest(session_id, told=told)
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         logger.debug("conduit_push: work digest failed", exc_info=True)
         return None
@@ -2380,14 +2392,16 @@ def _room_platform(platform: Any) -> bool:
     return str(platform or "").strip().lower() == room_rules.ROOM_SOURCE
 
 
-def _turn_surface_note(platform: Any, message: Any, session_id: str = "") -> str | None:
+def _turn_surface_note(platform: Any, message: Any, session_id: str = "",
+                       told: standing_notes.Told = standing_notes.never_told) -> str | None:
     """Which Conduit surface sent this turn's message (turn_surface.py)."""
     transport = reply_sources.current_transport()
     try:
         from_conduit = _turn_source(platform, session_id) == "conduit"
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         from_conduit = False
-    line = turn_surface.note(from_conduit, message, transport, session_id=session_id, platform=platform)
+    line = turn_surface.note(from_conduit, message, transport, session_id=session_id, platform=platform,
+                             told=told)
     if line is None:
         return None
     # Sent from the user's computer: the phone shows the turn's card too,
