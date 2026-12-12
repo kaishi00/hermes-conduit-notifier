@@ -49,7 +49,7 @@ def note_files(root=ROOT):
     if not folder.is_dir():
         return []
     stray = sorted(path.name for path in folder.iterdir()
-                   if path.name != "README.md" and not (path.is_file() and path.suffix == ".md"))
+                   if not (path.is_file() and path.suffix == ".md"))
     if stray:
         raise NoteError(f"{NOTES}/ holds only notes, one <topic>.md per PR, directly in it: "
                         f"{', '.join(stray)} would never ship")
@@ -96,10 +96,13 @@ def read_notes(root=ROOT):
     """[(path, sections)], every note checked."""
     found, problems = [], []
     for path in note_files(root):
+        name = f"{NOTES}/{path.name}"
         try:
-            found.append((path, parse_note(path.read_text(encoding="utf-8"), f"{NOTES}/{path.name}")))
+            found.append((path, parse_note(path.read_text(encoding="utf-8"), name)))
         except NoteError as error:
             problems.append(str(error))
+        except (OSError, UnicodeDecodeError) as error:
+            problems.append(f"{name} can't be read as UTF-8 text: {error}")
     if problems:
         raise NoteError("\n".join(problems))
     return found
@@ -182,6 +185,13 @@ def _at(ref, path, root):
         return None
 
 
+def _read(root, path):
+    try:
+        return (root / path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise NoteError(f"{path} can't be read: {error}") from None
+
+
 def version_edits(root, base):
     """What a PR changed in the version lines since `base`, as messages."""
     root = pathlib.Path(root)
@@ -191,24 +201,32 @@ def version_edits(root, base):
     if old_yaml is None:
         raise NoteError(f"can't read plugin.yaml at {base}")
     was = yaml_version(old_yaml)
-    now = yaml_version((root / "plugin.yaml").read_text(encoding="utf-8"))
+    now = yaml_version(_read(root, "plugin.yaml"))
     if now != was:
         problems.append(f"plugin.yaml's version changed ({was} to {now}).")
     if old_manifest is not None:
         was_m = manifest_version(old_manifest)
-        now_m = manifest_version((root / "dashboard" / "manifest.json").read_text(encoding="utf-8"))
+        now_m = manifest_version(_read(root, "dashboard/manifest.json"))
         if now_m != was_m:
             problems.append(f"dashboard/manifest.json's version changed ({was_m} to {now_m}).")
     if old_log is not None:
-        log = (root / "CHANGELOG.md").read_text(encoding="utf-8")
-        added = [v for v in HEADING.findall(log) if v not in set(HEADING.findall(old_log))]
+        old_versions, versions = HEADING.findall(old_log), HEADING.findall(_read(root, "CHANGELOG.md"))
+        added = [v for v in versions if v not in set(old_versions)]
         if added:
             problems.append(f"CHANGELOG.md has a new entry ({', '.join(added)}).")
-        gone = [v for v in HEADING.findall(old_log) if v not in set(HEADING.findall(log))]
+        gone = [v for v in old_versions if v not in set(versions)]
         if gone:
             problems.append(f"CHANGELOG.md lost an entry ({', '.join(gone)}): Conduit shows "
                             "it to hosts still below that version.")
     return problems
+
+
+def _errors(lines):
+    """GitHub annotations, on stderr so the release workflow's $(...) doesn't
+    swallow them. A workflow command's text escapes %, CR and LF."""
+    for line in lines:
+        text = line.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::error::{text}", file=sys.stderr)
 
 
 def main(argv=None):
@@ -219,22 +237,27 @@ def main(argv=None):
     check.add_argument("--base", required=True, help="the PR's base commit")
     parser.add_argument("--root", default=str(ROOT))
     args = parser.parse_args(argv)
-    try:
-        if args.command == "release":
+    if args.command == "release":
+        try:
             version = release(args.root)
-            if version:
-                print(version)
-            return 0
-        problems = version_edits(args.root, args.base)
+        except NoteError as error:
+            _errors(str(error).splitlines())
+            return 1
+        if version:
+            print(version)
+        return 0
+    # Every problem at once: the version edits and the notes.
+    problems, notes = [], []
+    try:
+        problems = [f"{problem} {HOW}" for problem in version_edits(args.root, args.base)]
+    except NoteError as error:
+        problems = str(error).splitlines()
+    try:
         notes = read_notes(args.root)
     except NoteError as error:
-        # stderr, so the release workflow's $(...) doesn't swallow it.
-        for line in str(error).splitlines():
-            print(f"::error::{line}", file=sys.stderr)
-        return 1
+        problems += str(error).splitlines()
     if problems:
-        for problem in problems:
-            print(f"::error::{problem} {HOW}", file=sys.stderr)
+        _errors(problems)
         return 1
     print(f"No version edits; {len(notes)} change note(s) readable.")
     return 0
