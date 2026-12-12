@@ -102,12 +102,13 @@ async def get_studio_next(request: Request, response: Response, computer: str, n
     found = await _studio_route(response, first, "next")
     store, requests = found.pop("store"), found["requests"]
     remaining = max(0.0, min(STUDIO_WAIT_MAX_S, float(wait or 0)))
-    # The store's folder was resolved in scope; checking it holds no worker thread.
+    # The store's folder was resolved in scope; sleeping holds no worker thread
+    # and disk checks stay off the event loop.
     while not requests and remaining > 0:
         await asyncio.sleep(STUDIO_POLL_S)
         remaining -= STUDIO_POLL_S
-        if store.has_waiting(computer):
-            requests = await asyncio.get_running_loop().run_in_executor(None, store.claim, computer)
+        if await asyncio.to_thread(store.has_waiting, computer):
+            requests = await asyncio.to_thread(store.claim, computer)
     return {"ok": True, "requests": requests}
 
 

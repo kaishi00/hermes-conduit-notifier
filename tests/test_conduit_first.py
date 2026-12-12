@@ -89,10 +89,16 @@ def test_a_failing_check_leaves_out_only_its_kind(shared, monkeypatch):
         raise RuntimeError("locked")
     monkeypatch.setattr(phone, "calendar_available", broken)
     assert first.note() is None
-    first._cache.clear()
+    assert first._cache == {}, "transient store error must not be negatively cached"
     shared["health"] = True
     note = first.note()
     assert "conduit_health" in note and "conduit_calendar" not in note
+    assert first._cache == {}, "partial result from a failing check must not be cached"
+    # Once the failing store recovers, the very next call sees it without waiting for CACHE_S.
+    monkeypatch.setattr(phone, "calendar_available", lambda: True)
+    recovered = first.note()
+    assert "conduit_calendar" in recovered and "conduit_health" in recovered
+    assert len(first._cache) == 1
 
 
 def test_the_cache_keeps_a_few_homes(shared, monkeypatch):

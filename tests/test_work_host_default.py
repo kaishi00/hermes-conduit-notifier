@@ -147,3 +147,74 @@ def test_a_read_that_fails_is_tried_again_next_time(host, monkeypatch):
     assert work_store.default_policy(host) == work_store.DEFAULT_POLICY
     fail[0] = False
     assert work_store.default_policy(host) == "off", "the failed read wasn't kept"
+
+
+def test_set_host_default_preserves_other_keys_mode_and_reraises_read_errors(host, monkeypatch):
+    import json
+    import stat
+    import threading
+
+    defaults_file = host / work_store.HOST_DEFAULTS_FILE
+    defaults_file.write_text(json.dumps({"other_setting": "keep_me", "workstreams": "lookups"}))
+    real_read_text = pathlib.Path.read_text
+
+    def fail_read(self, *a, **k):
+        if self.name == work_store.HOST_DEFAULTS_FILE:
+            raise PermissionError("transient lock")
+        return real_read_text(self, *a, **k)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", fail_read)
+    with pytest.raises(PermissionError):
+        work_store.set_host_default_policy(host, "off")
+    monkeypatch.setattr(pathlib.Path, "read_text", real_read_text)
+    assert json.loads(defaults_file.read_text()) == {"other_setting": "keep_me", "workstreams": "lookups"}
+
+    # Successful write preserves sibling keys and sets 0o600 permissions.
+    work_store.set_host_default_policy(host, "off")
+    assert json.loads(defaults_file.read_text()) == {"other_setting": "keep_me", "workstreams": "off"}
+    assert stat.S_IMODE(defaults_file.stat().st_mode) == 0o600
+
+    # Concurrent writers serialize cleanly without corrupting the file.
+    errors = []
+
+    def writer(policy):
+        try:
+            for _ in range(10):
+                work_store.set_host_default_policy(host, policy)
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=writer, args=(p,)) for p in ("off", "strict", "open", "lookups")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    saved = json.loads(defaults_file.read_text())
+    assert saved["other_setting"] == "keep_me" and saved["workstreams"] in work_store.POLICIES
+
+
+def test_work_store_schema_cache_indexes_and_permissions(tmp_path, monkeypatch):
+    import sqlite3
+    import stat
+
+    monkeypatch.setattr(work_store, "_schema_ready", {})
+    store = work_store.Store(tmp_path)
+    ddl_calls = []
+    real_add_columns = work_store._add_columns
+
+    def spy_add_columns(con):
+        ddl_calls.append(True)
+        return real_add_columns(con)
+
+    monkeypatch.setattr(work_store, "_add_columns", spy_add_columns)
+    store.set_meta("k1", "v1")
+    store.set_meta("k2", "v2")
+    store.set_meta("k3", "v3")
+    assert len(ddl_calls) == 1, "schema init should run once per (realpath, st_ino)"
+    assert stat.S_IMODE(store.path.stat().st_mode) == 0o600
+
+    with sqlite3.connect(store.path) as con:
+        indexes = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+    for expected in ("work_open_status", "outbox_pending", "outbox_ref_kind", "events_at", "proposals_status"):
+        assert expected in indexes, f"missing secondary index {expected}"

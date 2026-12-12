@@ -401,3 +401,25 @@ def test_capabilities_name_this_hermes(monkeypatch, tmp_path):
         monkeypatch.setattr(client.socket, "gethostname", lambda host=host: host)
         assert name() is None, f"{host!r} names nothing"
     client._instance_name_cache = None
+
+
+def test_instance_name_does_not_cache_when_given_name_raises(tmp_path, monkeypatch):
+    client = api.self_update._plugin_client()
+    titles = importlib.import_module(f"{client.__package__}.session_titles")
+    main = tmp_path / ".hermes"
+    main.mkdir()
+    monkeypatch.setattr(titles, "_home", lambda: main)
+    monkeypatch.setattr(client.socket, "gethostname", lambda: "studio.lan")
+    client._instance_name_cache = None
+
+    def boom(_home):
+        raise OSError("transient read failure")
+
+    monkeypatch.setattr(titles, "_given_name", boom)
+    assert client.instance_name() == "studio"
+    assert client._instance_name_cache is None, "failed _given_name lookup must not be cached"
+
+    monkeypatch.setattr(titles, "_given_name", lambda _home: "Furina")
+    assert client.instance_name() == "Furina"
+    assert client._instance_name_cache is not None
+    client._instance_name_cache = None

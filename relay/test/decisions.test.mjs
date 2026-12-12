@@ -208,7 +208,7 @@ test('event metadata is written by a deferred save, and an immediate save includ
   assert.ok(persistedGateway().lastEventAt);
 
   relay.recordGatewayPlugin(created.installation.id, claim.gatewayId, { version: '1.2.4' });
-  relay.deactivateInstallation(created.installation.id);
+  relay.updateInstallation(created.installation.id, { preferences: { show_previews: true } });
   assert.equal(persistedGateway().pluginVersion, '1.2.4', 'a full save writes pending metadata too');
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.equal(writes, 2, 'the full save cancelled the deferred one');
@@ -1090,4 +1090,81 @@ test('a failed decision write retries on the decision delay and is reported unti
   assert.equal(relay.dirty, false);
   assert.equal(relay.unsavedSince, null);
   assert.ok(JSON.parse(readFileSync(path, 'utf8')).pendingDecisions[RelayStore.decisionKey('inst-retry', 'gw-1', 'conduit-push-retry')]);
+});
+
+test('deactivating an installation clears push tokens, paired gateways, pairings, and pending decisions', () => {
+  const path = join(dir, `deactivate-clears-${Math.random().toString(36).slice(2)}.json`);
+  const relay = new RelayStore(path);
+  const created = relay.createInstallation({
+    bundleId: 'com.milim.relay',
+    deviceToken: 'a'.repeat(64),
+    voipToken: 'b'.repeat(64),
+    watchVoipToken: 'c'.repeat(64),
+    wantedWatchVoipToken: 'd'.repeat(64),
+    locationToken: 'e'.repeat(64),
+    environment: 'production',
+  });
+  const other = relay.createInstallation({
+    bundleId: 'com.milim.relay',
+    deviceToken: '1'.repeat(64),
+    environment: 'production',
+  });
+  relay.setLiveActivityStartToken(created.installation.id, 'f'.repeat(64), 'en');
+  const claim = relay.claimPairing(relay.createPairing(created.installation.id).code, 'gateway');
+  relay.createPairing(created.installation.id);
+  relay.createPairing(other.installation.id);
+  relay.savePendingDecision({
+    id: 'conduit-push-deact-1',
+    installationId: created.installation.id,
+    gatewayId: claim.gatewayId,
+    question: 'Pending?',
+  });
+  relay.savePendingDecision({
+    id: 'conduit-push-other-1',
+    installationId: other.installation.id,
+    gatewayId: 'gw-other',
+    question: 'Still active?',
+  });
+  assert.ok(relay.authenticateGateway(created.installation.id, claim.gatewayId, claim.gatewaySecret));
+
+  const deactivated = relay.deactivateInstallation(created.installation.id);
+  assert.equal(deactivated.active, false);
+  assert.deepEqual(deactivated.gateways, []);
+  assert.equal(deactivated.voip, false);
+  assert.equal(deactivated.watch_voip, false);
+  assert.equal(deactivated.location, false);
+
+  const saved = JSON.parse(readFileSync(path, 'utf8'));
+  const persisted = saved.installations[created.installation.id];
+  assert.equal(persisted.active, false);
+  assert.deepEqual(persisted.gateways, {});
+  for (const field of ['deviceToken', 'voipToken', 'watchVoipToken', 'locationToken', 'liveActivityStartToken', 'wantedWatchVoipToken']) {
+    assert.equal(Object.hasOwn(persisted, field), false, `${field} must be removed on deactivation`);
+  }
+  assert.equal(Object.values(saved.pairings).some((p) => p.installationId === created.installation.id), false);
+  assert.equal(Object.values(saved.pendingDecisions).some((d) => d.installationId === created.installation.id), false);
+  assert.equal(Object.values(saved.pairings).some((p) => p.installationId === other.installation.id), true);
+  assert.equal(Object.values(saved.pendingDecisions).some((d) => d.installationId === other.installation.id), true);
+  assert.equal(relay.authenticateGateway(created.installation.id, claim.gatewayId, claim.gatewaySecret), null);
+});
+
+test('token-scoped clear helpers require a truthy token after deactivation', () => {
+  const relay = store();
+  const created = relay.createInstallation({
+    bundleId: 'com.milim.relay',
+    deviceToken: 'a'.repeat(64),
+    voipToken: 'b'.repeat(64),
+    watchVoipToken: 'c'.repeat(64),
+    locationToken: 'e'.repeat(64),
+    environment: 'production',
+  });
+  relay.setLiveActivityStartToken(created.installation.id, 'f'.repeat(64), 'en');
+  relay.deactivateInstallation(created.installation.id);
+
+  assert.equal(relay.deactivateInstallationForToken(created.installation.id, undefined), null);
+  assert.equal(relay.deactivateInstallationForToken(created.installation.id, ''), null);
+  assert.equal(relay.clearVoipToken(created.installation.id, undefined), null);
+  assert.equal(relay.clearLocationToken(created.installation.id, undefined), null);
+  assert.equal(relay.clearWatchVoipToken(created.installation.id, undefined), null);
+  assert.equal(relay.clearLiveActivityStartToken(created.installation.id, undefined), false);
 });

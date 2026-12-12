@@ -13,6 +13,47 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.257.0 (2026-12-11)
+
+### New and improved
+
+- A bot working in Conduit Studio can flip, crop, move, zoom, turn, shake, speed up, slow down, reverse and freeze a scene, lay a picture or clip over it, and flash or dip to a colour, with values that change over time, instead of making the clip again outside Studio.
+- A bot can put sound effects and a voice under the Cut, set the music's level and fades, and lower the music under a line.
+- A bot can change one value on one scene alone, and a change made against an older plan is refused, so two bots never undo each other.
+
+## 0.256.0 (2026-12-11)
+
+### New and improved
+
+- A bot working in Conduit Studio can trim in seconds or in a clip's own frames, change one scene without sending the whole plan, and set the Cut's frame rate to the footage's, so 24 fps clips are cut on their exact frames.
+- A bot can look at the Cut in Studio: frames at any moment, at full size, or a contact sheet of a stretch, each saying which scene it is.
+- A bot can narrow Studio's sources list and mark files that are copies of the same clip, so each clip is listed once.
+
+## 0.255.4 (2026-12-11)
+
+### Security
+
+- With redaction on, a question's answer choices no longer pass through the relay. Opening Conduit still shows them.
+
+### Fixes
+
+- On Hermes 1.0 and later, settings Conduit saves wait for Hermes' own config lock again, and open questions are found before Hermes loads its older module.
+- A speech server list, a host name or a first-use check that failed to read once no longer stays empty until Hermes restarts.
+- Pulse reads each profile's own time zone when you change its levels.
+- A Gemini Live error no longer passes Google's raw message on to the app.
+- Studio and PC Control no longer hold up the dashboard while they check for waiting work, and a Studio delivery with a long speaker name, an odd file name or broken pictures is handled cleanly.
+
+### New and improved
+
+- Cost limits: the work watch reads at most 30 reports an hour, Pulse starts no new reserve work once it has spent its daily 60,000 tokens (work already running can go past it), GPT-Live's 20 API calls a day now hold across restarts, and a Bot Chat isn't woken when Conduit can't check what its reply claimed.
+
+## 0.255.3 (2026-12-11)
+
+### Fixes
+
+- A bot that worked in Conduit Studio before finds the computer again after Conduit there comes back under a new id, instead of saying Studio isn't open while it is.
+- A bot working with you in Conduit Studio does it in its own chat, however many steps it takes, instead of handing the work to a workstream.
+
 ## 0.255.2 (2026-12-11)
 
 ### Fixes

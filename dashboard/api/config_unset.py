@@ -90,13 +90,24 @@ def _take(config: Dict[str, Any], path: List[str]) -> None:
 
 def _dashboard_config_lock() -> Any:
     """The lock Hermes' config routes hold across a read and its save; none outside the dashboard's process."""
+    config_backend = sys.modules.get("hermes_cli.config_backend")
+    lock = getattr(config_backend, "CONFIG_MUTATION_LOCK", None)
+    if hasattr(lock, "__enter__"):
+        return lock
     web_server = sys.modules.get("hermes_cli.web_server")
+    if web_server is not None and config_backend is None:
+        try:
+            from hermes_cli.config_backend import CONFIG_MUTATION_LOCK as lock
+        except Exception:  # noqa: BLE001 - older Hermes kept the lock on web_server
+            lock = None
+        if hasattr(lock, "__enter__"):
+            return lock
     lock = getattr(web_server, "_CONFIG_MUTATION_LOCK", None)
     if hasattr(lock, "__enter__"):
         return lock
-    if web_server is not None:
+    if config_backend is not None or web_server is not None:
         # A Hermes that renamed it: the save still has save_config's own lock, not the routes'.
-        logger.warning("conduit_push: Hermes' dashboard has no _CONFIG_MUTATION_LOCK; clearing config keys without it")
+        logger.warning("conduit_push: Hermes' dashboard has no CONFIG_MUTATION_LOCK; clearing config keys without it")
     return nullcontext()
 
 
