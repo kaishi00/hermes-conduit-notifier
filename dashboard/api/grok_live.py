@@ -469,6 +469,10 @@ async def _grok_live_relay(ws: WebSocket, refuse: Callable[[int, str], Any], tok
         logger.warning("xAI refused the Grok Live socket: HTTP %s", exc.status)
         await refuse(*_grok_refusal(exc.status, auth))
         return
+    except core.ProxyUnavailableError as exc:
+        logger.warning("Grok Live refused: %s", exc)
+        await refuse(GROK_CLOSE_REFUSED, "CONDUIT_PUSH_PROXY could not be applied on this Hermes host")
+        return
     except Exception as exc:
         # The type only: the text could quote the request.
         logger.warning("Grok Live could not reach xAI: %s", type(exc).__name__)

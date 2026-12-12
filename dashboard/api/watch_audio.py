@@ -1018,6 +1018,9 @@ class _GrokWatchSession(_WatchAudioSession):
             code, message = grok_live._grok_refusal(exc.status, auth)
             raise WatchAudioFailure("rate_limited" if code == grok_live.GROK_CLOSE_RATE_LIMITED else
                                     "unreachable" if code == grok_live.GROK_CLOSE_UNREACHABLE else "refused", message)
+        except core.ProxyUnavailableError as exc:
+            logger.warning("Grok Live for the Watch refused: %s", exc)
+            raise WatchAudioFailure("refused", "CONDUIT_PUSH_PROXY could not be applied on this Hermes host")
         except Exception as exc:
             # The type only: the text could quote the request.
             logger.warning("Grok Live for the Watch could not reach xAI: %s", type(exc).__name__)

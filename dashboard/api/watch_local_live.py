@@ -1258,6 +1258,9 @@ class _LocalLiveWatchSession(watch_audio._WatchAudioSession):
         except grok_live.RealtimeUpstreamRefused as exc:
             code, message = speech_server._speech_server_refusal(exc.status)
             raise watch_audio.WatchAudioFailure("refused" if code == speech_server.SPEECH_SERVER_CLOSE_REFUSED else "unreachable", message)
+        except core.ProxyUnavailableError as exc:
+            logger.warning("Watch Local Live call refused: %s", exc)
+            raise watch_audio.WatchAudioFailure("refused", "CONDUIT_PUSH_PROXY could not be applied on this Hermes host")
         except Exception as exc:
             # The type only: the text could quote the address.
             logger.warning("A Watch Local Live call couldn't reach the speech server: %s", type(exc).__name__)

@@ -449,3 +449,13 @@ def test_socket_takes_another_profile_as_conduit_profile(client, xai, hermes):
         ws.send_text("finish")
         _wait_close(ws)
     assert hermes.entered == ["work"]
+
+
+def test_socket_reports_proxy_unavailable_clearly(client, xai, monkeypatch):
+    async def broken_connect(url, headers):
+        raise api.core.ProxyUnavailableError("CONDUIT_PUSH_PROXY requires websockets 15")
+
+    monkeypatch.setattr(api.grok_live, "_connect_xai", broken_connect)
+    closed = _close_of(client)
+    assert closed.code == api.grok_live.GROK_CLOSE_REFUSED
+    assert "CONDUIT_PUSH_PROXY" in closed.reason
