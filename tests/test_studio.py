@@ -274,6 +274,75 @@ def test_plan_edits_frames_and_source_copies_go_to_the_computer(store, home):
     assert seen == []
 
 
+
+def test_plan_operations_sounds_and_versions_go_to_the_computer(store, home):
+    """A scene's stack of operations, the sounds under the Cut and a single value changed alone reach Conduit as
+    sent, with the plan version they were made against; a wrong shape is refused before anything is queued."""
+    store.note_computer(PC, "Asuka", "windows")
+    seen = []
+
+    def answer(request):
+        seen.append((request["tool"], request["args"]))
+        return {"ok": True, "production": "P", "data": {"version": "a1b2c3d4e5"}}
+
+    ops = [{"op": "flip", "h": True},
+           {"op": "transform", "scale": [{"t": 0, "v": 1}, {"t": 3, "v": 1.1, "ease": "easeInOut"}], "x": -40},
+           {"op": "speed", "rate": 0.5}, {"op": "freeze", "at": 1.5, "for": 0.5},
+           {"op": "dip", "color": "#ffffff", "amount": [{"t": 0, "v": 1}, {"t": 0.2, "v": 0}]},
+           {"op": "layer", "asset": "Light leak", "blend": "screen", "opacity": 0.6, "fit": "cover"}]
+    sent = [{"action": "plan", "base_version": "a1b2c3d4e5", "edit": [{"id": "s12", "ops": ops}],
+             "musicGain": [{"t": 0, "v": 0}, {"t": 4, "v": -12, "ease": "easeOut"}], "musicFadeOut": 2,
+             "audio": [{"asset": "Whoosh", "scene": "s12", "at": 0.25, "gain": -6, "fadeIn": 0.1}]},
+            {"action": "plan", "base_version": "a1b2c3d4e5",
+             "set": [{"scene": "s12", "op": "transform1", "param": "scale", "value": 1.2},
+                     {"sound": "sound1", "param": "gain", "value": None}]},
+            {"action": "plan", "scenes": [{"id": "still", "asset": "Poster", "out_s": 3, "ops": None}],
+             "audio": None, "musicGain": None},
+            # null clears a field of a scene
+            {"action": "plan", "edit": [{"id": "s12", "asset": None, "version": None, "in": None, "out": None,
+                                         "xfadeIn": None, "ops": None}]}]
+    edit = tool.SCHEMA["parameters"]["properties"]["edit"]["items"]["properties"]
+    assert all("null" in edit[key]["type"] for key in ("asset", "version", "in", "out", "xfadeIn", "ops"))
+    for args in sent:
+        assert json.loads(run_tool(store, home, args, answer=answer)[0])["ok"] is True, args
+    assert seen == [("plan", {key: value for key, value in args.items() if key != "action"}) for args in sent]
+    seen.clear()
+    for args in ({"action": "plan", "edit": [{"id": "a", "ops": [{"op": "zoompan"}]}]},
+                 {"action": "plan", "edit": [{"id": "a", "ops": {"op": "flip"}}]},
+                 {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "flip"}] * (tool.MAX_OPS + 1)}]},
+                 {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "transform", "scale": "big"}]}]},
+                 {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "transform",
+                                                                  "x": [{"t": 0, "v": 1, "ease": "bounce"}]}]}]},
+                 {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "speed", "rate": [{"t": -1, "v": 2}]}]}]},
+                 {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "speed",
+                                                                  "rate": [{"t": i, "v": 1}
+                                                                           for i in range(tool.MAX_KEYS + 1)]}]}]},
+                 {"action": "plan", "musicGain": "loud"}, {"action": "plan", "musicFadeIn": -1},
+                 {"action": "plan", "audio": [{"asset": "Whoosh", "at": -1}]}, {"action": "plan", "audio": "Whoosh"},
+                 {"action": "plan", "set": [{"scene": "s1", "param": "scale", "value": 1}]},
+                 {"action": "plan", "set": [{"scene": "s1", "op": "transform1", "param": "scale"}]},
+                 {"action": "plan", "set": []}, {"action": "plan", "base_version": 3},
+                 {"action": "plan", "set": [{"scene": " ", "op": "transform1", "param": "scale", "value": 1}]},
+                 {"action": "plan", "set": [{"sound": "sound1", "param": "", "value": 1}]},
+                 {"action": "plan", "set": [{"sound": "sound1", "param": "asset",
+                                             "value": "x" * (tool.MAX_TEXT_CHARS + 1)}]},
+                 {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "layer", "asset": "L", "blend": "burn"}]}]},
+                 {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "layer", "asset": "L", "fit": "fill"}]}]},
+                 {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "layer", "asset": "L", "version": -1}]}]},
+                 {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "flip", "id": " "}]}]},
+                 {"action": "plan", "audio": [{"asset": "Whoosh", "version": 1.5}]},
+                 {"action": "plan", "audio": [{"asset": " "}]}, {"action": "plan", "audio": [{"at": 1}]},
+                 {"action": "plan", "music": " "},
+                 {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "freeze", "at": "soon"}]}]},
+                 {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "flip", "h": "yes"}]}]},
+                 {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "layer", "asset": 123}]}]},
+                 {"action": "plan", "edit": [{"id": "a", "ops": [{"op": "layer", "asset": " "}]}]},
+                 {"action": "plan", "edit": [{"id": "c1", "asset": ""}]},
+                 {"action": "plan", "base_version": "v" * 65}):
+        result, desktop = run_tool(store, home, args, answer=answer)
+        assert json.loads(result)["ok"] is False and not desktop.seen, args
+
+
 def test_sources_and_transcripts_go_to_the_computer(store, home):
     store.note_computer(PC, "Asuka", "windows")
     seen = []
