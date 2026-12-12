@@ -688,7 +688,7 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
                     f"scene (text) and refs (at most {MAX_BEAT_REFS} shelf slots), each text at most "
                     f"{MAX_TEXT_CHARS} characters.")
     if action == "board" and args.get("idea") is not None and not (
-            isinstance(args["idea"], str) and len(args["idea"]) <= MAX_IDEA_CHARS):
+            isinstance(args["idea"], str) and args["idea"].strip() and len(args["idea"]) <= MAX_IDEA_CHARS):
         return f"idea is the film in a sentence or two, at most {MAX_IDEA_CHARS} characters, or null to clear it."
     if action == "transcript" and not text("source"):
         return "transcript needs source (from sources)."
