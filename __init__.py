@@ -1777,6 +1777,9 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         # A fork takes its chat's id but isn't a turn of it: the running
         # turn's entry stays for its tools.
         turn_surface.start_turn(session_id, kwargs.get("user_message"))
+        # A scheduled run's turn is known by its task id from the start, for
+        # an end that comes without it (hermes-conduit issue 4376).
+        calls.note_scheduled_run(session_id, kwargs.get("task_id"), mark=False)
     if forks.inside():
         # Pulse holds a fork of its home chat as it holds the chat's turns:
         # only one that started after its attempt (pulse._held_home_turn).

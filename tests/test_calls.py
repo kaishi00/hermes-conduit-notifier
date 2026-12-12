@@ -1230,6 +1230,15 @@ def test_a_watch_the_app_set_on_a_gateway_owned_run_calls_from_the_run(home, fak
     assert event["call"]["scheduled"] is True
 
 
+def test_a_run_whose_end_comes_without_its_task_still_calls_from_the_run(home, fake):
+    # A chat close can end the run's turn with no task id (session finalize): its start told the run.
+    _watch(home, "local-8")
+    plugin._pre_llm_call(session_id="local-8", task_id="cron:abc123:2", turn_id="t1", user_message="Watch the deploy")
+    plugin._on_session_end(session_id="local-8", turn_id="t1", interrupted=True)
+    [event] = fake.sent
+    assert event["call"]["scheduled"] is True
+
+
 def test_nothing_rings_during_a_live_voice_call(home, fake, paired):
     _settings(home)
     _tool({"reason": "Done.", "asked_by_user": True})
