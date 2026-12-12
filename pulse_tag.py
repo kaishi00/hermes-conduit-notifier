@@ -80,8 +80,8 @@ NOTE = (
 )
 
 OFF_NOTE = ("[Conduit: the user typed @pulse in this message, but Pulse is off on this host, so nothing can be "
-            "added to it. A line saying so, and where to turn it on, ends your reply: don't call any Pulse tool and "
-            "don't repeat it.]")
+            "added to it. Conduit adds a line after your reply saying so and where to turn Pulse on, so don't say "
+            "it yourself; answer the rest of the message.]")
 
 READ_INSTRUCTIONS = """A user typed a message with the tag @pulse in a chat with Hermes, their AI assistant. The tag asks Pulse, the part of Hermes that speaks up on its own, to bring something up later as a reminder. Read the message and say what Pulse should bring up and when.
 
@@ -182,9 +182,17 @@ def start(session_id: Any, turn_id: Any, message: Any, clock: Callable[[], float
 
 
 def _pulse_on() -> bool:
-    from . import pulse_asks
+    """Whether Pulse is on. A read that fails (the store busy past the read's
+    timeout) counts as on: the turn's end, which reads the store again, says
+    what happened, and the model isn't told Pulse is off when it may not be."""
+    from . import pulse_asks, pulse_store as store
 
-    return pulse_asks.available()
+    try:
+        root, _profile = pulse_asks.pulse_home()
+        return store.enabled_read_only(root / store.DB_NAME)
+    except Exception:  # noqa: BLE001
+        logger.debug("conduit_push: couldn't read whether Pulse is on", exc_info=True)
+        return True
 
 
 def added(session_id: Any, item: dict[str, Any], clock: Callable[[], float] = time.monotonic) -> None:
