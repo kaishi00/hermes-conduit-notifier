@@ -223,6 +223,8 @@ def test_bad_arguments_never_reach_the_computer(store, home):
                  {"action": "ack", "id": "N-1", "summary": "s", "done": 0},
                  {"action": "reply", "id": "N-1"}, {"action": "reply", "text": "   "},
                  {"action": "publish", "path": "/x", "title": "X", "approved_in_chat": "yes"},
+                 {"action": "suggest", "text": "x", "at_s": 10, "to_s": 2},
+                 {"action": "suggest", "text": "x", "plan": {"edit": "s24"}},
                  {"action": "plan", "scenes": [{"id": "a", "in": 1.5}]},
                  {"action": "plan", "scenes": [{"id": "a", "xfadeIn": -3}]},
                  {"action": "plan", "scenes": [{"id": "a", "asset": 4}]}):
@@ -870,6 +872,29 @@ def test_a_personal_host_publishes_through_a_link(store, home, tmp_path):
     assert json.loads(result)["ok"] is True
     # The link's own name goes with the file, not the name of what it points to.
     assert got["request"]["blob"] == {"name": "final.mp4", "bytes": 4}
+
+
+def test_suggest_reaches_the_computer_with_where_it_points_and_its_plan(store, home):
+    store.note_computer(PC, "Asuka", "windows")
+    seen = []
+
+    def answer(request):
+        seen.append((request["tool"], request["args"]))
+        return {"ok": True, "production": "P", "data": {"ok": True, "note": "N-7"}}
+
+    args = {"text": "Crossfade into the lanterns?", "at_s": 100, "box": [0.2, 0.1, 0.4, 0.4],
+            "plan": {"edit": [{"id": "s24", "xfade_s": 0.4}]}}
+    result, _ = run_tool(store, home, {"action": "suggest", **args}, answer=answer)
+    assert json.loads(result)["note"] == "N-7"
+    assert seen == [("suggest", args)]
+    for bad in ({"text": " "}, {"text": "x", "at_s": -1}, {"text": "x", "box": [0.2, 0.1, 1.4, 0.4]},
+                {"text": "x", "point": [0.5]}, {"text": "x", "plan": ["remove"]}):
+        result, _ = run_tool(store, home, {"action": "suggest", **bad}, answer=answer)
+        assert json.loads(result)["error"] == "bad_args", bad
+    assert len(seen) == 1
+    # a key a plan doesn't take stays behind
+    run_tool(store, home, {"action": "suggest", "text": "x", "plan": {"remove": ["s2"], "junk": [0] * 50}}, answer=answer)
+    assert seen[-1] == ("suggest", {"text": "x", "plan": {"remove": ["s2"]}})
 
 
 def test_reply_reaches_the_computer_with_its_note(store, home):

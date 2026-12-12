@@ -40,7 +40,7 @@ POLL_S = 0.1
 CALL_WAIT_S = 60.0
 # A publish or fetch moves a whole clip over the user's connection.
 MOVE_WAIT_S = 600.0
-ACTIONS = ("join", "notes", "ack", "reply", "status", "publish", "find", "fetch", "plan", "frames", "rhythm", "sources",
+ACTIONS = ("join", "notes", "ack", "reply", "suggest", "status", "publish", "find", "fetch", "plan", "frames", "rhythm", "sources",
            "transcript", "board")
 MAX_BEATS = 200
 MAX_STEPS = 12
@@ -118,6 +118,12 @@ SCHEMA: dict[str, Any] = {
         "The user stays in Studio and doesn't read your chat while working there: reply (id, text) asks or answers "
         "on a note's thread without closing it, and reply with no id starts a thread about the whole film; their "
         "answer comes back on the same thread, which notes includes. "
+        "suggest (text, and at_s for a moment of the Working Cut, at_s to to_s for a stretch, point [x, y] or box "
+        "[x, y, w, h] on that frame as fractions 0 to 1, plan: the fields plan takes, such as edit or remove) shows "
+        "the user a suggestion on the picture in blue; Studio checks its plan change at once, and the user tries "
+        "it in the Working Cut, keeps it or dismisses it there, and notes lists what they decided "
+        "(suggestion_decisions). Suggest instead of changing the plan yourself when the call is the user's "
+        "(taste, timing, what to cut). "
         "publish puts a file from this host (an image, clip or audio) on the shelf, where the user reviews it in "
         "Studio: publish everything you make for the production as soon as it exists, before asking about it, "
         "and set approved_in_chat only when the user told you in this chat that they approve that exact file "
@@ -170,7 +176,16 @@ SCHEMA: dict[str, Any] = {
             "done": {"type": "boolean",
                      "description": "ack: false says you are still on it, or reopens a note the frames show "
                                     "isn't fixed."},
-            "text": {"type": "string", "description": "status: one line. reply: what you say to the user."},
+            "text": {"type": "string",
+                     "description": "status: one line. reply: what you say to the user. suggest: what you suggest "
+                                    "and why."},
+            "point": {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 1}, "minItems": 2,
+                      "maxItems": 2, "description": "suggest: [x, y] on the frame at at_s, fractions from the top left."},
+            "box": {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 1}, "minItems": 4,
+                    "maxItems": 4, "description": "suggest: [x, y, w, h] on the frame at at_s, fractions from the top left."},
+            "plan": {"type": "object",
+                     "description": "suggest: what it changes in the Cut's plan, the fields plan takes (edit, remove, "
+                                    "set, audio, music, musicIn, musicGain, musicFadeIn, musicFadeOut)."},
             "steps": {"type": "array", "maxItems": MAX_STEPS,
                       "description": "status: your plan for this work in order.",
                       "items": {"type": "object",
@@ -233,12 +248,14 @@ SCHEMA: dict[str, Any] = {
             "cut": {"type": "string",
                     "description": "frames: working (default), approved, or a saved pass by its name."},
             "at_s": {"type": ["number", "array"], "items": {"type": "number"}, "maxItems": MAX_LOOKS,
-                     "description": "frames: seconds in the Cut to look at."},
+                     "description": "frames: seconds in the Cut to look at. suggest: the moment it is about."},
             "full": {"type": "boolean",
                      "description": "frames: false for the Cut's own frames at its preview size, as assembled."},
             "from_s": {"type": "number",
                        "description": "frames: where the contact sheet starts, seconds. rhythm: only from here."},
-            "to_s": {"type": "number", "description": "frames: where it ends, seconds. rhythm: only up to here."},
+            "to_s": {"type": "number",
+                     "description": "frames: where it ends, seconds. rhythm: only up to here. suggest: the end of the "
+                                    "stretch it is about."},
             "count": {"type": "integer", "minimum": 1, "maximum": MAX_SHEET,
                       "description": "frames: how many frames the contact sheet holds (default 12)."},
             "music": {"type": ["string", "null"],
@@ -316,6 +333,7 @@ _ARG_KEYS = {
     "notes": (),
     "ack": ("id", "summary", "done"),
     "reply": ("id", "text"),
+    "suggest": ("text", "at_s", "to_s", "point", "box", "plan"),
     "status": ("text", "steps"),
     "publish": ("title", "slot", "note", "approved_in_chat"),
     "find": ("query",),
@@ -390,6 +408,9 @@ def _handle(args: dict[str, Any], session_id: Any, profile: str, store: StudioSt
             return source
         upload, upload_name = source
     sent = {key: args[key] for key in _ARG_KEYS[action] if key in args}
+    if action == "suggest" and isinstance(sent.get("plan"), dict):
+        # only the fields a plan takes go along, as the plan action sends only its own
+        sent["plan"] = {key: value for key, value in sent["plan"].items() if key in _ARG_KEYS["plan"]}
     request_id = store.new_id()
     try:
         request = store.add_request(computer, profile, session_titles.bot_name(), session,
@@ -600,6 +621,25 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
         return "status needs text."
     if action == "reply" and not text("text"):
         return "reply needs text (what you say to the user), and id for a note's thread."
+    if action == "suggest":
+        if not text("text"):
+            return "suggest needs text: what you suggest and why."
+        for key in ("at_s", "to_s"):
+            if key in args and not _seconds(args[key]):
+                return f"{key} is seconds in the Working Cut."
+        for key, size in (("point", 2), ("box", 4)):
+            if key in args and not (isinstance(args[key], list) and len(args[key]) == size and all(
+                    isinstance(x, (int, float)) and not isinstance(x, bool) and 0 <= x <= 1 for x in args[key])):
+                return f"{key} is {size} fractions of the frame, each 0 to 1."
+        if "at_s" in args and "to_s" in args and args["at_s"] > args["to_s"]:
+            return "at_s comes before to_s."
+        if "plan" in args:
+            if not isinstance(args["plan"], dict):
+                return "plan is an object with the fields plan takes (edit, remove, set, audio, music...)."
+            # the same shape checks the plan action makes, so a bad suggestion never reaches the computer
+            problem = _check_args("plan", args["plan"])
+            if problem:
+                return f"plan: {problem}"
     if action == "status" and "steps" in args:
         steps = args["steps"]
         if not isinstance(steps, list) or len(steps) > MAX_STEPS or not all(
