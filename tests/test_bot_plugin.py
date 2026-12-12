@@ -151,3 +151,27 @@ def test_an_install_whose_manifest_names_another_plugin_isnt_linked(host):
     assert "doesn't name conduit_push" in response.json()["detail"]
     assert response.headers["cache-control"] == "no-store"
     assert host.runs == []
+
+
+def test_a_managed_host_refuses_turning_on_the_plugin_for_a_profile(host, monkeypatch):
+    client = _client()
+    monkeypatch.setenv("CONDUIT_PUSH_MANAGED", "The Farm")
+    state = client.get(f"{BASE}/profiles/plugin", params={"name": "furina"}).json()
+    assert state["can_turn_on"] is False
+    response = client.post(f"{BASE}/profiles/plugin", json={"name": "furina"})
+    assert response.status_code == 409
+    assert response.headers["cache-control"] == "no-store"
+    assert not (host.fresh / "plugins" / "conduit_push").exists()
+    assert host.runs == []
+
+    monkeypatch.delenv("CONDUIT_PUSH_MANAGED", raising=False)
+    cfg = types.ModuleType("hermes_cli.config")
+    cfg.is_managed = lambda: True
+    pkg = types.ModuleType("hermes_cli")
+    pkg.config = cfg
+    monkeypatch.setitem(sys.modules, "hermes_cli", pkg)
+    monkeypatch.setitem(sys.modules, "hermes_cli.config", cfg)
+    assert client.get(f"{BASE}/profiles/plugin", params={"name": "furina"}).json()["can_turn_on"] is False
+    assert client.post(f"{BASE}/profiles/plugin", json={"name": "furina"}).status_code == 409
+    assert not (host.fresh / "plugins" / "conduit_push").exists()
+    assert host.runs == []

@@ -122,13 +122,22 @@ def proxies(scheme: str, host: str) -> bool:
         return True
 
 
+class ProxyUnavailableError(RuntimeError):
+    """A configured CONDUIT_PUSH_PROXY cannot be honored for this connection."""
+
+
 _ws_proxy_support: Optional[bool] = None
 
 
 def websocket_kwargs(url: str, connect: Any) -> dict[str, Any]:
     """Extra arguments for a `websockets` connect to `url`: {} when the
     setting is unset or doesn't apply (ws://, a NO_PROXY host), so the call
-    is the one it always was; else {"proxy": url} (websockets 15+)."""
+    is the one it always was; else {"proxy": url} (websockets 15+).
+
+    Fails closed (raises ProxyUnavailableError) when a valid CONDUIT_PUSH_PROXY
+    applies to a wss:// URL and the installed `websockets` package is older
+    than 15 and cannot honor it, so a configured proxy is never silently
+    bypassed."""
     global _ws_proxy_support
     parts = urllib.parse.urlsplit(url)
     if not proxies(parts.scheme, parts.hostname or ""):
@@ -141,6 +150,10 @@ def websocket_kwargs(url: str, connect: Any) -> dict[str, Any]:
         except (TypeError, ValueError):
             _ws_proxy_support = False
         if not _ws_proxy_support:
-            logger.warning("%s doesn't reach WebSocket connections on this host: its websockets package is "
-                           "older than 15. They go out without the proxy.", ENV)
-    return {"proxy": proxy_url()} if _ws_proxy_support else {}
+            logger.warning("%s cannot be honored for WebSocket connections on this host: its websockets package is "
+                           "older than 15. Refusing direct wss:// connections.", ENV)
+    if not _ws_proxy_support:
+        raise ProxyUnavailableError(
+            f"{ENV} requires websockets 15 or newer for wss:// connections; refusing to connect directly"
+        )
+    return {"proxy": proxy_url()}

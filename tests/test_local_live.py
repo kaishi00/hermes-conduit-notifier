@@ -3174,3 +3174,23 @@ def test_on_a_read_back_server_a_reply_past_the_turn_limit_says_its_sentences_an
         _finish(ws)
     assert done["response"]["status"] == "failed"
     assert upstream.spoken() == ["It's noon."]
+
+
+def test_local_live_front_stream_names_proxy_when_proxy_unavailable(monkeypatch):
+    monkeypatch.setattr(api.speech_server, "_speech_server_check_resolved_host", lambda _url: ["93.184.216.34"])
+
+    def fail_opener(*_args, **_kwargs):
+        raise api.core.ProxyUnavailableError("CONDUIT_PUSH_PROXY could not be applied")
+
+    monkeypatch.setattr(api.core, "_proxy_opener", fail_opener)
+
+    async def collect():
+        async for _ in api.local_live_agent._local_live_front_stream(
+            ("https://front.example.test/v1/chat/completions", "fast", "sk-test"), [], []
+        ):
+            pass
+
+    with pytest.raises(api.local_live_agent._LocalLiveFrontUnavailable) as exc:
+        asyncio.run(collect())
+    assert "CONDUIT_PUSH_PROXY" in str(exc.value)
+

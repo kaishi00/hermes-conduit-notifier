@@ -1510,3 +1510,42 @@ def test_a_relay_that_redirects_elsewhere_ends_the_bridge():
     bridge._sleep = sleep
     asyncio.run(bridge._bridge())
     assert len(calls) == 1
+
+
+def test_proxy_unavailable_ends_the_watch_audio_bridge_without_retrying():
+    bridge = _bridge()
+    calls = []
+
+    async def connect(url, credential):
+        calls.append(url)
+        raise api.core.ProxyUnavailableError("CONDUIT_PUSH_PROXY requires websockets 15")
+
+    async def sleep(delay):
+        raise AssertionError("retried after ProxyUnavailableError")
+
+    bridge.connect = connect
+    bridge._sleep = sleep
+    asyncio.run(bridge._bridge())
+    assert len(calls) == 1
+
+
+def test_watch_grok_and_local_live_report_proxy_unavailable(monkeypatch):
+    async def broken_xai(url, headers):
+        raise api.core.ProxyUnavailableError("CONDUIT_PUSH_PROXY requires websockets 15")
+
+    monkeypatch.setattr(api.grok_live, "_grok_live_socket_setup", lambda profile: ("tok", "api", "grok-voice"))
+    monkeypatch.setattr(api.grok_live, "grok_live_model_voice", lambda: ("grok-voice", "Ara"))
+    monkeypatch.setattr(api.grok_live, "_connect_xai", broken_xai)
+    session = api.watch_audio._GrokWatchSession(_bridge(), "s1", "default")
+    with pytest.raises(api.watch_audio.WatchAudioFailure) as exc:
+        asyncio.run(session.run())
+    assert exc.value.code == "refused" and "CONDUIT_PUSH_PROXY" in str(exc.value)
+
+    async def broken_speech(url, headers):
+        raise api.core.ProxyUnavailableError("CONDUIT_PUSH_PROXY requires websockets 15")
+
+    monkeypatch.setattr(api.speech_server, "_connect_speech_server", broken_speech)
+    local = api.watch_local_live._LocalLiveWatchSession(_bridge(), "s2", {"profile": "default"})
+    with pytest.raises(api.watch_audio.WatchAudioFailure) as local_exc:
+        asyncio.run(local._dial("wss://speech.example.test/realtime", ""))
+    assert local_exc.value.code == "refused" and "CONDUIT_PUSH_PROXY" in str(local_exc.value)

@@ -521,6 +521,8 @@ async def _local_live_front_stream(target: Tuple[str, str, str], messages: List[
                 logger.info("Local Live's fast model refused tools; answering without them")
                 status = ask({k: v for k, v in body.items() if k not in ("tools", "tool_choice")})
             put(("status", status) if status is not None else ("end", None))
+        except core.ProxyUnavailableError:
+            put(("error", "CONDUIT_PUSH_PROXY could not be applied on this Hermes host"))
         except Exception as exc:  # noqa: BLE001 — any failure ends the stream
             put(("error", type(exc).__name__))
 

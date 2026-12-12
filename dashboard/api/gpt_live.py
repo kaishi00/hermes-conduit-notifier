@@ -677,6 +677,9 @@ def _post_sdp(url: str, headers: Dict[str, str], body: Dict[str, Any]) -> tuple:
             if len(answer) > GPT_LIVE_MAX_ANSWER_BYTES:
                 raise failed("GPT-Live returned an invalid WebRTC answer. ")
             return response.status, answer.decode("utf-8", "replace"), response.headers.get("Location", "")
+    except core.ProxyUnavailableError as exc:
+        logger.warning("GPT-Live session request refused: %s", exc)
+        raise core.TokenError(503, "CONDUIT_PUSH_PROXY could not be applied on this Hermes host. " + GPT_LIVE_NO_FALLBACK) from None
     except urllib.error.HTTPError as exc:
         # The body can echo account details: only the status goes back to Conduit, and the
         # caller only looks for the GA refusal in it.
@@ -836,6 +839,9 @@ def _api_gpt_live_exchange(sdp: str, history: Optional[list], live: Dict[str, An
     except core.TokenError as exc:
         # Said for this path, whatever the shared transport's own wording. An answer
         # that failed after a 2xx keeps its daily slot, like an invalid one below.
+        if exc.status == 503 and "CONDUIT_PUSH_PROXY" in str(exc):
+            raise core.TokenError(503, "CONDUIT_PUSH_PROXY could not be applied on this Hermes host. "
+                                  + GPT_LIVE_NO_SUBSCRIPTION)
         raise (_GPTLiveAPIAnsweredError if isinstance(exc, _GPTLiveAnsweredError) else core.TokenError)(
             exc.status, "GPT-Live on the API key could not connect, or its answer was invalid. "
                         + GPT_LIVE_NO_SUBSCRIPTION)

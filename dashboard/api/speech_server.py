@@ -798,6 +798,9 @@ async def post_speech_server_test(response: Response, profile: Optional[str] = N
         return failed(str(exc))
     except grok_live.RealtimeUpstreamRefused as exc:
         return failed(_speech_server_refusal(exc.status)[1])
+    except core.ProxyUnavailableError as exc:
+        logger.warning("Speech server test refused: %s", exc)
+        return failed("CONDUIT_PUSH_PROXY could not be applied on this Hermes host")
     except Exception as exc:
         logger.warning("Speech server test could not connect: %s", type(exc).__name__)
         return failed(f"Could not reach the speech server from the Hermes host ({type(exc).__name__})")
@@ -963,6 +966,10 @@ async def _speech_server_relay(ws: WebSocket, refuse: Callable[[int, str], Any],
     except grok_live.RealtimeUpstreamRefused as exc:
         logger.warning("The speech server refused the relay: HTTP %s", exc.status)
         await refuse(*_speech_server_refusal(exc.status))
+        return
+    except core.ProxyUnavailableError as exc:
+        logger.warning("Speech server relay refused: %s", exc)
+        await refuse(SPEECH_SERVER_CLOSE_REFUSED, "CONDUIT_PUSH_PROXY could not be applied on this Hermes host")
         return
     except Exception as exc:
         logger.warning("Could not reach the speech server: %s", type(exc).__name__)

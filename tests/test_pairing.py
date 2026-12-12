@@ -423,3 +423,15 @@ def test_instance_name_does_not_cache_when_given_name_raises(tmp_path, monkeypat
     assert client.instance_name() == "Furina"
     assert client._instance_name_cache is not None
     client._instance_name_cache = None
+
+
+def test_claim_pairing_reports_proxy_unavailable_as_503(monkeypatch):
+    def fail_opener():
+        raise api.core.ProxyUnavailableError("CONDUIT_PUSH_PROXY could not be applied")
+
+    monkeypatch.setattr(api.watch_tools, "_https_relay_opener", fail_opener)
+    with pytest.raises(api.core.TokenError) as exc:
+        api.pairing._claim_pairing("https://relay.example.test", "123456", "studio")
+    assert exc.value.status == 503
+    assert "CONDUIT_PUSH_PROXY" in str(exc.value)
+

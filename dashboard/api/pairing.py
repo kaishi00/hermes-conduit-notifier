@@ -616,6 +616,8 @@ def _claim_pairing(relay_url: str, code: str, gateway_name: str) -> Dict[str, An
             raw = error.read(4 * 1024)
         except (OSError, http.client.HTTPException):
             raw, unreadable = b"", True
+    except core.ProxyUnavailableError:
+        raise core.TokenError(503, "CONDUIT_PUSH_PROXY could not be applied on this Hermes host")
     except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
         raise core.TokenError(502, f"Couldn't reach the push relay from this host ({type(error).__name__})")
     try:

@@ -789,3 +789,28 @@ def test_the_key_file_cant_be_one_of_hermes_or_conduits_own_secrets(hermes, tmp_
     pinned.write_text("pinned-key\n")
     _settings(hermes, url="ws://10.0.0.5:8765", api_key_file=str(pinned))
     assert api.speech_server.speech_server_target()[1] == "pinned-key"
+
+
+def test_speech_server_test_and_relay_report_proxy_unavailable(client, hermes, monkeypatch):
+    _settings(hermes, url="wss://speech.example.test/realtime")
+
+    async def broken_connect(url, headers):
+        raise api.core.ProxyUnavailableError("CONDUIT_PUSH_PROXY requires websockets 15")
+
+    monkeypatch.setattr(api.speech_server, "_connect_speech_server", broken_connect)
+    resp = client.post(f"{BASE}/speech-server/test")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["connected"] is False and "CONDUIT_PUSH_PROXY" in body["reason"]
+
+    closed = []
+
+    async def refuse(code, reason):
+        closed.append((code, reason))
+
+    asyncio.run(api.speech_server._speech_server_relay(
+        None, refuse, "wss://speech.example.test/realtime", "",
+    ))
+    assert len(closed) == 1
+    assert closed[0][0] == api.speech_server.SPEECH_SERVER_CLOSE_REFUSED
+    assert "CONDUIT_PUSH_PROXY" in closed[0][1]
