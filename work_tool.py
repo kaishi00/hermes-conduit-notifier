@@ -745,7 +745,7 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool]) -> None:
 
         # A workstream's own tool stays offered while the bot has work at
         # all, so turning workstreams off doesn't take it from a running one.
-        check = has_registry if name in WORKER_TOOLS else available
+        check = has_registry if name in WORKER_TOOLS else offered
         tool = {"name": name, "toolset": TOOLSET, "schema": schema, "handler": handler, "check_fn": check}
         try:
             try:
@@ -874,6 +874,18 @@ def has_registry() -> bool:
 def available() -> bool:
     """Shown to the model only for a bot whose workstreams are on."""
     return policy() != "off"
+
+
+def offered() -> bool:
+    """The coordinator's tools are offered while workstreams are on and a
+    Conduit uses this profile: Bot Chats live in Conduit, and on a host no
+    Conduit uses, a dozen schemas would ride every request for nothing
+    (notifier#1476). A bot with work already under way keeps them."""
+    if not available():
+        return False
+    from . import conduit_here
+
+    return conduit_here.available() or has_registry()
 
 
 def is_bot_chat(session_id: Any, home: Optional[Path] = None) -> bool:

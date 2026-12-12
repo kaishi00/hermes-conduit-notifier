@@ -2170,7 +2170,9 @@ and every bot's own setting too:
   Conduit shows as the Tasks line in the workstream's own chat. The
   workstream also marks a result you should look at first (a draft, a diff) as ready. `work_progress` stays offered while
   the bot has a registry, so turning workstreams off doesn't take it from one
-  that's running; anywhere but a workstream it answers that it's only for one.
+  that's running; anywhere but a workstream it answers that it's only for one. The Bot Chat's own work tools
+  are offered while workstreams are on and a Conduit uses the profile (or work is already under way), so a
+  host no Conduit uses doesn't carry their schemas on every request.
   A workstream doesn't save to the bot's `memory`: what's worth keeping goes
   in its report, and the coordinator decides what to remember.
 - The bot's screen (Hermes' Bot Screen, on a Linux host): one of the bot's
@@ -2500,7 +2502,9 @@ never announced.
 The bot reacts back with the `conduit_react` tool (an emoji, `messages_back`
 for an earlier message, an empty string to take it back), which Conduit shows
 on the message. Group rooms have neither: a reaction in a room isn't the
-owner's alone.
+owner's alone. Like `conduit_chat_done` and the `conduit_page_*` tools, it is
+offered only once a Conduit uses the profile: paired with the relay, or a
+Conduit for desktop that has exchanged with it.
 
 ## Done chats (plugin 0.183+)
 
@@ -3129,7 +3133,7 @@ bring this up Friday" or "Pulse, remind me tomorrow to call Sam", and Hermes
 adds it with the `conduit_pulse_add` tool (`what`, in your words, and `when`:
 `YYYY-MM-DD` for that morning, `YYYY-MM-DDTHH:MM` for a time, in Pulse's time
 zone; none for tomorrow morning). Conduit's + on the Pulse screen does the
-same.
+same. The tool is offered only while Pulse is on.
 
 A typed "@pulse" never depends on the model alone (plugin 0.245.0+,
 hermes-conduit issue 4193). The plugin reads the tag itself and tells that

@@ -171,6 +171,13 @@ def note(session_id: str, *, opener: Callable[..., Any] = hermes_store.open_stor
 # -- the bot's reactions -------------------------------------------------------------------------------------------
 
 
+
+def available() -> bool:
+    """Shown to the model only while a Conduit uses this profile (conduit_here, notifier#1476)."""
+    from . import conduit_here
+
+    return conduit_here.available()
+
 def register(ctx: Any, *, is_child: Callable[[Any], bool]) -> None:
     """Registers the tool, if this Hermes supports plugin tools."""
     if not hasattr(ctx, "register_tool"):
@@ -179,7 +186,7 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool]) -> None:
     def handler(args: Any, session_id: Any = None, **_: Any) -> str:
         return handle(args, session_id=session_id, is_child=is_child)
 
-    tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler}
+    tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler, "check_fn": available}
     try:
         try:
             ctx.register_tool(**tool, description=SCHEMA["description"], emoji="❤️")
