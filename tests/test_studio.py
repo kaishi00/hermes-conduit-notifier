@@ -461,6 +461,10 @@ def test_publish_sends_a_copy_of_the_file(store, home, tmp_path):
     assert not list((store.root / "blobs").iterdir())
     result, _ = run_tool(store, home, {"action": "publish", "path": str(tmp_path / "missing.mp4"), "title": "X"})
     assert json.loads(result)["error"] == "no_file"
+    # What the user approved in the chat goes along, for them to confirm in Studio.
+    run_tool(store, home, {"action": "publish", "path": str(clip), "title": "Shot 4", "approved_in_chat": True},
+             answer=answer)
+    assert got["request"]["args"] == {"title": "Shot 4", "approved_in_chat": True}
 
 
 def test_fetch_moves_the_uploaded_file_where_asked(store, home, tmp_path):

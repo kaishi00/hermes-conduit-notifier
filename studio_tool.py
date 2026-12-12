@@ -118,8 +118,12 @@ SCHEMA: dict[str, Any] = {
         "The user stays in Studio and doesn't read your chat while working there: reply (id, text) asks or answers "
         "on a note's thread without closing it, and reply with no id starts a thread about the whole film; their "
         "answer comes back on the same thread, which notes includes. "
-        "publish puts a finished file from this host (an image, clip or audio) on the shelf; a new version in "
-        "the same slot never replaces one the user approved. find and fetch get shelf files (yours or other "
+        "publish puts a file from this host (an image, clip or audio) on the shelf, where the user reviews it in "
+        "Studio: publish everything you make for the production as soon as it exists, before asking about it, "
+        "and set approved_in_chat only when the user told you in this chat that they approve that exact file "
+        "(Studio shows it as approved in chat until they confirm it there). A new version in the same slot never "
+        "replaces one the user approved, and notes lists what the user approved or turned down since you last "
+        "looked (shelf_decisions); a version they turn down also comes back as a note. find and fetch get shelf files (yours or other "
         "agents') onto this host. plan reads the Cut's plan, and changes it: edit changes one or a few scenes "
         "by id (only the fields given; after places it; a new id adds a scene), remove takes scenes out, scenes "
         "replaces the whole plan. Each scene is a shelf clip (asset: its slot) with in_s and out_s, where it "
@@ -179,6 +183,9 @@ SCHEMA: dict[str, Any] = {
                      "description": "publish: what it is for, e.g. 'Closing card background'; versions share a "
                                     "slot. fetch: the slot or title from find."},
             "note": {"type": "string", "description": "publish: a line for the user and the other agents."},
+            "approved_in_chat": {"type": "boolean",
+                                 "description": "publish: true only when the user told you in this chat that they "
+                                                "approve this exact file."},
             "query": {"type": "string",
                       "description": "find: words in a title, slot, note or maker. sources: words in a name or file."},
             "kind": {"type": "string", "enum": ["video", "audio"], "description": "sources: only video, or audio."},
@@ -310,7 +317,7 @@ _ARG_KEYS = {
     "ack": ("id", "summary", "done"),
     "reply": ("id", "text"),
     "status": ("text", "steps"),
-    "publish": ("title", "slot", "note"),
+    "publish": ("title", "slot", "note", "approved_in_chat"),
     "find": ("query",),
     "fetch": ("slot", "version"),
     "plan": ("scenes", "edit", "remove", "rate", "music", "musicIn", "musicGain", "musicFadeIn", "musicFadeOut",
