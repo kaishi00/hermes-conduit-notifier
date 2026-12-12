@@ -398,7 +398,7 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
         shapes = card_schema.field_shapes(args["card_fields"], {"template": card_templates.TEMPLATE_INPUT}, notes)
         if not any(args.get(key) not in (None, "", []) for key in ("cards", "markdown", "from_work")):
             if args.get("save_templates") not in (None, []):
-                notes.append("save_templates: nothing saved, since nothing was shown; send it with the cards")
+                notes.insert(0, "save_templates: nothing saved, since nothing was shown; send it with the cards")
             return {"ok": bool(shapes), "card_fields": shapes,
                     "note": ("Nothing was shown. Fill the cards with these fields, then call conduit_show again."
                              if shapes else "None of those is a card field."),

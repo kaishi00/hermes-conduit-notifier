@@ -257,8 +257,9 @@ def test_card_fields_beside_a_board_answer_the_shapes_and_name_what_was_left_out
     shapes_only = json.loads(tool.handle({"title": "x", "card_fields": ["places"],
                                           "save_templates": [{"name": "t", "card": CLEAN_MAP}]}))
     assert "nothing saved" in shapes_only["problems"][0] and "saved" not in shapes_only
-    many = json.loads(tool.handle({"title": "x", "card_fields": [f"no{n}" for n in range(30)]}))
-    assert len(many["problems"]) == 20
+    many = json.loads(tool.handle({"title": "x", "card_fields": [f"no{n}" for n in range(30)],
+                                   "save_templates": [{"name": "t", "card": CLEAN_MAP}]}))
+    assert len(many["problems"]) == 20 and "nothing saved" in many["problems"][0], "the cap never drops it"
 
 
 def test_cards_go_to_the_call_screen_and_come_back_normalized(tool_home):
