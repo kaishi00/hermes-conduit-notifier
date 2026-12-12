@@ -13,11 +13,19 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.256.0 (2026-12-11)
+## 0.257.0 (2026-12-12)
 
 ### New and improved
 
 - Inbox feeds: give your own scripts and services (a backup job, Home Assistant, a server check) a feed each in Conduit's Inbox and they post reports to it over HTTP, with a title, a Markdown body, a severity and links. Each feed has its own unread count and push setting, a report stays unread until you open it, and Hermes can read them with the new conduit_feeds tool. Feeds need nothing from Hermes' own config and never restart it.
+
+## 0.256.0 (2026-12-11)
+
+### New and improved
+
+- A bot working in Conduit Studio can trim in seconds or in a clip's own frames, change one scene without sending the whole plan, and set the Cut's frame rate to the footage's, so 24 fps clips are cut on their exact frames.
+- A bot can look at the Cut in Studio: frames at any moment, at full size, or a contact sheet of a stretch, each saying which scene it is.
+- A bot can narrow Studio's sources list and mark files that are copies of the same clip, so each clip is listed once.
 
 ## 0.255.4 (2026-12-11)
 

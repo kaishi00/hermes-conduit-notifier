@@ -229,6 +229,51 @@ def test_bad_arguments_never_reach_the_computer(store, home):
     assert not (store.root / "requests").exists() or not list((store.root / "requests").iterdir())
 
 
+def test_plan_edits_frames_and_source_copies_go_to_the_computer(store, home):
+    store.note_computer(PC, "Asuka", "windows")
+    seen = []
+
+    def answer(request):
+        seen.append((request["tool"], request["args"]))
+        return {"ok": True, "production": "P", "data": {},
+                "images": [{"caption": "Working Cut at 1.00 s: c12 v2", "b64": "aGk=", "mime": "image/jpeg"}]}
+
+    for args in ({"action": "plan", "rate": 24, "edit": [{"id": "c12", "in_s": 1.25, "out": {"value": 61, "rate": 24},
+                                                           "after": "c11"}], "remove": ["c13"]},
+                 {"action": "plan", "scenes": [{"id": "a", "asset": "Shot", "in_s": 0.5, "xfade_s": 0.25}]},
+                 {"action": "frames", "at_s": [1, 2.5], "cut": "approved", "full": False},
+                 {"action": "frames", "from_s": 0, "to_s": 10, "count": 24},
+                 {"action": "sources", "query": "clip7", "kind": "video",
+                  "copies": [{"file": "clip7.mp4", "of": "clip7_1_prob4.mp4"}, {"file": "clip8.mp4", "of": None}]}):
+        result = run_tool(store, home, args, answer=answer)[0]
+        assert result["content"][0]["type"] == "text", args
+    assert [tool_name for tool_name, _ in seen] == ["plan", "plan", "frames", "frames", "sources"]
+    assert seen[0][1] == {"rate": 24, "edit": [{"id": "c12", "in_s": 1.25, "out": {"value": 61, "rate": 24},
+                                                "after": "c11"}], "remove": ["c13"]}
+    assert seen[2][1] == {"at_s": [1, 2.5], "cut": "approved", "full": False}
+    assert seen[4][1]["copies"][1] == {"file": "clip8.mp4", "of": None}
+    # the frames come back as pictures, their captions as data
+    shaped = run_tool(store, home, {"action": "frames", "at_s": 1}, answer=answer)[0]
+    assert "data_notice" in json.loads(shaped["text_summary"])
+    assert any(part.get("type") == "image_url" for part in shaped["content"])
+    seen.clear()
+    for args in ({"action": "plan", "rate": 31}, {"action": "plan", "rate": "24"},
+                 {"action": "plan", "scenes": [], "edit": []}, {"action": "plan", "remove": "c1"},
+                 {"action": "plan", "edit": [{"in_s": 1}]}, {"action": "plan", "edit": [{"id": "a", "in_s": -1}]},
+                 {"action": "plan", "edit": [{"id": "a", "out": {"value": 3}}]},
+                 {"action": "plan", "edit": [{"id": "a", "after": 3}]},
+                 {"action": "frames", "at_s": list(range(tool.MAX_LOOKS + 1))}, {"action": "frames", "at_s": -1},
+                 {"action": "frames", "at_s": None},
+                 {"action": "plan", "edit": [{"id": "c1", "after": "  "}]}, {"action": "plan", "remove": [" "]},
+                 {"action": "plan", "edit": [{"id": "x" * (tool.MAX_TEXT_CHARS + 1)}]},
+                 {"action": "frames", "count": tool.MAX_SHEET + 1}, {"action": "frames", "from_s": "start"},
+                 {"action": "frames", "full": "yes"},
+                 {"action": "sources", "kind": "pictures"}, {"action": "sources", "copies": [{"file": "a.mp4"}]},
+                 {"action": "sources", "copies": []}):
+        assert json.loads(run_tool(store, home, args, answer=answer)[0])["ok"] is False, args
+    assert seen == []
+
+
 def test_sources_and_transcripts_go_to_the_computer(store, home):
     store.note_computer(PC, "Asuka", "windows")
     seen = []
