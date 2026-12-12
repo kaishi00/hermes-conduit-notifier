@@ -161,3 +161,22 @@ def test_a_bad_note_fails_the_check(git_repo, capsys):
     note(git_repo, "bad.md", "Just prose.\n")
     assert release_notes.main(["--root", str(git_repo), "check", "--base", "HEAD"]) == 1
     assert "changes/bad.md" in capsys.readouterr().err
+
+
+def test_the_check_reports_a_version_edit_and_a_bad_note_together(git_repo, capsys):
+    (git_repo / "plugin.yaml").write_text((git_repo / "plugin.yaml").read_text().replace("1.4.2", "1.4.3"))
+    note(git_repo, "bad.md", "Just prose.\n")
+    assert release_notes.main(["--root", str(git_repo), "check", "--base", "HEAD"]) == 1
+    err = capsys.readouterr().err
+    assert "plugin.yaml's version changed" in err and "changes/bad.md" in err
+
+
+def test_a_note_that_isnt_utf8_is_named(git_repo, capsys):
+    (git_repo / "changes" / "latin.md").write_bytes("### Fixes\n\n- Caf\xe9.\n".encode("latin-1"))
+    assert release_notes.main(["--root", str(git_repo), "check", "--base", "HEAD"]) == 1
+    assert "changes/latin.md can't be read" in capsys.readouterr().err
+
+
+def test_annotation_text_is_escaped(capsys):
+    release_notes._errors(["50%0A done"])
+    assert capsys.readouterr().err == "::error::50%250A done\n"
