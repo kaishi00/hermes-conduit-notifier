@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.260.1 (2026-12-12)
+
+### New and improved
+
+- Hermes can now read detailed Health measurements for a specific time window and continue past the first 500 readings when needed.
+
 ## 0.260.0 (2026-12-12)
 
 ### New and improved

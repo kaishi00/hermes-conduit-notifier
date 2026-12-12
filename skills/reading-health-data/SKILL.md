@@ -71,6 +71,20 @@ the phone, so they match the Health app, iPhone and Watch already merged.
 - Raw readings (`samples`) exist only for categories with detailed readings
   turned on.
 
+## Detailed readings
+
+For a narrow `samples` query, use one metric and give `sample_start` and
+`sample_end` together as ISO 8601 timestamps with whole seconds and `Z` or an
+explicit offset (for example `2026-10-12T15:00:00-05:00`). The bounds include
+readings that start at the lower bound and exclude those at the upper bound,
+checked in UTC within the usual local `from` and `to` dates.
+
+Each call returns up to 500 readings. If the task needs another page, repeat
+the identical query with `sample_offset` set to `next_sample_offset`, keeping
+the same device, metric, dates and time window. Use explicit dates for paging.
+Offsets are reliable while the shared readings are unchanged. If a sync
+changes them or you're unsure, restart at offset 0. Read only the pages needed.
+
 ## Sleep
 
 Each night is keyed by `night_ending`, the morning it ended. Minutes per

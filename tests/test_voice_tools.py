@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import test_health
-from test_health import BASE, DEVICE, ROOT, Phone, _batch, api, health
+from test_health import BASE, DEVICE, ROOT, Phone, _batch, _sample, api, health
 
 VECTOR = json.loads((ROOT / "tests" / "health_vector.json").read_text())["voice"]
 
@@ -97,8 +97,10 @@ def test_the_list_offers_health_only_once_data_arrived(client):
     assert tools[0]["description"].startswith(test_health.tool.SCHEMA["description"][:80])
     assert "voice call" in tools[0]["description"]
     assert tools[0]["parameters"]["required"] == ["action"]
-    assert "device" not in tools[0]["parameters"]["properties"], "a voice read always covers the asking phone"
-    assert "action" in tools[0]["parameters"]["properties"]
+    properties = tools[0]["parameters"]["properties"]
+    assert "device" not in properties, "a voice read always covers the asking phone"
+    for name in ("action", "sample_start", "sample_end", "sample_offset"):
+        assert properties[name] == test_health.tool.SCHEMA["parameters"]["properties"][name]
 
 
 def test_the_list_offers_health_only_when_the_calling_device_shared_it(client):
@@ -122,6 +124,27 @@ def test_a_voice_read_comes_back_sealed_for_the_asking_phone(client):
     assert answer["days"] == [{"date": "2026-10-11", "steps": 1200.0}, {"date": "2026-10-12", "steps": 800.0}]
     overview = _call(client, phone, {"action": "overview"})
     assert [device["id"] for device in overview["devices"]] == [DEVICE]
+
+
+def test_voice_sample_windows_keep_the_existing_device_and_reader_scope(client):
+    phone = VoicePhone()
+    other_phone = VoicePhone(device_id="other-phone")
+    readings = [_sample("first", "2026-10-12T03:00:00+02:00", 60),
+                _sample("second", "2026-10-12T03:00:00+02:00", 65),
+                _sample("outside-window", "2026-10-12T03:00:01+02:00", 70)]
+    _share(client, phone, _batch(detailed=["heart"], events=readings, voice_readers=["gemini-live"]))
+    _share(client, other_phone, _batch(detailed=["heart"], events=[{**row, "value": 100} for row in readings]))
+    query = {"action": "samples", "metrics": ["heart_rate"], "from": "2026-10-12", "to": "2026-10-12",
+             "sample_start": "2026-10-12T01:00:00Z", "sample_end": "2026-10-12T01:00:01Z", "sample_offset": 1,
+             "device": other_phone.device_id}
+    answer = _call(client, phone, query)
+    assert [row["value"] for row in answer["samples"]] == [65]
+    assert "id" not in answer["samples"][0]
+    payload = {"tool": "conduit_health", "args": query}
+    allowed = client.post(f"{BASE}/voice-tools/read", json={**payload, "reader": "gemini-live"})
+    assert allowed.json()["result"]["samples"] == answer["samples"]
+    denied = client.post(f"{BASE}/voice-tools/read", json={**payload, "reader": "grok-live"})
+    assert denied.status_code == 404
 
 
 def test_another_device_never_reads_this_ones_data(client):
