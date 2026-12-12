@@ -43,6 +43,7 @@ MOVE_WAIT_S = 600.0
 ACTIONS = ("join", "notes", "ack", "status", "publish", "find", "fetch", "plan", "frames", "rhythm", "sources",
            "transcript", "board")
 MAX_BEATS = 200
+MAX_STEPS = 12
 MAX_BEAT_REFS = 12
 MAX_SEGMENTS = 20000
 # A whole transcript's words: small enough that reading it back fits in one answer from the computer.
@@ -109,7 +110,9 @@ SCHEMA: dict[str, Any] = {
         "told Studio changes are waiting. join first: it returns the brief (the production, how the user sees "
         "your work, the rules); start=true with title starts a production when the user asks for one and none "
         "is open. notes gives their open changes for you, oldest first, with pictures of the frames they mean "
-        "and what they pinned (never undo a pinned thing); changes that share a batch were decided together, so "
+        "and what they pinned (never undo a pinned thing) or marked (marked_px: the point, circle, drawing or region "
+        "they drew, also drawn in gold on the picture; join: the cut from one scene into the next; whole_film: "
+        "about the whole film); changes that share a batch were decided together, so "
         "work out how they affect each other first. Close each with ack and one line on what you changed. "
         "publish puts a finished file from this host (an image, clip or audio) on the shelf; a new version in "
         "the same slot never replaces one the user approved. find and fetch get shelf files (yours or other "
@@ -138,7 +141,10 @@ SCHEMA: dict[str, Any] = {
         "export) so the list shows the one kept. transcript reads a source's transcript, or with segments "
         "writes one from your own transcription, so the user can read along and point at lines. board reads the "
         "Board, or with beats lays it out (useful when the user wants to plan first, never required). status tells "
-        "the user in one line what you are doing."
+        "the user in one line what you are doing; for work with several steps, steps is your plan for it in "
+        "order, each done, now (the one you're on, with progress 0 to 1 when you know it) or next: send it again "
+        "as you move, and they watch it live in the Room and on the Stage. Leave steps out to change only the "
+        "line; an empty list clears them."
     ),
     "parameters": {
         "type": "object",
@@ -155,6 +161,13 @@ SCHEMA: dict[str, Any] = {
                      "description": "ack: false says you are still on it, or reopens a note the frames show "
                                     "isn't fixed."},
             "text": {"type": "string", "description": "status: one line."},
+            "steps": {"type": "array", "maxItems": MAX_STEPS,
+                      "description": "status: your plan for this work in order.",
+                      "items": {"type": "object",
+                                "properties": {"text": {"type": "string"},
+                                               "state": {"type": "string", "enum": ["done", "now", "next"]},
+                                               "progress": {"type": "number", "minimum": 0, "maximum": 1}},
+                                "required": ["text", "state"]}},
             "path": {"type": "string", "description": "publish: the file on this host, an absolute path."},
             "slot": {"type": "string",
                      "description": "publish: what it is for, e.g. 'Closing card background'; versions share a "
@@ -286,7 +299,7 @@ _ARG_KEYS = {
     "join": ("production", "start", "title"),
     "notes": (),
     "ack": ("id", "summary", "done"),
-    "status": ("text",),
+    "status": ("text", "steps"),
     "publish": ("title", "slot", "note"),
     "find": ("query",),
     "fetch": ("slot", "version"),
@@ -568,6 +581,15 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
         return "ack needs id (from notes) and summary."
     if action == "status" and not text("text"):
         return "status needs text."
+    if action == "status" and "steps" in args:
+        steps = args["steps"]
+        if not isinstance(steps, list) or len(steps) > MAX_STEPS or not all(
+                isinstance(item, dict) and _short(item.get("text")) and item["text"].strip()
+                and item.get("state") in ("done", "now", "next")
+                and (item.get("progress") is None or (_seconds(item["progress"]) and item["progress"] <= 1))
+                for item in steps):
+            return (f"steps is a list of at most {MAX_STEPS}, each with text and state (done, now or next), and "
+                    "progress 0 to 1 on the step you're on.")
     if action == "publish" and not (text("path") and text("title")):
         return "publish needs path (the file on this host) and title."
     if action == "fetch" and not text("slot"):

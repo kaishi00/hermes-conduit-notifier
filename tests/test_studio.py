@@ -366,6 +366,29 @@ def test_rhythm_goes_to_the_computer(store, home):
         assert json.loads(result)["ok"] is False and not desktop.seen, args
 
 
+def test_status_steps_go_to_the_computer(store, home):
+    """The agent's plan for the work goes with its status line; a malformed one is refused first."""
+    store.note_computer(PC, "Asuka", "windows")
+    seen = []
+
+    def answer(request):
+        seen.append((request["tool"], request["args"]))
+        return {"ok": True, "production": "P", "data": {"ok": True}}
+
+    steps = [{"text": "Read the notes", "state": "done"}, {"text": "Cut the chorus", "state": "now", "progress": 0.4},
+             {"text": "Render", "state": "next"}]
+    for args in ({"action": "status", "text": "Cutting"}, {"action": "status", "text": "Cutting", "steps": steps},
+                 {"action": "status", "text": "Idle", "steps": []}):
+        assert json.loads(run_tool(store, home, args, answer=answer)[0])["ok"] is True, args
+    assert seen == [("status", {"text": "Cutting"}), ("status", {"text": "Cutting", "steps": steps}),
+                    ("status", {"text": "Idle", "steps": []})]
+    for bad in ("plan", [{"text": "x", "state": "later"}], [{"text": " ", "state": "now"}],
+                [{"text": "x", "state": "now", "progress": 1.5}], [{"text": "x", "state": "now", "progress": True}],
+                [{"text": "x", "state": "next"}] * (tool.MAX_STEPS + 1)):
+        result, desktop = run_tool(store, home, {"action": "status", "text": "Cutting", "steps": bad}, answer=answer)
+        assert json.loads(result)["ok"] is False and not desktop.seen, bad
+
+
 def test_sources_and_transcripts_go_to_the_computer(store, home):
     store.note_computer(PC, "Asuka", "windows")
     seen = []
