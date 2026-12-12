@@ -58,7 +58,7 @@ jobs:
               echo "- released plugin \`$version\`" >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
-            sleep $((attempt * 5))
+            if [ "$attempt" -lt 5 ]; then sleep $((attempt * 5)); fi
           done
           echo "::error::Couldn't push the release to main after 5 tries; run this workflow again."
           exit 1

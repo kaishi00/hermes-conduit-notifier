@@ -96,6 +96,7 @@ def test_the_real_changelog_stays_readable_after_a_release(tmp_path):
     ("### Fixes\n\nSome prose.\n", "unexpected line"),
     ("### Fixes\n\n### New and improved\n\n- One.\n", "Fixes is empty"),
     ("## 1.0.0 (2026-01-01)\n\n### Fixes\n\n- Heading too.\n", "unexpected line"),
+    ("### Fixes\n\n- A change\n  - with a sub-point.\n", "sub-point"),
 ])
 def test_a_note_conduit_cant_read_is_refused(repo, text, problem):
     note(repo, "bad.md", text)
@@ -124,6 +125,14 @@ def test_a_pr_with_a_note_passes_the_check(git_repo, capsys):
     assert "1 change note" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("stray", ["note.txt", "sub/note.md"])
+def test_a_note_that_would_never_ship_fails_the_check(git_repo, capsys, stray):
+    (git_repo / "changes" / stray).parent.mkdir(exist_ok=True)
+    (git_repo / "changes" / stray).write_text("### Fixes\n\n- Lost.\n")
+    assert release_notes.main(["--root", str(git_repo), "check", "--base", "HEAD"]) == 1
+    assert "would never ship" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("edit, says", [
     (lambda r: (r / "plugin.yaml").write_text((r / "plugin.yaml").read_text().replace("1.4.2", "1.4.3")),
      "plugin.yaml's version changed"),
@@ -133,12 +142,14 @@ def test_a_pr_with_a_note_passes_the_check(git_repo, capsys):
     (lambda r: (r / "CHANGELOG.md").write_text(
         CHANGELOG.replace("## 1.4.2", "## 1.4.3 (2026-12-12)\n\n### Fixes\n\n- Mine.\n\n## 1.4.2")),
      "CHANGELOG.md has a new entry"),
+    (lambda r: (r / "CHANGELOG.md").write_text(CHANGELOG.split("## 1.4.2")[0]),
+     "CHANGELOG.md lost an entry"),
 ])
 def test_a_pr_that_bumps_the_version_fails_the_check(git_repo, capsys, edit, says):
     edit(git_repo)
     assert release_notes.main(["--root", str(git_repo), "check", "--base", "HEAD"]) == 1
-    out = capsys.readouterr().out
-    assert says in out and "add a note in changes/" in out
+    err = capsys.readouterr().err
+    assert says in err and "add a note in changes/" in err
 
 
 def test_fixing_an_old_changelog_line_is_not_a_version_edit(git_repo):
@@ -149,4 +160,23 @@ def test_fixing_an_old_changelog_line_is_not_a_version_edit(git_repo):
 def test_a_bad_note_fails_the_check(git_repo, capsys):
     note(git_repo, "bad.md", "Just prose.\n")
     assert release_notes.main(["--root", str(git_repo), "check", "--base", "HEAD"]) == 1
-    assert "changes/bad.md" in capsys.readouterr().out
+    assert "changes/bad.md" in capsys.readouterr().err
+
+
+def test_the_check_reports_a_version_edit_and_a_bad_note_together(git_repo, capsys):
+    (git_repo / "plugin.yaml").write_text((git_repo / "plugin.yaml").read_text().replace("1.4.2", "1.4.3"))
+    note(git_repo, "bad.md", "Just prose.\n")
+    assert release_notes.main(["--root", str(git_repo), "check", "--base", "HEAD"]) == 1
+    err = capsys.readouterr().err
+    assert "plugin.yaml's version changed" in err and "changes/bad.md" in err
+
+
+def test_a_note_that_isnt_utf8_is_named(git_repo, capsys):
+    (git_repo / "changes" / "latin.md").write_bytes("### Fixes\n\n- Caf\xe9.\n".encode("latin-1"))
+    assert release_notes.main(["--root", str(git_repo), "check", "--base", "HEAD"]) == 1
+    assert "changes/latin.md can't be read" in capsys.readouterr().err
+
+
+def test_annotation_text_is_escaped(capsys):
+    release_notes._errors(["50%0A done"])
+    assert capsys.readouterr().err == "::error::50%250A done\n"

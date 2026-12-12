@@ -419,6 +419,9 @@ def _handle(args: dict[str, Any], session_id: Any, profile: str, store: StudioSt
             return source
         upload, upload_name = source
     sent = {key: args[key] for key in _ARG_KEYS[action] if key in args}
+    if action == "suggest" and isinstance(sent.get("plan"), dict):
+        # only the fields a plan takes go along, as the plan action sends only its own
+        sent["plan"] = {key: value for key, value in sent["plan"].items() if key in _ARG_KEYS["plan"]}
     request_id = store.new_id()
     try:
         request = store.add_request(computer, profile, session_titles.bot_name(), session,

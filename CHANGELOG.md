@@ -15,6 +15,18 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.264.0 (2026-12-12)
+
+### New and improved
+
+- In Conduit Studio, a bot can suggest a change right on the picture, in blue, pointing at what it means; you try it in the working cut, compare before and after, then keep it or dismiss it, without leaving Studio.
+
+## 0.263.0 (2026-12-12)
+
+### New and improved
+
+- In Conduit Studio, a bot puts every image, clip and sound it makes on the shelf as soon as it exists, so you review, compare and approve them in Studio; one you approved in its chat shows there as approved in chat until you confirm it, and the bot hears what you approved or turned down.
+
 ## 0.262.0 (2026-12-12)
 
 ### New and improved

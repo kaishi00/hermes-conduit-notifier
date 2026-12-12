@@ -892,6 +892,9 @@ def test_suggest_reaches_the_computer_with_where_it_points_and_its_plan(store, h
         result, _ = run_tool(store, home, {"action": "suggest", **bad}, answer=answer)
         assert json.loads(result)["error"] == "bad_args", bad
     assert len(seen) == 1
+    # a key a plan doesn't take stays behind
+    run_tool(store, home, {"action": "suggest", "text": "x", "plan": {"remove": ["s2"], "junk": [0] * 50}}, answer=answer)
+    assert seen[-1] == ("suggest", {"text": "x", "plan": {"remove": ["s2"]}})
 
 
 def test_need_asks_the_computer_for_an_asset_with_its_prompt(store, home):
