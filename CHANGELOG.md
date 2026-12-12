@@ -13,6 +13,12 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.264.0 (2026-12-12)
+
+### New and improved
+
+- In Conduit Studio, a bot can suggest a change right on the picture, in blue, pointing at what it means; you try it in the working cut, compare before and after, then keep it or dismiss it, without leaving Studio.
+
 ## 0.263.0 (2026-12-12)
 
 ### New and improved

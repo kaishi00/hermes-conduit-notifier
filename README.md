@@ -4657,7 +4657,7 @@ typed or seen); requests and answers are deleted once the tool reads them.
 too, and its answer `stopped`. Capabilities `pc-control` and, from 0.205,
 `pc-asks`.
 
-## Conduit Studio: video productions on the user's computer (plugin 0.252+; sources, transcripts and the Board 0.254+; frames, plan edits and rates 0.256+; operations, sounds and plan versions 0.257+; rhythm 0.259+; reply 0.262+; shelf review 0.263+)
+## Conduit Studio: video productions on the user's computer (plugin 0.252+; sources, transcripts and the Board 0.254+; frames, plan edits and rates 0.256+; operations, sounds and plan versions 0.257+; rhythm 0.259+; reply 0.262+; shelf review 0.263+; suggest 0.264+)
 
 Conduit Studio runs in Conduit for desktop: the user watches agents' scenes
 on its Stage and the assembled film in its Cut, and sends changes pinned to
@@ -4669,7 +4669,12 @@ they mean and what they pinned), `ack` (close one with a line on what
 changed; the answer shows the frames after the change), `reply` (0.262+:
 say something to the user in Studio, on a note's thread with `id` without
 closing it, or with no `id` a thread of its own about the whole film; the
-user's answers come back on the same thread in `notes`), `status`, `publish`
+user's answers come back on the same thread in `notes`), `suggest` (0.264+:
+a suggestion shown on the picture in blue, at `at_s` of the Working Cut, or
+`at_s` to `to_s`, with a `point` or `box` on that frame as fractions, and a
+`plan` change Studio checks at once; the user tries it in the Working Cut,
+keeps it or dismisses it, and `notes` carries `suggestion_decisions`),
+`status`, `publish`
 (a file on this host onto the production's shelf, as soon as it exists, for
 the user to review in Studio; 0.263+: `approved_in_chat` when the user
 approved that exact file in the chat, which Studio shows until they confirm
