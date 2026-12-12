@@ -957,8 +957,9 @@ class HealthStore:
         return answer
 
     def events(self, db: sqlite3.Connection, device: str, kind: str, metric: str | None, start: str, end: str,
-               limit: int, activity: str | None = None) -> tuple[list[dict], bool]:
-        query = ("SELECT id, metric, start_local, end_local, value, unit, data, source FROM events"
+               limit: int, activity: str | None = None, *, sample_window: tuple[int, int] | None = None,
+               sample_offset: int = 0) -> tuple[list[dict], bool]:
+        query = ("SELECT metric, start_local, end_local, value, unit, data, source FROM events"
                  " WHERE device=? AND kind=? AND substr(start_local,1,10) BETWEEN ? AND ?")
         args: list[Any] = [device, kind, start, end]
         if metric:
@@ -968,10 +969,20 @@ class HealthStore:
             # Filtered before the limit, so a busy range still finds them.
             query += " AND lower(json_extract(data, '$.activity'))=?"
             args.append(activity.lower())
-        query += " ORDER BY start_utc LIMIT ?"
-        args.append(limit + 1)
+        if kind == "sample":
+            if sample_window is not None:
+                query += " AND start_utc>=? AND start_utc<?"
+                args.extend(sample_window)
+            # SQLite offsets are signed 64-bit. Larger offsets are past any result set.
+            if sample_offset >= 2**63:
+                return [], False
+            query += " ORDER BY start_utc, id LIMIT ? OFFSET ?"
+            args.extend((limit + 1, sample_offset))
+        else:
+            query += " ORDER BY start_utc LIMIT ?"
+            args.append(limit + 1)
         found = []
-        for event_id, event_metric, start_local, end_local, value, unit, data, source in db.execute(query, args):
+        for event_metric, start_local, end_local, value, unit, data, source in db.execute(query, args):
             entry: dict[str, Any] = {"start": start_local, "end": end_local}
             if kind == "sample":
                 entry["metric"] = event_metric

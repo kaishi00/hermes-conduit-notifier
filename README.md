@@ -4211,6 +4211,13 @@ the rest of Apple Health's types), with how far back to start.
   has synced data, and subagents can't use it. What it returns goes to your
   agent's model like any tool result, which Conduit tells the user before
   they turn sharing on.
+- **Detailed readings.** For `samples`, request one metric and optionally
+  narrow the local dates to a time window with `sample_start` and
+  `sample_end`. Use whole seconds and a UTC offset or `Z`. A reading's
+  start must fall at or after the first time and before the second.
+  Each call returns up to 500 readings. If you need more, repeat the same
+  query with `next_sample_offset` as `sample_offset`. Start over if a sync
+  changes the readings between calls.
 - **Other profiles on this host** (plugin 0.194+, capability
   `phone-health-profiles`). With "Share with this host's other profiles"
   on in Conduit's Settings > Health (a batch's `other_profiles: true`, kept
