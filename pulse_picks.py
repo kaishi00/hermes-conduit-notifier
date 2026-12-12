@@ -587,7 +587,8 @@ def resolve(pulse_store: Any, pick: Mapping[str, Any], subject: str, now: float,
     has a card open from the last HOLD_S is held for that card (DROP, HOLD):
     only an update by the card's id changes it. One about a subject whose
     open card is older updates that card (UPDATE, card, OPEN_SUBJECT), so a
-    subject has one open card whatever its kind. ``closing``: cards a pick
+    subject has one open card whatever its kind, and a feed one card for
+    its reports (a later report updates the earlier one's). ``closing``: cards a pick
     in the same batch closes (``closed_in``), which hold nothing back (a job
     that recovered and failed again since the last report) and take no
     update."""
@@ -628,6 +629,15 @@ def resolve(pulse_store: Any, pick: Mapping[str, Any], subject: str, now: float,
             # second card beside it. Not a deliberate update: the open-card
             # rules still keep out one with nothing new (decide).
             return UPDATE, int(open_cards[0]["id"]), OPEN_SUBJECT
+        if FEED_SUBJECT.match(subject):
+            # A later report of a feed whose card is still up, picked as new
+            # (no card named): the same outage, so that card is updated and
+            # moves to it (updated_card), never a second card beside it.
+            others = [str(card["subject"]) for card in pulse_store.open_feed_cards()
+                      if same_feed(card.get("subject"), subject)]
+            feed_cards = [card for card in pulse_store.open_cards_with(others, 0.0) if int(card["id"]) not in closing]
+            if feed_cards:
+                return UPDATE, int(feed_cards[0]["id"]), OPEN_SUBJECT
     return NEW, None, why
 
 

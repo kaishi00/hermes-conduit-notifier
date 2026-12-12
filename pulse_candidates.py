@@ -992,15 +992,18 @@ def due_again(row: dict, last: float, now: float, *, due: Optional[float] = None
 
 
 def once_each(rows: Sequence[dict]) -> None:
-    """One candidate per phone reminder or calendar entry in a run, and one
-    per wording of a kind: two the model found about the same one (a
-    birthday, a gift for it), or the same line twice for the same time,
-    leave the one it
+    """One candidate per phone reminder or calendar entry in a run, one per
+    Inbox feed (two of its reports are one outage), and one per wording of a
+    kind: two the model found about the same one (a birthday, a gift for
+    it), or the same line twice for the same time, leave the one it
     picked, then the one it valued most, the rest skipped as raised."""
     best: dict[Any, dict] = {}
     for row in rows:
         ref = str(row.get("ref") or "")
         key: Any = ref if ref.startswith((REMINDER, EVENT)) else None
+        feed = pulse_picks.FEED_SUBJECT.match(str(row.get("subject") or ""))
+        if key is None and feed:
+            key = ("feed", *feed.group(1, 2))
         if key is None and row.get("text") and store.same_text(str(row["text"])):
             key = ("said", str(row.get("kind") or ""), store.same_text(str(row["text"])), row.get("due_at"))
         if row.get("skip") or key is None:

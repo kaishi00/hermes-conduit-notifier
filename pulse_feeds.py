@@ -57,6 +57,11 @@ def _store(path: Path) -> Any:
     return feeds if feeds.exists() else None
 
 
+class Unreadable(Exception):
+    """A feed store that's there but can't be read (locked, damaged, a newer
+    schema): its reports would read as none."""
+
+
 def _clip(text: Any, limit: int) -> str:
     text = re.sub(r"\s+", " ", text if isinstance(text, str) else "").strip()
     return text if len(text) <= limit else text[:limit - 1] + "…"
@@ -70,6 +75,8 @@ def _unread_critical(path: Path, since: float) -> tuple[list[dict], bool, dict[s
     feeds = _store(path)
     if feeds is None:
         return [], False, {}
+    if not feeds.readable():
+        raise Unreadable(str(path))
     page = feeds.reports(unread=True, severity="critical", since=since, limit=MAX_REPORTS, unmuted=True)
     later: dict[str, dict] = {}
     for report in page["reports"]:
@@ -139,14 +146,25 @@ def reconcile(pulse_store: store.PulseStore, home: Path, now: float) -> int:
         return 0
     from . import pulse_report as report  # it imports this module
 
-    paths = {profile: Path(path) for profile, path in [(report.own_name(home), home), *report.profile_homes(home)]}
+    # Names as subjects carry them (clipped): two homes under one name can't
+    # tell whose report a card means, so their cards stay.
+    paths: dict[str, list[Path]] = {}
+    for profile, path in [(report.own_name(home), home), *report.profile_homes(home)]:
+        paths.setdefault(profile, []).append(Path(path))
+    stores: dict[str, Any] = {}
     put_away = 0
     for card in cards:
         said = parse_subject(card.get("subject"))
-        if said is None or said[0] not in paths:
+        if said is None or len(paths.get(said[0], [])) != 1:
             continue
-        feeds = _store(paths[said[0]])
-        if feeds is not None and not feeds.readable():
+        if said[0] not in stores:
+            feeds = _store(paths[said[0]][0])
+            if feeds is not None and not feeds.readable():
+                logger.debug("Pulse couldn't read %s's feeds; their cards stay", said[0])
+                feeds = False
+            stores[said[0]] = feeds
+        feeds = stores[said[0]]
+        if feeds is False:
             continue  # can't tell now; a read that fails says nothing about the report
         try:
             if feeds is not None and not feeds.report(said[2]).get("read"):

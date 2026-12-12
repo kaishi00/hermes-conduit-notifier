@@ -38,7 +38,7 @@ def test_the_list_keys_each_unread_critical_report_and_leaves_the_rest_out(live)
     assert "\n  (newest in this feed since, not a pick: critical · Snapshot failed · Another one.)" in found.text
     for left_out in ("Backup took", "Disk at", "Doorbell"):
         assert left_out not in found.text
-    # The report as it was, the brief and the checks read them unkeyed.
+    # Gathered without keys, the reports are still listed, unkeyed.
     plain = report.gather(live.home, live.store, home_chat_id=SID, now=time.time())
     assert plain.feeds == {} and "\n- Backups · Nightly backup failed" in plain.text
 
@@ -159,3 +159,58 @@ def test_a_later_report_of_the_same_feed_updates_its_card_and_moves_it_there():
     card = {"id": 4, "subject": first, "look": ""}
     assert picks.updated_card(card, {"line": "Still failing."}, later)["subject"] == later
     assert "subject" not in picks.updated_card({**card, "subject": "item:12"}, {"line": "x"}, later)
+
+
+def test_a_later_report_picked_as_new_updates_the_feeds_open_card(live):
+    picks = _load("conduit_push.pulse_picks", ROOT / "pulse_picks.py")
+    first = "feed:default:f_0123456789ab:r_0123456789abcdef"
+    later = "feed:default:f_0123456789ab:r_fedcba9876543210"
+    now = time.time()
+    card = live.store.add_card({"kind": "noticed", "level": "screen", "news": "Backup failed.", "subject": first,
+                                "created_at": now - 60})
+    # Worded anew, no card named: the same outage, so its card, not a second.
+    assert picks.resolve(live.store, {"line": "The backup failed again."}, later, now) == (
+        picks.UPDATE, card, picks.OPEN_SUBJECT)
+    # Another feed, or another profile's: a card of its own.
+    assert picks.resolve(live.store, {"line": "x"}, "feed:default:f_ba9876543210:r_fedcba9876543210", now)[0] == picks.NEW
+    assert picks.resolve(live.store, {"line": "x"}, "feed:work:f_0123456789ab:r_fedcba9876543210", now)[0] == picks.NEW
+    # A card the batch closes holds nothing.
+    assert picks.resolve(live.store, {"line": "x"}, later, now, closing=[card])[0] == picks.NEW
+
+
+def test_two_reports_of_one_feed_in_a_run_are_one_candidate():
+    one = {**candidate(kind="other", source="feeds"), "subject": "feed:default:f_0123456789ab:r_0123456789abcdef",
+           "text": "Backup failed", "value": 2}
+    two = {**candidate(kind="other", source="feeds"), "subject": "feed:default:f_0123456789ab:r_fedcba9876543210",
+           "text": "Backups are down again", "value": 3}
+    other = {**candidate(kind="other", source="feeds"), "subject": "feed:default:f_ba9876543210:r_fedcba9876543210",
+             "text": "Router down", "value": 1}
+    candidates.once_each([one, two, other])
+    assert [row.get("skip") or "" for row in (one, two, other)] == ["raised", "", ""]
+
+
+def test_a_store_that_cant_be_read_is_said_so_and_the_others_still_list(tmp_path, monkeypatch):
+    mine, theirs = tmp_path, tmp_path / "profiles" / "work"
+    for home in (mine, theirs):
+        feeds = feed_store.FeedStore(home)
+        post(feeds, feeds.create_feed("Alerts")["id"], f"{home.name} failed")
+    real = feed_store.FeedStore.readable
+    monkeypatch.setattr(feed_store.FeedStore, "readable", lambda self: self.path.parent != theirs and real(self))
+    text = pulse_feeds.section([("default", mine), ("work", theirs)], 0.0)
+    assert f"{mine.name} failed" in text and "work failed" not in text
+    assert "Couldn't read work's feeds (Unreadable)." in text
+
+
+def test_two_profiles_under_one_clipped_name_keep_their_cards(live, monkeypatch):
+    feeds = feed_store.FeedStore(live.home)
+    backups = feeds.create_feed("Backups")["id"]
+    failed = post(feeds, backups, "Nightly backup failed")
+    feeds.mark([failed], True)
+    now = time.time()
+    card = live.store.add_card({"kind": "noticed", "level": "screen", "news": "x",
+                                "subject": f"feed:default:{backups}:{failed}", "created_at": now - 60})
+    monkeypatch.setattr(report, "profile_homes", lambda home: [("default", live.home / "elsewhere")])
+    assert pulse_feeds.reconcile(live.store, live.home, now) == 0
+    monkeypatch.undo()
+    assert pulse_feeds.reconcile(live.store, live.home, now) == 1
+    assert card in live.store.done_marks([card])
