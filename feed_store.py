@@ -276,6 +276,13 @@ class FeedStore:
     def exists(self) -> bool:
         return self.path.exists()
 
+    def readable(self) -> bool:
+        """Whether the store opens for reading now: a not_found from
+        ``report`` is then a report that's gone, not a store that couldn't be
+        read (locked, damaged, or a schema this build doesn't know)."""
+        with self._read() as db:
+            return db is not None
+
     @contextlib.contextmanager
     def _locked(self) -> Iterator[None]:
         lock_path = self.path.with_name(f".{self.path.name}.lock")

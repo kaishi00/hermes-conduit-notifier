@@ -553,13 +553,25 @@ DUE_AGAIN = "due_again"
 DATE_SUBJECTS = ("person:", "fact:", "deadline:")
 
 
+# A feed report's subject (pulse_feeds.subject): its profile, feed and id.
+FEED_SUBJECT = re.compile(r"^feed:(.{1,40}):(f_[0-9a-f]{12}):(r_[0-9a-f]{16})\Z")
+
+
+def same_feed(card_subject: Any, subject: Any) -> bool:
+    """Whether two subjects are two reports of one feed (a profile's)."""
+    one, two = (FEED_SUBJECT.match(value) if isinstance(value, str) else None for value in (card_subject, subject))
+    return bool(one and two and one.group(1, 2) == two.group(1, 2))
+
+
 def same_subject(card_subject: str, subject: str) -> bool:
     """Whether a pick about ``subject`` may change a card about
-    ``card_subject`` it names by id: either has none, they're the same, or
-    one is a look ahead's date (person:, fact:, deadline:) and the other a
-    remembered item (item:), which a report keys the same day by: the id
-    named wins there. Otherwise two subjects are two things."""
-    if not card_subject or not subject or card_subject == subject:
+    ``card_subject`` it names by id: either has none, they're the same, they
+    are two reports of one feed (a later report on the same outage: the card
+    moves to it, updated_card), or one is a look ahead's date (person:,
+    fact:, deadline:) and the other a remembered item (item:), which a
+    report keys the same day by: the id named wins there. Otherwise two
+    subjects are two things."""
+    if not card_subject or not subject or card_subject == subject or same_feed(card_subject, subject):
         return True
     pair = {card_subject.startswith(DATE_SUBJECTS), subject.startswith(DATE_SUBJECTS)}
     return pair == {True, False} and ITEM_SUBJECT in (card_subject[:len(ITEM_SUBJECT)], subject[:len(ITEM_SUBJECT)])
@@ -639,7 +651,8 @@ def updated_card(card: Mapping[str, Any], pick: Mapping[str, Any], subject: str 
     """The columns an update rewrites on ``card``: its words and its look,
     the facts built up on the card's when the shape stays, and ``subject``
     when the card had none (one from before picks), so a later pick about it
-    is held for it."""
+    is held for it, or when it's a later report of the card's feed, so the
+    card opens, and is put away by reading, the newest report."""
     old = loads(card.get("look")) or {}
     merged = dict(pick)
     if old.get("shape") == pick.get("shape") and isinstance(old.get("facts"), dict):
@@ -650,7 +663,7 @@ def updated_card(card: Mapping[str, Any], pick: Mapping[str, Any], subject: str 
         merged["actions"] = off_calendar(merged.get("actions"))
     merged["incident"] = {"card": card_id_text(int(card["id"]))}
     columns = {"news": news(merged), "look": dumps(merged)}
-    if subject and not card.get("subject"):
+    if subject and (not card.get("subject") or same_feed(card.get("subject"), subject)):
         columns["subject"] = subject
     return columns
 

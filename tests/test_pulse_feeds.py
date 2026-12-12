@@ -33,7 +33,10 @@ def test_the_list_keys_each_unread_critical_report_and_leaves_the_rest_out(live)
     found = report.gather(live.home, live.store, home_chat_id=SID, now=time.time(), keyed=True)
     assert found.feeds == {"f1": f"feed:default:{backups}:{failed}"}
     assert "\n- f1 Backups · Nightly backup failed · It stopped at 02:00." in found.text
-    for left_out in ("Backup took", "Disk at", "Snapshot failed", "Doorbell"):
+    # The feed's newest report since, read or not, rides under it unkeyed,
+    # so a later report that settles it shows.
+    assert "\n  (newest in this feed since, not a pick: critical · Snapshot failed · Another one.)" in found.text
+    for left_out in ("Backup took", "Disk at", "Doorbell"):
         assert left_out not in found.text
     # The report as it was, the brief and the checks read them unkeyed.
     plain = report.gather(live.home, live.store, home_chat_id=SID, now=time.time())
@@ -111,3 +114,48 @@ def test_a_card_about_a_report_goes_once_the_report_is_read_or_gone(live):
     marks = live.store.done_marks([unread, gone, elsewhere])
     assert {card_id: mark["done_by"] for card_id, mark in marks.items()} == {unread: store.PULSE, gone: store.PULSE}
     assert pulse_feeds.reconcile(live.store, live.home, now) == 0
+
+
+def test_a_recovery_after_a_failure_shows_once_under_the_newest_failure(tmp_path):
+    feeds = feed_store.FeedStore(tmp_path)
+    backups = feeds.create_feed("Backups")["id"]
+    post(feeds, backups, "Backup failed")
+    post(feeds, backups, "Backup failed again")
+    post(feeds, backups, "Backup recovered", severity="info", body="All good.")
+    keys = {}
+    text = pulse_feeds.section([("default", tmp_path)], 0.0, keys=keys)
+    assert text.count("newest in this feed since") == 1 and len(keys) == 2
+    assert text.index("Backup failed again") < text.index("info · Backup recovered") < text.index("Backup failed ·")
+    # No later report: no line.
+    other = feeds.create_feed("Router")["id"]
+    post(feeds, other, "Router down")
+    assert "Router down" in pulse_feeds.section([("default", tmp_path)], 0.0)
+    assert pulse_feeds.section([("default", tmp_path)], 0.0).count("newest in this feed since") == 1
+
+
+def test_a_store_that_cant_be_read_keeps_its_cards(live, monkeypatch):
+    feeds = feed_store.FeedStore(live.home)
+    backups = feeds.create_feed("Backups")["id"]
+    failed = post(feeds, backups, "Nightly backup failed")
+    now = time.time()
+    card = live.store.add_card({"kind": "noticed", "level": "screen", "news": "x",
+                                "subject": f"feed:default:{backups}:{failed}", "created_at": now - 60})
+    feeds.mark([failed], True)
+    # Locked or damaged, its reports read as not found: that says nothing.
+    monkeypatch.setattr(feed_store.FeedStore, "readable", lambda self: False)
+    assert pulse_feeds.reconcile(live.store, live.home, now) == 0
+    monkeypatch.undo()
+    assert pulse_feeds.reconcile(live.store, live.home, now) == 1
+    assert card in live.store.done_marks([card])
+
+
+def test_a_later_report_of_the_same_feed_updates_its_card_and_moves_it_there():
+    picks = _load("conduit_push.pulse_picks", ROOT / "pulse_picks.py")
+    first = "feed:default:f_0123456789ab:r_0123456789abcdef"
+    later = "feed:default:f_0123456789ab:r_fedcba9876543210"
+    assert picks.same_subject(first, later)
+    assert not picks.same_subject(first, "feed:default:f_ba9876543210:r_fedcba9876543210")
+    assert not picks.same_subject(first, "feed:work:f_0123456789ab:r_fedcba9876543210")
+    card = {"id": 4, "subject": first, "look": ""}
+    assert picks.updated_card(card, {"line": "Still failing."}, later)["subject"] == later
+    assert "subject" not in picks.updated_card({**card, "subject": "item:12"}, {"line": "x"}, later)

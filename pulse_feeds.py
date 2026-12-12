@@ -24,7 +24,7 @@ import re
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-from . import pulse_store as store
+from . import pulse_picks as picks, pulse_store as store
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +33,7 @@ TITLE = "## Critical feed reports not read yet (newest first)"
 MAX_REPORTS = 10
 BUDGET = 1_500
 PER_REPORT = 240
-_SUBJECT = re.compile(r"^feed:(.{1,40}):(f_[0-9a-f]{12}):(r_[0-9a-f]{16})\Z")
+LATER_LIMIT = 160
 
 
 def subject(profile: str, report: dict) -> str:
@@ -44,7 +44,7 @@ def subject(profile: str, report: dict) -> str:
 def parse_subject(value: Any) -> Optional[tuple[str, str, str]]:
     """(profile, feed id, report id) of a feed report's subject; None for
     anything else."""
-    match = _SUBJECT.match(value) if isinstance(value, str) else None
+    match = picks.FEED_SUBJECT.match(value) if isinstance(value, str) else None
     return (match.group(1), match.group(2), match.group(3)) if match else None
 
 
@@ -62,14 +62,29 @@ def _clip(text: Any, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-def _unread_critical(path: Path, since: float) -> tuple[list[dict], bool]:
+def _unread_critical(path: Path, since: float) -> tuple[list[dict], bool, dict[str, dict]]:
     """A store's unread critical reports since ``since``, newest first, at
-    most MAX_REPORTS; and whether it has more."""
+    most MAX_REPORTS; whether it has more; and each of their feeds' newest
+    report when that came after its newest critical one, read or not and
+    whatever its severity (a "recovered" that settles the outage)."""
     feeds = _store(path)
     if feeds is None:
-        return [], False
+        return [], False, {}
     page = feeds.reports(unread=True, severity="critical", since=since, limit=MAX_REPORTS, unmuted=True)
-    return page["reports"], page["next"] is not None
+    later: dict[str, dict] = {}
+    for report in page["reports"]:
+        if report["feed"] in later or report is not next(r for r in page["reports"] if r["feed"] == report["feed"]):
+            continue
+        newest = feeds.reports(feed=report["feed"], limit=1)["reports"]
+        if newest and newest[0]["id"] != report["id"] and (newest[0].get("at") or 0.0) >= (report.get("at") or 0.0):
+            later[report["feed"]] = newest[0]
+    return page["reports"], page["next"] is not None, later
+
+
+def _later_line(report: dict) -> str:
+    what = " · ".join(part for part in (str(report.get("severity") or ""), _clip(report.get("title"), 80),
+                                        _clip(report.get("body"), LATER_LIMIT)) if part)
+    return f"  (newest in this feed since, not a pick: {what})"
 
 
 def section(homes: Sequence[tuple[str, Path]], since: float, *, keys: Optional[dict[str, str]] = None,
@@ -80,11 +95,13 @@ def section(homes: Sequence[tuple[str, Path]], since: float, *, keys: Optional[d
     listed gets a key ("f1") that ``keys`` maps to its subject. A store that
     can't be read is said so, and the report goes out without it."""
     found: list[tuple[str, dict]] = []
+    later: dict[tuple[str, str], dict] = {}
     trouble, more = [], False
     for profile, path in homes:
         try:
-            reports, left = _unread_critical(Path(path), since)
+            reports, left, newest = _unread_critical(Path(path), since)
             found += [(profile, report) for report in reports]
+            later.update({(profile, feed): report for feed, report in newest.items()})
             more = more or left
         except Exception as error:  # noqa: BLE001 — the report goes out without it
             trouble.append(f"Couldn't read {profile}'s feeds ({type(error).__name__}).")
@@ -99,6 +116,10 @@ def section(homes: Sequence[tuple[str, Path]], since: float, *, keys: Optional[d
         what = " · ".join(part for part in (_clip(report.get("feed_name"), 60), _clip(report.get("title"), 120),
                                             _clip(report.get("body"), PER_REPORT)) if part)
         line = f"- {key + ' ' if key else ''}{where}{what}"
+        # The feed's newer report goes under its newest critical one, once.
+        newer = later.pop((profile, report["feed"]), None)
+        if newer is not None:
+            line += "\n" + _later_line(newer)
         if size + len(line) + 1 > budget:
             more = True
             break
@@ -125,6 +146,8 @@ def reconcile(pulse_store: store.PulseStore, home: Path, now: float) -> int:
         if said is None or said[0] not in paths:
             continue
         feeds = _store(paths[said[0]])
+        if feeds is not None and not feeds.readable():
+            continue  # can't tell now; a read that fails says nothing about the report
         try:
             if feeds is not None and not feeds.report(said[2]).get("read"):
                 continue
