@@ -6914,7 +6914,8 @@ while it runs:
   finish.
 
 Every version is listed in [CHANGELOG.md](CHANGELOG.md), which Conduit's update
-notice reads.
+notice reads. A version is made after each merge that brings a change note
+(`changes/`), so every merge that changes what the plugin does is a release.
 
 ## Hermes Desktop plugins for Conduit for desktop (plugin 0.247+)
 

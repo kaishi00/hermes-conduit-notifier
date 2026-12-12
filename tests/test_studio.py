@@ -222,6 +222,9 @@ def test_bad_arguments_never_reach_the_computer(store, home):
                  {"action": "fetch", "slot": "X", "version": "two"}, {"action": "join", "start": "yes"},
                  {"action": "ack", "id": "N-1", "summary": "s", "done": 0},
                  {"action": "reply", "id": "N-1"}, {"action": "reply", "text": "   "},
+                 {"action": "publish", "path": "/x", "title": "X", "approved_in_chat": "yes"},
+                 {"action": "suggest", "text": "x", "at_s": 10, "to_s": 2},
+                 {"action": "suggest", "text": "x", "plan": {"edit": "s24"}},
                  {"action": "plan", "scenes": [{"id": "a", "in": 1.5}]},
                  {"action": "plan", "scenes": [{"id": "a", "xfadeIn": -3}]},
                  {"action": "plan", "scenes": [{"id": "a", "asset": 4}]}):
@@ -905,7 +908,8 @@ def test_need_asks_the_computer_for_an_asset_with_its_prompt(store, home):
     assert json.loads(result)["slot"] == "Lantern sky"
     assert seen == [("need", args)]
     for bad in ({"slot": "x"}, {"prompt": "x"}, {"slot": "x", "prompt": "y", "kind": "gif"},
-                {"slot": "x", "prompt": "y", "seconds": -2}):
+                {"slot": "x", "prompt": "y", "seconds": -2}, {"slot": "x", "prompt": "y" * 4001},
+                {"slot": "x", "prompt": "y", "shape": {}}, {"slot": "x", "prompt": "y", "shape": "z" * 41}):
         result, _ = run_tool(store, home, {"action": "need", **bad}, answer=answer)
         assert json.loads(result)["error"] == "bad_args", bad
     assert len(seen) == 1

@@ -50,6 +50,7 @@ MAX_SEGMENTS = 20000
 # A whole transcript's words: small enough that reading it back fits in one answer from the computer.
 MAX_TRANSCRIPT_CHARS = 2_000_000
 MAX_TEXT_CHARS = 2000
+MAX_PROMPT_CHARS = 4000  # what Studio keeps of a need's prompt
 MAX_SCENES = 400
 MAX_LOOKS = 12
 MAX_SHEET = 48
@@ -124,7 +125,7 @@ SCHEMA: dict[str, Any] = {
         "it in the Working Cut, keeps it or dismisses it there, and notes lists what they decided "
         "(suggestion_decisions). Suggest instead of changing the plan yourself when the call is the user's "
         "(taste, timing, what to cut). "
-        "need (slot, prompt, kind image, video or audio, shape, seconds) asks the user for an asset you can't make: "
+        "need (slot, prompt, kind image, video or audio, shape, seconds, note) asks the user for an asset you can't make: "
         "Studio shows it on the shelf with your prompt to copy, the user makes it elsewhere and drops the file on "
         "it, and it becomes that slot's version, approved; you're told at once, and notes carries needs_answered. "
         "publish puts a file from this host (an image, clip or audio) on the shelf, where the user reviews it in "
@@ -617,7 +618,7 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
                 "cut"):
         if key in args and (not isinstance(args[key], str) or len(args[key]) > MAX_TEXT_CHARS):
             return f"{key} is text, at most {MAX_TEXT_CHARS} characters."
-    for key in ("start", "done", "full"):
+    for key in ("start", "done", "full", "approved_in_chat"):
         if key in args and not isinstance(args[key], bool):
             return f"{key} is true or false."
     if "version" in args and not _whole(args["version"]):
@@ -638,11 +639,22 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
             if key in args and not (isinstance(args[key], list) and len(args[key]) == size and all(
                     isinstance(x, (int, float)) and not isinstance(x, bool) and 0 <= x <= 1 for x in args[key])):
                 return f"{key} is {size} fractions of the frame, each 0 to 1."
-        if "plan" in args and not isinstance(args["plan"], dict):
-            return "plan is an object with the fields plan takes (edit, remove, set, audio, music...)."
+        if "at_s" in args and "to_s" in args and args["at_s"] > args["to_s"]:
+            return "at_s comes before to_s."
+        if "plan" in args:
+            if not isinstance(args["plan"], dict):
+                return "plan is an object with the fields plan takes (edit, remove, set, audio, music...)."
+            # the same shape checks the plan action makes, so a bad suggestion never reaches the computer
+            problem = _check_args("plan", args["plan"])
+            if problem:
+                return f"plan: {problem}"
     if action == "need":
         if not (text("slot") and text("prompt")):
             return "need needs slot (what it fills) and prompt (what to make, for the user to copy)."
+        if len(args["prompt"]) > MAX_PROMPT_CHARS:
+            return f"prompt is at most {MAX_PROMPT_CHARS} characters."
+        if "shape" in args and not (isinstance(args["shape"], str) and len(args["shape"]) <= 40):
+            return "shape is short text, like 16:9 or 1920x1080."
         if "kind" in args and args["kind"] not in ("image", "video", "audio"):
             return "kind is image, video or audio."
         if "seconds" in args and not _seconds(args["seconds"]):

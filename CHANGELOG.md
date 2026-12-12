@@ -4,32 +4,16 @@ What each plugin version brings, newest first. Conduit shows the entries
 between the version on your host and the one an update installs, security
 fixes first, so you can tell whether an update matters to you.
 
-Every version bump in `plugin.yaml` adds an entry here (tests/test_changelog.py
-checks it). The format is fixed, because Conduit reads it:
+PRs don't write here: each adds a note in `changes/`, and
+`.github/workflows/release.yml` turns the notes into the next version's entry
+after the merge (tests/test_changelog.py checks the result). The format is
+fixed, because Conduit reads it:
 
 - `## <version> (<YYYY-MM-DD>)`: the version and the day it reached main.
 - Then any of these sections, in this order: `### Security`, `### Fixes`,
   `### New and improved`. Leave out a section with nothing in it.
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
-
-## 0.265.0 (2026-12-12)
-
-### New and improved
-
-- In Conduit Studio, a bot can ask you for something it can't make, like a shot you generate elsewhere: it shows on the shelf with the prompt to copy, and the file you drop there goes straight to the bot.
-
-## 0.264.0 (2026-12-12)
-
-### New and improved
-
-- In Conduit Studio, a bot can suggest a change right on the picture, in blue, pointing at what it means; you try it in the working cut, compare before and after, then keep it or dismiss it, without leaving Studio.
-
-## 0.263.0 (2026-12-12)
-
-### New and improved
-
-- In Conduit Studio, a bot puts every image, clip and sound it makes on the shelf as soon as it exists, so you review, compare and approve them in Studio; one you approved in its chat shows there as approved in chat until you confirm it, and the bot hears what you approved or turned down.
 
 ## 0.262.0 (2026-12-12)
 
