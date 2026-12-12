@@ -13,6 +13,13 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.259.1 (2026-12-12)
+
+### Fixes
+
+- With a push proxy set (CONDUIT_PUSH_PROXY) that Conduit can't use on this host, voice calls (Grok, Gemini, Qwen and GPT Live, Local Live, the Watch), the speech server and pairing now refuse to connect and say the proxy couldn't be applied, instead of quietly going around it.
+- On a host that manages the Conduit plugin (CONDUIT_PUSH_MANAGED, or Hermes' own managed mode), Conduit no longer restarts Hermes or turns the plugin on for other profiles. A restart still goes ahead when a copy the host installed is waiting for one.
+
 ## 0.259.0 (2026-12-12)
 
 ### New and improved
