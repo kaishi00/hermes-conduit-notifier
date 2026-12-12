@@ -589,7 +589,7 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
                 "cut"):
         if key in args and (not isinstance(args[key], str) or len(args[key]) > MAX_TEXT_CHARS):
             return f"{key} is text, at most {MAX_TEXT_CHARS} characters."
-    for key in ("start", "done", "full"):
+    for key in ("start", "done", "full", "approved_in_chat"):
         if key in args and not isinstance(args[key], bool):
             return f"{key} is true or false."
     if "version" in args and not _whole(args["version"]):

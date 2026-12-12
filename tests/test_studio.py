@@ -222,6 +222,7 @@ def test_bad_arguments_never_reach_the_computer(store, home):
                  {"action": "fetch", "slot": "X", "version": "two"}, {"action": "join", "start": "yes"},
                  {"action": "ack", "id": "N-1", "summary": "s", "done": 0},
                  {"action": "reply", "id": "N-1"}, {"action": "reply", "text": "   "},
+                 {"action": "publish", "path": "/x", "title": "X", "approved_in_chat": "yes"},
                  {"action": "plan", "scenes": [{"id": "a", "in": 1.5}]},
                  {"action": "plan", "scenes": [{"id": "a", "xfadeIn": -3}]},
                  {"action": "plan", "scenes": [{"id": "a", "asset": 4}]}):
