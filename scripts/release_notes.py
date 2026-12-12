@@ -43,9 +43,16 @@ class NoteError(ValueError):
 
 
 def note_files(root=ROOT):
+    """The notes in changes/. Anything else there (a folder, a .txt) would
+    never ship, so it's refused rather than skipped."""
     folder = pathlib.Path(root) / NOTES
     if not folder.is_dir():
         return []
+    stray = sorted(path.name for path in folder.iterdir()
+                   if path.name != "README.md" and not (path.is_file() and path.suffix == ".md"))
+    if stray:
+        raise NoteError(f"{NOTES}/ holds only notes, one <topic>.md per PR, directly in it: "
+                        f"{', '.join(stray)} would never ship")
     return sorted(path for path in folder.glob("*.md") if path.name != "README.md")
 
 
@@ -69,6 +76,9 @@ def parse_note(text, name="note"):
                 raise NoteError(f"{name}: a change outside a section: {line!r}. "
                                 f"Start with ### Fixes, ### New and improved or ### Security")
             sections[current].append(line.rstrip())
+        elif line.startswith("  ") and line.lstrip().startswith("- "):
+            raise NoteError(f"{name}: {line!r} is a sub-point, which Conduit can't show: "
+                            "make it a change of its own")
         elif line.startswith("  ") and current and sections[current]:
             sections[current][-1] += "\n" + line.rstrip()
         else:
@@ -194,6 +204,10 @@ def version_edits(root, base):
         added = [v for v in HEADING.findall(log) if v not in set(HEADING.findall(old_log))]
         if added:
             problems.append(f"CHANGELOG.md has a new entry ({', '.join(added)}).")
+        gone = [v for v in HEADING.findall(old_log) if v not in set(HEADING.findall(log))]
+        if gone:
+            problems.append(f"CHANGELOG.md lost an entry ({', '.join(gone)}): Conduit shows "
+                            "it to hosts still below that version.")
     return problems
 
 
@@ -214,12 +228,13 @@ def main(argv=None):
         problems = version_edits(args.root, args.base)
         notes = read_notes(args.root)
     except NoteError as error:
+        # stderr, so the release workflow's $(...) doesn't swallow it.
         for line in str(error).splitlines():
-            print(f"::error::{line}")
+            print(f"::error::{line}", file=sys.stderr)
         return 1
     if problems:
         for problem in problems:
-            print(f"::error::{problem} {HOW}")
+            print(f"::error::{problem} {HOW}", file=sys.stderr)
         return 1
     print(f"No version edits; {len(notes)} change note(s) readable.")
     return 0
