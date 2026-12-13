@@ -4662,7 +4662,7 @@ typed or seen); requests and answers are deleted once the tool reads them.
 too, and its answer `stopped`. Capabilities `pc-control` and, from 0.205,
 `pc-asks`.
 
-## Conduit Studio: video productions on the user's computer (plugin 0.252+; sources, transcripts and the Board 0.254+; frames, plan edits and rates 0.256+; operations, sounds and plan versions 0.257+; rhythm 0.259+; reply 0.262+; shelf review 0.263+; suggest 0.264+; need 0.265+)
+## Conduit Studio: video productions on the user's computer (plugin 0.252+; sources, transcripts and the Board 0.254+; frames, plan edits and rates 0.256+; operations, sounds and plan versions 0.257+; rhythm 0.259+; reply 0.262+; shelf review 0.263+; suggest 0.264+; need 0.265+; Plan pages 0.269+; shot list and prompts 0.270+)
 
 Conduit Studio runs in Conduit for desktop: the user watches agents' scenes
 on its Stage and the assembled film in its Cut, and sends changes pinned to
@@ -4681,7 +4681,7 @@ a suggestion shown on the picture in blue, at `at_s` of the Working Cut, or
 keeps it or dismisses it, and `notes` carries `suggestion_decisions`),
 `need` (0.265+: ask the user for an asset you can't make, by `slot` with the
 `prompt` you would give a generator, `kind` image, video or audio, `shape` and
-`seconds`, and with the next version `beat`, the Board beat it is for, and
+`seconds`, and 0.270+ `beat`, the Board beat it is for, and
 `tool`, the generator the prompt is for; Studio shows it on the shelf with the prompt to copy, the user
 drops the file they made elsewhere on it, and it becomes that slot's version,
 approved; you're told at once and `notes` carries `needs_answered`),
@@ -4690,7 +4690,7 @@ approved; you're told at once and `notes` carries `needs_answered`),
 the user to review in Studio; 0.263+: `approved_in_chat` when the user
 approved that exact file in the chat, which Studio shows until they confirm
 it, and `notes` carries `shelf_decisions`, what they approved or turned down;
-with the next version `prompt` and `tool`, what it was made from), `find`, `fetch` (a shelf
+0.270+: `prompt` and `tool`, what it was made from), `find`, `fetch` (a shelf
 file onto this host, by default under `<profile home>/studio/<production>/`)
 `plan` (read the Cut's plan, or set its scenes as shelf clips in order,
 its music and `musicIn`, where in the song the Cut starts; 0.256+: `edit`
@@ -4718,9 +4718,13 @@ the list shows the one kept) and `transcript` (0.254+: read a source's transcrip
 one with `segments` of `{start, end, text, speaker?}` in the source's
 seconds) and `board` (0.254+: read the Board, or lay it out with `beats` of
 `{id, title, what?, refs?, scene?}`, refs naming up to 12 shelf slots, and
-with the next version `camera` and `seconds`, so the Board is the Plan's shot list;
+0.270+: `camera` and `seconds`, so the Board is the Plan's shot list;
 at most 200 beats, and Conduit refuses a beat past its limits rather than
-cutting it short). The
+cutting it short) and `page` (0.269+: the film's Plan, Markdown pages in the
+production's Plan folder: with no `page` it lists them and where the film
+stands, `page` alone reads one, or an earlier `version`, and `page` with
+`text` replaces it, or with `append` adds to its end; Start here is handed
+whole to every agent that joins, so the next one knows the film). The
 production and every file in it stay on the user's computer; a publish's
 file goes with the call and a fetch's comes back with its answer.
 
