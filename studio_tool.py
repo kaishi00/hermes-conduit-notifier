@@ -133,11 +133,14 @@ SCHEMA: dict[str, Any] = {
         "it in the Working Cut, keeps it or dismisses it there, and notes lists what they decided "
         "(suggestion_decisions). Suggest instead of changing the plan yourself when the call is the user's "
         "(taste, timing, what to cut). "
-        "need (slot, prompt, kind image, video or audio, shape, seconds, note) asks the user for an asset you can't make: "
-        "Studio shows it on the shelf with your prompt to copy, the user makes it elsewhere and drops the file on "
-        "it, and it becomes that slot's version, approved; you're told at once, and notes carries needs_answered. "
+        "need (slot, prompt, kind image, video or audio, shape, seconds, note, beat: the Board beat it is for, tool: "
+        "the generator the prompt is written for) asks the user for an asset you can't make: Studio shows it on the "
+        "shelf and, with beat, on that shot in the Plan's shot list and under For you to generate, with your prompt "
+        "to copy; the user may rewrite the prompt, makes it elsewhere and drops the file on it, and it becomes that "
+        "slot's version, approved; you're told at once (with the prompt it was made from, when they changed it), and "
+        "notes carries needs_answered. Asking again for the slot keeps the prompt it replaces. "
         "publish puts a file from this host (an image, clip or audio) on the shelf, where the user reviews it in "
-        "Studio: publish everything you make for the production as soon as it exists, before asking about it, "
+        "Studio (prompt and tool: what you made it from, shown beside it): publish everything you make for the production as soon as it exists, before asking about it, "
         "and set approved_in_chat only when the user told you in this chat that they approve that exact file "
         "(Studio shows it as approved in chat until they confirm it there). A new version in the same slot never "
         "replaces one the user approved, and notes lists what the user approved or turned down since you last "
@@ -168,8 +171,9 @@ SCHEMA: dict[str, Any] = {
         "and kind narrow it, and copies marks files that are the same clip as another (an upscale, a second "
         "export) so the list shows the one kept. transcript reads a source's transcript, or with segments "
         "writes one from your own transcription, so the user can read along and point at lines. board reads the "
-        "Board, or with beats and idea (the film in a sentence or two, shown first) lays it out (useful when the user "
-        "wants to plan first, never required). The film's Plan is pages of Markdown on the user's computer that hold "
+        "Board, or with beats and idea (the film in a sentence or two, shown first) lays it out; the user sees the "
+        "beats as the Plan's shot list, each with camera (how it's shot) and seconds (how long it runs) (useful "
+        "when the user wants to plan first, never required). The film's Plan is pages of Markdown on the user's computer that hold "
         "the film written down so anyone who joins knows what's going on: join returns start_here (what the film is, "
         "where it stands, what's next, its rules; or no_start_here, asking you to write it), where_it_stands and "
         "plan_pages. page reads one (page; version: an earlier one, 1 the newest), lists them (no page), replaces one "
@@ -229,8 +233,12 @@ SCHEMA: dict[str, Any] = {
                       "description": "find: words in a title, slot, note or maker. sources: words in a name or file."},
             "kind": {"type": "string", "enum": ["image", "video", "audio"],
                      "description": "sources: only video, or audio. need: what you need, image, video or audio."},
-            "prompt": {"type": "string",
-                       "description": "need: what to make, as you would prompt a generator, for the user to copy."},
+            "prompt": {"type": "string", "maxLength": MAX_PROMPT_CHARS,
+                       "description": "need: what to make, as you would prompt a generator, for the user to copy. "
+                                      "publish: the prompt you made it from."},
+            "tool": {"type": "string",
+                     "description": "need, publish: the generator the prompt is for, e.g. Midjourney or Kling."},
+            "beat": {"type": "string", "description": "need: the shot it is for, a Board beat's id."},
             "shape": {"type": "string", "description": "need: its shape or size, e.g. 16:9 or 1920x1080."},
             "seconds": {"type": "number", "minimum": 0, "description": "need: how long a clip or sound runs."},
             "copies": {"type": "array", "maxItems": MAX_COPIES,
@@ -335,6 +343,10 @@ SCHEMA: dict[str, Any] = {
                                 "properties": {"id": {"type": "string"}, "title": {"type": "string"},
                                                "what": {"type": "string",
                                                         "description": "what happens, or the line said"},
+                                               "camera": {"type": "string",
+                                                          "description": "how it's shot: framing, lens, move"},
+                                               "seconds": {"type": "number", "exclusiveMinimum": 0,
+                                                           "description": "how long it should run"},
                                                "refs": {"type": "array", "items": {"type": "string"},
                                                         "maxItems": MAX_BEAT_REFS,
                                                         "description": f"shelf slots it follows, at most {MAX_BEAT_REFS}"},
@@ -364,9 +376,9 @@ _ARG_KEYS = {
     "ack": ("id", "summary", "done"),
     "reply": ("id", "text"),
     "suggest": ("text", "at_s", "to_s", "point", "box", "plan"),
-    "need": ("slot", "prompt", "kind", "shape", "seconds", "note"),
+    "need": ("slot", "prompt", "kind", "shape", "seconds", "note", "beat", "tool"),
     "status": ("text", "steps"),
-    "publish": ("title", "slot", "note", "approved_in_chat"),
+    "publish": ("title", "slot", "note", "approved_in_chat", "prompt", "tool"),
     "find": ("query",),
     "fetch": ("slot", "version"),
     "plan": ("scenes", "edit", "remove", "rate", "music", "musicIn", "musicGain", "musicFadeIn", "musicFadeOut",
@@ -640,7 +652,7 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
         return isinstance(args.get(key), str) and bool(args[key].strip())
 
     for key in ("production", "title", "id", "summary", "text", "path", "slot", "note", "query", "dest", "source",
-                "cut", "page"):
+                "cut", "page", "beat"):
         # a Plan page is a whole page of Markdown
         if key == "text" and action == "page":
             if key in args and (not isinstance(args[key], str) or len(args[key]) > MAX_PAGE_CHARS):
@@ -689,6 +701,11 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
             return "kind is image, video or audio."
         if "seconds" in args and not _seconds(args["seconds"]):
             return "seconds is how long it runs."
+    if action in ("need", "publish"):
+        if "prompt" in args and not (isinstance(args["prompt"], str) and len(args["prompt"]) <= MAX_PROMPT_CHARS):
+            return f"prompt is text, at most {MAX_PROMPT_CHARS} characters."
+        if "tool" in args and not (isinstance(args["tool"], str) and len(args["tool"]) <= 60):
+            return "tool is the generator's name, at most 60 characters."
     if action == "status" and "steps" in args:
         steps = args["steps"]
         if not isinstance(steps, list) or len(steps) > MAX_STEPS or not all(
@@ -782,13 +799,14 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
         if not isinstance(beats, list) or len(beats) > MAX_BEATS or not all(
                 isinstance(item, dict) and _short(item.get("id")) and item["id"].strip()
                 and _short(item.get("title")) and item["title"].strip()
-                and all(item.get(key) is None or _short(item[key]) for key in ("what", "scene"))
+                and all(item.get(key) is None or _short(item[key]) for key in ("what", "scene", "camera"))
+                and (item.get("seconds") is None or (_seconds(item["seconds"]) and 0 < item["seconds"] <= 3600))
                 and (item.get("refs") is None
                      or (isinstance(item["refs"], list) and len(item["refs"]) <= MAX_BEAT_REFS
                          and all(_short(ref) for ref in item["refs"])))
                 for item in beats):
             return (f"beats is a list of at most {MAX_BEATS}, each with id and title (text), and optional what, "
-                    f"scene (text) and refs (at most {MAX_BEAT_REFS} shelf slots), each text at most "
+                    f"camera, scene (text), seconds (more than 0, at most 3600) and refs (at most {MAX_BEAT_REFS} shelf slots), each text at most "
                     f"{MAX_TEXT_CHARS} characters.")
     if action == "board" and args.get("idea") is not None and not (
             isinstance(args["idea"], str) and args["idea"].strip() and len(args["idea"]) <= MAX_IDEA_CHARS):

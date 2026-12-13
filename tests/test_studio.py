@@ -421,6 +421,31 @@ def test_plan_pages_go_to_the_computer(store, home):
         assert json.loads(result)["ok"] is False and not desktop.seen, bad
 
 
+def test_shots_and_prompts_go_to_the_computer(store, home):
+    """The Plan's shot list (Eric, 2026-12-13): beats carry camera and length, a need names its shot and
+    generator, and a published version the prompt it was made from."""
+    store.note_computer(PC, "Asuka", "windows")
+    seen = []
+
+    def answer(request):
+        seen.append((request["tool"], request["args"]))
+        return {"ok": True, "production": "P", "data": {"ok": True}}
+
+    beats = [{"id": "carriage", "title": "Inside the carriage", "camera": "Wide, slow push in", "seconds": 2.4}]
+    need = {"slot": "Carriage still", "prompt": "Empty carriage at dusk", "beat": "carriage", "tool": "Midjourney"}
+    for args in ({"action": "board", "beats": beats}, {"action": "need", **need}):
+        assert json.loads(run_tool(store, home, args, answer=answer)[0])["ok"] is True, args
+    assert seen == [("board", {"beats": beats}), ("need", need)]
+    for bad in ({"action": "board", "beats": [{"id": "a", "title": "A", "seconds": 0}]},
+                {"action": "board", "beats": [{"id": "a", "title": "A", "camera": "c" * (tool.MAX_TEXT_CHARS + 1)}]},
+                {"action": "need", "slot": "S", "prompt": "p", "tool": "t" * 61},
+                {"action": "need", "slot": "S", "prompt": "p", "beat": 3},
+                {"action": "publish", "path": "/tmp/a.png", "title": "A", "prompt": "p" * (tool.MAX_PROMPT_CHARS + 1)}):
+        result, desktop = run_tool(store, home, bad, answer=answer)
+        assert json.loads(result)["ok"] is False and not desktop.seen, bad
+    assert "prompt" in tool._ARG_KEYS["publish"] and "tool" in tool._ARG_KEYS["publish"]
+
+
 def test_sources_and_transcripts_go_to_the_computer(store, home):
     store.note_computer(PC, "Asuka", "windows")
     seen = []
