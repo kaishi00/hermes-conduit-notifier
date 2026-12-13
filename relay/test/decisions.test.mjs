@@ -1168,3 +1168,15 @@ test('token-scoped clear helpers require a truthy token after deactivation', () 
   assert.equal(relay.clearWatchVoipToken(created.installation.id, undefined), null);
   assert.equal(relay.clearLiveActivityStartToken(created.installation.id, undefined), false);
 });
+
+test('a picked notification sound is stored by an update, kept by one without it, and named by the next push', () => {
+  const relay = store();
+  const created = relay.createInstallation({ bundleId: 'com.milim.relay', deviceToken: 'd'.repeat(64), environment: 'production' });
+  const { id } = created.installation;
+  relay.updateInstallation(id, { preferences: { notification_sound: 'lantern' } });
+  relay.updateInstallation(id, { preferences: { completion_sound: true } });
+  const { preferences } = relay.data.installations[id];
+  assert.equal(preferences.notification_sound, 'lantern');
+  const push = notificationFor({ eventId: 'e:12345678', type: 'response.ready', sessionId: 's', profile: 'default' }, preferences);
+  assert.equal(push.payload.aps.sound, 'notification-lantern.wav');
+});
