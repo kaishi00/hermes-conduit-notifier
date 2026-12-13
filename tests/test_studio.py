@@ -393,6 +393,34 @@ def test_status_steps_go_to_the_computer(store, home):
         assert json.loads(result)["ok"] is False and not desktop.seen, bad
 
 
+def test_plan_pages_go_to_the_computer(store, home):
+    """The film's Plan (Eric, 2026-12-13): a bot reads and writes its pages, a whole page of Markdown at a time."""
+    store.note_computer(PC, "Asuka", "windows")
+    seen = []
+
+    def answer(request):
+        seen.append((request["tool"], request["args"]))
+        return {"ok": True, "production": "P", "data": {"ok": True}}
+
+    page = "# Beyond the Afterglow\n\n" + "A girl chases the last train. " * 2000
+    for args in ({"action": "page"}, {"action": "page", "page": "Start here"},
+                 {"action": "page", "page": "Script", "version": 2},
+                 {"action": "page", "page": "Start here", "text": page},
+                 {"action": "page", "page": "Decisions", "text": "- Dusk palette until the bridge.", "append": True}):
+        assert json.loads(run_tool(store, home, args, answer=answer)[0])["ok"] is True, args
+    assert seen == [("page", {}), ("page", {"page": "Start here"}), ("page", {"page": "Script", "version": 2}),
+                    ("page", {"page": "Start here", "text": page}),
+                    ("page", {"page": "Decisions", "text": "- Dusk palette until the bridge.", "append": True})]
+    for bad in ({"action": "page", "text": "no page"}, {"action": "page", "page": "Script", "version": 0},
+                {"action": "page", "page": "Script", "append": "yes"},
+                {"action": "page", "page": "Script", "text": "x" * (tool.MAX_PAGE_CHARS + 1)},
+                {"action": "page", "page": "p" * (tool.MAX_TEXT_CHARS + 1)},
+                # a page's length is for page alone: other actions keep their short text
+                {"action": "status", "text": "x" * (tool.MAX_TEXT_CHARS + 1)}):
+        result, desktop = run_tool(store, home, bad, answer=answer)
+        assert json.loads(result)["ok"] is False and not desktop.seen, bad
+
+
 def test_sources_and_transcripts_go_to_the_computer(store, home):
     store.note_computer(PC, "Asuka", "windows")
     seen = []
