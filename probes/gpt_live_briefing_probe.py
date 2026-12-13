@@ -7,21 +7,10 @@ Built on gpt_live_opening_probe.py. Scenarios:
   fallback      host gets no briefing; it goes after the start as prefixed 500-byte commentary chunks (Conduit's fallback), then the opening
   seeded-full-wait / fallback-wait: the same, opening sent --gap seconds later
 
-Original notes:
-
-
-The Watch can't run WebRTC, and GPT-Live on the ChatGPT subscription only
-speaks WebRTC, so a Watch call would have the host hold the WebRTC side and
-pass audio to the Watch through the push relay (hermes-conduit
-designs/apple-watch-gpt-live.md, option A). This probe settles the one
-unknown: does chatgpt.com accept an offer from a Python WebRTC stack
-(aiortc) rather than a browser or Conduit's libwebrtc?
-
-It starts the call exactly as Conduit's does (the plugin's own
-create_gpt_live_session, same Codex sign-in, same URL), asks the model to
-greet first, optionally plays a WAV as the microphone, saves what the model
-says to a WAV, and prints timings. (This probe saves no audio: it reports
-the seconds of audio heard, timings and transcripts.) Nothing is sent to Conduit or the relay.
+It starts each call exactly as Conduit's does (the plugin's own
+create_gpt_live_session, same Codex sign-in, same URL) over aiortc, with a
+silent microphone, and prints timings and the model's transcripts. It saves
+no audio. Nothing is sent to Conduit or the relay.
 
 Run it with the Python Hermes itself runs on, the one that can
 `import hermes_cli`, from a checkout of this repo. On a managed Hermes install
@@ -30,7 +19,7 @@ that's the dependency venv its launcher puts on sys.path (named in
 throwaway folder, installed with a pip-capable Python of the same version:
 
     <python with pip> -m pip install --target /tmp/probe-deps aiortc
-    PYTHONPATH=/tmp/probe-deps <hermes python> probes/gpt_live_bridge_probe.py --tries 3 [--wav question.wav]
+    PYTHONPATH=/tmp/probe-deps <hermes python> probes/gpt_live_briefing_probe.py --tries 3 --seconds 20 [--gap 2]
 
 With a plain Hermes venv, `<hermes venv>/bin/python -m pip install aiortc` does too.
 

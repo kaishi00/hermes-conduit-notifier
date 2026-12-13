@@ -890,7 +890,7 @@ def test_a_failed_subscription_never_falls_back_to_the_api_key(client, api_key, 
 
 
 @pytest.mark.parametrize("status, answer", [
-    (401, ""), (200, "not json"), (200, json.dumps({"session": {"id": "sess_1"}})),
+    (401, ""), (200, "not json"), (200, "[" * 3_000 + "]" * 3_000), (200, json.dumps({"session": {"id": "sess_1"}})),
     (200, json.dumps({"session": {"id": "bad\nid"}, "transport": {"type": "webrtc", "sdp": ANSWER}})),
     (200, json.dumps({"session": {"id": "x" * 257}, "transport": {"type": "webrtc", "sdp": ANSWER}})),
     (200, json.dumps({"session": {"id": "sess_1"}, "transport": {"type": "webrtc", "sdp": "nope"}})),
@@ -1189,7 +1189,8 @@ def test_the_ga_endpoint_answering_with_the_sdp_itself_is_read_too(client, monke
     assert body["events"] == "ga" and body["session"] == {"id": "sess_ga2"}
 
 
-@pytest.mark.parametrize("status,answer", [(403, ""), (201, "<html>"), (201, '{"session":{},"transport":{}}')])
+@pytest.mark.parametrize("status,answer", [(403, ""), (201, "<html>"), (201, '{"session":{},"transport":{}}'),
+                                           (201, "[" * 3_000 + "]" * 3_000)])
 def test_a_ga_failure_is_a_502_and_never_another_path(client, monkeypatch, status, answer):
     calls = _ga_openai(monkeypatch, ga_status=status, ga_answer=answer)
     response = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER})
