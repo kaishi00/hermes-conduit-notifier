@@ -682,6 +682,16 @@ def test_a_note_the_history_refuses_says_so_without_the_stores_error(hermes, mon
     assert "active_turn" in caplog.text and hermes.written == []
 
 
+def test_a_note_whose_bot_chat_tip_lookup_fails_says_so_briefly(hermes, monkeypatch, caplog):
+    def broken(_home):
+        raise RuntimeError("state.db is locked")
+    monkeypatch.setattr(cron_bot_chat, "_bot_chat", broken)
+    with caplog.at_level("WARNING"):
+        error = cron_bot_chat.bot_chat_note(hermes.home, "x", "conduit-studio:k", {})
+    assert error == "the Bot Chat is busy or its history can't be written now"
+    assert "state.db is locked" in caplog.text and hermes.written == []
+
+
 def test_a_note_is_supported_by_what_its_path_uses(hermes, monkeypatch):
     # the history write and the Bot Chat tip; not the local-chat door cron delivery needs
     hermes_store = importlib.import_module("conduit_push.hermes_store")

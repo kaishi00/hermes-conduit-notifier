@@ -433,9 +433,14 @@ def bot_chat_note(home: Path, text: str, key: str, marks: dict) -> Optional[str]
     Studio's milestones). Always written into the history, never through the
     owner's local note, which takes no key or marks: a retry of the same key
     then lands once wherever the owner runs. The caller owns the text's
-    form (it isn't rewritten as a cron report's references are). None once
-    written, else why not."""
-    chat = _bot_chat(home)
+    form (it isn't rewritten as a cron report's references are). Waits at
+    most BOT_CHAT_NOTE_WAIT_S for a running turn; errors come back short and
+    safe (the details stay in the log). None once written, else why not."""
+    try:
+        chat = _bot_chat(home)
+    except Exception as exc:  # noqa: BLE001 - a tip lookup that fails is a note not written, never a 500
+        logger.warning("Bot Chat note %s: no Bot Chat tip: %s", key, exc)
+        return "the Bot Chat is busy or its history can't be written now"
     if not chat:
         return "no Bot Chat yet"
     error = write_note(home, chat, text, key, in_process=lambda _home: False, marks=marks,
