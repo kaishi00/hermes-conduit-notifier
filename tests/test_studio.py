@@ -413,6 +413,9 @@ def test_plan_pages_go_to_the_computer(store, home):
                     ("page", {"page": "Decisions", "text": "- Dusk palette until the bridge.", "append": True})]
     for bad in ({"action": "page", "text": "no page"}, {"action": "page", "page": "Script", "version": 0},
                 {"action": "page", "page": "Script", "append": "yes"},
+                {"action": "page", "page": "Script", "text": "  "},
+                {"action": "page", "page": "Script", "append": True},
+                {"action": "page", "page": "Script", "text": "x", "version": 2},
                 {"action": "page", "page": "Script", "text": "x" * (tool.MAX_PAGE_CHARS + 1)},
                 {"action": "page", "page": "p" * (tool.MAX_TEXT_CHARS + 1)},
                 # a page's length is for page alone: other actions keep their short text

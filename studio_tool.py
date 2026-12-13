@@ -817,6 +817,13 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
         return "page is the page to write, e.g. \"Start here\"."
     if action == "page" and "version" in args and args["version"] < 1:
         return "version counts from 1, the newest."
+    # a write never wipes a page by accident, and a read is a read
+    if action == "page" and "text" in args and not text("text"):
+        return "text is the page in Markdown (or, with append, what to add); a page is never written empty."
+    if action == "page" and args.get("append") and "text" not in args:
+        return "append adds text to the page's end: give text."
+    if action == "page" and "text" in args and "version" in args:
+        return "version reads an earlier page; leave it out when you write one."
     if action == "transcript" and not text("source"):
         return "transcript needs source (from sources)."
     if action == "transcript" and "segments" in args:
