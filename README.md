@@ -239,7 +239,7 @@ An approval's notification can be answered without opening Conduit (plugin 0.216
 
 A reply's notification says up to 1,000 characters of it (touch and hold it to read them all), 500 when a sealed push or the relay's plain copy can't fit more, and offers Reply: type or dictate, Send, and Conduit opens that chat and sends your words there as if typed (a turn still running gets them as the next one). Not on a group room's reply, whose words would reach every agent in it. Every other notification says up to 500.
 
-The iOS app controls which categories are enabled, how much a notification shows, whether completion sounds play, and whether approval and input-needed notifications play a sound (on by default).
+The iOS app controls which categories are enabled, how much a notification shows, whether completion sounds play, whether approval and input-needed notifications play a sound (on by default), and which sound they play: iOS's own, or one of the six tones Conduit ships (Settings > Notifications > Notification sound; relay 0.32+ names it in each push, and a sealed push plays it on any relay).
 
 ## Privacy and security
 

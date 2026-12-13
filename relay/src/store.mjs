@@ -6,6 +6,11 @@ import { DEFAULT_STORE_LIMITS } from './limits.mjs';
 
 const TEMPORARY_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0);
 
+// The sound Conduit's notifications play (hermes-conduit's
+// NotificationSound, Settings > Notifications): iOS's own, or one of the
+// tones Conduit ships in its bundle as notification-<name>.wav.
+export const NOTIFICATION_SOUNDS = Object.freeze(['default', 'chime', 'lantern', 'ripple', 'signal', 'beacon', 'orbit']);
+
 const defaultPreferences = Object.freeze({
   enabled: true,
   approval_needed: true,
@@ -41,6 +46,9 @@ const defaultPreferences = Object.freeze({
   // the feature's audience is exactly the approval-gate crowd, so cards
   // default on and privacy-focused users can turn just this off.
   decision_cards: true,
+  // Which sound a push that makes one plays (NOTIFICATION_SOUNDS). Never
+  // whether it plays: completion_sound and attention_sound decide that.
+  notification_sound: 'default',
 });
 
 // Metadata-only changes (a gateway's last-seen time and plugin version) are
@@ -983,7 +991,12 @@ function decisionQuestions(decision) {
 
 export function normalizePreferences(value = {}) {
   value ??= {};
-  return Object.fromEntries(Object.entries(defaultPreferences).map(([key, fallback]) => [key, typeof value[key] === 'boolean' ? value[key] : fallback]));
+  return Object.fromEntries(Object.entries(defaultPreferences).map(([key, fallback]) => [key, validPreference(key, value[key]) ? value[key] : fallback]));
+}
+
+// Every preference is a switch but the sound, which is one of Conduit's.
+function validPreference(key, value) {
+  return key === 'notification_sound' ? NOTIFICATION_SOUNDS.includes(value) : typeof value === 'boolean';
 }
 
 export function preferenceDefault(key) {
