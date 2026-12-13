@@ -142,8 +142,9 @@ SCHEMA: dict[str, Any] = {
         "agents') onto this host. plan reads the Cut's plan, and changes it: edit changes one or a few scenes "
         "by id (only the fields given; after places it; a new id adds a scene), remove takes scenes out, scenes "
         "replaces the whole plan. Each scene is a shelf clip (asset: its slot) with in_s and out_s, where it "
-        "starts and stops in its clip in seconds (or in and out as the clip's own frames, counted from 0 as the user sees "
-        "them in Studio's Shelf, {value: 37, rate: 24}; find gives a clip's fps), "
+        "starts and stops in its clip in seconds (or in and out in frames: {value: 37, rate: 24} is the clip's own "
+        "frames, counted from 0 as the user sees them in Studio's Shelf, and find gives a clip's fps; a plain number "
+        "is frames at the Cut's rate), "
         "and xfade_s, a crossfade from the scene before. rate is the Cut's frames a second (30 unless set): set "
         "it to the footage's own rate, which sources gives, so cuts land on its exact frames. musicIn is where in "
         "the song the Cut starts, in seconds, musicGain its level in dB (or keys to duck it), musicFadeIn and "
@@ -549,7 +550,8 @@ def _seconds(value: Any) -> bool:
 
 
 def _time(value: Any) -> bool:
-    """A time in a clip: whole frames at the Cut's rate, or {value, rate} (the clip's own frames, or seconds)."""
+    """A time in a clip: whole frames at the Cut's rate, or {value, rate}: the clip's own frames, counted from 0
+    as the Shelf shows them, or seconds (rate 1)."""
     if _whole(value):
         return True
     return (isinstance(value, dict) and _seconds(value.get("value"))
