@@ -931,3 +931,65 @@ def test_reply_reaches_the_computer_with_its_note(store, home):
     result, _ = run_tool(store, home, {"action": "reply", "text": "Want it under 2:00?"}, answer=answer)
     assert json.loads(result)["note"] == "N-4"
     assert seen == [("reply", {"id": "N-2", "text": "Trim it, or cut it out?"}), ("reply", {"text": "Want it under 2:00?"})]
+
+
+# --- Notes in the Bot Chat --------------------------------------------------------
+
+
+@pytest.fixture()
+def notes(client, monkeypatch, home):
+    """The Bot Chat note as the route asks cron_bot_chat for it, with the profile it ran under."""
+    import contextlib
+
+    seen = types.SimpleNamespace(written=[], scopes=[], supported=True, error=None)
+    client_home = home
+
+    @contextlib.contextmanager
+    def scope(profile):
+        seen.scopes.append(profile)
+        try:
+            yield
+        finally:
+            seen.scopes.pop()
+
+    fake = types.SimpleNamespace(
+        supported=lambda: seen.supported,
+        bot_chat_note=lambda home, text, key, marks: seen.written.append((seen.scopes[-1:], str(home), text, key, marks))
+        or seen.error)
+    monkeypatch.setattr(api.core, "_profile_scope", scope)
+    # each profile's own home, as Hermes' scope gives it: the note lands in the one asked for
+    monkeypatch.setattr(api.core, "_calls_home",
+                        lambda: client_home / "profiles" / seen.scopes[-1] if seen.scopes and seen.scopes[-1] else client_home)
+    monkeypatch.setattr(api.core, "_plugin_package_module", lambda name: fake if name == "cron_bot_chat" else None)
+    return seen
+
+
+def test_a_note_lands_in_the_profiles_bot_chat_once_per_key(client, notes, home):
+    response = client.post(f"{BASE}/studio/note", params={"profile": "nahida"},
+                           json={"key": "moved:p1", "text": "  Conduit Studio: work on \"Anime\" moved.  "})
+    assert response.status_code == 200 and response.json() == {"ok": True}
+    assert response.headers["cache-control"] == "no-store"
+    # written under the profile asked for
+    assert notes.written == [(["nahida"], str(home / "profiles" / "nahida"), "Conduit Studio: work on \"Anime\" moved.", "conduit-studio:moved:p1",
+                              {"conduit_studio_note": True})]
+
+
+def test_a_note_that_cant_land_says_why(client, notes):
+    notes.error = "no Bot Chat yet"
+    response = client.post(f"{BASE}/studio/note", json={"key": "moved:p1", "text": "hi"})
+    assert response.status_code == 409 and "no Bot Chat yet" in response.json()["detail"]
+    notes.error, notes.supported = None, False
+    assert client.post(f"{BASE}/studio/note", json={"key": "moved:p1", "text": "hi"}).status_code == 501
+
+
+@pytest.mark.parametrize("body", [{"key": "../x", "text": "hi"}, {"key": "k", "text": "  "}, {"key": "k"},
+                                  {"key": "k", "text": "x" * 2001}, {"key": "k" * 161, "text": "hi"}, ["k"]])
+def test_a_bad_note_is_a_400(client, notes, body):
+    assert client.post(f"{BASE}/studio/note", json=body).status_code == 400
+    assert notes.written == []
+
+
+def test_a_ticket_for_one_profile_writes_no_note(client, notes, monkeypatch):
+    monkeypatch.setattr(api.core, "_native_ticket_home", lambda request: "/home/x/.hermes/profiles/nahida")
+    assert client.post(f"{BASE}/studio/note", json={"key": "k", "text": "hi"}).status_code == 403
+    assert notes.written == []

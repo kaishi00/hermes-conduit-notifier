@@ -1331,6 +1331,7 @@ routes:
   - POST /studio/blob
   - DELETE /studio/computer
   - GET /studio/next
+  - POST /studio/note
   - POST /studio/result
   - DELETE /terminals
   - GET /terminals
