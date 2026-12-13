@@ -55,7 +55,7 @@ SCHEMA: dict[str, Any] = {
     "name": TOOL_NAME,
     "description": (
         "Drive the user's own computer (their PC or Mac): screenshots, clicks, typing. It's where they run Conduit, not the Hermes host: computer_use acts "
-        "there, unless it offers device=\"user\" (Run on this computer in Conduit for desktop), which reaches the "
+        "on the Hermes host, unless it offers device=\"user\" (Run on this computer in Conduit for desktop), which reaches the "
         "same computer through the same driver; either works there. Use it when the user asks you to do something on their computer or PC: open an app, look at "
         "what's on their screen, click, type. Same actions as computer_use: capture first (mode som gives "
         "numbered elements), then act by element index, and capture again to check. type and key go to the "
