@@ -43,11 +43,13 @@ CALL_WAIT_S = 60.0
 # A publish or fetch moves a whole clip over the user's connection.
 MOVE_WAIT_S = 600.0
 ACTIONS = ("join", "notes", "ack", "reply", "suggest", "need", "status", "publish", "find", "fetch", "plan", "frames", "rhythm", "sources",
-           "transcript", "board")
+           "transcript", "board", "page")
 MAX_BEATS = 200
 MAX_STEPS = 12
 MAX_BEAT_REFS = 12
 MAX_IDEA_CHARS = 600
+# A Plan page, as Studio keeps it.
+MAX_PAGE_CHARS = 100_000
 MAX_SEGMENTS = 20000
 # A whole transcript's words: small enough that reading it back fits in one answer from the computer.
 MAX_TRANSCRIPT_CHARS = 2_000_000
@@ -167,7 +169,14 @@ SCHEMA: dict[str, Any] = {
         "export) so the list shows the one kept. transcript reads a source's transcript, or with segments "
         "writes one from your own transcription, so the user can read along and point at lines. board reads the "
         "Board, or with beats and idea (the film in a sentence or two, shown first) lays it out (useful when the user "
-        "wants to plan first, never required). status tells "
+        "wants to plan first, never required). The film's Plan is pages of Markdown on the user's computer that hold "
+        "the film written down so anyone who joins knows what's going on: join returns start_here (what the film is, "
+        "where it stands, what's next, its rules; or no_start_here, asking you to write it), where_it_stands and "
+        "plan_pages. page reads one (page; version: an earlier one, 1 the newest), lists them (no page), replaces one "
+        "(page and text, Markdown) or adds to its end (append=true): Start here, Script (dialogue, narration, lyrics "
+        "with their times, on-screen text, under the shot each belongs to), Characters and look, Decisions (what was "
+        "chosen or turned down and why), or any page you name. Studio keeps Start here's where-it-stands part itself. "
+        "Keep the pages true as you work, so the next agent knows the film. status tells "
         "the user in one line what you are doing; for work with several steps, steps is your plan for it in "
         "order, each done, now (the one you're on, with progress 0 to 1 when you know it) or next: send it again "
         "as you move, and they watch it live in the Room and on the Stage. Leave steps out to change only the "
@@ -190,7 +199,9 @@ SCHEMA: dict[str, Any] = {
                                     "isn't fixed."},
             "text": {"type": "string",
                      "description": "status: one line. reply: what you say to the user. suggest: what you suggest "
-                                    "and why."},
+                                    "and why. page: the page in Markdown, or with append what to add."},
+            "page": {"type": "string", "description": "page: the Plan page, e.g. \"Start here\", \"Script\", \"Decisions\"."},
+            "append": {"type": "boolean", "description": "page: add text at the end of the page instead of replacing it."},
             "point": {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 1}, "minItems": 2,
                       "maxItems": 2, "description": "suggest: [x, y] on the frame at at_s, fractions from the top left."},
             "box": {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 1}, "minItems": 4,
@@ -228,7 +239,8 @@ SCHEMA: dict[str, Any] = {
                                  "properties": {"file": {"type": "string"}, "of": {"type": ["string", "null"]}},
                                  "required": ["file", "of"]}},
             "version": {"type": "integer",
-                        "description": "fetch: a version (default the approved one, else the newest)."},
+                        "description": "fetch: a version (default the approved one, else the newest). page: an "
+                                       "earlier version of the page, 1 the newest."},
             "dest": {"type": "string",
                      "description": "fetch: where to write it on this host (default: a folder for the "
                                     "production under this bot's home)."},
@@ -364,6 +376,7 @@ _ARG_KEYS = {
     "sources": ("query", "kind", "copies"),
     "transcript": ("source", "segments"),
     "board": ("beats", "idea"),
+    "page": ("page", "text", "append", "version"),
 }
 
 
@@ -627,10 +640,15 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
         return isinstance(args.get(key), str) and bool(args[key].strip())
 
     for key in ("production", "title", "id", "summary", "text", "path", "slot", "note", "query", "dest", "source",
-                "cut"):
+                "cut", "page"):
+        # a Plan page is a whole page of Markdown
+        if key == "text" and action == "page":
+            if key in args and (not isinstance(args[key], str) or len(args[key]) > MAX_PAGE_CHARS):
+                return f"text is the page in Markdown, at most {MAX_PAGE_CHARS:,} characters; split it into pages."
+            continue
         if key in args and (not isinstance(args[key], str) or len(args[key]) > MAX_TEXT_CHARS):
             return f"{key} is text, at most {MAX_TEXT_CHARS} characters."
-    for key in ("start", "done", "full", "approved_in_chat"):
+    for key in ("start", "done", "full", "approved_in_chat", "append"):
         if key in args and not isinstance(args[key], bool):
             return f"{key} is true or false."
     if "version" in args and not _whole(args["version"]):
@@ -775,6 +793,10 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
     if action == "board" and args.get("idea") is not None and not (
             isinstance(args["idea"], str) and args["idea"].strip() and len(args["idea"]) <= MAX_IDEA_CHARS):
         return f"idea is the film in a sentence or two, at most {MAX_IDEA_CHARS} characters, or null to clear it."
+    if action == "page" and "text" in args and not text("page"):
+        return "page is the page to write, e.g. \"Start here\"."
+    if action == "page" and "version" in args and args["version"] < 1:
+        return "version counts from 1, the newest."
     if action == "transcript" and not text("source"):
         return "transcript needs source (from sources)."
     if action == "transcript" and "segments" in args:
