@@ -2963,8 +2963,8 @@ def test_one_commitment_recorded_twice_is_joined_and_keeps_one_card(live):
 def test_a_report_line_about_an_item_with_no_pick_keeps_to_its_open_card(live):
     """Issue 4446: a report line about a remembered item but with no pick
     had no subject, so it skipped the open-card rule and stood beside the
-    item's card. It's about its item: held for that card, and the card it
-    makes later takes the item's subject."""
+    item's card. It's about its item: held for that card within the day,
+    and past it a new card with the item's subject that the older folds into."""
     from types import SimpleNamespace
     item_id = promise(live)
     now = time.time()
@@ -2974,9 +2974,9 @@ def test_a_report_line_about_an_item_with_no_pick_keeps_to_its_open_card(live):
         chat_id=SID, chat_title="Pulse", shown={item_id: "promise"}, kinds=("promise",),
         item_chat_title=lambda item: "Deploy", now=at)
     assert add(now) == [] and [c["id"] for c in live.store.cards()] == [card]
-    # A day on, the open card takes the line's words.
-    assert add(now + pulse.pulse_picks.HOLD_S + 60) == [card]
-    assert live.store.card(card)["news"] == "The deploy is late." and len(live.store.cards()) == 1
-    live.store.mark_done(card, None, closed_by="", now=now)
-    [made] = add(now + 2 * pulse.pulse_picks.HOLD_S)
+    # A day on, it comes up as new, with the item's subject, and the older card folds into it.
+    later = now + pulse.pulse_picks.HOLD_S + 60
+    [made] = add(later)
     assert live.store.card(made)["subject"] == f"item:{item_id}"
+    assert learning.fold_item_cards(live.store, later) == 1
+    assert [entry["id"] for entry in control.feed(live.store)["cards"]] == [made]
