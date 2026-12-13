@@ -440,6 +440,7 @@ def test_shots_and_prompts_go_to_the_computer(store, home):
         assert json.loads(run_tool(store, home, args, answer=answer)[0])["ok"] is True, args
     assert seen == [("board", {"beats": beats}), ("need", need)]
     for bad in ({"action": "board", "beats": [{"id": "a", "title": "A", "seconds": 0}]},
+                {"action": "board", "beats": [{"id": "a", "title": "A", "seconds": 3600.5}]},
                 {"action": "board", "beats": [{"id": "a", "title": "A", "camera": "c" * (tool.MAX_TEXT_CHARS + 1)}]},
                 {"action": "need", "slot": "S", "prompt": "p", "tool": "t" * 61},
                 {"action": "need", "slot": "S", "prompt": "p", "beat": 3},
@@ -447,6 +448,11 @@ def test_shots_and_prompts_go_to_the_computer(store, home):
         result, desktop = run_tool(store, home, bad, answer=answer)
         assert json.loads(result)["ok"] is False and not desktop.seen, bad
     assert "prompt" in tool._ARG_KEYS["publish"] and "tool" in tool._ARG_KEYS["publish"]
+    # the schema tells models the limits the checks hold them to
+    props = tool.SCHEMA["parameters"]["properties"]
+    assert props["tool"]["maxLength"] == 60
+    beat_seconds = props["beats"]["items"]["properties"]["seconds"]
+    assert beat_seconds["exclusiveMinimum"] == 0 and beat_seconds["maximum"] == 3600
 
 
 def test_sources_and_transcripts_go_to_the_computer(store, home):
