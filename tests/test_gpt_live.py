@@ -344,7 +344,13 @@ def test_only_a_language_rule_too_long_alone_leaves_the_briefing_to_conduit():
     briefing = "[Conduit rules.]" + "\nLanguage: " + "x" * (api.gpt_live.CODEX_ITEMS_MAX_TOKENS * 4)
     history = [_turn("user", "hi")]
     items, applied, clipped, rest = api.gpt_live._seeded_items(history, briefing)
-    assert items == [] and applied is False and clipped is False and rest == ""
+    assert items == history and applied is False and clipped is False and rest == "", "the history keeps its room"
+
+
+def test_a_429_too_deeply_nested_to_read_keeps_the_sign_in_wording(client, openai):
+    openai.reply.update(status=429, answer="[" * 3_000 + "]" * 3_000, location="")
+    response = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER})
+    assert response.status_code == 502 and "check the Codex sign-in" in response.json()["detail"]
 
 
 def test_the_answer_carries_the_rest_only_when_part_went_in(client, openai):

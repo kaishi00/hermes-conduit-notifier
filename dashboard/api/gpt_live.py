@@ -716,7 +716,7 @@ def _raise_usage_limit(status: int, detail: str) -> None:
         return
     try:
         body = json.loads(detail)
-    except ValueError:
+    except (ValueError, RecursionError):
         return
     error = body.get("error") if isinstance(body, dict) and isinstance(body.get("error"), dict) else body
     if not isinstance(error, dict) or error.get("type") != "usage_limit_reached":
@@ -787,7 +787,7 @@ def _plugin_gpt_live_ga_session(sdp: str, config: Dict[str, Any], post: Callable
     else:
         try:
             answer = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             answer = None
         session = answer.get("session") if isinstance(answer, dict) else None
         transport = answer.get("transport") if isinstance(answer, dict) else None
@@ -882,7 +882,7 @@ def _api_gpt_live_exchange(sdp: str, history: Optional[list], live: Dict[str, An
                               "and its access to GPT-Live. " + GPT_LIVE_NO_SUBSCRIPTION)
     try:
         answer = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         answer = None
     session = answer.get("session") if isinstance(answer, dict) else None
     transport = answer.get("transport") if isinstance(answer, dict) else None
@@ -1082,7 +1082,8 @@ def _seeded_items(history: Optional[list], briefing: Optional[str]) -> tuple:
         return [_briefing_item(text), *kept], True, clipped, ""
     seeded, rest = _split_to_fit(text)
     if seeded is None:
-        return [], False, False, ""
+        # Left to Conduit whole; the history keeps the room it had.
+        return _seeded_items(history, None)[0], False, False, ""
     return [_briefing_item(seeded)], True, True, rest
 
 
@@ -1118,7 +1119,11 @@ def _split_to_fit(text: str) -> tuple:
         if cut > low // 2:
             low = cut
             break
-    return seeded(low), body[low:].strip()
+    rest = body[low:].strip()
+    if not rest:
+        # Only whitespace was left over: the whole of it fits, with no note.
+        return body[:low].rstrip() + language, ""
+    return seeded(low), rest
 
 
 def _items_carry_briefing(config: Any, briefing: Optional[str]) -> bool:

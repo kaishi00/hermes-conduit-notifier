@@ -20,7 +20,8 @@ unknown: does chatgpt.com accept an offer from a Python WebRTC stack
 It starts the call exactly as Conduit's does (the plugin's own
 create_gpt_live_session, same Codex sign-in, same URL), asks the model to
 greet first, optionally plays a WAV as the microphone, saves what the model
-says to a WAV, and prints timings. Nothing is sent to Conduit or the relay.
+says to a WAV, and prints timings. (This probe saves no audio: it reports
+the seconds of audio heard, timings and transcripts.) Nothing is sent to Conduit or the relay.
 
 Run it with the Python Hermes itself runs on, the one that can
 `import hermes_cli`, from a checkout of this repo. On a managed Hermes install
