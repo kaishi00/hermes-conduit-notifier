@@ -2958,6 +2958,17 @@ def test_one_commitment_recorded_twice_is_joined_and_keeps_one_card(live):
     assert live.store.item(first)["superseded_by"] == second and live.store.current_item(first) == second
     assert live.store.item(rent)["superseded_by"] is None and live.store.item(other)["superseded_by"] is None
     assert live.store.done_marks([old])[old]["done_by"] == store.FOLDED and not live.store.done_marks([new])
+    # A card left on the joined item moves to the one standing: Done there closes it.
+    lone = commitment(live, "Renvoyer le formulaire de la mutuelle signé", due="2026-12-13", due_at=now + 86400,
+                      words="formulaire mutuelle")
+    again = commitment(live, "Renvoyer le formulaire de la mutuelle signé avant midi", due="2026-12-13",
+                       due_at=now + 86400, words="formulaire mutuelle midi")
+    kept = open_card_about(live, lone, created_at=now - 600)
+    learning.fold_item_cards(live.store, now)
+    moved = live.store.card(kept)
+    assert moved["item_id"] == again and moved["subject"] == f"item:{again}"
+    control.done(live.store, kept)
+    assert live.store.item(again)["status"] == "done"
 
 
 def test_a_report_line_about_an_item_with_no_pick_keeps_to_its_open_card(live):
@@ -2980,3 +2991,15 @@ def test_a_report_line_about_an_item_with_no_pick_keeps_to_its_open_card(live):
     assert live.store.card(made)["subject"] == f"item:{item_id}"
     assert learning.fold_item_cards(live.store, later) == 1
     assert [entry["id"] for entry in control.feed(live.store)["cards"]] == [made]
+
+
+def test_a_follow_up_goes_on_the_card_whose_do_it_is_being_followed(live):
+    item_id = promise(live)
+    now = time.time()
+    acted = open_card_about(live, item_id, created_at=now - 7200)
+    newer = open_card_about(live, item_id, created_at=now - 60)
+    with sqlite3.connect(live.store.path) as conn:
+        conn.execute("INSERT INTO card_acts(card_id, acted_at, check_at) VALUES(?, ?, ?)", (acted, now - 600, now + 600))
+    card_id = learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="screen",
+                                news="Still waiting on the deploy.", why="", chat_title="Deploy", now=now)
+    assert card_id == acted and live.store.done_marks([newer])[newer]["done_by"] == store.FOLDED

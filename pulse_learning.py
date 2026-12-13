@@ -241,6 +241,9 @@ def add_card(pulse_store: store.PulseStore, *, kind: str, item: dict, level_name
         "created_at": now, "learned": factor_json(learned), "place": place, "band": band,
         "looked": looked_json(looked), "look": picks.dumps(pick), "subject": subject}
     cards = pulse_store.open_cards_for_item(item["id"], subject)
+    # One whose Do it is still being followed takes it first, as fold_item_cards keeps it.
+    acting = pulse_store.acted_at([int(card["id"]) for card in cards])
+    cards.sort(key=lambda card: int(card["id"]) not in acting)
     for n, card in enumerate(cards):
         if pulse_store.retell_card(int(card["id"]), retold(card, row, pick), now, out=level_name in OUT_LEVELS):
             # The item's other open cards fold into it: one card says it (issue 4446).

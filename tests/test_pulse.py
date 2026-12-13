@@ -4618,3 +4618,4 @@ def test_the_same_thing_due_the_same_day_in_nearly_the_same_words_is_a_repeat():
                                  repeats=[{**kept, "due": "2026-10-30"}])
     assert items[0]["same_as"] is None
     assert not store.near_same("Pay rent", "Pay rent for the garage")
+    assert not store.near_same("Send the signed contract to Alice Smith", "Send the signed contract to Brian Smith")

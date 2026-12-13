@@ -1670,8 +1670,9 @@ class PulseStore:
         recurring cron's runs each read the same mail): the same kind, due
         the same day, in nearly the same words (``near_same``). The older is
         superseded by the newer, as a later chat line replacing it does, its
-        checks stopped; its cards then count as the newer's
-        (``open_cards_by_item``). Each (old, new) pair."""
+        checks stopped, and its open cards moved to the newer (their item
+        and subject), so Done on one closes the item standing. Each (old,
+        new) pair."""
         merged: list[tuple[int, int]] = []
         with _lock, self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -1689,6 +1690,10 @@ class PulseStore:
                                          (now, newer["id"], now, older["id"]))
                             conn.execute("UPDATE followups SET next_check_at=NULL, decision='closed', updated_at=? "
                                          "WHERE item_id=? AND next_check_at IS NOT NULL", (now, older["id"]))
+                            # Its open cards are the newer's now: Done closes it, and picks find them.
+                            conn.execute(f"UPDATE cards SET item_id=?, subject=CASE WHEN coalesce(subject, '') "
+                                         f"IN ('', ?) THEN ? ELSE subject END WHERE item_id=? AND {_STILL_UP}",
+                                         (newer["id"], f"item:{older['id']}", f"item:{newer['id']}", older["id"]))
                             live.remove(older)
                             merged.append((int(older["id"]), int(newer["id"])))
                         live.append(newer)
@@ -2082,12 +2087,14 @@ class PulseStore:
 
     def cards(self, limit: int = 100, without: Sequence[str] = ()) -> list[dict]:
         """The newest cards, but those of the kinds in ``without`` and those
-        held for a moment (``moment_cards``), newest first: newest by their
+        held for a moment (``moment_cards``) and those folded into another
+        (FOLDED), newest first: newest by their
         last word, so one a pick updated lately is among them however old
         (pulse_picks), listed by when it was made."""
         clause = f" AND kind NOT IN ({','.join('?' * len(without))})" if without else ""
         with self._connect() as conn:
-            rows = conn.execute(f"SELECT * FROM (SELECT * FROM cards WHERE level!=?{clause} "
+            rows = conn.execute(f"SELECT * FROM (SELECT * FROM cards WHERE level!=?{clause} AND id NOT IN "
+                                f"(SELECT card_id FROM card_done WHERE done_by='{FOLDED}') "
                                 "ORDER BY max(coalesce(updated_at, 0), created_at) DESC, id DESC LIMIT ?) "
                                 "ORDER BY created_at DESC, id DESC", (MOMENT, *without, limit)).fetchall()
         return [dict(row) for row in rows]
@@ -3228,7 +3235,6 @@ def same_text(text: str) -> str:
 # A word that tells one thing from another (``near_same``): three letters or
 # more, or any number; accents and case aside.
 _WORD = re.compile(r"\w+")
-NEAR_SHARE = 0.8
 NEAR_MIN_WORDS = 3
 
 
@@ -3241,16 +3247,13 @@ def _words(text: Any) -> set[str]:
 def near_same(one: Any, two: Any) -> bool:
     """Whether two items' words say the same thing, one perhaps with more
     detail (issue 4446: "Signer le devis dentaire Dr Decamps" and "Signer le
-    devis dentaire du Dr Decamps et l'envoyer à la mutuelle"): nearly every
-    telling word of the shorter is in the longer, and it has at least
-    NEAR_MIN_WORDS of them, so "Pay rent" never matches "Pay rent for the
-    garage" and invoice 1234 never matches invoice 1235."""
+    devis dentaire du Dr Decamps et l'envoyer à la mutuelle"): every telling
+    word of the shorter is in the longer, and it has at least NEAR_MIN_WORDS
+    of them, so "Pay rent" never matches "Pay rent for the garage", invoice
+    1234 never matches invoice 1235, and a contract for Alice Smith never
+    matches one for Brian Smith."""
     a, b = _words(one), _words(two)
-    numbers = [{word for word in words if any(char.isdigit() for char in word)} for words in (a, b)]
-    if not (numbers[0] <= numbers[1] or numbers[1] <= numbers[0]):
-        return False  # another number is another thing
-    shorter = min(len(a), len(b))
-    return shorter >= NEAR_MIN_WORDS and len(a & b) >= NEAR_SHARE * shorter
+    return min(len(a), len(b)) >= NEAR_MIN_WORDS and (a <= b or b <= a)
 
 
 def same_day(one: Any, two: Any) -> bool:
