@@ -953,7 +953,7 @@ def notes(client, monkeypatch, home):
             seen.scopes.pop()
 
     fake = types.SimpleNamespace(
-        supported=lambda: seen.supported,
+        bot_chat_note_supported=lambda: seen.supported,
         bot_chat_note=lambda home, text, key, marks: seen.written.append((seen.scopes[-1:], str(home), text, key, marks))
         or seen.error)
     monkeypatch.setattr(api.core, "_profile_scope", scope)
@@ -964,7 +964,8 @@ def notes(client, monkeypatch, home):
     return seen
 
 
-def test_a_note_lands_in_the_profiles_bot_chat_once_per_key(client, notes, home):
+def test_a_note_lands_in_the_profiles_bot_chat_under_its_key(client, notes, home):
+    # once per key is Hermes' own: append_completion_note keeps one row per admission id
     response = client.post(f"{BASE}/studio/note", params={"profile": "nahida"},
                            json={"key": "moved:p1", "text": "  Conduit Studio: work on \"Anime\" moved.  "})
     assert response.status_code == 200 and response.json() == {"ok": True}

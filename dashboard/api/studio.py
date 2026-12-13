@@ -236,7 +236,7 @@ async def post_studio_note(request: Request, response: Response, profile: Option
 
     def note() -> Dict[str, Any]:
         cron_bot_chat = core._plugin_package_module("cron_bot_chat")
-        if not cron_bot_chat.supported():
+        if not cron_bot_chat.bot_chat_note_supported():
             raise core.TokenError(501, "This Hermes can't write a note into a chat")
         error = cron_bot_chat.bot_chat_note(core._calls_home(), text.strip(), f"conduit-studio:{key}",
                                             {"conduit_studio_note": True})

@@ -663,3 +663,40 @@ def test_another_features_note_goes_into_the_bot_chat_once_with_its_own_marks(he
     assert hermes.notes == []
     hermes.chat = None
     assert cron_bot_chat.bot_chat_note(hermes.home, "x", "k", {}) == "no Bot Chat yet"
+
+
+def test_a_note_asked_for_over_http_waits_less_for_a_running_turn(hermes, monkeypatch):
+    waits = []
+    monkeypatch.setattr(cron_bot_chat, "_note_from_elsewhere",
+                        lambda *args, **kw: waits.append(kw.get("wait_s")) or None)
+    assert cron_bot_chat.bot_chat_note(hermes.home, "x", "k", {}) is None
+    assert waits == [cron_bot_chat.BOT_CHAT_NOTE_WAIT_S] and cron_bot_chat.BOT_CHAT_NOTE_WAIT_S < cron_bot_chat.NOTE_WAIT_S
+
+
+def test_a_note_the_history_refuses_says_so_without_the_stores_error(hermes, monkeypatch, caplog):
+    monkeypatch.setattr(cron_bot_chat, "BOT_CHAT_NOTE_WAIT_S", 0.0)
+    hermes.refusals = 5
+    with caplog.at_level("WARNING"):
+        error = cron_bot_chat.bot_chat_note(hermes.home, "x", "conduit-studio:k", {})
+    assert error == "the Bot Chat is busy or its history can't be written now" and "active_turn" not in error
+    assert "active_turn" in caplog.text and hermes.written == []
+
+
+def test_a_note_whose_bot_chat_tip_lookup_fails_says_so_briefly(hermes, monkeypatch, caplog):
+    def broken(_home):
+        raise RuntimeError("state.db is locked")
+    monkeypatch.setattr(cron_bot_chat, "_bot_chat", broken)
+    with caplog.at_level("WARNING"):
+        error = cron_bot_chat.bot_chat_note(hermes.home, "x", "conduit-studio:k", {})
+    assert error == "the Bot Chat is busy or its history can't be written now"
+    assert "state.db is locked" in caplog.text and hermes.written == []
+
+
+def test_a_note_is_supported_by_what_its_path_uses(hermes, monkeypatch):
+    # the history write and the Bot Chat tip; not the local-chat door cron delivery needs
+    hermes_store = importlib.import_module("conduit_push.hermes_store")
+    monkeypatch.setattr(hermes_store, "can", lambda name: name == "append_completion_note")
+    monkeypatch.delitem(sys.modules, "gateway.session_cron")
+    assert cron_bot_chat.bot_chat_note_supported() and not cron_bot_chat.supported()
+    monkeypatch.delitem(sys.modules, "tools.bot_live_delivery")
+    assert not cron_bot_chat.bot_chat_note_supported()
