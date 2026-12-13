@@ -304,6 +304,12 @@ async def one_try(api, profile: Optional[str], number: int, scenario: str, secon
             result[key] = answer.get(key)
         result["rest_chars"] = len(answer.get("briefing_rest") or "")
         print(f"  host: source={answer.get('source')} events={answer.get('events')} applied={answer.get('briefing_applied')} clipped={answer.get('briefing_clipped')}")
+        if answer.get("events") == "ga":
+            # This probe speaks the subscription's frameless events only; a GA
+            # session would ignore them and read as a silent call.
+            print("  skipped: this account is on the GA endpoint, which this probe doesn't speak")
+            result["skipped"] = "ga"
+            return result
         await pc.setRemoteDescription(RTCSessionDescription(sdp=answer["transport"]["sdp"], type="answer"))
         deadline = time.monotonic() + seconds
         try:
