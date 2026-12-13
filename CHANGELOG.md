@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.266.5 (2026-12-13)
+
+### Fixes
+
+- GPT-Live's fallback to Codex's GA endpoint no longer sends the `OpenAI-Alpha` header, which GA rejects with a 400. An account that GA serves is no longer told that ChatGPT doesn't offer GPT-Live.
+
 ## 0.266.4 (2026-12-13)
 
 ### Fixes

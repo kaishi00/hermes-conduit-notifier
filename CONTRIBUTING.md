@@ -113,9 +113,9 @@ them locally:
 ## Upstream contract
 
 `upstream/` runs the plugin against a real Hermes dashboard, so a Hermes change
-that breaks us shows up from the daily canary rather than from users
-(`.github/workflows/upstream-contract.yml`; it runs on every PR, and every
-morning on the newest canary and release, opening one `upstream-break` issue
+that breaks us shows up from Hermes' canary rather than from users
+(`.github/workflows/upstream-contract.yml`; it runs on every PR, and every 4
+hours on the newest canary and release, opening one `upstream-break` issue
 per failure). Every PR, because Hermes' install scan reads every file the
 plugin ships: `upstream/test_install_scan.py` fails on a finding that would
 hold the update, a README example included.

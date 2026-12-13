@@ -370,9 +370,10 @@ def test_the_repair_keeps_the_chat_its_history_and_what_its_profile_turns_off(li
     read = [(m.get("role"), m.get("content")) for m in request["messages"] if m.get("role") in ("user", "assistant")]
     assert read[:len(OLD_TURNS)] == OLD_TURNS, read
 
-    # Its tools: what it had, and the desktop's; nothing its profile turns off came with them.
+    # Its tools: what it had, and the desktop's (added by the repair, or already there where Hermes
+    # opened the old chat as a desktop chat itself, v1.0.3 on); nothing its profile turns off came with them.
     assert set(before["toolsets"]) <= set(now["toolsets"]), (before["toolsets"], now["toolsets"])
-    assert "desktop_ui" in set(now["toolsets"]) - set(before["toolsets"]), (before["toolsets"], now["toolsets"])
+    assert "desktop_ui" in set(now["toolsets"]), (before["toolsets"], now["toolsets"])
     assert not set(TURNED_OFF) & set(now["toolsets"]), now["toolsets"]
     assert not {name for name in request["tools"] if str(name).startswith("browser_")}, request["tools"]
 
