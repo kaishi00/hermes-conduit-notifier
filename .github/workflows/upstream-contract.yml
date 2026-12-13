@@ -9,17 +9,21 @@ name: Upstream contract
 #   reads every file the plugin ships, READMEs and the relay included, and one
 #   high finding holds the update on every host (test_install_scan.py,
 #   hermes-conduit#1500).
-# - Daily, after Hermes cuts its canary (~07:00 UTC): the newest canary and
-#   the newest release. A failure opens or updates an `upstream-break` issue,
-#   one per test and failure signature (upstream/report.py), so a known
-#   failure doesn't open a new issue for every canary.
+# - Every 4 hours: the newest canary and the newest release. Hermes cuts
+#   canaries more than once a day and has released one the same day (v1.0.3,
+#   12-12, the evening canary), and GitHub can start a scheduled run hours
+#   late (a 08:00 run started at 23:45), so a once-a-day run met the canary
+#   and the release together (Eric, 2026-12-13). A failure opens or updates
+#   an `upstream-break` issue, one per test and failure signature
+#   (upstream/report.py), and a tag already noted on it adds nothing, so a
+#   known failure doesn't open a new issue or comment for every run.
 # - By hand: any Hermes tag or commit. Only a release tag may skip the Webapp leg; a canary
 #   or a commit without the listener fails it.
 
 on:
   pull_request:
   schedule:
-    - cron: "0 8 * * *"
+    - cron: "23 */4 * * *"
   workflow_dispatch:
     inputs:
       ref:
