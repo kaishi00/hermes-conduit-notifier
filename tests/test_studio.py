@@ -953,7 +953,7 @@ def notes(client, monkeypatch, home):
             seen.scopes.pop()
 
     fake = types.SimpleNamespace(
-        supported=lambda: seen.supported,
+        bot_chat_note_supported=lambda: seen.supported,
         bot_chat_note=lambda home, text, key, marks: seen.written.append((seen.scopes[-1:], str(home), text, key, marks))
         or seen.error)
     monkeypatch.setattr(api.core, "_profile_scope", scope)

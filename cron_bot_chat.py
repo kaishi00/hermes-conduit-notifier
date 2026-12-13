@@ -438,8 +438,25 @@ def bot_chat_note(home: Path, text: str, key: str, marks: dict) -> Optional[str]
     chat = _bot_chat(home)
     if not chat:
         return "no Bot Chat yet"
-    return write_note(home, chat, text, key, in_process=lambda _home: False, marks=marks,
-                      wait_s=BOT_CHAT_NOTE_WAIT_S)
+    error = write_note(home, chat, text, key, in_process=lambda _home: False, marks=marks,
+                       wait_s=BOT_CHAT_NOTE_WAIT_S)
+    if error is None:
+        return None
+    # The store's error stays in the log: the caller hears only that it can try again.
+    logger.warning("Bot Chat note %s not written: %s", key, error)
+    return "the Bot Chat is busy or its history can't be written now"
+
+
+def bot_chat_note_supported() -> bool:
+    """Whether this Hermes can take bot_chat_note: the keyed history write and
+    the profile's Bot Chat tip, which is all that path uses."""
+    from . import hermes_store
+
+    try:
+        tip = importlib.import_module("tools.bot_live_delivery")._bot_chat_tip
+    except Exception:  # noqa: BLE001 - a Hermes without it, or with it moved
+        return False
+    return callable(tip) and hermes_store.can("append_completion_note")
 
 
 def _run_id(job: dict) -> Any:
