@@ -1710,6 +1710,18 @@ class PulseStore:
                 raise
         return merged
 
+    def tie_subject_cards(self) -> int:
+        """Gives a card a pick tied to a remembered item by its subject alone
+        (an update to a found card: pulse_picks.updated_card) that item's id,
+        so it groups with the item's cards and Done on it closes the item.
+        How many it tied."""
+        with _lock, self._connect() as conn:
+            return conn.execute(
+                "UPDATE cards SET item_id=CAST(substr(subject, 6) AS INTEGER) WHERE item_id IS NULL "
+                "AND kind IN ('followup', ?) AND subject GLOB 'item:[0-9]*' AND substr(subject, 6) NOT GLOB '*[^0-9]*' "
+                "AND CAST(substr(subject, 6) AS INTEGER) IN (SELECT id FROM items) "
+                f"AND {_STILL_UP}", (NOTICED,)).rowcount
+
     def open_cards_by_item(self) -> dict[int, list[dict]]:
         """The open follow-ups and report items about a remembered thing,
         still up or to come (``open_item_cards``), by the item standing for
@@ -1718,16 +1730,11 @@ class PulseStore:
         found: dict[int, list[dict]] = {}
         with self._connect() as conn:
             rows = conn.execute(
-                f"SELECT * FROM cards WHERE kind IN ('followup', ?) AND (item_id IS NOT NULL OR subject LIKE "
-                f"'item:%') AND {_STILL_UP} ORDER BY max(coalesce(updated_at, 0), created_at) DESC, id DESC",
-                (NOTICED,)).fetchall()
+                f"SELECT * FROM cards WHERE kind IN ('followup', ?) AND item_id IS NOT NULL AND {_STILL_UP} "
+                "ORDER BY max(coalesce(updated_at, 0), created_at) DESC, id DESC", (NOTICED,)).fetchall()
             for row in rows:
-                # One a pick tied to an item by its subject alone counts as about it.
-                item = row["item_id"] if row["item_id"] is not None else str(row["subject"])[len("item:"):]
-                if not str(item).isdigit():
-                    continue
-                current = _current(conn, int(item), reminded=True)
-                found.setdefault(current if current is not None else int(item), []).append(dict(row))
+                current = _current(conn, row["item_id"], reminded=True)
+                found.setdefault(current if current is not None else int(row["item_id"]), []).append(dict(row))
         return found
 
     def open_item_cards(self, item_ids: Sequence[int]) -> list[dict]:

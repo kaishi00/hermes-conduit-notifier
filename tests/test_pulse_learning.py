@@ -3021,6 +3021,10 @@ def test_joining_moves_put_away_and_subject_only_cards_and_keeps_one_hop(live):
     assert live.store.item(first)["superseded_by"] == third and live.store.item(second)["superseded_by"] == third
     assert live.store.card(away)["item_id"] == third
     assert live.store.card(loose)["item_id"] == third and live.store.card(loose)["subject"] == f"item:{third}"
+    # The newest, it's the card kept, and Done on it closes the task.
+    assert list(live.store.open_cards_by_item()) == [third] and live.store.open_cards_by_item()[third][0]["id"] == loose
+    control.done(live.store, loose)
+    assert live.store.item(third)["status"] == "done"
 
 
 def test_news_about_an_item_goes_on_its_card_whose_do_it_is_being_followed(live):
