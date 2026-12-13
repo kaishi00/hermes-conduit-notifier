@@ -4681,14 +4681,16 @@ a suggestion shown on the picture in blue, at `at_s` of the Working Cut, or
 keeps it or dismisses it, and `notes` carries `suggestion_decisions`),
 `need` (0.265+: ask the user for an asset you can't make, by `slot` with the
 `prompt` you would give a generator, `kind` image, video or audio, `shape` and
-`seconds`; Studio shows it on the shelf with the prompt to copy, the user
+`seconds`, and with the next version `beat`, the Board beat it is for, and
+`tool`, the generator the prompt is for; Studio shows it on the shelf with the prompt to copy, the user
 drops the file they made elsewhere on it, and it becomes that slot's version,
 approved; you're told at once and `notes` carries `needs_answered`),
 `status`, `publish`
 (a file on this host onto the production's shelf, as soon as it exists, for
 the user to review in Studio; 0.263+: `approved_in_chat` when the user
 approved that exact file in the chat, which Studio shows until they confirm
-it, and `notes` carries `shelf_decisions`, what they approved or turned down), `find`, `fetch` (a shelf
+it, and `notes` carries `shelf_decisions`, what they approved or turned down;
+with the next version `prompt` and `tool`, what it was made from), `find`, `fetch` (a shelf
 file onto this host, by default under `<profile home>/studio/<production>/`)
 `plan` (read the Cut's plan, or set its scenes as shelf clips in order,
 its music and `musicIn`, where in the song the Cut starts; 0.256+: `edit`
@@ -4715,7 +4717,8 @@ it, and `copies` of `{file, of}` to mark a file as a copy of another, so
 the list shows the one kept) and `transcript` (0.254+: read a source's transcript, or write
 one with `segments` of `{start, end, text, speaker?}` in the source's
 seconds) and `board` (0.254+: read the Board, or lay it out with `beats` of
-`{id, title, what?, refs?, scene?}`, refs naming up to 12 shelf slots;
+`{id, title, what?, refs?, scene?}`, refs naming up to 12 shelf slots, and
+with the next version `camera` and `seconds`, so the Board is the Plan's shot list;
 at most 200 beats, and Conduit refuses a beat past its limits rather than
 cutting it short). The
 production and every file in it stay on the user's computer; a publish's
