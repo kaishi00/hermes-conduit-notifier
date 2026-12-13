@@ -340,6 +340,14 @@ def test_a_briefing_too_long_alone_seeds_its_start_and_returns_the_rest():
     assert seeded + "\n\n" + rest == body, "nothing lost: the rest is everything the session didn't take"
 
 
+def test_a_briefing_too_long_only_by_trailing_space_seeds_whole_with_no_rest_note():
+    gl = api.gpt_live
+    body = "[Conduit rules. " + "x" * (gl.CODEX_ITEMS_BUDGET_TOKENS * 4 - 2_000) + "]"
+    seeded, rest = gl._split_to_fit(body + " " * 4_000 + LANGUAGE)
+    assert rest == "" and seeded == body + LANGUAGE, "nothing but space left over: no rest, no note"
+    assert gl._estimated_tokens([gl._briefing_item(seeded)]) <= gl.CODEX_ITEMS_BUDGET_TOKENS
+
+
 def test_only_a_language_rule_too_long_alone_leaves_the_briefing_to_conduit():
     briefing = "[Conduit rules.]" + "\nLanguage: " + "x" * (api.gpt_live.CODEX_ITEMS_MAX_TOKENS * 4)
     history = [_turn("user", "hi")]

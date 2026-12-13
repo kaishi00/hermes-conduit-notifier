@@ -49,7 +49,6 @@ import importlib.util
 import json
 import sys
 import time
-import wave
 from pathlib import Path
 from typing import List, Optional
 
@@ -90,19 +89,6 @@ def load_plugin_api():
     if missing:
         sys.exit(f"This plugin checkout lacks {', '.join(missing)}; use the probe's own branch")
     return module
-
-
-def pcm_from_wav(path: Path) -> bytes:
-    """Any audio file av can decode, as 48 kHz mono s16 bytes."""
-    resampler = av.AudioResampler(format="s16", layout="mono", rate=RATE)
-    out = bytearray()
-    with av.open(str(path)) as container:
-        for frame in container.decode(audio=0):
-            for converted in resampler.resample(frame):
-                out += bytes(converted.planes[0])[: converted.samples * 2]
-    for converted in resampler.resample(None):
-        out += bytes(converted.planes[0])[: converted.samples * 2]
-    return bytes(out)
 
 
 class Microphone(AudioStreamTrack):
@@ -223,7 +209,7 @@ def chunks(text: str, limit: int) -> list:
     return out
 
 
-async def one_try(api, profile: Optional[str], number: int, scenario: str, seconds: float, out_dir: Path, gap: float) -> dict:
+async def one_try(api, profile: Optional[str], number: int, scenario: str, seconds: float, gap: float) -> dict:
     run = Try(number)
     print(f"Try {number} ({scenario})")
     started = asyncio.Event()
@@ -382,7 +368,6 @@ async def main() -> int:
     parser.add_argument("--profile")
     parser.add_argument("--scenarios", default="seeded-small,seeded-full,seeded-full-wait,split,fallback,fallback-wait")
     parser.add_argument("--gap", type=float, default=2.0)
-    parser.add_argument("--out", type=Path, default=Path.cwd())
     args = parser.parse_args()
     api = load_plugin_api()
     status = await asyncio.to_thread(scoped, api, args.profile, api.gpt_live.gpt_live_status)
@@ -392,7 +377,7 @@ async def main() -> int:
     results = []
     for scenario in args.scenarios.split(","):
         for number in range(1, args.tries + 1):
-            results.append(await one_try(api, args.profile, number, scenario, args.seconds, args.out, args.gap))
+            results.append(await one_try(api, args.profile, number, scenario, args.seconds, args.gap))
             await asyncio.sleep(3)
     print("\nSummary (paste this back into the thread):")
     print(json.dumps(results, indent=2))
