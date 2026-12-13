@@ -650,3 +650,14 @@ def test_a_delivery_names_the_profile_the_entry_module_reads(monkeypatch):
     # A copy loaded without the entry module reads it from the home.
     monkeypatch.delattr(package, "_current_profile")
     assert cron_bot_chat._load_profile() == importlib.import_module("conduit_push.session_titles").current_profile()
+
+
+def test_another_features_note_goes_into_the_bot_chat_once_with_its_own_marks(hermes):
+    hermes.owned = False
+    assert cron_bot_chat.bot_chat_note(hermes.home, "Studio: the cut was approved.", "conduit-studio:k",
+                                       {"conduit_studio_note": True}) is None
+    assert hermes.written == [("bot-chat-tip", "conduit-studio:k", "Studio: the cut was approved.",
+                               "internal_notification", {"completion_note": ["conduit-studio:k"],
+                                                         "conduit_studio_note": True})]
+    hermes.chat = None
+    assert cron_bot_chat.bot_chat_note(hermes.home, "x", "k", {}) == "no Bot Chat yet"

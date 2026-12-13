@@ -7,7 +7,8 @@ the request open until something arrives, runs it, and answers on
 ``POST /studio/result``. A publish's file is downloaded from
 ``GET /studio/blob`` and a fetch's uploaded to ``POST /studio/blob``, each
 only while its call is the asking computer's. ``DELETE /studio/computer``:
-Studio turned off there.
+Studio turned off there. ``POST /studio/note?profile=``: a note in that
+profile's Bot Chat, no turn, saying where a film stands.
 
 The queue holds every profile's calls, so these routes answer the
 dashboard's owner only, never a ticket minted for one profile.
@@ -18,8 +19,9 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import os
+import re
 import threading
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Optional
 
 from fastapi import HTTPException, Request, Response
 from fastapi.responses import FileResponse
@@ -208,3 +210,47 @@ async def delete_studio_computer(request: Request, response: Response, computer:
         return {}
 
     return await _studio_route(response, forget, "computer")
+
+
+# What Studio tells the person and the bot in the bot's Bot Chat: a note
+# there, no turn (cron_bot_chat.bot_chat_note), once per key. Conduit for
+# desktop writes one when film work moves to the bot's chat for the film and
+# when the person approves a cut, so the Bot Chat says where a film stands.
+STUDIO_NOTE_MAX_CHARS = 2000
+STUDIO_NOTE_KEY_MAX = 160
+STUDIO_NOTE_MAX_BYTES = 16 * 1024
+_NOTE_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]*")
+
+
+@router.post("/studio/note")
+async def post_studio_note(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
+    _owner_only(request)
+    await core._scoped_acquire(_studio_limiter, None)
+    body = await core._read_json_body(request, STUDIO_NOTE_MAX_BYTES)
+    key = body.get("key") if isinstance(body, dict) else None
+    text = body.get("text") if isinstance(body, dict) else None
+    if (not isinstance(key, str) or len(key) > STUDIO_NOTE_KEY_MAX or not _NOTE_KEY.fullmatch(key)
+            or not isinstance(text, str) or not text.strip() or len(text) > STUDIO_NOTE_MAX_CHARS):
+        raise HTTPException(status_code=400, detail=f"Send {{key, text}}: key is letters, digits and :._- up to "
+                            f"{STUDIO_NOTE_KEY_MAX}, text 1 to {STUDIO_NOTE_MAX_CHARS} characters", headers=NO_CACHE)
+
+    def note() -> Dict[str, Any]:
+        cron_bot_chat = core._plugin_package_module("cron_bot_chat")
+        if not cron_bot_chat.supported():
+            raise core.TokenError(501, "This Hermes can't write a note into a chat")
+        error = cron_bot_chat.bot_chat_note(core._calls_home(), text.strip(), f"conduit-studio:{key}",
+                                            {"conduit_studio_note": True})
+        if error is not None:
+            raise core.TokenError(409, f"The note wasn't written: {error}")
+        return {}
+
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return {"ok": True, **(await core._run_scoped(profile, note))}
+    except core.TokenError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc), headers=NO_CACHE)
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **NO_CACHE}
+        raise
+    except Exception as exc:
+        raise core._unexpected("note", exc, feature="Conduit Studio")
