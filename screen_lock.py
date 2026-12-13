@@ -108,16 +108,24 @@ def owner_of(session_id: str) -> str:
     return session_id
 
 
+def _on_user_device(args: Any) -> bool:
+    """A ``computer_use`` call with ``device="user"`` acts on the user's own
+    computer (Run on this computer in Conduit for desktop), not this screen."""
+    return isinstance(args, dict) and args.get("device") == "user"
+
+
 def desktop_calls(tool_name: Any, args: Any) -> bool:
     """Whether this call drives the desktop: ``computer_use`` itself, or a
-    ``tool_call`` that bridges it."""
+    ``tool_call`` that bridges it. One sent to the user's computer
+    (``device="user"``) drives theirs, so it neither waits for nor holds this one."""
     name = str(tool_name or "")
     if name in DESKTOP_TOOLS:
-        return True
+        return not _on_user_device(args)
     if name == "tool_call":
         from . import pulse_tools
 
-        return any(called in DESKTOP_TOOLS for called, _ in pulse_tools.called(args))
+        return any(called in DESKTOP_TOOLS and not _on_user_device(called_args)
+                   for called, called_args in pulse_tools.called(args))
     return False
 
 
