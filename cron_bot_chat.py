@@ -423,11 +423,14 @@ def write_note(home: Path, chat: str, text: str, key: str, *, for_failure: bool 
 def bot_chat_note(home: Path, text: str, key: str, marks: dict) -> Optional[str]:
     """A note in the profile's Bot Chat (wherever compaction moved it), no
     turn: what another feature tells the person and the bot there (Conduit
-    Studio's milestones). None once written, else why not."""
+    Studio's milestones). Always written into the history, never through the
+    owner's local note, which takes no key or marks: a retry of the same key
+    then lands once wherever the owner runs. None once written, else why
+    not."""
     chat = _bot_chat(home)
     if not chat:
         return "no Bot Chat yet"
-    return write_note(home, chat, text, key, marks=marks)
+    return write_note(home, chat, text, key, in_process=lambda _home: False, marks=marks)
 
 
 def _run_id(job: dict) -> Any:

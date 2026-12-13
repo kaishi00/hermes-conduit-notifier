@@ -937,11 +937,12 @@ def test_reply_reaches_the_computer_with_its_note(store, home):
 
 
 @pytest.fixture()
-def notes(client, monkeypatch):
+def notes(client, monkeypatch, home):
     """The Bot Chat note as the route asks cron_bot_chat for it, with the profile it ran under."""
     import contextlib
 
     seen = types.SimpleNamespace(written=[], scopes=[], supported=True, error=None)
+    client_home = home
 
     @contextlib.contextmanager
     def scope(profile):
@@ -956,6 +957,9 @@ def notes(client, monkeypatch):
         bot_chat_note=lambda home, text, key, marks: seen.written.append((seen.scopes[-1:], str(home), text, key, marks))
         or seen.error)
     monkeypatch.setattr(api.core, "_profile_scope", scope)
+    # each profile's own home, as Hermes' scope gives it: the note lands in the one asked for
+    monkeypatch.setattr(api.core, "_calls_home",
+                        lambda: client_home / "profiles" / seen.scopes[-1] if seen.scopes and seen.scopes[-1] else client_home)
     monkeypatch.setattr(api.core, "_plugin_package_module", lambda name: fake if name == "cron_bot_chat" else None)
     return seen
 
@@ -966,7 +970,7 @@ def test_a_note_lands_in_the_profiles_bot_chat_once_per_key(client, notes, home)
     assert response.status_code == 200 and response.json() == {"ok": True}
     assert response.headers["cache-control"] == "no-store"
     # written under the profile asked for
-    assert notes.written == [(["nahida"], str(home), "Conduit Studio: work on \"Anime\" moved.", "conduit-studio:moved:p1",
+    assert notes.written == [(["nahida"], str(home / "profiles" / "nahida"), "Conduit Studio: work on \"Anime\" moved.", "conduit-studio:moved:p1",
                               {"conduit_studio_note": True})]
 
 

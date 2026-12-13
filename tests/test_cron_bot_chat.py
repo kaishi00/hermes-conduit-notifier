@@ -653,11 +653,13 @@ def test_a_delivery_names_the_profile_the_entry_module_reads(monkeypatch):
 
 
 def test_another_features_note_goes_into_the_bot_chat_once_with_its_own_marks(hermes):
-    hermes.owned = False
+    # keyed in the history even with the chat's owner in this process, whose local note takes no key
+    hermes.owned = True
     assert cron_bot_chat.bot_chat_note(hermes.home, "Studio: the cut was approved.", "conduit-studio:k",
                                        {"conduit_studio_note": True}) is None
     assert hermes.written == [("bot-chat-tip", "conduit-studio:k", "Studio: the cut was approved.",
                                "internal_notification", {"completion_note": ["conduit-studio:k"],
                                                          "conduit_studio_note": True})]
+    assert hermes.notes == []
     hermes.chat = None
     assert cron_bot_chat.bot_chat_note(hermes.home, "x", "k", {}) == "no Bot Chat yet"
