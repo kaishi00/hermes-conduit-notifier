@@ -15,6 +15,16 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.266.1 (2026-12-13)
+
+### Fixes
+
+- One commitment no longer shows as several Pulse cards: a report line about something Pulse remembers keeps to
+  its open card, a follow-up folds that thing's other cards into the one it updates, and cards left over from
+  older versions fold away.
+- A recurring scheduled job that reads the same thing twice (the same task, due the same day, in nearly the same
+  words) no longer makes Pulse remember it twice.
+
 ## 0.266.0 (2026-12-13)
 
 ### New and improved
