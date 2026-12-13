@@ -3048,3 +3048,29 @@ def test_news_about_an_item_goes_on_its_card_whose_do_it_is_being_followed(live)
     learning.fold_item_cards(live.store, now)
     assert [entry["id"] for entry in control.feed(live.store)["cards"]] == [acted]
     assert live.store.done_marks([newer])[newer]["done_by"] == store.FOLDED
+
+
+def test_the_hold_reads_cards_newest_first_and_the_update_goes_on_the_do_it_card(live):
+    # Review of #1522: decide stamps a due-today repeat with the card the hold
+    # names, so the hold reads newest first; only the update prefers Do it's card.
+    item_id = promise(live)
+    now = time.time()
+    acted = open_card_about(live, item_id, created_at=now - 3 * 3600)
+    newer = open_card_about(live, item_id, created_at=now - 3600)
+    with sqlite3.connect(live.store.path) as conn:
+        conn.execute("INSERT INTO card_acts(card_id, acted_at, check_at) VALUES(?, ?, ?)", (acted, now - 600, now + 600))
+    picks_ = pulse.pulse_picks
+    pick = {"line": "x", "shape": "plain", "facts": {}, "actions": [], "incident": {"card": "new"}}
+    assert picks_.resolve(live.store, pick, f"item:{item_id}", now) == (picks_.DROP, newer, picks_.HOLD)
+    due_again = {**pick, picks_.DUE_AGAIN: now - 3600}
+    assert picks_.resolve(live.store, due_again, f"item:{item_id}", now)[:2] == (picks_.UPDATE, acted)
+
+
+def test_a_follow_up_ties_a_card_with_only_the_items_subject_to_it(live):
+    item_id = promise(live)
+    now = time.time()
+    [loose] = live.store.add_cards([{"kind": store.NOTICED, "item_id": None, "level": "screen", "title": "x",
+                                     "news": "The deploy.", "created_at": now - 600, "subject": f"item:{item_id}"}])
+    card_id = learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="screen",
+                                news="Still waiting on the deploy.", why="", chat_title="Deploy", now=now)
+    assert card_id == loose and live.store.card(loose)["item_id"] == item_id
