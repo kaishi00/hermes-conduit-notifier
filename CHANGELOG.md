@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.268.0 (2026-12-13)
+
+### New and improved
+
+- In Conduit Studio, a note on a shelf asset can carry several numbered marks,
+  each on its own frame, and your bot reads them by number.
+
 ## 0.267.1 (2026-12-13)
 
 ### Fixes
