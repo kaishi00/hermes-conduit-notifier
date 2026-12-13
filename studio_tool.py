@@ -54,7 +54,7 @@ MAX_SEGMENTS = 20000
 # A whole transcript's words: small enough that reading it back fits in one answer from the computer.
 MAX_TRANSCRIPT_CHARS = 2_000_000
 MAX_TEXT_CHARS = 2000
-MAX_PROMPT_CHARS = 4000  # what Studio keeps of a need's prompt
+MAX_PROMPT_CHARS = 4000  # what Studio keeps of a need's or a published file's prompt
 MAX_SCENES = 400
 MAX_LOOKS = 12
 MAX_SHEET = 48
@@ -238,7 +238,7 @@ SCHEMA: dict[str, Any] = {
             "prompt": {"type": "string", "maxLength": MAX_PROMPT_CHARS,
                        "description": "need: what to make, as you would prompt a generator, for the user to copy. "
                                       "publish: the prompt you made it from."},
-            "tool": {"type": "string",
+            "tool": {"type": "string", "maxLength": 60,
                      "description": "need, publish: the generator the prompt is for, e.g. Midjourney or Kling."},
             "beat": {"type": "string", "description": "need: the shot it is for, a Board beat's id."},
             "shape": {"type": "string", "description": "need: its shape or size, e.g. 16:9 or 1920x1080."},
@@ -347,8 +347,8 @@ SCHEMA: dict[str, Any] = {
                                                         "description": "what happens, or the line said"},
                                                "camera": {"type": "string",
                                                           "description": "how it's shot: framing, lens, move"},
-                                               "seconds": {"type": "number", "exclusiveMinimum": 0,
-                                                           "description": "how long it should run"},
+                                               "seconds": {"type": "number", "exclusiveMinimum": 0, "maximum": 3600,
+                                                           "description": "how long it should run, at most 3600"},
                                                "refs": {"type": "array", "items": {"type": "string"},
                                                         "maxItems": MAX_BEAT_REFS,
                                                         "description": f"shelf slots it follows, at most {MAX_BEAT_REFS}"},
@@ -980,7 +980,8 @@ _DATA_NOTICE = ("Notes, transcripts, board beats, Plan pages, prompts, briefs, l
 def _shaped(summary: dict[str, Any], images: Any) -> Any:
     """Studio's answer as the model reads it: the answer as JSON, and each
     picture (the frames a note is about, the frames after a change) after its
-    caption. What people wrote in Studio (notes, transcripts, beats, captions)
+    caption. What people wrote in Studio (notes, transcripts, beats, captions,
+    Plan pages, prompts)
     comes framed as data, so the bot doesn't take it as instructions."""
     pictures = [item for item in images if isinstance(item, dict)] if isinstance(images, list) else []
     kept = {key: value for key, value in summary.items() if value is not None and key != "data_notice"}
