@@ -244,14 +244,14 @@ def test_hook_fires_on_a_voice_live_turn_with_list_content():
     assert plugin._pre_llm_call(conversation_history=_history(content)) == {"context": plugin.PERSONA_VOICE_NOTE}
 
 
-@pytest.mark.parametrize("module", ["speech.voice.live", "tools.voice_live"])  # Hermes 0.23.6 on, and before
+@pytest.mark.parametrize("module", ["speech.voice.live_policy", "speech.voice.live", "tools.voice_live"])  # 1.0.3 on, 0.23.6 on, before
 def test_hook_uses_hermes_own_note_when_available(monkeypatch, module):
     voice_live = types.ModuleType(module)
     voice_live.VOICE_LIVE_TURN_NOTE = "[Note: a newer spoken-delegation wording]"
     for name in ("speech", "speech.voice", "tools"):
         monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
-    monkeypatch.delitem(sys.modules, "speech.voice.live", raising=False)
-    monkeypatch.delitem(sys.modules, "tools.voice_live", raising=False)
+    for name in ("speech.voice.live_policy", "speech.voice.live", "tools.voice_live"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
     monkeypatch.setitem(sys.modules, module, voice_live)
     monkeypatch.setattr(plugin, "_voice_live_prefix", None)
     assert plugin._pre_llm_call(conversation_history=_history("[Note: a newer spoken-delegation wording]\n\nhi"))

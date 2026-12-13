@@ -722,6 +722,9 @@ known_failures:
     issue: kaishi00/hermes-conduit-notifier (bot_chat_desktop, 2026-11-29)
     upstream: session_rules/legacy_local.py legacy_creation_source adopts a row under the source it carries (tui for a Bot Chat opened natively), and every open re-derives the toolsets from that source
     since: v0.23.5
+    # Hermes v1.0.3 opens the carried row as a desktop chat itself. The workaround stays for hosts on
+    # an older Hermes; fixed_in is v1.0.3's commit.
+    fixed_in: 0d1146454c
     workaround: bot_chat_desktop.py has Hermes open the Bot Chat as a desktop chat (gui)
   - test: test_concurrent_chat_closes_all_reach_on_session_end
     signature: second close skipped
@@ -953,6 +956,8 @@ imports:
     optional: ["live"]
   speech.voice.live:
     optional: ["LIVE_PERSONA", "VOICE_LIVE_TURN_NOTE"]
+  speech.voice.live_policy:
+    optional: ["VOICE_LIVE_TURN_NOTE"]
   sqlite_support:
     optional: ["apply_wal_with_fallback"]
   tools:
@@ -1074,6 +1079,7 @@ module_paths:
   - plugins/memory
   - speech/voice
   - speech/voice/live
+  - speech/voice/live_policy
   - sqlite_support
   - tools
   - tools/approval
