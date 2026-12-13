@@ -626,6 +626,10 @@ def resolve(pulse_store: Any, pick: Mapping[str, Any], subject: str, now: float,
         about = (pulse_store.open_cards_for_item(item, subject) if item is not None
                  else pulse_store.open_cards_with([subject], 0.0))
         open_cards = [card for card in about if int(card["id"]) not in closing]
+        # One whose Do it is still being followed first: it's the card the
+        # item keeps (pulse_learning.fold_item_cards), so news lands where it stays.
+        acting = pulse_store.acted_at([int(card["id"]) for card in open_cards]) if len(open_cards) > 1 else {}
+        open_cards.sort(key=lambda card: int(card["id"]) not in acting)
         open_now = [card for card in open_cards
                     if last(card) >= now - HOLD_S and (said_by is None or last(card) > said_by)]
         if open_now:

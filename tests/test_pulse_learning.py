@@ -3003,3 +3003,44 @@ def test_a_follow_up_goes_on_the_card_whose_do_it_is_being_followed(live):
     card_id = learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="screen",
                                 news="Still waiting on the deploy.", why="", chat_title="Deploy", now=now)
     assert card_id == acted and live.store.done_marks([newer])[newer]["done_by"] == store.FOLDED
+
+
+def test_joining_moves_put_away_and_subject_only_cards_and_keeps_one_hop(live):
+    # Review of #1520: a card put away for good, or tied to the item by its
+    # subject alone, moves too; three runs of one cron join into one hop.
+    now = time.time()
+    words = ["Signer le devis dentaire Dr Decamps", "Signer le devis dentaire du Dr Decamps",
+             "Signer le devis dentaire du Dr Decamps vite"]
+    first, second, third = (commitment(live, text, due="2026-12-12", due_at=now + 3600, words=f"devis {n}")
+                            for n, text in enumerate(words))
+    away = open_card_about(live, first, created_at=now - 7200)
+    live.store.dismiss_card(away, True, now - 3600)
+    [loose] = live.store.add_cards([{"kind": store.NOTICED, "item_id": None, "level": "screen", "title": "x",
+                                     "news": "Le devis.", "created_at": now - 600, "subject": f"item:{first}"}])
+    learning.fold_item_cards(live.store, now)
+    assert live.store.item(first)["superseded_by"] == third and live.store.item(second)["superseded_by"] == third
+    assert live.store.card(away)["item_id"] == third
+    assert live.store.card(loose)["item_id"] == third and live.store.card(loose)["subject"] == f"item:{third}"
+
+
+def test_news_about_an_item_goes_on_its_card_whose_do_it_is_being_followed(live):
+    """Review of #1520: the fold keeps the card whose Do it is followed, so a
+    pick's update and a plain report line past the day's hold go on it
+    rather than on a card that then folds away unseen."""
+    from types import SimpleNamespace
+    item_id = promise(live)
+    now = time.time()
+    acted = open_card_about(live, item_id, created_at=now - 3 * 86400)
+    newer = open_card_about(live, item_id, created_at=now - 2 * 86400)
+    with sqlite3.connect(live.store.path) as conn:
+        conn.execute("INSERT INTO card_acts(card_id, acted_at, check_at) VALUES(?, ?, ?)", (acted, now - 600, now + 600))
+    pick = {"line": "x", "shape": "plain", "facts": {}, "actions": [], "incident": {"card": "new"}}
+    assert pulse.pulse_picks.resolve(live.store, pick, f"item:{item_id}", now)[:2] == (pulse.pulse_picks.UPDATE, acted)
+    ids = learning.add_noticed_cards(
+        live.store, turn=SimpleNamespace(session_id=SID, reply_id=7), lines=[("promise", "The deploy is late.", item_id)],
+        chat_id=SID, chat_title="Pulse", shown={item_id: "promise"}, kinds=("promise",),
+        item_chat_title=lambda item: "Deploy", now=now)
+    assert ids == [acted] and live.store.card(acted)["news"] == "The deploy is late."
+    learning.fold_item_cards(live.store, now)
+    assert [entry["id"] for entry in control.feed(live.store)["cards"]] == [acted]
+    assert live.store.done_marks([newer])[newer]["done_by"] == store.FOLDED

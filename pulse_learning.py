@@ -466,10 +466,18 @@ def add_noticed_cards(pulse_store: store.PulseStore, *, turn: Any, lines: list[t
             counted.append("plain:no_pick")  # it came up with no pick behind it
         if pick is None and item is not None:
             row["subject"] = subject
-            action, _, _ = picks.resolve(pulse_store, {}, subject, now, closes)
+            action, target, _ = picks.resolve(pulse_store, {}, subject, now, closes)
             if action == picks.DROP:
                 # Its card from the last day says it still.
                 counted.append("held_open_subject")
+                continue
+            if action == picks.UPDATE and target is not None and pulse_store.acted_at([target]):
+                # Its card whose Do it is being followed stays (fold_item_cards):
+                # the line's words go on it, plain, rather than on a card that folds.
+                if all(t != target for t, _ in updates):
+                    updates.append((target, {"news": row["news"], "why": row["why"], "subject": subject, "look": "",
+                                             "fallback": row, "link": link}))
+                counted.append("update")
                 continue
             # An older open card about it folds into this one on the next tick
             # (fold_item_cards): the line's words come up as new, not onto a
