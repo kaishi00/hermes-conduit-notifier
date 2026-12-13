@@ -204,10 +204,11 @@ def _note_from_here(home: Path, chat: str, text: str, for_failure: bool) -> Opti
 def _note_from_elsewhere(home: Path, chat: str, text: str, key: str, for_failure: bool,
                          sleep: Optional[Callable[[float], None]] = None,
                          clock: Optional[Callable[[], float]] = None,
-                         marks: Optional[dict] = None, wait_s: float = NOTE_WAIT_S) -> Optional[str]:
+                         marks: Optional[dict] = None, wait_s: Optional[float] = None) -> Optional[str]:
     """The note written straight into the profile's history when its owner
     runs in another process: once per run (keyed by it), and never while
-    a turn holds the chat, so it waits for that turn, up to *wait_s*.
+    a turn holds the chat, so it waits for that turn, up to *wait_s*
+    (NOTE_WAIT_S when not given).
     *marks* say whose note it is (a cron report's by default)."""
     from . import hermes_store
 
@@ -215,7 +216,7 @@ def _note_from_elsewhere(home: Path, chat: str, text: str, key: str, for_failure
     if for_failure:
         metadata["notification_category"] = "diagnostic"
     sleep, clock = sleep or time.sleep, clock or time.monotonic
-    deadline = clock() + wait_s
+    deadline = clock() + (NOTE_WAIT_S if wait_s is None else wait_s)
     while True:
         db = None
         try:
@@ -400,7 +401,7 @@ def show(job: dict, content: str, profile: str, *, for_failure: bool = False,
 
 def write_note(home: Path, chat: str, text: str, key: str, *, for_failure: bool = False,
                in_process: Optional[Callable[[Path], bool]] = None, marks: Optional[dict] = None,
-               wait_s: float = NOTE_WAIT_S) -> Optional[str]:
+               wait_s: Optional[float] = None) -> Optional[str]:
     """A note in the chat, no turn: through its owner when it runs in this
     process, else straight into the history, once for *key*. None once it's
     written, else why not."""
