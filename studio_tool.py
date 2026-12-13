@@ -12,8 +12,10 @@ Each call is queued in studio_store; Conduit asks ``/studio/next`` for it,
 runs it against the production and answers on ``/studio/result``
 (dashboard/api/studio.py). A publish's file goes with the call and a fetch's
 comes back with its answer, so the bot never moves files itself. When the
-user sends this bot changes, Conduit says so in the chat the bot last used
-for Studio, as a hidden turn.
+user sends this bot changes, Conduit says so as a hidden turn in the bot's
+chat for that film (Conduit makes it the first time, titled "<film> · Studio",
+with no parent, so it is never a workstream), or before that in the chat the
+bot last used for Studio.
 """
 
 from __future__ import annotations
@@ -116,9 +118,12 @@ SCHEMA: dict[str, Any] = {
         "they drew, also drawn in gold on the picture; join: the cut from one scene into the next; whole_film: "
         "about the whole film; sounds: the sounds under the Cut a range of the sound lane covers); changes that share a batch were decided together, so "
         "work out how they affect each other first. Close each with ack and one line on what you changed. "
-        "The user stays in Studio and doesn't read your chat while working there: reply (id, text) asks or answers "
-        "on a note's thread without closing it, and reply with no id starts a thread about the whole film; their "
-        "answer comes back on the same thread, which notes includes. "
+        "Once Studio gives you a chat for the film (titled \"<film> · Studio\"; it isn't a workstream and never "
+        "counts toward your limit), Studio sends its notes there and the user talks to you there from Studio, so "
+        "say anything about the whole film in that chat in plain words. Otherwise the user stays in Studio and "
+        "doesn't read your chat while working there, and reply with no id starts a thread about the whole film. "
+        "reply (id, text) asks or answers on a note's thread without closing it; their answer comes back on the "
+        "same thread, which notes includes. "
         "suggest (text, and at_s for a moment of the Working Cut, at_s to to_s for a stretch, point [x, y] or box "
         "[x, y, w, h] on that frame as fractions 0 to 1, plan: the fields plan takes, such as edit or remove) shows "
         "the user a suggestion on the picture in blue; Studio checks its plan change at once, and the user tries "
