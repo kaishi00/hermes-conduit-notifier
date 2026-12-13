@@ -321,7 +321,7 @@ def known_failure(request: pytest.FixtureRequest):
     A test listed in contract.yml's known_failures is xfailed while it fails
     with the listed signature; it fails if it passes (upstream fixed it: the
     workaround and the entry can go) or fails differently (a new break). An
-    entry with ``fixed_in`` (the Hermes commit that fixed it, not yet released)
+    entry with ``fixed_in`` (the Hermes commit that fixed it, in a release or a canary)
     holds only on a Hermes without that commit: with it the test must pass.
     """
     name = request.node.originalname or request.node.name
