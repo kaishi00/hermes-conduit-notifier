@@ -7,21 +7,10 @@ Built on gpt_live_opening_probe.py. Scenarios:
   fallback      host gets no briefing; it goes after the start as prefixed 500-byte commentary chunks (Conduit's fallback), then the opening
   seeded-full-wait / fallback-wait: the same, opening sent --gap seconds later
 
-Original notes:
-
-
-The Watch can't run WebRTC, and GPT-Live on the ChatGPT subscription only
-speaks WebRTC, so a Watch call would have the host hold the WebRTC side and
-pass audio to the Watch through the push relay (hermes-conduit
-designs/apple-watch-gpt-live.md, option A). This probe settles the one
-unknown: does chatgpt.com accept an offer from a Python WebRTC stack
-(aiortc) rather than a browser or Conduit's libwebrtc?
-
-It starts the call exactly as Conduit's does (the plugin's own
-create_gpt_live_session, same Codex sign-in, same URL), asks the model to
-greet first, optionally plays a WAV as the microphone, saves what the model
-says to a WAV, and prints timings. (This probe saves no audio: it reports
-the seconds of audio heard, timings and transcripts.) Nothing is sent to Conduit or the relay.
+It starts each call exactly as Conduit's does (the plugin's own
+create_gpt_live_session, same Codex sign-in, same URL) over aiortc, with a
+silent microphone, and prints timings and the model's transcripts. It saves
+no audio. Nothing is sent to Conduit or the relay.
 
 Run it with the Python Hermes itself runs on, the one that can
 `import hermes_cli`, from a checkout of this repo. On a managed Hermes install
@@ -30,7 +19,7 @@ that's the dependency venv its launcher puts on sys.path (named in
 throwaway folder, installed with a pip-capable Python of the same version:
 
     <python with pip> -m pip install --target /tmp/probe-deps aiortc
-    PYTHONPATH=/tmp/probe-deps <hermes python> probes/gpt_live_bridge_probe.py --tries 3 [--wav question.wav]
+    PYTHONPATH=/tmp/probe-deps <hermes python> probes/gpt_live_briefing_probe.py --tries 3 --seconds 20 [--gap 2]
 
 With a plain Hermes venv, `<hermes venv>/bin/python -m pip install aiortc` does too.
 
@@ -49,7 +38,6 @@ import importlib.util
 import json
 import sys
 import time
-import wave
 from pathlib import Path
 from typing import List, Optional
 
@@ -90,19 +78,6 @@ def load_plugin_api():
     if missing:
         sys.exit(f"This plugin checkout lacks {', '.join(missing)}; use the probe's own branch")
     return module
-
-
-def pcm_from_wav(path: Path) -> bytes:
-    """Any audio file av can decode, as 48 kHz mono s16 bytes."""
-    resampler = av.AudioResampler(format="s16", layout="mono", rate=RATE)
-    out = bytearray()
-    with av.open(str(path)) as container:
-        for frame in container.decode(audio=0):
-            for converted in resampler.resample(frame):
-                out += bytes(converted.planes[0])[: converted.samples * 2]
-    for converted in resampler.resample(None):
-        out += bytes(converted.planes[0])[: converted.samples * 2]
-    return bytes(out)
 
 
 class Microphone(AudioStreamTrack):
@@ -223,7 +198,7 @@ def chunks(text: str, limit: int) -> list:
     return out
 
 
-async def one_try(api, profile: Optional[str], number: int, scenario: str, seconds: float, out_dir: Path, gap: float) -> dict:
+async def one_try(api, profile: Optional[str], number: int, scenario: str, seconds: float, gap: float) -> dict:
     run = Try(number)
     print(f"Try {number} ({scenario})")
     started = asyncio.Event()
@@ -329,6 +304,12 @@ async def one_try(api, profile: Optional[str], number: int, scenario: str, secon
             result[key] = answer.get(key)
         result["rest_chars"] = len(answer.get("briefing_rest") or "")
         print(f"  host: source={answer.get('source')} events={answer.get('events')} applied={answer.get('briefing_applied')} clipped={answer.get('briefing_clipped')}")
+        if answer.get("events") == "ga":
+            # This probe speaks the subscription's frameless events only; a GA
+            # session would ignore them and read as a silent call.
+            print("  skipped: this account is on the GA endpoint, which this probe doesn't speak")
+            result["skipped"] = "ga"
+            return result
         await pc.setRemoteDescription(RTCSessionDescription(sdp=answer["transport"]["sdp"], type="answer"))
         deadline = time.monotonic() + seconds
         try:
@@ -382,7 +363,6 @@ async def main() -> int:
     parser.add_argument("--profile")
     parser.add_argument("--scenarios", default="seeded-small,seeded-full,seeded-full-wait,split,fallback,fallback-wait")
     parser.add_argument("--gap", type=float, default=2.0)
-    parser.add_argument("--out", type=Path, default=Path.cwd())
     args = parser.parse_args()
     api = load_plugin_api()
     status = await asyncio.to_thread(scoped, api, args.profile, api.gpt_live.gpt_live_status)
@@ -392,7 +372,7 @@ async def main() -> int:
     results = []
     for scenario in args.scenarios.split(","):
         for number in range(1, args.tries + 1):
-            results.append(await one_try(api, args.profile, number, scenario, args.seconds, args.out, args.gap))
+            results.append(await one_try(api, args.profile, number, scenario, args.seconds, args.gap))
             await asyncio.sleep(3)
     print("\nSummary (paste this back into the thread):")
     print(json.dumps(results, indent=2))
