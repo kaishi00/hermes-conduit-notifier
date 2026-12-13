@@ -300,6 +300,10 @@ def retold(card: dict, row: dict[str, Any], pick: Optional[dict]) -> dict[str, A
         # One with no subject yet (from before picks, or a report line with
         # no pick) takes the item's, so a later pick about it is held for it.
         change["subject"] = row["subject"]
+    if card.get("item_id") is None:
+        # One tied to the item by its subject alone takes its id now, so Done
+        # on it closes the item (not only on the next tick's tie_subject_cards).
+        change["item_id"] = row["item_id"]
     # A pick's words are its news; the follow-up's own (a week-old ask's included) say it best.
     change["news"] = row["news"]
     if row["level"] in OUT_LEVELS:
@@ -478,8 +482,8 @@ def add_noticed_cards(pulse_store: store.PulseStore, *, turn: Any, lines: list[t
                 # the line's words go on it, plain, rather than on a card that folds.
                 if all(t != target for t, _ in updates):
                     updates.append((target, {"news": row["news"], "why": row["why"], "subject": subject, "look": "",
-                                             "fallback": row, "link": link}))
-                counted.append("update")
+                                             "item_id": item["id"], "fallback": row, "link": link}))
+                    counted.append("update")
                 continue
             # An older open card about it folds into this one on the next tick
             # (fold_item_cards): the line's words come up as new, not onto a
