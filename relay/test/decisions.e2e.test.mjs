@@ -738,6 +738,7 @@ test('call requests reach APNs with the call category and stop at the per-instal
       'ordinary pushes are not held to the call ceiling');
     const meta = await api(base, '/v1/meta', { credential: `${created.installation.id}.${created.deviceSecret}` });
     assert.ok(meta.json.capabilities.includes('calls'));
+    assert.ok(meta.json.capabilities.includes('notification-sounds'), 'Conduit resends a pick an older relay dropped');
   } finally {
     await stopRelay(child);
   }
