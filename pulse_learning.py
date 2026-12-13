@@ -264,11 +264,13 @@ def fold_cards(pulse_store: store.PulseStore, cards: Sequence[dict], now: float)
 
 def fold_item_cards(pulse_store: store.PulseStore, now: float) -> int:
     """One open card per remembered thing (Pulse's open-card rule, issue
-    4446): items recorded twice are joined first (store.merge_near_items),
+    4446): a card tied to an item by its subject alone takes its id, and
+    items recorded twice are joined (store.merge_near_items), first;
     then each item's open follow-ups and report items fold into one: the one
     whose Do it is still being followed, else the newest. Catches what came
     in before the rule held (a card from before 0.249.7 beside a follow-up)
     and what slipped past it. How many cards it folded."""
+    pulse_store.tie_subject_cards()
     pulse_store.merge_near_items(now)
     groups = [cards for cards in pulse_store.open_cards_by_item().values() if len(cards) > 1]
     if not groups:
@@ -466,10 +468,18 @@ def add_noticed_cards(pulse_store: store.PulseStore, *, turn: Any, lines: list[t
             counted.append("plain:no_pick")  # it came up with no pick behind it
         if pick is None and item is not None:
             row["subject"] = subject
-            action, _, _ = picks.resolve(pulse_store, {}, subject, now, closes)
+            action, target, _ = picks.resolve(pulse_store, {}, subject, now, closes)
             if action == picks.DROP:
                 # Its card from the last day says it still.
                 counted.append("held_open_subject")
+                continue
+            if action == picks.UPDATE and target is not None and pulse_store.acted_at([target]):
+                # Its card whose Do it is being followed stays (fold_item_cards):
+                # the line's words go on it, plain, rather than on a card that folds.
+                if all(t != target for t, _ in updates):
+                    updates.append((target, {"news": row["news"], "why": row["why"], "subject": subject, "look": "",
+                                             "fallback": row, "link": link}))
+                counted.append("update")
                 continue
             # An older open card about it folds into this one on the next tick
             # (fold_item_cards): the line's words come up as new, not onto a

@@ -1690,10 +1690,17 @@ class PulseStore:
                                          (now, newer["id"], now, older["id"]))
                             conn.execute("UPDATE followups SET next_check_at=NULL, decision='closed', updated_at=? "
                                          "WHERE item_id=? AND next_check_at IS NOT NULL", (now, older["id"]))
-                            # Its open cards are the newer's now: Done closes it, and picks find them.
-                            conn.execute(f"UPDATE cards SET item_id=?, subject=CASE WHEN coalesce(subject, '') "
-                                         f"IN ('', ?) THEN ? ELSE subject END WHERE item_id=? AND {_STILL_UP}",
-                                         (newer["id"], f"item:{older['id']}", f"item:{newer['id']}", older["id"]))
+                            # Its cards not yet done are the newer's now, put away ones too (Put
+                            # back brings them back about it), and one a pick tied to it by its
+                            # subject alone: Done closes the item standing, and picks find them.
+                            conn.execute("UPDATE cards SET item_id=?, subject=CASE WHEN coalesce(subject, '') "
+                                         "IN ('', ?) THEN ? ELSE subject END WHERE (item_id=? OR (item_id IS NULL "
+                                         "AND subject=?)) AND id NOT IN (SELECT card_id FROM card_done)",
+                                         (newer["id"], f"item:{older['id']}", f"item:{newer['id']}", older["id"],
+                                          f"item:{older['id']}"))
+                            # One hop to the item standing, however many times it was joined.
+                            conn.execute("UPDATE items SET superseded_by=? WHERE superseded_by=?",
+                                         (newer["id"], older["id"]))
                             live.remove(older)
                             merged.append((int(older["id"]), int(newer["id"])))
                         live.append(newer)
@@ -1702,6 +1709,18 @@ class PulseStore:
                 conn.execute("ROLLBACK")
                 raise
         return merged
+
+    def tie_subject_cards(self) -> int:
+        """Gives a card a pick tied to a remembered item by its subject alone
+        (an update to a found card: pulse_picks.updated_card) that item's id,
+        so it groups with the item's cards and Done on it closes the item.
+        How many it tied."""
+        with _lock, self._connect() as conn:
+            return conn.execute(
+                "UPDATE cards SET item_id=CAST(substr(subject, 6) AS INTEGER) WHERE item_id IS NULL "
+                "AND kind IN ('followup', ?) AND subject GLOB 'item:[0-9]*' AND substr(subject, 6) NOT GLOB '*[^0-9]*' "
+                "AND CAST(substr(subject, 6) AS INTEGER) IN (SELECT id FROM items) "
+                f"AND {_STILL_UP}", (NOTICED,)).rowcount
 
     def open_cards_by_item(self) -> dict[int, list[dict]]:
         """The open follow-ups and report items about a remembered thing,
@@ -3250,10 +3269,13 @@ def near_same(one: Any, two: Any) -> bool:
     devis dentaire du Dr Decamps et l'envoyer à la mutuelle"): every telling
     word of the shorter is in the longer, and it has at least NEAR_MIN_WORDS
     of them, so "Pay rent" never matches "Pay rent for the garage", invoice
-    1234 never matches invoice 1235, and a contract for Alice Smith never
-    matches one for Brian Smith."""
-    a, b = _words(one), _words(two)
-    return min(len(a), len(b)) >= NEAR_MIN_WORDS and (a <= b or b <= a)
+    1234 never matches invoice 1235, a contract for Alice Smith never
+    matches one for Brian Smith, and "Email the report to Eric" never
+    matches "Email the report to Eric and book the meeting room": the
+    longer adds at most half as many telling words again."""
+    a, b = sorted((_words(one), _words(two)), key=len)
+    # The longer adds detail, not a second task: at most half as many words again.
+    return len(a) >= NEAR_MIN_WORDS and a <= b and len(b - a) <= len(a) / 2
 
 
 def same_day(one: Any, two: Any) -> bool:
