@@ -14,9 +14,11 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import sqlite3
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
@@ -676,6 +678,10 @@ INCIDENT = "incident"
 # entry was cancelled or is gone. Never a sign it got done.
 MOVED = "moved"
 OFF_CALENDAR = "calendar"
+# Who closed a card when another open card about the same remembered thing
+# took its place (pulse_learning.fold_item_cards, issue 4446): one card per
+# thing. Not done, and never shown: the card kept says it.
+FOLDED = "folded"
 
 
 def _listed(conn: Any, key: str) -> list[str]:
@@ -1659,6 +1665,54 @@ class PulseStore:
                 raise
         return new_id
 
+    def merge_near_items(self, now: float) -> list[tuple[int, int]]:
+        """Joins open items that are one thing recorded twice (issue 4446: a
+        recurring cron's runs each read the same mail): the same kind, due
+        the same day, in nearly the same words (``near_same``). The older is
+        superseded by the newer, as a later chat line replacing it does, its
+        checks stopped; its cards then count as the newer's
+        (``open_cards_by_item``). Each (old, new) pair."""
+        merged: list[tuple[int, int]] = []
+        with _lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = conn.execute("SELECT id, kind, text, due FROM items WHERE status='open' "
+                                    "AND superseded_at IS NULL AND due!='' AND every_year='' ORDER BY id").fetchall()
+                groups: dict[tuple[str, str], list[Any]] = {}
+                for row in rows:
+                    groups.setdefault((row["kind"], str(row["due"])[:10]), []).append(row)
+                for group in groups.values():
+                    live = []
+                    for newer in group:
+                        for older in [row for row in live if near_same(row["text"], newer["text"])]:
+                            conn.execute("UPDATE items SET superseded_at=?, superseded_by=?, valid_to=? WHERE id=?",
+                                         (now, newer["id"], now, older["id"]))
+                            conn.execute("UPDATE followups SET next_check_at=NULL, decision='closed', updated_at=? "
+                                         "WHERE item_id=? AND next_check_at IS NOT NULL", (now, older["id"]))
+                            live.remove(older)
+                            merged.append((int(older["id"]), int(newer["id"])))
+                        live.append(newer)
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+        return merged
+
+    def open_cards_by_item(self) -> dict[int, list[dict]]:
+        """The open follow-ups and report items about a remembered thing,
+        still up or to come (``open_item_cards``), by the item standing for
+        theirs now (what replaced it, a reminded one included; their own
+        once that closed), each list newest first."""
+        found: dict[int, list[dict]] = {}
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM cards WHERE kind IN ('followup', ?) AND item_id IS NOT NULL AND {_STILL_UP} "
+                "ORDER BY max(coalesce(updated_at, 0), created_at) DESC, id DESC", (NOTICED,)).fetchall()
+            for row in rows:
+                current = _current(conn, row["item_id"], reminded=True)
+                found.setdefault(current if current is not None else int(row["item_id"]), []).append(dict(row))
+        return found
+
     def open_item_cards(self, item_ids: Sequence[int]) -> list[dict]:
         """The cards about any of ``item_ids`` that are still up or will be
         (open as ``open_cards_about`` counts it, held for the brief or
@@ -2211,7 +2265,7 @@ class PulseStore:
                 conn.execute("ROLLBACK")
                 return False
             conn.execute("DELETE FROM card_done WHERE card_id=?", (card_id,))
-            if row["done_by"] in (PULSE, INCIDENT, MOVED, OFF_CALENDAR):
+            if row["done_by"] in (PULSE, INCIDENT, MOVED, OFF_CALENDAR, FOLDED):
                 conn.execute("UPDATE cards SET put_back_at=? WHERE id=?", (now, card_id))
             conn.execute("DELETE FROM signals WHERE card_id=? AND what=?", (card_id, prefs.DONE))
             conn.execute("UPDATE signals SET weight=MIN(weight, ?) WHERE card_id=? AND what=?",
@@ -2936,7 +2990,7 @@ class PulseStore:
                 "WHERE cards.kind=? "
                 f"AND cards.topic IN ({','.join('?' * len(topics))}) "
                 "AND (cards.id IN (SELECT card_id FROM card_done WHERE done_at>=? "
-                "AND done_by NOT IN ('incident', 'moved', 'calendar')) "
+                "AND done_by NOT IN ('incident', 'moved', 'calendar', 'folded')) "
                 "OR (cards.dismissed_at IS NOT NULL AND cards.rest_until IS NULL AND cards.dismissed_at>=?) "
                 "OR (coalesce(cards.rating, '')='down' AND coalesce(cards.reason, '')!='wrong_time' "
                 "AND coalesce(cards.rated_at, cards.created_at)>=?))",
@@ -3169,6 +3223,41 @@ def same_text(text: str) -> str:
     """A candidate's text spaced and cased alike, so the same thing found
     twice reads as one."""
     return " ".join(text.split()).casefold()
+
+
+# A word that tells one thing from another (``near_same``): three letters or
+# more, or any number; accents and case aside.
+_WORD = re.compile(r"\w+")
+NEAR_SHARE = 0.8
+NEAR_MIN_WORDS = 3
+
+
+def _words(text: Any) -> set[str]:
+    plain = unicodedata.normalize("NFKD", text if isinstance(text, str) else "").casefold()
+    plain = "".join(char for char in plain if not unicodedata.combining(char))
+    return {word for word in _WORD.findall(plain) if len(word) >= 3 or any(char.isdigit() for char in word)}
+
+
+def near_same(one: Any, two: Any) -> bool:
+    """Whether two items' words say the same thing, one perhaps with more
+    detail (issue 4446: "Signer le devis dentaire Dr Decamps" and "Signer le
+    devis dentaire du Dr Decamps et l'envoyer à la mutuelle"): nearly every
+    telling word of the shorter is in the longer, and it has at least
+    NEAR_MIN_WORDS of them, so "Pay rent" never matches "Pay rent for the
+    garage" and invoice 1234 never matches invoice 1235."""
+    a, b = _words(one), _words(two)
+    numbers = [{word for word in words if any(char.isdigit() for char in word)} for words in (a, b)]
+    if not (numbers[0] <= numbers[1] or numbers[1] <= numbers[0]):
+        return False  # another number is another thing
+    shorter = min(len(a), len(b))
+    return shorter >= NEAR_MIN_WORDS and len(a & b) >= NEAR_SHARE * shorter
+
+
+def same_day(one: Any, two: Any) -> bool:
+    """Whether two items' due dates ("YYYY-MM-DD", with a time or not) fall
+    on the same day; False when either has none."""
+    one, two = (value[:10] if isinstance(value, str) else "" for value in (one, two))
+    return bool(one) and one == two
 
 
 def same_thing(row: Any) -> list[tuple[str, Any]]:

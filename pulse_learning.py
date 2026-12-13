@@ -240,10 +240,42 @@ def add_card(pulse_store: store.PulseStore, *, kind: str, item: dict, level_name
         "chat_id": item["chat_id"], "chat_title": _clip(chat_title, 120), "message_id": item["message_id"],
         "created_at": now, "learned": factor_json(learned), "place": place, "band": band,
         "looked": looked_json(looked), "look": picks.dumps(pick), "subject": subject}
-    for card in pulse_store.open_cards_for_item(item["id"], subject):
+    cards = pulse_store.open_cards_for_item(item["id"], subject)
+    for n, card in enumerate(cards):
         if pulse_store.retell_card(int(card["id"]), retold(card, row, pick), now, out=level_name in OUT_LEVELS):
+            # The item's other open cards fold into it: one card says it (issue 4446).
+            fold_cards(pulse_store, cards[n + 1:], now)
             return int(card["id"])
     return pulse_store.add_card(row)
+
+
+FOLDED = store.FOLDED
+
+
+def fold_cards(pulse_store: store.PulseStore, cards: Sequence[dict], now: float) -> int:
+    """Puts these cards away as folded into another card about the same
+    thing (store.FOLDED): no item closes, nothing is learned, and the feed
+    leaves them out. How many it folded."""
+    return sum(1 for card in cards if pulse_store.mark_done(int(card["id"]), None, closed_by="", now=now, by=FOLDED))
+
+
+def fold_item_cards(pulse_store: store.PulseStore, now: float) -> int:
+    """One open card per remembered thing (Pulse's open-card rule, issue
+    4446): items recorded twice are joined first (store.merge_near_items),
+    then each item's open follow-ups and report items fold into one: the one
+    whose Do it is still being followed, else the newest. Catches what came
+    in before the rule held (a card from before 0.249.7 beside a follow-up)
+    and what slipped past it. How many cards it folded."""
+    pulse_store.merge_near_items(now)
+    groups = [cards for cards in pulse_store.open_cards_by_item().values() if len(cards) > 1]
+    if not groups:
+        return 0
+    acting = pulse_store.acted_at([int(card["id"]) for cards in groups for card in cards])
+    folded = 0
+    for cards in groups:
+        keep = next((card for card in cards if int(card["id"]) in acting), cards[0])
+        folded += fold_cards(pulse_store, [card for card in cards if card is not keep], now)
+    return folded
 
 
 # A follow-up told at these levels reached the user now; at "brief" it waits for the morning brief.
@@ -422,9 +454,26 @@ def add_noticed_cards(pulse_store: store.PulseStore, *, turn: Any, lines: list[t
                        message_id=turn.reply_id, chat_title=_clip(chat_title, 120))
         pick = picks.loads(looks[n]) if n < len(looks) else None
         subject = subjects[n] if n < len(subjects) else ""
+        if item is not None and not subject:
+            # A line about a remembered item is about it, pick or not (issue
+            # 4446), so the open-card rule below holds it like any other.
+            subject = f"{picks.ITEM_SUBJECT}{item['id']}"
         link = links[n] if n < len(links) else None
         if pick is None and looks:
             counted.append("plain:no_pick")  # it came up with no pick behind it
+        if pick is None and item is not None:
+            row["subject"] = subject
+            action, target, _ = picks.resolve(pulse_store, {}, subject, now, closes)
+            if action == picks.DROP:
+                counted.append("held_open_subject")
+                continue
+            if action == picks.UPDATE and target is not None:
+                # Its open card from before takes the line's words, as a pick's update would.
+                if all(t != target for t, _ in updates):
+                    updates.append((target, {"news": row["news"], "why": row["why"], "subject": subject,
+                                             "fallback": row, "link": link}))
+                counted.append("update")
+                continue
         if pick is not None:
             row.update(look=picks.dumps(pick), subject=subject, news=_clip(picks.news(pick), NOTICED_NEWS_LIMIT))
             action, target, why = picks.resolve(pulse_store, pick, subject, now, closes)

@@ -9,7 +9,7 @@ import pytest
 
 from test_pulse import FIXTURE_SCHEMA, ROOT, SID, StateDB, _load, cli, control, pulse, store
 from test_pulse_candidates import listed, reporting  # noqa: F401
-from test_pulse_followup import CHAT, _iso, check_now, followup, live, llm_saying, logged, promise, tell  # noqa: F401
+from test_pulse_followup import CHAT, _iso, check_now, commitment, followup, live, llm_saying, logged, promise, tell  # noqa: F401
 
 learning = _load("conduit_push.pulse_learning", ROOT / "pulse_learning.py")
 prefs = _load("conduit_push.pulse_prefs", ROOT / "pulse_prefs.py")
@@ -2893,3 +2893,90 @@ def test_what_pulse_learned_lists_a_kinds_habits_and_a_reset_forgets_them(live, 
     assert not [entry for entry in control.learned(live.store, now=NOW + 2)["preferences"] if entry["scope"] == "habit"]
     with pytest.raises(learning.Invalid):
         learning.reset(live.store, "habit", "", NOW)
+
+
+def test_a_follow_up_folds_the_items_other_open_cards_into_the_one_it_takes(live):
+    """Issue 4446: the follow-up retold one of the item's two open cards (a
+    report's, and a report line's with no subject) and left the other up.
+    One card says it: the rest fold into it, the item still open."""
+    item_id = promise(live)
+    now = time.time()
+    older = open_card_about(live, item_id, created_at=now - 7200)
+    [plain] = live.store.add_cards([{"kind": store.NOTICED, "item_id": item_id, "level": "screen", "title": "x",
+                                     "news": "The deploy is due today.", "created_at": now - 3600}])
+    card_id = learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="screen",
+                                news="Still waiting on the deploy.", why="", chat_title="Deploy", now=now)
+    assert card_id == plain
+    assert live.store.done_marks([older])[older]["done_by"] == store.FOLDED
+    assert [entry["id"] for entry in control.feed(live.store)["cards"]] == [plain]
+    assert live.store.item(item_id)["status"] == "open" and live.store.signals() == []
+
+
+def test_a_tick_folds_an_items_cards_from_before_the_rule(live):
+    # Two cards from before 0.249.7 on a reminded item: neither ever cleared.
+    item_id = promise(live)
+    now = time.time()
+    with sqlite3.connect(live.store.path) as conn:
+        conn.execute("UPDATE items SET status='reminded' WHERE id=?", (item_id,))
+    noticed = open_card_about(live, item_id, created_at=now - 86400 * 3)
+    [told] = live.store.add_cards([{"kind": "followup", "item_id": item_id, "level": "push", "title": "x",
+                                    "news": "Did the deploy go out?", "created_at": now - 86400,
+                                    "subject": f"item:{item_id}"}])
+    assert learning.fold_item_cards(live.store, now) == 1
+    assert [entry["id"] for entry in control.feed(live.store)["cards"]] == [told]
+    assert learning.fold_item_cards(live.store, now) == 0
+
+
+def test_a_card_whose_do_it_is_being_followed_is_the_one_kept(live):
+    item_id = promise(live)
+    now = time.time()
+    acted = open_card_about(live, item_id, created_at=now - 7200)
+    newer = open_card_about(live, item_id, created_at=now - 60)
+    with sqlite3.connect(live.store.path) as conn:
+        conn.execute("INSERT INTO card_acts(card_id, acted_at, check_at) VALUES(?, ?, ?)", (acted, now - 600, now + 600))
+    assert learning.fold_item_cards(live.store, now) == 1
+    assert live.store.done_marks([newer])[newer]["done_by"] == store.FOLDED and not live.store.done_marks([acted])
+
+
+def test_one_commitment_recorded_twice_is_joined_and_keeps_one_card(live):
+    # Issue 4446: items 105 and 111, one commitment from two runs of a mail
+    # cron, each with its own card; invoice 1234 and 1235 stay two things.
+    now = time.time()
+    first = commitment(live, "Signer le devis dentaire Dr Decamps…", due="2026-12-12", due_at=now + 3600,
+                       words="devis dentaire")
+    second = commitment(live, "Signer le devis dentaire du Dr Decamps et l'envoyer à la mutuelle",
+                        due="2026-12-12", due_at=now + 3600, words="devis dentaire Dr Decamps")
+    rent = commitment(live, "Pay invoice 1234 to ACME Plumbing", due="2026-12-12", due_at=now + 3600,
+                      words="invoice 1234")
+    other = commitment(live, "Pay invoice 1235 to ACME Plumbing", due="2026-12-12", due_at=now + 3600,
+                       words="invoice 1235")
+    old = open_card_about(live, first, created_at=now - 7200)
+    new = open_card_about(live, second, created_at=now - 3600)
+    open_card_about(live, rent, created_at=now - 3600)
+    open_card_about(live, other, created_at=now - 3600)
+    assert learning.fold_item_cards(live.store, now) == 1
+    assert live.store.item(first)["superseded_by"] == second and live.store.current_item(first) == second
+    assert live.store.item(rent)["superseded_by"] is None and live.store.item(other)["superseded_by"] is None
+    assert live.store.done_marks([old])[old]["done_by"] == store.FOLDED and not live.store.done_marks([new])
+
+
+def test_a_report_line_about_an_item_with_no_pick_keeps_to_its_open_card(live):
+    """Issue 4446: a report line about a remembered item but with no pick
+    had no subject, so it skipped the open-card rule and stood beside the
+    item's card. It's about its item: held for that card, and the card it
+    makes later takes the item's subject."""
+    from types import SimpleNamespace
+    item_id = promise(live)
+    now = time.time()
+    card = open_card_about(live, item_id, created_at=now - 600)
+    add = lambda at: learning.add_noticed_cards(
+        live.store, turn=SimpleNamespace(session_id=SID, reply_id=7), lines=[("promise", "The deploy is late.", item_id)],
+        chat_id=SID, chat_title="Pulse", shown={item_id: "promise"}, kinds=("promise",),
+        item_chat_title=lambda item: "Deploy", now=at)
+    assert add(now) == [] and [c["id"] for c in live.store.cards()] == [card]
+    # A day on, the open card takes the line's words.
+    assert add(now + pulse.pulse_picks.HOLD_S + 60) == [card]
+    assert live.store.card(card)["news"] == "The deploy is late." and len(live.store.cards()) == 1
+    live.store.mark_done(card, None, closed_by="", now=now)
+    [made] = add(now + 2 * pulse.pulse_picks.HOLD_S)
+    assert live.store.card(made)["subject"] == f"item:{item_id}"

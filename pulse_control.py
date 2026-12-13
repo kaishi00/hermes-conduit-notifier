@@ -571,6 +571,8 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
     without = () if proposals else (pulse_proposals.PROPOSAL,)
     cards = pulse_store.cards(limit, without=without)
     marks = pulse_store.done_marks([card["id"] for card in cards])
+    # A card folded into another about the same thing is that card now (issue 4446).
+    cards = [card for card in cards if (marks.get(card["id"]) or {}).get("done_by") != pulse_learning.FOLDED]
     acts = pulse_store.acted_at([card["id"] for card in cards])
     now = time.time()
     zone = pulse.report_zone(pulse_store, Path(home) if home is not None else Path("."), now)
