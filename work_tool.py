@@ -100,7 +100,8 @@ SHOWS_OR_ASKS = frozenset({"clarify", "conduit_notify", SHOW, "conduit_maps", "b
 # delegated to a workstream").
 SHARED_BROWSER = frozenset({"desktop_preview", "drive_preview", "annotate_preview"})
 # Conduit Studio, where the bot makes a video with the user: Studio tells the
-# chat that joined a production about the user's notes, and a production runs
+# bot's chat for the film (or, before it has one, the chat that joined the
+# production) about the user's notes, and a production runs
 # for many steps. The Bot Chat works in it itself under every setting, never
 # counted as a step (Eric 2026-12-11: "if i use a bot for studio, it shouldn't
 # count towards the workstream tool limit like shared browser doesn't").
@@ -6776,8 +6777,10 @@ def digest(session_id: Any) -> Optional[str]:
                 "annotate_preview; a message's Conduit line says when this chat has it) answers only the chat on "
                 "their screen: use it here yourself, for as many steps as the task takes, never through a "
                 "workstream. "
-                "The same goes for Conduit Studio (conduit_studio): the user's notes come to the chat that joined "
-                "the production, so work in it here yourself, never through a workstream. "
+                "The same goes for Conduit Studio (conduit_studio): work in it here yourself, never through a "
+                "workstream. Once Conduit gives you a chat for a film (\"<film> · Studio\", no workstream either), "
+                "the user's notes for it come there and the user talks to you there; until then they come to the "
+                "chat that last joined the production. "
                 "When the user asks for something to run in the "
                 "background, start a workstream for it. ")
     routing += SHOW_RULE + " "
