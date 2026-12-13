@@ -15,6 +15,16 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.269.0 (2026-12-13)
+
+### New and improved
+
+- In Conduit Studio, your bot reads and writes the film's Plan (`conduit_studio`
+  action `page`): pages such as Start here, Script, Characters and look and
+  Decisions, which hold the film written down. Joining a film now hands your
+  bot its Start here page and where the film stands, so it knows what's going
+  on without asking.
+
 ## 0.268.2 (2026-12-13)
 
 ### Fixes
