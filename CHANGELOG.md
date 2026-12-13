@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.268.2 (2026-12-13)
+
+### Fixes
+
+- A `computer_use` call sent to the user's computer (`device="user"`, Run on
+  this computer in Conduit for desktop) no longer waits for, or holds, the
+  bot's own screen while another chat is using it.
+
 ## 0.268.1 (2026-12-13)
 
 ### Fixes
