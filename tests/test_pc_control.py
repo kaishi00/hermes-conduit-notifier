@@ -645,6 +645,8 @@ def test_turn_note_names_online_computers_and_the_tool(tmp_path):
     store.note_computer("mac-computer-1", "Agriass-Air", "mac")
     text = tool.note(store)
     assert "Agriass-Air, Asuka" in text and "conduit_user_computer" in text and "computer_use" in text
+    # Run on this computer's computer_use(device="user") reaches the same computer, so the line doesn't forbid it.
+    assert 'device="user"' in text
     # Offline: no line, though the tool stays listed (known for 30 days).
     clock[0] += store_mod.ONLINE_S + 1
     assert tool.note(store) is None

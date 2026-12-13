@@ -55,7 +55,8 @@ SCHEMA: dict[str, Any] = {
     "name": TOOL_NAME,
     "description": (
         "Drive the user's own computer (their PC or Mac): screenshots, clicks, typing. It's where they run Conduit, not the Hermes host: computer_use acts "
-        "there. Use it when the user asks you to do something on their computer or PC: open an app, look at "
+        "there, unless it offers device=\"user\" (Run on this computer in Conduit for desktop), which reaches the "
+        "same computer through the same driver; either works there. Use it when the user asks you to do something on their computer or PC: open an app, look at "
         "what's on their screen, click, type. Same actions as computer_use: capture first (mode som gives "
         "numbered elements), then act by element index, and capture again to check. type and key go to the "
         "window you captured without bringing it to the front, so the user keeps working in theirs. Each "
@@ -162,7 +163,8 @@ def note(store: PcControlStore | None = None) -> str | None:
         shown = ", ".join(names[:MAX_NOTE_NAMES]) + (" and others" if len(names) > MAX_NOTE_NAMES else "")
         return (f"[Conduit: you can control the user's own computer ({shown}) with {TOOL_NAME}. When they ask you "
                 "to do something on their computer or PC, or to look at their screen, use it, not computer_use "
-                "(which acts on this Hermes host) and not tools made for another desktop app.]")
+                "on this Hermes host and not tools made for another desktop app. If computer_use offers "
+                "device=\"user\", that reaches the same computer too.]")
     except Exception:  # noqa: BLE001
         logger.debug("conduit_push: computer note failed", exc_info=True)
         return None
