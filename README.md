@@ -4716,8 +4716,12 @@ cutting it short). The
 production and every file in it stay on the user's computer; a publish's
 file goes with the call and a fetch's comes back with its answer.
 
-When the user sends a bot changes, Conduit says so in the chat the bot last
-used for Studio, as a hidden turn (a steer when a turn is running).
+When the user sends a bot changes, Conduit says so as a hidden turn (a steer
+when a turn is running) in the bot's chat for that film. Conduit makes that
+chat the first time it reaches the bot about the film, titled "<film> ·
+Studio", with no parent, so it is never a workstream. The user talks to the
+bot there from Studio's Room. Until a film has one, Conduit uses the chat the
+bot last used for Studio.
 
 One queue serves every profile on the host, in the root home's
 `conduit-studio/`, so a computer keeps one poll open per Hermes. The tool is
