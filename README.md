@@ -4601,7 +4601,10 @@ enabled for a Maps ID: put it at `deploy/secrets/maps/maps.p8` and set
 Hermes' `computer_use` drives the machine Hermes runs on. `conduit_user_computer`
 drives the computer where the user runs Conduit for desktop, wherever Hermes
 is, so a bot on a server can open an app on the user's PC, read its screen and
-click and type there. Its actions are `computer_use`'s (`capture` with `som`,
+click and type there. With Run on this computer on in Conduit for desktop, a chat
+the desktop is attached to also gets `computer_use` with `device="user"`, which
+reaches the same computer through the same driver, bar and Stop; the turn line
+and this tool's description say either works there. Its actions are `computer_use`'s (`capture` with `som`,
 `vision` or `ax`, `click`, `double_click`, `right_click`, `middle_click`,
 `drag`, `scroll`, `type`, `key`, `set_value`, `wait`, `list_apps`,
 `list_windows`, `focus_app`, plus `launch_app`), and Conduit runs each with
