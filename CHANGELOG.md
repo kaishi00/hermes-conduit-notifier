@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.268.1 (2026-12-13)
+
+### Fixes
+
+- With Run on this computer on in Conduit for desktop, a bot is no longer told
+  not to use `computer_use` on the user's computer: `computer_use` with
+  `device="user"` reaches the same computer as `conduit_user_computer`.
+
 ## 0.268.0 (2026-12-13)
 
 ### New and improved
