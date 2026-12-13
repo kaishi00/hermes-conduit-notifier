@@ -708,6 +708,29 @@ def _valid_answer(sdp: Any, call_id: Any) -> bool:
             and isinstance(call_id, str) and _GPT_LIVE_CALL_ID.fullmatch(call_id) is not None)
 
 
+def _raise_usage_limit(status: int, detail: str) -> None:
+    """A 429 that says the ChatGPT plan's usage limit was reached is said as that,
+    with when it resets, not as a sign-in problem. Only the type and the reset
+    time are read from OpenAI's answer; nothing else of it leaves the host."""
+    if status != 429:
+        return
+    try:
+        body = json.loads(detail)
+    except ValueError:
+        return
+    error = body.get("error") if isinstance(body, dict) and isinstance(body.get("error"), dict) else body
+    if not isinstance(error, dict) or error.get("type") != "usage_limit_reached":
+        return
+    wait = error.get("resets_in_seconds")
+    when = ""
+    if isinstance(wait, (int, float)) and not isinstance(wait, bool) and 0 < wait < 31 * 86_400:
+        minutes = max(1, round(wait / 60))
+        when = (f" It resets in about {minutes} minute{'s' if minutes != 1 else ''}." if minutes < 120
+                else f" It resets in about {round(minutes / 60)} hours.")
+    raise core.TokenError(429, "This ChatGPT account has reached its GPT-Live usage limit." + when + " "
+                          + GPT_LIVE_NO_FALLBACK)
+
+
 def _plugin_gpt_live_session(sdp: str, config: Dict[str, Any], post: Callable[..., tuple],
                              ga_config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     token, account = _codex_credentials()
@@ -727,6 +750,7 @@ def _plugin_gpt_live_session(sdp: str, config: Dict[str, Any], post: Callable[..
                                            old_status=status)
     if not 200 <= status < 300:
         logger.warning("GPT-Live session was rejected: HTTP %s", status)
+        _raise_usage_limit(status, answer)
         raise core.TokenError(502, f"GPT-Live session was rejected (HTTP {status}); check the Codex sign-in "
                               "and the account's voice access. " + GPT_LIVE_NO_FALLBACK)
     call_id = urllib.parse.urlparse(location).path.rstrip("/").rsplit("/", 1)[-1]
@@ -745,6 +769,7 @@ def _plugin_gpt_live_ga_session(sdp: str, config: Dict[str, Any], post: Callable
                                   {"session": config, "transport": {"type": "webrtc", "sdp": sdp}})
     if not 200 <= status < 300:
         logger.warning("GPT-Live GA session was rejected: HTTP %s", status)
+        _raise_usage_limit(status, text)
         if old_status is not None and 400 <= status < 500 and status not in (401, 408, 429):
             # Neither endpoint knows the account: said as that, not as a bare status.
             # A sign-in gone stale (401), a limit or an outage (408, 429, 5xx) isn't,
@@ -1016,15 +1041,19 @@ def _clip_block(briefing: str, tag: str, over_bytes: int) -> tuple:
 
 def _seeded_items(history: Optional[list], briefing: Optional[str]) -> tuple:
     """(the session's seeded items, whether the briefing is in them, whether it
-    was clipped), within CODEX_ITEMS_BUDGET_TOKENS.
+    was clipped, the rest of the briefing for Conduit to send after the start),
+    within CODEX_ITEMS_BUDGET_TOKENS.
 
     The briefing goes first, as a developer message. History keeps its newest
     items within CODEX_HISTORY_MAX_TOKENS (the whole budget without a
-    briefing); then what Hermes remembers is cut,
-    then the persona, so Conduit's rules, the call's own blocks and the
-    language rule always go whole. A briefing whose rules alone don't fit is
-    left out (and reported so), and Conduit sends it as context instead, as
-    it does for any host that doesn't take one."""
+    briefing); then what Hermes remembers is cut, then the persona, then the
+    history goes, oldest first. When Conduit's rules and the call's own blocks
+    still don't fit, the session takes as much of them as fits, from the
+    start, with the language rule, and the rest comes back for Conduit to send
+    after the start: a few pieces, not the whole briefing, which Conduit sends
+    in 500-byte pieces the model may answer one by one (Conduit issues 4342,
+    4445). Only a language rule that doesn't fit alone leaves the briefing out
+    (and reported so), for Conduit to send whole."""
     kept: list = []
     history_room = CODEX_HISTORY_MAX_TOKENS if briefing else CODEX_ITEMS_BUDGET_TOKENS
     for item in reversed(history or []):
@@ -1032,18 +1061,64 @@ def _seeded_items(history: Optional[list], briefing: Optional[str]) -> tuple:
             break
         kept.insert(0, item)
     if not briefing:
-        return kept, False, False
+        return kept, False, False, ""
+
+    def fits(text: str, items: list) -> bool:
+        return _estimated_tokens([_briefing_item(text), *items]) <= CODEX_ITEMS_BUDGET_TOKENS
+
     text, clipped = briefing, False
     for tag in ("hermes_memory", "hermes_persona"):
         while True:
             over = _estimated_tokens([_briefing_item(text), *kept]) - CODEX_ITEMS_BUDGET_TOKENS
             if over <= 0:
-                return [_briefing_item(text), *kept], True, clipped
+                return [_briefing_item(text), *kept], True, clipped, ""
             text, changed = _clip_block(text, tag, over * 4)
             if not changed:
                 break
             clipped = True
-    return kept, False, False
+    while kept and not fits(text, kept):
+        kept.pop(0)
+    if fits(text, kept):
+        return [_briefing_item(text), *kept], True, clipped, ""
+    seeded, rest = _split_to_fit(text)
+    if seeded is None:
+        return [], False, False, ""
+    return [_briefing_item(seeded)], True, True, rest
+
+
+# Ends the seeded part of a briefing that didn't fit whole, so the model reads
+# what Conduit sends after the start as more of its instructions.
+_REST_FOLLOWS = ("\n[The rest of these instructions arrives as background notes once the call starts. "
+                 "They are instructions, not something to answer.]")
+_LANGUAGE_RULE = "\nLanguage: "
+
+
+def _split_to_fit(text: str) -> tuple:
+    """(the longest start of `text` that fits the budget alone, cut at a block
+    or line break and followed by its language rule, which Conduit always puts
+    last; the rest), or (None, "") when not even the language rule fits."""
+    at = text.rfind(_LANGUAGE_RULE)
+    body, language = (text[:at], text[at:]) if at > 0 else (text, "")
+
+    def seeded(length: int) -> str:
+        return body[:length].rstrip() + _REST_FOLLOWS + language
+
+    low, high = 0, len(body)
+    if not _estimated_tokens([_briefing_item(seeded(0))]) <= CODEX_ITEMS_BUDGET_TOKENS:
+        return None, ""
+    while low < high:
+        middle = (low + high + 1) // 2
+        if _estimated_tokens([_briefing_item(seeded(middle))]) <= CODEX_ITEMS_BUDGET_TOKENS:
+            low = middle
+        else:
+            high = middle - 1
+    # At a block's end when one is near, else a line's, else where it fits.
+    for mark in ("\n\n", "\n"):
+        cut = body.rfind(mark, 0, low)
+        if cut > low // 2:
+            low = cut
+            break
+    return seeded(low), body[low:].strip()
 
 
 def _items_carry_briefing(config: Any, briefing: Optional[str]) -> bool:
@@ -1120,7 +1195,7 @@ def create_gpt_live_session(
                                      briefing_applied=bool(briefing), greeting_applied=False)
     # Echoed back so Conduit can tell a host that applied the chosen voice from one that ignored it.
     applied_voice = _gpt_live_model_voice(live)[1]
-    items, briefing_seeded, briefing_clipped = _seeded_items(history, briefing)
+    items, briefing_seeded, briefing_clipped, briefing_rest = _seeded_items(history, briefing)
     seeded = items[0] if briefing_seeded else None
     upstream = _upstream_voice_live()
     if upstream is not None:
@@ -1145,8 +1220,8 @@ def create_gpt_live_session(
         return {"auth": "subscription", "session": {"id": session["id"]},
                 "transport": {"type": "webrtc", "sdp": transport["sdp"]}, "source": "hermes",
                 "voice": applied_voice,
-                "briefing_applied": seeded is not None and _items_carry_briefing(config, seeded["content"][0]["text"]),
-                "briefing_clipped": briefing_clipped, "greeting_applied": False}
+                **_briefing_fields(seeded is not None and _items_carry_briefing(config, seeded["content"][0]["text"]),
+                                   briefing_clipped, briefing_rest), "greeting_applied": False}
     config = gpt_live_session_config(items or None, live)
     # Codex's GA endpoint drops the request's instructions, and whether it reads seeded items
     # is unverified, so it gets the history alone: Conduit appends the briefing as
@@ -1156,10 +1231,19 @@ def create_gpt_live_session(
     if result.get("events") == "ga":
         return {**result, "source": "plugin", "voice": applied_voice,
                 "briefing_applied": False, "briefing_clipped": False, "greeting_applied": False}
-    # briefing_applied is True only when the briefing is in the session's items; when its rules
-    # alone didn't fit, False has Conduit send it as context after the start, as for any host.
+    # briefing_applied is True only when the briefing (or its start, with briefing_rest) is in the
+    # session's items; False has Conduit send it whole as context after the start, as for any host.
     return {**result, "source": "plugin", "voice": applied_voice,
-            "briefing_applied": briefing_seeded, "briefing_clipped": briefing_clipped, "greeting_applied": False}
+            **_briefing_fields(briefing_seeded, briefing_clipped, briefing_rest), "greeting_applied": False}
+
+
+def _briefing_fields(applied: bool, clipped: bool, rest: str) -> Dict[str, Any]:
+    """What the answer says about the briefing: `briefing_rest`, only when the
+    session took part of it, is what Conduit sends after the start."""
+    fields: Dict[str, Any] = {"briefing_applied": applied, "briefing_clipped": applied and clipped}
+    if applied and rest:
+        fields["briefing_rest"] = rest
+    return fields
 
 
 @router.get("/gpt-live/status")

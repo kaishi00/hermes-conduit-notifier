@@ -2,7 +2,8 @@
 
 Built on gpt_live_opening_probe.py. Scenarios:
   seeded-full   ~29 K-char briefing + 10 history items through create_gpt_live_session (the plugin fits it), call opening asked at start, again at 4 s
-  seeded-small  ~6 K-char briefing, same
+  seeded-small  ~10 K-char briefing (no memory or persona), same
+  split         call blocks too long for the session: the plugin seeds their start, the rest goes as prefixed chunks
   fallback      host gets no briefing; it goes after the start as prefixed 500-byte commentary chunks (Conduit's fallback), then the opening
   seeded-full-wait / fallback-wait: the same, opening sent --gap seconds later
 
@@ -309,17 +310,23 @@ async def one_try(api, profile: Optional[str], number: int, scenario: str, secon
         if scenario.startswith("seeded-full"):
             brief = briefing(15000, 4000)
         elif scenario == "seeded-small":
-            brief = briefing(1500, 800)
+            brief = briefing(0, 0)
+        elif scenario.startswith("split"):
+            # Rules and call blocks too long for the session even without memory or persona: the
+            # plugin seeds their start and answers briefing_rest (issues 4342, 4445).
+            brief = briefing(0, 0).replace(tail_text(), tail_text() * 4)
         else:
             brief = briefing(15000, 4000)
         result["briefing_chars"] = len(brief)
-        host_brief = brief if scenario.startswith("seeded") else None
-        history = history_items(10) if scenario.startswith("seeded") else None
+        seeds = scenario.startswith(("seeded", "split"))
+        host_brief = brief if seeds else None
+        history = history_items(10) if seeds else None
         answer = await asyncio.to_thread(scoped, api, profile, api.gpt_live.create_gpt_live_session,
                                          pc.localDescription.sdp, history, briefing=host_brief, call_opening=True)
         run.mark("answer")
         for key in ("source", "events", "briefing_applied", "briefing_clipped"):
             result[key] = answer.get(key)
+        result["rest_chars"] = len(answer.get("briefing_rest") or "")
         print(f"  host: source={answer.get('source')} events={answer.get('events')} applied={answer.get('briefing_applied')} clipped={answer.get('briefing_clipped')}")
         await pc.setRemoteDescription(RTCSessionDescription(sdp=answer["transport"]["sdp"], type="answer"))
         deadline = time.monotonic() + seconds
@@ -327,8 +334,9 @@ async def one_try(api, profile: Optional[str], number: int, scenario: str, secon
             await asyncio.wait_for(started.wait(), timeout=10.0)
         except asyncio.TimeoutError:
             print("  no session.started within 10s")
-        if not scenario.startswith("seeded"):
-            pieces = chunks(brief, 500 - len(PREFIX.encode()))
+        late = answer.get("briefing_rest") if scenario.startswith("split") else (None if seeds else brief)
+        if late:
+            pieces = chunks(late, 500 - len(PREFIX.encode()))
             for piece in pieces:
                 send({"type": "session.context.append", "channel": "commentary", "content": [{"type": "input_text", "text": PREFIX + piece}]})
             result["pieces"] = len(pieces)
@@ -371,7 +379,7 @@ async def main() -> int:
     parser.add_argument("--tries", type=int, default=3)
     parser.add_argument("--seconds", type=float, default=20.0)
     parser.add_argument("--profile")
-    parser.add_argument("--scenarios", default="seeded-small,seeded-full,seeded-full-wait,fallback,fallback-wait")
+    parser.add_argument("--scenarios", default="seeded-small,seeded-full,seeded-full-wait,split,fallback,fallback-wait")
     parser.add_argument("--gap", type=float, default=2.0)
     parser.add_argument("--out", type=Path, default=Path.cwd())
     args = parser.parse_args()
