@@ -15,6 +15,17 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.267.0 (2026-12-13)
+
+### Fixes
+
+- Conduit Studio: bots could name a clip's frames at the Cut's rate or counted from 1, so the frame they meant wasn't the one the user saw in Studio's Shelf. The `conduit_studio` tool now says a clip's frames count from 0 at its own rate, and that `find` gives that rate.
+
+### New and improved
+
+- Conduit Studio can leave a note in a bot's Bot Chat, with no turn, so the Bot Chat says where a film stands: when
+  film work moves to the bot's chat for the film, and when a cut is approved.
+
 ## 0.266.5 (2026-12-13)
 
 ### Fixes
