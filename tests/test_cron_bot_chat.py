@@ -663,3 +663,11 @@ def test_another_features_note_goes_into_the_bot_chat_once_with_its_own_marks(he
     assert hermes.notes == []
     hermes.chat = None
     assert cron_bot_chat.bot_chat_note(hermes.home, "x", "k", {}) == "no Bot Chat yet"
+
+
+def test_a_note_asked_for_over_http_waits_less_for_a_running_turn(hermes, monkeypatch):
+    waits = []
+    monkeypatch.setattr(cron_bot_chat, "_note_from_elsewhere",
+                        lambda *args, **kw: waits.append(kw.get("wait_s")) or None)
+    assert cron_bot_chat.bot_chat_note(hermes.home, "x", "k", {}) is None
+    assert waits == [cron_bot_chat.BOT_CHAT_NOTE_WAIT_S] and cron_bot_chat.BOT_CHAT_NOTE_WAIT_S < cron_bot_chat.NOTE_WAIT_S

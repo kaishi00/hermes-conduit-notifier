@@ -204,18 +204,18 @@ def _note_from_here(home: Path, chat: str, text: str, for_failure: bool) -> Opti
 def _note_from_elsewhere(home: Path, chat: str, text: str, key: str, for_failure: bool,
                          sleep: Optional[Callable[[float], None]] = None,
                          clock: Optional[Callable[[], float]] = None,
-                         marks: Optional[dict] = None) -> Optional[str]:
+                         marks: Optional[dict] = None, wait_s: float = NOTE_WAIT_S) -> Optional[str]:
     """The note written straight into the profile's history when its owner
     runs in another process: once per run (keyed by it), and never while
-    a turn holds the chat, so it waits for that turn. *marks* say whose note
-    it is (a cron report's by default)."""
+    a turn holds the chat, so it waits for that turn, up to *wait_s*.
+    *marks* say whose note it is (a cron report's by default)."""
     from . import hermes_store
 
     metadata = {"completion_note": [key], **(marks if marks is not None else {"conduit_cron_report": True})}
     if for_failure:
         metadata["notification_category"] = "diagnostic"
     sleep, clock = sleep or time.sleep, clock or time.monotonic
-    deadline = clock() + NOTE_WAIT_S
+    deadline = clock() + wait_s
     while True:
         db = None
         try:
@@ -399,7 +399,8 @@ def show(job: dict, content: str, profile: str, *, for_failure: bool = False,
 
 
 def write_note(home: Path, chat: str, text: str, key: str, *, for_failure: bool = False,
-               in_process: Optional[Callable[[Path], bool]] = None, marks: Optional[dict] = None) -> Optional[str]:
+               in_process: Optional[Callable[[Path], bool]] = None, marks: Optional[dict] = None,
+               wait_s: float = NOTE_WAIT_S) -> Optional[str]:
     """A note in the chat, no turn: through its owner when it runs in this
     process, else straight into the history, once for *key*. None once it's
     written, else why not."""
@@ -416,8 +417,13 @@ def write_note(home: Path, chat: str, text: str, key: str, *, for_failure: bool 
         # in another process: the note goes straight into the history.
         if here:
             logger.info("conduit_push: the chat's owner refused the note (%s); writing it into the history", error)
-        error = _note_from_elsewhere(home, chat, text, key, for_failure, marks=marks)
+        error = _note_from_elsewhere(home, chat, text, key, for_failure, marks=marks, wait_s=wait_s)
     return error
+
+
+# A note asked for over HTTP waits less for a running turn: its caller tries
+# again later, and the wait holds a worker thread.
+BOT_CHAT_NOTE_WAIT_S = 10.0
 
 
 def bot_chat_note(home: Path, text: str, key: str, marks: dict) -> Optional[str]:
@@ -425,12 +431,14 @@ def bot_chat_note(home: Path, text: str, key: str, marks: dict) -> Optional[str]
     turn: what another feature tells the person and the bot there (Conduit
     Studio's milestones). Always written into the history, never through the
     owner's local note, which takes no key or marks: a retry of the same key
-    then lands once wherever the owner runs. None once written, else why
-    not."""
+    then lands once wherever the owner runs. The caller owns the text's
+    form (it isn't rewritten as a cron report's references are). None once
+    written, else why not."""
     chat = _bot_chat(home)
     if not chat:
         return "no Bot Chat yet"
-    return write_note(home, chat, text, key, in_process=lambda _home: False, marks=marks)
+    return write_note(home, chat, text, key, in_process=lambda _home: False, marks=marks,
+                      wait_s=BOT_CHAT_NOTE_WAIT_S)
 
 
 def _run_id(job: dict) -> Any:
