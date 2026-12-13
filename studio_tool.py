@@ -184,7 +184,9 @@ SCHEMA: dict[str, Any] = {
         "the user in one line what you are doing; for work with several steps, steps is your plan for it in "
         "order, each done, now (the one you're on, with progress 0 to 1 when you know it) or next: send it again "
         "as you move, and they watch it live in the Room and on the Stage. Leave steps out to change only the "
-        "line; an empty list clears them."
+        "line; an empty list clears them. The user sees the line only while you work; when you go quiet Studio "
+        "shows the last thing you did instead, and a call after ten minutes quiet clears it, so set it again when "
+        "you start new work."
     ),
     "parameters": {
         "type": "object",
