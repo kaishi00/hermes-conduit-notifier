@@ -11,7 +11,7 @@ import { limitsFromEnv } from './limits.mjs';
 import { LIVE_ACTIVITIES_CAPABILITY, LIVE_ACTIVITY_STARTS_CAPABILITY, LiveActivities, validateRegistration, validateReport, validateStartToken, validateToken } from './live-activities.mjs';
 import { MAPS_TOKEN_ROUTE, MAPS_TOKENS_CAPABILITY, mapsTokensFromEnv } from './maps-tokens.mjs';
 import { RING_CONTROL_ROUTE, RING_CONTROL_WAIT_MAX_MS, RING_ROUTE, RING_SESSION_MAX_CHARS, RING_SESSION_ROUTE, RING_SESSION_WAIT_MAX_MS, Rings, ringBearer, validControl, validSessionStore, validSettle } from './rings.mjs';
-import { normalizeDashboardId, preferenceDefault, RelayStore, sanitizeBatchQuestions } from './store.mjs';
+import { normalizeDashboardId, NOTIFICATION_SOUNDS, preferenceDefault, RelayStore, sanitizeBatchQuestions } from './store.mjs';
 import { TOKEN_PROOF_CAPABILITY, TokenChallenges, tokenChallengePush, tokenProofModeFromEnv } from './token-proof.mjs';
 import { CLOSE_GRANT_CLOSED, WATCH_AUDIO_CAPABILITY, WatchAudioBridges, watchAudioUpgrade } from './watch-audio.mjs';
 import { WATCH_TOOLS_CAPABILITY, WatchToolGrants, watchToolRoutes } from './watch-tools.mjs';
@@ -1325,7 +1325,7 @@ function notificationFor(event, preferences, gateway = undefined) {
     ...(feed ? { feed } : {}) };
   const aps = {
     alert: { title, ...(subtitle ? { subtitle } : {}), body },
-    ...(sound ? { sound: 'default' } : {}),
+    ...(sound ? { sound: apsSound(preferences) } : {}),
     ...(event.type === 'call.requested' ? { category: CALL_CATEGORY } : {}),
     ...(event.type === 'phone.changes' ? { category: PHONE_CHANGE_CATEGORY } : {}),
     ...(event.type === 'response.ready' ? { 'content-available': 1 } : {}),
@@ -1652,7 +1652,7 @@ function encryptedNotificationFor(event, preferences, { gatewayId, dashboardId, 
   };
   const aps = {
     alert: { title: generic.title, body: generic.body },
-    ...(sound ? { sound: 'default' } : {}),
+    ...(sound ? { sound: apsSound(preferences) } : {}),
     ...(event.type === 'call.requested' ? { category: CALL_CATEGORY } : {}),
     ...(event.type === 'phone.changes' ? { category: PHONE_CHANGE_CATEGORY } : {}),
     ...levelAps(event),
@@ -1678,6 +1678,14 @@ function encryptedNotificationFor(event, preferences, { gatewayId, dashboardId, 
 // The kind part of a push's collapse id: the pushes that end a turn share one.
 function collapseKind(type) {
   return COMPLETION_TYPES.has(type) ? 'done' : type;
+}
+
+// The sound file a push that makes a sound names: the one picked in
+// Conduit's Settings > Notifications, which Conduit ships in its bundle, or
+// iOS's own. A Conduit without the file plays iOS's own.
+function apsSound(preferences) {
+  const name = preferences.notification_sound;
+  return name !== 'default' && NOTIFICATION_SOUNDS.includes(name) ? `notification-${name}.wav` : 'default';
 }
 
 // The alert's level and its Lock Screen relevance (PUSH_LEVELS), for an
