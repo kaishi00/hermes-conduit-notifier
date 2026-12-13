@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.266.2 (2026-12-13)
+
+### Fixes
+
+- Pulse no longer folds away fresh news about a task whose Do it it is still following: the news goes on that card.
+- Pulse no longer joins two tasks due the same day when the second only adds another task to the first one's words.
+
 ## 0.266.1 (2026-12-13)
 
 ### Fixes
