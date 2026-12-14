@@ -4681,7 +4681,7 @@ typed or seen); requests and answers are deleted once the tool reads them.
 too, and its answer `stopped`. Capabilities `pc-control` and, from 0.205,
 `pc-asks`.
 
-## Conduit Studio: video productions on the user's computer (plugin 0.252+; sources, transcripts and the Board 0.254+; frames, plan edits and rates 0.256+; operations, sounds and plan versions 0.257+; rhythm 0.259+; reply 0.262+; shelf review 0.263+; suggest 0.264+; need 0.265+; Plan pages 0.269+; shot list and prompts 0.270+)
+## Conduit Studio: video productions on the user's computer (plugin 0.252+; sources, transcripts and the Board 0.254+; frames, plan edits and rates 0.256+; operations, sounds and plan versions 0.257+; rhythm 0.259+; reply 0.262+; shelf review 0.263+; suggest 0.264+; need 0.265+; Plan pages 0.269+; shot list and prompts 0.270+; films on the host 0.271+)
 
 Conduit Studio runs in Conduit for desktop: the user watches agents' scenes
 on its Stage and the assembled film in its Cut, and sends changes pinned to
@@ -4771,6 +4771,46 @@ deleted once the tool reads its answer, or after 15 minutes.
 
 These routes answer the dashboard's owner only: a ticket minted for one
 profile is refused, since the queue holds every profile's calls.
+
+### Films on the host (0.271+)
+
+A film lives where its footage is made: on the person's computer or on their
+own Hermes host, never on a service outside their machines. So that Conduit
+on the phone can follow a film while its computer is off, Conduit for
+desktop keeps a copy of each film here, in the root home's
+`conduit-studio/films/<film>/`: the film's record as Studio shows it (no
+paths of the computer's), small previews the phone plays (a cut, a poster
+per shot, a small copy of a Shelf video, never the masters) and an inbox of
+what the person did on the phone. The computer applies each inbox entry
+once, the next time Studio is open there, and says how it went. A film has
+one computer: another is refused until the first turns Studio off.
+
+Previews are at most 256 MB each and 4 GB for every film together; past
+that, the films updated longest ago give theirs up first, keeping their
+records and inboxes. An inbox holds up to 500 waiting entries; settled ones
+stay a week (the last 100). A hosted Hermes (one with a managed files
+folder) keeps no film: these routes answer 403 there.
+
+| Method | Path | Body | Answer |
+| --- | --- | --- | --- |
+| PUT | `/api/plugins/conduit_push/studio/films/{film}?computer=` | `{title, view}` | `{ok, updated}`: the film's record from its computer, at most 4 MB; 409 from another computer |
+| DELETE | `/api/plugins/conduit_push/studio/films/{film}?computer=` | | `{ok, forgot}`: the film's copy goes |
+| GET | `/api/plugins/conduit_push/studio/films/{film}/previews?computer=` | | `{ok, previews: {<file>: {name, bytes, mime, at}}}` |
+| PUT | `/api/plugins/conduit_push/studio/films/{film}/preview?computer=&f=&mime=` | the preview's bytes | `{ok, preview}`: the small copy of the film's file `f` (a path in the film) |
+| DELETE | `/api/plugins/conduit_push/studio/films/{film}/preview?computer=&f=` | | `{ok, dropped}` |
+| GET | `/api/plugins/conduit_push/studio/films/{film}/inbox?computer=` | | `{ok, entries: [{id, at, by, act, state, seen?, upload?}]}`: what waits for the computer, oldest first |
+| POST | `/api/plugins/conduit_push/studio/films/{film}/inbox/{entry}?computer=` | `{ok, why?}` | `{ok, settled}`: applied, or refused with why; `settled` is false the second time |
+| GET | `/api/plugins/conduit_push/studio/films/{film}/upload/{entry}?computer=` | | a waiting entry's file from the phone |
+| GET | `/api/plugins/conduit_push/studio/films` | | `{ok, films: [{id, title, computer, computer_name, online, updated, waiting}]}`, newest first |
+| GET | `/api/plugins/conduit_push/studio/films/{film}` | | `{ok, film: {id, title, computer, computer_name, online, updated, view, previews, inbox}}` |
+| GET | `/api/plugins/conduit_push/studio/films/{film}/preview?f=` | | the preview, with ranges |
+| POST | `/api/plugins/conduit_push/studio/films/{film}/act` | `{act, seen?}` | `{ok, entry}`: `act` is one of Studio's `change`, `change-edit`, `change-remove`, `submit`, `approve-cut`, `approve-asset`, `decline-asset`, `answer`, `keep-suggestion`, `dismiss-suggestion`, `page-save`, `chat-say`; `seen` is the record's `updated` the phone showed |
+| POST | `/api/plugins/conduit_push/studio/films/{film}/upload?name=&need=` | the file's bytes | `{ok, entry}`: a file for the Shelf as the person's own (for the needed shot `need`); at most 1 GB |
+| DELETE | `/api/plugins/conduit_push/studio/films/{film}/inbox/{entry}` | | `{ok, withdrawn}`: taken back while it waits |
+
+`GET /studio/next` also answers `films`: the computer's films with
+something waiting in their inbox, and returns at once when the phone adds
+one.
 
 ## Calendar, Reminders, Focus and phone status from Conduit (plugin 0.27+)
 
