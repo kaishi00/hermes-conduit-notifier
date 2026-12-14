@@ -812,6 +812,7 @@ def test_a_keyed_notification_replaces_the_profiles_earlier_one_from_any_chat(pu
 def test_a_continuable_cron_notification_opens_its_origin_chat(pushed, runs, monkeypatch):
     monkeypatch.setattr(plugin.push_place, "origin_session",
                         lambda session_id, *, task_id=None: "origin-chat")
+    monkeypatch.setattr(plugin.cron_runs, "delivery_confirmed", lambda task_id: True)
     plugin._post_llm_call(session_id="local-run", turn_id="t", task_id="cron:daily:7",
                           assistant_response="News.")
     plugin._on_session_end(session_id="local-run", turn_id="t", task_id="cron:daily:7",
