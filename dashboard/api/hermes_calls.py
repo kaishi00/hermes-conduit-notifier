@@ -212,10 +212,11 @@ def _settle_ring_later(handle: Dict[str, Any]) -> None:
 def _settle_ring(state: Dict[str, Any], handle: Dict[str, Any]) -> None:
     """Logs the kind of outcome only, never the URL, the ring's id or token."""
     try:
+        from . import pairing
+        relay_urls = pairing._relay_urls()
         try:
-            from . import pairing
-            base = pairing._relay_urls().check_request_url(handle["relay_url"])
-        except Exception:  # noqa: BLE001 — a stored url that no longer passes
+            base = relay_urls.check_request_url(handle.get("relay_url"))
+        except (ValueError, TypeError):  # RelayURLError is a ValueError: a stored url that no longer passes
             logger.info("Conduit ring settle skipped: the ring's relay is not allowed")
             return
         if base.rstrip("/") != str(state["relay_url"]).rstrip("/"):

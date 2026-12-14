@@ -1317,7 +1317,7 @@ class CallStore:
         it too. A resend of the same call keeps the first entry. ``handle`` is
         the relay's ``{id, token}`` for the ring: only a well-formed one is
         kept, beside the rings and never in them (``set_presence_settling``
-        hands it out once). ``relay_url`` is the pairing's relay the answer\
+        hands it out once). ``relay_url`` is the pairing's relay the answer
         came from, kept with the handle (never taken from the relay's answer)."""
         if not isinstance(call, dict) or not _WATCH_ID.match(str(call.get("id") or "")):
             return
