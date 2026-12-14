@@ -170,6 +170,20 @@ def test_the_same_computer_back_under_a_new_id_is_found_by_its_name(home):
     assert store.member("nahida")["computer"] == "asuka-computer-3"
 
 
+def test_the_same_computer_back_after_a_month_under_a_new_id_is_still_found_by_its_name(home):
+    # its old entry left the computers list (KNOWN_S), its name stayed with the profile
+    now = [1000.0]
+    store = store_mod.StudioStore(home, clock=lambda: now[0])
+    store.note_computer(PC, "Asuka", "windows")
+    store.note_member("nahida", PC, "Opening")
+    now[0] += store_mod.KNOWN_S + 60
+    store.note_computer("asuka-computer-2", "Asuka", "windows")
+    assert PC not in store.computers()
+    result, desktop = run_tool(store, home, {"action": "notes"}, computer="asuka-computer-2",
+                               answer=lambda r: {"ok": True, "production": "Opening", "data": {"notes": []}})
+    assert json.loads(result)["ok"] is True and desktop.seen
+
+
 def test_a_call_never_moves_quietly_to_another_computer(home):
     now = [1000.0]
     store = store_mod.StudioStore(home, clock=lambda: now[0])

@@ -132,10 +132,16 @@ class StudioStore:
             if entry.get("name") != clean_name(name) or entry.get("platform") != platform \
                     or now - float(entry.get("seen") or 0) > 10.0:
                 computers[computer] = {"name": clean_name(name), "platform": platform, "seen": now}
-                # computers not seen for KNOWN_S leave the list, which otherwise only grows
+                # computers not seen for KNOWN_S leave the list, which otherwise only grows; a profile that
+                # worked with one keeps its name, so the computer back under a new id is still found by it
+                members = state.get("members") if isinstance(state.get("members"), dict) else {}
                 for key in [key for key, value in computers.items() if key != computer and (
                         not isinstance(value, dict) or now - float(value.get("seen") or 0) > KNOWN_S)]:
-                    del computers[key]
+                    gone = computers.pop(key)
+                    name = gone.get("name") if isinstance(gone, dict) else ""
+                    for value in members.values():
+                        if isinstance(value, dict) and value.get("computer") == key and name:
+                            value["name"] = name
             return dict(computers[computer])
 
     def computers(self) -> dict[str, dict[str, Any]]:
@@ -180,6 +186,17 @@ class StudioStore:
         entry = members.get(profile) if isinstance(members, dict) else None
         entry = entry if isinstance(entry, dict) else {}
         return {"computer": str(entry.get("computer") or ""), "production": str(entry.get("production") or "")}
+
+    def member_name(self, profile: str) -> str:
+        """The name of the computer this profile last worked with: from the
+        computers list, or kept on the profile once that computer left it."""
+        computer = self.member(profile)["computer"]
+        known = self.computers().get(computer, {}).get("name") if computer else ""
+        if known:
+            return str(known)
+        members = self._read("computers.json").get("members")
+        entry = members.get(profile) if isinstance(members, dict) else None
+        return str(entry.get("name") or "") if isinstance(entry, dict) and entry.get("computer") == computer else ""
 
     def note_member(self, profile: str, computer: str, production: str = "") -> None:
         if not PROFILE_RE.match(profile or "") or not ID_RE.match(computer or ""):

@@ -118,10 +118,17 @@ def test_a_computer_gone_for_a_week_keeps_its_films_no_longer(films, clock):
     films.put_view(FILM, MAC, "Anime", view())
     assert films.film(FILM)["computer"] == MAC
     assert films.forget(OTHER, MAC) is True and films.film(OTHER) is None
-    # and a computer unseen for KNOWN_S leaves the list
+    # and a computer unseen for KNOWN_S leaves the list; a profile that worked with it keeps its name
+    films.studio.note_member("nahida", PC, "Anime")
     clock[0] += store_mod.KNOWN_S
     films.studio.note_computer(MAC, "Mac", "mac")
     assert set(films.studio.computers()) == {MAC}
+    assert films.studio.member("nahida")["computer"] == PC and films.studio.member_name("nahida") == "Asuka"
+    # back under the same id with a new name, then gone again: the profile keeps the newer name
+    films.studio.note_computer(PC, "Rei", "windows")
+    clock[0] += store_mod.KNOWN_S + 60
+    films.studio.note_computer(MAC, "Mac", "mac")
+    assert PC not in films.studio.computers() and films.studio.member_name("nahida") == "Rei"
 
 
 def test_a_record_too_large_is_refused(films, monkeypatch):
