@@ -809,6 +809,17 @@ def test_a_keyed_notification_replaces_the_profiles_earlier_one_from_any_chat(pu
     assert second["level"] == "passive"
 
 
+def test_a_continuable_cron_notification_opens_its_origin_chat(pushed, runs, monkeypatch):
+    monkeypatch.setattr(plugin.push_place, "origin_session",
+                        lambda session_id, *, task_id=None: "origin-chat")
+    plugin._post_llm_call(session_id="local-run", turn_id="t", task_id="cron:daily:7",
+                          assistant_response="News.")
+    plugin._on_session_end(session_id="local-run", turn_id="t", task_id="cron:daily:7",
+                           completed=True, failed=False, interrupted=False)
+    [event] = pushed
+    assert event["session_id"] == "origin-chat"
+
+
 def test_each_scheduled_job_keeps_one_notification(pushed, runs):
     # Every run of a job is its own chat; its runs share the job's slot.
     for n, run in enumerate(("cron_daily_20261031_120000", "cron_daily_20261101_120000")):

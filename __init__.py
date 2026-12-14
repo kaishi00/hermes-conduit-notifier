@@ -811,13 +811,19 @@ def _post_llm_call(**kwargs: Any) -> None:
     # there too (quiet_turns.py).
     # A turn in a room this Hermes hosts opens the room, under its name.
     room = None if quiet or pulse_turn else _home_room(session_id)
-    chat_title = "" if quiet or pulse_turn else (room and room[1]) or _session_title(session_id)
+    # A continuable cron job owns a separate worker session, but its push must
+    # open the captured origin chat so the phone's Reply action continues the
+    # conversation instead of creating another read-only run chat.
+    notification_session_id = session_id if quiet or pulse_turn else (
+        push_place.origin_session(session_id, task_id=kwargs.get("task_id")) or session_id
+    )
+    chat_title = "" if quiet or pulse_turn else (room and room[1]) or _session_title(notification_session_id)
     # Where the chat lives (its job, the work a Bot Chat's answer is about, its
     # project): a room's name already says it.
     where = "" if quiet or pulse_turn or room else push_place.place(
         session_id, task_id=kwargs.get("task_id"), turn_id=kwargs.get("turn_id"))
     # The desktop reads the place with the decision, for its own notification.
-    _note_quiet_turn(session_id, quiet, where, kwargs.get("turn_id"))
+    _note_quiet_turn(notification_session_id, quiet, where, kwargs.get("turn_id"))
     # Worked out whether or not a push goes: it learns which job a run's
     # chat belongs to, for a background task that reports later.
     slot = _slot(session_id, kwargs.get("task_id"), headline.key if headline and not pulse_turn else "",
@@ -833,7 +839,7 @@ def _post_llm_call(**kwargs: Any) -> None:
     ready = None if quiet else push_event(
         "response.ready",
         identifier=event_id("response", kwargs.get("turn_id"), session_id),
-        session_id=session_id,
+        session_id=notification_session_id,
         profile=_current_profile(),
         profile_name=_bot_name(),
         title=copy["title"],
