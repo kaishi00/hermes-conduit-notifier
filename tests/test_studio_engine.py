@@ -140,6 +140,10 @@ def test_desktop_loads_a_held_films_media_and_nothing_else(home, exchange, tmp_p
     assert target.read_bytes() == b"cut!"
     path, kind = engine_mod.film_file(root, FILM, "cuts/working-3f.mp4")
     assert kind == "video/mp4"
+    # every kind of clip the Shelf takes, AVI too
+    (data / "shelf").mkdir()
+    (data / "shelf" / "0f1e2d.avi").write_bytes(b"avi")
+    assert engine_mod.film_file(root, FILM, "shelf/0f1e2d.avi")[1] == "video/x-msvideo"
     # its record, a type that isn't media, a way out, a film not held here: none of them
     for f in ("state.json", "cuts/notes.txt", "cuts/../state.json", "../../registry.json", "cuts/", "renders/none.mp4"):
         assert engine_mod.film_file(root, FILM, f) is None, f
