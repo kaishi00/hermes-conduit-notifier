@@ -4783,7 +4783,9 @@ paths of the computer's), small previews the phone plays (a cut, a poster
 per shot, a small copy of a Shelf video, never the masters) and an inbox of
 what the person did on the phone. The computer applies each inbox entry
 once, the next time Studio is open there, and says how it went. A film has
-one computer: another is refused until the first turns Studio off.
+one computer: another is refused until the first turns Studio off, or
+hasn't been seen for a week (a computer that died or was retired keeps no
+film: another can take one over or forget its copy).
 
 Previews are at most 256 MB each and 4 GB for every film together; past
 that, the films updated longest ago give theirs up first, keeping their
