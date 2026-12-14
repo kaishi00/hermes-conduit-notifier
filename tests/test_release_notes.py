@@ -186,14 +186,16 @@ def test_a_version_edit_still_shows_when_a_later_file_is_gone(git_repo, capsys, 
     assert "plugin.yaml's version changed" in err and f"{gone} can't be read" in err
 
 
-@pytest.mark.parametrize("broken", ["{\"version\": ", "[1, 2]"])
+@pytest.mark.parametrize("broken", ["{\"version\": ", "[1, 2]", "{}", "{\"version\": 3}"])
 def test_a_broken_manifest_is_a_problem_not_a_crash(git_repo, capsys, broken):
-    """#1542: a manifest that isn't a JSON object is reported with the rest."""
+    """#1542: a manifest that isn't a JSON object with a version is reported
+    with the rest."""
     (git_repo / "plugin.yaml").write_text((git_repo / "plugin.yaml").read_text().replace("1.4.2", "1.4.3"))
     (git_repo / "dashboard" / "manifest.json").write_text(broken)
     assert release_notes.main(["--root", str(git_repo), "check", "--base", "HEAD"]) == 1
     err = capsys.readouterr().err
-    assert "plugin.yaml's version changed" in err and "dashboard/manifest.json isn't" in err
+    assert "plugin.yaml's version changed" in err
+    assert "dashboard/manifest.json isn't" in err or "dashboard/manifest.json has no version" in err
 
 
 def test_a_release_with_a_broken_manifest_fails_cleanly(repo, capsys):
@@ -202,6 +204,14 @@ def test_a_release_with_a_broken_manifest_fails_cleanly(repo, capsys):
     assert release_notes.main(["--root", str(repo), "release"]) == 1
     assert "dashboard/manifest.json isn't valid JSON" in capsys.readouterr().err
     assert (repo / "plugin.yaml").read_text().count("1.4.2") == 1  # nothing written
+
+
+def test_a_release_with_no_manifest_fails_cleanly(repo, capsys):
+    note(repo, "a.md", "### Fixes\n\n- Calls ring again.\n")
+    (repo / "dashboard" / "manifest.json").unlink()
+    assert release_notes.main(["--root", str(repo), "release"]) == 1
+    assert "dashboard/manifest.json can't be read" in capsys.readouterr().err
+    assert (repo / "plugin.yaml").read_text().count("1.4.2") == 1
 
 
 def test_a_note_that_cant_be_opened_isnt_called_bad_utf8(git_repo, capsys, monkeypatch):

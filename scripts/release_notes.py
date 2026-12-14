@@ -156,7 +156,10 @@ def manifest_version(text, where="dashboard/manifest.json"):
         raise NoteError(f"{where} isn't valid JSON: {error}") from None
     if not isinstance(data, dict):
         raise NoteError(f"{where} isn't a JSON object")
-    return data.get("version")
+    version = data.get("version")
+    if not isinstance(version, str) or not version:
+        raise NoteError(f"{where} has no version string")
+    return version
 
 
 def release(root=ROOT, today=None):
@@ -167,14 +170,15 @@ def release(root=ROOT, today=None):
     if not notes:
         return None
     sections = merged(notes)
-    plugin_yaml = (root / "plugin.yaml").read_text(encoding="utf-8")
+    plugin_yaml = _read(root, "plugin.yaml")
     version = next_version(yaml_version(plugin_yaml), sections)
-    manifest = (root / "dashboard" / "manifest.json").read_text(encoding="utf-8")
+    manifest = _read(root, "dashboard/manifest.json")
+    manifest_version(manifest)
     new_manifest = MANIFEST_VERSION.sub(lambda m: m.group(1) + version + m.group(3), manifest, count=1)
     if manifest_version(new_manifest) != version:
         raise NoteError("dashboard/manifest.json's top-level version didn't take the new number")
     date = (today or datetime.datetime.now(datetime.timezone.utc).date()).isoformat()
-    changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    changelog = _read(root, "CHANGELOG.md")
 
     (root / "plugin.yaml").write_text(
         YAML_VERSION.sub(lambda m: m.group(1) + version, plugin_yaml, count=1), encoding="utf-8")
