@@ -320,6 +320,13 @@ notes:
     and stops an automatic review a Pulse ask set off or one in a guarded group room
     (hermes-conduit#3515, feature map: "Pulse"). A stopped review is released with
     finish_background_review_run, as Hermes ends a cancelled one; without it the review just isn't run.
+  what a review changed: >-
+    review_notices also wraps agent.background_review.summarize_background_review_actions, which
+    Hermes' _run_review_in_thread calls by its module name, and reads the same review messages for
+    the memory and skill_manage writes applied, keeping them with their files
+    (tools.memory_tool.get_memory_dir, tools.skill_manager_tool._find_skill) for GET /review-changes
+    (hermes-conduit-desktop#1757, feature map: "Self-improvement updates"). Without the summary
+    function Conduit lists nothing under a review; Hermes' own summary is never changed.
   prediction fork lifecycle: >-
     dashboard/api/chats.py uses agent.background_review.release_cache_parity_fork
     when available to attribute prediction usage and release only fork clients
@@ -991,6 +998,8 @@ imports:
     required: ["MemoryStore", "get_builtin_memory_config", "get_builtin_memory_store_flags", "get_memory_dir"]
   tools.registry:
     optional: ["registry"]
+  tools.skill_manager_tool:
+    optional: ["_find_skill"]
   tools.tool_backend_helpers:
     optional: ["*"]
   tools.voice_live:
@@ -1095,6 +1104,7 @@ module_paths:
   - tools/interrupt
   - tools/memory_tool
   - tools/registry
+  - tools/skill_manager_tool
   - tools/tool_backend_helpers
   - tools/voice_live
   - tools/web_tools
@@ -1265,6 +1275,7 @@ routes:
   - POST /pulse/report
   - GET /qwen-live/status
   - POST /qwen-live/token
+  - GET /review-changes
   - POST /room-files
   - GET /room-files/data-url
   - GET /room-images

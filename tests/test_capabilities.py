@@ -193,6 +193,7 @@ def test_every_capability_names_a_served_route_family():
         "workspace-files": "/workspace/",
         "workspace-resolve": "/workspace/resolve",
         "workspace-resolve-folders": "/workspace/resolve",
+        "review-changes": "/review-changes",
         "workspace-copy": "/workspace/",
         "workspace-git": "/workspace/git/", "terminals": "/terminals",
         "workspace-preview": "/workspace/preview/",

@@ -12,6 +12,12 @@ every turn already and are left alone.
 
 The same wrapper keeps Pulse's turns and guarded group rooms out of the
 review (room_memory.review_snapshot, hermes-conduit#3515).
+
+A second wrapper, around Hermes' summary of a review
+(``summarize_background_review_actions``), keeps what the review changed
+in memory and skills, file by file, for the chat it ran for
+(review_changes, hermes-conduit-desktop#1757). Hermes' summary itself is
+left as it was.
 """
 
 from __future__ import annotations
@@ -22,6 +28,7 @@ import importlib.util
 import logging
 import sys
 import threading
+import types
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -45,8 +52,28 @@ _lock = threading.Lock()
 _wrapped_module: Any = None
 _wrapped: Optional[tuple[Callable[..., Any], Callable[..., Any]]] = None
 _unread_count = 0
+# The summary's wrapper, as (Hermes' own function, this load's wrapper).
+_wrapped_summary: Optional[tuple[Callable[..., Any], Callable[..., Any]]] = None
+# The agent whose review runs on this thread, for the summary's wrapper. One
+# for every load of the plugin, kept in sys.modules as on_duty keeps its lists:
+# a review that started under one load's wrapper may be summed up by another's.
+REVIEWING = "conduit_push_reviewing_agent"
+
+
+def _shared_reviewing() -> threading.local:
+    with _lock:
+        holder = sys.modules.get(REVIEWING)
+        if holder is None:
+            holder = types.ModuleType(REVIEWING)
+            holder.local = threading.local()
+            sys.modules[REVIEWING] = holder
+        return holder.local
+
+
+_reviewing = _shared_reviewing()
 # Every load's wrapper on duty, so the live setting lasts as long as any load does (on_duty, notifier#1175).
 ON_DUTY = "conduit_push_review_notice_wrappers"
+SUMMARY_ON_DUTY = "conduit_push_review_summary_wrappers"
 
 
 def _mode(display: Any) -> str:
@@ -98,29 +125,38 @@ def _setting_unread() -> None:
         logger.debug("conduit_push: couldn't read the self-improvement updates setting", exc_info=True)
 
 
-# room_memory.py, when this module is loaded on its own (the tests).
+# room_memory.py and review_changes.py, when this module is loaded on its own (the tests).
 ROOM_MEMORY_MODULE = "conduit_push_room_memory"
+REVIEW_CHANGES_MODULE = "conduit_push_review_changes"
+
+
+def _sibling(name: str, module_name: str) -> Any:
+    """A plugin module: the plugin's own, or loaded by path beside this file
+    when this module was."""
+    try:
+        return importlib.import_module(f".{name}", __package__) if __package__ else _by_path(name, module_name)
+    except ImportError:
+        return _by_path(name, module_name)
+
+
+def _by_path(name: str, module_name: str) -> Any:
+    module = sys.modules.get(module_name)
+    if module is None:
+        spec = importlib.util.spec_from_file_location(module_name, Path(__file__).resolve().with_name(f"{name}.py"))
+        if spec is None or spec.loader is None:
+            raise ImportError(f"{name}.py is missing")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[module_name] = module
+        spec.loader.exec_module(module)
+    return module
 
 
 def _room_memory() -> Any:
-    """room_memory.py: the plugin's own, or loaded by path beside this file
-    when this module was."""
-    try:
-        from . import room_memory
+    return _sibling("room_memory", ROOM_MEMORY_MODULE)
 
-        return room_memory
-    except ImportError:
-        pass
-    module = sys.modules.get(ROOM_MEMORY_MODULE)
-    if module is None:
-        spec = importlib.util.spec_from_file_location(ROOM_MEMORY_MODULE,
-                                                      Path(__file__).resolve().with_name("room_memory.py"))
-        if spec is None or spec.loader is None:
-            raise ImportError("room_memory.py is missing")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[ROOM_MEMORY_MODULE] = module
-        spec.loader.exec_module(module)
-    return module
+
+def _review_changes() -> Any:
+    return _sibling("review_changes", REVIEW_CHANGES_MODULE)
 
 
 def _fenced(agent: Any, args: tuple, kwargs: dict) -> Optional[tuple[tuple, dict]]:
@@ -175,11 +211,72 @@ def _run_review(original: Callable[..., Any]) -> Callable[..., Any]:
         if fenced is None:
             _finish(agent, kwargs.get("review_run"))
             return None
-        return original(agent, *fenced[0], **fenced[1])
+        before = getattr(_reviewing, "agent", None)
+        _reviewing.agent = agent
+        try:
+            return original(agent, *fenced[0], **fenced[1])
+        finally:
+            _reviewing.agent = before
 
     functools.update_wrapper(run_review_in_thread, original)
     setattr(run_review_in_thread, _GUARD_FLAG, True)
     return run_review_in_thread
+
+
+def _keep_changes(agent: Any, review_messages: Any, prior_snapshot: Any, actions: list) -> None:
+    """Keeps what the review changed, for the chat it ran for."""
+    module = _review_changes()
+    changes = module.changes_from(review_messages, prior_snapshot)
+    if not changes:
+        return
+    from hermes_constants import get_hermes_home
+
+    try:
+        from tools.memory_tool import get_memory_dir
+
+        memory_dir = get_memory_dir()
+    except Exception:  # noqa: BLE001 - where Hermes keeps it by default
+        memory_dir = Path(get_hermes_home()) / "memories"
+    try:
+        from tools.skill_manager_tool import _find_skill
+    except Exception:  # noqa: BLE001 - an older Hermes: the skill's file isn't named
+        _find_skill = None
+    # The files are where the review's tools wrote them, in this thread's profile.
+    changes = module.with_paths(changes, memory_dir, _find_skill)
+    found, home = _session_home(agent)
+    module.ReviewChanges(home if found and home else get_hermes_home()).record(
+        getattr(agent, "session_id", ""), actions, changes)
+
+
+def _summarize(original: Callable[..., Any]) -> Callable[..., Any]:
+    def summarize_background_review_actions(review_messages: Any, prior_snapshot: Any, *args: Any, **kwargs: Any) -> Any:
+        actions = original(review_messages, prior_snapshot, *args, **kwargs)
+        agent = getattr(_reviewing, "agent", None)
+        # A review that shows nothing (the setting is off, or nothing changed) has no card to list them under.
+        if agent is not None and actions:
+            try:
+                _keep_changes(agent, review_messages, prior_snapshot, list(actions))
+            except Exception:  # noqa: BLE001 - never lose Hermes' summary over the list
+                logger.debug("conduit_push: couldn't keep what the review changed", exc_info=True)
+        return actions
+
+    functools.update_wrapper(summarize_background_review_actions, original)
+    setattr(summarize_background_review_actions, _GUARD_FLAG, True)
+    return summarize_background_review_actions
+
+
+def _install_summary(background_review: Any) -> None:
+    global _wrapped_summary
+    own = getattr(background_review, "summarize_background_review_actions", None)
+    while callable(own) and getattr(own, _GUARD_FLAG, False):
+        own = getattr(own, "__wrapped__", None)
+    if not callable(own):
+        logger.info("conduit_push: Hermes' background review has no summarize_background_review_actions, so "
+                    "Conduit can't list what a review changed")
+        return
+    wrapper = _summarize(own)
+    on_duty.put_on(SUMMARY_ON_DUTY, background_review, "summarize_background_review_actions", wrapper)
+    _wrapped_summary = (own, wrapper)
 
 
 def install() -> bool:
@@ -205,15 +302,18 @@ def install() -> bool:
         wrapper = _run_review(own)
         on_duty.put_on(ON_DUTY, background_review, "_run_review_in_thread", wrapper)
         _wrapped_module, _wrapped = background_review, (own, wrapper)
+        _install_summary(background_review)
         return True
 
 
 def uninstall() -> None:
     """Takes this load's wrapper off duty (the plugin unloads): another load's
     takes over, else Hermes' own function goes back (on_duty)."""
-    global _wrapped_module, _wrapped
+    global _wrapped_module, _wrapped, _wrapped_summary
     with _lock:
-        module, wrapped = _wrapped_module, _wrapped
-        _wrapped_module, _wrapped = None, None
+        module, wrapped, summary = _wrapped_module, _wrapped, _wrapped_summary
+        _wrapped_module, _wrapped, _wrapped_summary = None, None, None
         if module is not None and wrapped is not None:
             on_duty.hand_back(ON_DUTY, module, "_run_review_in_thread", *wrapped)
+        if module is not None and summary is not None:
+            on_duty.hand_back(SUMMARY_ON_DUTY, module, "summarize_background_review_actions", *summary)
