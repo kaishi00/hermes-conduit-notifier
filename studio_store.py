@@ -141,7 +141,7 @@ class StudioStore:
                     name = gone.get("name") if isinstance(gone, dict) else ""
                     for value in members.values():
                         if isinstance(value, dict) and value.get("computer") == key and name:
-                            value.setdefault("name", name)
+                            value["name"] = name
             return dict(computers[computer])
 
     def computers(self) -> dict[str, dict[str, Any]]:
