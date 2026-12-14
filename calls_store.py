@@ -98,7 +98,8 @@ BOOL_SETTINGS = ("enabled", "when_asked", "decides", "alerts", "quiet_at_screen"
 MAX_AVOID_PLACES = 20
 _PLACE_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}\Z")
 MAX_RULES_CHARS = 500
-# Inclusive bounds. per_day stops at the relay's own daily ceiling.
+# Inclusive bounds. per_day stops at 60, a quarter of the relay's daily
+# ceiling, which one iPhone's profiles share (relay 0.32.2, issue 1507).
 INT_BOUNDS: dict[str, tuple[int, int]] = {
     "min_gap_s": (30, 3600),
     "per_hour": (1, 30),
