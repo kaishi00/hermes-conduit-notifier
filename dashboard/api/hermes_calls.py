@@ -176,6 +176,8 @@ def set_call_presence(body: Any) -> Dict[str, Any]:
         raise core.TokenError(400, str(exc))
     if handle is not None:
         _settle_ring_later(handle)
+    elif device == "computer" and call_id and answer.get("status") == "present":
+        logger.info("Conduit ring settle skipped: no settleable ring for this answer")
     return answer
 
 
@@ -198,6 +200,9 @@ def _settle_ring_later(handle: Dict[str, Any]) -> None:
         if state is None or not state.get("relay_url"):
             logger.info("Conduit ring settle skipped: no pairing")
             return
+        if not handle.get("relay_url"):
+            logger.info("Conduit ring settle skipped: the ring has no relay on record")
+            return
         threading.Thread(target=contextvars.copy_context().run, args=(_settle_ring, state, handle),
                          name="conduit-ring-settle", daemon=True).start()
     except Exception:  # noqa: BLE001 — the answer to the user's call never waits on this
@@ -207,6 +212,15 @@ def _settle_ring_later(handle: Dict[str, Any]) -> None:
 def _settle_ring(state: Dict[str, Any], handle: Dict[str, Any]) -> None:
     """Logs the kind of outcome only, never the URL, the ring's id or token."""
     try:
+        try:
+            from . import pairing
+            base = pairing._relay_urls().check_request_url(handle["relay_url"])
+        except Exception:  # noqa: BLE001 — a stored url that no longer passes
+            logger.info("Conduit ring settle skipped: the ring's relay is not allowed")
+            return
+        if base.rstrip("/") != str(state["relay_url"]).rstrip("/"):
+            logger.info("Conduit ring settle skipped: the pairing has moved to another relay")
+            return
         client = self_update._plugin_client()
         try:
             takes = client.relay_takes(state, SETTLE_CAPABILITY)
@@ -216,7 +230,7 @@ def _settle_ring(state: Dict[str, Any], handle: Dict[str, Any]) -> None:
         if not takes:
             logger.info("Conduit ring settle skipped: this relay does not take it")
             return
-        url = f"{str(state['relay_url']).rstrip('/')}/v1/rings/{handle['id']}/settled"
+        url = f"{base.rstrip('/')}/v1/rings/{handle['id']}/settled"
         payload = {"token": handle["token"], "by": "computer", "outcome": "answered"}
         for attempt in (1, 2):
             try:
@@ -225,6 +239,9 @@ def _settle_ring(state: Dict[str, Any], handle: Dict[str, Any]) -> None:
                 return
             except Exception as error:  # noqa: BLE001
                 status = getattr(error, "status", 0)
+                if status == 409 and getattr(error, "detail", "") == "ring_too_old":
+                    logger.info("Conduit ring settle: too old, the phone keeps ringing (409)")
+                    return
                 if status in (404, 409):
                     logger.info("Conduit ring settle: already done (%s)", status)
                     return

@@ -140,9 +140,11 @@ def _note_ring(event: dict[str, Any], answer: Any = None) -> None:
     Never stops the call itself."""
     try:
         handle = answer.get("ring") if isinstance(answer, dict) else None
+        # The pairing that took the call (it may have moved): the settle goes there.
+        relay_url = (client.load_state() or {}).get("relay_url") if handle else None
         _store(get_hermes_home()).add_ring(
             event.get("call"), name=event.get("profile_name", ""), title=event.get("title", ""), body=event.get("body", ""),
-            handle=handle)
+            handle=handle, relay_url=relay_url)
     except Exception:  # noqa: BLE001
         logger.warning("Conduit could not keep a call for its computers", exc_info=True)
 

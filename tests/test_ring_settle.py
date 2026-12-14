@@ -41,9 +41,10 @@ PRESENT = {"hold_s": 90, "device": "computer", "call_id": CALL}
 
 
 class Rejected(RuntimeError):
-    def __init__(self, status):
+    def __init__(self, status, detail=""):
         super().__init__(f"rejected ({status})")
         self.status = status
+        self.detail = detail
 
 
 class FakeRelay:
@@ -133,7 +134,8 @@ def _http():
 
 def _ring(home, call_id=CALL, handle=HANDLE, **kwargs):
     CallStore(home).add_ring({"id": call_id, "kind": "done", "title": "Build", "session_ids": ["s-1"]},
-                             name="Aerith", title="Hermes wants to talk", body="It finished.", handle=handle, **kwargs)
+                             name="Aerith", title="Hermes wants to talk", body="It finished.", handle=handle,
+                             relay_url=f"https://{home.name}.relay.test", **kwargs)
 
 
 def _settled():
@@ -323,18 +325,6 @@ def test_the_token_is_in_no_answer_and_no_log(home, relay, caplog):
     assert "settled" in caplog.text and "already done" in caplog.text  # the outcome kinds are logged
 
 
-def test_a_test_call_answer_carries_no_handle(home, monkeypatch):
-    class Calls:
-        @staticmethod
-        def test_call(*, profile):
-            return {"outcome": "rang", "device": {"name": "Ul'dah"}, "watch": False}
-
-    client = types.SimpleNamespace(__package__="fake_ring_settle_pkg")
-    monkeypatch.setattr(api.self_update, "_plugin_client", lambda: client)
-    monkeypatch.setitem(sys.modules, "fake_ring_settle_pkg.calls", Calls)
-    assert TOKEN not in _http().post(f"{BASE}/calls/test").text
-
-
 # --- The store ------------------------------------------------------------
 
 
@@ -412,3 +402,96 @@ def test_a_handle_is_taken_out_in_the_same_lock_so_it_is_used_once(tmp_path):
     assert first is not None and first["token"] == TOKEN
     assert store.set_presence_settling(90, "computer", CALL)[1] is None
     assert _raw(tmp_path)["ring_handles"] == {}
+
+
+def test_a_second_named_put_never_gets_the_handle_of_a_declined_or_missed_ring_either(tmp_path):
+    for outcome in ("declined", "missed"):
+        (tmp_path / outcome).mkdir()
+        store = CallStore(tmp_path / outcome, clock=Clock())
+        store.add_ring({"id": CALL, "kind": "done", "session_ids": ["s-1"]}, handle=HANDLE)
+        store.record_outcome(CALL, ["s-1"], outcome)
+        assert store.set_presence_settling(90, "computer", CALL)[1] is None
+        assert store.rings()["rings"][0]["state"] == "answered"  # the first PUT flipped it
+        assert store.set_presence_settling(90, "computer", CALL)[1] is None
+        assert _raw(tmp_path / outcome)["ring_handles"] == {}
+
+
+@pytest.mark.parametrize("outcome", ["declined", "missed"])
+def test_two_named_puts_after_a_decline_or_miss_settle_nothing(home, relay, outcome):
+    _ring(home["default"])
+    CallStore(home["default"]).record_outcome(CALL, ["s-1"], outcome)
+    http = _http()
+    assert _present(http).status_code == 200
+    assert _present(http).status_code == 200
+    assert relay.seen == []
+
+
+def test_an_answer_with_no_settleable_ring_logs_one_line_without_an_id(home, relay, caplog):
+    caplog.set_level(logging.INFO)
+    _ring(home["default"])
+    CallStore(home["default"]).record_outcome(CALL, ["s-1"], "declined")
+    http = _http()
+    for body in (PRESENT, {**PRESENT, "call_id": OTHER_CALL}):
+        caplog.clear()
+        assert _present(http, body).status_code == 200
+        lines = [r.getMessage() for r in caplog.records if "ring settle" in r.getMessage()]
+        assert lines == ["Conduit ring settle skipped: no settleable ring for this answer"]
+        assert CALL not in caplog.text and OTHER_CALL not in caplog.text
+    caplog.clear()
+    assert _present(http, {"hold_s": 90}).status_code == 200  # no settle asked: nothing said
+    assert "ring settle" not in caplog.text
+
+
+def test_a_ring_the_relay_calls_too_old_is_logged_as_too_old_not_already_done(home, relay, caplog):
+    caplog.set_level(logging.INFO)
+    relay.results = [Rejected(409, "ring_too_old")]
+    _ring(home["default"])
+    assert _present(_http()).status_code == 200
+    assert "too old" in caplog.text and "already done" not in caplog.text
+    caplog.clear()
+    relay.results = [Rejected(409, "ring_settled")]
+    _ring(home["default"], call_id=OTHER_CALL, handle={"id": "q" * 22, "token": "S" * 43})
+    _present(_http(), {**PRESENT, "call_id": OTHER_CALL})
+    assert "already done (409)" in caplog.text and "too old" not in caplog.text
+
+
+def test_the_settle_goes_to_the_relay_stored_with_the_handle_and_never_one_the_relay_names(home, relay):
+    _ring(home["default"])
+    assert _present(_http()).status_code == 200
+    assert [item[1] for item in relay.posts] == [f"https://default.relay.test/v1/rings/{RING_ID}/settled"]
+    store = CallStore(home["furina"])
+    store.add_ring({"id": CALL, "kind": "done", "session_ids": ["s-1"]},
+                   handle={**HANDLE, "relay_url": "https://evil.test"}, relay_url="https://furina.relay.test")
+    assert store.set_presence_settling(90, "computer", CALL)[1]["relay_url"] == "https://furina.relay.test"
+
+
+@pytest.mark.parametrize("stored,said", [
+    (None, "no relay on record"),
+    ("http://relay.example.test", "not allowed"),
+    ("https://other.relay.test", "moved to another relay"),
+])
+def test_a_ring_with_no_usable_relay_on_record_settles_nothing(home, relay, caplog, stored, said):
+    caplog.set_level(logging.INFO)
+    CallStore(home["default"]).add_ring({"id": CALL, "kind": "done", "session_ids": ["s-1"]}, handle=HANDLE,
+                                        relay_url=stored)
+    assert _present(_http()).status_code == 200
+    assert relay.seen == []
+    assert said in caplog.text
+
+
+def test_two_threads_answering_one_ring_take_its_handle_once(tmp_path):
+    store = CallStore(tmp_path, clock=Clock())
+    store.add_ring({"id": CALL, "kind": "done", "session_ids": ["s-1"]}, handle=HANDLE)
+    barrier, results = threading.Barrier(2), []
+
+    def answer():
+        barrier.wait(5)
+        results.append(store.set_presence_settling(90, "computer", CALL)[1])
+
+    threads = [threading.Thread(target=answer) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert not any(thread.is_alive() for thread in threads)
+    assert len([result for result in results if result is not None]) == 1

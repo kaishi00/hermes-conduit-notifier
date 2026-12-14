@@ -1117,7 +1117,11 @@ class CallStore:
                 now = self.clock()
                 if device == "computer" and isinstance(call_id, str):
                     named = next((ring for ring in state["rings"] if ring["id"] == call_id), None)
-                    if (named is not None and now - named["at"] < RING_ANSWER_WINDOW_S
+                    if named is not None and named["state"] in ("declined", "missed"):
+                        # The flip below turns this ring answered: a second
+                        # PUT must not find it settleable, so the handle goes.
+                        state["ring_handles"].pop(call_id, None)
+                    elif (named is not None and now - named["at"] < RING_ANSWER_WINDOW_S
                             and named["state"] in ("ringing", "answered")):
                         handle = state["ring_handles"].pop(call_id, None)
                 # A call starting on any device answers the rings of the last
@@ -1307,12 +1311,14 @@ class CallStore:
             return [{**_decide(state, watch, watch["pending"]["outcome"], now, self.place_blocked),
                      "session_id": watch["pending"]["session_id"]} for watch in due]
 
-    def add_ring(self, call: Any, *, name: Any = "", title: Any = "", body: Any = "", handle: Any = None) -> None:
+    def add_ring(self, call: Any, *, name: Any = "", title: Any = "", body: Any = "", handle: Any = None,
+                 relay_url: Any = None) -> None:
         """Keeps a call that just went out, so Conduit on a computer rings for
         it too. A resend of the same call keeps the first entry. ``handle`` is
         the relay's ``{id, token}`` for the ring: only a well-formed one is
         kept, beside the rings and never in them (``set_presence_settling``
-        hands it out once)."""
+        hands it out once). ``relay_url`` is the pairing's relay the answer\
+        came from, kept with the handle (never taken from the relay's answer)."""
         if not isinstance(call, dict) or not _WATCH_ID.match(str(call.get("id") or "")):
             return
         entry = {
@@ -1335,6 +1341,10 @@ class CallStore:
             entry["state"] = "ringing"
             state["rings"] = [*state["rings"], entry]
             state["rings"] = state["rings"][-MAX_RINGS:]
+            if isinstance(handle, dict):
+                handle = {key: value for key, value in handle.items() if key != "relay_url"}
+                if isinstance(relay_url, str):
+                    handle["relay_url"] = relay_url
             kept = _ring_handle(handle, entry["at"], entry["at"])
             if kept is not None:
                 state["ring_handles"][entry["id"]] = kept
@@ -1612,7 +1622,7 @@ def _normalized(raw: Any, now: float) -> dict[str, Any]:
 
 def _ring_handle(value: Any, at: Any, now: float) -> dict[str, Any] | None:
     """The relay's handle for a ring when it has the shape of one and is
-    younger than RING_TTL_S, else None. Keeps only ``id``, ``token``, ``at``."""
+    younger than RING_TTL_S, else None. Keeps only ``id``, ``token``, ``at`` and the pairing's ``relay_url``."""
     if (not isinstance(value, dict) or not isinstance(at, (int, float)) or isinstance(at, bool)
             or not 0 <= now - at < RING_TTL_S):
         return None
@@ -1620,7 +1630,11 @@ def _ring_handle(value: Any, at: Any, now: float) -> dict[str, Any] | None:
     if (not isinstance(ring_id, str) or not _RING_HANDLE_ID.fullmatch(ring_id)
             or not isinstance(token, str) or not _RING_HANDLE_TOKEN.fullmatch(token)):
         return None
-    return {"id": ring_id, "token": token, "at": float(at)}
+    kept = {"id": ring_id, "token": token, "at": float(at)}
+    url = value.get("relay_url")
+    if isinstance(url, str) and 0 < len(url) <= 300 and url.isprintable() and " " not in url:
+        kept["relay_url"] = url
+    return kept
 
 
 def _capped_handles(handles: dict[str, Any]) -> dict[str, Any]:

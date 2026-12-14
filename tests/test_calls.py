@@ -2532,3 +2532,12 @@ def test_a_test_calls_handle_is_kept_and_its_answer_carries_none(home, fake):
     [event] = fake.sent
     assert _handle_of(home, event["call"]["id"])["id"] == RING_HANDLE["id"]
     assert RING_HANDLE["token"] not in json.dumps(result) + json.dumps(fake.sent)
+
+
+def test_the_handle_is_kept_with_the_pairings_relay_never_one_the_answer_names(home, fake):
+    fake.state = {"credential": "x", "relay_url": "https://relay.example.test"}
+    watch_id = _watch(home, "rt-1", "st-1")
+    fake.answers = [{"accepted": True, "delivered": True, "rang": True,
+                     "ring": {**RING_HANDLE, "relay_url": "https://evil.test", "url": "https://evil.test/x"}}]
+    calls.turn_ended("st-1", "done", profile="default", fallback=READY)
+    assert _handle_of(home, watch_id)["relay_url"] == "https://relay.example.test"
