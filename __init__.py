@@ -48,7 +48,7 @@ MAX_TURN_STARTS = 256
 # (session id, turn id) -> (its "response ready" event or None, whether it
 # goes out, the grace timer, the Hermes home its turn ran in), held from
 # post_llm_call until on_session_end says the turn finished.
-_pending_ready: dict[tuple[str, str], tuple[Any, bool, Any, Any]] = {}
+_pending_ready: dict[tuple[str, str], tuple[Any, bool, Any, Any, Any]] = {}
 _pending_lock = threading.Lock()
 # on_session_end follows post_llm_call in the same finalizer, after only the
 # memory sync; the grace is for a Hermes that never reports the end.
@@ -810,19 +810,16 @@ def _post_llm_call(**kwargs: Any) -> None:
     # there too (quiet_turns.py).
     # A turn in a room this Hermes hosts opens the room, under its name.
     room = None if quiet or pulse_turn else _home_room(session_id)
-    # A continuable cron job owns a separate worker session, but its push must
-    # open the captured origin chat so the phone's Reply action continues the
-    # conversation instead of creating another read-only run chat.
-    notification_session_id = session_id if quiet or pulse_turn else (
-        push_place.origin_session(session_id, task_id=kwargs.get("task_id")) or session_id
-    )
-    chat_title = "" if quiet or pulse_turn else (room and room[1]) or _session_title(notification_session_id)
+    # Keep the run session while the scheduler admits the report.
+    # _finish_ready retargets the push only after delivery is confirmed.
+    notification_session_id = session_id
+    chat_title = "" if quiet or pulse_turn else (room and room[1]) or _session_title(session_id)
     # Where the chat lives (its job, the work a Bot Chat's answer is about, its
     # project): a room's name already says it.
     where = "" if quiet or pulse_turn or room else push_place.place(
         session_id, task_id=kwargs.get("task_id"), turn_id=kwargs.get("turn_id"))
     # The desktop reads the place with the decision, for its own notification.
-    _note_quiet_turn(notification_session_id, quiet, where, kwargs.get("turn_id"))
+    _note_quiet_turn(session_id, quiet, where, kwargs.get("turn_id"))
     # Worked out whether or not a push goes: it learns which job a run's
     # chat belongs to, for a background task that reports later.
     slot = _slot(session_id, kwargs.get("task_id"), headline.key if headline and not pulse_turn else "",
@@ -838,7 +835,7 @@ def _post_llm_call(**kwargs: Any) -> None:
     ready = None if quiet else push_event(
         "response.ready",
         identifier=event_id("response", kwargs.get("turn_id"), session_id),
-        session_id=notification_session_id,
+        session_id=session_id,
         profile=_current_profile(),
         profile_name=_bot_name(),
         title=copy["title"],
@@ -881,7 +878,7 @@ def _post_llm_call(**kwargs: Any) -> None:
     home = _turn_home()
     with _pending_lock:
         earlier = _pending_ready.pop(key, None)
-        _pending_ready[key] = (ready, send, timer, home)
+        _pending_ready[key] = (ready, send, timer, home, kwargs.get("task_id"))
         overflow = []
         while len(_pending_ready) > MAX_TURN_STARTS:
             oldest = next(iter(_pending_ready))
@@ -891,10 +888,10 @@ def _post_llm_call(**kwargs: Any) -> None:
     # Far more turns than ever end at once: the oldest go out now, in the
     # home their turns ran in, not this turn's (notifier issue 1109; the
     # chat's recorded home may be gone by now, as old as the reply).
-    for old_session, (old_ready, old_send, old_timer, old_home) in overflow:
+    for old_session, (old_ready, old_send, old_timer, old_home, old_task_id) in overflow:
         _cancel(old_timer)
         with _in_home(old_home):
-            _finish_ready(old_session, old_ready, old_send)
+            _finish_ready(old_session, old_ready, old_send, old_task_id)
 
 
 def _progress_quiet(session_id: str, turn_id: Any) -> bool:
@@ -1052,17 +1049,20 @@ def _settle_ready(session_id: str, turn_id: Any, outcome: str) -> bool:
             # time, so whatever it holds is that turn's.
             found = [_pending_ready.pop(key) for key in [key for key in _pending_ready if key[0] == session_id]]
     found = [pending for pending in found if pending is not None]
-    for ready, send, timer, _home in found:
+    for ready, send, timer, _home, task_id in found:
         _cancel(timer)
         if outcome == "done":
-            _finish_ready(session_id, ready, send)
+            _finish_ready(session_id, ready, send, task_id)
     return bool(found)
 
 
-def _finish_ready(session_id: str, ready: dict[str, Any] | None, send: bool) -> None:
+def _finish_ready(session_id: str, ready: dict[str, Any] | None, send: bool, task_id: Any = None) -> None:
     # In the chat's home: another chat's turn sends the oldest held replies
     # when too many are held (notifier issue 1109), and Hermes' close of a
     # chat runs on its own thread.
+    if ready is not None and send and push_place.origin_session(session_id, task_id=task_id):
+        _defer_continuable_cron_ready(session_id, ready, task_id)
+        return
     with _in_session_home(session_id):
         # A job the user asked to be called about (#449) ends here: the call
         # request takes the place of the ready notification.
@@ -1070,6 +1070,31 @@ def _finish_ready(session_id: str, ready: dict[str, Any] | None, send: bool) -> 
             return
         if ready is not None and send:
             enqueue(ready)
+
+
+def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_id: Any,
+                                  deadline: float | None = None) -> None:
+    """Wait until cron delivery is admitted before retargeting its push.
+
+    The turn-end hook runs before ``deliver=origin`` writes the report. Sending the
+    push immediately can open a chat that does not contain the report.
+    """
+    deadline = deadline if deadline is not None else time.monotonic() + 30.0
+    state = cron_runs.delivery_confirmed(task_id)
+    if state is None and time.monotonic() < deadline:
+        _later(0.25, lambda: _defer_continuable_cron_ready(session_id, ready, task_id, deadline))
+        return
+    routed = dict(ready)
+    if state is True:
+        origin = push_place.origin_session(session_id, task_id=task_id)
+        if origin:
+            routed["session_id"] = origin
+            routed["session_title"] = _session_title(origin)
+            routed["room"] = None
+    with _in_session_home(session_id):
+        if calls.turn_ended(session_id, "done", profile=_current_profile(), fallback=routed):
+            return
+        enqueue(routed)
 
 
 def _unload() -> None:
@@ -1085,7 +1110,7 @@ def _unload() -> None:
         _pending_ready.clear()
         unnamed = list(_unnamed_ends.values())
         _unnamed_ends.clear()
-    for _ready, _send, timer, _home in held:
+    for _ready, _send, timer, _home, _task_id in held:
         _cancel(timer)
     for _token, timer, _home in unnamed:
         _cancel(timer)
