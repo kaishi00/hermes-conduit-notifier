@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.275.0 (2026-12-14)
+
+### New and improved
+
+- Conduit for desktop opens the films Studio's engine keeps on your Hermes host, at full quality, and you direct
+  them there as you do on your phone.
+
 ## 0.274.0 (2026-12-14)
 
 ### New and improved
