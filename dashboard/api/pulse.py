@@ -257,7 +257,7 @@ async def post_pulse_done(request: Request, response: Response) -> Dict[str, Any
 
 @router.post("/pulse/dismiss")
 async def post_pulse_dismiss(request: Request, response: Response) -> Dict[str, Any]:
-    """{"card": n, "dismissed": true|false, "until": "later_today"|"tomorrow"|"next_week"}:
+    """{"card": n, "dismissed": true|false, "until": "half_hour"|"later_today"|"tomorrow"|"next_week"}:
     swipes a card away ("Not now": off the list, nothing learned) until
     then, when it comes back as new, or for good without "until"; or puts
     it back: {"changed": bool, "rest_until": epoch seconds or null}."""

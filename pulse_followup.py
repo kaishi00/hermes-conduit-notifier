@@ -992,7 +992,9 @@ def _times(value: Any) -> dict[str, float]:
 
 # Not now with a time (pulse_learning.dismiss): when the card comes back.
 LATER_TODAY, TOMORROW, NEXT_WEEK = "later_today", "tomorrow", "next_week"
-RESTS = (LATER_TODAY, TOMORROW, NEXT_WEEK)
+HALF_HOUR = "half_hour"  # plugins that report `pulse_half_hour` take it
+RESTS = (HALF_HOUR, LATER_TODAY, TOMORROW, NEXT_WEEK)
+HALF_HOUR_S = 30 * 60.0
 LATER_TODAY_S = 3 * 3600.0
 LATER_TODAY_END = (23, 0)  # "later today" is still today: by 23:00, and by the night (pulse_hours)
 MIN_REST_S = 30 * 60.0  # under this before then, later today is tomorrow
@@ -1003,8 +1005,11 @@ BRIEF_LEAD_S = 10 * 60.0
 
 
 def rest_time(choice: str, now: float, zone: tzinfo, pulse_store: store.PulseStore) -> float:
-    """When a card swiped away until ``choice`` (RESTS) comes back: in
-    three hours (by 23:00 and by the night the user set; under MIN_REST_S
+    """When a card swiped away until ``choice`` (RESTS) comes back: exactly
+    HALF_HOUR_S on (``half_hour``: no night, 23:00 or brief rule moves it,
+    so it may fall in the night or after midnight; the card comes back
+    without a push, and what pushes later still waits for its own quiet
+    gates), in three hours (by 23:00 and by the night the user set; under MIN_REST_S
     before then, tomorrow; at night, with the next brief), or tomorrow or a
     week from today, BRIEF_LEAD_S before the morning brief, so a card put
     off to a day comes back with that day's brief, its chat read first. A
@@ -1013,6 +1018,8 @@ def rest_time(choice: str, now: float, zone: tzinfo, pulse_store: store.PulseSto
     from . import pulse_brief as brief
     if choice not in RESTS:
         raise ValueError(f"not a rest: {choice!r}")
+    if choice == HALF_HOUR:
+        return now + HALF_HOUR_S
     if choice == LATER_TODAY:
         night = hours.night_starts(pulse_store, zone, now)
         if night == now:

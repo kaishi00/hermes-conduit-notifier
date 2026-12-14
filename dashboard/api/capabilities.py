@@ -153,6 +153,10 @@ ROUTE_CAPABILITIES = (
     # /pulse/dismiss takes "until" (later today, tomorrow, next week): the
     # card comes back as new then.
     "pulse_rest",
+    # /pulse/dismiss's "until" also takes "half_hour": the card comes back as
+    # new exactly 30 minutes on (pulse_followup.HALF_HOUR). Conduit offers
+    # +30 minutes only to a plugin that reports this.
+    "pulse_half_hour",
     # A report card's "why" is its reason (why now, where it came from),
     # for Why? on the Pulse screen; "" when it has none.
     "pulse_card_why",
