@@ -469,7 +469,7 @@ class FilmStore:
         size = len(_finite_json(view).encode("utf-8"))
         if size > MAX_VIEW_BYTES:
             raise StudioError(413, f"The film's record is larger than {MAX_VIEW_BYTES // (1024 * 1024)} MB")
-        with _file_lock(self.root / film):
+        with self._film_lock(film):
             folder = self._film_dir(film)
             current = _load(folder / "film.json")
             owner = current.get("computer") if isinstance(current, dict) else None
@@ -527,7 +527,7 @@ class FilmStore:
         # the owner checked and the folder removed under the film's own lock
         # (beside the folder, not in it), so a computer that took the film
         # over meanwhile keeps it
-        with _file_lock(self.root / film):
+        with self._film_lock(film):
             if not folder.is_dir():
                 return False
             self._owned(film, computer)
@@ -566,7 +566,7 @@ class FilmStore:
         film, rel = clean_id(film, "film"), clean_rel(rel)
         # under the film's lock (then the previews' lock, as forget takes them),
         # so a forget can't move the film aside between the checks and the move
-        with _file_lock(self.root / film):
+        with self._film_lock(film):
             self._owned(film, computer)
             try:
                 size = part.stat().st_size
@@ -717,7 +717,7 @@ class FilmStore:
         film, entry_id = clean_id(film, "film"), clean_id(entry_id, "entry")
         if not (self.root / film / "film.json").exists():
             return False
-        with _file_lock(self.root / film):
+        with self._film_lock(film):
             return self._withdraw_locked(film, entry_id)
 
     def _withdraw_locked(self, film: str, entry_id: str) -> bool:
@@ -764,7 +764,8 @@ class FilmStore:
             return []
         found = []
         for folder in self.root.iterdir():
-            record = _load(folder / "film.json") if folder.is_dir() else None
+            # a forgotten film set aside (``.<film>.gone-*``) offers nothing
+            record = _load(folder / "film.json") if folder.is_dir() and ID_RE.match(folder.name) else None
             if isinstance(record, dict) and record.get("computer") == computer \
                     and any(entry.get("state") == "waiting" for entry in self._entries(folder)):
                 found.append(folder.name)
@@ -776,7 +777,7 @@ class FilmStore:
             raise StudioError(404, "No such film")
         # under the film's lock, so a forget can't remove the film between the
         # check and the write (the entry would land in a folder nothing reads)
-        with _file_lock(self.root / film):
+        with self._film_lock(film):
             return self._add_locked(film, act, by, seen, upload)
 
     def _add_locked(self, film: str, act: dict[str, Any], by: str, seen: Any, upload: Path | None) -> dict[str, Any]:
@@ -856,6 +857,11 @@ class FilmStore:
                     path.unlink()
             except OSError:
                 pass
+
+    def _film_lock(self, film: str):
+        """The film's own lock, beside its folder. Named apart from the store's
+        shared locks (``previews``), since a film may be called that too."""
+        return _file_lock(self.root / f"{film}.film")
 
     def _film_dir(self, film: str) -> Path:
         folder = self.root / film

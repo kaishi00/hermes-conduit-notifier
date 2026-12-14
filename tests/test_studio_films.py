@@ -299,7 +299,7 @@ def test_an_act_on_a_film_that_isnt_here_leaves_no_lock(films):
     with pytest.raises(store_mod.StudioError):
         films.add_entry(FILM, {"op": "approve-cut"})
     assert films.withdraw(FILM, "abcdefgh1234") is False
-    assert not list(films.root.glob(f".{FILM}.lock"))
+    assert not list(films.root.glob(f".{FILM}*.lock"))
 
 
 def test_a_bad_film_id_is_refused(films):
@@ -406,3 +406,18 @@ def test_listing_the_films_sweeps_parts_cut_short(films, clock):
     fresh.write_bytes(b"new")
     films.films()
     assert not stale.exists() and fresh.exists()
+
+
+def test_a_film_called_previews_takes_a_preview(films):
+    # its own lock is named apart from the previews' shared one
+    films.put_view("previews", PC, "Odd name", view())
+    part = films.preview_part("previews", PC, "cut.mp4")
+    part.write_bytes(b"cut")
+    assert films.commit_preview("previews", PC, "cut.mp4", part, "video/mp4")["bytes"] == 3
+
+
+def test_a_set_aside_film_offers_no_work(films):
+    films.put_view(FILM, PC, "Anime", view())
+    films.add_entry(FILM, {"op": "approve-cut"})
+    (films.root / FILM).rename(films.root / f".{FILM}.gone-abcd")
+    assert films.waiting_films(PC) == []
