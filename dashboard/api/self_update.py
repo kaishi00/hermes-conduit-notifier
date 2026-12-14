@@ -959,9 +959,11 @@ def _install_home() -> Optional[Path]:
     try:
         from hermes_constants import get_hermes_home
         here = os.path.realpath(get_hermes_home())
-        plugin = os.path.realpath(core._plugin_root())
+        # By the folder that holds it: a profile links its copy by the plugin's manifest name,
+        # whatever the install's folder is called (profile_copies.sweep).
+        plugins = os.path.dirname(os.path.realpath(core._plugin_root()))
         for home in _hermes_homes():
-            if os.path.join(os.path.realpath(home), "plugins", core.PLUGIN_NAME) == plugin:
+            if os.path.join(os.path.realpath(home), "plugins") == plugins:
                 return None if os.path.realpath(home) == here else home
     except Exception:  # noqa: BLE001 — not knowing pulls here, as before
         logger.debug("Conduit plugin: couldn't tell which home holds the plugin", exc_info=True)

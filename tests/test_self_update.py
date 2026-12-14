@@ -1865,11 +1865,11 @@ def test_hermes_managed_config_refuses_self_update_without_pending_restart(monke
     assert refused.value.status == 409
 
 
-def _linked_profile(monkeypatch, tmp_path):
+def _linked_profile(monkeypatch, tmp_path, folder="conduit_push"):
     """A host whose main install holds the plugin and whose profile "gamer" links to it
     (profile_copies.py), with this process running the profile's copy (notifier issue 1514)."""
     root = tmp_path / "hermes"
-    install = root / "plugins" / "conduit_push"
+    install = root / "plugins" / folder
     install.mkdir(parents=True)
     profile = root / "profiles" / "gamer"
     (profile / "plugins").mkdir(parents=True)
@@ -1900,6 +1900,11 @@ def test_a_profiles_linked_copy_pulls_in_the_main_install(monkeypatch, tmp_path)
     assert pull() == {"ok": True}
     kwargs, = runs
     assert kwargs["env"]["HERMES_HOME"] == str(root)
+
+
+def test_a_main_install_under_another_folder_name_is_found(monkeypatch, tmp_path):
+    root, _ = _linked_profile(monkeypatch, tmp_path, folder="hermes-conduit-notifier")
+    assert api.self_update._install_home() == root
 
 
 def test_a_failed_pull_for_the_main_install_names_it(monkeypatch, tmp_path):
