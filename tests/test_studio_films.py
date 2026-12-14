@@ -339,6 +339,45 @@ def test_a_preview_whose_upload_went_missing_says_so(films):
     assert refused.value.status == 404 and "upload" in str(refused.value)
 
 
+def test_listing_removes_a_set_aside_film_a_restart_left(films):
+    films.put_view(FILM, PC, "Anime", view())
+    leftover = films.root / f".{OTHER}.gone-abcd1234"
+    (leftover / "previews").mkdir(parents=True)
+    assert [film["id"] for film in films.films()] == [FILM]
+    assert not leftover.exists()
+
+
+def test_a_set_aside_film_doesnt_take_room_from_live_ones(films, monkeypatch, clock):
+    monkeypatch.setattr(store_mod, "MAX_PREVIEWS_BYTES", 10)
+    films.put_view(OTHER, PC, "Live", view())
+    preview(films, OTHER, "cut.mp4", b"123")
+    # a forgotten film a restart left set aside, newer and full of previews
+    gone = films.root / f".{FILM}.gone-abcd1234"
+    (gone / "previews").mkdir(parents=True)
+    (gone / "film.json").write_text(json.dumps({"id": FILM, "computer": PC, "updated": clock[0] + 99}))
+    (gone / "previews.json").write_text(json.dumps({"cut.mp4": {"name": "x.mp4", "bytes": 9, "at": 1}}))
+    clock[0] += 5
+    films.put_view(FILM, PC, "New", view())
+    preview(films, FILM, "cut.mp4", b"1234")
+    assert "cut.mp4" in films.previews(OTHER)
+
+
+def test_the_computer_writing_to_a_forgotten_film_brings_nothing_back(films):
+    films.put_view(FILM, PC, "Anime", view())
+    entry = films.add_entry(FILM, {"op": "approve-cut"})
+    preview(films, FILM, "cut.mp4", b"cut")
+    assert films.forget(FILM, PC) is True
+    locks = sorted(films.root.glob(f".{FILM}*.lock"))
+    for call in (lambda: films.settle(FILM, PC, entry["id"], True),
+                 lambda: films.drop_preview(FILM, PC, "cut.mp4"),
+                 lambda: films.preview_part(FILM, PC, "cut.mp4"),
+                 lambda: films.upload_part(FILM)):
+        with pytest.raises(store_mod.StudioError) as refused:
+            call()
+        assert refused.value.status == 404
+    assert not (films.root / FILM).exists() and sorted(films.root.glob(f".{FILM}*.lock")) == locks
+
+
 def test_a_bad_film_id_is_refused(films):
     for call in (lambda: films.put_view("../x", PC, "A", {}), lambda: films.film("a/b"),
                  lambda: films.add_entry("..", {"op": "approve-cut"})):
