@@ -525,11 +525,22 @@ class FilmStore:
             if not folder.is_dir():
                 return False
             self._owned(film, computer)
+            # moved aside in one step, so the copy is either whole or gone
+            # (a file still in use can't leave a folder with no record that
+            # a retry could never remove); what's set aside is removed after
+            gone = self.root / f".{film}.gone-{secrets.token_hex(4)}"
             with _file_lock(self.root / "previews"):
-                shutil.rmtree(folder, ignore_errors=True)
-        if folder.exists():
-            raise StudioError(409, "Part of the film's copy is still in use; try again shortly")
+                try:
+                    folder.rename(gone)
+                except OSError:
+                    raise StudioError(409, "Part of the film's copy is still in use; try again shortly") from None
+        self._sweep_gone()
         return True
+
+    def _sweep_gone(self) -> None:
+        """Removes forgotten films' folders set aside by ``forget``."""
+        for path in self.root.glob(".*.gone-*"):
+            shutil.rmtree(path, ignore_errors=True)
 
     # --- previews --------------------------------------------------------------
 
@@ -695,6 +706,8 @@ class FilmStore:
     def withdraw(self, film: str, entry_id: str) -> bool:
         """The person took an entry back before the computer applied it."""
         film, entry_id = clean_id(film, "film"), clean_id(entry_id, "entry")
+        if not (self.root / film / "film.json").exists():
+            return False
         with _file_lock(self.root / film):
             return self._withdraw_locked(film, entry_id)
 
@@ -749,6 +762,9 @@ class FilmStore:
         return sorted(found)
 
     def _add(self, film: str, act: dict[str, Any], by: str, seen: Any, upload: Path | None = None) -> dict[str, Any]:
+        # a film that isn't here gets no lock file of its own
+        if not (self.root / film / "film.json").exists():
+            raise StudioError(404, "No such film")
         # under the film's lock, so a forget can't remove the film between the
         # check and the write (the entry would land in a folder nothing reads)
         with _file_lock(self.root / film):
@@ -780,8 +796,19 @@ class FilmStore:
             if moved is not None:
                 self.studio._unlink(moved)
             raise
-        (self.root / "inbox.stamp").write_text(entry_id, encoding="utf-8")
+        self._write_stamp(entry_id)
         return entry
+
+    def _write_stamp(self, entry_id: str) -> None:
+        """The wake stamp, replaced whole so a poller never reads half of one."""
+        handle, temporary = tempfile.mkstemp(dir=self.root, prefix=".inbox-stamp-")
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8") as file:
+                file.write(entry_id)
+            os.replace(temporary, self.root / "inbox.stamp")
+        except BaseException:
+            self.studio._unlink(Path(temporary))
+            raise
 
     def _trim(self, inbox: dict[str, Any]) -> None:
         """Settled entries stay a week, the last ``SETTLED_KEEP`` of them, so

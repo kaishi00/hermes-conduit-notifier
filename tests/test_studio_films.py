@@ -269,6 +269,39 @@ def test_forgetting_a_film_drops_its_copy(films):
     assert films.forget(FILM, PC) is False
 
 
+def test_a_copy_that_cannot_be_moved_aside_stays_whole(films, monkeypatch):
+    films.put_view(FILM, PC, "Anime", view())
+    films.add_entry(FILM, {"op": "approve-cut"})
+
+    def stuck(self, target):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(pathlib.Path, "rename", stuck)
+    with pytest.raises(store_mod.StudioError) as refused:
+        films.forget(FILM, PC)
+    assert refused.value.status == 409
+    # the record and inbox are still there, so trying again can remove them
+    assert films.film(FILM)["title"] == "Anime" and len(films.film(FILM)["inbox"]) == 1
+    monkeypatch.undo()
+    assert films.forget(FILM, PC) is True and films.film(FILM) is None
+
+
+def test_a_forgotten_films_set_aside_folder_is_swept(films):
+    films.put_view(FILM, PC, "Anime", view())
+    leftover = films.root / ".old.gone-1234"
+    leftover.mkdir(parents=True)
+    (leftover / "cut.mp4").write_bytes(b"x")
+    assert films.forget(FILM, PC) is True
+    assert not leftover.exists() and not list(films.root.glob(".*.gone-*"))
+
+
+def test_an_act_on_a_film_that_isnt_here_leaves_no_lock(films):
+    with pytest.raises(store_mod.StudioError):
+        films.add_entry(FILM, {"op": "approve-cut"})
+    assert films.withdraw(FILM, "abcdefgh1234") is False
+    assert not list(films.root.glob(f".{FILM}.lock"))
+
+
 def test_a_bad_film_id_is_refused(films):
     for call in (lambda: films.put_view("../x", PC, "A", {}), lambda: films.film("a/b"),
                  lambda: films.add_entry("..", {"op": "approve-cut"})):
