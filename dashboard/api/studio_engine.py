@@ -43,7 +43,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, Request, Response
 from fastapi.responses import FileResponse
@@ -191,26 +191,35 @@ def _plugin_app() -> Any:
 
 
 async def _asgi(method: str, path: str, body: Optional[Callable[[], Any]], content_type: str,
-                sink: Optional[Any] = None) -> Tuple[int, Dict[str, str], bytes]:
-    """One request to the plugin's routes; ``body`` yields the request's bytes in chunks, ``sink`` takes the
+                sink: Optional[Any] = None, size: Optional[int] = None) -> Tuple[int, Dict[str, str], bytes]:
+    """One request to the plugin's routes; ``body`` yields the request's bytes in chunks, read only as the route
+    takes them when ``size`` gives their length (a file of up to a GB never sits in memory), ``sink`` takes the
     response's (else they come back)."""
     if not path.startswith(BASE + "/"):
         return 404, {}, b'{"detail":"Not Found"}'
     route, _, query = path.partition("?")
-    chunks = list(body()) if body else []
-    size = sum(len(c) for c in chunks)
+    if size is None:
+        chunks = list(body()) if body else []
+        size = sum(len(c) for c in chunks)
+        stream: Any = iter(chunks)
+    else:
+        stream = iter(body()) if body else iter(())
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "http",
              "path": route, "raw_path": route.encode(), "query_string": query.encode(), "root_path": "",
              "headers": [(b"host", b"studio-engine"), (b"content-type", content_type.encode()),
                          (b"content-length", str(size).encode()), (b"x-conduit-studio-engine", b"1")],
              "client": ("127.0.0.1", 0), "server": ("127.0.0.1", 0)}
     done = asyncio.Event()
-    left = list(chunks) or [b""]
+    # one chunk read ahead, so each says whether more follow
+    ahead: List[Any] = [next(stream, b"")]
 
     async def receive() -> Dict[str, Any]:
-        if left:
-            chunk = left.pop(0)
-            return {"type": "http.request", "body": chunk, "more_body": bool(left)}
+        if ahead:
+            chunk = ahead.pop()
+            following = next(stream, None)
+            if following is not None:
+                ahead.append(following)
+            return {"type": "http.request", "body": chunk, "more_body": bool(ahead)}
         # nobody leaves early: the client "disconnects" only once the answer is whole
         await done.wait()
         return {"type": "http.disconnect"}
@@ -298,7 +307,8 @@ def answer(ask: Dict[str, Any], exchange: Path) -> Dict[str, Any]:
             path = str(ask.get("path") or "")
             if kind == "send":
                 method = "PUT" if re.search(r"/studio/films/[^/]+/preview", path) else "POST"
-                status, _, out = asyncio.run(_asgi(method, path, _file_chunks(str(file)), "application/octet-stream"))
+                status, _, out = asyncio.run(_asgi(method, path, _file_chunks(str(file)), "application/octet-stream",
+                                                   size=file.stat().st_size))
                 if status >= 400:
                     return {"ok": False, "status": status, "error": _detail(status, out)}
                 try:
