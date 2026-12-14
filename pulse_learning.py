@@ -484,6 +484,9 @@ def add_noticed_cards(pulse_store: store.PulseStore, *, turn: Any, lines: list[t
                     updates.append((target, {"news": row["news"], "why": row["why"], "subject": subject, "look": "",
                                              "item_id": item["id"], "fallback": row, "link": link}))
                     counted.append("update")
+                else:
+                    # The card already takes this report's first line about it.
+                    counted.append("held_open_subject")
                 continue
             # An older open card about it folds into this one on the next tick
             # (fold_item_cards): the line's words come up as new, not onto a
@@ -511,8 +514,12 @@ def add_noticed_cards(pulse_store: store.PulseStore, *, turn: Any, lines: list[t
                         card = {**card, "look": updates[earlier][1]["look"],
                                 "subject": updates[earlier][1].get("subject") or card.get("subject") or ""}
                     update = (target, {**picks.updated_card(card, pick, subject), "fallback": row, "link": link})
-                    if earlier is not None and "subject" in updates[earlier][1] and "subject" not in update[1]:
-                        update[1]["subject"] = updates[earlier][1]["subject"]
+                    if earlier is not None:
+                        # A plain line's update ties the card to its item;
+                        # the pick that replaces it keeps that tie.
+                        for key in ("subject", "item_id"):
+                            if key in updates[earlier][1] and key not in update[1]:
+                                update[1][key] = updates[earlier][1][key]
                     if earlier is not None:
                         updates[earlier] = update
                     else:

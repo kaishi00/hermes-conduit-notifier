@@ -101,8 +101,10 @@ def read_notes(root=ROOT):
             found.append((path, parse_note(path.read_text(encoding="utf-8"), name)))
         except NoteError as error:
             problems.append(str(error))
-        except (OSError, UnicodeDecodeError) as error:
+        except UnicodeDecodeError as error:
             problems.append(f"{name} can't be read as UTF-8 text: {error}")
+        except OSError as error:
+            problems.append(f"{name} can't be read: {error}")
     if problems:
         raise NoteError("\n".join(problems))
     return found
@@ -193,31 +195,40 @@ def _read(root, path):
 
 
 def version_edits(root, base):
-    """What a PR changed in the version lines since `base`, as messages."""
+    """What a PR changed in the version lines since `base`, as messages, each
+    followed by HOW. A file that can't be read is named among them, so an edit
+    already found still shows when a later file is gone."""
     root = pathlib.Path(root)
     problems = []
     old_yaml, old_manifest, old_log = (_at(base, path, root) for path in
                                        ("plugin.yaml", "dashboard/manifest.json", "CHANGELOG.md"))
     if old_yaml is None:
         raise NoteError(f"can't read plugin.yaml at {base}")
-    was = yaml_version(old_yaml)
-    now = yaml_version(_read(root, "plugin.yaml"))
-    if now != was:
-        problems.append(f"plugin.yaml's version changed ({was} to {now}).")
-    if old_manifest is not None:
-        was_m = manifest_version(old_manifest)
-        now_m = manifest_version(_read(root, "dashboard/manifest.json"))
+
+    def now(path):
+        try:
+            return _read(root, path)
+        except NoteError as error:
+            problems.append(str(error))
+            return None
+
+    was, yaml_now = yaml_version(old_yaml), now("plugin.yaml")
+    if yaml_now is not None and yaml_version(yaml_now) != was:
+        problems.append(f"plugin.yaml's version changed ({was} to {yaml_version(yaml_now)}). {HOW}")
+    if old_manifest is not None and (manifest_now := now("dashboard/manifest.json")) is not None:
+        was_m, now_m = manifest_version(old_manifest), manifest_version(manifest_now)
         if now_m != was_m:
-            problems.append(f"dashboard/manifest.json's version changed ({was_m} to {now_m}).")
-    if old_log is not None:
-        old_versions, versions = HEADING.findall(old_log), HEADING.findall(_read(root, "CHANGELOG.md"))
-        added = [v for v in versions if v not in set(old_versions)]
+            problems.append(f"dashboard/manifest.json's version changed ({was_m} to {now_m}). {HOW}")
+    if old_log is not None and (log_now := now("CHANGELOG.md")) is not None:
+        old_versions, versions = HEADING.findall(old_log), HEADING.findall(log_now)
+        old_set, now_set = set(old_versions), set(versions)
+        added = [v for v in versions if v not in old_set]
         if added:
-            problems.append(f"CHANGELOG.md has a new entry ({', '.join(added)}).")
-        gone = [v for v in old_versions if v not in set(versions)]
+            problems.append(f"CHANGELOG.md has a new entry ({', '.join(added)}). {HOW}")
+        gone = [v for v in old_versions if v not in now_set]
         if gone:
             problems.append(f"CHANGELOG.md lost an entry ({', '.join(gone)}): Conduit shows "
-                            "it to hosts still below that version.")
+                            f"it to hosts still below that version. {HOW}")
     return problems
 
 
@@ -249,7 +260,7 @@ def main(argv=None):
     # Every problem at once: the version edits and the notes.
     problems, notes = [], []
     try:
-        problems = [f"{problem} {HOW}" for problem in version_edits(args.root, args.base)]
+        problems = version_edits(args.root, args.base)
     except NoteError as error:
         problems = str(error).splitlines()
     try:

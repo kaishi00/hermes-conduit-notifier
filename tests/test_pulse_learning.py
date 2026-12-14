@@ -3074,3 +3074,49 @@ def test_a_follow_up_ties_a_card_with_only_the_items_subject_to_it(live):
     card_id = learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="screen",
                                 news="Still waiting on the deploy.", why="", chat_title="Deploy", now=now)
     assert card_id == loose and live.store.card(loose)["item_id"] == item_id
+
+
+def _acted_loose_card(live, item_id, now):
+    # A card about the item by its subject alone, whose Do it is being followed.
+    [loose] = live.store.add_cards([{"kind": store.NOTICED, "item_id": None, "level": "screen", "topic": "promise",
+                                     "title": "x", "news": "The deploy.", "created_at": now - 3 * 86400,
+                                     "subject": f"item:{item_id}", "band": "today"}])
+    with sqlite3.connect(live.store.path) as conn:
+        conn.execute("INSERT INTO card_acts(card_id, acted_at, check_at) VALUES(?, ?, ?)", (loose, now - 600, now + 600))
+    return loose
+
+
+def test_plain_lines_onto_an_acted_card_with_only_the_subject_tie_it_once(live):
+    """#1524: a plain line onto the card ties it to its item; a second plain
+    line about the same card in the report is held, not a second update."""
+    from types import SimpleNamespace
+    item_id = promise(live)
+    now = time.time()
+    loose = _acted_loose_card(live, item_id, now)
+    ids = learning.add_noticed_cards(
+        live.store, turn=SimpleNamespace(session_id=SID, reply_id=7),
+        lines=[("promise", "The deploy is late.", item_id), ("promise", "Still no deploy.", item_id)],
+        chat_id=SID, chat_title="Pulse", shown={item_id: "promise"}, kinds=("promise",),
+        item_chat_title=lambda item: "Deploy", now=now)
+    card = live.store.card(loose)
+    assert ids == [loose] and card["item_id"] == item_id and card["news"] == "The deploy is late."
+    [day] = live.store.get(pulse.pulse_picks.PICK_COUNTS).values()
+    assert day.get("update") == 1 and day.get("held_open_subject") == 1
+
+
+def test_a_pick_replacing_a_plain_update_keeps_the_item_tie(live):
+    """#1524: a pick line updating the same card after a plain line keeps the
+    plain line's item_id, so the card isn't untied until the next tick."""
+    from types import SimpleNamespace
+    item_id = promise(live)
+    now = time.time()
+    loose = _acted_loose_card(live, item_id, now)
+    pick = {"line": "The deploy moved to Friday.", "shape": "plain", "facts": {}, "actions": [],
+            "incident": {"card": loose}}
+    ids = learning.add_noticed_cards(
+        live.store, turn=SimpleNamespace(session_id=SID, reply_id=7),
+        lines=[("promise", "The deploy is late.", item_id), ("promise", "The deploy moved to Friday.", None)],
+        chat_id=SID, chat_title="Pulse", shown={item_id: "promise"}, kinds=("promise",),
+        item_chat_title=lambda item: "Deploy", now=now,
+        looks=["", pulse.pulse_picks.dumps(pick)], subjects=["", f"item:{item_id}"])
+    assert ids == [loose] and live.store.card(loose)["item_id"] == item_id

@@ -177,6 +177,30 @@ def test_a_note_that_isnt_utf8_is_named(git_repo, capsys):
     assert "changes/latin.md can't be read" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("gone", ["dashboard/manifest.json", "CHANGELOG.md"])
+def test_a_version_edit_still_shows_when_a_later_file_is_gone(git_repo, capsys, gone):
+    (git_repo / "plugin.yaml").write_text((git_repo / "plugin.yaml").read_text().replace("1.4.2", "1.4.3"))
+    (git_repo / gone).unlink()
+    assert release_notes.main(["--root", str(git_repo), "check", "--base", "HEAD"]) == 1
+    err = capsys.readouterr().err
+    assert "plugin.yaml's version changed" in err and f"{gone} can't be read" in err
+
+
+def test_a_note_that_cant_be_opened_isnt_called_bad_utf8(git_repo, capsys, monkeypatch):
+    note(git_repo, "locked.md", "### Fixes\n\n- Mine.\n")
+    read_text = pathlib.Path.read_text
+
+    def refuse(path, *args, **kwargs):
+        if path.name == "locked.md":
+            raise PermissionError("Permission denied")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", refuse)
+    assert release_notes.main(["--root", str(git_repo), "check", "--base", "HEAD"]) == 1
+    err = capsys.readouterr().err
+    assert "changes/locked.md can't be read: Permission denied" in err and "UTF-8" not in err
+
+
 def test_annotation_text_is_escaped(capsys):
     release_notes._errors(["50%0A done"])
     assert capsys.readouterr().err == "::error::50%250A done\n"

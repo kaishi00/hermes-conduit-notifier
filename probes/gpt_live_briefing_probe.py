@@ -53,11 +53,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_ROOT = Path(os.environ.get("CONDUIT_PLUGIN_ROOT") or ROOT)
 RATE = 48_000
 FRAME_SAMPLES = 960  # 20 ms, what aiortc's Opus encoder takes
-GREETING = "Hi, this is a GPT-Live bridge test."
 # Peak above which a received frame counts as speech rather than comfort noise.
 SPEECH_PEAK = 1_000
-# Room for the model to answer once the --wav question has played.
-ANSWER_TAIL_S = 15.0
 
 
 def load_plugin_api():
