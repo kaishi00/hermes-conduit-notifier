@@ -21,7 +21,7 @@ _review_changes_limiter = core._MintLimiter(120, 60.0, message="Too many review 
 
 def read_review_changes(session_ids: List[str]) -> Dict[str, Any]:
     module = core._plugin_package_module("review_changes")
-    ids = [s[:module.MAX_ID_CHARS] for s in session_ids if isinstance(s, str) and s.strip()][:MAX_SESSION_IDS]
+    ids = [s.strip()[:module.MAX_ID_CHARS] for s in session_ids if isinstance(s, str) and s.strip()][:MAX_SESSION_IDS]
     return {"reviews": module.ReviewChanges(core._calls_home()).for_sessions(ids)}
 
 
