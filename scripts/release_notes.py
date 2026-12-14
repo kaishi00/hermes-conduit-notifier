@@ -149,8 +149,14 @@ def yaml_version(text):
     return found.group(2)
 
 
-def manifest_version(text):
-    return json.loads(text).get("version")
+def manifest_version(text, where="dashboard/manifest.json"):
+    try:
+        data = json.loads(text)
+    except ValueError as error:
+        raise NoteError(f"{where} isn't valid JSON: {error}") from None
+    if not isinstance(data, dict):
+        raise NoteError(f"{where} isn't a JSON object")
+    return data.get("version")
 
 
 def release(root=ROOT, today=None):
@@ -216,9 +222,14 @@ def version_edits(root, base):
     if yaml_now is not None and yaml_version(yaml_now) != was:
         problems.append(f"plugin.yaml's version changed ({was} to {yaml_version(yaml_now)}). {HOW}")
     if old_manifest is not None and (manifest_now := now("dashboard/manifest.json")) is not None:
-        was_m, now_m = manifest_version(old_manifest), manifest_version(manifest_now)
-        if now_m != was_m:
-            problems.append(f"dashboard/manifest.json's version changed ({was_m} to {now_m}). {HOW}")
+        try:
+            was_m = manifest_version(old_manifest, f"dashboard/manifest.json at {base}")
+            now_m = manifest_version(manifest_now)
+        except NoteError as error:
+            problems.append(str(error))
+        else:
+            if now_m != was_m:
+                problems.append(f"dashboard/manifest.json's version changed ({was_m} to {now_m}). {HOW}")
     if old_log is not None and (log_now := now("CHANGELOG.md")) is not None:
         old_versions, versions = HEADING.findall(old_log), HEADING.findall(log_now)
         old_set, now_set = set(old_versions), set(versions)
