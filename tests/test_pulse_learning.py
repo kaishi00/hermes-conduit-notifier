@@ -3140,3 +3140,26 @@ def test_a_pick_alone_onto_a_card_with_only_the_subject_ties_it(live):
         looks=[pulse.pulse_picks.dumps(pick)], subjects=[f"item:{item_id}"])
     card = live.store.card(loose)
     assert ids == [loose] and card["item_id"] == item_id and card["news"] == "The deploy moved to Friday."
+
+
+def test_two_picks_onto_one_untied_card_keep_the_first_items_tie(live):
+    """#1555 review: two remembered items' picks updating the same card that
+    has no subject or item yet keep the first one's tie, so its subject and
+    item agree and Done closes the item the card is about."""
+    from types import SimpleNamespace
+    first = promise(live, "Hermes will report the deploy time.")
+    second = promise(live, "Hermes will check the backups.")
+    now = time.time()
+    [blank] = live.store.add_cards([{"kind": store.NOTICED, "item_id": None, "level": "screen", "topic": "promise",
+                                     "title": "x", "news": "Things.", "created_at": now - 3 * 86400,
+                                     "subject": "", "band": "today"}])
+    looks = [pulse.pulse_picks.dumps({"line": line, "shape": "plain", "facts": {}, "actions": [],
+                                      "incident": {"card": pulse.pulse_picks.card_id_text(blank)}})
+             for line in ("The deploy moved to Friday.", "The backups ran.")]
+    ids = learning.add_noticed_cards(
+        live.store, turn=SimpleNamespace(session_id=SID, reply_id=7),
+        lines=[("promise", "The deploy moved to Friday.", first), ("promise", "The backups ran.", second)],
+        chat_id=SID, chat_title="Pulse", shown={first: "promise", second: "promise"}, kinds=("promise",),
+        item_chat_title=lambda item: "Deploy", now=now, looks=looks, subjects=["", ""])
+    card = live.store.card(blank)
+    assert blank in ids and card["subject"] == f"item:{first}" and card["item_id"] == first
