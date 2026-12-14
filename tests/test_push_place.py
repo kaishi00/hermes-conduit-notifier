@@ -34,6 +34,30 @@ def no_project(monkeypatch):
     monkeypatch.setattr(push_place, "project_name", lambda session_id: "")
 
 
+def test_a_continuable_cron_notification_uses_its_local_origin(jobs):
+    jobs["daily"] = {
+        "deliver": "origin",
+        "attach_to_session": True,
+        "origin": {"platform": "local", "chat_id": "origin-chat"},
+    }
+    assert push_place.origin_session("local-run", task_id="cron:daily:7") == "origin-chat"
+
+
+def test_a_noncontinuable_or_nonorigin_cron_stays_on_its_run(jobs):
+    jobs["plain"] = {
+        "deliver": "origin",
+        "attach_to_session": False,
+        "origin": {"platform": "local", "chat_id": "origin-chat"},
+    }
+    jobs["local"] = {
+        "deliver": "local",
+        "attach_to_session": True,
+        "origin": {"platform": "local", "chat_id": "origin-chat"},
+    }
+    assert push_place.origin_session("local-run", task_id="cron:plain:7") == ""
+    assert push_place.origin_session("local-run", task_id="cron:local:7") == ""
+
+
 def test_a_runs_push_is_named_by_its_job(jobs, no_project):
     jobs["daily"] = {"id": "daily", "name": "  Daily   digest "}
     assert push_place.place("cron_daily_20261129_080000") == "Daily digest"

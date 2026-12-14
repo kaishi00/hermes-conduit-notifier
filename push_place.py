@@ -44,6 +44,63 @@ def place(session_id: Any, *, task_id: Any = None, turn_id: Any = None, job: Opt
     return _clean(found)
 
 
+def origin_session(session_id: Any, *, task_id: Any = None, job: Optional[str] = None) -> str:
+    """Return the chat session a continuable cron notification should open.
+
+    Cron runs have their own non-interactive session. When the job explicitly
+    opts into ``attach_to_session`` and has a captured ``origin`` target, the
+    notification must open that target instead so Conduit's Reply action sends
+    the next turn to the user's conversation. Unknown or legacy job shapes
+    return the run session unchanged at the caller.
+
+    Local sessions use the origin chat id directly. Messaging-platform origins
+    are rebuilt with Hermes' canonical session-key helper when available; an
+    older Hermes or malformed origin safely falls back to the run session.
+    """
+    cron_job = job or cron_runs.job_id(session_id, task_id)
+    if not cron_job:
+        return ""
+    try:
+        from cron.jobs import get_job
+
+        record = get_job(cron_job)
+    except Exception:  # noqa: BLE001 — notification routing must never fail a turn
+        logger.debug("conduit_push: couldn't read cron origin for %s", cron_job, exc_info=True)
+        return ""
+    if not isinstance(record, dict) or record.get("attach_to_session") is not True:
+        return ""
+    deliver = record.get("deliver")
+    if not any(part.strip().lower() == "origin" for part in str(deliver or "").split(",")):
+        return ""
+    origin = record.get("origin")
+    if not isinstance(origin, dict):
+        return ""
+    platform = _text(origin.get("platform"))
+    chat_id = _text(origin.get("chat_id"))
+    if not platform or not chat_id:
+        return ""
+    if platform.lower() == "local":
+        return chat_id
+    try:
+        from gateway.config import Platform
+        from gateway.session import SessionSource, build_session_key
+
+        source = SessionSource(
+            platform=Platform(platform.lower()),
+            chat_id=chat_id,
+            chat_name=origin.get("chat_name"),
+            chat_type=origin.get("chat_type") or "dm",
+            user_id=origin.get("user_id"),
+            thread_id=origin.get("thread_id"),
+            scope_id=origin.get("scope_id"),
+            profile=session_titles.current_profile(),
+        )
+        return build_session_key(source, profile=session_titles.current_profile())
+    except Exception:  # noqa: BLE001 — unknown platform/old Hermes: keep the run chat
+        logger.debug("conduit_push: couldn't build session key for cron origin", exc_info=True)
+        return ""
+
+
 def job_name(job: Optional[str]) -> str:
     """A scheduled job's name as Hermes keeps it; "" for no job, a job with
     no name, or a Hermes without the job reader."""
