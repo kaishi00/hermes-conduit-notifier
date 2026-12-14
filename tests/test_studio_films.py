@@ -347,3 +347,17 @@ def test_a_film_forgotten_meanwhile_takes_no_phone_act(films):
     with pytest.raises(store_mod.StudioError) as refused:
         films.add_entry(FILM, {"op": "approve-cut"})
     assert refused.value.status == 404 and not (films.root / FILM).exists()
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_numbers_that_arent_finite_are_refused(films, bad):
+    with pytest.raises(store_mod.StudioError) as refused:
+        films.put_view(FILM, PC, "Anime", view(frame=bad))
+    assert refused.value.status == 400
+    films.put_view(FILM, PC, "Anime", view())
+    with pytest.raises(store_mod.StudioError) as refused:
+        films.add_entry(FILM, {"op": "change", "frame": bad})
+    assert refused.value.status == 400
+    entry = films.add_entry(FILM, {"op": "approve-cut"}, seen=bad)
+    assert "seen" not in entry
+    json.dumps(films.film(FILM), allow_nan=False)

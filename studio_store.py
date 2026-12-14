@@ -30,6 +30,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -423,6 +424,15 @@ ENTRY_STATES = ("waiting", "applied", "refused")
 _EXT_RE = re.compile(r"^\.[a-z0-9]{1,8}$")
 
 
+def _finite_json(value: Any) -> str:
+    """``value`` as JSON; NaN and infinities are refused, since a stored one
+    would break every later answer that carries it."""
+    try:
+        return json.dumps(value, ensure_ascii=False, allow_nan=False)
+    except ValueError:
+        raise StudioError(400, "Numbers must be finite") from None
+
+
 def clean_rel(value: Any) -> str:
     """A path inside a film, as Studio's record names its files: relative,
     forward slashes, no ``..``."""
@@ -456,7 +466,7 @@ class FilmStore:
         film, computer = clean_id(film, "film"), clean_id(computer, "computer")
         if not isinstance(view, dict):
             raise StudioError(400, "view must be an object")
-        size = len(json.dumps(view, ensure_ascii=False).encode("utf-8"))
+        size = len(_finite_json(view).encode("utf-8"))
         if size > MAX_VIEW_BYTES:
             raise StudioError(413, f"The film's record is larger than {MAX_VIEW_BYTES // (1024 * 1024)} MB")
         with _file_lock(self.root / film):
@@ -619,7 +629,7 @@ class FilmStore:
         film = clean_id(film, "film")
         if not isinstance(act, dict) or act.get("op") not in PHONE_OPS:
             raise StudioError(400, "That isn't something the phone can do in Studio")
-        if len(json.dumps(act, ensure_ascii=False).encode("utf-8")) > MAX_ACT_BYTES:
+        if len(_finite_json(act).encode("utf-8")) > MAX_ACT_BYTES:
             raise StudioError(413, "That's too long")
         return self._add(film, act, by, seen)
 
@@ -750,7 +760,7 @@ class FilmStore:
         entry_id = StudioStore.new_id()
         entry: dict[str, Any] = {"id": entry_id, "at": self.clock(), "by": clean_name(by)[:40], "act": act,
                                  "state": "waiting"}
-        if isinstance(seen, (int, float)) and not isinstance(seen, bool):
+        if isinstance(seen, (int, float)) and not isinstance(seen, bool) and math.isfinite(seen):
             entry["seen"] = float(seen)
         moved: Path | None = None
         try:
