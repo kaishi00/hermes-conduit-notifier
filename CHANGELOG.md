@@ -15,6 +15,15 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.272.3 (2026-12-14)
+
+### Fixes
+
+- Conduit Studio's copy of a film on your Hermes host can no longer be left
+  half removed when your computer writes to it while it's being removed, and
+  a forgotten copy waiting to be cleared out no longer pushes another film's
+  previews off the host.
+
 ## 0.272.2 (2026-12-14)
 
 ### Fixes
