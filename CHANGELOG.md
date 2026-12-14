@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.273.0 (2026-12-14)
+
+### New and improved
+
+- Pulse's Not now can put a card off for 30 minutes, even across midnight. The card can return after that delay without a push.
+
 ## 0.272.3 (2026-12-14)
 
 ### Fixes
