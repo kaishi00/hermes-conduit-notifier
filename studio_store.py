@@ -456,8 +456,8 @@ class FilmStore:
         size = len(json.dumps(view, ensure_ascii=False).encode("utf-8"))
         if size > MAX_VIEW_BYTES:
             raise StudioError(413, f"The film's record is larger than {MAX_VIEW_BYTES // (1024 * 1024)} MB")
-        folder = self._film_dir(film)
-        with _file_lock(folder / "film.json"):
+        with _file_lock(self.root / film):
+            folder = self._film_dir(film)
             current = _load(folder / "film.json")
             owner = current.get("computer") if isinstance(current, dict) else None
             if owner and owner != computer and owner in self.studio.computers():
@@ -504,11 +504,15 @@ class FilmStore:
         """The film is gone from its computer (or moved home): its copy goes."""
         film, computer = clean_id(film, "film"), clean_id(computer, "computer")
         folder = self.root / film
-        if not folder.is_dir():
-            return False
-        self._owned(film, computer)
-        with _file_lock(self.root / "previews"):
-            shutil.rmtree(folder, ignore_errors=True)
+        # the owner checked and the folder removed under the film's own lock
+        # (beside the folder, not in it), so a computer that took the film
+        # over meanwhile keeps it
+        with _file_lock(self.root / film):
+            if not folder.is_dir():
+                return False
+            self._owned(film, computer)
+            with _file_lock(self.root / "previews"):
+                shutil.rmtree(folder, ignore_errors=True)
         return True
 
     # --- previews --------------------------------------------------------------
@@ -517,7 +521,8 @@ class FilmStore:
         """Where an incoming preview is written before ``commit_preview``."""
         film, rel = clean_id(film, "film"), clean_rel(rel)
         self._owned(film, computer)
-        folder = self._film_dir(film) / "previews"
+        # outside previews/, which giving up a film's previews removes whole
+        folder = self._film_dir(film) / "incoming"
         folder.mkdir(exist_ok=True)
         return folder / f".{secrets.token_hex(8)}.part"
 
@@ -539,6 +544,7 @@ class FilmStore:
                 if not self._make_room(need, keep=film):
                     self.studio._unlink(part)
                     raise StudioError(507, "There's no room for more previews on this host")
+                (folder / "previews").mkdir(exist_ok=True)
                 os.replace(part, folder / "previews" / name)
                 entry = {"name": name, "bytes": size, "mime": str(mime or "")[:80], "at": self.clock()}
                 previews[rel] = entry
@@ -724,16 +730,24 @@ class FilmStore:
                                  "state": "waiting"}
         if isinstance(seen, (int, float)) and not isinstance(seen, bool):
             entry["seen"] = float(seen)
-        with self._film_json(film, "inbox.json") as inbox:
-            entries = inbox.setdefault("entries", [])
-            if sum(1 for item in entries if isinstance(item, dict) and item.get("state") == "waiting") >= MAX_WAITING:
-                raise StudioError(429, "Too much is waiting for the computer; try again once it's on")
-            if upload is not None:
-                name = f"{entry_id}{_ext(str(act.get('name') or ''))}"
-                os.replace(upload, self.root / film / "uploads" / name)
-                entry["upload"] = name
-            entries.append(entry)
-            self._trim(inbox)
+        moved: Path | None = None
+        try:
+            with self._film_json(film, "inbox.json") as inbox:
+                entries = inbox.setdefault("entries", [])
+                if sum(1 for item in entries if isinstance(item, dict) and item.get("state") == "waiting") >= MAX_WAITING:
+                    raise StudioError(429, "Too much is waiting for the computer; try again once it's on")
+                if upload is not None:
+                    name = f"{entry_id}{_ext(str(act.get('name') or ''))}"
+                    moved = self.root / film / "uploads" / name
+                    os.replace(upload, moved)
+                    entry["upload"] = name
+                entries.append(entry)
+                self._trim(inbox)
+        except BaseException:
+            # the inbox wasn't written: the file has no entry to go with
+            if moved is not None:
+                self.studio._unlink(moved)
+            raise
         self.studio._write_file(self.root / "inbox.stamp", entry_id)
         return entry
 
@@ -748,9 +762,14 @@ class FilmStore:
         inbox["entries"] = [entry for entry in entries if entry.get("state") == "waiting" or id(entry) in keep]
 
     def _entries(self, folder: Path) -> list[dict[str, Any]]:
+        """The inbox, with settled entries past ``SETTLED_KEEP_S`` left out
+        even when nothing has written it since."""
         data = _load(folder / "inbox.json")
         entries = data.get("entries") if isinstance(data, dict) else None
-        return [entry for entry in entries or [] if isinstance(entry, dict) and entry.get("state") in ENTRY_STATES]
+        now = self.clock()
+        return [entry for entry in entries or [] if isinstance(entry, dict) and entry.get("state") in ENTRY_STATES
+                and (entry.get("state") == "waiting"
+                     or now - float(entry.get("done") or entry.get("at") or 0) <= SETTLED_KEEP_S)]
 
     def _owned(self, film: str, computer: str) -> None:
         computer = clean_id(computer, "computer")

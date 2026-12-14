@@ -146,7 +146,7 @@ def test_previews_past_the_hosts_cap_evict_the_oldest_film_but_keep_its_record(f
         preview(films, FILM, "poster.jpg", b"12345")
     assert refused.value.status == 507
     assert list(films.previews(FILM)) == ["cut.mp4"]
-    assert not [path for path in (films.root / FILM / "previews").iterdir() if path.name.endswith(".part")]
+    assert not list((films.root / FILM / "incoming").iterdir())
 
 
 def test_a_preview_too_large_is_refused(films, monkeypatch):
@@ -275,3 +275,51 @@ def test_a_bad_film_id_is_refused(films):
         with pytest.raises(store_mod.StudioError) as refused:
             call()
         assert refused.value.status == 400
+
+
+def test_giving_up_a_films_previews_spares_one_on_its_way_in(films, clock, monkeypatch):
+    monkeypatch.setattr(store_mod, "MAX_PREVIEWS_BYTES", 10)
+    films.put_view(OTHER, PC, "Old", view())
+    preview(films, OTHER, "cut.mp4", b"123456")
+    incoming = films.preview_part(OTHER, PC, "poster.jpg")
+    incoming.write_bytes(b"12")
+    clock[0] += 5
+    films.put_view(FILM, PC, "New", view())
+    preview(films, FILM, "cut.mp4", b"1234567")
+    assert films.previews(OTHER) == {} and incoming.exists()
+
+
+def test_an_upload_whose_entry_wasnt_written_leaves_no_file(films, monkeypatch):
+    films.put_view(FILM, PC, "Anime", view())
+    part = films.upload_part(FILM)
+    part.write_bytes(b"clip")
+    real = films.studio._write_file
+
+    def failing(path, data):
+        if path.name == "inbox.json":
+            raise OSError("disk full")
+        return real(path, data)
+
+    monkeypatch.setattr(films.studio, "_write_file", failing)
+    with pytest.raises(OSError):
+        films.add_upload(FILM, part, "clip.mov")
+    assert list((films.root / FILM / "uploads").iterdir()) == []
+
+
+def test_settled_entries_go_after_a_week_even_with_nothing_new(films, clock):
+    films.put_view(FILM, PC, "Anime", view())
+    entry = films.add_entry(FILM, {"op": "approve-cut"})
+    films.settle(FILM, PC, entry["id"], True)
+    assert len(films.film(FILM)["inbox"]) == 1
+    clock[0] += store_mod.SETTLED_KEEP_S + 1
+    assert films.film(FILM)["inbox"] == []
+
+
+def test_the_first_computer_cant_forget_a_film_another_took_over(films):
+    films.studio.note_computer(MAC, "Mac", "mac")
+    films.put_view(FILM, PC, "Anime", view())
+    films.studio.forget_computer(PC)
+    films.put_view(FILM, MAC, "Anime", view())
+    with pytest.raises(store_mod.StudioError) as refused:
+        films.forget(FILM, PC)
+    assert refused.value.status == 409 and films.film(FILM)["computer"] == MAC

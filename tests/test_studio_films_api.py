@@ -107,7 +107,9 @@ def test_a_preview_too_large_leaves_nothing(client, monkeypatch):
                           content=b"12345")
     assert response.status_code == 413
     assert client.films.previews(FILM) == {}
-    assert not [path for path in (client.films.root / FILM / "previews").iterdir()]
+    for name in ("previews", "incoming"):
+        folder = client.films.root / FILM / name
+        assert not folder.exists() or not list(folder.iterdir())
 
 
 def test_the_phones_acts_wait_for_the_computer_which_settles_each_once(client):
