@@ -64,7 +64,11 @@ def _shared_reviewing() -> threading.local:
     # setdefault, as on_duty and forks publish theirs: two loads at once keep the one that won.
     fresh = types.ModuleType(REVIEWING)
     fresh.local = threading.local()
-    return sys.modules.setdefault(REVIEWING, fresh).local
+    held = sys.modules.setdefault(REVIEWING, fresh)
+    # A 0.271.0 load published its holder before attaching the local: take that one's, or give it ours.
+    if getattr(held, "local", None) is None:
+        held.__dict__.setdefault("local", fresh.local)
+    return held.local
 
 
 _reviewing = _shared_reviewing()
