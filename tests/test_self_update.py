@@ -1873,12 +1873,12 @@ def _linked_profile(monkeypatch, tmp_path, folder="conduit_push"):
     install.mkdir(parents=True)
     profile = root / "profiles" / "gamer"
     (profile / "plugins").mkdir(parents=True)
-    os.symlink(install, profile / "plugins" / "conduit_push", target_is_directory=True)
+    os.symlink(install, profile / "plugins" / folder, target_is_directory=True)
     constants = types.ModuleType("hermes_constants")
     constants.get_hermes_home = lambda: profile
     constants.get_default_hermes_root = lambda: root
     monkeypatch.setitem(sys.modules, "hermes_constants", constants)
-    monkeypatch.setattr(api.core, "_plugin_root", lambda: str(profile / "plugins" / "conduit_push"))
+    monkeypatch.setattr(api.core, "_plugin_root", lambda: str(profile / "plugins" / folder))
     return root, profile
 
 
