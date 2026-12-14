@@ -127,17 +127,22 @@ _in_flight: set[threading.Event] = set()
 _in_flight_lock = threading.Lock()
 
 
-def _note_ring(event: dict[str, Any]) -> None:
+def _note_ring(event: dict[str, Any], answer: Any = None) -> None:
     """Keeps the call for Conduit on a computer (GET /calls/rings), which rings
     for it beside the iPhone once the relay says the iPhone rang, so a call the
     relay answered without ringing, or that rang nowhere ("Ring like a phone
     call" off), never rings a computer. With no iPhone paired, or when every
     delivery try to the relay failed, a computer asking for rings rings on its
     own (_ring_computer_only), so the rings feed still carries the call.
+    ``answer`` is the relay's 202: its ``ring`` (id and token) is kept apart
+    from the ring, for the computer that answers to settle it; never put on
+    ``event`` or its ``call``, which go to the relay and the usual push.
     Never stops the call itself."""
     try:
+        handle = answer.get("ring") if isinstance(answer, dict) else None
         _store(get_hermes_home()).add_ring(
-            event.get("call"), name=event.get("profile_name", ""), title=event.get("title", ""), body=event.get("body", ""))
+            event.get("call"), name=event.get("profile_name", ""), title=event.get("title", ""), body=event.get("body", ""),
+            handle=handle)
     except Exception:  # noqa: BLE001
         logger.warning("Conduit could not keep a call for its computers", exc_info=True)
 
@@ -1117,7 +1122,7 @@ def test_call(*, profile: str) -> dict[str, Any]:
         if isinstance(refused, str) and refused:
             result["ring_refused"] = refused[:80]
         return result
-    _note_ring(event)
+    _note_ring(event, answer)
     return {"outcome": "rang", "device": device, "watch": answer.get("watch") is True}
 
 
@@ -1211,7 +1216,7 @@ def deliver(event: dict[str, Any], fallback: dict[str, Any] | None) -> None:
         if not (relay_failed and isinstance(answer, dict) and answer.get("duplicate")):
             logger.info("Conduit call request: %s", call_delivery(answer))
             if isinstance(answer, dict) and answer.get("rang") is True and answer.get("duplicate") is not True:
-                _note_ring(event)
+                _note_ring(event, answer)
             return
         logger.warning("Conduit call request was taken but never sent")
         break

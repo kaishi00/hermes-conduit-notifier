@@ -206,6 +206,11 @@ RING_STATES = ("ringing", "answered", "declined", "missed")
 # A call started this soon after a ring answers it, whichever device still
 # rang or declined: longer than the iPhone and a computer ring.
 RING_ANSWER_WINDOW_S = 60
+# What the relay gives back for a call that rang: a ring's id (22) and its
+# settle token (43), both URL-safe base64 characters. Kept per call so a
+# computer that answers can tell the relay to stop the phone and the Watch.
+_RING_HANDLE_ID = re.compile(r"[A-Za-z0-9_-]{22}\Z")
+_RING_HANDLE_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 # How long a call waits to hear how its approval answer fared: longer than
 # the agent's process takes to pass it on (calls.APPROVAL_ANSWER_POLL_S and
 # APPROVAL_MATCH_TRIES), well within the Watch relay's wait.
@@ -1091,17 +1096,34 @@ class CallStore:
         """The user is in a Live Voice call for ``hold_s`` more seconds
         (Conduit renews it during the call), or not (0, at hang-up): nothing
         rings meanwhile."""
+        return self.set_presence_settling(hold_s)[0]
+
+    def set_presence_settling(self, hold_s: Any, device: Any = None,
+                              call_id: Any = None) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """``set_presence``, and the relay's handle for the ring a computer
+        just answered, taken out in the same lock (so one answer settles a
+        ring once). The handle comes back only for ``device`` ``computer``
+        with ``hold_s`` above 0, for the ring ``call_id`` names, when it's
+        under RING_ANSWER_WINDOW_S old and was still ringing or answered
+        before this call (a declined or missed ring never settles). It is
+        never part of the answer, which goes out over HTTP."""
         hold = _seconds(hold_s, "hold_s", MAX_HOLD_S)
         if not hold and not self.path.exists():
-            return {"status": "away"}
+            return {"status": "away"}, None
+        handle = None
         with self._locked() as state:
             state["presence_until"] = self.clock() + hold if hold else 0.0
             if hold:
+                now = self.clock()
+                if device == "computer" and isinstance(call_id, str):
+                    named = next((ring for ring in state["rings"] if ring["id"] == call_id), None)
+                    if (named is not None and now - named["at"] < RING_ANSWER_WINDOW_S
+                            and named["state"] in ("ringing", "answered")):
+                        handle = state["ring_handles"].pop(call_id, None)
                 # A call starting on any device answers the rings of the last
                 # RING_ANSWER_WINDOW_S (below): a computer still ringing stops,
                 # and a decline or miss another device reported (or reports
                 # later) for one of them isn't heard, since the user took it.
-                now = self.clock()
                 recent = [ring for ring in state["rings"] if now - ring["at"] < RING_ANSWER_WINDOW_S]
                 # The rings still ringing, and the newest one even if a device
                 # declined it (the iPhone answered what the computer declined);
@@ -1118,7 +1140,7 @@ class CallStore:
                         ring["state"], ring["changed"] = "answered", now
                 if answered:
                     state["outcomes"] = [entry for entry in state["outcomes"] if entry["id"] not in answered]
-            return {"status": "present" if hold else "away"}
+            return {"status": "present" if hold else "away"}, handle
 
     def in_call(self) -> bool:
         """Whether the user is talking to Hermes right now (a call's presence,
@@ -1285,9 +1307,12 @@ class CallStore:
             return [{**_decide(state, watch, watch["pending"]["outcome"], now, self.place_blocked),
                      "session_id": watch["pending"]["session_id"]} for watch in due]
 
-    def add_ring(self, call: Any, *, name: Any = "", title: Any = "", body: Any = "") -> None:
+    def add_ring(self, call: Any, *, name: Any = "", title: Any = "", body: Any = "", handle: Any = None) -> None:
         """Keeps a call that just went out, so Conduit on a computer rings for
-        it too. A resend of the same call keeps the first entry."""
+        it too. A resend of the same call keeps the first entry. ``handle`` is
+        the relay's ``{id, token}`` for the ring: only a well-formed one is
+        kept, beside the rings and never in them (``set_presence_settling``
+        hands it out once)."""
         if not isinstance(call, dict) or not _WATCH_ID.match(str(call.get("id") or "")):
             return
         entry = {
@@ -1310,6 +1335,10 @@ class CallStore:
             entry["state"] = "ringing"
             state["rings"] = [*state["rings"], entry]
             state["rings"] = state["rings"][-MAX_RINGS:]
+            kept = _ring_handle(handle, entry["at"], entry["at"])
+            if kept is not None:
+                state["ring_handles"][entry["id"]] = kept
+                state["ring_handles"] = _capped_handles(state["ring_handles"])
 
     def note_computer(self) -> None:
         """Conduit on a computer asked for rings: with no iPhone paired, calls
@@ -1569,10 +1598,33 @@ def _normalized(raw: Any, now: float) -> dict[str, Any]:
         kept = _ring_entry(entry, now) if isinstance(entry, dict) else None
         if kept is not None:
             rings.append(kept)
-    return {"v": VERSION, "settings": settings, "watches": watches, "history": history,
+    handles = {}
+    stored_handles = raw.get("ring_handles")
+    for call_id, entry in (stored_handles if isinstance(stored_handles, dict) else {}).items():
+        kept = _ring_handle(entry, entry.get("at") if isinstance(entry, dict) else None, now)
+        if kept is not None and isinstance(call_id, str) and _WATCH_ID.match(call_id):
+            handles[call_id] = kept
+    return {"v": VERSION, "ring_handles": _capped_handles(handles), "settings": settings, "watches": watches, "history": history,
             "ends": ends[-MAX_RECENT_ENDS:], "seeded": seeded[-MAX_SEEDED:], "presence_until": presence_until,
             "outcomes": outcomes[-MAX_OUTCOMES:], "told": told[-MAX_TOLD:], "waiting": _capped_waiting(waiting),
             "delivered": delivered[-MAX_DELIVERED:], "rings": rings[-MAX_RINGS:], "computer_at": computer_at}
+
+
+def _ring_handle(value: Any, at: Any, now: float) -> dict[str, Any] | None:
+    """The relay's handle for a ring when it has the shape of one and is
+    younger than RING_TTL_S, else None. Keeps only ``id``, ``token``, ``at``."""
+    if (not isinstance(value, dict) or not isinstance(at, (int, float)) or isinstance(at, bool)
+            or not 0 <= now - at < RING_TTL_S):
+        return None
+    ring_id, token = value.get("id"), value.get("token")
+    if (not isinstance(ring_id, str) or not _RING_HANDLE_ID.fullmatch(ring_id)
+            or not isinstance(token, str) or not _RING_HANDLE_TOKEN.fullmatch(token)):
+        return None
+    return {"id": ring_id, "token": token, "at": float(at)}
+
+
+def _capped_handles(handles: dict[str, Any]) -> dict[str, Any]:
+    return dict(sorted(handles.items(), key=lambda item: item[1]["at"])[-MAX_RINGS:])
 
 
 def _clip(value: Any, limit: int) -> str:
