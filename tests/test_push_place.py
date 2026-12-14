@@ -35,12 +35,22 @@ def no_project(monkeypatch):
 
 
 def test_a_continuable_cron_notification_uses_its_local_origin(jobs):
-    jobs["daily"] = {
+    jobs["a1b2c3d4e5f6"] = {
         "deliver": "origin",
         "attach_to_session": True,
         "origin": {"platform": "local", "chat_id": "origin-chat"},
     }
-    assert push_place.origin_session("local-run", task_id="cron:daily:7") == "origin-chat"
+    assert push_place.origin_session("local-run", task_id="cron:a1b2c3d4e5f6:7") == "origin-chat"
+
+
+def test_a_cron_origin_requires_an_explicit_cron_task_id(jobs):
+    jobs["a1b2c3d4e5f6"] = {
+        "deliver": ["origin", "all"],
+        "attach_to_session": True,
+        "origin": {"platform": "local", "chat_id": 12345},
+    }
+    assert push_place.origin_session("cron_daily_20261214_120000") == ""
+    assert push_place.origin_session("local-run", task_id="cron:a1b2c3d4e5f6:7") == "12345"
 
 
 def test_a_noncontinuable_or_nonorigin_cron_stays_on_its_run(jobs):

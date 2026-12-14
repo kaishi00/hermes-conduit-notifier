@@ -45,19 +45,16 @@ def place(session_id: Any, *, task_id: Any = None, turn_id: Any = None, job: Opt
 
 
 def origin_session(session_id: Any, *, task_id: Any = None, job: Optional[str] = None) -> str:
-    """Return the chat session a continuable cron notification should open.
+    """Return a local origin chat for a continuable cron notification.
 
-    Cron runs have their own non-interactive session. When the job explicitly
-    opts into ``attach_to_session`` and has a captured ``origin`` target, the
-    notification must open that target instead so Conduit's Reply action sends
-    the next turn to the user's conversation. Unknown or legacy job shapes
-    return the run session unchanged at the caller.
-
-    Local sessions use the origin chat id directly. Messaging-platform origins
-    are rebuilt with Hermes' canonical session-key helper when available; an
-    older Hermes or malformed origin safely falls back to the run session.
+    The explicit cron task id is required: a later interactive turn in a historical
+    ``cron_<job>_<timestamp>`` session must never be treated as a scheduled report.
+    Messaging-platform origins are left on the run session until their platform-specific
+    session route is available; guessing a DM/group key would open the wrong chat.
     """
-    cron_job = job or cron_runs.job_id(session_id, task_id)
+    if not isinstance(task_id, str) or not task_id.startswith("cron:"):
+        return ""
+    cron_job = job or cron_runs.job_id(None, task_id)
     if not cron_job:
         return ""
     try:
@@ -70,35 +67,16 @@ def origin_session(session_id: Any, *, task_id: Any = None, job: Optional[str] =
     if not isinstance(record, dict) or record.get("attach_to_session") is not True:
         return ""
     deliver = record.get("deliver")
-    if not any(part.strip().lower() == "origin" for part in str(deliver or "").split(",")):
+    parts = deliver if isinstance(deliver, (list, tuple)) else str(deliver or "").split(",")
+    if not any(str(part).strip().lower() == "origin" for part in parts):
         return ""
     origin = record.get("origin")
     if not isinstance(origin, dict):
         return ""
-    platform = _text(origin.get("platform"))
-    chat_id = _text(origin.get("chat_id"))
-    if not platform or not chat_id:
+    if _text(origin.get("platform")).lower() != "local":
         return ""
-    if platform.lower() == "local":
-        return chat_id
-    try:
-        from gateway.config import Platform
-        from gateway.session import SessionSource, build_session_key
-
-        source = SessionSource(
-            platform=Platform(platform.lower()),
-            chat_id=chat_id,
-            chat_name=origin.get("chat_name"),
-            chat_type=origin.get("chat_type") or "dm",
-            user_id=origin.get("user_id"),
-            thread_id=origin.get("thread_id"),
-            scope_id=origin.get("scope_id"),
-            profile=session_titles.current_profile(),
-        )
-        return build_session_key(source, profile=session_titles.current_profile())
-    except Exception:  # noqa: BLE001 — unknown platform/old Hermes: keep the run chat
-        logger.debug("conduit_push: couldn't build session key for cron origin", exc_info=True)
-        return ""
+    chat_id = origin.get("chat_id")
+    return _text(chat_id)
 
 
 def job_name(job: Optional[str]) -> str:
@@ -180,7 +158,9 @@ def _made_project(home: Path, folder: str) -> str:
 
 
 def _text(value: Any) -> str:
-    return value.strip() if isinstance(value, str) else ""
+    if value is None:
+        return ""
+    return str(value).strip()
 
 
 def _clean(value: Any) -> str:
