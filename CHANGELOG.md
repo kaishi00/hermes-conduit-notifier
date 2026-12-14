@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.275.1 (2026-12-14)
+
+### Fixes
+
+- In Conduit Studio, a computer that died or was retired without turning
+  Studio off no longer keeps its films forever: after a week unseen, another
+  computer can take a film over or forget its copy.
+
 ## 0.275.0 (2026-12-14)
 
 ### New and improved
