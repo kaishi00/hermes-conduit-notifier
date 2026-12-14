@@ -658,11 +658,11 @@ def dismiss(pulse_store: store.PulseStore, card_id: Any, dismissed: Any, *, now:
             rest_until: Optional[float] = None) -> bool:
     """Swipes a card away ("Not now"), or puts it back; whether it changed.
     Nothing is learned: the kind keeps its loudness and no rating counts.
-    With ``rest_until`` (pulse_followup.rest_time: later today, tomorrow or
-    next week) the card comes back as new at that time, its chat read first
-    (pulse_followup.return_rested, check_rested), and the remembered thing
-    behind it rests until then; without one it stays away, and the thing
-    rests a week (pulse_report.DISMISS_REST_S). A held card swiped away
+    With ``rest_until`` (pulse_followup.rest_time: half an hour, later
+    today, tomorrow or next week) the card comes back as new at that time,
+    its chat read first (pulse_followup.return_rested, check_rested), and the
+    remembered thing behind it rests until then; without one it stays away,
+    and the thing rests a week (pulse_report.DISMISS_REST_S). A held card swiped away
     stays out of the morning brief while it's away."""
     card = pulse_store.card(card_id) if isinstance(card_id, int) and not isinstance(card_id, bool) else None
     if card is None:

@@ -10267,7 +10267,7 @@ function takeArrivals(moves, films, hermes, here = () => false) {
 			const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
 			const { from } = JSON.parse(readFileSync(join(dir, "ready.json"), "utf8"));
 			if (here(manifest.film) || taken.has(manifest.film)) {
-				settleMove(moves, move, { why: "That film is already on your Hermes host." });
+				settleMove(moves, move, { film: manifest.film });
 				continue;
 			}
 			mkdirSync(films, { recursive: true });
