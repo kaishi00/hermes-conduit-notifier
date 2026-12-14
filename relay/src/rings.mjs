@@ -36,6 +36,13 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 // to 90 s late) to be answered (45 s of ringing), with room to spare.
 export const RING_TTL_MS = 10 * 60 * 1000;
 export const RING_SETTLED_BY = new Set(['phone', 'watch']);
+// A computer (Conduit for desktop, through the plugin) answers a ring from the
+// settle route only: it has no control or session of its own, and it only
+// ever answers.
+export const RING_COMPUTER_SETTLED_BY = new Set(['computer']);
+// A computer's answer comes while the call still rings, so one older than the
+// ring's own 60 s is refused (the phone's 45 s of ringing, with room to spare).
+export const RING_COMPUTER_SETTLE_MAX_MS = 60 * 1000;
 export const RING_OUTCOMES = new Set(['answered', 'declined']);
 
 // A stored session is fetched within seconds of the answer; the Watch gives
@@ -95,10 +102,11 @@ export class Rings {
     return this.rings.size;
   }
 
-  // A new ring for this installation: what both pushes carry. When the relay
+  // A new ring for this installation: what the pushes carry. `watch`: the Watch
+  // is rung with it, so a settle stops the Watch only then. When the relay
   // holds its maximum the oldest adopted ring goes, else the oldest ring (that
   // call only loses the "stop the other device" step).
-  create(installationId) {
+  create(installationId, { watch = false } = {}) {
     this.sweep(this.rings.size >= this.maxRings);
     while (this.rings.size >= this.maxRings) this.drop(this.oldest((ring) => ring.adopted) ?? this.rings.values().next().value);
     const id = randomBytes(16).toString('base64url');
@@ -106,7 +114,7 @@ export class Rings {
     const now = this.now();
     // `aliveAt`: when its time last started, which a control moves on. The
     // map stays in that order, oldest first, for the sweep.
-    this.rings.set(id, { id, installationId, tokenHash: digest(token), createdAt: now, aliveAt: now, settled: null });
+    this.rings.set(id, { id, installationId, tokenHash: digest(token), createdAt: now, aliveAt: now, settled: null, watch: watch === true });
     return { id, token };
   }
 
@@ -117,13 +125,16 @@ export class Rings {
   }
 
   // { ring } for the first settle, { settled } when the ring was already
-  // settled, or {} for an unknown ring or a wrong token (alike, so a guess
+  // settled, { stale: true } for a computer's answer to a ring older than
+  // RING_COMPUTER_SETTLE_MAX_MS (nothing changes: the phone can still settle
+  // it), or {} for an unknown ring or a wrong token (alike, so a guess
   // learns nothing: both hash the token). `start`: the Watch's sealed start,
   // kept only with its answer, for the phone's stop push.
   settle(id, token, by, outcome, start) {
     const ring = this.find(id, token);
     if (!ring) return {};
     if (ring.settled) return { settled: ring.settled };
+    if (RING_COMPUTER_SETTLED_BY.has(by) && this.now() - ring.createdAt > RING_COMPUTER_SETTLE_MAX_MS) return { stale: true };
     ring.settled = { by, outcome };
     if (start && answeredOnWatch(ring)) ring.start = start;
     return { ring };
@@ -312,11 +323,12 @@ export class Rings {
 
 // The settle request's fields, or null when any is malformed. A malformed
 // `start` is dropped rather than refused: the other device still has to
-// stop ringing.
+// stop ringing. A computer only answers, and has no `start`.
 export function validSettle(id, body) {
   if (!ID_PATTERN.test(id) || !body || typeof body !== 'object') return null;
   const { token, by, outcome } = body;
   if (typeof token !== 'string' || !TOKEN_PATTERN.test(token)) return null;
+  if (RING_COMPUTER_SETTLED_BY.has(by)) return outcome === 'answered' ? { token, by, outcome } : null;
   if (!RING_SETTLED_BY.has(by) || !RING_OUTCOMES.has(outcome)) return null;
   const start = isSealed(body.start, RING_START_MAX_CHARS) ? body.start : undefined;
   return start ? { token, by, outcome, start } : { token, by, outcome };
