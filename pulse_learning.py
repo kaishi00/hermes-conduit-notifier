@@ -515,12 +515,17 @@ def add_noticed_cards(pulse_store: store.PulseStore, *, turn: Any, lines: list[t
                                 "subject": updates[earlier][1].get("subject") or card.get("subject") or "",
                                 "item_id": updates[earlier][1].get("item_id") or card.get("item_id")}
                     update = (target, {**picks.updated_card(card, pick, subject), "fallback": row, "link": link})
-                    if (item is not None and card.get("item_id") is None
-                            and (update[1].get("subject") or card.get("subject")) == f"{picks.ITEM_SUBJECT}{item['id']}"):
+                    about = str(update[1].get("subject") or card.get("subject") or "")
+                    about_id = (picks.ref_id(about[len(picks.ITEM_SUBJECT):])
+                                if about.startswith(picks.ITEM_SUBJECT) else None)
+                    if (item is not None and card.get("item_id") is None and about_id is not None
+                            and pulse_store.current_item(about_id) == item["id"]):
                         # A card found by its item's subject alone takes the
-                        # item now, not on the next tick (tie_subject_cards);
-                        # one keyed by another subject (a look ahead's fact)
-                        # isn't tied to an item it isn't about.
+                        # item standing for it now (what replaced it, as the
+                        # line's ref is read), not the subject's on the next
+                        # tick (tie_subject_cards); one keyed by another
+                        # subject (a look ahead's fact) isn't tied to an item
+                        # it isn't about.
                         update[1]["item_id"] = item["id"]
                     if earlier is not None:
                         # A plain line's update ties the card to its item;

@@ -3185,3 +3185,27 @@ def test_a_pick_onto_a_look_aheads_fact_card_doesnt_tie_another_item(live):
         looks=[pulse.pulse_picks.dumps(pick)], subjects=[""])
     card = live.store.card(fact)
     assert ids == [fact] and card["subject"] == "fact:9" and card["item_id"] is None
+
+
+def test_a_pick_journaled_for_a_replaced_item_ties_its_card_to_the_successor(live):
+    """#1556 review: a report journaled about an item that's since been
+    replaced reads the line's ref as the successor; the card its pick updates
+    by the old item's subject ties to the successor, so Done closes the item
+    that's standing."""
+    from types import SimpleNamespace
+    first = promise(live, "Hermes will report the deploy time.")
+    second = promise(live, "Hermes will report the deploy time by Friday.")
+    now = time.time()
+    with sqlite3.connect(live.store.path) as conn:
+        conn.execute("UPDATE items SET superseded_at=?, superseded_by=? WHERE id=?", (now - 60, second, first))
+    assert live.store.current_item(first) == second
+    loose = _acted_loose_card(live, first, now)
+    pick = {"line": "The deploy moved to Friday.", "shape": "plain", "facts": {}, "actions": [],
+            "incident": {"card": pulse.pulse_picks.card_id_text(loose)}}
+    ids = learning.add_noticed_cards(
+        live.store, turn=SimpleNamespace(session_id=SID, reply_id=7),
+        lines=[("promise", "The deploy moved to Friday.", first)],
+        chat_id=SID, chat_title="Pulse", shown={first: "promise"}, kinds=("promise",),
+        item_chat_title=lambda item: "Deploy", now=now,
+        looks=[pulse.pulse_picks.dumps(pick)], subjects=[f"item:{first}"])
+    assert ids == [loose] and live.store.card(loose)["item_id"] == second

@@ -557,7 +557,7 @@ DATE_SUBJECTS = ("person:", "fact:", "deadline:")
 FEED_SUBJECT = re.compile(r"^feed:(.{1,40}):(f_[0-9a-f]{12}):(r_[0-9a-f]{16})\Z")
 
 
-def _ref_id(text: str) -> Optional[int]:
+def ref_id(text: str) -> Optional[int]:
     return int(text) if text.isdigit() else None
 
 
@@ -622,7 +622,7 @@ def resolve(pulse_store: Any, pick: Mapping[str, Any], subject: str, now: float,
         # A remembered item's: by its subject, or by its id on a card with
         # none (a report line with no pick, one from before picks), so a
         # report card about it never stands beside its open card (issue 4446).
-        item = _ref_id(subject[len(ITEM_SUBJECT):]) if subject.startswith(ITEM_SUBJECT) else None
+        item = ref_id(subject[len(ITEM_SUBJECT):]) if subject.startswith(ITEM_SUBJECT) else None
         about = (pulse_store.open_cards_for_item(item, subject) if item is not None
                  else pulse_store.open_cards_with([subject], 0.0))
         open_cards = [card for card in about if int(card["id"]) not in closing]
