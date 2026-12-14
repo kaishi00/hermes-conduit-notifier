@@ -45,6 +45,20 @@ def test_reads_the_reviews_of_the_chats_asked_for(client, tmp_path):
     assert reviews[0]["changes"][0]["text"] == "likes tea"
 
 
+def test_ids_are_cut_to_length_and_count(client, tmp_path):
+    module = api.core._plugin_package_module("review_changes")
+    store = module.ReviewChanges(tmp_path, now=time.time)
+    store.record("x" * module.MAX_ID_CHARS, ["Memory updated"], [{"area": "memory", "action": "added", "text": "long id"}])
+    store.record("chat-9", ["Skill updated"], [{"area": "skill", "action": "changed", "name": "ninth"}])
+
+    long_id = client.get(f"{BASE}/review-changes", params={"session_id": "x" * (module.MAX_ID_CHARS + 50)})
+    assert [r["changes"][0]["text"] for r in long_id.json()["reviews"]] == ["long id"]
+    # Only the first eight ids are read: the ninth chat's review isn't sent.
+    ids = [f"chat-{n}" for n in range(1, 10)]
+    assert client.get(f"{BASE}/review-changes", params={"session_id": ids}).json()["reviews"] == []
+    assert len(client.get(f"{BASE}/review-changes", params={"session_id": ids[-1:]}).json()["reviews"]) == 1
+
+
 def test_no_chat_asked_reads_nothing(client):
     response = client.get(f"{BASE}/review-changes")
     assert response.status_code == 200

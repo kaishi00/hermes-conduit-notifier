@@ -62,11 +62,9 @@ REVIEWING = "conduit_push_reviewing_agent"
 
 def _shared_reviewing() -> threading.local:
     # setdefault, as on_duty and forks publish theirs: two loads at once keep the one that won.
-    holder = sys.modules.setdefault(REVIEWING, types.ModuleType(REVIEWING))
-    with _lock:
-        if not hasattr(holder, "local"):
-            holder.local = threading.local()
-    return holder.local
+    fresh = types.ModuleType(REVIEWING)
+    fresh.local = threading.local()
+    return sys.modules.setdefault(REVIEWING, fresh).local
 
 
 _reviewing = _shared_reviewing()
