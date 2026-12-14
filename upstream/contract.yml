@@ -847,6 +847,8 @@ imports:
     optional: ["get_clarify_timeout"]
   cron:
     optional: ["jobs"]
+  cron.executions:
+    optional: ["FIRER_FINISHED_STATES", "get_execution"]
   cron.jobs:
     optional: ["get_job", "trigger_job"]
   gateway:
@@ -1027,6 +1029,7 @@ module_paths:
   - agent/web_search_registry
   - approval/clarify_gateway
   - cron
+  - cron/executions
   - cron/jobs
   - gateway
   - gateway/config
