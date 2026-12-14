@@ -10,6 +10,17 @@ only while its call is the asking computer's. ``DELETE /studio/computer``:
 Studio turned off there. ``POST /studio/note?profile=``: a note in that
 profile's Bot Chat, no turn, saying where a film stands.
 
+``/studio/films``: each film's copy on this host, so the phone follows a
+film while its computer is off. The computer sends the film's record
+(``PUT /studio/films/{film}``) and small previews (``PUT .../preview``) and
+applies the inbox of what the person did on the phone (``GET .../inbox``,
+``POST .../inbox/{entry}``, ``GET .../upload/{entry}``); ``/studio/next``
+names its films with something waiting. The phone reads ``GET
+/studio/films``, ``GET /studio/films/{film}`` and ``GET .../preview``, and
+adds to the inbox (``POST .../act``, ``POST .../upload``, ``DELETE
+.../inbox/{entry}``). A hosted Hermes keeps none: a film lives on the
+person's own machines (Eric, 2026-12-14).
+
 The queue holds every profile's calls, so these routes answer the
 dashboard's owner only, never a ticket minted for one profile.
 """
@@ -26,7 +37,7 @@ from typing import Any, Callable, Dict, Optional
 from fastapi import HTTPException, Request, Response
 from fastapi.responses import FileResponse
 
-from . import core
+from . import core, workspace
 
 logger = core.logger
 router = core.router
@@ -65,6 +76,10 @@ def _store() -> Any:
     return _studio_store_class().StudioStore(core._calls_home())
 
 
+def _films() -> Any:
+    return _studio_store_class().FilmStore(core._calls_home())
+
+
 def _owner_only(request: Request) -> None:
     if core._native_ticket_home(request) is not None:
         raise HTTPException(status_code=403, detail="Conduit Studio answers the dashboard's owner only",
@@ -99,19 +114,26 @@ async def get_studio_next(request: Request, response: Response, computer: str, n
     def first() -> Dict[str, Any]:
         store = _store()
         store.note_computer(computer, name, platform)
-        return {"store": store, "requests": store.claim(computer)}
+        films = _films()
+        return {"store": store, "films_store": films, "stamp": films.inbox_stamp(),
+                "requests": store.claim(computer), "films": films.waiting_films(computer)}
 
     found = await _studio_route(response, first, "next")
-    store, requests = found.pop("store"), found["requests"]
+    store, films_store, stamp = found.pop("store"), found.pop("films_store"), found.pop("stamp")
+    requests, films = found["requests"], found["films"]
     remaining = max(0.0, min(STUDIO_WAIT_MAX_S, float(wait or 0)))
     # The store's folder was resolved in scope; sleeping holds no worker thread
     # and disk checks stay off the event loop.
-    while not requests and remaining > 0:
+    while not requests and not films and remaining > 0:
         await asyncio.sleep(STUDIO_POLL_S)
         remaining -= STUDIO_POLL_S
         if await asyncio.to_thread(store.has_waiting, computer):
             requests = await asyncio.to_thread(store.claim, computer)
-    return {"ok": True, "requests": requests}
+        now = await asyncio.to_thread(films_store.inbox_stamp)
+        if now != stamp:
+            stamp = now
+            films = await asyncio.to_thread(films_store.waiting_films, computer)
+    return {"ok": True, "requests": requests, "films": films}
 
 
 @router.post("/studio/result")
@@ -254,3 +276,236 @@ async def post_studio_note(request: Request, response: Response, profile: Option
         raise
     except Exception as exc:
         raise core._unexpected("note", exc, feature="Conduit Studio")
+
+
+
+# --- films: each film's copy on this host --------------------------------------
+
+STUDIO_VIEW_BODY_BYTES = 4 * 1024 * 1024 + 64 * 1024
+STUDIO_ACT_BODY_BYTES = 80 * 1024
+STUDIO_SETTLE_BODY_BYTES = 4 * 1024
+_HOSTED = "This Hermes is hosted, so Studio keeps films on your computer only"
+
+
+def _films_here() -> None:
+    """A hosted Hermes keeps no film: a film lives on the person's own
+    machines (Eric, 2026-12-14). An install whose files policy can't be read
+    is treated as hosted."""
+    try:
+        boundary = workspace._managed_boundary()
+    except workspace._BoundaryUnknown:
+        boundary = "unknown"
+    if boundary is not None:
+        raise HTTPException(status_code=403, detail=_HOSTED, headers=NO_CACHE)
+
+
+def _studio_error(exc: Exception, route: str) -> HTTPException:
+    if isinstance(exc, HTTPException):
+        exc.headers = {**(exc.headers or {}), **NO_CACHE}
+        return exc
+    if isinstance(exc, core.TokenError):
+        return HTTPException(status_code=exc.status, detail=str(exc), headers=NO_CACHE)
+    error = getattr(_studio_store_module, "StudioError", None)
+    if error is not None and isinstance(exc, error):
+        return HTTPException(status_code=exc.status, detail=str(exc), headers=NO_CACHE)
+    return core._unexpected(route, exc, feature="Conduit Studio")
+
+
+async def _films_route(request: Request, response: Response, fn: Callable[[], Dict[str, Any]], route: str,
+                       acquired: bool = False) -> Dict[str, Any]:
+    _owner_only(request)
+    _films_here()
+    return await _studio_route(response, fn, route, acquired=acquired)
+
+
+async def _stream_into(request: Request, part: Any, limit: int) -> int:
+    """The request's body into ``part``, refused past ``limit`` bytes; the
+    caller removes ``part`` on failure."""
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > limit:
+        raise HTTPException(status_code=413, detail="That file is too large for Studio", headers=NO_CACHE)
+    written = 0
+    with open(part, "wb") as file:
+        async for chunk in request.stream():
+            written += len(chunk)
+            if written > limit:
+                raise HTTPException(status_code=413, detail="That file is too large for Studio", headers=NO_CACHE)
+            file.write(chunk)
+    return written
+
+
+def _unlink_quietly(path: Any) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+# The film's computer.
+
+@router.put("/studio/films/{film}")
+async def put_studio_film(request: Request, response: Response, film: str, computer: str) -> Dict[str, Any]:
+    """The film's record from the computer it lives on: ``{title, view}``."""
+    _owner_only(request)
+    _films_here()
+    await core._scoped_acquire(_studio_limiter, None)
+    body = await core._read_json_body(request, STUDIO_VIEW_BODY_BYTES)
+    if not isinstance(body, dict) or not isinstance(body.get("view"), dict):
+        raise HTTPException(status_code=400, detail="Send {title, view}", headers=NO_CACHE)
+    return await _studio_route(response, lambda: _films().put_view(film, computer, body.get("title"), body["view"]),
+                               "films", acquired=True)
+
+
+@router.delete("/studio/films/{film}")
+async def delete_studio_film(request: Request, response: Response, film: str, computer: str) -> Dict[str, Any]:
+    """The film is gone from its computer: its copy here goes too."""
+    return await _films_route(request, response, lambda: {"forgot": _films().forget(film, computer)}, "films")
+
+
+@router.get("/studio/films/{film}/previews")
+async def get_studio_film_previews(request: Request, response: Response, film: str,
+                                   computer: str) -> Dict[str, Any]:
+    def previews() -> Dict[str, Any]:
+        store = _films()
+        store._owned(_studio_store_class().clean_id(film, "film"), computer)
+        return {"previews": store.previews(film)}
+
+    return await _films_route(request, response, previews, "films")
+
+
+@router.put("/studio/films/{film}/preview")
+async def put_studio_film_preview(request: Request, response: Response, film: str, computer: str, f: str,
+                                  mime: str = "") -> Dict[str, Any]:
+    """A small copy the phone plays of the film's file ``f``."""
+    _owner_only(request)
+    _films_here()
+    await core._scoped_acquire(_studio_limiter, None)
+    found = await _studio_route(response, lambda: {"part": _films().preview_part(film, computer, f)}, "films",
+                                acquired=True)
+    part = found["part"]
+    try:
+        await _stream_into(request, part, _studio_store_class().MAX_PREVIEW_BYTES)
+        return await _studio_route(response, lambda: {"preview": _films().commit_preview(film, computer, f, part,
+                                                                                          mime)},
+                                   "films", acquired=True)
+    finally:
+        _unlink_quietly(part)
+
+
+@router.delete("/studio/films/{film}/preview")
+async def delete_studio_film_preview(request: Request, response: Response, film: str, computer: str,
+                                     f: str) -> Dict[str, Any]:
+    return await _films_route(request, response, lambda: {"dropped": _films().drop_preview(film, computer, f)},
+                              "films")
+
+
+@router.get("/studio/films/{film}/inbox")
+async def get_studio_film_inbox(request: Request, response: Response, film: str, computer: str) -> Dict[str, Any]:
+    """What the person did on the phone, oldest first, for the computer to apply."""
+    return await _films_route(request, response, lambda: {"entries": _films().entries(film, computer)}, "films")
+
+
+@router.post("/studio/films/{film}/inbox/{entry}")
+async def post_studio_film_inbox(request: Request, response: Response, film: str, entry: str,
+                                 computer: str) -> Dict[str, Any]:
+    """The computer applied an entry (``{ok: true}``) or couldn't (``{ok: false, why}``)."""
+    _owner_only(request)
+    _films_here()
+    await core._scoped_acquire(_studio_limiter, None)
+    body = await core._read_json_body(request, STUDIO_SETTLE_BODY_BYTES)
+    if not isinstance(body, dict) or not isinstance(body.get("ok"), bool):
+        raise HTTPException(status_code=400, detail="Send {ok, why}", headers=NO_CACHE)
+    return await _studio_route(
+        response, lambda: {"settled": _films().settle(film, computer, entry, body["ok"], body.get("why") or "")},
+        "films", acquired=True)
+
+
+@router.get("/studio/films/{film}/upload/{entry}")
+async def get_studio_film_upload(request: Request, film: str, entry: str, computer: str) -> Any:
+    """A file from the phone, for the computer the film lives on."""
+    _owner_only(request)
+    _films_here()
+    await core._scoped_acquire(_studio_limiter, None)
+    try:
+        path = await core._run_scoped(None, lambda: _films().upload_path(film, computer, entry))
+    except Exception as exc:
+        raise _studio_error(exc, "films")
+    if path is None:
+        raise HTTPException(status_code=404, detail="No such Studio file", headers=NO_CACHE)
+    return FileResponse(path, media_type="application/octet-stream", headers=NO_CACHE)
+
+
+# The phone.
+
+@router.get("/studio/films")
+async def get_studio_films(request: Request, response: Response) -> Dict[str, Any]:
+    """Every film kept here, newest first, with its computer and what waits for it."""
+    return await _films_route(request, response, lambda: {"films": _films().films()}, "films")
+
+
+@router.get("/studio/films/{film}")
+async def get_studio_film(request: Request, response: Response, film: str) -> Dict[str, Any]:
+    """The film's record as Studio shows it, its previews and its inbox."""
+    def one() -> Dict[str, Any]:
+        found = _films().film(film)
+        if found is None:
+            raise HTTPException(status_code=404, detail="No such film", headers=NO_CACHE)
+        return {"film": found}
+
+    return await _films_route(request, response, one, "films")
+
+
+@router.get("/studio/films/{film}/preview")
+async def get_studio_film_preview(request: Request, film: str, f: str) -> Any:
+    """A small copy of the film's file ``f``; ranges for the phone's player."""
+    _owner_only(request)
+    _films_here()
+    await core._scoped_acquire(_studio_limiter, None)
+    try:
+        found = await core._run_scoped(None, lambda: _films().preview_path(film, f))
+    except Exception as exc:
+        raise _studio_error(exc, "films")
+    if found is None:
+        raise HTTPException(status_code=404, detail="No such preview", headers=NO_CACHE)
+    path, entry = found
+    return FileResponse(path, media_type=entry.get("mime") or "application/octet-stream", headers=NO_CACHE)
+
+
+@router.post("/studio/films/{film}/act")
+async def post_studio_film_act(request: Request, response: Response, film: str) -> Dict[str, Any]:
+    """Something the person did on the phone, ``{act, seen}``: waits in the
+    inbox for the film's computer. ``seen`` is the record's ``updated`` the
+    phone showed, so the computer can tell an act made on an older picture."""
+    _owner_only(request)
+    _films_here()
+    await core._scoped_acquire(_studio_limiter, None)
+    body = await core._read_json_body(request, STUDIO_ACT_BODY_BYTES)
+    if not isinstance(body, dict) or not isinstance(body.get("act"), dict):
+        raise HTTPException(status_code=400, detail="Send {act, seen}", headers=NO_CACHE)
+    return await _studio_route(response, lambda: {"entry": _films().add_entry(film, body["act"],
+                                                                            seen=body.get("seen"))},
+                               "films", acquired=True)
+
+
+@router.post("/studio/films/{film}/upload")
+async def post_studio_film_upload(request: Request, response: Response, film: str, name: str,
+                                  need: str = "") -> Dict[str, Any]:
+    """A file from the phone for the film's Shelf, as the person's own (for
+    the needed shot ``need``)."""
+    _owner_only(request)
+    _films_here()
+    await core._scoped_acquire(_studio_limiter, None)
+    found = await _studio_route(response, lambda: {"part": _films().upload_part(film)}, "films", acquired=True)
+    part = found["part"]
+    try:
+        await _stream_into(request, part, _studio_store_class().MAX_BLOB_BYTES)
+        return await _studio_route(response, lambda: {"entry": _films().add_upload(film, part, name, need)},
+                                   "films", acquired=True)
+    finally:
+        _unlink_quietly(part)
+
+
+@router.delete("/studio/films/{film}/inbox/{entry}")
+async def delete_studio_film_inbox(request: Request, response: Response, film: str, entry: str) -> Dict[str, Any]:
+    """The person took back something the computer hasn't applied yet."""
+    return await _films_route(request, response, lambda: {"withdrawn": _films().withdraw(film, entry)}, "films")

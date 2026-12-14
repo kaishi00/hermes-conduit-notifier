@@ -94,6 +94,7 @@ def test_every_capability_names_a_served_route_family():
         "pc-control": "/pc/",
         "pc-asks": "/pc/ask",
         "studio": "/studio/",
+        "studio-films": "/studio/films",
         "conduit-settings": "/conduit-settings",
         "conduit-prefs": "/conduit-prefs",
         "pulse": "/pulse",

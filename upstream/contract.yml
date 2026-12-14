@@ -1330,6 +1330,20 @@ routes:
   - GET /studio/blob
   - POST /studio/blob
   - DELETE /studio/computer
+  - GET /studio/films
+  - DELETE /studio/films/{film}
+  - GET /studio/films/{film}
+  - PUT /studio/films/{film}
+  - POST /studio/films/{film}/act
+  - GET /studio/films/{film}/inbox
+  - DELETE /studio/films/{film}/inbox/{entry}
+  - POST /studio/films/{film}/inbox/{entry}
+  - DELETE /studio/films/{film}/preview
+  - GET /studio/films/{film}/preview
+  - PUT /studio/films/{film}/preview
+  - GET /studio/films/{film}/previews
+  - POST /studio/films/{film}/upload
+  - GET /studio/films/{film}/upload/{entry}
   - GET /studio/next
   - POST /studio/note
   - POST /studio/result

@@ -472,6 +472,10 @@ ROUTE_CAPABILITIES = (
     # /studio/computer: Conduit for desktop runs a bot's conduit_studio calls
     # against a production on the user's computer (Conduit Studio).
     "studio",
+    # /studio/films: each film's record, small previews and the phone's
+    # inbox kept on the host for the computer it lives on, so the phone
+    # follows a film while the computer is off (Conduit Studio, 2026-12-14).
+    "studio-films",
     # POST /workstreams/call-ended: a call kept with the Bot Chat ended in
     # any voice mode, so the updates its workstreams held go out.
     "work-call-ended",
