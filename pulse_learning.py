@@ -515,7 +515,7 @@ def add_noticed_cards(pulse_store: store.PulseStore, *, turn: Any, lines: list[t
                                 "subject": updates[earlier][1].get("subject") or card.get("subject") or "",
                                 "item_id": updates[earlier][1].get("item_id") or card.get("item_id")}
                     update = (target, {**picks.updated_card(card, pick, subject), "fallback": row, "link": link})
-                    if item is not None and card.get("item_id") is None and "item_id" not in update[1]:
+                    if item is not None and card.get("item_id") is None:
                         # A card found by its subject alone takes the line's
                         # item now, not on the next tick (fold_item_cards).
                         update[1]["item_id"] = item["id"]
