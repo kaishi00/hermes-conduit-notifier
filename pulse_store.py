@@ -305,8 +305,8 @@ CREATE TABLE IF NOT EXISTS cards (
     brief TEXT NOT NULL DEFAULT '',
     -- Swiped away ("Not now"): off the list, nothing learned.
     dismissed_at REAL,
-    -- Not now until a time (later today, tomorrow, next week): when the card
-    -- comes back as new (pulse_followup.return_rested).
+    -- Not now until a time (half an hour, later today, tomorrow, next week):
+    -- when the card comes back as new (pulse_followup.return_rested).
     rest_until REAL,
     created_at REAL NOT NULL,
     seen_at REAL,
