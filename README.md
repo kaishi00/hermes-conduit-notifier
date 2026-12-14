@@ -583,7 +583,7 @@ integer stops the relay at boot.
 | Live Watch audio bridges across the relay (GPT-Live and Grok on the Watch) | 200 | `RELAY_MAX_WATCH_AUDIO_BRIDGES` |
 | Live Watch audio bridges per gateway | 2 | `RELAY_MAX_WATCH_AUDIO_BRIDGES_PER_GATEWAY` |
 | Watch tool calls per minute | 1,200 | `RELAY_WATCH_CALLS_PER_MINUTE` |
-| Hermes call requests per installation per day (each new request counts, even one that rings no device) | 60 | `RELAY_CALLS_PER_INSTALLATION_PER_DAY` |
+| Hermes call requests per installation per day (each new request counts, even one that rings no device; one iPhone's profiles share it, each also held to its own limit of at most 60) | 240 | `RELAY_CALLS_PER_INSTALLATION_PER_DAY` |
 | Live Activities held in memory, relay-wide / per phone (the oldest is forgotten past either) | 50,000 / 8 | `RELAY_MAX_LIVE_ACTIVITIES` / `RELAY_MAX_LIVE_ACTIVITIES_PER_INSTALLATION` |
 | Live Activity registrations per minute, relay-wide | 3,000 | `RELAY_LIVE_ACTIVITY_REGISTRATIONS_PER_MINUTE` |
 | Live Activity reports for a watched turn per minute, relay-wide | 30,000 | `RELAY_LIVE_ACTIVITY_UPDATES_PER_MINUTE` |
@@ -3523,7 +3523,7 @@ and the dashboard routes under one file lock, so they survive restarts:
 - A call held back by your limits, or calls turned off after the watch was
   made, consumes the watch and sends the usual push instead. So does a relay
   that refuses the call request (relays before 0.8 don't know it; 0.8 caps
-  call requests at 60 a day per installation, `call_limit`), one that took
+  call requests per installation a day, `call_limit`: 60 before 0.32.2, 240 since), one that took
   the request but couldn't reach Apple, or one that stays unreachable or keeps
   failing (5xx) after three tries (2 s and 4 s apart, same event id); a cron
   job's worker waits up to 10 seconds for those tries before it exits
