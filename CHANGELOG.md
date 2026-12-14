@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.274.0 (2026-12-14)
+
+### New and improved
+
+- Conduit Studio's engine can run on your Hermes host: a film a bot starts there lives there, so it gets new
+  cuts and you can direct it from your phone with your computer off. It needs Node 20 or newer and FFmpeg on the
+  host, starts only while it has a film or a bot asks for one, and opens no port.
+
 ## 0.273.0 (2026-12-14)
 
 ### New and improved
