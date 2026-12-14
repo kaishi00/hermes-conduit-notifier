@@ -241,8 +241,12 @@ class ReviewChanges:
         if not ids:
             return []
         out = []
+        cutoff = self._now() - KEEP_S
         for review in reversed(self._read()):
             if review.get("session_id") not in ids or not isinstance(review.get("at"), (int, float)):
+                continue
+            # A profile that stopped reviewing still lets its month go.
+            if review["at"] < cutoff:
                 continue
             changes = [c for c in map(clean_change, review.get("changes") or []) if c]
             if not changes:

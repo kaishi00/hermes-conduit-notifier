@@ -113,8 +113,10 @@ def test_store_keeps_reviews_per_chat_newest_first(tmp_path):
     assert store.for_sessions([]) == []
     # A month on, the old ones go with the next review kept.
     clock[0] += rc.KEEP_S + 1
-    store.record("s3", [], [{"area": "memory", "action": "added"}])
+    # Past the month, a read leaves them out before any review comes.
     assert store.for_sessions(["s1"]) == []
+    store.record("s3", [], [{"area": "memory", "action": "added"}])
+    assert len(json.loads((tmp_path / rc.FILE_NAME).read_text())["reviews"]) == 1
 
 
 def test_store_survives_a_damaged_file(tmp_path):
@@ -124,6 +126,7 @@ def test_store_survives_a_damaged_file(tmp_path):
     (tmp_path / rc.FILE_NAME).write_text(json.dumps({"reviews": [
         {"session_id": "s", "at": 1, "changes": [{"area": "bad"}, {"area": "skill", "action": "added"}]},
         {"session_id": "s", "at": 2, "changes": [{"area": "memory", "action": "added", "text": 5}]}]}))
+    store = rc.ReviewChanges(tmp_path, now=lambda: 10.0)
     assert store.for_sessions(["s"]) == [{"id": "", "at": 2, "summary": "", "changes": [{"area": "memory", "action": "added"}]}]
 
 
@@ -186,6 +189,19 @@ def test_a_review_that_shows_nothing_keeps_nothing(hermes):
     # Hermes' summary outside a review thread is left alone too.
     assert hermes.review.summarize_background_review_actions([], []) == ["Memory updated"]
     assert rc.ReviewChanges(hermes.home).for_sessions([""]) == []
+
+
+def test_a_review_another_load_sums_up_is_kept(hermes, monkeypatch):
+    # A second load (another profile's) puts its wrapper on while the review runs.
+    second = _load("conduit_review_notices_changes_2", "review_notices.py")
+    monkeypatch.setattr(second, "_fenced", lambda agent, args, kwargs: (args, kwargs))
+    assert second._reviewing is hermes.module._reviewing
+    second.install()
+    try:
+        hermes.review._run_review_in_thread(Agent(), [], "prompt")
+        assert len(rc.ReviewChanges(hermes.home).for_sessions(["chat-1"])) == 1
+    finally:
+        second.uninstall()
 
 
 def test_uninstall_puts_hermes_summary_back(hermes):

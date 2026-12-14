@@ -28,6 +28,7 @@ import importlib.util
 import logging
 import sys
 import threading
+import types
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -53,8 +54,23 @@ _wrapped: Optional[tuple[Callable[..., Any], Callable[..., Any]]] = None
 _unread_count = 0
 # The summary's wrapper, as (Hermes' own function, this load's wrapper).
 _wrapped_summary: Optional[tuple[Callable[..., Any], Callable[..., Any]]] = None
-# The agent whose review runs on this thread, for the summary's wrapper.
-_reviewing = threading.local()
+# The agent whose review runs on this thread, for the summary's wrapper. One
+# for every load of the plugin, kept in sys.modules as on_duty keeps its lists:
+# a review that started under one load's wrapper may be summed up by another's.
+REVIEWING = "conduit_push_reviewing_agent"
+
+
+def _shared_reviewing() -> threading.local:
+    with _lock:
+        holder = sys.modules.get(REVIEWING)
+        if holder is None:
+            holder = types.ModuleType(REVIEWING)
+            holder.local = threading.local()
+            sys.modules[REVIEWING] = holder
+        return holder.local
+
+
+_reviewing = _shared_reviewing()
 # Every load's wrapper on duty, so the live setting lasts as long as any load does (on_duty, notifier#1175).
 ON_DUTY = "conduit_push_review_notice_wrappers"
 SUMMARY_ON_DUTY = "conduit_push_review_summary_wrappers"
