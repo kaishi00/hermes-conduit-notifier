@@ -486,6 +486,12 @@ class FilmStore:
             return []
         computers = self.studio.computers()
         online = self.studio.online()
+        # files cut short by a restart go after a day, whatever comes next
+        self._sweep_gone()
+        for folder in self.root.iterdir():
+            if folder.is_dir() and ID_RE.match(folder.name):
+                self._sweep_parts(folder / "incoming")
+                self._sweep_parts(folder / "uploads")
         found = []
         for folder in self.root.iterdir():
             record = _load(folder / "film.json") if folder.is_dir() and ID_RE.match(folder.name) else None
@@ -558,27 +564,30 @@ class FilmStore:
         """The preview of ``rel`` is the file at ``part`` now. Other films'
         previews make room for it, the film updated longest ago first."""
         film, rel = clean_id(film, "film"), clean_rel(rel)
-        self._owned(film, computer)
-        try:
-            size = part.stat().st_size
-        except FileNotFoundError:
-            raise StudioError(404, "No such film") from None
-        if size > MAX_PREVIEW_BYTES:
-            self.studio._unlink(part)
-            raise StudioError(413, f"A preview is at most {MAX_PREVIEW_BYTES // (1024 * 1024)} MB")
-        folder = self._film_dir(film)
-        name = hashlib.sha1(rel.encode("utf-8")).hexdigest()[:20] + _ext(rel)
-        with _file_lock(self.root / "previews"):
-            with self._film_json(film, "previews.json") as previews:
-                old = previews.get(rel) if isinstance(previews.get(rel), dict) else {}
-                need = size - int(old.get("bytes") or 0)
-                if not self._make_room(need, keep=film):
-                    self.studio._unlink(part)
-                    raise StudioError(507, "There's no room for more previews on this host")
-                (folder / "previews").mkdir(exist_ok=True)
-                os.replace(part, folder / "previews" / name)
-                entry = {"name": name, "bytes": size, "mime": str(mime or "")[:80], "at": self.clock()}
-                previews[rel] = entry
+        # under the film's lock (then the previews' lock, as forget takes them),
+        # so a forget can't move the film aside between the checks and the move
+        with _file_lock(self.root / film):
+            self._owned(film, computer)
+            try:
+                size = part.stat().st_size
+            except FileNotFoundError:
+                raise StudioError(404, "No such film") from None
+            if size > MAX_PREVIEW_BYTES:
+                self.studio._unlink(part)
+                raise StudioError(413, f"A preview is at most {MAX_PREVIEW_BYTES // (1024 * 1024)} MB")
+            folder = self._film_dir(film)
+            name = hashlib.sha1(rel.encode("utf-8")).hexdigest()[:20] + _ext(rel)
+            with _file_lock(self.root / "previews"):
+                with self._film_json(film, "previews.json") as previews:
+                    old = previews.get(rel) if isinstance(previews.get(rel), dict) else {}
+                    need = size - int(old.get("bytes") or 0)
+                    if not self._make_room(need, keep=film):
+                        self.studio._unlink(part)
+                        raise StudioError(507, "There's no room for more previews on this host")
+                    (folder / "previews").mkdir(exist_ok=True)
+                    os.replace(part, folder / "previews" / name)
+                    entry = {"name": name, "bytes": size, "mime": str(mime or "")[:80], "at": self.clock()}
+                    previews[rel] = entry
         return dict(entry)
 
     def previews(self, film: str) -> dict[str, dict[str, Any]]:

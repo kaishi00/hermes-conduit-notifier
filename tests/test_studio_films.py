@@ -394,3 +394,15 @@ def test_numbers_that_arent_finite_are_refused(films, bad):
     entry = films.add_entry(FILM, {"op": "approve-cut"}, seen=bad)
     assert "seen" not in entry
     json.dumps(films.film(FILM), allow_nan=False)
+
+
+def test_listing_the_films_sweeps_parts_cut_short(films, clock):
+    import os
+    films.put_view(FILM, PC, "Anime", view())
+    stale = films.preview_part(FILM, PC, "cut.mp4")
+    stale.write_bytes(b"half")
+    os.utime(stale, (clock[0] - store_mod.PART_STALE_S - 1, clock[0] - store_mod.PART_STALE_S - 1))
+    fresh = films.upload_part(FILM)
+    fresh.write_bytes(b"new")
+    films.films()
+    assert not stale.exists() and fresh.exists()
