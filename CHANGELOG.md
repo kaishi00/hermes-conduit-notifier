@@ -15,6 +15,15 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.272.0 (2026-12-14)
+
+### New and improved
+
+- Conduit Studio keeps a copy of each film on your Hermes host: its plan,
+  small previews and what you did on your phone, so Conduit on the phone can
+  follow a film while your computer is off. Your computer applies what you
+  did there the next time Studio is open. A hosted Hermes keeps none.
+
 ## 0.271.1 (2026-12-14)
 
 ### Fixes
