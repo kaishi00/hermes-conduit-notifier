@@ -323,3 +323,27 @@ def test_the_first_computer_cant_forget_a_film_another_took_over(films):
     with pytest.raises(store_mod.StudioError) as refused:
         films.forget(FILM, PC)
     assert refused.value.status == 409 and films.film(FILM)["computer"] == MAC
+
+
+def test_an_upload_cut_short_goes_after_a_day(films, clock):
+    films.put_view(FILM, PC, "Anime", view())
+    stale = films.upload_part(FILM)
+    stale.write_bytes(b"half")
+    import os
+    os.utime(stale, (clock[0] - store_mod.PART_STALE_S - 1, clock[0] - store_mod.PART_STALE_S - 1))
+    fresh = films.upload_part(FILM)
+    assert not stale.exists() and fresh.parent.is_dir()
+
+
+def test_the_wake_stamp_is_the_newest_entrys_id(films):
+    films.put_view(FILM, PC, "Anime", view())
+    entry = films.add_entry(FILM, {"op": "approve-cut"})
+    assert films.inbox_stamp() == entry["id"]
+
+
+def test_a_film_forgotten_meanwhile_takes_no_phone_act(films):
+    films.put_view(FILM, PC, "Anime", view())
+    films.forget(FILM, PC)
+    with pytest.raises(store_mod.StudioError) as refused:
+        films.add_entry(FILM, {"op": "approve-cut"})
+    assert refused.value.status == 404 and not (films.root / FILM).exists()

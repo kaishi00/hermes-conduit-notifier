@@ -410,6 +410,9 @@ MAX_ACT_BYTES = 64 * 1024
 MAX_WHY_CHARS = 500
 SETTLED_KEEP_S = 7 * 86400.0
 SETTLED_KEEP = 100
+# An upload cut short is removed after this (a 1 GB file on a slow phone
+# link can take a while, so far longer than a call's STALE_S).
+PART_STALE_S = 86400.0
 # What the phone may ask a film's computer to do: what a person does in
 # Studio's Watch, Your changes, Shelf, Plan, For you and Room. Rendering,
 # agents, music, exports and the folder stay on the computer.
@@ -492,8 +495,9 @@ class FilmStore:
         if not isinstance(record, dict):
             return None
         computer = str(record.get("computer") or "")
-        return {**record, "computer_name": (self.studio.computers().get(computer) or {}).get("name") or "",
-                "online": computer in self.studio.online(), "previews": self.previews(film),
+        known = self.studio.computers().get(computer) or {}
+        online = self.clock() - float(known.get("seen") or 0) <= ONLINE_S if known else False
+        return {**record, "computer_name": known.get("name") or "", "online": online, "previews": self.previews(film),
                 "inbox": self._entries(folder)}
 
     def computer_of(self, film: str) -> str:
@@ -513,6 +517,8 @@ class FilmStore:
             self._owned(film, computer)
             with _file_lock(self.root / "previews"):
                 shutil.rmtree(folder, ignore_errors=True)
+        if folder.exists():
+            raise StudioError(409, "Part of the film's copy is still in use; try again shortly")
         return True
 
     # --- previews --------------------------------------------------------------
@@ -524,6 +530,7 @@ class FilmStore:
         # outside previews/, which giving up a film's previews removes whole
         folder = self._film_dir(film) / "incoming"
         folder.mkdir(exist_ok=True)
+        self._sweep_parts(folder)
         return folder / f".{secrets.token_hex(8)}.part"
 
     def commit_preview(self, film: str, computer: str, rel: str, part: Path, mime: str = "") -> dict[str, Any]:
@@ -531,7 +538,10 @@ class FilmStore:
         previews make room for it, the film updated longest ago first."""
         film, rel = clean_id(film, "film"), clean_rel(rel)
         self._owned(film, computer)
-        size = part.stat().st_size
+        try:
+            size = part.stat().st_size
+        except FileNotFoundError:
+            raise StudioError(404, "No such film") from None
         if size > MAX_PREVIEW_BYTES:
             self.studio._unlink(part)
             raise StudioError(413, f"A preview is at most {MAX_PREVIEW_BYTES // (1024 * 1024)} MB")
@@ -595,9 +605,10 @@ class FilmStore:
         for _, folder, used in sorted(films, key=lambda item: item[0]):
             if total + need <= MAX_PREVIEWS_BYTES:
                 break
+            # files first: a stop between the two over-counts, never under
+            shutil.rmtree(folder / "previews", ignore_errors=True)
             with _file_lock(folder / "previews.json"):
                 self.studio._write_file(folder / "previews.json", {})
-            shutil.rmtree(folder / "previews", ignore_errors=True)
             total -= used
         return total + need <= MAX_PREVIEWS_BYTES
 
@@ -619,6 +630,7 @@ class FilmStore:
             raise StudioError(404, "No such film")
         folder = self._film_dir(film) / "uploads"
         folder.mkdir(exist_ok=True)
+        self._sweep_parts(folder)
         return folder / f".{secrets.token_hex(8)}.part"
 
     def add_upload(self, film: str, part: Path, name: Any, need: Any = "", by: str = "phone") -> dict[str, Any]:
@@ -673,6 +685,10 @@ class FilmStore:
     def withdraw(self, film: str, entry_id: str) -> bool:
         """The person took an entry back before the computer applied it."""
         film, entry_id = clean_id(film, "film"), clean_id(entry_id, "entry")
+        with _file_lock(self.root / film):
+            return self._withdraw_locked(film, entry_id)
+
+    def _withdraw_locked(self, film: str, entry_id: str) -> bool:
         if not (self.root / film / "film.json").exists():
             return False
         upload = None
@@ -723,6 +739,12 @@ class FilmStore:
         return sorted(found)
 
     def _add(self, film: str, act: dict[str, Any], by: str, seen: Any, upload: Path | None = None) -> dict[str, Any]:
+        # under the film's lock, so a forget can't remove the film between the
+        # check and the write (the entry would land in a folder nothing reads)
+        with _file_lock(self.root / film):
+            return self._add_locked(film, act, by, seen, upload)
+
+    def _add_locked(self, film: str, act: dict[str, Any], by: str, seen: Any, upload: Path | None) -> dict[str, Any]:
         if not (self.root / film / "film.json").exists():
             raise StudioError(404, "No such film")
         entry_id = StudioStore.new_id()
@@ -748,7 +770,7 @@ class FilmStore:
             if moved is not None:
                 self.studio._unlink(moved)
             raise
-        self.studio._write_file(self.root / "inbox.stamp", entry_id)
+        (self.root / "inbox.stamp").write_text(entry_id, encoding="utf-8")
         return entry
 
     def _trim(self, inbox: dict[str, Any]) -> None:
@@ -778,6 +800,16 @@ class FilmStore:
             raise StudioError(404, "No such film")
         if owner != computer:
             raise StudioError(409, "Another computer keeps this film")
+
+    def _sweep_parts(self, folder: Path) -> None:
+        """A file cut short (the host restarted mid-upload) goes after a day."""
+        now = self.clock()
+        for path in folder.glob(".*.part"):
+            try:
+                if now - path.stat().st_mtime > PART_STALE_S:
+                    path.unlink()
+            except OSError:
+                pass
 
     def _film_dir(self, film: str) -> Path:
         folder = self.root / film
