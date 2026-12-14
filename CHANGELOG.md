@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.275.2 (2026-12-14)
+
+### Fixes
+
+- In Conduit Studio, a computer back after a month away under a new id (a
+  reinstall) is still found by its name for the bots that worked with it,
+  now that computers unseen for a month leave the list.
+
 ## 0.275.1 (2026-12-14)
 
 ### Fixes
