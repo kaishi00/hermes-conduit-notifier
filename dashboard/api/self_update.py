@@ -825,8 +825,12 @@ def _hermes_update_steps(force: bool = False, *,
         # object has no attribute 'installs_packages'", a dashboard started on Hermes 0.22.3
         # updated to 0.22.4). A fresh process runs the Hermes on disk, whole; the dashboard
         # restart at the end of the update then loads it here too.
-        if _hermes_changed_on_disk(sys.modules.get("hermes_cli")):
-            return _pull_in_fresh_process(force)
+        # A profile's copy is a link to the main install (profile_copies.py), which Hermes'
+        # updater refuses as outside that profile's plugins/: the pull runs in the main
+        # install's home, which every profile's copy follows (notifier issue 1514).
+        home = _install_home()
+        if home is not None or _hermes_changed_on_disk(sys.modules.get("hermes_cli")):
+            return _pull_in_fresh_process(force, home)
         if not force:
             return dashboard_update_user_plugin(core.PLUGIN_NAME)
         if not _takes_force(dashboard_update_user_plugin):
@@ -948,12 +952,34 @@ def _scan_held(result: Dict[str, Any]) -> Dict[str, Any]:
     return held
 
 
-def _pull_in_fresh_process(force: bool = False) -> Dict[str, Any]:
-    """Hermes' plugin pull in a new process of the Hermes on disk, for this dashboard's home."""
-    env = dict(os.environ)
-    with contextlib.suppress(Exception):
+def _install_home() -> Optional[Path]:
+    """The Hermes home whose plugins/ holds this plugin's folder itself, when that isn't this
+    process's home (a profile's dashboard or plugin host running the profile's link to the
+    main install). None when the folder is this home's own, or no home holds it."""
+    try:
         from hermes_constants import get_hermes_home
-        env["HERMES_HOME"] = str(get_hermes_home())
+        here = os.path.realpath(get_hermes_home())
+        # By the folder that holds it: a profile links its copy by the plugin's manifest name,
+        # whatever the install's folder is called (profile_copies.sweep).
+        plugins = os.path.dirname(os.path.realpath(core._plugin_root()))
+        for home in _hermes_homes():
+            if os.path.join(os.path.realpath(home), "plugins") == plugins:
+                return None if os.path.realpath(home) == here else home
+    except Exception:  # noqa: BLE001 — not knowing pulls here, as before
+        logger.debug("Conduit plugin: couldn't tell which home holds the plugin", exc_info=True)
+    return None
+
+
+def _pull_in_fresh_process(force: bool = False, home: Optional[Path] = None) -> Dict[str, Any]:
+    """Hermes' plugin pull in a new process of the Hermes on disk, for this dashboard's home,
+    or for ``home``, the one holding the plugin's folder (_install_home)."""
+    env = dict(os.environ)
+    if home is not None:
+        env["HERMES_HOME"] = str(home)
+    else:
+        with contextlib.suppress(Exception):
+            from hermes_constants import get_hermes_home
+            env["HERMES_HOME"] = str(get_hermes_home())
     script = ("import inspect, json, sys\n"
               "from hermes_cli.plugins_cmd import dashboard_update_user_plugin as update\n"
               "if sys.argv[2] != '1':\n"
@@ -968,6 +994,8 @@ def _pull_in_fresh_process(force: bool = False) -> Dict[str, Any]:
               f"print({_FRESH_PULL_MARK!r} + json.dumps(result, default=str), flush=True)\n")
     restart = ("Hermes was updated on this host after the dashboard started. Restart the Hermes "
                "dashboard, then update the plugin again.")
+    if home is not None and not _hermes_changed_on_disk(sys.modules.get("hermes_cli")):
+        restart = f"Hermes' plugin update didn't run for {home}. The Hermes dashboard's log on the host says why."
     try:
         done = subprocess.run([sys.executable, "-c", script, core.PLUGIN_NAME, "1" if force else "0"], env=env,
                               cwd=_hermes_root(sys.modules.get("hermes_cli")) or None,
@@ -1218,6 +1246,11 @@ def start_self_update(profile: Optional[str], schedule: Callable[[float, Callabl
             "boot_id": capabilities.BOOT_ID, "pid": os.getpid(), "profile": profile or "", "started_at": time.time(),
         }
         job["pull_started_at"] = job["started_at"]
+        if restart_refusal is not None:
+            # A host that restarts nothing (a plugin host, Hermes Desktop): Conduit can't follow
+            # Hermes' own synchronous update there, so it shows a failed pull rather than
+            # running that one (notifier issues 1379, 1514).
+            job["pull_only"] = True
         try:
             _write_self_update(path, job)
             # A Restart now from an earlier update isn't this one's.

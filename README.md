@@ -6887,7 +6887,12 @@ while it runs:
   plugin host, Hermes Desktop's dashboard, or one without `sys.orig_argv`)
   still opens the job (0.243.4+): it pulls and points the profiles, skips
   both restarts and ends `done` when the pull brought nothing new, or `failed`
-  with `code: "restart_needed"` naming what to restart. 501 only when Hermes
+  with `code: "restart_needed"` naming what to restart. Its job says
+  `pull_only: true`, and Conduit shows a failed pull's words rather than
+  running Hermes' own update, which it can't follow there. A profile whose
+  `plugins/conduit_push` is the link to the main install pulls the main
+  install, in the main Hermes home, since Hermes refuses a link under the
+  profile's `plugins/`; every profile follows it. 501 only when Hermes
   lacks its own pull call (`dashboard_update_user_plugin`), or its gateway
   restart for a host that runs the whole update; Conduit then runs the steps
   above itself. 429 after three starts in ten minutes. On a host that sets
