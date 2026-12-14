@@ -3120,3 +3120,23 @@ def test_a_pick_replacing_a_plain_update_keeps_the_item_tie(live):
         item_chat_title=lambda item: "Deploy", now=now,
         looks=["", pulse.pulse_picks.dumps(pick)], subjects=["", f"item:{item_id}"])
     assert ids == [loose] and live.store.card(loose)["item_id"] == item_id
+
+
+def test_a_pick_alone_onto_a_card_with_only_the_subject_ties_it(live):
+    """#1542: a pick line about a remembered item that updates a card tied to
+    it by its subject alone ties the card to the item now, not on the next
+    tick."""
+    from types import SimpleNamespace
+    item_id = promise(live)
+    now = time.time()
+    loose = _acted_loose_card(live, item_id, now)
+    pick = {"line": "The deploy moved to Friday.", "shape": "plain", "facts": {}, "actions": [],
+            "incident": {"card": loose}}
+    ids = learning.add_noticed_cards(
+        live.store, turn=SimpleNamespace(session_id=SID, reply_id=7),
+        lines=[("promise", "The deploy moved to Friday.", item_id)],
+        chat_id=SID, chat_title="Pulse", shown={item_id: "promise"}, kinds=("promise",),
+        item_chat_title=lambda item: "Deploy", now=now,
+        looks=[pulse.pulse_picks.dumps(pick)], subjects=[f"item:{item_id}"])
+    card = live.store.card(loose)
+    assert ids == [loose] and card["item_id"] == item_id and card["news"] == "The deploy moved to Friday."
