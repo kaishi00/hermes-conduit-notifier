@@ -79,11 +79,14 @@ def ask(exchange, **message):
 
 
 def test_the_engines_asks_run_against_the_plugins_own_routes(home, exchange):
-    # its poll marks it a computer of its own, by the name it gives
+    link = engine_mod.core.link_status
+    link._link_app_noted.clear()
+    # its poll marks it a computer of its own, by the name it gives (and never the app as seen)
     got = ask(exchange, t="http", method="GET", path=f"{BASE}/studio/next?computer={HOST}&name=Hermes%20host&platform=linux&wait=0",
               timeout=40000)
     assert got == {"ok": True, "value": {"ok": True, "requests": [], "films": []}}
     assert store_mod.StudioStore(home).online()[HOST]["name"] == "Hermes host"
+    assert link._link_app_noted == {}
     # a film's record, kept under it, and the phone's list says so
     put = ask(exchange, t="http", method="PUT", path=f"{BASE}/studio/films/{FILM}?computer={HOST}",
               body={"title": "Duel", "view": {"id": FILM}}, timeout=60000)
@@ -121,6 +124,38 @@ def test_files_go_through_the_exchange_folder_only(home, exchange, tmp_path):
     gone = exchange / "89abcdef"
     assert ask(exchange, t="get", path=f"{BASE}/studio/films/{FILM}/preview?f=nope.jpg", file=str(gone))["ok"] is False
     assert not gone.exists()
+
+
+def test_desktop_loads_a_held_films_media_and_nothing_else(home, exchange, tmp_path):
+    root = engine_mod.studio_root()
+    data = root / "films" / "Duel" / ".conduit-studio"
+    (data / "cuts").mkdir(parents=True)
+    (data / "cuts" / "working-3f.mp4").write_bytes(b"cut!")
+    (data / "state.json").write_text('{"agents": {"a": {"token": "k"}}}')
+    (data / "cuts" / "notes.txt").write_text("x")
+    (root / "registry.json").write_text(json.dumps([{"id": FILM, "title": "Duel", "folder": str(root / "films" / "Duel"), "opened": 1}]))
+    target = exchange / "0a0b0c0d"
+    got = ask(exchange, t="get", path=f"{BASE}/studio/films/{FILM}/file?f=cuts/working-3f.mp4", file=str(target))
+    assert got["ok"] is True and got["type"] == "video/mp4", got
+    assert target.read_bytes() == b"cut!"
+    path, kind = engine_mod.film_file(root, FILM, "cuts/working-3f.mp4")
+    assert kind == "video/mp4"
+    # every kind of clip the Shelf takes, AVI too
+    (data / "shelf").mkdir()
+    (data / "shelf" / "0f1e2d.avi").write_bytes(b"avi")
+    assert engine_mod.film_file(root, FILM, "shelf/0f1e2d.avi")[1] == "video/x-msvideo"
+    # its record, a type that isn't media, a way out, a film not held here: none of them
+    for f in ("state.json", "cuts/notes.txt", "cuts/../state.json", "../../registry.json", "cuts/", "renders/none.mp4"):
+        assert engine_mod.film_file(root, FILM, f) is None, f
+    assert engine_mod.film_file(root, "f6e5d4c3b2", "cuts/working-3f.mp4") is None
+    # a film whose folder isn't one of the engine's own is never read
+    elsewhere = tmp_path / "elsewhere" / ".conduit-studio" / "cuts"
+    elsewhere.mkdir(parents=True)
+    (elsewhere / "a.mp4").write_bytes(b"x")
+    (root / "registry.json").write_text(json.dumps([{"id": FILM, "folder": str(tmp_path / "elsewhere")}]))
+    assert engine_mod.film_file(root, FILM, "cuts/a.mp4") is None
+    gone = exchange / "1a1b1c1d"
+    assert ask(exchange, t="get", path=f"{BASE}/studio/films/{FILM}/file?f=cuts/a.mp4", file=str(gone))["status"] == 404
 
 
 def test_a_call_to_hermes_goes_through_the_broker_on_the_bots_profile(home, exchange, monkeypatch):
@@ -190,6 +225,28 @@ def test_the_supervisor_starts_the_engine_while_its_wanted_and_stops_it_after(ho
     os.utime(queue.root / "engine-wanted", (0, 0))
     sup.check()
     assert sup.engine is not None and sup.engine.running()
+    # a list that can't be read keeps it for UNREADABLE_ROUNDS rounds, and a readable one starts the count again
+    (root / "registry.json").write_text("{}")
+    for _ in range(engine_mod.UNREADABLE_ROUNDS):
+        sup.check()
+        assert sup.engine is not None
+    (root / "registry.json").write_text(json.dumps([{"id": FILM}]))
+    sup.check()
+    (root / "registry.json").write_text("{}")
+    for _ in range(engine_mod.UNREADABLE_ROUNDS):
+        sup.check()
+        assert sup.engine is not None
+    process = sup.engine.process
+    sup.check()
+    assert sup.engine is None and process.poll() is not None
+    # and it never starts on one
+    sup.check()
+    assert sup.engine is None
+    # a film again: it starts
+    (root / "registry.json").write_text(json.dumps([{"id": FILM}]))
+    sup._next_start = 0.0
+    sup.check()
+    assert sup.engine is not None
     # no film, no ask: it stops
     (root / "registry.json").write_text("[]")
     process = sup.engine.process
@@ -315,20 +372,26 @@ def test_a_film_list_that_cant_be_read_keeps_a_running_engine_for_a_while_only(h
     assert engine_mod.wanted(root, queue) is queue.engine_wanted()
     for bad in ('[{"id": "a1b2', '{}', 'null'):
         (root / "registry.json").write_text(bad)
-        assert engine_mod._films_held(root) == -1 and engine_mod.wanted(root, queue) is True
+        assert engine_mod._films_held(root) == -1 and engine_mod.wanted(root, queue, unknown_held=True) is True
         # with no engine running (or unreadable too long) it starts nothing and stops a running one
-        assert engine_mod.wanted(root, queue, unknown_held=False) is queue.engine_wanted()
+        assert engine_mod.wanted(root, queue) is queue.engine_wanted()
     (root / "registry.json").write_text("[]")
     assert engine_mod._films_held(root) == 0
 
 
-def test_an_ask_is_let_go_when_the_engine_stops_waiting():
+def test_an_ask_is_let_go_when_the_engine_stops_waiting(monkeypatch):
     async def hangs():
         await asyncio.sleep(5)
         return 200, {}, b"{}"
     status, _, out = engine_mod._run({"timeout": 50}, hangs())
     assert status == 504 and b"didn't answer" in out
     assert engine_mod._run({"timeout": "soon"}, _quick())[0] == 200
+    # with no timeout of its own, a file it fetches waits as long as the engine does
+    waited = []
+    monkeypatch.setattr(engine_mod.asyncio, "wait_for", lambda request, limit: (waited.append(limit), request)[1])
+    engine_mod._run({"t": "get"}, _quick())
+    engine_mod._run({"t": "http"}, _quick())
+    assert waited == [engine_mod.FILE_ASK_S, engine_mod.ASK_S]
 
 
 async def _quick():

@@ -1347,6 +1347,7 @@ routes:
   - GET /studio/films/{film}
   - PUT /studio/films/{film}
   - POST /studio/films/{film}/act
+  - GET /studio/films/{film}/file
   - GET /studio/films/{film}/inbox
   - DELETE /studio/films/{film}/inbox/{entry}
   - POST /studio/films/{film}/inbox/{entry}
