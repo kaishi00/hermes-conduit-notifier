@@ -1085,16 +1085,23 @@ def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_i
         _later(0.25, lambda: _defer_continuable_cron_ready(session_id, ready, task_id, deadline))
         return
     routed = dict(ready)
+    destination_allowed = True
     if state is True:
         origin = push_place.origin_session(session_id, task_id=task_id)
         if origin:
             routed["session_id"] = origin
             routed["session_title"] = _session_title(origin)
             routed["room"] = None
+            # Apply preferences to the destination chat too: the worker session is
+            # only the lifecycle source, not where the user sees the notification.
+            destination_allowed = not (_desktop_watched(origin, None)
+                                       or _conduit_watched(origin, None)
+                                       or _chat_muted(origin))
     with _in_session_home(session_id):
         if calls.turn_ended(session_id, "done", profile=_current_profile(), fallback=routed):
             return
-        enqueue(routed)
+        if destination_allowed:
+            enqueue(routed)
 
 
 def _unload() -> None:
