@@ -841,7 +841,7 @@ def rated_not_useful(pulse_store: store.PulseStore) -> dict[int, float]:
 
 # How long a remembered thing whose card was swiped away ("Not now") with no
 # time stays out of the report, unless it comes up in a chat again. With a
-# time (later today, tomorrow, next week) it rests until then.
+# time (half an hour, later today, tomorrow, next week) it rests until then.
 DISMISS_REST_S = 7 * 86400.0
 
 
