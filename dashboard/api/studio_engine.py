@@ -67,6 +67,12 @@ RESTART_MAX_S = 300.0
 # The engine's first line must come within this.
 HELLO_S = 30.0
 ASKS_AT_ONCE = 16
+# rounds a film list that can't be read keeps a running engine before it counts as none (a minute at CHECK_S)
+UNREADABLE_ROUNDS = 4
+# what an ask may take when the engine names no timeout of its own: a file it fetches
+# waits as long as the engine waits for one (FILE_MS), any other ask a minute
+ASK_S = 60.0
+FILE_ASK_S = 600.0
 CHUNK_BYTES = 1024 * 1024
 
 
@@ -124,14 +130,14 @@ def find_tools() -> Dict[str, Any]:
 
 
 def _films_held(root: Path) -> int:
-    """How many films the engine holds; -1 when its list can't be read just now (the engine rewriting it)."""
+    """How many films the engine holds; -1 when its list is corrupt or unreadable (not a list, say)."""
     try:
         listed = json.loads((root / "registry.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
         return 0
     except (OSError, ValueError):
         return -1
-    return len(listed) if isinstance(listed, list) else 0
+    return len(listed) if isinstance(listed, list) else -1
 
 
 # What a desktop may load of a film held here: the folders of its .conduit-studio
@@ -169,10 +175,12 @@ def film_file(root: Path, film: str, f: str) -> Optional[Tuple[Path, str]]:
     return path, kind
 
 
-def wanted(root: Path, queue: Any) -> bool:
+def wanted(root: Path, queue: Any, unknown_held: bool = False) -> bool:
     """Whether the engine should run: it holds a film, or a bot just asked to start one here. A list that can't
-    be read this round never stops it."""
-    return _films_held(root) != 0 or queue.engine_wanted()
+    be read counts as held while ``unknown_held`` (the supervisor's engine is running and the list hasn't been
+    unreadable for long), so a bad read never stops a running engine, and never starts one."""
+    held = _films_held(root)
+    return held > 0 or (held < 0 and unknown_held) or queue.engine_wanted()
 
 
 # --- The bridge: each of the engine's asks, run in this process -------------
@@ -287,6 +295,22 @@ def _broker_home(profile: Any) -> Path:
     return root if name == "default" else root / "profiles" / name
 
 
+def _run(ask: Dict[str, Any], request: Any) -> Tuple[int, Dict[str, str], bytes]:
+    """Runs one ask's request no longer than the engine waits for it (its ``timeout``, in ms): past that the
+    engine has given up on it, so its thread is let go rather than held by a route that never answers."""
+    fallback = FILE_ASK_S if ask.get("t") == "get" else ASK_S
+    try:
+        limit = float(ask.get("timeout")) / 1000.0
+    except (TypeError, ValueError):
+        limit = fallback
+    if not 0 < limit <= 24 * 3600:
+        limit = fallback
+    try:
+        return asyncio.run(asyncio.wait_for(request, limit))
+    except asyncio.TimeoutError:
+        return 504, {}, json.dumps({"detail": f"Conduit's plugin didn't answer within {round(limit)} s"}).encode()
+
+
 def answer(ask: Dict[str, Any], exchange: Path) -> Dict[str, Any]:
     """The plugin's answer to one of the engine's asks (without its id)."""
     kind = ask.get("t")
@@ -295,8 +319,8 @@ def answer(ask: Dict[str, Any], exchange: Path) -> Dict[str, Any]:
             method = str(ask.get("method") or "GET").upper()
             has_body = "body" in ask
             raw = json.dumps(ask.get("body")).encode() if has_body else b""
-            status, _, out = asyncio.run(_asgi(method, str(ask.get("path") or ""), (lambda: [raw]) if has_body else None,
-                                               "application/json"))
+            status, _, out = _run(ask, _asgi(method, str(ask.get("path") or ""), (lambda: [raw]) if has_body else None,
+                                             "application/json"))
             if status >= 400:
                 return {"ok": False, "status": status, "error": _detail(status, out)}
             try:
@@ -311,8 +335,8 @@ def answer(ask: Dict[str, Any], exchange: Path) -> Dict[str, Any]:
             path = str(ask.get("path") or "")
             if kind == "send":
                 method = "PUT" if re.search(r"/studio/films/[^/]+/preview", path) else "POST"
-                status, _, out = asyncio.run(_asgi(method, path, _file_chunks(str(file)), "application/octet-stream",
-                                                   size=file.stat().st_size))
+                status, _, out = _run(ask, _asgi(method, path, _file_chunks(str(file)), "application/octet-stream",
+                                                 size=file.stat().st_size))
                 if status >= 400:
                     return {"ok": False, "status": status, "error": _detail(status, out)}
                 try:
@@ -320,7 +344,7 @@ def answer(ask: Dict[str, Any], exchange: Path) -> Dict[str, Any]:
                 except ValueError:
                     return {"ok": True, "value": None}
             with open(file, "wb") as handle:
-                status, headers, out = asyncio.run(_asgi("GET", path, None, "application/json", sink=handle))
+                status, headers, out = _run(ask, _asgi("GET", path, None, "application/json", sink=handle))
             if status >= 400:
                 file.unlink(missing_ok=True)
                 return {"ok": False, "status": status, "error": _detail(status, out)}
@@ -423,6 +447,7 @@ class Supervisor:
         self._held: Any = None
         self._backoff = RESTART_S
         self._next_start = 0.0
+        self._unreadable = 0
         self._tools: Optional[Dict[str, Any]] = None
         self._tools_at = 0.0
 
@@ -475,7 +500,8 @@ class Supervisor:
         root = studio_root()
         queue = _queue()
         engine = self.engine
-        want = wanted(root, queue)
+        self._unreadable = self._unreadable + 1 if _films_held(root) < 0 else 0
+        want = wanted(root, queue, unknown_held=engine is not None and self._unreadable <= UNREADABLE_ROUNDS)
         tools = self.tools()
         self.why = tools.get("why", "")
         queue.note_engine("why" not in tools, self.why)

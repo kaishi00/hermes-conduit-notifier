@@ -79,11 +79,14 @@ def ask(exchange, **message):
 
 
 def test_the_engines_asks_run_against_the_plugins_own_routes(home, exchange):
-    # its poll marks it a computer of its own, by the name it gives
+    link = engine_mod.core.link_status
+    link._link_app_noted.clear()
+    # its poll marks it a computer of its own, by the name it gives (and never the app as seen)
     got = ask(exchange, t="http", method="GET", path=f"{BASE}/studio/next?computer={HOST}&name=Hermes%20host&platform=linux&wait=0",
               timeout=40000)
     assert got == {"ok": True, "value": {"ok": True, "requests": [], "films": []}}
     assert store_mod.StudioStore(home).online()[HOST]["name"] == "Hermes host"
+    assert link._link_app_noted == {}
     # a film's record, kept under it, and the phone's list says so
     put = ask(exchange, t="http", method="PUT", path=f"{BASE}/studio/films/{FILM}?computer={HOST}",
               body={"title": "Duel", "view": {"id": FILM}}, timeout=60000)
@@ -218,6 +221,28 @@ def test_the_supervisor_starts_the_engine_while_its_wanted_and_stops_it_after(ho
     os.utime(queue.root / "engine-wanted", (0, 0))
     sup.check()
     assert sup.engine is not None and sup.engine.running()
+    # a list that can't be read keeps it for UNREADABLE_ROUNDS rounds, and a readable one starts the count again
+    (root / "registry.json").write_text("{}")
+    for _ in range(engine_mod.UNREADABLE_ROUNDS):
+        sup.check()
+        assert sup.engine is not None
+    (root / "registry.json").write_text(json.dumps([{"id": FILM}]))
+    sup.check()
+    (root / "registry.json").write_text("{}")
+    for _ in range(engine_mod.UNREADABLE_ROUNDS):
+        sup.check()
+        assert sup.engine is not None
+    process = sup.engine.process
+    sup.check()
+    assert sup.engine is None and process.poll() is not None
+    # and it never starts on one
+    sup.check()
+    assert sup.engine is None
+    # a film again: it starts
+    (root / "registry.json").write_text(json.dumps([{"id": FILM}]))
+    sup._next_start = 0.0
+    sup.check()
+    assert sup.engine is not None
     # no film, no ask: it stops
     (root / "registry.json").write_text("[]")
     process = sup.engine.process
@@ -336,12 +361,40 @@ def test_a_large_file_goes_to_the_route_a_chunk_at_a_time(monkeypatch):
     assert [s[2] for s in seen[1:]] == [2, 3, 4, 4]
 
 
-def test_a_film_list_caught_mid_write_never_stops_the_engine(home):
+def test_a_film_list_that_cant_be_read_keeps_a_running_engine_for_a_while_only(home):
     root = engine_mod.studio_root()
     root.mkdir(parents=True, exist_ok=True)
     queue = engine_mod._queue()
     assert engine_mod.wanted(root, queue) is queue.engine_wanted()
-    (root / "registry.json").write_text('[{"id": "a1b2')
-    assert engine_mod._films_held(root) == -1 and engine_mod.wanted(root, queue) is True
+    for bad in ('[{"id": "a1b2', '{}', 'null'):
+        (root / "registry.json").write_text(bad)
+        assert engine_mod._films_held(root) == -1 and engine_mod.wanted(root, queue, unknown_held=True) is True
+        # with no engine running (or unreadable too long) it starts nothing and stops a running one
+        assert engine_mod.wanted(root, queue) is queue.engine_wanted()
     (root / "registry.json").write_text("[]")
     assert engine_mod._films_held(root) == 0
+
+
+def test_an_ask_is_let_go_when_the_engine_stops_waiting(monkeypatch):
+    async def hangs():
+        await asyncio.sleep(5)
+        return 200, {}, b"{}"
+    status, _, out = engine_mod._run({"timeout": 50}, hangs())
+    assert status == 504 and b"didn't answer" in out
+    assert engine_mod._run({"timeout": "soon"}, _quick())[0] == 200
+    # with no timeout of its own, a file it fetches waits as long as the engine does
+    waited = []
+    monkeypatch.setattr(engine_mod.asyncio, "wait_for", lambda request, limit: (waited.append(limit), request)[1])
+    engine_mod._run({"t": "get"}, _quick())
+    engine_mod._run({"t": "http"}, _quick())
+    assert waited == [engine_mod.FILE_ASK_S, engine_mod.ASK_S]
+
+
+async def _quick():
+    return 200, {}, b"{}"
+
+
+def test_the_engines_asks_never_count_as_the_app_being_seen():
+    link = engine_mod.core.link_status
+    assert link._from_conduit({"user-agent": "Python"}) is True
+    assert link._from_conduit({"x-conduit-studio-engine": "1"}) is False
