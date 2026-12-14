@@ -135,10 +135,19 @@ def test_desktop_loads_a_held_films_media_and_nothing_else(home, exchange, tmp_p
     got = ask(exchange, t="get", path=f"{BASE}/studio/films/{FILM}/file?f=cuts/working-3f.mp4", file=str(target))
     assert got["ok"] is True and got["type"] == "video/mp4", got
     assert target.read_bytes() == b"cut!"
-    path, kind = engine_mod.film_file(root, FILM, "cuts/working-3f.mp4")
+    _, kind = engine_mod.film_file(root, FILM, "cuts/working-3f.mp4")
     assert kind == "video/mp4"
-    # its record, a type that isn't media, a way out, a film not held here: none of them
-    for f in ("state.json", "cuts/notes.txt", "cuts/../state.json", "../../registry.json", "cuts/", "renders/none.mp4"):
+    # the beats the engine writes, as JSON; JSON anywhere else is never served
+    (data / "beats").mkdir()
+    (data / "beats" / "song.json").write_text("{}")
+    (data / "cuts" / "plan.json").write_text("{}")
+    assert engine_mod.film_file(root, FILM, "beats/song.json")[1] == "application/json"
+    # a link is judged where it lands: one in cuts/ that leads to the record isn't served
+    (data / "cuts" / "evil.mp4").symlink_to(data / "state.json")
+    (data / "cuts" / "back").symlink_to(data)
+    # its record, a type that isn't media, a way out, a film not held here, a NUL: none of them
+    for f in ("state.json", "cuts/notes.txt", "cuts/../state.json", "../../registry.json", "cuts/", "renders/none.mp4",
+              "cuts/plan.json", "cuts/evil.mp4", "cuts/back/state.json", "cuts/\x00.mp4"):
         assert engine_mod.film_file(root, FILM, f) is None, f
     assert engine_mod.film_file(root, "f6e5d4c3b2", "cuts/working-3f.mp4") is None
     # a film whose folder isn't one of the engine's own is never read

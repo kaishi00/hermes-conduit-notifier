@@ -10207,6 +10207,92 @@ function body(req) {
 		req.on("error", fail);
 	});
 }
+// src/main/studio/move.ts
+var isWindowsPath = (p) => /^[A-Za-z]:[\\/]/.test(p) || p.startsWith("\\\\");
+/**
+* A film's record (state.json's text) fit for its new place: every path in the folder it left (`from`) names the
+* same file in `to`, with `to`'s separators; its Hermes bots are reached on `hermes` there.
+*/
+function movedState(text, from, to, hermes) {
+	const fold = isWindowsPath(from);
+	const fromN = from.replace(/\\/g, "/").replace(/\/+$/, "");
+	const toSep = isWindowsPath(to) ? "\\" : "/";
+	const toRoot = to.replace(/[\\/]+$/, "");
+	const moved = (s) => {
+		const n = s.replace(/\\/g, "/");
+		if (!(fold ? n.toLowerCase().startsWith(fromN.toLowerCase()) : n.startsWith(fromN))) return s;
+		const rest = n.slice(fromN.length);
+		if (rest && !rest.startsWith("/")) return s;
+		return toRoot + rest.split("/").join(toSep);
+	};
+	const walk = (v, key) => {
+		if (typeof v === "string") return moved(v);
+		if (Array.isArray(v)) return v.map((x) => walk(x, key));
+		if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x, k)]));
+		return v;
+	};
+	const s = walk(JSON.parse(text), "");
+	if (hermes) {
+		for (const a of Object.values(s.agents ?? {})) if (a && a.kind === "hermes") a.host = hermes;
+	}
+	return JSON.stringify(s, null, 1);
+}
+/** A free folder for a film in `home`, by its name ("Anime", "Anime 2", …). */
+function freeFolder(home, name) {
+	const clean = name.replace(/[^\p{L}\p{M}\p{N}_ .()-]+/gu, "-").replace(/^[. ]+|[. ]+$/g, "") || "Film";
+	for (let i = 1;; i++) {
+		const f = join(home, i === 1 ? clean : `${clean} ${i}`);
+		if (!existsSync(f)) return f;
+	}
+}
+/**
+* The moves the plugin finished for the engine: each one's folder put among the engine's films and its record made
+* to fit there; the engine opens it and says so (adopted.json), or why not (failed.json).
+*/
+function takeArrivals(moves, films, hermes, here = () => false) {
+	const out = [];
+	let names;
+	try {
+		names = readdirSync(moves);
+	} catch {
+		return out;
+	}
+	for (const move of names) {
+		const dir = join(moves, move);
+		if (!existsSync(join(dir, "ready.json")) || existsSync(join(dir, "adopted.json")) || existsSync(join(dir, "failed.json"))) continue;
+		try {
+			const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+			const { from } = JSON.parse(readFileSync(join(dir, "ready.json"), "utf8"));
+			if (here(manifest.film)) {
+				settleMove(moves, move, { why: "That film is already on your Hermes host." });
+				continue;
+			}
+			mkdirSync(films, { recursive: true });
+			const target = freeFolder(films, manifest.folder || "Film");
+			renameSync(join(dir, "staging"), target);
+			const state = join(target, ".conduit-studio", "state.json");
+			if (existsSync(state)) writeFileSync(state, movedState(readFileSync(state, "utf8"), from, target, hermes));
+			out.push({
+				move,
+				film: manifest.film,
+				folder: target
+			});
+		} catch (e) {
+			settleMove(moves, move, { why: e.message });
+		}
+	}
+	return out;
+}
+/** How a move went, for the plugin to tell the computer that sent it. */
+function settleMove(moves, move, r) {
+	try {
+		writeFileSync(join(moves, move, "film" in r ? "adopted.json" : "failed.json"), JSON.stringify(r));
+		rmSync(join(moves, move, "staging"), {
+			recursive: true,
+			force: true
+		});
+	} catch {}
+}
 // src/host/engine.ts
 /**
 * Conduit Studio's engine on the person's own Hermes host (Conduit Studio on iPhone, stage 3): the films a bot makes
@@ -10251,6 +10337,7 @@ var HostEngine = class {
 	chats;
 	hooks;
 	timer = null;
+	movesTimer = null;
 	constructor(deps) {
 		this.deps = deps;
 		const { root, link } = deps;
@@ -10281,7 +10368,8 @@ var HostEngine = class {
 				p.on("change", () => this.mirror.changed(p.id));
 				return p;
 			},
-			opened: (p) => {
+			opened: (p, keep) => {
+				if (keep) this.mirror.unforget(p.id);
 				if (deps.tools) p.start();
 				this.mirror.changed(p.id);
 			}
@@ -10329,10 +10417,64 @@ var HostEngine = class {
 			for (const p of this.films.open.values()) p.repoke().catch(() => {});
 		}, 3e4);
 		this.timer.unref?.();
+		this.movesTimer = setInterval(() => void this.moves(), 3e3);
+		this.movesTimer.unref?.();
+	}
+	/**
+	* A film that arrived whole opens as one of the engine's films, its record already fit for here (move.ts); one the
+	* computer took has its copy for the phone dropped and its folder set aside, never deleted, so it has one home again.
+	*/
+	moves() {
+		const engineDir = join(this.deps.root, "engine");
+		const movesDir = join(engineDir, "moves");
+		const here = (film) => this.films.open.has(film) || this.films.list().some((e) => e.id === film);
+		for (const a of takeArrivals(movesDir, join(this.deps.root, "films"), HOST_KEY, here)) try {
+			const p = this.films.openFolder(a.folder);
+			settleMove(movesDir, a.move, { film: p.id });
+		} catch (e) {
+			settleMove(movesDir, a.move, { why: e.message });
+		}
+		const releases = join(engineDir, "releases");
+		let names = [];
+		try {
+			names = readdirSync(releases);
+		} catch {
+			return;
+		}
+		const filmsDir = join(this.deps.root, "films");
+		for (const name of names.filter((n) => n.endsWith(".json"))) {
+			const id = basename(name, ".json");
+			const file = join(releases, name);
+			let pending;
+			try {
+				const r = JSON.parse(readFileSync(file, "utf8"));
+				if (typeof r.folder === "string" && dirname(resolve(r.folder)) === resolve(filmsDir)) pending = r.folder;
+			} catch {}
+			const entry = this.films.known(id);
+			const folders = pending ? [pending] : this.films.forget(id).map((r) => {
+				this.mirror.forget(id, join(r.folder, ".conduit-studio")).catch(() => {});
+				return r.folder;
+			});
+			let left;
+			for (const folder of folders) try {
+				const aside = join(engineDir, "released");
+				mkdirSync(aside, { recursive: true });
+				if (existsSync(folder)) renameSync(folder, join(aside, `${basename(folder)}-${Date.now()}`));
+			} catch (e) {
+				if (!pending) console.warn(`Conduit Studio engine: ${entry?.title ?? id} moved away, but its folder stayed for now:`, e.message);
+				left = folder;
+			}
+			if (left) writeFileSync(file, JSON.stringify({
+				film: id,
+				folder: left
+			}));
+			else rmSync(file, { force: true });
+		}
 	}
 	stop() {
 		if (this.timer) clearInterval(this.timer);
-		this.timer = null;
+		if (this.movesTimer) clearInterval(this.movesTimer);
+		this.timer = this.movesTimer = null;
 		this.mirror.stop();
 		this.relay.stop();
 		this.films.closeAll();

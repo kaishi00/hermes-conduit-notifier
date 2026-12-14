@@ -4837,7 +4837,7 @@ the computer. The tool is listed wherever the engine can run.
 | Method | Path | Body | Answer |
 | --- | --- | --- | --- |
 | GET | `/api/plugins/conduit_push/studio/engine` | | `{ok, can, why?, running, computer, films}`: whether the engine can run here (and why not), whether it runs, and how many films it holds |
-| GET | `/api/plugins/conduit_push/studio/films/{film}/file?f=` | | A file of a film the engine holds, by its path in the film's `.conduit-studio` (`cuts/working-3f.mp4`): its renders, Cuts, frames and Shelf files at full quality, with ranges, for Conduit for desktop's Studio window. Pictures, clips and sounds only, never its record; 404 for anything else |
+| GET | `/api/plugins/conduit_push/studio/films/{film}/file?f=` | | A file of a film the engine holds, by its path in the film's `.conduit-studio` (`cuts/working-3f.mp4`): its renders, Cuts, frames, Shelf files and beats at full quality, with ranges, for Conduit for desktop's Studio window. Pictures, clips and sounds (and the beats' JSON) only, judged where a link leads, never its record; 404 for anything else |
 
 ### Moving a Studio film
 

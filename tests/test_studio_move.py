@@ -107,6 +107,31 @@ def test_a_move_is_refused_where_the_engine_cant_run_or_its_list_is_wrong(client
     assert client.get(f"{BASE}/studio/moves/0123456789abcdef0123").status_code == 404
 
 
+def test_a_stopped_move_leaves_nothing_and_an_abandoned_one_is_cleared(client):
+    started = client.post(f"{BASE}/studio/moves", json=manifest()).json()
+    folder = client.root / "engine" / "moves" / started["move"]
+    assert folder.is_dir()
+    assert client.delete(f"{BASE}/studio/moves/{started['move']}").json() == {"ok": True}
+    assert not folder.exists()
+    # one nobody finished in a day goes when the next move starts
+    old = client.post(f"{BASE}/studio/moves", json=manifest()).json()["move"]
+    old_folder = client.root / "engine" / "moves" / old
+    os.utime(old_folder, (1, 1))
+    client.post(f"{BASE}/studio/moves", json=manifest())
+    assert not old_folder.exists()
+    # a list cut short is no move
+    broken = client.post(f"{BASE}/studio/moves", json=manifest()).json()["move"]
+    (client.root / "engine" / "moves" / broken / "manifest.json").write_text('{"film": "a1b2')
+    assert client.post(f"{BASE}/studio/moves/{broken}/done", json={"from": "C:\\x"}).status_code == 404
+    assert client.post(f"{BASE}/studio/moves/{broken}/file", params={"path": ".conduit-studio/state.json"}, content=STATE).status_code == 404
+    # while one move looks for files, a second waits its turn
+    assert move_mod._starting.acquire(blocking=False)
+    try:
+        assert client.post(f"{BASE}/studio/moves", json=manifest()).status_code == 409
+    finally:
+        move_mod._starting.release()
+
+
 def test_a_film_the_engine_holds_goes_back_to_a_computer(client):
     folder = client.root / "films" / "Duel"
     (folder / ".conduit-studio" / "cuts").mkdir(parents=True)

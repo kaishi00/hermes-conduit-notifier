@@ -29,6 +29,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
@@ -53,6 +54,10 @@ SCAN_S = 90.0
 SKIP_DIRS = {"node_modules", ".git", ".venv", "venv", "__pycache__", ".cache", "backups", "proc", "sys"}
 # room the host keeps free after a move
 KEEP_FREE = 2 * 1024 ** 3
+# a move nobody finished or read in a day (stopped without a DELETE, a computer that went away) is cleared
+MOVE_KEEP_S = 24 * 3600
+# one move looks for files at a time: a second waits for it rather than walking the disk alongside
+_starting = threading.Lock()
 
 
 def _moves() -> Path:
@@ -184,11 +189,36 @@ def _place(source: Path, target: Path) -> None:
         shutil.copyfile(source, target)
 
 
+def sweep_moves(now: Optional[float] = None) -> None:
+    """Moves left over a day: a staging copy nobody will finish never holds the host's disk."""
+    now = time.time() if now is None else now
+    try:
+        folders = list(_moves().iterdir())
+    except OSError:
+        return
+    for folder in folders:
+        try:
+            if folder.is_dir() and now - folder.stat().st_mtime > MOVE_KEEP_S:
+                shutil.rmtree(folder, ignore_errors=True)
+        except OSError:
+            continue
+
+
 def start_move(body: Any) -> Dict[str, Any]:
     tools = studio_engine.supervisor.tools()
     if "why" in tools:
         raise _bad(409, tools["why"])
     manifest = _manifest(body)
+    if not _starting.acquire(blocking=False):
+        raise _bad(409, "Another move is getting ready on this host; try again in a minute")
+    try:
+        return _start(manifest)
+    finally:
+        _starting.release()
+
+
+def _start(manifest: Dict[str, Any]) -> Dict[str, Any]:
+    sweep_moves()
     move = hashlib.sha256(os.urandom(16)).hexdigest()[:20]
     folder = _moves() / move
     staging = folder / "staging"
@@ -223,12 +253,23 @@ def _move_folder(move: str) -> Path:
     return folder
 
 
+def _manifest_of(folder: Path) -> Dict[str, Any]:
+    """The move's list, as start_move wrote it; one cut short (a full disk) is no move."""
+    try:
+        manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise _bad(404, "No such move")
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), list):
+        raise _bad(404, "No such move")
+    return manifest
+
+
 def _listed(folder: Path, path: str) -> Dict[str, Any]:
     try:
         rel = clean_rel(path)
     except ValueError:
         raise _bad(400, "That path isn't in the move")
-    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    manifest = _manifest_of(folder)
     item = next((f for f in manifest["files"] if f["path"] == rel), None)
     if item is None:
         raise _bad(400, "That path isn't in the move")
@@ -237,7 +278,7 @@ def _listed(folder: Path, path: str) -> Dict[str, Any]:
 
 def finish_move(move: str, body: Any) -> Dict[str, Any]:
     folder = _move_folder(move)
-    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    manifest = _manifest_of(folder)
     staging = folder / "staging"
     missing = [f["path"] for f in manifest["files"] if not (staging / f["path"]).is_file()]
     if missing:
@@ -323,19 +364,21 @@ async def _run(fn: Any) -> Dict[str, Any]:
     except HTTPException:
         raise
     except OSError as exc:
-        raise _bad(500, f"Studio couldn't write the move here: {exc.strerror or exc}")
+        raise _bad(500, f"Studio couldn't do that here: {exc.strerror or exc}")
 
 
-def _guard(request: Request) -> None:
+async def _guard(request: Request) -> None:
     studio._owner_only(request)
     studio._films_here()
+    # a move reads and writes a whole folder: Studio's own limit, as its other routes have
+    await core._scoped_acquire(studio._studio_limiter, None)
 
 
 @router.post("/studio/moves")
 async def post_studio_move(request: Request, response: Response) -> Dict[str, Any]:
     """A film's folder coming to this host: ``{film, title, folder, files:
     [{path, size, sha256}]}``. Answers what to send and the room there is."""
-    _guard(request)
+    await _guard(request)
     _no_cache(response)
     body = await core._read_json_body(request, MAX_MANIFEST_BYTES)
     return {"ok": True, **(await _run(lambda: start_move(body)))}
@@ -344,18 +387,21 @@ async def post_studio_move(request: Request, response: Response) -> Dict[str, An
 @router.post("/studio/moves/{move}/file")
 async def post_studio_move_file(request: Request, response: Response, move: str, path: str) -> Dict[str, Any]:
     """One of the move's files, checked against its size and SHA-256."""
-    _guard(request)
+    await _guard(request)
     _no_cache(response)
     folder = await asyncio.to_thread(_move_folder, move)
     item = await asyncio.to_thread(_listed, folder, path)
     part = folder / f".{os.urandom(6).hex()}.part"
     try:
         written = await studio._stream_into(request, part, item["size"])
-        if written != item["size"] or await asyncio.to_thread(_sha256, part, time.monotonic() + 600) != item["sha256"]:
+        # an 8 GB file hashes in its own time; only a different one is refused
+        if written != item["size"] or await asyncio.to_thread(_sha256, part, time.monotonic() + 3600) != item["sha256"]:
             raise _bad(400, "That file didn't arrive whole")
         target = folder / "staging" / item["path"]
-        target.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(part, target)
+        await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
+        await asyncio.to_thread(os.replace, part, target)
+    except OSError as exc:
+        raise _bad(500, f"Studio couldn't keep that file here: {exc.strerror or exc}")
     finally:
         studio._unlink_quietly(part)
     return {"ok": True}
@@ -364,7 +410,7 @@ async def post_studio_move_file(request: Request, response: Response, move: str,
 @router.post("/studio/moves/{move}/done")
 async def post_studio_move_done(request: Request, response: Response, move: str) -> Dict[str, Any]:
     """Every file is here: the engine takes the film (``{from}``: where its folder was)."""
-    _guard(request)
+    await _guard(request)
     _no_cache(response)
     body = await core._read_json_body(request, 16 * 1024)
     return await _run(lambda: finish_move(move, body))
@@ -373,7 +419,7 @@ async def post_studio_move_done(request: Request, response: Response, move: str)
 @router.get("/studio/moves/{move}")
 async def get_studio_move(request: Request, response: Response, move: str) -> Dict[str, Any]:
     """Where the move stands: sending, ready, adopted (``{film}``) or failed (``{why}``)."""
-    _guard(request)
+    await _guard(request)
     _no_cache(response)
     return {"ok": True, **(await _run(lambda: move_state(move)))}
 
@@ -381,7 +427,7 @@ async def get_studio_move(request: Request, response: Response, move: str) -> Di
 @router.delete("/studio/moves/{move}")
 async def delete_studio_move(request: Request, response: Response, move: str) -> Dict[str, Any]:
     """The person stopped a move before the engine took it."""
-    _guard(request)
+    await _guard(request)
     _no_cache(response)
 
     def drop() -> Dict[str, Any]:
@@ -397,7 +443,7 @@ async def delete_studio_move(request: Request, response: Response, move: str) ->
 @router.get("/studio/moves/out/{film}")
 async def get_studio_move_out(request: Request, response: Response, film: str) -> Dict[str, Any]:
     """A film the engine holds, for a move to the computer: its folder's files and their sizes."""
-    _guard(request)
+    await _guard(request)
     _no_cache(response)
     return {"ok": True, **(await _run(lambda: film_files(film)))}
 
@@ -405,14 +451,17 @@ async def get_studio_move_out(request: Request, response: Response, film: str) -
 @router.get("/studio/moves/out/{film}/file")
 async def get_studio_move_out_file(request: Request, film: str, path: str) -> Any:
     """One file of a film the engine holds, for a move to the computer."""
-    _guard(request)
-    found = await asyncio.to_thread(film_file_path, film, path)
+    await _guard(request)
+    try:
+        found = await asyncio.to_thread(film_file_path, film, path)
+    except OSError:
+        raise _bad(404, "No such file")
     return FileResponse(found, media_type="application/octet-stream", headers=studio.NO_CACHE)
 
 
 @router.post("/studio/moves/out/{film}/release")
 async def post_studio_move_release(request: Request, response: Response, film: str) -> Dict[str, Any]:
     """The computer has the film now: the engine lets it go."""
-    _guard(request)
+    await _guard(request)
     _no_cache(response)
     return await _run(lambda: release(film))

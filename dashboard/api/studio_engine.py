@@ -27,7 +27,7 @@ The supervisor notes each round in the queue's ``engine.json`` (whether it
 can run here, and why not), which the tool reads to send a bot's new film
 here. ``GET /studio/engine`` says whether it can run here and whether it runs.
 ``GET /studio/films/{film}/file`` serves Conduit for desktop a film the engine
-holds here: its renders, Cuts, frames and Shelf files at full quality.
+holds here: its renders, Cuts, frames, Shelf files and beats at full quality.
 """
 
 from __future__ import annotations
@@ -154,14 +154,22 @@ def film_file(root: Path, film: str, f: str) -> Optional[Tuple[Path, str]]:
     entry = next((e for e in listed if isinstance(e, dict) and e.get("id") == film
                   and isinstance(e.get("folder"), str)), None) if isinstance(listed, list) else None
     parts = f.replace("\\", "/").split("/")
-    if entry is None or len(parts) < 2 or parts[0] not in FILE_DIRS or any(p in ("", ".", "..") for p in parts):
+    if entry is None or len(parts) < 2 or "\0" in f or any(p in ("", ".", "..") for p in parts):
         return None
-    kind = FILE_TYPES.get(os.path.splitext(parts[-1])[1].lower())
-    films = (root / "films").resolve()
-    data = (Path(entry["folder"]) / ".conduit-studio").resolve()
-    path = (data / "/".join(parts)).resolve()
-    # the film's folder is one of the engine's own, and a link inside it can't lead out
-    if kind is None or films not in data.parents or data not in path.parents or not path.is_file():
+    try:
+        films = (root / "films").resolve()
+        data = (Path(entry["folder"]) / ".conduit-studio").resolve()
+        path = (data / "/".join(parts)).resolve()
+    except (OSError, ValueError):
+        return None
+    # the film's folder is one of the engine's own, and what a name leads to (a link inside it too) is judged where it
+    # lands: in one of those folders, of a media type (JSON only for the beats the engine writes), never the record
+    if films not in data.parents or data not in path.parents or not path.is_file():
+        return None
+    landed = path.relative_to(data).parts
+    suffix = path.suffix.lower()
+    kind = FILE_TYPES.get(suffix)
+    if len(landed) < 2 or landed[0] not in FILE_DIRS or kind is None or (suffix == ".json" and landed[0] != "beats"):
         return None
     return path, kind
 
