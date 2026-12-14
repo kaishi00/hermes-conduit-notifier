@@ -32,7 +32,7 @@ from typing import Any, Callable
 from hermes_constants import get_hermes_home
 
 from . import session_titles, workspace_files
-from .studio_store import MAX_BLOB_BYTES, StudioError, StudioStore
+from .studio_store import HOST_COMPUTER, HOST_NAME, MAX_BLOB_BYTES, FilmStore, StudioError, StudioStore
 
 logger = logging.getLogger("hermes.plugins.conduit_push")
 
@@ -115,7 +115,8 @@ SCHEMA: dict[str, Any] = {
         "user asks you to make or change a video, film, clip sequence or animation with them in Studio, or when "
         "told Studio changes are waiting. join first: it returns the brief (the production, how the user sees "
         "your work, the rules); start=true with title starts a production when the user asks for one and none "
-        "is open. notes gives their open changes for you, oldest first, with pictures of the frames they mean "
+        "is open (where Studio's engine runs on this Hermes host, the new film lives here and gets its cuts with "
+        "the user's computer off; name a computer to start it there instead). notes gives their open changes for you, oldest first, with pictures of the frames they mean "
         "and what they pinned (never undo a pinned thing) or marked (marked_px: the point, circle, drawing or region "
         "they drew, also drawn in gold on the picture; on a shelf asset, marks: several numbered marks, each with its "
         "frame, drawn and numbered on a picture per frame, which their words may name by number; join: the cut from one scene into the next; whole_film: "
@@ -366,7 +367,8 @@ SCHEMA: dict[str, Any] = {
                                    "required": ["start", "end", "text"]}},
             "computer": {"type": "string",
                          "description": "Which computer, by name, when more than one has Studio on (by the id "
-                                        "from candidates when two share a name)."},
+                                        "from candidates when two share a name). \"Hermes host\" is Studio's "
+                                        "engine on this host, where films started here live."},
         },
         "required": ["action"],
     },
@@ -416,9 +418,10 @@ def _store() -> StudioStore:
 
 
 def available() -> bool:
-    """Listed once a computer had Studio on here in the last 30 days."""
+    """Listed once a computer had Studio on here in the last 30 days, or Studio's engine can run on this host."""
     try:
-        return _store().known()
+        store = _store()
+        return store.known() or store.engine_state().get("can") is True
     except Exception:  # noqa: BLE001
         return False
 
@@ -442,7 +445,7 @@ def _handle(args: dict[str, Any], session_id: Any, profile: str, store: StudioSt
     problem = _check_args(action, args)
     if problem:
         return _answer(ok=False, error="bad_args", note=problem)
-    picked = _pick_computer(store, profile, args.get("computer"))
+    picked = _host_pick(store, profile, action, args) or _pick_computer(store, profile, args.get("computer"))
     if isinstance(picked, str):
         return picked
     computer, info = picked
@@ -505,6 +508,38 @@ def _wait_for(store: StudioStore, request: dict[str, Any], computer: str, info: 
                    result.get("images"))
 
 
+def _host_pick(store: StudioStore, profile: str, action: str, args: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    """A call for Studio's engine on this host (dashboard/api/studio_engine.py), where a film a bot makes lives
+    (Eric, 2026-12-14: a film lives where its footage is made): one naming it, one for a film it keeps, a bot's new
+    film when no computer is named, and the bot that last worked there. The engine is woken for it, and takes the
+    call once it runs; None when the engine can't run here, or the call is another computer's."""
+    if not store.engine_state().get("can"):
+        return None
+    wanted = args.get("computer")
+    named = wanted.strip() if isinstance(wanted, str) else ""
+    if named and named != HOST_COMPUTER and named.casefold() != HOST_NAME.casefold():
+        return None
+    production = args.get("production")
+    here = bool(named) \
+        or (isinstance(production, str) and production.strip() and _kept_here(store, production)) \
+        or (action == "join" and args.get("start") is True and not production) \
+        or (not production and store.member(profile)["computer"] == HOST_COMPUTER)
+    if not here:
+        return None
+    store.want_engine()
+    return HOST_COMPUTER, store.online().get(HOST_COMPUTER) or {"name": HOST_NAME, "platform": "linux"}
+
+
+def _kept_here(store: StudioStore, production: str) -> bool:
+    """Whether the film by that name is one the engine on this host keeps."""
+    want = " ".join(production.split()).casefold()
+    try:
+        films = FilmStore(store.root.parent).films()
+    except Exception:  # noqa: BLE001 — not found here, then
+        return False
+    return any(film.get("computer") == HOST_COMPUTER and str(film.get("title") or "").casefold() == want for film in films)
+
+
 def _pick_computer(store: StudioStore, profile: str, wanted: Any) -> tuple[str, dict[str, Any]] | str:
     online = store.online()
     if not online:
@@ -549,6 +584,11 @@ def _pick_computer(store: StudioStore, profile: str, wanted: Any) -> tuple[str, 
                             "closed there, or the computer asleep. Ask the user to open Conduit there, or name "
                             "another computer in computer (its productions are separate).")
     if len(online) > 1:
+        # the engine on this host keeps the films bots make there (_host_pick): the one computer besides it is the
+        # person's, where they work on their own
+        computers = [(key, value) for key, value in online.items() if key != HOST_COMPUTER]
+        if len(computers) == 1:
+            return computers[0]
         return _answer(ok=False, error="which_computer", online=[value["name"] for value in online.values()],
                        note="Studio is open on more than one of the user's computers: name one in computer, or "
                             "ask them which.")

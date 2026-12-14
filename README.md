@@ -4812,6 +4812,29 @@ folder) keeps no film: these routes answer 403 there.
 something waiting in their inbox, and returns at once when the phone adds
 one.
 
+### Studio's engine on the host
+
+A film a bot makes on this host can live here too: Studio's engine (Conduit
+for desktop's own, built for Node, in `studio_engine/`) runs on the host as
+one more computer, `hermes-host` ("Hermes host"), renders that film's cuts
+with the host's FFmpeg and applies what the person does on the phone at once,
+so they direct it with their computer off. It runs on a Linux or Mac host with
+Node 20 or newer and FFmpeg, never on a hosted Hermes, in the dashboard's
+process, and only while it holds a film or a bot just asked to start one. It
+talks to the plugin over its own stdin and stdout and opens no port. Its films
+are in the root home's `studio/films/`. A scene page or a render command (a
+film made on a computer) waits for a computer there, saying so.
+
+`conduit_studio` sends a call here when it names the host (`computer:
+"Hermes host"`), names a film the host keeps, starts a film (`join` with
+`start: true` and no `production` or `computer`), or comes from a bot that
+last worked here. With the host and one computer open, any other call goes to
+the computer. The tool is listed wherever the engine can run.
+
+| Method | Path | Body | Answer |
+| --- | --- | --- | --- |
+| GET | `/api/plugins/conduit_push/studio/engine` | | `{ok, can, why?, running, computer, films}`: whether the engine can run here (and why not), whether it runs, and how many films it holds |
+
 ## Calendar, Reminders, Focus and phone status from Conduit (plugin 0.27+)
 
 Conduit can share the user's iPhone calendars (every account on the phone),

@@ -120,6 +120,8 @@ they run:
     studio                Conduit Studio: Conduit for desktop runs a bot's
                           conduit_studio calls against a production there,
                           and keeps each film's copy here for the phone
+    studio_engine         Studio's engine on this host: films a bot makes
+                          here get their cuts with the computer off
     feeds                 Inbox feeds: the streams the user's scripts post
                           reports to, their read state and settings, and
                           the feed listener they post through
