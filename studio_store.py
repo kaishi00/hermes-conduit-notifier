@@ -487,11 +487,12 @@ class FilmStore:
         computers = self.studio.computers()
         online = self.studio.online()
         # files cut short by a restart go after a day, whatever comes next
-        self._sweep_gone()
-        for folder in self.root.iterdir():
+        for folder in list(self.root.iterdir()):
             if folder.is_dir() and ID_RE.match(folder.name):
                 self._sweep_parts(folder / "incoming")
                 self._sweep_parts(folder / "uploads")
+                self._sweep_recordless(folder)
+        self._sweep_gone()
         found = []
         for folder in self.root.iterdir():
             record = _load(folder / "film.json") if folder.is_dir() and ID_RE.match(folder.name) else None
@@ -524,13 +525,18 @@ class FilmStore:
         """The film is gone from its computer (or moved home): its copy goes."""
         film, computer = clean_id(film, "film"), clean_id(computer, "computer")
         folder = self.root / film
+        if not folder.is_dir():
+            return False
         # the owner checked and the folder removed under the film's own lock
         # (beside the folder, not in it), so a computer that took the film
         # over meanwhile keeps it
         with self._film_lock(film):
             if not folder.is_dir():
                 return False
-            self._owned(film, computer)
+            # a folder with no record holds no film anyone can reach, so it
+            # goes whoever asks; one with a record only for its own computer
+            if self.computer_of(film):
+                self._owned(film, computer)
             # moved aside in one step, so the copy is either whole or gone
             # (a file still in use can't leave a folder with no record that
             # a retry could never remove); what's set aside is removed after
@@ -542,6 +548,22 @@ class FilmStore:
                     raise StudioError(409, "Part of the film's copy is still in use; try again shortly") from None
         self._sweep_gone()
         return True
+
+    def _sweep_recordless(self, folder: Path) -> None:
+        """A film's folder left with no record a day on (a write that raced a
+        forget, or a film never finished) is set aside like a forgotten one."""
+        try:
+            if (folder / "film.json").exists() or self.clock() - folder.stat().st_mtime <= PART_STALE_S:
+                return
+        except OSError:
+            return
+        with self._film_lock(folder.name):
+            if (folder / "film.json").exists():
+                return
+            try:
+                folder.rename(self.root / f".{folder.name}.gone-{secrets.token_hex(4)}")
+            except OSError:
+                pass
 
     def _sweep_gone(self) -> None:
         """Removes forgotten films' folders set aside by ``forget``."""
@@ -564,6 +586,8 @@ class FilmStore:
         """The preview of ``rel`` is the file at ``part`` now. Other films'
         previews make room for it, the film updated longest ago first."""
         film, rel = clean_id(film, "film"), clean_rel(rel)
+        if not (self.root / film).is_dir():
+            raise StudioError(404, "No such film")
         # under the film's lock (then the previews' lock, as forget takes them),
         # so a forget can't move the film aside between the checks and the move
         with self._film_lock(film):
@@ -571,7 +595,7 @@ class FilmStore:
             try:
                 size = part.stat().st_size
             except FileNotFoundError:
-                raise StudioError(404, "No such film") from None
+                raise StudioError(404, "No such upload") from None
             if size > MAX_PREVIEW_BYTES:
                 self.studio._unlink(part)
                 raise StudioError(413, f"A preview is at most {MAX_PREVIEW_BYTES // (1024 * 1024)} MB")

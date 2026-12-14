@@ -302,6 +302,43 @@ def test_an_act_on_a_film_that_isnt_here_leaves_no_lock(films):
     assert not list(films.root.glob(f".{FILM}*.lock"))
 
 
+def test_a_folder_left_with_no_record_can_be_forgotten(films):
+    # a write that raced a forget left the folder without its film.json
+    (films.root / FILM / "previews").mkdir(parents=True)
+    assert films.forget(FILM, PC) is True and not (films.root / FILM).exists()
+
+
+def test_listing_sets_aside_a_folder_left_a_day_with_no_record(films, clock):
+    import os
+    old, new = films.root / FILM, films.root / OTHER
+    (old / "previews").mkdir(parents=True)
+    (new / "incoming").mkdir(parents=True)
+    os.utime(old, (clock[0] - store_mod.PART_STALE_S - 1, clock[0] - store_mod.PART_STALE_S - 1))
+    os.utime(new, (clock[0] - 10, clock[0] - 10))
+    assert films.films() == []
+    assert not old.exists() and new.exists() and not list(films.root.glob(".*.gone-*"))
+
+
+def test_a_preview_after_its_film_was_forgotten_brings_nothing_back(films):
+    films.put_view(FILM, PC, "Anime", view())
+    part = films.preview_part(FILM, PC, "cut.mp4")
+    part.write_bytes(b"cut")
+    assert films.forget(FILM, PC) is True
+    locks = sorted(films.root.glob(f".{FILM}*.lock"))
+    with pytest.raises(store_mod.StudioError) as refused:
+        films.commit_preview(FILM, PC, "cut.mp4", part)
+    assert refused.value.status == 404
+    assert not (films.root / FILM).exists() and sorted(films.root.glob(f".{FILM}*.lock")) == locks
+
+
+def test_a_preview_whose_upload_went_missing_says_so(films):
+    films.put_view(FILM, PC, "Anime", view())
+    part = films.preview_part(FILM, PC, "cut.mp4")
+    with pytest.raises(store_mod.StudioError) as refused:
+        films.commit_preview(FILM, PC, "cut.mp4", part)
+    assert refused.value.status == 404 and "upload" in str(refused.value)
+
+
 def test_a_bad_film_id_is_refused(films):
     for call in (lambda: films.put_view("../x", PC, "A", {}), lambda: films.film("a/b"),
                  lambda: films.add_entry("..", {"op": "approve-cut"})):
