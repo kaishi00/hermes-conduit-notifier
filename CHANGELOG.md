@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.270.1 (2026-12-14)
+
+### Fixes
+
+- A Pulse card whose Do it is being followed stays tied to its remembered item when a report's plain line and then a pick both update it, so Done on it closes the item right away.
+
 ## 0.270.0 (2026-12-13)
 
 ### New and improved
