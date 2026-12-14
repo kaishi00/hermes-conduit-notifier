@@ -8439,7 +8439,9 @@ var Films = class {
 	write(list) {
 		const file = this.deps.registryFile();
 		mkdirSync(dirname(file), { recursive: true });
-		writeFileSync(file, JSON.stringify(list, null, 1));
+		const part = `${file}.${process.pid}.part`;
+		writeFileSync(part, JSON.stringify(list, null, 1));
+		renameSync(part, file);
 	}
 	/** The production goes to the top of Home's list. */
 	remember(p) {

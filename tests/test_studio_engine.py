@@ -334,3 +334,14 @@ def test_a_large_file_goes_to_the_route_a_chunk_at_a_time(monkeypatch):
     assert seen[0] == b"12"
     assert [s[:2] for s in seen[1:]] == [(b"\x00" * 3, True), (b"\x01" * 3, True), (b"\x02" * 3, True), (b"\x03" * 3, False)]
     assert [s[2] for s in seen[1:]] == [2, 3, 4, 4]
+
+
+def test_a_film_list_caught_mid_write_never_stops_the_engine(home):
+    root = engine_mod.studio_root()
+    root.mkdir(parents=True, exist_ok=True)
+    queue = engine_mod._queue()
+    assert engine_mod.wanted(root, queue) is queue.engine_wanted()
+    (root / "registry.json").write_text('[{"id": "a1b2')
+    assert engine_mod._films_held(root) == -1 and engine_mod.wanted(root, queue) is True
+    (root / "registry.json").write_text("[]")
+    assert engine_mod._films_held(root) == 0
