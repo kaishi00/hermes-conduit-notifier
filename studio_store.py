@@ -487,11 +487,12 @@ class FilmStore:
         computers = self.studio.computers()
         online = self.studio.online()
         # files cut short by a restart go after a day, whatever comes next
-        self._sweep_gone()
-        for folder in self.root.iterdir():
+        for folder in list(self.root.iterdir()):
             if folder.is_dir() and ID_RE.match(folder.name):
                 self._sweep_parts(folder / "incoming")
                 self._sweep_parts(folder / "uploads")
+                self._sweep_recordless(folder)
+        self._sweep_gone()
         found = []
         for folder in self.root.iterdir():
             record = _load(folder / "film.json") if folder.is_dir() and ID_RE.match(folder.name) else None
@@ -524,13 +525,18 @@ class FilmStore:
         """The film is gone from its computer (or moved home): its copy goes."""
         film, computer = clean_id(film, "film"), clean_id(computer, "computer")
         folder = self.root / film
+        if not folder.is_dir():
+            return False
         # the owner checked and the folder removed under the film's own lock
         # (beside the folder, not in it), so a computer that took the film
         # over meanwhile keeps it
         with self._film_lock(film):
             if not folder.is_dir():
                 return False
-            self._owned(film, computer)
+            # a folder with no record holds no film anyone can reach, so it
+            # goes whoever asks; one with a record only for its own computer
+            if self.computer_of(film):
+                self._owned(film, computer)
             # moved aside in one step, so the copy is either whole or gone
             # (a file still in use can't leave a folder with no record that
             # a retry could never remove); what's set aside is removed after
@@ -543,6 +549,24 @@ class FilmStore:
         self._sweep_gone()
         return True
 
+    def _sweep_recordless(self, folder: Path) -> None:
+        """A film's folder left with no record a day on (a write that raced a
+        forget, or a film never finished) is set aside like a forgotten one."""
+        try:
+            if (folder / "film.json").exists() or self.clock() - folder.stat().st_mtime <= PART_STALE_S:
+                return
+        except OSError:
+            return
+        # the film's lock, then the previews' (as forget takes them), so a
+        # preview making room never loses the folder it picked mid-way
+        with self._film_lock(folder.name), _file_lock(self.root / "previews"):
+            if (folder / "film.json").exists():
+                return
+            try:
+                folder.rename(self.root / f".{folder.name}.gone-{secrets.token_hex(4)}")
+            except OSError:
+                pass
+
     def _sweep_gone(self) -> None:
         """Removes forgotten films' folders set aside by ``forget``."""
         for path in self.root.glob(".*.gone-*"):
@@ -553,10 +577,13 @@ class FilmStore:
     def preview_part(self, film: str, computer: str, rel: str) -> Path:
         """Where an incoming preview is written before ``commit_preview``."""
         film, rel = clean_id(film, "film"), clean_rel(rel)
-        self._owned(film, computer)
-        # outside previews/, which giving up a film's previews removes whole
-        folder = self._film_dir(film) / "incoming"
-        folder.mkdir(exist_ok=True)
+        self._here(film)
+        # under the film's lock, so a forget can't leave a folder with no record
+        with self._film_lock(film):
+            self._owned(film, computer)
+            # outside previews/, which giving up a film's previews removes whole
+            folder = self._film_dir(film) / "incoming"
+            folder.mkdir(exist_ok=True)
         self._sweep_parts(folder)
         return folder / f".{secrets.token_hex(8)}.part"
 
@@ -564,6 +591,7 @@ class FilmStore:
         """The preview of ``rel`` is the file at ``part`` now. Other films'
         previews make room for it, the film updated longest ago first."""
         film, rel = clean_id(film, "film"), clean_rel(rel)
+        self._here(film)
         # under the film's lock (then the previews' lock, as forget takes them),
         # so a forget can't move the film aside between the checks and the move
         with self._film_lock(film):
@@ -571,7 +599,7 @@ class FilmStore:
             try:
                 size = part.stat().st_size
             except FileNotFoundError:
-                raise StudioError(404, "No such film") from None
+                raise StudioError(404, "No such upload") from None
             if size > MAX_PREVIEW_BYTES:
                 self.studio._unlink(part)
                 raise StudioError(413, f"A preview is at most {MAX_PREVIEW_BYTES // (1024 * 1024)} MB")
@@ -605,12 +633,14 @@ class FilmStore:
 
     def drop_preview(self, film: str, computer: str, rel: str) -> bool:
         film, rel = clean_id(film, "film"), clean_rel(rel)
-        self._owned(film, computer)
-        with _file_lock(self.root / "previews"):
-            with self._film_json(film, "previews.json") as previews:
-                entry = previews.pop(rel, None)
-            if isinstance(entry, dict) and isinstance(entry.get("name"), str):
-                self.studio._unlink(self.root / film / "previews" / Path(entry["name"]).name)
+        self._here(film)
+        with self._film_lock(film):
+            self._owned(film, computer)
+            with _file_lock(self.root / "previews"):
+                with self._film_json(film, "previews.json") as previews:
+                    entry = previews.pop(rel, None)
+                if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+                    self.studio._unlink(self.root / film / "previews" / Path(entry["name"]).name)
         return entry is not None
 
     def _make_room(self, need: int, keep: str) -> bool:
@@ -622,7 +652,8 @@ class FilmStore:
         films = []
         total = 0
         for folder in self.root.iterdir():
-            if not folder.is_dir():
+            # a film set aside by forget is on its way out, not a film here
+            if not folder.is_dir() or not ID_RE.match(folder.name):
                 continue
             data = _load(folder / "previews.json")
             used = sum(int(value.get("bytes") or 0) for value in data.values() if isinstance(value, dict)) \
@@ -656,10 +687,12 @@ class FilmStore:
     def upload_part(self, film: str) -> Path:
         """Where a file from the phone is written before ``add_upload``."""
         film = clean_id(film, "film")
-        if not self.computer_of(film):
-            raise StudioError(404, "No such film")
-        folder = self._film_dir(film) / "uploads"
-        folder.mkdir(exist_ok=True)
+        self._here(film)
+        with self._film_lock(film):
+            if not self.computer_of(film):
+                raise StudioError(404, "No such film")
+            folder = self._film_dir(film) / "uploads"
+            folder.mkdir(exist_ok=True)
         self._sweep_parts(folder)
         return folder / f".{secrets.token_hex(8)}.part"
 
@@ -691,6 +724,11 @@ class FilmStore:
         """The computer applied (or refused) an entry. Once only: False when
         it isn't waiting any more (applied before, or taken back)."""
         film, entry_id = clean_id(film, "film"), clean_id(entry_id, "entry")
+        self._here(film)
+        with self._film_lock(film):
+            return self._settle_locked(film, computer, entry_id, ok, why)
+
+    def _settle_locked(self, film: str, computer: str, entry_id: str, ok: bool, why: Any) -> bool:
         self._owned(film, computer)
         upload = None
         with self._film_json(film, "inbox.json") as inbox:
@@ -857,6 +895,12 @@ class FilmStore:
                     path.unlink()
             except OSError:
                 pass
+
+    def _here(self, film: str) -> None:
+        """404 before taking the film's lock, so asking about a film that
+        isn't here leaves no lock file behind."""
+        if not (self.root / film / "film.json").exists():
+            raise StudioError(404, "No such film")
 
     def _film_lock(self, film: str):
         """The film's own lock, beside its folder. Named apart from the store's
