@@ -959,8 +959,8 @@ def _install_home() -> Optional[Path]:
     try:
         from hermes_constants import get_hermes_home
         here = os.path.realpath(get_hermes_home())
-        # By the folder that holds it: a profile links its copy by the plugin's manifest name,
-        # whatever the install's folder is called (profile_copies.sweep).
+        # By the folder that holds it, not by its name: a profile's link is named after the
+        # install's folder (profile_copies._point_profile), which can be called anything.
         plugins = os.path.dirname(os.path.realpath(core._plugin_root()))
         for home in _hermes_homes():
             if os.path.join(os.path.realpath(home), "plugins") == plugins:
