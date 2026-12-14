@@ -557,7 +557,9 @@ class FilmStore:
                 return
         except OSError:
             return
-        with self._film_lock(folder.name):
+        # the film's lock, then the previews' (as forget takes them), so a
+        # preview making room never loses the folder it picked mid-way
+        with self._film_lock(folder.name), _file_lock(self.root / "previews"):
             if (folder / "film.json").exists():
                 return
             try:

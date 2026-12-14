@@ -378,6 +378,36 @@ def test_the_computer_writing_to_a_forgotten_film_brings_nothing_back(films):
     assert not (films.root / FILM).exists() and sorted(films.root.glob(f".{FILM}*.lock")) == locks
 
 
+def test_a_forget_waits_for_a_write_already_under_way(films, monkeypatch):
+    import threading
+    films.put_view(FILM, PC, "Anime", view())
+    entry = films.add_entry(FILM, {"op": "approve-cut"})
+    checked, go = threading.Event(), threading.Event()
+    real = store_mod.FilmStore._owned
+
+    def paused(self, film, computer):
+        real(self, film, computer)
+        checked.set()
+        assert go.wait(5)
+
+    monkeypatch.setattr(store_mod.FilmStore, "_owned", paused)
+    settled = []
+    writer = threading.Thread(target=lambda: settled.append(films.settle(FILM, PC, entry["id"], True)))
+    writer.start()
+    assert checked.wait(5)
+    monkeypatch.setattr(store_mod.FilmStore, "_owned", real)
+    forgot = []
+    remover = threading.Thread(target=lambda: forgot.append(films.forget(FILM, PC)))
+    remover.start()
+    remover.join(0.3)
+    # the removal waits for the write that holds the film's lock
+    assert remover.is_alive() and (films.root / FILM / "film.json").exists()
+    go.set()
+    writer.join(5)
+    remover.join(5)
+    assert settled == [True] and forgot == [True] and not (films.root / FILM).exists()
+
+
 def test_a_bad_film_id_is_refused(films):
     for call in (lambda: films.put_view("../x", PC, "A", {}), lambda: films.film("a/b"),
                  lambda: films.add_entry("..", {"op": "approve-cut"})):
