@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.271.1 (2026-12-14)
+
+### Fixes
+
+- Updating the plugin from Conduit while a bot other than the default one was
+  open no longer fails with "Plugin 'conduit_push' was not found": the update
+  reaches the main install every bot shares.
+
 ## 0.271.0 (2026-12-14)
 
 ### New and improved
