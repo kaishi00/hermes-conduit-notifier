@@ -347,6 +347,10 @@ ROUTE_CAPABILITIES = (
     # folder a file the chat wrote is in) and says `isDirectory` (desktop
     # issue 686).
     "workspace-resolve-folders",
+    # GET /review-changes: what each self-improvement review of a chat
+    # changed in memory and skills, with the file each change landed in
+    # (review_changes.py, hermes-conduit-desktop#1757).
+    "review-changes",
     # POST /workspace/duplicate with "to": a copy pasted into another folder,
     # keeping its name there when free (hermes-conduit#1438).
     "workspace-copy",

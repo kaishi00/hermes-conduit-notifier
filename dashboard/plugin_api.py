@@ -39,6 +39,8 @@ they run:
                           shows
     chat_previews         Chat list previews: each chat's newest message the
                           chat shows
+    review_changes        What a self-improvement review changed in memory
+                          and skills, file by file
     pairing               End-to-end encrypted notifications and pairing from
                           Conduit
     notifications         Cron and reply notifications, the chat Conduit has on

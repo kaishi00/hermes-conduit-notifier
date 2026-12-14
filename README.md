@@ -2940,6 +2940,25 @@ Conduit's Models & providers > Helper models and Hermes' Models page show and
 set it; Conduit sets `enabled` and the intervals through `/api/config`. A Hermes that lists it
 already keeps its own list.
 
+## What a review changed
+
+Hermes' "💾 Self-improvement review" line says only "Memory updated" unless the
+profile shows verbose updates, and names no file. While Hermes sums up a review
+(an automatic one or `/refine`), the plugin reads the same tool calls and keeps
+what the review added, changed or removed in memory, the user profile and
+skills, with the file each change landed in (MEMORY.md or USER.md in the
+profile's memory folder, or the skill's file), in the profile's
+`conduit-review-changes.json` for a month. Hermes' own line is left as it was;
+a review whose line doesn't show (Never show, or nothing changed) keeps nothing.
+
+- `GET /api/plugins/conduit_push/review-changes?session_id=…` (one or more of
+  the chat's ids, `profile` optional): `reviews`, newest first, each with `at`
+  (seconds), `summary` (Hermes' words after the line's prefix) and `changes`
+  (`area` memory, user or skill; `action` added, changed or removed; `name` and
+  `file` for a skill; `text` and `before`; `path`, and `folder` for a skill).
+- Conduit lists them in the review's card when it's opened, and opens each file
+  in its Folder editor, rooted at the memory folder or the skill's.
+
 ## Clearing a Hermes speech setting (plugin 0.195.8+)
 
 Hermes' `PUT /api/config` merges what it's sent over `config.yaml`, so a key a
