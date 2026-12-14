@@ -4,6 +4,7 @@ supervisor that starts it while it's wanted, and bots' calls sent to it
 (studio_tool._host_pick)."""
 
 import importlib.util
+import asyncio
 import json
 import os
 import pathlib
@@ -276,3 +277,32 @@ def test_the_tool_is_listed_where_the_engine_can_run(store, home, monkeypatch):
     assert tool.available() is False
     store.note_engine(True)
     assert tool.available() is True
+
+
+def test_a_large_file_goes_to_the_route_a_chunk_at_a_time(monkeypatch):
+    read: list = []
+
+    def chunks():
+        for i in range(4):
+            read.append(i)
+            yield bytes([i]) * 3
+
+    seen: list = []
+
+    async def app(scope, receive, send):
+        seen.append(dict(scope["headers"])[b"content-length"])
+        while True:
+            message = await receive()
+            # never more than one chunk read ahead of what the route has taken
+            seen.append((message["body"], message["more_body"], len(read)))
+            if not message["more_body"]:
+                break
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    monkeypatch.setattr(engine_mod, "_plugin_app", lambda: app)
+    status, _, out = asyncio.run(engine_mod._asgi("POST", f"{BASE}/studio/blob", chunks, "application/octet-stream", size=12))
+    assert status == 200 and out == b"{}"
+    assert seen[0] == b"12"
+    assert [s[:2] for s in seen[1:]] == [(b"\x00" * 3, True), (b"\x01" * 3, True), (b"\x02" * 3, True), (b"\x03" * 3, False)]
+    assert [s[2] for s in seen[1:]] == [2, 3, 4, 4]
