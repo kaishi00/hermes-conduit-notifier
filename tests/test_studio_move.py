@@ -89,6 +89,8 @@ def test_a_film_comes_to_the_host_reusing_what_a_bot_left_here(client):
     assert json.loads((folder / "ready.json").read_text())["from"] == "C:\\Users\\Micro\\Videos\\Anime"
     assert (folder / "staging" / ".conduit-studio" / "shelf" / "e1-v1.mp4").read_bytes() == CLIP
     assert client.get(f"{BASE}/studio/moves/{move}").json()["state"] == "ready"
+    # sent again once handed over: refused, no second staging copy
+    assert client.post(f"{BASE}/studio/moves/{move}/file", params={"path": ".conduit-studio/state.json"}, content=STATE).status_code == 409
     # the engine was asked for, and says how it went
     assert api.studio_engine._queue().engine_wanted()
     (folder / "adopted.json").write_text(json.dumps({"film": FILM}))

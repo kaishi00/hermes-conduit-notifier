@@ -4849,12 +4849,13 @@ move, so only the rest is sent, and the answer says how much that is and how
 much room the host has before anything goes. Then Studio's engine opens the
 folder as one of its films, its record's paths moved to their new place. To
 the computer, desktop reads the film's files from the engine's folder, then
-the engine lets the film go, so it has one home.
+the engine lets the film go, so it has one home. A move nobody finished in a
+day is cleared, so a stopped one never holds the host's disk.
 
 | Method | Path | Body | Answer |
 | --- | --- | --- | --- |
-| POST | `/api/plugins/conduit_push/studio/moves` | `{film, title, folder, files: [{path, size, sha256}]}` | `{ok, move, need, need_bytes, reused_bytes, free_bytes, fits}`; 409 with why where the engine can't run |
-| POST | `/api/plugins/conduit_push/studio/moves/{move}/file?path=` | the file | `{ok}`; 400 unless its size and SHA-256 are the ones listed |
+| POST | `/api/plugins/conduit_push/studio/moves` | `{film, title, folder, files: [{path, size, sha256}]}` | `{ok, move, need, need_bytes, reused_bytes, free_bytes, fits}`; 409 with why where the engine can't run, or while another move is getting ready (try again in a minute) |
+| POST | `/api/plugins/conduit_push/studio/moves/{move}/file?path=` | the file | `{ok}`; 400 unless its size and SHA-256 are the ones listed; 409 once the move was handed to the engine |
 | POST | `/api/plugins/conduit_push/studio/moves/{move}/done` | `{from}` (where the folder was) | `{ok}`; 409 while a file is missing |
 | GET | `/api/plugins/conduit_push/studio/moves/{move}` | | `{ok, state: sending, ready, adopted (film) or failed (why)}` |
 | DELETE | `/api/plugins/conduit_push/studio/moves/{move}` | | `{ok}`, before the engine took it |

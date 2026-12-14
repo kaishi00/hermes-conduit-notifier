@@ -390,6 +390,9 @@ async def post_studio_move_file(request: Request, response: Response, move: str,
     await _guard(request)
     _no_cache(response)
     folder = await asyncio.to_thread(_move_folder, move)
+    # a file sent again after the move was handed over never makes a second staging folder
+    if (folder / "ready.json").exists() or (folder / "adopted.json").exists():
+        raise _bad(409, "That move was handed to the engine already")
     item = await asyncio.to_thread(_listed, folder, path)
     part = folder / f".{os.urandom(6).hex()}.part"
     try:
