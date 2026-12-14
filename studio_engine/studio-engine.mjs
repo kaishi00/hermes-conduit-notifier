@@ -4401,6 +4401,7 @@ var Production = class extends EventEmitter {
 		const missing = this.missingClips.get(id);
 		if (said?.allowed === true && this.job?.id === id) return `rendering (${Math.round(this.job.progress * 100)}%)`;
 		if (missing) return `waiting for ${missing}, which isn't there`;
+		if (this.deps.onHost) return `waiting: its command ${ON_A_COMPUTER}`;
 		if (!said) return `waiting for ${this.person} to allow the command`;
 		if (!said.allowed) return `${this.person} didn't allow the command`;
 		if (sc?.error) return `failed: ${sc.error}`;
@@ -8443,12 +8444,13 @@ var Films = class {
 	/** The production goes to the top of Home's list. */
 	remember(p) {
 		const list = this.list().filter((e) => e.id !== p.id && e.folder !== p.folder);
-		this.write([{
+		const next = [{
 			id: p.id,
 			title: p.title,
 			folder: p.folder,
 			opened: Date.now()
-		}, ...list].slice(0, 50));
+		}, ...list];
+		this.write(this.deps.keepAll ? next : next.slice(0, 50));
 	}
 	/** A renamed production keeps its place in the list, under its new name. */
 	retitle(p) {
@@ -8549,7 +8551,7 @@ var Films = class {
 			}
 			setImmediate(() => next(rest));
 		};
-		next(catchUpFilms(this.list(), Date.now()));
+		next(this.deps.keepAll ? [...this.list()].sort((a, b) => b.opened - a.opened) : catchUpFilms(this.list(), Date.now()));
 	}
 	/** Every open production closes (Studio turned off). */
 	closeAll() {
@@ -8852,6 +8854,8 @@ function shown(el: Element, b: DOMRect) {
 *   production its folder is in.
 * - GET /p/<id>/file/<path>: a production's renders, Cuts, frames and shelf
 *   files, for the Studio window's players (with byte ranges, for seeking).
+* - GET /h/<id>/file/<path>: the same for a film that lives on the Hermes
+*   host, fetched from there once and kept (hostFilms.ts).
 *
 * Everything an agent can do goes through the tools: get the person's
 * changes, close them, publish to the shelf and fetch from it, write the
@@ -9647,6 +9651,8 @@ var StudioServer = class {
 	joined = /* @__PURE__ */ new Map();
 	/** The production a local agent joined, so its later calls stay there wherever its folder is. */
 	chose = /* @__PURE__ */ new Map();
+	/** A file of a film that lives on the Hermes host, fetched to this computer (hostFilms.ts), else null. */
+	hostFile = null;
 	constructor(hub) {
 		this.hub = hub;
 	}
@@ -9690,6 +9696,10 @@ var StudioServer = class {
 	filesBase(id) {
 		return `http://127.0.0.1:${this.port}/p/${encodeURIComponent(id)}/file?k=${this.key}`;
 	}
+	/** The same for a film that lives on the Hermes host: its files come from there (hostFilms.ts). */
+	hostFilesBase(id) {
+		return `http://127.0.0.1:${this.port}/h/${encodeURIComponent(id)}/file?k=${this.key}`;
+	}
 	authorized(req, url) {
 		const given = (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "") || url.searchParams.get("k") || "";
 		const a = Buffer.from(given);
@@ -9702,6 +9712,17 @@ var StudioServer = class {
 		if (!this.authorized(req, url)) return send(res, 401, { error: "Studio needs its key" });
 		const file = /^\/p\/([^/]+)\/file\/(.+)$/.exec(url.pathname);
 		if (req.method === "GET" && file) return this.serveFile(req, res, decodeURIComponent(file[1]), file[2].split("/").map(decodeURIComponent).join("/"));
+		const hosted = /^\/h\/([^/]+)\/file\/(.+)$/.exec(url.pathname);
+		if (req.method === "GET" && hosted) {
+			let f = null;
+			try {
+				f = await this.hostFile?.(decodeURIComponent(hosted[1]), hosted[2].split("/").map(decodeURIComponent).join("/")) ?? null;
+			} catch (e) {
+				return send(res, 502, { error: e.message });
+			}
+			if (!f) return send(res, 404, { error: "no such file" });
+			return this.serveAbs(req, res, f);
+		}
 		const source = /^\/p\/([^/]+)\/source$/.exec(url.pathname);
 		if (req.method === "GET" && source) {
 			const f = this.hub.byId(decodeURIComponent(source[1]))?.sourceForWindow(url.searchParams.get("f") ?? "");
@@ -10217,6 +10238,10 @@ var hostRenderer = {
 		throw new Error(`a scene page ${ON_A_COMPUTER}`);
 	}
 };
+/** The plugin's words for a platform (studio_store.py's PLATFORMS), from Node's. */
+function platformWord(p) {
+	return p === "win32" ? "windows" : p === "darwin" ? "mac" : "linux";
+}
 var HostEngine = class {
 	deps;
 	films;
@@ -10241,6 +10266,7 @@ var HostEngine = class {
 		}));
 		this.films = new Films({
 			registryFile: () => join(root, "registry.json"),
+			keepAll: true,
 			home: () => join(root, "films"),
 			create: (folder) => {
 				const p = new Production({
@@ -10271,7 +10297,7 @@ var HostEngine = class {
 			link: () => link,
 			computer: () => ({
 				...HOST_COMPUTER,
-				platform: platform()
+				platform: platformWord(platform())
 			}),
 			call: (name, args, info) => this.server.callFor(name, args, info),
 			incoming: () => join(engineDir, "incoming"),
@@ -10539,12 +10565,12 @@ async function main() {
 		link,
 		tools
 	});
-	engine.start();
 	link.hello({
 		computer: HOST_COMPUTER.id,
 		version: "1.2.0",
 		ffmpeg: !!tools
 	});
+	engine.start();
 	process.on("SIGTERM", end);
 	process.on("SIGINT", end);
 }
