@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.271.0 (2026-12-14)
+
+### New and improved
+
+- Conduit can list what a self-improvement review (an automatic one or /refine) added, changed or removed in
+  memory, the user profile and skills, and open the file each change landed in.
+
 ## 0.270.1 (2026-12-14)
 
 ### Fixes
