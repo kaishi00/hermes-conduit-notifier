@@ -1299,3 +1299,14 @@ test('clientNetwork groups IPv4 by /24 and IPv6 by /48', () => {
   assert.equal(clientNetwork('2001:db8:abcd:ffff::99%en0'), '2001:db8:abcd::/48');
   assert.equal(clientNetwork('unknown'), 'unknown');
 });
+
+test('a computer\'s settle stops the other devices as the Watch, with no start, and no later than the ring\'s minute', () => {
+  const ring = { id: 'a'.repeat(22), createdAt: 1_800_000_000_000, settled: { by: 'computer', outcome: 'answered' }, start: 'c'.repeat(200) };
+  const fresh = settlePushFor(ring, { topic: 'com.milim.relay', nowSeconds: 1_800_000_010 });
+  assert.deepEqual(fresh.payload, { aps: {}, conduit: { ring: { id: 'a'.repeat(22), settled: 'answered', by: 'watch' } } });
+  assert.equal(fresh.expiration, 1_800_000_060, 'a minute from the settle at most, and from the ring');
+  const late = settlePushFor(ring, { topic: 'com.milim.relay', nowSeconds: 1_800_000_030 });
+  assert.equal(late.expiration, 1_800_000_060, 'not 60 s from a settle 30 s into the ring');
+  const phone = settlePushFor({ ...ring, settled: { by: 'phone', outcome: 'declined' } }, { topic: 'com.milim.relay', nowSeconds: 1_800_000_030 });
+  assert.equal(phone.expiration, 1_800_000_090, 'a phone settle keeps its own minute');
+});

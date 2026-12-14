@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import {
   RING_ADOPTED_MAX, RING_CONTROL_MAX_MS, RING_CONTROL_ROUTE, RING_ROUTE, RING_SESSION_MAX_CHARS, RING_SESSION_ROUTE, RING_SESSION_TTL_MS,
-  RING_START_MAX_CHARS, RING_TTL_MS, Rings, ringBearer, validControl, validSessionStore, validSettle,
+  RING_COMPUTER_SETTLE_MAX_MS, RING_START_MAX_CHARS, RING_TTL_MS, Rings, ringBearer, validControl, validSessionStore, validSettle,
 } from '../src/rings.mjs';
 
 function ringsAt(clock, options = {}) {
@@ -338,4 +338,55 @@ test('a waiting read only takes a change past what it saw', async () => {
   const ahead = rings.readControl(ring.id, ring.token, { after: 5, waitMs: 5_000 });
   rings.setControl(ring.id, ring.token, 'phone', { muted: true });
   assert.deepEqual(await ahead, { status: 'pending' }, 'seq 1 is not past 5');
+});
+
+test('a computer answers from its own set of settlers, only ever with answered and never a start', () => {
+  const id = 'a'.repeat(22);
+  const token = 'b'.repeat(43);
+  assert.deepEqual(validSettle(id, { token, by: 'computer', outcome: 'answered' }), { token, by: 'computer', outcome: 'answered' });
+  assert.deepEqual(validSettle(id, { token, by: 'computer', outcome: 'answered', start: 'c3RhcnQ' }), { token, by: 'computer', outcome: 'answered' }, 'no start for a computer');
+  assert.equal(validSettle(id, { token, by: 'computer', outcome: 'declined' }), null);
+  assert.equal(validSettle(id, { token, by: 'computer' }), null);
+  assert.deepEqual(validSettle(id, { token, by: 'watch', outcome: 'answered', start: 'c3RhcnQ' }), { token, by: 'watch', outcome: 'answered', start: 'c3RhcnQ' }, 'the Watch keeps its start');
+  assert.equal(validSettle(id, { token, by: 'laptop', outcome: 'answered' }), null);
+  // A computer writes no control: its set is the settle route's alone.
+  assert.equal(validControl(id, { token, by: 'computer', ended: true }), null);
+});
+
+test('a computer settle is stored as computer, and the first settle still wins', () => {
+  const rings = ringsAt({ now: 1_000 });
+  const { id, token } = rings.create('install-1');
+  const first = rings.settle(id, token, 'computer', 'answered');
+  assert.deepEqual(first.ring.settled, { by: 'computer', outcome: 'answered' });
+  assert.deepEqual(rings.settle(id, token, 'phone', 'answered'), { settled: { by: 'computer', outcome: 'answered' } });
+  // A Watch session or control is for a Watch answer only.
+  assert.equal(rings.storeSession(id, token, 'c2Vzc2lvbg'), 'not_answered');
+  assert.equal(rings.setControl(id, token, 'phone', { ended: true }), 'not_answered');
+  const other = rings.create('install-1');
+  rings.settle(other.id, other.token, 'phone', 'declined');
+  assert.deepEqual(rings.settle(other.id, other.token, 'computer', 'answered'), { settled: { by: 'phone', outcome: 'declined' } });
+});
+
+test('a computer settle on a ring older than its minute is stale and changes nothing', async () => {
+  const clock = { now: 1_000 };
+  const rings = ringsAt(clock);
+  const { id, token } = rings.create('install-1');
+  clock.now += RING_COMPUTER_SETTLE_MAX_MS;
+  assert.deepEqual(rings.settle(id, 'x'.repeat(43), 'computer', 'answered'), {}, 'the token comes first');
+  clock.now += 1;
+  assert.deepEqual(rings.settle(id, 'x'.repeat(43), 'computer', 'answered'), {}, 'a wrong token learns nothing about its age');
+  assert.deepEqual(rings.settle(id, token, 'computer', 'answered'), { stale: true });
+  assert.equal(rings.rings.get(id).settled, null, 'still unsettled');
+  assert.deepEqual(rings.settle(id, token, 'phone', 'answered').ring.settled, { by: 'phone', outcome: 'answered' }, 'the phone still can');
+  // At exactly its minute a ring is still fresh.
+  const fresh = rings.create('install-1');
+  clock.now += RING_COMPUTER_SETTLE_MAX_MS;
+  assert.deepEqual(rings.settle(fresh.id, fresh.token, 'computer', 'answered').ring.settled, { by: 'computer', outcome: 'answered' });
+});
+
+test('a ring remembers whether the Watch was rung with it', () => {
+  const rings = ringsAt({ now: 1_000 });
+  assert.equal(rings.rings.get(rings.create('install-1').id).watch, false);
+  assert.equal(rings.rings.get(rings.create('install-1', { watch: false }).id).watch, false);
+  assert.equal(rings.rings.get(rings.create('install-1', { watch: true }).id).watch, true);
 });
