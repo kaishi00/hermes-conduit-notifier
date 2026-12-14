@@ -308,12 +308,34 @@ def test_a_large_file_goes_to_the_route_a_chunk_at_a_time(monkeypatch):
     assert [s[2] for s in seen[1:]] == [2, 3, 4, 4]
 
 
-def test_a_film_list_caught_mid_write_never_stops_the_engine(home):
+def test_a_film_list_that_cant_be_read_keeps_a_running_engine_for_a_while_only(home):
     root = engine_mod.studio_root()
     root.mkdir(parents=True, exist_ok=True)
     queue = engine_mod._queue()
     assert engine_mod.wanted(root, queue) is queue.engine_wanted()
-    (root / "registry.json").write_text('[{"id": "a1b2')
-    assert engine_mod._films_held(root) == -1 and engine_mod.wanted(root, queue) is True
+    for bad in ('[{"id": "a1b2', '{}', 'null'):
+        (root / "registry.json").write_text(bad)
+        assert engine_mod._films_held(root) == -1 and engine_mod.wanted(root, queue) is True
+        # with no engine running (or unreadable too long) it starts nothing and stops a running one
+        assert engine_mod.wanted(root, queue, unknown_held=False) is queue.engine_wanted()
     (root / "registry.json").write_text("[]")
     assert engine_mod._films_held(root) == 0
+
+
+def test_an_ask_is_let_go_when_the_engine_stops_waiting():
+    async def hangs():
+        await asyncio.sleep(5)
+        return 200, {}, b"{}"
+    status, _, out = engine_mod._run({"timeout": 50}, hangs())
+    assert status == 504 and b"didn't answer" in out
+    assert engine_mod._run({"timeout": "soon"}, _quick())[0] == 200
+
+
+async def _quick():
+    return 200, {}, b"{}"
+
+
+def test_the_engines_asks_never_count_as_the_app_being_seen():
+    link = engine_mod.core.link_status
+    assert link._from_conduit({"user-agent": "Python"}) is True
+    assert link._from_conduit({"x-conduit-studio-engine": "1"}) is False
