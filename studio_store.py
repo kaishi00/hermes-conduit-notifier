@@ -65,6 +65,10 @@ ONLINE_S = 45.0
 # Hermes caches a tool's availability per process. The tool says when it's
 # offline.
 KNOWN_S = 30 * 86400.0
+# A computer unseen this long no longer keeps its films: it died or was
+# retired without turning Studio off, and another computer may take one
+# over or forget its copy. Studio on polls every few seconds while it runs.
+GONE_S = 7 * 86400.0
 # A call whose computer never answered (a publish or fetch moves a whole
 # clip) is dropped after this, its files with it.
 STALE_S = 900.0
@@ -128,6 +132,10 @@ class StudioStore:
             if entry.get("name") != clean_name(name) or entry.get("platform") != platform \
                     or now - float(entry.get("seen") or 0) > 10.0:
                 computers[computer] = {"name": clean_name(name), "platform": platform, "seen": now}
+                # computers not seen for KNOWN_S leave the list, which otherwise only grows
+                for key in [key for key, value in computers.items() if key != computer and (
+                        not isinstance(value, dict) or now - float(value.get("seen") or 0) > KNOWN_S)]:
+                    del computers[key]
             return dict(computers[computer])
 
     def computers(self) -> dict[str, dict[str, Any]]:
@@ -139,6 +147,13 @@ class StudioStore:
         now = self.clock()
         return {key: value for key, value in self.computers().items()
                 if now - float(value.get("seen") or 0) <= ONLINE_S}
+
+    def keeps(self, computer: str) -> bool:
+        """Whether ``computer`` still keeps its films: it has Studio on, or
+        had it in the last GONE_S (a computer turned off or asleep for a
+        while is still their home)."""
+        entry = self.computers().get(computer)
+        return bool(entry) and self.clock() - float(entry.get("seen") or 0) <= GONE_S
 
     def known(self) -> bool:
         now = self.clock()
@@ -496,7 +511,8 @@ class FilmStore:
 
     def put_view(self, film: str, computer: str, title: Any, view: Any) -> dict[str, Any]:
         """The film's record from its computer. Another computer is refused
-        while the first still has Studio on: a film has one home."""
+        while the first still keeps it (StudioStore.keeps): a film has one
+        home. One gone for GONE_S lets the film be taken over."""
         film, computer = clean_id(film, "film"), clean_id(computer, "computer")
         if not isinstance(view, dict):
             raise StudioError(400, "view must be an object")
@@ -507,7 +523,7 @@ class FilmStore:
             folder = self._film_dir(film)
             current = _load(folder / "film.json")
             owner = current.get("computer") if isinstance(current, dict) else None
-            if owner and owner != computer and owner in self.studio.computers():
+            if owner and owner != computer and self.studio.keeps(owner):
                 raise StudioError(409, "Another computer keeps this film")
             record = {"id": film, "title": " ".join(str(title or "").split())[:MAX_TITLE_CHARS] or "Film",
                       "computer": computer, "updated": self.clock(), "view": view}
@@ -569,7 +585,9 @@ class FilmStore:
                 return False
             # a folder with no record holds no film anyone can reach, so it
             # goes whoever asks; one with a record only for its own computer
-            if self.computer_of(film):
+            # a computer gone for GONE_S keeps nothing: another may forget the copy
+            owner = self.computer_of(film)
+            if owner and self.studio.keeps(owner):
                 self._owned(film, computer)
             # moved aside in one step, so the copy is either whole or gone
             # (a file still in use can't leave a folder with no record that

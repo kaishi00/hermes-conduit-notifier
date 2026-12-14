@@ -103,6 +103,27 @@ def test_a_film_has_one_home_until_its_computer_turns_studio_off(films):
     assert films.film(FILM)["computer"] == MAC
 
 
+def test_a_computer_gone_for_a_week_keeps_its_films_no_longer(films, clock):
+    # a computer that died without turning Studio off: asleep a few days it still keeps its films
+    films.put_view(FILM, PC, "Anime", view())
+    films.put_view(OTHER, PC, "Duel", view())
+    clock[0] += store_mod.GONE_S - 60
+    films.studio.note_computer(MAC, "Mac", "mac")
+    with pytest.raises(store_mod.StudioError) as refused:
+        films.put_view(FILM, MAC, "Anime", view())
+    assert refused.value.status == 409
+    # past GONE_S another computer takes one over, or forgets the copy
+    clock[0] += 120
+    assert films.studio.keeps(PC) is False and films.studio.keeps(MAC) is True
+    films.put_view(FILM, MAC, "Anime", view())
+    assert films.film(FILM)["computer"] == MAC
+    assert films.forget(OTHER, MAC) is True and films.film(OTHER) is None
+    # and a computer unseen for KNOWN_S leaves the list
+    clock[0] += store_mod.KNOWN_S
+    films.studio.note_computer(MAC, "Mac", "mac")
+    assert set(films.studio.computers()) == {MAC}
+
+
 def test_a_record_too_large_is_refused(films, monkeypatch):
     monkeypatch.setattr(store_mod, "MAX_VIEW_BYTES", 100)
     with pytest.raises(store_mod.StudioError) as refused:
