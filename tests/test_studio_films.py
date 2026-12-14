@@ -408,6 +408,38 @@ def test_a_forget_waits_for_a_write_already_under_way(films, monkeypatch):
     assert settled == [True] and forgot == [True] and not (films.root / FILM).exists()
 
 
+def test_the_record_less_sweep_waits_for_a_preview_making_room(films, monkeypatch, clock):
+    import os
+    import threading
+    stale = films.root / OTHER
+    (stale / "previews").mkdir(parents=True)
+    os.utime(stale, (clock[0] - store_mod.PART_STALE_S - 1, clock[0] - store_mod.PART_STALE_S - 1))
+    films.put_view(FILM, PC, "Anime", view())
+    part = films.preview_part(FILM, PC, "cut.mp4")
+    part.write_bytes(b"cut")
+    inside, go = threading.Event(), threading.Event()
+    real = store_mod.FilmStore._make_room
+
+    def paused(self, need, keep):
+        inside.set()
+        assert go.wait(5)
+        return real(self, need, keep)
+
+    monkeypatch.setattr(store_mod.FilmStore, "_make_room", paused)
+    committer = threading.Thread(target=lambda: films.commit_preview(FILM, PC, "cut.mp4", part))
+    committer.start()
+    assert inside.wait(5)
+    lister = threading.Thread(target=films.films)
+    lister.start()
+    lister.join(0.3)
+    # the sweep's rename waits for the preview holding the previews lock
+    assert lister.is_alive() and stale.exists()
+    go.set()
+    committer.join(5)
+    lister.join(5)
+    assert not stale.exists() and "cut.mp4" in films.previews(FILM)
+
+
 def test_a_bad_film_id_is_refused(films):
     for call in (lambda: films.put_view("../x", PC, "A", {}), lambda: films.film("a/b"),
                  lambda: films.add_entry("..", {"op": "approve-cut"})):
