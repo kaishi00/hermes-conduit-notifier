@@ -4823,7 +4823,10 @@ Node 20 or newer and FFmpeg, never on a hosted Hermes, in the dashboard's
 process, and only while it holds a film or a bot just asked to start one. It
 talks to the plugin over its own stdin and stdout and opens no port. Its films
 are in the root home's `studio/films/`. A scene page or a render command (a
-film made on a computer) waits for a computer there, saying so.
+film made on a computer) waits for a computer there, saying so. Conduit for
+desktop opens these films too, from Home's "On your Hermes host": it draws
+the film's record from `/studio/films`, plays its files from the route below
+and sends what the person does as the phone does.
 
 `conduit_studio` sends a call here when it names the host (`computer:
 "Hermes host"`), names a film the host keeps, starts a film (`join` with
@@ -4834,6 +4837,7 @@ the computer. The tool is listed wherever the engine can run.
 | Method | Path | Body | Answer |
 | --- | --- | --- | --- |
 | GET | `/api/plugins/conduit_push/studio/engine` | | `{ok, can, why?, running, computer, films}`: whether the engine can run here (and why not), whether it runs, and how many films it holds |
+| GET | `/api/plugins/conduit_push/studio/films/{film}/file?f=` | | A file of a film the engine holds, by its path in the film's `.conduit-studio` (`cuts/working-3f.mp4`): its renders, Cuts, frames and Shelf files at full quality, with ranges, for Conduit for desktop's Studio window. Pictures, clips and sounds only, never its record; 404 for anything else |
 
 ## Calendar, Reminders, Focus and phone status from Conduit (plugin 0.27+)
 

@@ -26,6 +26,8 @@ just asked to start one here (StudioStore.want_engine, from studio_tool.py).
 The supervisor notes each round in the queue's ``engine.json`` (whether it
 can run here, and why not), which the tool reads to send a bot's new film
 here. ``GET /studio/engine`` says whether it can run here and whether it runs.
+``GET /studio/films/{film}/file`` serves Conduit for desktop a film the engine
+holds here: its renders, Cuts, frames and Shelf files at full quality.
 """
 
 from __future__ import annotations
@@ -43,7 +45,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from fastapi import Request, Response
+from fastapi import HTTPException, Request, Response
+from fastapi.responses import FileResponse
 
 from . import core, studio, workspace
 
@@ -126,6 +129,41 @@ def _films_held(root: Path) -> int:
     except (OSError, ValueError):
         return 0
     return len(listed) if isinstance(listed, list) else 0
+
+
+# What a desktop may load of a film held here: the folders of its .conduit-studio
+# holding pictures, clips and sounds, never its record, logs or agents' keys.
+FILE_DIRS = {"cuts", "renders", "shelf", "frames", "beats"}
+FILE_TYPES = {
+    ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".m4v": "video/mp4",
+    ".mkv": "video/x-matroska", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".webp": "image/webp", ".gif": "image/gif", ".avif": "image/avif", ".heic": "image/heic",
+    ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".aac": "audio/aac",
+    ".ogg": "audio/ogg", ".flac": "audio/flac", ".json": "application/json",
+}
+
+
+def film_file(root: Path, film: str, f: str) -> Optional[Tuple[Path, str]]:
+    """A file of a film the engine holds, by its path in the film's
+    ``.conduit-studio`` (``cuts/working-3f.mp4``), with its type; None for a
+    film not held here, a path outside those folders or a file that's gone."""
+    try:
+        listed = json.loads((root / "registry.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    entry = next((e for e in listed if isinstance(e, dict) and e.get("id") == film
+                  and isinstance(e.get("folder"), str)), None) if isinstance(listed, list) else None
+    parts = f.replace("\\", "/").split("/")
+    if entry is None or len(parts) < 2 or parts[0] not in FILE_DIRS or any(p in ("", ".", "..") for p in parts):
+        return None
+    kind = FILE_TYPES.get(os.path.splitext(parts[-1])[1].lower())
+    films = (root / "films").resolve()
+    data = (Path(entry["folder"]) / ".conduit-studio").resolve()
+    path = (data / "/".join(parts)).resolve()
+    # the film's folder is one of the engine's own, and a link inside it can't lead out
+    if kind is None or films not in data.parents or data not in path.parents or not path.is_file():
+        return None
+    return path, kind
 
 
 def wanted(root: Path, queue: Any) -> bool:
@@ -492,3 +530,17 @@ async def get_studio_engine(request: Request, response: Response) -> Dict[str, A
     response.headers["Cache-Control"] = "no-store"
     supervisor.ensure_started()
     return {"ok": True, **(await asyncio.to_thread(supervisor.state))}
+
+
+@router.get("/studio/films/{film}/file")
+async def get_studio_film_file(request: Request, film: str, f: str) -> Any:
+    """A file of a film the engine holds here, at full quality, for Conduit for
+    desktop's Studio window; ranges for its players."""
+    studio._owner_only(request)
+    studio._films_here()
+    await core._scoped_acquire(studio._studio_limiter, None)
+    found = await asyncio.to_thread(film_file, studio_root(), film, f)
+    if found is None:
+        raise HTTPException(status_code=404, detail="No such Studio file", headers=studio.NO_CACHE)
+    path, kind = found
+    return FileResponse(path, media_type=kind, headers=studio.NO_CACHE)

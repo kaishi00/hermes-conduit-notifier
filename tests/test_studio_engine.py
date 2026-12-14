@@ -122,6 +122,34 @@ def test_files_go_through_the_exchange_folder_only(home, exchange, tmp_path):
     assert not gone.exists()
 
 
+def test_desktop_loads_a_held_films_media_and_nothing_else(home, exchange, tmp_path):
+    root = engine_mod.studio_root()
+    data = root / "films" / "Duel" / ".conduit-studio"
+    (data / "cuts").mkdir(parents=True)
+    (data / "cuts" / "working-3f.mp4").write_bytes(b"cut!")
+    (data / "state.json").write_text('{"agents": {"a": {"token": "k"}}}')
+    (data / "cuts" / "notes.txt").write_text("x")
+    (root / "registry.json").write_text(json.dumps([{"id": FILM, "title": "Duel", "folder": str(root / "films" / "Duel"), "opened": 1}]))
+    target = exchange / "0a0b0c0d"
+    got = ask(exchange, t="get", path=f"{BASE}/studio/films/{FILM}/file?f=cuts/working-3f.mp4", file=str(target))
+    assert got["ok"] is True and got["type"] == "video/mp4", got
+    assert target.read_bytes() == b"cut!"
+    path, kind = engine_mod.film_file(root, FILM, "cuts/working-3f.mp4")
+    assert kind == "video/mp4"
+    # its record, a type that isn't media, a way out, a film not held here: none of them
+    for f in ("state.json", "cuts/notes.txt", "cuts/../state.json", "../../registry.json", "cuts/", "renders/none.mp4"):
+        assert engine_mod.film_file(root, FILM, f) is None, f
+    assert engine_mod.film_file(root, "f6e5d4c3b2", "cuts/working-3f.mp4") is None
+    # a film whose folder isn't one of the engine's own is never read
+    elsewhere = tmp_path / "elsewhere" / ".conduit-studio" / "cuts"
+    elsewhere.mkdir(parents=True)
+    (elsewhere / "a.mp4").write_bytes(b"x")
+    (root / "registry.json").write_text(json.dumps([{"id": FILM, "folder": str(tmp_path / "elsewhere")}]))
+    assert engine_mod.film_file(root, FILM, "cuts/a.mp4") is None
+    gone = exchange / "1a1b1c1d"
+    assert ask(exchange, t="get", path=f"{BASE}/studio/films/{FILM}/file?f=cuts/a.mp4", file=str(gone))["status"] == 404
+
+
 def test_a_call_to_hermes_goes_through_the_broker_on_the_bots_profile(home, exchange, monkeypatch):
     seen = []
 
