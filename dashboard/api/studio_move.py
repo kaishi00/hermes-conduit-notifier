@@ -159,6 +159,10 @@ def find_here(wanted: Iterable[Dict[str, Any]], roots: Iterable[Path], skip: Pat
     skip = skip.resolve()
     for root in roots:
         for folder, dirs, names in os.walk(root, followlinks=False):
+            # a tree of empty folders still counts against the budget
+            seen += 1
+            if seen > SCAN_FILES or time.monotonic() > deadline:
+                return found
             here = Path(folder)
             dirs[:] = [d for d in dirs if d not in SKIP_DIRS and (here / d).resolve() != skip]
             for name in names:
@@ -182,11 +186,28 @@ def find_here(wanted: Iterable[Dict[str, Any]], roots: Iterable[Path], skip: Pat
 
 
 def _place(source: Path, target: Path) -> None:
+    """A file the host has already, put in the move: media linked, the records copied, since the engine rewrites
+    them in place (a link would change the copy it came from too)."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        os.link(source, target)
-    except OSError:
-        shutil.copyfile(source, target)
+    if target.suffix.lower() != ".json":
+        try:
+            os.link(source, target)
+            return
+        except OSError:
+            pass
+    shutil.copyfile(source, target)
+
+
+_swept_at = 0.0
+
+
+def sweep_now_and_then() -> None:
+    """sweep_moves at most hourly, from the supervisor's rounds, so a stopped move is cleared without a new one."""
+    global _swept_at
+    now = time.time()
+    if now - _swept_at >= 3600:
+        _swept_at = now
+        sweep_moves(now)
 
 
 def sweep_moves(now: Optional[float] = None) -> None:
@@ -286,7 +307,10 @@ def finish_move(move: str, body: Any) -> Dict[str, Any]:
     origin = body.get("from") if isinstance(body, dict) else None
     if not isinstance(origin, str) or not origin or len(origin) > 4096:
         raise _bad(400, "Send {from}: where the folder was")
-    (folder / "ready.json").write_text(json.dumps({"from": origin, "at": time.time()}), encoding="utf-8")
+    # whole or not there: the engine reads ready.json as soon as it appears
+    part = folder / "ready.json.part"
+    part.write_text(json.dumps({"from": origin, "at": time.time()}), encoding="utf-8")
+    os.replace(part, folder / "ready.json")
     studio_engine._queue().want_engine()
     return {"ok": True}
 

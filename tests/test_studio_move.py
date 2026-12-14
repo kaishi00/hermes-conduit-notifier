@@ -89,6 +89,7 @@ def test_a_film_comes_to_the_host_reusing_what_a_bot_left_here(client):
     assert json.loads((folder / "ready.json").read_text())["from"] == "C:\\Users\\Micro\\Videos\\Anime"
     assert (folder / "staging" / ".conduit-studio" / "shelf" / "e1-v1.mp4").read_bytes() == CLIP
     assert client.get(f"{BASE}/studio/moves/{move}").json()["state"] == "ready"
+    assert not (folder / "ready.json.part").exists()
     # sent again once handed over: refused, no second staging copy
     assert client.post(f"{BASE}/studio/moves/{move}/file", params={"path": ".conduit-studio/state.json"}, content=STATE).status_code == 409
     # the engine was asked for, and says how it went
@@ -96,6 +97,27 @@ def test_a_film_comes_to_the_host_reusing_what_a_bot_left_here(client):
     (folder / "adopted.json").write_text(json.dumps({"film": FILM}))
     assert client.get(f"{BASE}/studio/moves/{move}").json() == {"ok": True, "state": "adopted", "film": FILM}
     assert client.delete(f"{BASE}/studio/moves/{move}").status_code == 409
+
+
+def test_a_reused_record_is_copied_never_linked(client):
+    # the engine rewrites state.json in place when it takes the move: a link would change the copy it came from
+    big = b'{"id": "a1b2c3d4e5", "pad": "' + b"x" * (70 * 1024) + b'"}'
+    there = client.home / "workspace" / "old" / "state.json"
+    there.parent.mkdir(parents=True)
+    there.write_bytes(big)
+    made = client.home / "workspace" / "clip.mp4"
+    made.write_bytes(CLIP)
+    started = client.post(f"{BASE}/studio/moves", json=manifest(files=[
+        {"path": ".conduit-studio/state.json", "size": len(big), "sha256": sha(big)},
+        {"path": ".conduit-studio/shelf/e1-v1.mp4", "size": len(CLIP), "sha256": sha(CLIP)}])).json()
+    assert started["need"] == []
+    staging = client.root / "engine" / "moves" / started["move"] / "staging" / ".conduit-studio"
+    assert (staging / "state.json").read_bytes() == big
+    assert not os.path.samefile(staging / "state.json", there)
+    (staging / "state.json").write_bytes(b"{}")
+    assert there.read_bytes() == big
+    # the clip is linked, not copied again
+    assert os.path.samefile(staging / "shelf" / "e1-v1.mp4", made)
 
 
 def test_a_move_is_refused_where_the_engine_cant_run_or_its_list_is_wrong(client, monkeypatch):
@@ -121,6 +143,18 @@ def test_a_stopped_move_leaves_nothing_and_an_abandoned_one_is_cleared(client):
     os.utime(old_folder, (1, 1))
     client.post(f"{BASE}/studio/moves", json=manifest())
     assert not old_folder.exists()
+    # and one left with no move after it is cleared by the supervisor's rounds, at most hourly
+    stale = client.post(f"{BASE}/studio/moves", json=manifest()).json()["move"]
+    stale_folder = client.root / "engine" / "moves" / stale
+    os.utime(stale_folder, (1, 1))
+    move_mod._swept_at = 0.0
+    move_mod.sweep_now_and_then()
+    assert not stale_folder.exists()
+    again = client.post(f"{BASE}/studio/moves", json=manifest()).json()["move"]
+    os.utime(client.root / "engine" / "moves" / again, (1, 1))
+    move_mod.sweep_now_and_then()
+    assert (client.root / "engine" / "moves" / again).exists()
+    client.delete(f"{BASE}/studio/moves/{again}")
     # a list cut short is no move
     broken = client.post(f"{BASE}/studio/moves", json=manifest()).json()["move"]
     (client.root / "engine" / "moves" / broken / "manifest.json").write_text('{"film": "a1b2')

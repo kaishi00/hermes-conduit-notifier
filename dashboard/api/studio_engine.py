@@ -48,7 +48,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from fastapi import HTTPException, Request, Response
 from fastapi.responses import FileResponse
 
-from . import core, studio, workspace
+from . import core, studio, studio_move, workspace
 
 logger = core.logger
 router = core.router
@@ -513,6 +513,10 @@ class Supervisor:
         tools = self.tools()
         self.why = tools.get("why", "")
         queue.note_engine("why" not in tools, self.why)
+        try:
+            studio_move.sweep_now_and_then()
+        except OSError:
+            pass
         if engine is not None and not engine.running():
             logger.warning("Conduit Studio: the engine stopped (exit %s); starting it again in %.0f s",
                            engine.process.returncode, self._backoff)
