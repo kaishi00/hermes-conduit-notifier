@@ -75,6 +75,7 @@ MODULES = (
     "desktop_plugins",
     "studio",
     "studio_engine",
+    "studio_move",
     "feeds",
 )
 

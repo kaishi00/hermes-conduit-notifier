@@ -122,6 +122,8 @@ they run:
                           and keeps each film's copy here for the phone
     studio_engine         Studio's engine on this host: films a bot makes
                           here get their cuts with the computer off
+    studio_move           Moving a Studio film between the person's computer
+                          and this host, a copy the person asks for
     feeds                 Inbox feeds: the streams the user's scripts post
                           reports to, their read state and settings, and
                           the feed listener they post through

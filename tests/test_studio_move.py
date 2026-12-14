@@ -1,0 +1,140 @@
+"""Moving a Studio film between the person's computer and this host
+(dashboard/api/studio_move.py): what's already here is reused by its hash,
+the rest is sent and checked, and the engine is handed the whole folder; a
+film the engine holds goes back to a computer file by file."""
+
+import hashlib
+import importlib.util
+import json
+import os
+import pathlib
+import sys
+import types
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+BASE = "/api/plugins/conduit_push"
+
+if "hermes_constants" not in sys.modules:
+    _hermes_constants = types.ModuleType("hermes_constants")
+    _hermes_constants.get_hermes_home = lambda: pathlib.Path(os.environ["HERMES_HOME"])
+    sys.modules["hermes_constants"] = _hermes_constants
+if "conduit_push" not in sys.modules:
+    _pkg = types.ModuleType("conduit_push")
+    _pkg.__path__ = [str(ROOT)]
+    sys.modules["conduit_push"] = _pkg
+
+_api_spec = importlib.util.spec_from_file_location("conduit_plugin_api_studio_move", ROOT / "dashboard" / "plugin_api.py")
+api = importlib.util.module_from_spec(_api_spec)
+_api_spec.loader.exec_module(api)
+move_mod = api.studio_move
+
+FILM = "a1b2c3d4e5"
+CLIP = os.urandom(70 * 1024)
+STATE = b'{"id": "a1b2c3d4e5"}'
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    monkeypatch.delattr(sys.modules["hermes_constants"], "get_default_hermes_root", raising=False)
+    home = tmp_path / "hermes" / "profiles" / "nahida"
+    home.mkdir(parents=True)
+    monkeypatch.setattr(api.core, "_calls_home", lambda: home)
+    monkeypatch.setattr(api.studio, "_studio_limiter", api.core._MintLimiter(1000, 60))
+    monkeypatch.setattr(api.workspace, "_managed_boundary", lambda: None)
+    monkeypatch.setattr(api.studio_engine.supervisor, "tools", lambda: {"node": "node", "ffmpeg": "ffmpeg", "ffprobe": "ffprobe"})
+    monkeypatch.setattr(pathlib.Path, "home", classmethod(lambda cls: tmp_path / "hermes"))
+    app = FastAPI()
+    app.include_router(api.router, prefix=BASE)
+    http = TestClient(app)
+    http.home = home
+    http.root = api.studio_engine.studio_root()
+    return http
+
+
+def manifest(**extra):
+    return {"film": FILM, "title": "Anime", "folder": "Anime", "files": [
+        {"path": ".conduit-studio/state.json", "size": len(STATE), "sha256": sha(STATE)},
+        {"path": ".conduit-studio/shelf/e1-v1.mp4", "size": len(CLIP), "sha256": sha(CLIP)},
+    ], **extra}
+
+
+def test_a_film_comes_to_the_host_reusing_what_a_bot_left_here(client):
+    # Nahida made the clip here: it isn't sent again
+    made = client.home / "workspace" / "clip.mp4"
+    made.parent.mkdir(parents=True)
+    made.write_bytes(CLIP)
+    started = client.post(f"{BASE}/studio/moves", json=manifest()).json()
+    assert started["need"] == [".conduit-studio/state.json"]
+    assert started["reused_bytes"] == len(CLIP) and started["need_bytes"] == len(STATE) and started["fits"] is True
+    move = started["move"]
+    # not done while a file is missing, and a file that doesn't match its hash is refused
+    assert client.post(f"{BASE}/studio/moves/{move}/done", json={"from": "C:\\Users\\Micro\\Videos\\Anime"}).status_code == 409
+    bad = client.post(f"{BASE}/studio/moves/{move}/file", params={"path": ".conduit-studio/state.json"}, content=b'{"id": "b1b2c3d4e5"}')
+    assert bad.status_code == 400
+    assert client.post(f"{BASE}/studio/moves/{move}/file", params={"path": "../x"}, content=STATE).status_code == 400
+    assert client.post(f"{BASE}/studio/moves/{move}/file", params={"path": "other.json"}, content=STATE).status_code == 400
+    ok = client.post(f"{BASE}/studio/moves/{move}/file", params={"path": ".conduit-studio/state.json"}, content=STATE)
+    assert ok.status_code == 200, ok.text
+    assert client.get(f"{BASE}/studio/moves/{move}").json()["state"] == "sending"
+    assert client.post(f"{BASE}/studio/moves/{move}/done", json={"from": "C:\\Users\\Micro\\Videos\\Anime"}).json() == {"ok": True}
+    folder = client.root / "engine" / "moves" / move
+    assert json.loads((folder / "ready.json").read_text())["from"] == "C:\\Users\\Micro\\Videos\\Anime"
+    assert (folder / "staging" / ".conduit-studio" / "shelf" / "e1-v1.mp4").read_bytes() == CLIP
+    assert client.get(f"{BASE}/studio/moves/{move}").json()["state"] == "ready"
+    # the engine was asked for, and says how it went
+    assert api.studio_engine._queue().engine_wanted()
+    (folder / "adopted.json").write_text(json.dumps({"film": FILM}))
+    assert client.get(f"{BASE}/studio/moves/{move}").json() == {"ok": True, "state": "adopted", "film": FILM}
+    assert client.delete(f"{BASE}/studio/moves/{move}").status_code == 409
+
+
+def test_a_move_is_refused_where_the_engine_cant_run_or_its_list_is_wrong(client, monkeypatch):
+    for bad in ({"film": "x"}, manifest(files=[]), manifest(files=[{"path": "/etc/passwd", "size": 1, "sha256": "0" * 64}]),
+                manifest(files=[{"path": "a", "size": -1, "sha256": "0" * 64}]),
+                manifest(files=[{"path": "a", "size": 1, "sha256": "0" * 64}, {"path": "A", "size": 1, "sha256": "0" * 64}])):
+        assert client.post(f"{BASE}/studio/moves", json=bad).status_code == 400, bad
+    monkeypatch.setattr(api.studio_engine.supervisor, "tools", lambda: {"why": "Studio's engine needs FFmpeg on the Hermes host"})
+    refused = client.post(f"{BASE}/studio/moves", json=manifest())
+    assert refused.status_code == 409 and "FFmpeg" in refused.json()["detail"]
+    assert client.get(f"{BASE}/studio/moves/0123456789abcdef0123").status_code == 404
+
+
+def test_a_film_the_engine_holds_goes_back_to_a_computer(client):
+    folder = client.root / "films" / "Duel"
+    (folder / ".conduit-studio" / "cuts").mkdir(parents=True)
+    (folder / ".conduit-studio" / "state.json").write_bytes(STATE)
+    (folder / ".conduit-studio" / "mirror.json").write_text("{}")
+    (folder / ".conduit-studio" / "cuts" / "working.mp4").write_bytes(CLIP)
+    (client.root / "registry.json").write_text(json.dumps([{"id": FILM, "title": "Duel", "folder": str(folder), "opened": 1}]))
+    listed = client.get(f"{BASE}/studio/moves/out/{FILM}").json()
+    assert listed["folder"] == "Duel" and listed["from"] == str(folder.resolve())
+    assert sorted(f["path"] for f in listed["files"]) == [".conduit-studio/cuts/working.mp4", ".conduit-studio/state.json"]
+    got = client.get(f"{BASE}/studio/moves/out/{FILM}/file", params={"path": ".conduit-studio/state.json"})
+    assert got.content == STATE
+    assert client.get(f"{BASE}/studio/moves/out/{FILM}/file", params={"path": "../../registry.json"}).status_code == 404
+    assert client.get(f"{BASE}/studio/moves/out/f6e5d4c3b2").status_code == 404
+    assert client.post(f"{BASE}/studio/moves/out/{FILM}/release").json() == {"ok": True}
+    assert (client.root / "engine" / "releases" / f"{FILM}.json").is_file()
+
+
+def test_find_here_reads_only_files_of_a_listed_size(tmp_path):
+    keep = tmp_path / "a" / "clip.mp4"
+    keep.parent.mkdir()
+    keep.write_bytes(CLIP)
+    other = tmp_path / "a" / "other.mp4"
+    other.write_bytes(os.urandom(len(CLIP)))
+    skipped = tmp_path / "moves" / "clip.mp4"
+    skipped.parent.mkdir()
+    skipped.write_bytes(CLIP)
+    found = move_mod.find_here([{"path": "x", "size": len(CLIP), "sha256": sha(CLIP)}], [tmp_path], tmp_path / "moves")
+    assert found == {sha(CLIP): keep}
+    # a small file is sent, never looked for
+    assert move_mod.find_here([{"path": "x", "size": len(STATE), "sha256": sha(STATE)}], [tmp_path], tmp_path / "moves") == {}

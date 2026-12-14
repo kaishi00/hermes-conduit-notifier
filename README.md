@@ -4839,6 +4839,29 @@ the computer. The tool is listed wherever the engine can run.
 | GET | `/api/plugins/conduit_push/studio/engine` | | `{ok, can, why?, running, computer, films}`: whether the engine can run here (and why not), whether it runs, and how many films it holds |
 | GET | `/api/plugins/conduit_push/studio/films/{film}/file?f=` | | A file of a film the engine holds, by its path in the film's `.conduit-studio` (`cuts/working-3f.mp4`): its renders, Cuts, frames and Shelf files at full quality, with ranges, for Conduit for desktop's Studio window. Pictures, clips and sounds only, never its record; 404 for anything else |
 
+### Moving a Studio film
+
+A film moves between the person's computer and this host only when they ask,
+from Studio's film menu, as a copy of its folder. To the host, Conduit for
+desktop lists the folder's files with their SHA-256 first: a file the host
+already has with the same size and hash (a bot's own clip) is linked into the
+move, so only the rest is sent, and the answer says how much that is and how
+much room the host has before anything goes. Then Studio's engine opens the
+folder as one of its films, its record's paths moved to their new place. To
+the computer, desktop reads the film's files from the engine's folder, then
+the engine lets the film go, so it has one home.
+
+| Method | Path | Body | Answer |
+| --- | --- | --- | --- |
+| POST | `/api/plugins/conduit_push/studio/moves` | `{film, title, folder, files: [{path, size, sha256}]}` | `{ok, move, need, need_bytes, reused_bytes, free_bytes, fits}`; 409 with why where the engine can't run |
+| POST | `/api/plugins/conduit_push/studio/moves/{move}/file?path=` | the file | `{ok}`; 400 unless its size and SHA-256 are the ones listed |
+| POST | `/api/plugins/conduit_push/studio/moves/{move}/done` | `{from}` (where the folder was) | `{ok}`; 409 while a file is missing |
+| GET | `/api/plugins/conduit_push/studio/moves/{move}` | | `{ok, state: sending, ready, adopted (film) or failed (why)}` |
+| DELETE | `/api/plugins/conduit_push/studio/moves/{move}` | | `{ok}`, before the engine took it |
+| GET | `/api/plugins/conduit_push/studio/moves/out/{film}` | | `{ok, folder, from, files: [{path, size}], bytes}` of a film the engine holds |
+| GET | `/api/plugins/conduit_push/studio/moves/out/{film}/file?path=` | | that file |
+| POST | `/api/plugins/conduit_push/studio/moves/out/{film}/release` | | `{ok}`: the engine lets the film go |
+
 ## Calendar, Reminders, Focus and phone status from Conduit (plugin 0.27+)
 
 Conduit can share the user's iPhone calendars (every account on the phone),
