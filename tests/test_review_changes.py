@@ -208,3 +208,13 @@ def test_uninstall_puts_hermes_summary_back(hermes):
     assert hermes.review.summarize_background_review_actions is not hermes.own
     hermes.module.uninstall()
     assert hermes.review.summarize_background_review_actions is hermes.own
+
+
+def test_a_holder_published_without_its_local_is_shared(monkeypatch):
+    # Plugin 0.271.0 published the holder before attaching the local; a load importing then shares one all the same.
+    name = "conduit_push_reviewing_agent"
+    monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    first = _load("conduit_review_notices_bare_1", "review_notices.py")
+    second = _load("conduit_review_notices_bare_2", "review_notices.py")
+    assert isinstance(first._reviewing, threading.local)
+    assert second._reviewing is first._reviewing is sys.modules[name].local
