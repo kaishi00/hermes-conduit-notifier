@@ -8439,7 +8439,9 @@ var Films = class {
 	write(list) {
 		const file = this.deps.registryFile();
 		mkdirSync(dirname(file), { recursive: true });
-		writeFileSync(file, JSON.stringify(list, null, 1));
+		const part = `${file}.${process.pid}.part`;
+		writeFileSync(part, JSON.stringify(list, null, 1));
+		renameSync(part, file);
 	}
 	/** The production goes to the top of Home's list. */
 	remember(p) {
@@ -10251,6 +10253,7 @@ function freeFolder(home, name) {
 */
 function takeArrivals(moves, films, hermes, here = () => false) {
 	const out = [];
+	const taken = /* @__PURE__ */ new Set();
 	let names;
 	try {
 		names = readdirSync(moves);
@@ -10263,15 +10266,16 @@ function takeArrivals(moves, films, hermes, here = () => false) {
 		try {
 			const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
 			const { from } = JSON.parse(readFileSync(join(dir, "ready.json"), "utf8"));
-			if (here(manifest.film)) {
+			if (here(manifest.film) || taken.has(manifest.film)) {
 				settleMove(moves, move, { why: "That film is already on your Hermes host." });
 				continue;
 			}
 			mkdirSync(films, { recursive: true });
 			const target = freeFolder(films, manifest.folder || "Film");
+			const staged = join(dir, "staging", ".conduit-studio", "state.json");
+			if (existsSync(staged)) writeFileSync(staged, movedState(readFileSync(staged, "utf8"), from, target, hermes));
 			renameSync(join(dir, "staging"), target);
-			const state = join(target, ".conduit-studio", "state.json");
-			if (existsSync(state)) writeFileSync(state, movedState(readFileSync(state, "utf8"), from, target, hermes));
+			taken.add(manifest.film);
 			out.push({
 				move,
 				film: manifest.film,
@@ -10464,11 +10468,15 @@ var HostEngine = class {
 				if (!pending) console.warn(`Conduit Studio engine: ${entry?.title ?? id} moved away, but its folder stayed for now:`, e.message);
 				left = folder;
 			}
-			if (left) writeFileSync(file, JSON.stringify({
-				film: id,
-				folder: left
-			}));
-			else rmSync(file, { force: true });
+			try {
+				if (left) writeFileSync(file, JSON.stringify({
+					film: id,
+					folder: left
+				}));
+				else rmSync(file, { force: true });
+			} catch (e) {
+				console.warn(`Conduit Studio engine: the release of ${entry?.title ?? id} couldn’t be noted:`, e.message);
+			}
 		}
 	}
 	stop() {

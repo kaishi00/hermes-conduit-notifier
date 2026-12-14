@@ -124,10 +124,13 @@ def find_tools() -> Dict[str, Any]:
 
 
 def _films_held(root: Path) -> int:
+    """How many films the engine holds; -1 when its list can't be read just now (the engine rewriting it)."""
     try:
         listed = json.loads((root / "registry.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return 0
+    except (OSError, ValueError):
+        return -1
     return len(listed) if isinstance(listed, list) else 0
 
 
@@ -175,8 +178,9 @@ def film_file(root: Path, film: str, f: str) -> Optional[Tuple[Path, str]]:
 
 
 def wanted(root: Path, queue: Any) -> bool:
-    """Whether the engine should run: it holds a film, or a bot just asked to start one here."""
-    return bool(_films_held(root)) or queue.engine_wanted()
+    """Whether the engine should run: it holds a film, or a bot just asked to start one here. A list that can't
+    be read this round never stops it."""
+    return _films_held(root) != 0 or queue.engine_wanted()
 
 
 # --- The bridge: each of the engine's asks, run in this process -------------
@@ -487,6 +491,8 @@ class Supervisor:
             logger.warning("Conduit Studio: the engine stopped (exit %s); starting it again in %.0f s",
                            engine.process.returncode, self._backoff)
             self.engine = engine = None
+            # another dashboard may start one meanwhile; this one takes the lock again before its next start
+            self._unlock()
             self._next_start = self.clock() + self._backoff
             self._backoff = min(RESTART_MAX_S, self._backoff * 2)
         if engine is not None:
@@ -530,7 +536,7 @@ class Supervisor:
         engine = self.engine
         return {"can": "why" not in tools, **({"why": tools["why"]} if "why" in tools else {}),
                 "running": bool(engine and engine.running() and engine.hello), "computer": HOST_COMPUTER,
-                "films": _films_held(root)}
+                "films": max(0, _films_held(root))}
 
 
 supervisor = Supervisor()
