@@ -565,7 +565,7 @@ def _pick_computer(store: StudioStore, profile: str, wanted: Any) -> tuple[str, 
         return member, online[member]
     if member:
         # the production lives on that computer: another one has other productions, so never switch quietly
-        recorded = str(store.computers().get(member, {}).get("name") or "")
+        recorded = store.member_name(profile)
         # The same computer can come back under another id (a reinstall, a copy of Conduit with its own data
         # folder): one computer online under the same name is that one (Nahida, 2026-12-11: "Studio isn't open
         # on Asuka" while Asuka was the one computer with Studio open).
