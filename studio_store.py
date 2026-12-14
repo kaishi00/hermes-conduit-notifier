@@ -53,6 +53,13 @@ except ImportError:
 logger = logging.getLogger("hermes.plugins.conduit_push")
 
 DIR = "conduit-studio"
+# Studio's engine on this host (dashboard/api/studio_engine.py): one more computer to the queue.
+HOST_COMPUTER = "hermes-host"
+HOST_NAME = "Hermes host"
+# What the engine's supervisor last found, read as gone past this.
+ENGINE_STATE_S = 120.0
+# A bot's ask for the engine (a film started here) keeps it running this long.
+ENGINE_WANT_S = 15 * 60.0
 ONLINE_S = 45.0
 # A computer that had Studio on in the last 30 days keeps the tool listed:
 # Hermes caches a tool's availability per process. The tool says when it's
@@ -168,6 +175,33 @@ class StudioStore:
             if current.get("computer") != computer or current.get("production") != production[:MAX_TITLE_CHARS]:
                 members[profile] = {"computer": computer, "production": production[:MAX_TITLE_CHARS],
                                     "at": self.clock()}
+
+    # --- the engine on this host ----------------------------------------------
+
+    def note_engine(self, can: bool, why: str = "") -> None:
+        """The supervisor's round: whether the engine can run on this host, and why not."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._write_file(self.root / "engine.json", {"can": bool(can), "why": str(why)[:300], "seen": self.clock()})
+
+    def engine_state(self) -> dict[str, Any]:
+        """What the supervisor last found ({can, why}), empty when no supervisor ran lately."""
+        state = self._read("engine.json")
+        if self.clock() - float(state.get("seen") or 0) > ENGINE_STATE_S:
+            return {}
+        return {"can": state.get("can") is True, "why": str(state.get("why") or "")}
+
+    def want_engine(self) -> None:
+        """A bot asked for the engine: it starts (or keeps running) for ENGINE_WANT_S."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        path = self.root / "engine-wanted"
+        path.touch()
+        os.utime(path, (self.clock(), self.clock()))
+
+    def engine_wanted(self) -> bool:
+        try:
+            return self.clock() - (self.root / "engine-wanted").stat().st_mtime <= ENGINE_WANT_S
+        except OSError:
+            return False
 
     # --- requests -------------------------------------------------------------
 

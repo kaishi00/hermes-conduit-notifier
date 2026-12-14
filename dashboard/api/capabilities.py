@@ -484,6 +484,10 @@ ROUTE_CAPABILITIES = (
     # inbox kept on the host for the computer it lives on, so the phone
     # follows a film while the computer is off (Conduit Studio, 2026-12-14).
     "studio-films",
+    # GET /studio/engine: whether Studio's engine can run on this host (and
+    # why not) and whether it runs; it is the computer `hermes-host`, where a
+    # film a bot makes lives (Conduit Studio on iPhone, stage 3).
+    "studio-host",
     # POST /workstreams/call-ended: a call kept with the Bot Chat ended in
     # any voice mode, so the updates its workstreams held go out.
     "work-call-ended",

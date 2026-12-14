@@ -1341,6 +1341,7 @@ routes:
   - GET /studio/blob
   - POST /studio/blob
   - DELETE /studio/computer
+  - GET /studio/engine
   - GET /studio/films
   - DELETE /studio/films/{film}
   - GET /studio/films/{film}
