@@ -15,7 +15,7 @@ from typing import Any, Callable, Dict, Optional
 
 from fastapi import HTTPException, Request, Response
 
-from . import core, self_update
+from . import core, pairing, self_update
 
 router = core.router
 
@@ -212,7 +212,6 @@ def _settle_ring_later(handle: Dict[str, Any]) -> None:
 def _settle_ring(state: Dict[str, Any], handle: Dict[str, Any]) -> None:
     """Logs the kind of outcome only, never the URL, the ring's id or token."""
     try:
-        from . import pairing
         relay_urls = pairing._relay_urls()
         try:
             base = relay_urls.check_request_url(handle.get("relay_url"))
