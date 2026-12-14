@@ -55,3 +55,21 @@ def test_hermes_summary_and_the_plugin_list_count_the_same_writes():
     ours = _review_changes().changes_from(messages, [])
     assert len(hermes) == len(ours) == 3
     assert [c["area"] for c in ours] == ["memory", "user", "skill"]
+
+
+def test_a_skill_change_finds_its_file_through_hermes_find_skill(tmp_path, monkeypatch):
+    """with_paths reads ``_find_skill``'s answer for a skill's folder; the
+    Open button under a skill change rests on that shape."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    folder = tmp_path / "skills" / "tidy-notes"
+    (folder / "references").mkdir(parents=True)
+    (folder / "SKILL.md").write_text("---\nname: tidy-notes\ndescription: Tidy notes.\n---\nTidy them.\n")
+    (folder / "references" / "style.md").write_text("Short lines.\n")
+    from tools.skill_manager_tool import _find_skill
+
+    changes = _review_changes().with_paths([
+        {"area": "skill", "action": "changed", "name": "tidy-notes"},
+        {"area": "skill", "action": "added", "name": "tidy-notes", "file": "references/style.md"},
+    ], tmp_path / "memories", _find_skill)
+    assert [c.get("path") for c in changes] == [str(folder / "SKILL.md"), str(folder / "references" / "style.md")]
+    assert {c.get("folder") for c in changes} == {str(folder)}

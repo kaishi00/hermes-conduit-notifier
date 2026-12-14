@@ -61,13 +61,10 @@ REVIEWING = "conduit_push_reviewing_agent"
 
 
 def _shared_reviewing() -> threading.local:
-    with _lock:
-        holder = sys.modules.get(REVIEWING)
-        if holder is None:
-            holder = types.ModuleType(REVIEWING)
-            holder.local = threading.local()
-            sys.modules[REVIEWING] = holder
-        return holder.local
+    # setdefault, as on_duty and forks publish theirs: two loads at once keep the one that won.
+    fresh = types.ModuleType(REVIEWING)
+    fresh.local = threading.local()
+    return sys.modules.setdefault(REVIEWING, fresh).local
 
 
 _reviewing = _shared_reviewing()
@@ -249,12 +246,15 @@ def _keep_changes(agent: Any, review_messages: Any, prior_snapshot: Any, actions
 
 
 def _summarize(original: Callable[..., Any]) -> Callable[..., Any]:
-    def summarize_background_review_actions(review_messages: Any, prior_snapshot: Any, *args: Any, **kwargs: Any) -> Any:
-        actions = original(review_messages, prior_snapshot, *args, **kwargs)
+    def summarize_background_review_actions(*args: Any, **kwargs: Any) -> Any:
+        # Hermes' call is passed on as made, so a renamed parameter never costs the summary.
+        actions = original(*args, **kwargs)
         agent = getattr(_reviewing, "agent", None)
         # A review that shows nothing (the setting is off, or nothing changed) has no card to list them under.
         if agent is not None and actions:
             try:
+                review_messages = args[0] if args else kwargs.get("review_messages")
+                prior_snapshot = args[1] if len(args) > 1 else kwargs.get("prior_snapshot")
                 _keep_changes(agent, review_messages, prior_snapshot, list(actions))
             except Exception:  # noqa: BLE001 - never lose Hermes' summary over the list
                 logger.debug("conduit_push: couldn't keep what the review changed", exc_info=True)
