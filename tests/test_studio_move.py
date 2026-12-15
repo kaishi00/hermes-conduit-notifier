@@ -277,7 +277,7 @@ def test_a_film_the_engine_holds_goes_back_to_a_computer(client):
     # files Studio is still writing, gone before they'd be fetched; the person's own keep any name
     (folder / ".conduit-studio" / "renders").mkdir()
     for half in ("renders/s1-ab.mp4.part.mp4", "renders/s1-ab.mp4.frames", "cuts/w2.mp4.tmp.mp4", "cuts/w2.mp4.v.mp4",
-                 "cuts/w2.mp4.txt", "state.json.tmp", "registry.json.42.part"):
+                 "cuts/w2.mp4.txt", "state.json.tmp", "state.json.42.part", ".mirror.4242.json"):
         (folder / ".conduit-studio" / half).write_bytes(CLIP)
     (folder / "take.part.mp4").write_bytes(CLIP)
     (folder / "proxies").mkdir()
