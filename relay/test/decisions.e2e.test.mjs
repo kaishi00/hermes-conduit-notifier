@@ -805,7 +805,10 @@ test('a phone with a PushKit token gets a call as a VoIP push and can stop ringi
   try {
     assert.deepEqual(await register('nope'), { status: 400, json: { error: 'invalid_voip_token' } });
     assert.equal((await register('9'.repeat(64))).json.installation.voip, true);
-    assert.deepEqual(await send('call:000000000000000000000011'), { status: 202, json: { accepted: true, delivered: true, rang: true, watch: false } });
+    const rang = await send('call:000000000000000000000011');
+    assert.deepEqual({ ...rang.json, ring: undefined }, { accepted: true, delivered: true, rang: true, watch: false, ring: undefined });
+    assert.equal(rang.status, 202);
+    assert.deepEqual(Object.keys(rang.json.ring).sort(), ['id', 'token', 'url'], 'a phone alone still gets a ring handle');
     assert.equal((await register(null)).json.installation.voip, false, 'null stops it ringing');
     assert.deepEqual(await send('call:000000000000000000000012'), { status: 202, json: { accepted: true, delivered: true, ring_refused: 'no_ring_token' } },
       'the answer says why it didn\'t ring');
@@ -870,6 +873,7 @@ test('a call that says not to ring the Watch (a test call) rings the phone alone
   const child = await startRelay(aPort, 'accept', isolatedPath, { APNS_CAPTURE_PATH: capturePath });
   children.push(child);
   const base = `http://127.0.0.1:${aPort}`;
+  let handle;
   try {
     const response = await api(base, '/v1/events', {
       method: 'POST',
@@ -877,14 +881,16 @@ test('a call that says not to ring the Watch (a test call) rings the phone alone
       body: { type: 'call.requested', event_id: 'call:000000000000000000000041', session_id: 'conduit-test-call', ring_watch: false,
         call: { id: '000000000000000000000041', kind: 'done', session_ids: ['conduit-test-call'] } },
     });
-    assert.deepEqual(response, { status: 202, json: { accepted: true, delivered: true, rang: true, watch: false } });
+    assert.deepEqual({ ...response.json, ring: undefined }, { accepted: true, delivered: true, rang: true, watch: false, ring: undefined });
+    assert.equal(response.status, 202);
+    handle = response.json.ring;
   } finally {
     await stopRelay(child);
   }
   const sent = readFileSync(capturePath, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
   assert.equal(sent.length, 1, 'no Watch push');
   assert.equal(sent[0].deviceToken, '9'.repeat(64));
-  assert.equal(sent[0].notification.payload.conduit.ring, undefined, 'no shared ring to settle');
+  assert.deepEqual(sent[0].notification.payload.conduit.ring, handle, 'the ring is the one in the answer');
 });
 
 test('a call neither the ring nor the notification reached says why it didn\'t ring', async () => {
@@ -937,8 +943,10 @@ test('a paired Watch rings too, and whichever device answers stops the other', a
     const meta = await api(base, '/v1/meta', { credential: device });
     assert.ok(meta.json.capabilities.includes('watch-calls'));
 
-    assert.deepEqual(await send('call:000000000000000000000031'), { status: 202, json: { accepted: true, delivered: true, rang: true, watch: true } });
+    const first = await send('call:000000000000000000000031');
+    assert.deepEqual({ ...first.json, ring: undefined }, { accepted: true, delivered: true, rang: true, watch: true, ring: undefined });
     const [phone, watch] = captured();
+    assert.deepEqual(first.json.ring, phone.notification.payload.conduit.ring, 'the answer carries the ring the pushes carry');
     assert.equal(phone.deviceToken, '9'.repeat(64));
     assert.equal(phone.notification.topic, 'com.milim.relay.voip');
     assert.equal(watch.deviceToken, '7'.repeat(64));
@@ -1014,7 +1022,7 @@ test('a paired Watch rings too, and whichever device answers stops the other', a
 
     assert.equal((await register(null)).json.installation.watch_voip, false, 'null stops the Watch ringing');
     assert.equal((await send('call:000000000000000000000033')).status, 202);
-    assert.equal(captured()[6].notification.payload.conduit.ring, undefined, 'the phone rings alone, with no ring to settle');
+    assert.ok(captured()[6].notification.payload.conduit.ring, 'the phone rings alone, with a ring a computer can settle');
     assert.equal(captured().length, 7);
   } finally {
     await stopRelay(child);
@@ -1041,7 +1049,8 @@ for (const [failure, forgotten] of [['Unregistered', true], ['DeviceTokenNotForT
         credential: `${created.installation.id}.${claim.gatewayId}.${claim.gatewaySecret}`,
         body: { type: 'call.requested', event_id: 'call:000000000000000000000041', session_id: 'st-1', call: { id: '000000000000000000000041', kind: 'done', session_ids: ['st-1'] } },
       });
-      assert.deepEqual(response, { status: 202, json: { accepted: true, delivered: true, rang: true, watch: true } });
+      assert.deepEqual({ ...response.json, ring: undefined }, { accepted: true, delivered: true, rang: true, watch: true, ring: undefined });
+      assert.equal(response.status, 202);
       const current = await api(base, `/v1/installations/${created.installation.id}`, { method: 'PUT', credential: `${created.installation.id}.${created.deviceSecret}`, body: {} });
       // A wrong APNS_WATCH_TOPIC must not cost every Watch its token.
       assert.equal(current.json.installation.watch_voip, !forgotten);
@@ -2795,5 +2804,198 @@ test("room invites: a paired gateway reads that the relay takes them, and an inv
     assert.equal(captured().length, 1);
   } finally {
     await stopRelay(child);
+  }
+});
+
+// A computer (Conduit for desktop, through the plugin) settling a ring.
+async function ringFixture(name, { watchToken = false, env = {} } = {}) {
+  const aPort = await closedPort();
+  const isolatedPath = join(dir, `relay-data-${name}.json`);
+  const capturePath = join(dir, `capture-${name}-${Date.now()}.jsonl`);
+  const fixture = new RelayStore(isolatedPath);
+  const created = fixture.createInstallation({
+    bundleId: 'com.milim.relay', deviceToken: 'd'.repeat(64), voipToken: '9'.repeat(64), ...(watchToken ? { watchVoipToken: '7'.repeat(64) } : {}), environment: 'production',
+  });
+  const pairing = fixture.createPairing(created.installation.id);
+  const claim = fixture.claimPairing(pairing.code, name);
+  const child = await startRelay(aPort, 'accept', isolatedPath, { APNS_CAPTURE_PATH: capturePath, ...env }, { logs: true });
+  children.push(child);
+  const base = `http://127.0.0.1:${aPort}`;
+  const send = (eventId, extra = {}) => api(base, '/v1/events', {
+    method: 'POST',
+    credential: `${created.installation.id}.${claim.gatewayId}.${claim.gatewaySecret}`,
+    body: { type: 'call.requested', event_id: eventId, session_id: 'st-1', call: { id: eventId.slice(5), kind: 'done', session_ids: ['st-1'] }, ...extra },
+  });
+  const captured = () => {
+    try { return readFileSync(capturePath, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)); } catch { return []; }
+  };
+  const settle = (ring, body) => api(base, `/v1/rings/${ring.id}/settled`, { method: 'POST', body: { token: ring.token, ...body } });
+  const quiet = () => new Promise((resolve) => setTimeout(resolve, 200));
+  return { base, child, created, send, captured, settle, quiet, device: `${created.installation.id}.${created.deviceSecret}` };
+}
+
+test('a phone with no Watch token still gets a ring handle in the 202, the same one its push carries', async () => {
+  const f = await ringFixture('computer-ring-phone-only');
+  try {
+    const answer = await f.send('call:000000000000000000000061');
+    assert.equal(answer.status, 202);
+    assert.equal(answer.json.watch, false);
+    const { ring } = answer.json;
+    assert.match(ring.id, /^[A-Za-z0-9_-]{22}$/);
+    assert.match(ring.token, /^[A-Za-z0-9_-]{43}$/);
+    assert.equal(ring.url, `${f.base.replace('http://127.0.0.1:', 'https://relay-')}.example/v1/rings/${ring.id}/settled`);
+    await waitFor(() => f.captured().length === 1, 'the phone push');
+    assert.deepEqual(f.captured()[0].notification.payload.conduit.ring, ring);
+    await f.quiet();
+    assert.equal(f.captured().length, 1, 'no Watch to ring');
+
+    // A computer answers: the phone stops ringing, as the Watch's stand-in; there is no Watch to stop.
+    assert.deepEqual(await f.settle(ring, { by: 'computer', outcome: 'answered' }), { status: 200, json: { settled: true, notified: true } });
+    await waitFor(() => f.captured().length === 2, 'the phone stop');
+    await f.quiet();
+    assert.equal(f.captured().length, 2, 'no stop for a Watch that never rang');
+    const stop = f.captured()[1];
+    assert.equal(stop.deviceToken, '9'.repeat(64));
+    assert.deepEqual(stop.notification.payload, { aps: {}, conduit: { ring: { id: ring.id, settled: 'answered', by: 'watch' } } });
+    assert.ok(!f.child.logs.some((line) => JSON.stringify(line).includes(ring.id) || JSON.stringify(line).includes(ring.token)), 'no ring id or token in a log');
+  } finally {
+    await stopRelay(f.child);
+  }
+});
+
+test('a duplicate event and a call that did not ring carry no ring handle', async () => {
+  const f = await ringFixture('computer-ring-no-handle', { watchToken: true });
+  try {
+    const first = await f.send('call:000000000000000000000062');
+    assert.ok(first.json.ring);
+    const duplicate = await f.send('call:000000000000000000000062');
+    assert.equal(duplicate.json.duplicate, true);
+    assert.equal(duplicate.json.ring, undefined, 'a duplicate never rang');
+    assert.equal((await api(f.base, `/v1/installations/${f.created.installation.id}`, { method: 'PUT', credential: f.device, body: { voip_token: null } })).status, 200);
+    const refused = await f.send('call:000000000000000000000063');
+    assert.deepEqual(refused, { status: 202, json: { accepted: true, delivered: true, ring_refused: 'no_ring_token' } });
+  } finally {
+    await stopRelay(f.child);
+  }
+});
+
+test('a test call (ring_watch false) never sends the Watch a stop, and still has its handle', async () => {
+  const f = await ringFixture('computer-ring-test-call', { watchToken: true });
+  try {
+    const phoneAnswer = await f.send('call:000000000000000000000064', { ring_watch: false });
+    assert.equal(phoneAnswer.json.watch, false);
+    assert.ok(phoneAnswer.json.ring, 'the handle is there without the Watch');
+    await waitFor(() => f.captured().length === 1, 'the phone push');
+    assert.deepEqual(await f.settle(phoneAnswer.json.ring, { by: 'phone', outcome: 'answered' }), { status: 200, json: { settled: true, notified: false } });
+    const declined = await f.send('call:000000000000000000000065', { ring_watch: false });
+    assert.deepEqual(await f.settle(declined.json.ring, { by: 'phone', outcome: 'declined' }), { status: 200, json: { settled: true, notified: false } });
+    const computer = await f.send('call:000000000000000000000066', { ring_watch: false });
+    assert.deepEqual(await f.settle(computer.json.ring, { by: 'computer', outcome: 'answered' }), { status: 200, json: { settled: true, notified: true } });
+    await waitFor(() => f.captured().length === 4, 'the phone pushes and the one stop');
+    await f.quiet();
+    const sent = f.captured();
+    assert.equal(sent.length, 4, 'three phone pushes and a phone stop, nothing for the Watch');
+    assert.ok(sent.every((push) => push.deviceToken === '9'.repeat(64)));
+  } finally {
+    await stopRelay(f.child);
+  }
+});
+
+test('a computer settle stops the phone and the Watch with the Watch stand-in and no start', async () => {
+  const f = await ringFixture('computer-ring-both', { watchToken: true });
+  try {
+    const { json: { ring } } = await f.send('call:000000000000000000000067');
+    await waitFor(() => f.captured().length === 2, 'both ring');
+    assert.deepEqual(await f.settle(ring, { by: 'computer', outcome: 'answered', start: 'c3RhcnQ' }), { status: 200, json: { settled: true, notified: true } });
+    await waitFor(() => f.captured().length === 4, 'both stop');
+    const stops = f.captured().slice(2);
+    assert.deepEqual(stops.map((push) => push.deviceToken).sort(), ['7'.repeat(64), '9'.repeat(64)]);
+    assert.deepEqual(stops.map((push) => push.notification.topic).sort(), ['com.milim.relay.voip', 'com.milim.relay.watchkitapp.voip']);
+    for (const stop of stops) {
+      assert.deepEqual(stop.notification.payload, { aps: {}, conduit: { ring: { id: ring.id, settled: 'answered', by: 'watch' } } }, 'never a start');
+    }
+  } finally {
+    await stopRelay(f.child);
+  }
+});
+
+test('each asker sees a computer-settled ring its own way, and a computer sees who really has it', async () => {
+  const f = await ringFixture('computer-ring-409', { watchToken: true });
+  try {
+    const { json: { ring } } = await f.send('call:000000000000000000000068');
+    assert.equal((await f.settle(ring, { by: 'computer', outcome: 'answered' })).status, 200);
+    assert.deepEqual(await f.settle(ring, { by: 'phone', outcome: 'answered' }), { status: 409, json: { error: 'already_settled', settled: { by: 'watch', outcome: 'answered' } } });
+    assert.deepEqual(await f.settle(ring, { by: 'watch', outcome: 'declined' }), { status: 409, json: { error: 'already_settled', settled: { by: 'phone', outcome: 'answered' } } });
+    assert.deepEqual(await f.settle(ring, { by: 'computer', outcome: 'answered' }), { status: 409, json: { error: 'already_settled', settled: { by: 'computer', outcome: 'answered' } } });
+
+    // A ring the phone has: a computer that answers late sees the real value.
+    const other = await f.send('call:000000000000000000000069');
+    assert.equal((await f.settle(other.json.ring, { by: 'phone', outcome: 'declined' })).status, 200);
+    assert.deepEqual(await f.settle(other.json.ring, { by: 'computer', outcome: 'answered' }), { status: 409, json: { error: 'already_settled', settled: { by: 'phone', outcome: 'declined' } } });
+
+    // The session and the control are the Watch's: a computer's answer gives them neither.
+    const session = await api(f.base, `/v1/rings/${ring.id}/session`, { method: 'PUT', body: { token: ring.token, sealed: 'c2Vzc2lvbg' } });
+    assert.deepEqual(session, { status: 409, json: { error: 'not_answered_on_watch' } });
+    assert.deepEqual(await api(f.base, `/v1/rings/${ring.id}/session`, { credential: ring.token }), { status: 409, json: { error: 'not_answered_on_watch' } });
+    assert.deepEqual(await api(f.base, `/v1/rings/${ring.id}/control`, { method: 'POST', body: { token: ring.token, by: 'phone', ended: true } }),
+      { status: 409, json: { error: 'not_answered_on_watch' } });
+    assert.deepEqual(await api(f.base, `/v1/rings/${ring.id}/control`, { credential: ring.token }), { status: 409, json: { error: 'not_answered_on_watch' } });
+  } finally {
+    await stopRelay(f.child);
+  }
+});
+
+test('a computer cannot decline, and /v1/meta lists ring-computer-settle', async () => {
+  const f = await ringFixture('computer-ring-declined');
+  try {
+    const { json: { ring } } = await f.send('call:000000000000000000000070');
+    assert.deepEqual(await f.settle(ring, { by: 'computer', outcome: 'declined' }), { status: 400, json: { error: 'invalid_settle' } });
+    assert.equal((await f.settle(ring, { by: 'computer', outcome: 'answered' })).status, 200, 'the ring was left unsettled');
+    const meta = await api(f.base, '/v1/meta', { credential: f.device });
+    assert.ok(meta.json.capabilities.includes('ring-computer-settle'));
+  } finally {
+    await stopRelay(f.child);
+  }
+});
+
+test('a computer settle on a ring older than 60 s is refused with no state change, and the push expires with the ring', async () => {
+  // Moves the relay's clock on by the number of milliseconds in the file, once it exists.
+  const skewFile = join(dir, 'clock-skew-ring-stale');
+  const preload = join(dir, 'clock-skew-ring-stale.mjs');
+  writeFileSync(preload, `import { readFileSync } from 'node:fs';
+const real = Date.now.bind(Date);
+Date.now = () => { try { return real() + Number(readFileSync(${JSON.stringify(skewFile)}, 'utf8')); } catch { return real(); } };
+`);
+  const f = await ringFixture('computer-ring-stale', { watchToken: true, env: { NODE_OPTIONS: `--import=${preload}` } });
+  try {
+    const { json: { ring } } = await f.send('call:000000000000000000000071');
+    await waitFor(() => f.captured().length === 2, 'both ring');
+    const sentAt = Date.now();
+    writeFileSync(skewFile, '61000');
+    assert.deepEqual(await f.settle({ id: ring.id, token: 'x'.repeat(43) }, { by: 'computer', outcome: 'answered' }), { status: 404, json: { error: 'unknown_ring' } },
+      'the token is checked before the age');
+    assert.deepEqual(await f.settle(ring, { by: 'computer', outcome: 'answered' }), { status: 409, json: { error: 'ring_too_old' } });
+    await f.quiet();
+    assert.equal(f.captured().length, 2, 'nobody was stopped');
+    assert.ok(f.child.logs.some((line) => line.level === 'info' && /too old/.test(line.message)), 'logged at info');
+    assert.ok(!f.child.logs.some((line) => JSON.stringify(line).includes(ring.id) || JSON.stringify(line).includes(ring.token)), 'without the ring id or token');
+    // Left alone: the phone can still settle it, and the Watch stops.
+    assert.deepEqual(await f.settle(ring, { by: 'phone', outcome: 'answered' }), { status: 200, json: { settled: true, notified: true } });
+
+    // A push for a fresh ring that a computer answers 30 s in expires with that ring's own minute.
+    writeFileSync(skewFile, '0');
+    const fresh = (await f.send('call:000000000000000000000072')).json.ring;
+    await waitFor(() => f.captured().length >= 5, 'the new ring rings both');
+    writeFileSync(skewFile, '30000');
+    assert.equal((await f.settle(fresh, { by: 'computer', outcome: 'answered' })).status, 200);
+    await waitFor(() => f.captured().length === 7, 'both stop');
+    const createdAt = Math.floor(sentAt / 1000);
+    for (const stop of f.captured().slice(5)) {
+      const expiration = stop.notification.expiration;
+      assert.ok(expiration <= Math.floor(Date.now() / 1000) + 60, 'at most the ring\'s minute from its creation, not 60 s from the settle');
+      assert.ok(expiration >= createdAt, 'sanity');
+    }
+  } finally {
+    await stopRelay(f.child);
   }
 });

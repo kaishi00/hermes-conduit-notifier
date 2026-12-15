@@ -2489,3 +2489,55 @@ def test_clarify_timeout_prefers_approval_gateway_with_tools_fallback(monkeypatc
     monkeypatch.delitem(sys.modules, "approval.clarify_gateway")
     monkeypatch.delitem(sys.modules, "approval")
     assert calls._clarify_timeout() == 420.0
+
+
+# --- The relay's settle handle for a ring (notifier#1368) ----------------------
+
+RING_HANDLE = {"id": "r" * 22, "token": "T" * 21 + "k" * 22}
+
+
+def _handle_of(home, call_id):
+    return (json.loads((home / "conduit-calls.json").read_text()).get("ring_handles") or {}).get(call_id)
+
+
+def test_the_handle_from_the_relays_answer_is_kept_for_the_call_and_never_sent(home, fake, caplog):
+    watch_id = _watch(home, "rt-1", "st-1")
+    fake.answers = [{"accepted": True, "delivered": True, "rang": True, "ring": RING_HANDLE}]
+    with caplog.at_level("DEBUG"):
+        assert calls.turn_ended("st-1", "done", profile="default", fallback=READY) is True
+    assert _handle_of(home, watch_id)["token"] == RING_HANDLE["token"]
+    # Nothing that goes out, nothing the rings feed answers, nothing logged carries it.
+    assert RING_HANDLE["token"] not in json.dumps(fake.sent)
+    assert RING_HANDLE["token"] not in json.dumps(fake.enqueued)
+    assert RING_HANDLE["token"] not in json.dumps(CallStore(home).rings())
+    assert RING_HANDLE["token"] not in caplog.text and RING_HANDLE["id"] not in caplog.text
+
+
+@pytest.mark.parametrize("answer", [
+    {"accepted": True, "duplicate": True, "ring": RING_HANDLE},
+    {"accepted": True, "delivered": True, "rang": False, "ring": RING_HANDLE},
+    {"accepted": True, "delivered": True, "rang": True},
+    {"accepted": True, "delivered": True, "rang": True, "ring": "r" * 22},
+])
+def test_a_call_that_did_not_ring_or_came_without_a_handle_keeps_none(home, fake, answer):
+    watch_id = _watch(home, "rt-1", "st-1")
+    fake.answers = [answer]
+    calls.turn_ended("st-1", "done", profile="default", fallback=READY)
+    assert _handle_of(home, watch_id) is None
+
+
+def test_a_test_calls_handle_is_kept_and_its_answer_carries_none(home, fake):
+    fake.answers = [{"accepted": True, "delivered": True, "rang": True, "watch": False, "ring": RING_HANDLE}]
+    result = calls.test_call(profile="default")
+    [event] = fake.sent
+    assert _handle_of(home, event["call"]["id"])["id"] == RING_HANDLE["id"]
+    assert RING_HANDLE["token"] not in json.dumps(result) + json.dumps(fake.sent)
+
+
+def test_the_handle_is_kept_with_the_pairings_relay_never_one_the_answer_names(home, fake):
+    fake.state = {"credential": "x", "relay_url": "https://relay.example.test"}
+    watch_id = _watch(home, "rt-1", "st-1")
+    fake.answers = [{"accepted": True, "delivered": True, "rang": True,
+                     "ring": {**RING_HANDLE, "relay_url": "https://evil.test", "url": "https://evil.test/x"}}]
+    calls.turn_ended("st-1", "done", profile="default", fallback=READY)
+    assert _handle_of(home, watch_id)["relay_url"] == "https://relay.example.test"

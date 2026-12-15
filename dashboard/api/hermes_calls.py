@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import importlib
 import importlib.util
+import logging
 import os
 import re
 import threading
+import time
 from typing import Any, Callable, Dict, Optional
 
 from fastapi import HTTPException, Request, Response
 
-from . import core, self_update
+from . import core, pairing, self_update
 
 router = core.router
 
@@ -158,13 +161,98 @@ def set_call_presence(body: Any) -> Dict[str, Any]:
     renews it during the call), or not (0): nothing rings meanwhile."""
     if not isinstance(body, dict):
         raise core.TokenError(400, "Expected a JSON object")
+    device, call_id = body.get("device"), body.get("call_id")
+    if device is not None and not isinstance(device, str):
+        raise core.TokenError(400, "device must be a string")
+    if call_id is not None and not isinstance(call_id, str):
+        raise core.TokenError(400, "call_id must be a string")
     store = _calls_store().CallStore(core._calls_home())
     if not _can_ring(store):
         raise core.TokenError(409, CANT_RING_DETAIL)
     try:
-        return store.set_presence(body.get("hold_s"))
+        # A device other than "computer" is ignored: it asks for no settle.
+        answer, handle = store.set_presence_settling(body.get("hold_s"), device, call_id)
     except ValueError as exc:
         raise core.TokenError(400, str(exc))
+    if handle is not None:
+        _settle_ring_later(handle)
+    elif device == "computer" and call_id and answer.get("status") == "present":
+        logger.info("Conduit ring settle skipped: no settleable ring for this answer")
+    return answer
+
+
+# What the relay takes a computer's answer by (relay: POST /v1/rings/<id>/settled).
+SETTLE_CAPABILITY = "ring-computer-settle"
+SETTLE_TIMEOUT_S = 5.0
+SETTLE_RETRY_AFTER_S = 1.0
+_sleep = time.sleep
+logger = logging.getLogger(__name__)
+
+
+def _settle_ring_later(handle: Dict[str, Any]) -> None:
+    """Tells the relay a computer answered the ring, so the phone and Watch
+    stop ringing, off the request path: the user's call is already on. Read
+    here (in the profile's scope) are the pairing and the handle; the thread
+    runs in a copy of this context, as calls._spawn does, since the profile
+    scope is a context variable. Never raises."""
+    try:
+        state = core._load_pairing_state(core._pairing_state_path())
+        if state is None or not state.get("relay_url"):
+            logger.info("Conduit ring settle skipped: no pairing")
+            return
+        if not handle.get("relay_url"):
+            logger.info("Conduit ring settle skipped: the ring has no relay on record")
+            return
+        threading.Thread(target=contextvars.copy_context().run, args=(_settle_ring, state, handle),
+                         name="conduit-ring-settle", daemon=True).start()
+    except Exception:  # noqa: BLE001 — the answer to the user's call never waits on this
+        logger.warning("Conduit ring settle could not start", exc_info=True)
+
+
+def _settle_ring(state: Dict[str, Any], handle: Dict[str, Any]) -> None:
+    """Logs the kind of outcome only, never the URL, the ring's id or token."""
+    try:
+        relay_urls = pairing._relay_urls()
+        try:
+            base = relay_urls.check_request_url(handle.get("relay_url"))
+        except (ValueError, TypeError):  # RelayURLError is a ValueError: a stored url that no longer passes
+            logger.info("Conduit ring settle skipped: the ring's relay is not allowed")
+            return
+        if base.rstrip("/") != str(state["relay_url"]).rstrip("/"):
+            logger.info("Conduit ring settle skipped: the pairing has moved to another relay")
+            return
+        client = self_update._plugin_client()
+        try:
+            takes = client.relay_takes(state, SETTLE_CAPABILITY)
+        except Exception:  # noqa: BLE001 — the relay can't be asked now: leave it
+            logger.info("Conduit ring settle skipped: the relay's capabilities could not be read")
+            return
+        if not takes:
+            logger.info("Conduit ring settle skipped: this relay does not take it")
+            return
+        url = f"{base.rstrip('/')}/v1/rings/{handle['id']}/settled"
+        payload = {"token": handle["token"], "by": "computer", "outcome": "answered"}
+        for attempt in (1, 2):
+            try:
+                client.request_json(url, method="POST", payload=payload, credential="", timeout=SETTLE_TIMEOUT_S)
+                logger.info("Conduit ring settle: settled")
+                return
+            except Exception as error:  # noqa: BLE001
+                status = getattr(error, "status", 0)
+                if status == 409 and getattr(error, "detail", "") == "ring_too_old":
+                    logger.info("Conduit ring settle: too old, the phone keeps ringing (409)")
+                    return
+                if status in (404, 409):
+                    logger.info("Conduit ring settle: already done (%s)", status)
+                    return
+                retry = (not isinstance(status, int) or not status or status >= 500 or status == 429)
+                if status == 400 or (not retry) or attempt == 2:
+                    logger.info("Conduit ring settle: gave up (%s)",
+                                status if isinstance(status, int) and status else type(error).__name__)
+                    return
+                _sleep(SETTLE_RETRY_AFTER_S)
+    except Exception:  # noqa: BLE001
+        logger.warning("Conduit ring settle failed", exc_info=True)
 
 
 def record_call_outcome(body: Any) -> Dict[str, Any]:

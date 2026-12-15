@@ -18,7 +18,7 @@ import { WATCH_TOOLS_CAPABILITY, WatchToolGrants, watchToolRoutes } from './watc
 
 // Self-reported relay version/capabilities, surfaced via GET /v1/meta so the
 // app can show compatibility state (keep the version in sync with package.json).
-const RELAY_CAPABILITIES = ['decisions', 'decision-cards', 'meta', 'e2e-v1', WATCH_TOOLS_CAPABILITY, WATCH_AUDIO_CAPABILITY, 'calls', 'voip-calls', 'watch-calls', 'ring-sessions', 'ring-controls', 'location-push', 'phone-changes', MAPS_TOKENS_CAPABILITY, LIVE_ACTIVITIES_CAPABILITY, LIVE_ACTIVITY_STARTS_CAPABILITY, TOKEN_PROOF_CAPABILITY, 'clarify-skip', 'push-levels', 'room-invites', 'device-gateway-removal', 'feed-reports', 'notification-sounds'];
+const RELAY_CAPABILITIES = ['decisions', 'decision-cards', 'meta', 'e2e-v1', WATCH_TOOLS_CAPABILITY, WATCH_AUDIO_CAPABILITY, 'calls', 'voip-calls', 'watch-calls', 'ring-sessions', 'ring-controls', 'location-push', 'phone-changes', MAPS_TOKENS_CAPABILITY, LIVE_ACTIVITIES_CAPABILITY, LIVE_ACTIVITY_STARTS_CAPABILITY, TOKEN_PROOF_CAPABILITY, 'clarify-skip', 'push-levels', 'room-invites', 'device-gateway-removal', 'feed-reports', 'notification-sounds', 'ring-computer-settle'];
 const RELAY_INFO = (() => {
   try {
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -655,21 +655,30 @@ async function route(request, response) {
     enforcePublicRateLimit(`ring-settle:${client}`, 30, 60_000);
     const settle = validSettle(ringMatch[1], await readJson(request));
     if (!settle) return sendJson(response, 400, { error: 'invalid_settle' });
-    const { ring, settled } = rings.settle(ringMatch[1], settle.token, settle.by, settle.outcome, settle.start);
-    if (settled) return sendJson(response, 409, { error: 'already_settled', settled });
+    const { ring, settled, stale } = rings.settle(ringMatch[1], settle.token, settle.by, settle.outcome, settle.start);
+    if (settled) return sendJson(response, 409, { error: 'already_settled', settled: settledFor(settled, settle.by) });
+    if (stale) {
+      console.log(JSON.stringify({ level: 'info', message: 'computer ring settle refused: ring too old' }));
+      return sendJson(response, 409, { error: 'ring_too_old' });
+    }
     if (!ring) return sendJson(response, 404, { error: 'unknown_ring' });
     const installation = store.activeInstallation(ring.installationId);
-    const other = settle.by === 'phone' ? 'watch' : 'phone';
-    const topic = other === 'watch' ? config.watchTopic : config.topic;
+    // The phone and the Watch stop each other; a computer's answer stops both.
+    // The Watch only hears of a ring it was rung with.
+    const stops = [];
+    for (const device of ['phone', 'watch']) {
+      if (device === settle.by) continue;
+      if (device === 'watch' && !ring.watch) continue;
+      if (installation?.[device === 'watch' ? 'watchVoipToken' : 'voipToken']) stops.push(device);
+    }
     // The device that settled doesn't wait on the other one's push: `notified`
     // says a stop went out, not that APNs took it.
-    const notified = Boolean(installation?.[other === 'watch' ? 'watchVoipToken' : 'voipToken']);
-    if (notified) {
-      sendVoip(installation, settlePushFor(ring, { topic }), other).catch((error) => {
-        console.error(JSON.stringify({ level: 'error', message: 'ring stop send failed', device: other, error: error instanceof Error ? error.message : String(error) }));
+    for (const device of stops) {
+      sendVoip(installation, settlePushFor(ring, { topic: device === 'watch' ? config.watchTopic : config.topic }), device).catch((error) => {
+        console.error(JSON.stringify({ level: 'error', message: 'ring stop send failed', device, error: error instanceof Error ? error.message : String(error) }));
       });
     }
-    return sendJson(response, 200, { settled: true, notified });
+    return sendJson(response, 200, { settled: true, notified: stops.length > 0 });
   }
 
   // A call answered on the Watch: the phone stores the call's session for the
@@ -1401,7 +1410,7 @@ function callPushFor(event, preferences, gateway, { topic, ring, nowSeconds = Ma
   const { payload } = notificationFor(event, preferences, gateway);
   const { aps: _aps, ...rest } = payload;
   if (event.e2e ? !rest.conduit_e2e : !rest.body.conduit.call) return null;
-  // `ring`: the ring the phone and the Watch share, when both ring.
+  // `ring`: the ring every device that rings shares (the phone's own, always).
   const stamp = (routing) => ({ ...routing, sent_at: nowSeconds, ...(ring ? { ring } : {}) });
   return {
     // An empty aps, as Apple's VoIP examples carry: nothing for iOS to show.
@@ -1415,14 +1424,27 @@ function callPushFor(event, preferences, gateway, { topic, ring, nowSeconds = Ma
 // The other device's "stop ringing": the ring and how it was settled, outside
 // any sealed envelope, with the Watch's sealed start when it answered.
 // Short-lived, so a device that was offline never rings for it later.
+// A computer's answer shows as the Watch's (the devices know no computer),
+// with no start, and is only worth delivering while the ring could still ring.
 function settlePushFor(ring, { topic, nowSeconds = Math.floor(Date.now() / 1000) }) {
   const { settled } = ring;
+  const computer = settled.by === 'computer';
   return {
-    payload: { aps: {}, conduit: { ring: { id: ring.id, settled: settled.outcome, by: settled.by, ...(ring.start ? { start: ring.start } : {}) } } },
+    payload: { aps: {}, conduit: { ring: { id: ring.id, settled: settled.outcome, by: computer ? 'watch' : settled.by, ...(!computer && ring.start ? { start: ring.start } : {}) } } },
     pushType: 'voip',
     topic: `${topic}.voip`,
-    expiration: nowSeconds + RING_SETTLE_TTL_S,
+    expiration: computer && Number.isFinite(ring.createdAt)
+      ? Math.min(nowSeconds + RING_SETTLE_TTL_S, Math.floor(ring.createdAt / 1000) + RING_SETTLE_TTL_S)
+      : nowSeconds + RING_SETTLE_TTL_S,
   };
+}
+
+// How a settled ring reads to the device asking: a computer's answer is the
+// Watch's to the phone and the phone's to the Watch (neither knows a
+// computer); the computer sees the real value.
+function settledFor(settled, asker) {
+  if (settled.by !== 'computer' || asker === 'computer') return settled;
+  return { ...settled, by: asker === 'phone' ? 'watch' : 'phone' };
 }
 
 // Whether the call rang on the phone (APNs took the VoIP push): `{ rang:
@@ -1432,18 +1454,23 @@ function settlePushFor(ring, { topic, nowSeconds = Math.floor(Date.now() / 1000)
 // call, `apns_unreachable`. A paired Watch with its own PushKit token rings
 // too, with the same ring, unless the call says not to (`ringWatch`); whether
 // it did never changes how the phone's call goes, nor holds up the answer.
+// The ring is made for every call the phone rings for, and comes back as
+// `ring` (id, token, url) for the plugin to settle if a computer answers.
 async function ring(installation, event, gateway) {
   if (!installation.voipToken) return { rang: false, refused: 'no_ring_token' };
-  const created = installation.watchVoipToken && event.ringWatch !== false ? rings.create(installation.id) : undefined;
-  // Where either device settles it: the Watch has no relay address of its own.
-  const shared = created && { ...created, url: `${config.publicUrl}/v1/rings/${created.id}/settled` };
+  // Every call that rings the phone gets a ring, a Watch token or not: the
+  // plugin settles it for a computer that answers.
+  const watch = Boolean(installation.watchVoipToken) && event.ringWatch !== false;
+  const created = rings.create(installation.id, { watch });
+  // Where any device settles it: the Watch has no relay address of its own.
+  const shared = { ...created, url: `${config.publicUrl}/v1/rings/${created.id}/settled` };
   const push = callPushFor(event, installation.preferences, gateway, { topic: config.topic, ring: shared });
   const sent = push ? await sendVoipResult(installation, push, 'phone') : { ok: false, reason: 'no_call' };
   if (!sent.ok) {
-    if (created) rings.forget(created.id);
+    rings.forget(created.id);
     return { rang: false, refused: sent.reason };
   }
-  if (shared) {
+  if (watch) {
     // A refusal logs its own warning; a push Apple took is logged too, so
     // an operator can tell a Watch that wasn't rung from one that didn't ring.
     sendVoip(installation, { ...push, topic: `${config.watchTopic}.voip` }, 'watch').then((sent) => {
@@ -1452,7 +1479,7 @@ async function ring(installation, event, gateway) {
       console.error(JSON.stringify({ level: 'error', message: 'watch voip send failed', device: 'watch', error: error instanceof Error ? error.message : String(error) }));
     });
   }
-  return { rang: true };
+  return { rang: true, ring: shared };
 }
 
 // An accepted event that isn't a clarify decision, sent to the phone. Every
@@ -1479,7 +1506,7 @@ async function deliverEvent(response, installation, event, gateway) {
   let ringRefused;
   if (event.type === 'call.requested') {
     const rang = await ring(installation, event, gateway);
-    if (rang.rang) return sendJson(response, 202, { accepted: true, delivered: true, rang: true, watch });
+    if (rang.rang) return sendJson(response, 202, { accepted: true, delivered: true, rang: true, watch, ring: rang.ring });
     ringRefused = rang.refused;
   }
   const refusedField = ringRefused ? { ring_refused: ringRefused } : {};
