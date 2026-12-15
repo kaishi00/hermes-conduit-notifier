@@ -753,6 +753,40 @@ def test_a_cancel_during_a_write_waits_for_it_then_closes_the_file(tmp_path, mon
     assert files[0].inner.closed and part.read_bytes() == b"abcdefgh"
 
 
+def test_a_disk_error_under_a_cancel_is_logged_and_the_cancel_goes_on(caplog):
+    """A worker that fails after its upload was cancelled: the cancel still goes up, and the error
+    leaves a line."""
+    import asyncio
+    import logging
+
+    started, release = threading.Event(), threading.Event()
+
+    def failing():
+        started.set()
+        release.wait(5)
+        raise OSError(28, "No space left on device")
+
+    async def run():
+        task = asyncio.ensure_future(api.studio._off_loop(failing))
+        await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(run())
+    assert "No space left on device" in caplog.text
+
+    # Not cancelled, the worker's error is the caller's.
+    def broken():
+        raise OSError(5, "I/O error")
+
+    with pytest.raises(OSError):
+        asyncio.run(api.studio._off_loop(broken))
+
+
 def test_a_body_cut_off_before_its_length_is_refused(tmp_path):
     """A sender that goes away mid-body ends the stream quietly: the short file is never kept as whole."""
     import asyncio

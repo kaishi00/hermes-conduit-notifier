@@ -329,6 +329,9 @@ async def _off_loop(fn: Callable[..., Any], *args: Any, undo: Optional[Callable[
             await asyncio.shield(task)
         except asyncio.CancelledError:
             cancelled = True
+        except Exception:
+            # The worker failed: read below, after any cancel it came under.
+            pass
     if cancelled:
         failed = None if task.cancelled() else task.exception()
         if failed is not None:
