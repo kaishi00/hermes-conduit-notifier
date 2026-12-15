@@ -2506,7 +2506,8 @@ for an earlier message, an empty string to take it back), which Conduit shows
 on the message. Group rooms have neither: a reaction in a room isn't the
 owner's alone. Like `conduit_chat_done` and the `conduit_page_*` tools, it is
 offered only once a Conduit uses the profile: paired with the relay, or a
-Conduit for desktop that has exchanged with it.
+Conduit, Conduit for desktop included, that has exchanged with it in the last
+30 days.
 
 ## Done chats (plugin 0.183+)
 

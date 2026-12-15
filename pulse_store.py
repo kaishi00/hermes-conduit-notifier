@@ -3548,11 +3548,18 @@ def enabled_read_only(path: Path, busy_timeout_s: float = 1.0) -> bool:
     path = Path(path)
     if not path.exists():
         return False
-    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=busy_timeout_s)
     try:
-        row = conn.execute("SELECT value_json FROM settings WHERE key='enabled'").fetchone()
-    finally:
-        conn.close()
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=busy_timeout_s)
+        try:
+            row = conn.execute("SELECT value_json FROM settings WHERE key='enabled'").fetchone()
+        finally:
+            conn.close()
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc).lower():
+            return False  # a store never set up holds no setting: Pulse's default, off
+        raise  # busy past the timeout, or can't be opened right now: the caller counts it as on
+    except sqlite3.DatabaseError:
+        return False  # not a database (empty or cut short): it can't say Pulse is on, and reading again won't
     try:
         return bool(json.loads(row[0]) if row is not None else DEFAULTS.get("enabled"))
     except ValueError:

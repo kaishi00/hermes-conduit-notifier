@@ -167,8 +167,8 @@ def add(pulse_store: Any, home: Path, *, what: Any, when: Any = None, source: st
 def available() -> bool:
     """Shown to the model only while Pulse is on for this host: with it off the tool only refuses
     (notifier#1476). An "@pulse" the user types still reaches Pulse's answer (pulse_tag). Off only
-    when the read says so (or there's no store); a read that fails (the store busy past its timeout)
-    counts as on, so the offer and pulse_tag's note agree, and the tool's own answer says what
+    when the read says so (or there's no store, or a store that isn't a database or was never set up);
+    a read that fails for now (the store busy past its timeout) counts as on, so the offer and pulse_tag's note agree, and the tool's own answer says what
     happened."""
     try:
         from . import pulse_store as store
