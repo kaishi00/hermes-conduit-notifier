@@ -1274,6 +1274,39 @@ def test_undo_done_without_a_do_it_starts_no_check(live):
     assert live.store.act(card_id) is None
 
 
+def _card_with_a_do_it(live, now):
+    item_id = promise(live)
+    card_id = learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="screen",
+                                news="Still waiting on the deploy.", why="", chat_title="Deploy", now=now)
+    live.store.act_on_card(card_id, now=now, check_at=now + 1800)
+    return item_id, card_id
+
+
+def test_an_incidents_close_stops_the_do_it_check_and_undo_keeps_it_off(live):
+    """Pulse's own marks don't keep the check for Undo (#1578): put back, it
+    would read the same chat and mark the card done again."""
+    now = time.time()
+    item_id, card_id = _card_with_a_do_it(live, now)
+    live.store.add_cards([], closes=[card_id], now=now)
+    assert live.store.act(card_id)["check_at"] is None
+    assert live.store.unmark_done(card_id, item_id, closed_by=(), now=now + 60) is True
+    assert live.store.act(card_id)["check_at"] is None
+    assert live.store.due_acts(now + 3600) == []
+
+
+def test_a_chat_close_stops_the_do_it_check_and_undo_keeps_it_off(live):
+    now = time.time()
+    item_id, card_id = _card_with_a_do_it(live, now)
+    message_id = live.db.message("assistant", "The deploy finished.", sid=CHAT, at=now)
+    live.store.advance("", CHAT, message_id=message_id, at=now, after_id=live.store.watermark("", CHAT)["message_id"],
+                       closed=[{"id": item_id, "status": "done", "evidence": "The deploy finished.", "message_id": message_id}])
+    assert live.store.done_marks([card_id])[card_id]["done_by"] == "pulse"
+    assert live.store.act(card_id)["check_at"] is None
+    assert live.store.unmark_done(card_id, item_id, closed_by=(), now=now + 60) is True
+    assert live.store.act(card_id)["check_at"] is None
+    assert live.store.due_acts(now + 3600) == []
+
+
 def test_a_done_card_leaves_the_morning_brief(live):
     brief_later(live)
     control.set_level(live.store, "followup", "brief")
