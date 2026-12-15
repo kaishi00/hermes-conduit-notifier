@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.277.4 (2026-12-15)
+
+### Fixes
+
+- Pulse: Undo on a card marked Done after Do it puts its follow-up check back, so the card no longer
+  sits In progress with nothing checking on it.
+
 ## 0.277.3 (2026-12-15)
 
 ### Fixes
