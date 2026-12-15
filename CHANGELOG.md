@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.281.1 (2026-12-15)
+
+### Fixes
+
+- Bringing a film back from the host no longer stops on a file Studio was still writing, or one a stopped write left behind.
+
 ## 0.281.0 (2026-12-15)
 
 ### Fixes
