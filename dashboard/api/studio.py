@@ -188,6 +188,7 @@ async def post_studio_blob(request: Request, response: Response, computer: str, 
     _owner_only(request)
     await core._scoped_acquire(_studio_limiter, None)
     limit = _studio_store_class().MAX_BLOB_BYTES
+    # Refused before the call is claimed; _stream_into checks again for its other routes.
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > limit:
         raise HTTPException(status_code=413, detail="That file is too large for Studio", headers=NO_CACHE)
@@ -197,7 +198,7 @@ async def post_studio_blob(request: Request, response: Response, computer: str, 
     partial = target.with_name(target.name + ".part")
     try:
         written = await _stream_into(request, partial, limit)
-        await asyncio.to_thread(os.replace, partial, target)
+        await _off_loop(os.replace, partial, target)
         clean = _studio_store_class().clean_id
         still = await _studio_route(
             response, lambda: {"live": _store().claimed(clean(id, "request id"), clean(computer, "computer")) is not None},
@@ -329,8 +330,15 @@ async def _off_loop(fn: Callable[..., Any], *args: Any, undo: Optional[Callable[
         except asyncio.CancelledError:
             cancelled = True
     if cancelled:
-        if undo is not None and not task.cancelled() and task.exception() is None:
-            undo(task.result())
+        failed = None if task.cancelled() else task.exception()
+        if failed is not None:
+            # The cancel wins, but a disk error under it is still worth a line.
+            logger.warning("Studio disk step failed while its upload was cancelled: %r", failed)
+        elif undo is not None and not task.cancelled():
+            try:
+                undo(task.result())
+            except OSError as exc:
+                logger.warning("Studio couldn't undo a cancelled disk step: %r", exc)
         raise asyncio.CancelledError
     return task.result()
 
@@ -359,6 +367,9 @@ async def _stream_into(request: Request, part: Any, limit: int) -> int:
             await _off_loop(file.write, bytes(pending))
     finally:
         await _off_loop(file.close)
+    # A sender that went away mid-body ends the stream quietly: a short file is never kept as whole.
+    if declared and declared.isdigit() and written < int(declared):
+        raise HTTPException(status_code=400, detail="That file didn't all arrive", headers=NO_CACHE)
     return written
 
 
