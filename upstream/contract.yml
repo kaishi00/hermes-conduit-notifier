@@ -166,7 +166,10 @@ notes:
     tools.vision_tools.check_vision_requirements: a _multimodal result for a main model that sees images, the
     auxiliary vision model's words otherwise. A drive_preview laid out differently is left alone (no look); a
     rename of vision_analyze or check_vision_requirements makes every look tell the bot it couldn't be seen.
-    upstream/test_shared_browser.py checks the look end to end.
+    upstream/test_shared_browser.py checks the look end to end. The same install adds "upload" the same way
+    (preview.act {action: "upload", ref or selector, text: the host paths, one per line}): it rides on text
+    because Hermes' handler passes only the fields it names, and Conduit for desktop fetches the files from
+    /api/fs/download with the chat's session_id.
   hermes tools the plugin runs: >-
     tool_dispatch.py runs each Hermes tool the plugin uses on someone's behalf as a tool call, through
     handle_function_call (tools.calls since v0.23.6, model_tools before), so every plugin's pre_tool_call

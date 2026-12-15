@@ -2790,6 +2790,17 @@ card on the user's iPhone (0.251.0+, see Lock Screen progress).
   Hermes laid out differently hears nothing of it): the plugin adds `look` to Hermes' tool and hands the picture to
   Hermes' vision, the picture itself for a model that sees images, Hermes'
   vision model's words (`auxiliary.vision`) for one that doesn't.
+- The plugin also adds `upload` to `drive_preview`: the bot puts files it has
+  on this host into a page's file field, or into the picker a button there
+  opens, with no picker for anyone to answer. It names the field, its label
+  or the button (`ref` or `selector`, a hidden `input[type=file]` too) and
+  each file's path on this host in `text`, one per line; Conduit for desktop
+  copies them down through `/api/fs/download` in the chat's scope (a relative
+  path is the chat's folder's, and Hermes refuses its sensitive files), up
+  to 10 files of up to 200 MB, and keeps the copies until it quits, since a
+  page reads a file when it sends it. A Conduit for desktop from before
+  uploads says it doesn't know the action, and the plugin adds that updating
+  it is the fix.
 - Conduit for desktop answers those tools only for the chat a window of its
   shows. For any other chat Hermes hears that no window answered and tells
   the bot to open the page again or update its own desktop app; the plugin
