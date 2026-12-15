@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import sys
+import time
 import types
 
 import pytest
@@ -199,3 +200,40 @@ def test_find_here_reads_only_files_of_a_listed_size(tmp_path):
     assert found == {sha(CLIP): keep}
     # a small file is sent, never looked for
     assert move_mod.find_here([{"path": "x", "size": len(STATE), "sha256": sha(STATE)}], [tmp_path], tmp_path / "moves") == {}
+
+
+def test_find_here_counts_empty_folders_against_its_budget(tmp_path, monkeypatch):
+    # a tree of empty folders ends the search as files would, so one move never holds the others for long
+    monkeypatch.setattr(move_mod, "SCAN_FILES", 50)
+    deep = tmp_path
+    for i in range(200):
+        deep = deep / f"d{i}"
+    deep.mkdir(parents=True)
+    (deep / "clip.mp4").write_bytes(CLIP)
+    assert move_mod.find_here([{"path": "x", "size": len(CLIP), "sha256": sha(CLIP)}], [tmp_path], tmp_path / "moves") == {}
+
+
+def test_a_done_sent_again_changes_nothing_and_set_aside_films_go_after_a_week(client):
+    made = client.home / "workspace" / "clip.mp4"
+    made.parent.mkdir(parents=True)
+    made.write_bytes(CLIP)
+    move = client.post(f"{BASE}/studio/moves", json=manifest()).json()["move"]
+    client.post(f"{BASE}/studio/moves/{move}/file", params={"path": ".conduit-studio/state.json"}, content=STATE)
+    assert client.post(f"{BASE}/studio/moves/{move}/done", json={"from": "C:\\Anime"}).json() == {"ok": True}
+    folder = client.root / "engine" / "moves" / move
+    first = (folder / "ready.json").read_text()
+    # the engine took staging away; a retried done still answers ok and keeps the hand-over as it was
+    import shutil
+    shutil.rmtree(folder / "staging")
+    assert client.post(f"{BASE}/studio/moves/{move}/done", json={"from": "C:\\Other"}).json() == {"ok": True}
+    assert (folder / "ready.json").read_text() == first
+    # films the engine set aside: by the time in their name, not the folder's own
+    released = client.root / "engine" / "released"
+    now = time.time()
+    old = released / f"Anime-{int((now - move_mod.RELEASED_KEEP_S - 60) * 1000)}"
+    fresh = released / f"Duel-{int((now - 60) * 1000)}"
+    for f in (old, fresh):
+        (f / ".conduit-studio").mkdir(parents=True)
+        os.utime(f, (1, 1))
+    move_mod.sweep_moves(now)
+    assert not old.exists() and fresh.exists()

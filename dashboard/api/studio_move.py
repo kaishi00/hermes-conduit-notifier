@@ -54,8 +54,10 @@ SCAN_S = 90.0
 SKIP_DIRS = {"node_modules", ".git", ".venv", "venv", "__pycache__", ".cache", "backups", "proc", "sys"}
 # room the host keeps free after a move
 KEEP_FREE = 2 * 1024 ** 3
-# a move nobody finished or read in a day (stopped without a DELETE, a computer that went away) is cleared
+# a move nobody wrote to in a day (stopped without a DELETE, a computer that went away) is cleared
 MOVE_KEEP_S = 24 * 3600
+# a film the computer took is set aside by the engine (engine/released), kept a week in case its copy there is lost
+RELEASED_KEEP_S = 7 * 24 * 3600
 # one move looks for files at a time: a second waits for it rather than walking the disk alongside
 _starting = threading.Lock()
 
@@ -211,18 +213,26 @@ def sweep_now_and_then() -> None:
 
 
 def sweep_moves(now: Optional[float] = None) -> None:
-    """Moves left over a day: a staging copy nobody will finish never holds the host's disk."""
+    """Moves left over a day and films set aside over a week: neither holds the host's disk for good."""
     now = time.time() if now is None else now
-    try:
-        folders = list(_moves().iterdir())
-    except OSError:
-        return
-    for folder in folders:
+    for root, keep in ((_moves(), MOVE_KEEP_S), (_moves().parent / "released", RELEASED_KEEP_S)):
         try:
-            if folder.is_dir() and now - folder.stat().st_mtime > MOVE_KEEP_S:
-                shutil.rmtree(folder, ignore_errors=True)
+            folders = list(root.iterdir())
         except OSError:
             continue
+        for folder in folders:
+            try:
+                if folder.is_dir() and not folder.is_symlink() and now - _set_at(folder) > keep:
+                    shutil.rmtree(folder, ignore_errors=True)
+            except OSError:
+                continue
+
+
+def _set_at(folder: Path) -> float:
+    """When a folder was put where it is: a set-aside film by the time in its name (``Anime-1797286907347``,
+    since a rename keeps the folder's own time), anything else by its time."""
+    stamp = re.search(r"-(\d{13})$", folder.name)
+    return int(stamp.group(1)) / 1000 if stamp else folder.stat().st_mtime
 
 
 def start_move(body: Any) -> Dict[str, Any]:
@@ -299,6 +309,9 @@ def _listed(folder: Path, path: str) -> Dict[str, Any]:
 
 def finish_move(move: str, body: Any) -> Dict[str, Any]:
     folder = _move_folder(move)
+    # a done sent again (a retry after a slow answer) changes nothing once the move was handed over
+    if any((folder / name).exists() for name in ("ready.json", "adopted.json", "failed.json")):
+        return {"ok": True}
     manifest = _manifest_of(folder)
     staging = folder / "staging"
     missing = [f["path"] for f in manifest["files"] if not (staging / f["path"]).is_file()]
@@ -424,6 +437,9 @@ async def post_studio_move_file(request: Request, response: Response, move: str,
         # an 8 GB file hashes in its own time; only a different one is refused
         if written != item["size"] or await asyncio.to_thread(_sha256, part, time.monotonic() + 3600) != item["sha256"]:
             raise _bad(400, "That file didn't arrive whole")
+        # handed over while this one came: the engine may have taken staging already
+        if (folder / "ready.json").exists() or (folder / "adopted.json").exists():
+            raise _bad(409, "That move was handed to the engine already")
         target = folder / "staging" / item["path"]
         await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
         await asyncio.to_thread(os.replace, part, target)

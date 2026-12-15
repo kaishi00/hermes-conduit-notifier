@@ -4844,13 +4844,16 @@ the computer. The tool is listed wherever the engine can run.
 A film moves between the person's computer and this host only when they ask,
 from Studio's film menu, as a copy of its folder. To the host, Conduit for
 desktop lists the folder's files with their SHA-256 first: a file the host
-already has with the same size and hash (a bot's own clip) is linked into the
-move, so only the rest is sent, and the answer says how much that is and how
-much room the host has before anything goes. Then Studio's engine opens the
-folder as one of its films, its record's paths moved to their new place. To
-the computer, desktop reads the film's files from the engine's folder, then
-the engine lets the film go, so it has one home. A move nobody finished in a
-day is cleared, so a stopped one never holds the host's disk.
+already has with the same size and hash (a bot's own clip) is taken into the
+move (media linked, records copied, since the engine rewrites them), so only
+the rest is sent, and the answer says how much that is and how much room the
+host has before anything goes. Then Studio's engine opens the folder as one of
+its films, the paths in its record and its plan moved to their new place. To
+the computer, desktop reads the film's files from the engine's folder, checks
+the film didn't change meanwhile, then the engine lets the film go, so it has
+one home; its folder is set aside on the host for a week, then removed. A move
+nobody wrote to in a day is cleared, so a stopped one never holds the host's
+disk.
 
 | Method | Path | Body | Answer |
 | --- | --- | --- | --- |
