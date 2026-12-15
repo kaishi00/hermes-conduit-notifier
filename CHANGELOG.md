@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.281.6 (2026-12-15)
+
+### Fixes
+
+- In Quick Things Here, steps that run together and each ask for your approval wait until you've answered them all, so the time between your answers doesn't count against the turn either.
+
 ## 0.281.5 (2026-12-15)
 
 ### Fixes
