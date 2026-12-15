@@ -839,7 +839,7 @@ def _continuable_run(monkeypatch, states, *, muted=False, on_screen=False, headl
         return _Timer()
     monkeypatch.setattr(plugin, "_later", later)
     monkeypatch.setattr(plugin, "_continuable_waits", set())
-    monkeypatch.setattr(plugin, "_continuable_ends", set())
+    monkeypatch.setattr(plugin, "_continuable_ends", {})
     monkeypatch.setattr(plugin.push_place, "origin_session",
                         lambda session_id, *, task_id=None: "origin-chat")
     monkeypatch.setattr(plugin, "_session_title",
@@ -961,7 +961,24 @@ def test_an_unnamed_turns_waiting_push_keeps_the_jobs_call_for_itself(pushed, ru
     [fallback] = fallbacks
     assert fallback["session_id"] == "origin-chat", "the call's fallback is the push that opens the origin chat"
     assert pushed == [], "the call took the push's place"
-    assert plugin._continuable_ends == set()
+    assert plugin._continuable_ends == {}
+
+
+@pytest.mark.parametrize("end", [{"failed": True, "interrupted": False}, {"failed": False, "interrupted": True}])
+def test_an_unnamed_turn_that_fails_drops_its_waiting_push(pushed, runs, monkeypatch, end):
+    # Hermes runs the reply hook for a turn that failed with text: its
+    # explanation is no reply, so the waiting push never goes.
+    outcomes = []
+    monkeypatch.setattr(plugin.calls, "turn_ended",
+                        lambda session_id, outcome, *, profile, fallback: outcomes.append(outcome) or False)
+    monkeypatch.setattr(plugin.calls, "failed_turn", lambda *a, **k: False)
+    waits = _continuable_run(monkeypatch, [None, True], turn_id=None)
+    plugin._on_session_end(session_id="local-run", task_id="cron:daily:7", completed=False, **end)
+    [(_, work)] = [w for w in waits if w[0] == 0.25]
+    work()
+    assert outcomes == ["stopped" if end["interrupted"] else "failed"], "the end answers the job's call"
+    assert all(event["session_id"] != "origin-chat" for event in pushed), "the waiting reply was dropped"
+    assert plugin._continuable_ends == {}
 
 
 def test_a_wait_that_runs_before_its_timer_is_returned_keeps_no_timer(pushed, runs, monkeypatch):
