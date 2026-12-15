@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.281.10 (2026-12-15)
+
+### Fixes
+
+- A Bot Chat's quick steps start counting their time again when Hermes turns down an approval nobody answered,
+  instead of staying paused until the last step ends.
+
 ## 0.281.9 (2026-12-15)
 
 ### Fixes
