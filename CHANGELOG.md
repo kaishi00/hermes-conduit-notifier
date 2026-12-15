@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.277.6 (2026-12-15)
+
+### Fixes
+
+- A Studio file whose sender went away partway through is refused instead of kept short.
+
 ## 0.277.5 (2026-12-15)
 
 ### Fixes
