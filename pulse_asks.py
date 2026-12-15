@@ -126,7 +126,7 @@ def due_for(when: Any, *, now: float, zone: Any) -> tuple[str, float, float]:
         except ValueError:
             raise Refused("invalid", field="when") from None
     due_at = day.timestamp()
-    check_at = due_at if "T" in due else due_at + followup.REMIND_HOUR * 3600.0
+    check_at = due_at if "T" in due else followup.remind_on(due_at, zone)
     if "T" in due and check_at < now - 60.0 or "T" not in due and day.date() < local.date():
         raise Refused("past")
     if check_at - now > MAX_AHEAD_S:
