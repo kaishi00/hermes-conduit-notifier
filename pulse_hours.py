@@ -28,7 +28,8 @@ report's picks may come up (pulse_candidates.route):
   cancelled or declined), the phone driving or on CarPlay in the last
   DRIVING_FRESH_S, or a Focus that holds Hermes's calls. A follow-up's push
   waits until that's over and comes up on the Pulse screen without one past
-  BUSY_MAX_S; other pushes go quieter, and a place's moment waits.
+  BUSY_MAX_S; other pushes go quieter, and a place's moment waits,
+  driving aside.
 """
 
 from __future__ import annotations
