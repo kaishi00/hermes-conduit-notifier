@@ -342,6 +342,7 @@ def test_a_done_sent_again_changes_nothing_and_set_aside_films_go_after_a_week(c
 def test_a_file_waits_for_a_done_handing_the_move_over_and_never_lands_after_it(client, tmp_path):
     folder = tmp_path / "move"
     (folder / "staging").mkdir(parents=True)
+    (folder / "manifest.json").write_text("{}")
     part = folder / ".x.part"
     part.write_bytes(CLIP)
     errors = []
@@ -363,3 +364,9 @@ def test_a_file_waits_for_a_done_handing_the_move_over_and_never_lands_after_it(
     thread.join(5)
     assert errors and getattr(errors[0], "status_code", None) == 409
     assert not (folder / "staging").exists()
+    # stopped and removed while a file still hashed: refused, and nothing is made again where the move was
+    gone = tmp_path / "gone"
+    with pytest.raises(Exception) as refused:
+        move_mod._keep_file(gone, tmp_path / ".y.part", "a/clip.mov")
+    assert getattr(refused.value, "status_code", None) == 404
+    assert not gone.exists()

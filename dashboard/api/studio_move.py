@@ -374,6 +374,9 @@ def _handed_why(folder: Path) -> Optional[str]:
 def _keep_file(folder: Path, part: Path, path: str) -> None:
     # under the handover lock, so a done can't hand staging over between the check and the file going in
     with _handover:
+        # stopped and removed while the file came: refused, with nothing made again where the move was
+        if not (folder / "manifest.json").is_file():
+            raise _bad(404, "No such move")
         why = _handed_why(folder)
         if why:
             raise _bad(409, why)
