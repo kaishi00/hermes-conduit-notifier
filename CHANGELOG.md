@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.280.0 (2026-12-15)
+
+### New and improved
+
+- Long chats with your bot use fewer tokens: the standing guidance the plugin gives each turn is told once while the chat still holds it, not again every turn.
+
 ## 0.279.1 (2026-12-15)
 
 ### Fixes
