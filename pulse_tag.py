@@ -183,8 +183,9 @@ def start(session_id: Any, turn_id: Any, message: Any, clock: Callable[[], float
 
 def _pulse_on() -> bool:
     """Whether Pulse is on, as the tool's offer reads it (pulse_asks.available:
-    a read that fails counts as on), so the note never names a tool the
-    request doesn't have."""
+    off when the read says so, or with no store, one that isn't a database or
+    one never set up; a read that fails for now counts as on), so the note
+    never names a tool the request doesn't have."""
     from . import pulse_asks
 
     return pulse_asks.available()
