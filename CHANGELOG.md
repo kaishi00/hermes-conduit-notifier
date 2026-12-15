@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.277.0 (2026-12-15)
+
+### New and improved
+
+- In Conduit for desktop's shared browser, your bot can upload a file it has into a page: it puts the file
+  in the page's file field, or in the picker a button opens, with no file picker for you to answer.
+
 ## 0.276.0 (2026-12-15)
 
 ### New and improved
