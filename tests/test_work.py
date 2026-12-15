@@ -841,6 +841,38 @@ def test_a_notice_turn_after_a_short_report_keeps_its_whole_reply_and_one_asking
     assert on.get(ref).last_result.endswith(work.AFTER_REPORT + "Sign in to finish the upload.")
 
 
+def test_a_quiet_notice_turn_tells_the_bot_chat_the_report_stands(on, hermes, home, monkeypatch):
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)  # read the batch before its timer sends it
+    start()
+    sid = "20261031_work_1"
+    _turns_db(home, sid, [("user", "Find out why the login page is slow.", None),
+                          ("assistant", "REPORT: the session check runs twice.", None)])
+    _finish(sid, "REPORT: the session check runs twice.")
+    batched()
+    _turns_db(home, sid, [("user", "[IMPORTANT: Background process proc_1 completed (exit code 0).]", None),
+                          ("assistant", "", None)])
+    _finish(sid, "")
+    lines = batched()
+    assert any("with nothing new after its report" in line for line in lines), lines
+    assert on.get("W1").last_result == "REPORT: the session check runs twice."
+
+
+def test_a_long_report_and_a_long_notice_reply_share_the_stored_report(on, hermes, home):
+    sid = "20261215_work_notice4"
+    ref = on.add("workstream", title="Audit", status="running", session_id=sid).ref
+    report = ("REPORT: " + "checked a repo. " * 100).rstrip()
+    _turns_db(home, sid, [("user", "Audit.", None), ("assistant", report, None)])
+    _finish(sid, report)
+    reply = ("The scan finished. " + "Found one thing. " * 60).rstrip()
+    _turns_db(home, sid, [("user", "[IMPORTANT: Background process proc_1 completed (exit code 0).]", None),
+                          ("assistant", reply, None)])
+    _finish(sid, reply)
+    kept = on.get(ref).last_result
+    report_part, _, reply_part = kept.partition("\n\n" + work.AFTER_REPORT)
+    assert len(kept) <= store_mod.RESULT_CHARS and report_part.startswith("REPORT: checked a repo.")
+    assert len(reply_part) == work.AFTER_REPORT_CHARS and reply_part.startswith("The scan finished.")
+
+
 def test_asks_never_go_in_a_circle_or_deeper_than_two_bots(bots, hermes, monkeypatch):
     assert call("work_ask", {"bot": "nahida", "text": "Help with the report."})["ok"]
     as_bot(monkeypatch, bots, "nahida")
@@ -3852,7 +3884,10 @@ def test_the_cli_status_piped_into_head_exits_quietly(home, monkeypatch):
     assert cli._work(types.SimpleNamespace(work_action="status", policy=None, max_running=None)) == 0
 
 
-def test_a_work_update_waits_while_the_bot_chat_runs_a_turn(on, hermes):
+def test_a_work_update_waits_while_the_bot_chat_runs_a_turn(on, hermes, monkeypatch):
+    # The batch's own timer must not send it meanwhile: on a slow runner it
+    # took the batch while this test's flush ran, and _wakes read empty.
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
     start()
     runtime = hermes.live(BOT_CHAT, transport=object(), running=True)
     hermes.calls.clear()
