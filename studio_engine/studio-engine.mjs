@@ -2005,6 +2005,7 @@ var FilmMirror = class {
 		const computer = encodeURIComponent(this.deps.computer().id);
 		const left = [];
 		for (const f of list) {
+			if (!this.gone.has(f.id)) continue;
 			const hosts = f.host ? [f.host] : this.deps.hosts();
 			let done = false;
 			for (const host of hosts) {
@@ -2023,8 +2024,9 @@ var FilmMirror = class {
 			if (!done) left.push(f);
 		}
 		const tried = new Set(list.map((f) => f.id));
-		this.writeForgotten([...left, ...this.readForgotten().filter((f) => !tried.has(f.id))]);
-		if (left.length && !this.stopped && !this.forgetRetry) {
+		const kept = left.filter((f) => this.gone.has(f.id));
+		this.writeForgotten([...kept, ...this.readForgotten().filter((f) => !tried.has(f.id))]);
+		if (kept.length && !this.stopped && !this.forgetRetry) {
 			this.forgetRetry = setTimeout(() => {
 				this.forgetRetry = null;
 				this.tryForgotten();
@@ -8511,7 +8513,12 @@ var Films = class {
 	list() {
 		try {
 			const r = JSON.parse(readFileSync(this.deps.registryFile(), "utf8"));
-			return Array.isArray(r) ? r : [];
+			if (!Array.isArray(r)) return [];
+			return r.filter((e) => !!e && typeof e === "object" && typeof e.id === "string" && typeof e.folder === "string").map((e) => ({
+				...e,
+				title: typeof e.title === "string" ? e.title : "",
+				opened: typeof e.opened === "number" ? e.opened : 0
+			}));
 		} catch {
 			return [];
 		}
@@ -10349,14 +10356,14 @@ function writeWhole(file, text) {
 function moveRecords(data, from, to, hermes) {
 	const state = join(data, "state.json");
 	if (existsSync(state)) {
-		let record;
+		let fitted;
 		try {
-			record = readFileSync(state, "utf8");
+			fitted = movedState(readFileSync(state, "utf8"), from, to, hermes);
 		} catch (e) {
 			console.warn("Conduit Studio: a moved film’s record couldn’t be read:", e.message);
 			throw new Error(t("Studio couldn’t read the film’s record. Try again in a moment."));
 		}
-		writeWhole(state, movedState(record, from, to, hermes));
+		writeWhole(state, fitted);
 	}
 	const cut = join(data, "cut.json");
 	if (!existsSync(cut)) return;
@@ -10573,10 +10580,12 @@ var HostEngine = class {
 	moves() {
 		const engineDir = join(this.deps.root, "engine");
 		const movesDir = join(engineDir, "moves");
-		for (const p of [...this.films.open.values()]) {
-			if (existsSync(join(p.folder, ".conduit-studio"))) continue;
-			this.films.forget(p.id);
-			this.mirror.forget(p.id, join(p.folder, DATA_DIR)).catch(() => {});
+		const gone = /* @__PURE__ */ new Map();
+		for (const p of this.films.open.values()) if (!existsSync(join(p.folder, ".conduit-studio"))) gone.set(p.id, p.folder);
+		for (const e of this.films.list()) if (!this.films.open.has(e.id) && !existsSync(join(e.folder, ".conduit-studio"))) gone.set(e.id, e.folder);
+		for (const [id, folder] of gone) {
+			this.films.forget(id);
+			this.mirror.forget(id, join(folder, DATA_DIR)).catch(() => {});
 		}
 		const here = (film) => this.films.open.has(film) || this.films.known(film) !== void 0;
 		for (const a of takeArrivals(movesDir, join(this.deps.root, "films"), HOST_KEY, here)) try {
