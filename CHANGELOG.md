@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.282.3 (2026-12-15)
+
+### Fixes
+
+- When you answer a call from Hermes on your computer, your iPhone and Apple Watch stop ringing too.
+
 ## 0.282.2 (2026-12-15)
 
 ### Fixes
