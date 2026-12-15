@@ -1601,7 +1601,7 @@ def _memory_run(home: Path, home_chat_id: str, now: float, stopped: threading.Ev
                 # Memory expires week-old items as it reads; on a day it
                 # doesn't, they still mustn't be reminded of.
                 pulse_store.expire_items(due_before=now - memory.EXPIRE_S, now=now)
-                followup.schedule(pulse_store, now)
+                followup.schedule(pulse_store, now, zone)
                 followup.check_all_now(pulse_store, now)
                 followup.check_watches_now(pulse_store, now)
                 try:

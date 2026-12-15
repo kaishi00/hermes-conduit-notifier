@@ -3,6 +3,7 @@
 import json
 import time
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -173,3 +174,16 @@ def test_a_check_moved_sooner_doesnt_bring_it_up_early(live):
     check_now(live, llm, now=at("2026-12-03T16:00"))
     assert followup.ASKED_INSTRUCTION not in seen[0]
     assert live.store.followup(item_id)["decision"] == "wait"
+
+
+@pytest.mark.parametrize("day", ["2027-03-27", "2027-03-28", "2027-10-31", "2027-11-01"])
+def test_a_day_comes_at_its_own_morning_on_a_clock_change(day):
+    # #1589: on the spring and autumn changes in Paris the day's check came
+    # at 10:00 and 08:00, midnight plus nine hours of elapsed time.
+    paris = ZoneInfo("Europe/Paris")
+    now = datetime(2026, 12, 15, 8, tzinfo=paris).timestamp()
+    due, midnight, check = asks.due_for(day, now=now, zone=paris)
+    morning = asks.due_for(day + "T09:00", now=now, zone=paris)[2]
+    item = dict(recorded_at=now, kind=followup.COMMITMENT, due=due, due_at=midnight, asked="chat")
+    assert (check, followup.first_check(item, zone=paris)) == (morning, morning)
+    assert datetime.fromtimestamp(check, paris).hour == followup.REMIND_HOUR
