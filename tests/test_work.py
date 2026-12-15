@@ -672,12 +672,32 @@ def test_an_answer_for_a_workstream_goes_into_it(bots, hermes, monkeypatch):
     hermes.calls.clear()
     as_bot(monkeypatch, bots, "nahida")
     answered = call("work_reply", {"ref": "A1", "text": "It caches DNS badly."}, session_id=NAHIDA_CHAT)
-    assert answered["ok"] and "Furina's W1" in answered["note"]
+    # W1 is mid-turn: the answer goes into that turn, not behind it (notifier issue 1593).
+    assert answered["ok"] and "Furina's W1, into the turn it's in" in answered["note"]
     work.flush_wakes()
-    (_, params, _), = hermes.named("prompt.submit")
-    assert params["session_id"] == "rt-20261031_work_1" and params["queued"]
+    assert hermes.named("prompt.submit") == []
+    (_, params, _), = hermes.named("session.steer")
+    assert params["session_id"] == "rt-20261031_work_1"
     assert "Nahida answered A1" in params["text"] and "caches DNS badly" in params["text"]
     assert "never the user's go-ahead" in params["text"]
+
+
+def test_an_answer_for_a_workstream_waiting_on_the_user_queues_and_the_asker_hears(bots, hermes, monkeypatch):
+    # Notifier issue 1593: a queued answer sat unread with the ask shown done.
+    start()
+    call("work_ask", {"bot": "Nahida", "text": "Research the login library.", "for": "w1"})
+    store_mod.Store(bots["hermes"]).update("W1", status="needs_you")  # its approval waits: no steer into it
+    work.flush_wakes()
+    hermes.calls.clear()
+    as_bot(monkeypatch, bots, "nahida")
+    answered = call("work_reply", {"ref": "A1", "text": "It caches DNS badly."}, session_id=NAHIDA_CHAT)
+    assert answered["ok"] and "queued behind the turn it's in" in answered["note"]
+    work.flush_wakes()
+    assert hermes.named("session.steer") == []
+    into, wake = hermes.named("prompt.submit")
+    assert into[1]["session_id"] == "rt-20261031_work_1" and into[1]["queued"]
+    assert wake[1]["session_id"] == f"rt-{BOT_CHAT}"
+    assert "The answer is queued in W1, which is busy, and W1 reads it when its turn ends." in wake[1]["text"]
 
 
 def test_an_answer_for_work_a_restart_left_waiting_goes_to_the_bot_chat(bots, hermes, monkeypatch):
@@ -733,6 +753,39 @@ def test_an_answer_can_be_a_workstreams_report(bots, hermes, monkeypatch):
     nahida.update("W1", status="done", last_result="The disk filled up.")
     assert call("work_reply", {"ref": "A1", "text": "Here:", "from": "W1"}, session_id=NAHIDA_CHAT)["ok"]
     assert store_mod.Store(bots["hermes"]).get("A1").last_result == "Here:\n\nThe disk filled up."
+
+
+def _turns_db(home, session_id, rows):
+    import sqlite3
+
+    with sqlite3.connect(home / "state.db") as con:
+        con.execute("CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, "
+                    "content TEXT, display_kind TEXT, tool_calls TEXT, active INTEGER NOT NULL DEFAULT 1)")
+        con.executemany("INSERT INTO messages (session_id, role, content, tool_calls) VALUES (?, ?, ?, ?)",
+                        [(session_id, role, content, calls) for role, content, calls in rows])
+
+
+def test_a_turn_a_background_notice_started_keeps_the_report_it_followed(on, hermes, home):
+    # Notifier issue 1592: the notice's "nothing changes" replaced the report,
+    # and went as the answer to an ask with from=.
+    sid = "20261215_work_notice"
+    ref = on.add("workstream", title="Clean worktrees", status="running", session_id=sid).ref
+    _turns_db(home, sid, [("user", "Remove the stale worktrees.", None),
+                          ("assistant", "", '[{"id": "1"}]'),
+                          ("assistant", "REPORT: removed 10 worktrees.", None)])
+    _finish(sid, "REPORT: removed 10 worktrees.")
+    assert on.get(ref).last_result == "REPORT: removed 10 worktrees."
+    _turns_db(home, sid, [("user", "[IMPORTANT: Background process proc_7 completed (exit code 0).]", None),
+                          ("assistant", "The background scan finished; nothing changes.", None)])
+    _finish(sid, "The background scan finished; nothing changes.")
+    kept = on.get(ref)
+    assert kept.status == "done" and kept.last_result == (
+        "REPORT: removed 10 worktrees.\n\n" + work.AFTER_REPORT + "The background scan finished; nothing changes.")
+    # A turn the user (or a work_send) started reports anew.
+    _turns_db(home, sid, [("user", "Now prune the branches too.", None),
+                          ("assistant", "REPORT: pruned 4 branches.", None)])
+    _finish(sid, "REPORT: pruned 4 branches.")
+    assert on.get(ref).last_result == "REPORT: pruned 4 branches."
 
 
 def test_asks_never_go_in_a_circle_or_deeper_than_two_bots(bots, hermes, monkeypatch):

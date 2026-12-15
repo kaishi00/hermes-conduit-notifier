@@ -1978,9 +1978,14 @@ and every bot's own setting too:
   as a hidden, queued turn (after anything it's doing with you; nothing holds
   its chat). That bot answers with `work_reply`, itself or with one of its
   workstreams' reports, and the answer goes back where the ask said: into
-  the asking bot's workstream named in `for` as a queued turn, or to its Bot
-  Chat as a work update (to the Bot Chat too while that workstream is
-  interrupted, by a restart or by you stopping its turn). Only the Bot Chat asks: a workstream that
+  the asking bot's workstream named in `for` (into the turn it's in, or a new
+  turn when it's idle; behind its turn while it waits on you for an approval
+  or a question, and then the asking Bot Chat hears the answer is waiting),
+  or to its Bot Chat as a work update (to the Bot Chat too while that
+  workstream is interrupted, by a restart or by you stopping its turn). A
+  report given with `from` is the workstream's report even when a background
+  process's notice started another turn after it: that turn's reply is kept
+  after the report, never in its place. Only the Bot Chat asks: a workstream that
   needs another bot says so in its report, and the coordinator asks for it
   (`message_agent` is refused in a workstream too).
   Closing an ask unanswered tells the bot that asked. An answer holds up to

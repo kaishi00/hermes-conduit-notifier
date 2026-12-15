@@ -67,11 +67,12 @@ _STEER_CLOSE = "[/OUT-OF-BAND USER MESSAGE]"
 # notes that a background process or subagent finished. A workstream that
 # ran out of iterations once passed for the user writing in its chat, so its
 # Bot Chat answered [SILENT] to the result (2026-11-15, Furina's W21).
+BACKGROUND_NOTICE_HEAD = "[IMPORTANT: Background process "
 _HERMES_ROWS = ("[CONTEXT COMPACTION", "[CONTEXT SUMMARY]:",
                 "You've reached the maximum number of tool-calling iterations",
                 "Continue from the compressed conversation context above.",
                 "[System: Your previous ", "[System: The previous response ", "[System: Continue now.",
-                "[IMPORTANT: Background process ", "[ASYNC COMPLETE", "[ASYNC DELEGATION", "[ASYNC BATCH",
+                BACKGROUND_NOTICE_HEAD, "[ASYNC COMPLETE", "[ASYNC DELEGATION", "[ASYNC BATCH",
                 "A background subagent you dispatched earlier has finished.",
                 "A background fan-out of ")
 # The summary a context engine plugin writes in place of Hermes' own: LCM-X
@@ -316,6 +317,40 @@ def hermes_own(content: str) -> bool:
     those with no display kind, so a steer is never one."""
     head = content.lstrip()
     return head.startswith(_HERMES_ROWS) or LCM_SUMMARY_HEADER.match(head) is not None
+
+
+def ended_on_notice(home: Path, session_id: Any) -> bool:
+    """Whether the turn that just ended in this chat was started only by
+    Hermes' notices that a background process finished: the user rows
+    between the last two replies that ended a turn are all such notices.
+    Its reply answers the notice, not the work's brief (notifier issue
+    1592). False when it can't be read."""
+    path = Path(home) / "state.db"
+    if not session_id or not path.exists():
+        return False
+    try:
+        db = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=1.0)
+    except sqlite3.Error:
+        return False
+    try:
+        columns = {row[1] for row in db.execute("PRAGMA table_info(messages)")}
+        if "tool_calls" not in columns:
+            return False
+        active = " AND active = 1" if "active" in columns else ""
+        ends = [row[0] for row in db.execute(
+            "SELECT id FROM messages WHERE session_id = ? AND role = 'assistant'"
+            f"{active} AND (tool_calls IS NULL OR tool_calls IN ('', '[]', 'null')) ORDER BY id DESC LIMIT 2",
+            (str(session_id),)).fetchall()]
+        if len(ends) < 2:
+            return False  # its first turn: the brief's
+        rows = db.execute(f"SELECT content FROM messages WHERE session_id = ? AND role = 'user'{active} "
+                          "AND id > ? AND id < ? ORDER BY id", (str(session_id), ends[1], ends[0])).fetchall()
+    except sqlite3.Error:
+        return False
+    finally:
+        db.close()
+    return bool(rows) and all(isinstance(content, str) and content.lstrip().startswith(BACKGROUND_NOTICE_HEAD)
+                              for content, in rows)
 
 
 def _users_own(prompt: tuple[str, Any]) -> bool:
