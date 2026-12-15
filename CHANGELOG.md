@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.281.9 (2026-12-15)
+
+### Fixes
+
+- A background process's later reply keeps all of its words when the report before it is short, and a later turn with nothing new no longer tells the Bot Chat the workstream finished without a report.
+
 ## 0.281.8 (2026-12-15)
 
 ### Fixes
