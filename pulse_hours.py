@@ -306,8 +306,10 @@ def busy(home: Optional[Path], now: float) -> Optional[tuple[str, Optional[float
                 # end while Conduit wasn't running has no filter run; app issue
                 # 4594), so the latest stands however old it is: a work or
                 # sleep Focus lasts for hours. An end that never came (the
-                # phone died or couldn't reach Hermes) holds each push
-                # BUSY_MAX_S at most, then it shows without one.
+                # phone died or couldn't reach Hermes) holds a follow-up's
+                # push BUSY_MAX_S at most, then it comes up on the Pulse screen
+                # (pulse_followup); other pushes stay quieter, and moments
+                # wait, while it stands.
                 if isinstance(focus, dict) and focus.get("active") is True and focus.get("hold_calls") is True:
                     return FOCUS, None
     except Exception:  # noqa: BLE001 — unreadable: not busy, as before
