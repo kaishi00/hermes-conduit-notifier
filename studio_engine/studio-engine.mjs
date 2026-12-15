@@ -10405,10 +10405,17 @@ function takeArrivals(moves, films, hermes, here = () => false) {
 	}
 	for (const move of names) {
 		const dir = join(moves, move);
-		if (!existsSync(join(dir, "ready.json")) || existsSync(join(dir, "adopted.json")) || existsSync(join(dir, "failed.json"))) continue;
+		if (existsSync(join(dir, "adopted.json")) || existsSync(join(dir, "failed.json"))) continue;
+		const claim = join(dir, "taken.json");
+		if (existsSync(join(dir, "ready.json"))) try {
+			renameSync(join(dir, "ready.json"), claim);
+		} catch {
+			continue;
+		}
+		else if (!existsSync(claim)) continue;
 		try {
 			const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
-			const { from } = JSON.parse(readFileSync(join(dir, "ready.json"), "utf8"));
+			const { from } = JSON.parse(readFileSync(claim, "utf8"));
 			if (here(manifest.film) || taken.has(manifest.film)) {
 				settleMove(moves, move, { why: t("Studio on your Hermes host has this film already, from an earlier send. Bring it here first, then send it again.") });
 				continue;

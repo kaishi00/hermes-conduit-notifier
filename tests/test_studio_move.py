@@ -100,6 +100,49 @@ def test_a_film_comes_to_the_host_reusing_what_a_bot_left_here(client):
     assert client.delete(f"{BASE}/studio/moves/{move}").status_code == 409
 
 
+def test_a_stop_and_the_engine_taking_the_move_never_both_win(client):
+    def handed():
+        started = client.post(f"{BASE}/studio/moves", json=manifest()).json()
+        move = started["move"]
+        for path in started["need"]:
+            body = STATE if path.endswith("state.json") else CLIP
+            assert client.post(f"{BASE}/studio/moves/{move}/file", params={"path": path}, content=body).status_code == 200
+        assert client.post(f"{BASE}/studio/moves/{move}/done", json={"from": "/pc/Anime"}).json() == {"ok": True}
+        return move, client.root / "engine" / "moves" / move
+
+    # the engine took it (renamed ready.json): a stop is refused, nothing is removed, and its answer can still come
+    move, folder = handed()
+    os.replace(folder / "ready.json", folder / "taken.json")
+    refused = client.delete(f"{BASE}/studio/moves/{move}")
+    assert refused.status_code == 409 and "taking" in refused.json()["detail"]
+    assert folder.is_dir()
+    assert client.get(f"{BASE}/studio/moves/{move}").json()["state"] == "ready"
+    (folder / "adopted.json").write_text(json.dumps({"film": FILM}))
+    assert client.get(f"{BASE}/studio/moves/{move}").json()["state"] == "adopted"
+    # stopped first: ready.json is renamed before the folder goes, so an engine pass meanwhile finds nothing to take
+    move, folder = handed()
+    seen = []
+    real = move_mod.shutil.rmtree
+    move_mod.shutil.rmtree = lambda p, **kw: (seen.append(sorted(x.name for x in p.iterdir())), real(p, **kw))
+    try:
+        assert client.delete(f"{BASE}/studio/moves/{move}").json() == {"ok": True}
+    finally:
+        move_mod.shutil.rmtree = real
+    assert "stopped.json" in seen[0] and "ready.json" not in seen[0]
+    assert not folder.exists()
+    # one the engine refused can be cleared
+    move, folder = handed()
+    os.replace(folder / "ready.json", folder / "taken.json")
+    (folder / "failed.json").write_text(json.dumps({"why": "no"}))
+    assert client.delete(f"{BASE}/studio/moves/{move}").json() == {"ok": True}
+    # a file or a done sent again after the engine took it changes nothing
+    move, folder = handed()
+    os.replace(folder / "ready.json", folder / "taken.json")
+    assert client.post(f"{BASE}/studio/moves/{move}/file", params={"path": ".conduit-studio/state.json"}, content=STATE).status_code == 409
+    assert client.post(f"{BASE}/studio/moves/{move}/done", json={"from": "/pc/Anime"}).json() == {"ok": True}
+    assert not (folder / "ready.json").exists()
+
+
 def test_a_reused_record_is_copied_never_linked(client):
     # the engine rewrites state.json in place when it takes the move: a link would change the copy it came from
     big = b'{"id": "a1b2c3d4e5", "pad": "' + b"x" * (70 * 1024) + b'"}'
