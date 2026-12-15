@@ -839,6 +839,7 @@ def _continuable_run(monkeypatch, states, *, muted=False, on_screen=False, headl
         return _Timer()
     monkeypatch.setattr(plugin, "_later", later)
     monkeypatch.setattr(plugin, "_continuable_waits", set())
+    monkeypatch.setattr(plugin, "_continuable_ends", set())
     monkeypatch.setattr(plugin.push_place, "origin_session",
                         lambda session_id, *, task_id=None: "origin-chat")
     monkeypatch.setattr(plugin, "_session_title",
@@ -938,6 +939,29 @@ def test_a_continuable_push_from_a_turn_hermes_names_no_id_still_waits_for_its_c
     work()
     [event] = pushed
     assert event["session_id"] == "origin-chat"
+
+
+def test_an_unnamed_turns_waiting_push_keeps_the_jobs_call_for_itself(pushed, runs, monkeypatch):
+    # A job the user asked to be called about: the call takes the push's place,
+    # and the unnamed turn's end must not ring it before the push is settled.
+    watch = [True]
+    fallbacks = []
+
+    def turn_ended(session_id, outcome, *, profile, fallback):
+        fallbacks.append(fallback)
+        rang, watch[0] = watch[0], False
+        return rang
+    monkeypatch.setattr(plugin.calls, "turn_ended", turn_ended)
+    waits = _continuable_run(monkeypatch, [None, True], turn_id=None)
+    plugin._on_session_end(session_id="local-run", task_id="cron:daily:7", completed=True, failed=False,
+                           interrupted=False)
+    assert fallbacks == [], "the end leaves the call to the waiting push"
+    [(_, work)] = [w for w in waits if w[0] == 0.25]
+    work()
+    [fallback] = fallbacks
+    assert fallback["session_id"] == "origin-chat", "the call's fallback is the push that opens the origin chat"
+    assert pushed == [], "the call took the push's place"
+    assert plugin._continuable_ends == set()
 
 
 def test_a_wait_that_runs_before_its_timer_is_returned_keeps_no_timer(pushed, runs, monkeypatch):
