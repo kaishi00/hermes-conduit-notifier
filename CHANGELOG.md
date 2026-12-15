@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.277.7 (2026-12-15)
+
+### Fixes
+
+- A continuable scheduled job's push that opens its origin chat threads with that chat's own pushes after a
+  compression, and waits for the report on a Hermes that names no turn too.
+
 ## 0.277.6 (2026-12-15)
 
 ### Fixes
