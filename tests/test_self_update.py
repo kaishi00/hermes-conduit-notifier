@@ -32,6 +32,8 @@ def _unix_backend(monkeypatch):
     monkeypatch.setattr(api.self_update, "_self_update_job", None)
     monkeypatch.setattr(api.self_update, "_pull_returned", None)
     monkeypatch.setattr(api.self_update, "_self_update_limiter", api.core._MintLimiter(3, 600.0))
+    monkeypatch.setitem(api.self_update._CLAIM, "pulled", None)
+    monkeypatch.delitem(sys.__dict__, api.self_update._JOB_OWNER, raising=False)
 
 
 def _restarted(*_):
@@ -2057,6 +2059,30 @@ def test_a_stalled_pull_that_comes_back_after_a_later_load_started_an_update_sto
     monkeypatch.setitem(sys.__dict__, api.self_update._JOB_OWNER,
                         {"boot_id": "a-later-load", "job_id": "j-stalled"})
     assert api.self_update._pull_came_back(job) is True
+
+
+def test_an_update_asked_for_as_an_earlier_loads_stalled_pull_comes_back_starts_nothing(monkeypatch, tmp_path):
+    # #1610 review: the stalled pull claims its job under the process-wide lock, so a newer
+    # load's start that comes after it returns that job rather than a second update.
+    path = tmp_path / "job.json"
+    stalled = {"id": "j-old", "step": "failed", "code": "pull_stalled", "failed_step": "downloading",
+               "boot_id": "an-earlier-load", "pid": os.getpid(), "started_at": time.time()}
+    path.write_text(json.dumps(stalled))
+    monkeypatch.setitem(api.self_update._CLAIM, "pulled", "j-old")
+    answer = api.self_update.start_self_update(
+        None, lambda *a: pytest.fail("scheduled a restart"), path=path,
+        steps=(lambda: pytest.fail("pulled a second time"), _restarted),
+        homes=lambda: [tmp_path], notify=lambda job: None)
+    assert answer["id"] == "j-old" and api.self_update._self_update_thread is None
+    assert api.self_update._JOB_OWNER not in sys.__dict__
+    # Without that claim, the start names itself the owner before its thread runs.
+    monkeypatch.setitem(api.self_update._CLAIM, "pulled", None)
+    started = api.self_update.start_self_update(
+        None, lambda *a: None, path=path, steps=(lambda: {"ok": True}, _restarted),
+        homes=lambda: [tmp_path], notify=lambda job: None)
+    api.self_update._self_update_thread.join(5)
+    assert started["id"] != "j-old"
+    assert sys.__dict__[api.self_update._JOB_OWNER]["job_id"] == started["id"]
 
 
 def test_restart_now_with_an_unreadable_job_file_reaches_the_load_named_for_the_process(monkeypatch, tmp_path):

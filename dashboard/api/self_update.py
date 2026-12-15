@@ -380,11 +380,17 @@ _pull_returned: Optional[str] = None
 _JOB_OWNER = "_conduit_push_self_update_owner"
 
 
-def _own_job() -> None:
+# Process-wide, so every load of these files shares it: a load starting a job names itself the
+# owner under it, and a stalled pull coming back claims its job under it ("pulled"), so neither
+# can slip in between the other's check and its claim.
+_CLAIM = sys.__dict__.setdefault("_conduit_push_self_update_claim", {"lock": threading.Lock(), "pulled": None})
+
+
+def _own_job(job: Optional[Dict[str, Any]] = None) -> None:
     # Restart now goes there too: the job waits on that load's own Restart now and force.
     sys.__dict__[_JOB_OWNER] = {"boot_id": capabilities.BOOT_ID, "status": self_update_status,
                                 "restart_now": post_gateway_restart_now,
-                                "job_id": str((_self_update_job or {}).get("id") or "")}
+                                "job_id": str((job or _self_update_job or {}).get("id") or "")}
 
 
 def _taken_over(job: Dict[str, Any]) -> bool:
@@ -1288,6 +1294,16 @@ def start_self_update(profile: Optional[str], schedule: Callable[[float, Callabl
             "boot_id": capabilities.BOOT_ID, "pid": os.getpid(), "profile": profile or "", "started_at": time.time(),
         }
         job["pull_started_at"] = job["started_at"]
+        with _CLAIM["lock"]:
+            if (current is not None and current.get("code") == "pull_stalled"
+                    and _CLAIM["pulled"] == current.get("id")):
+                # An earlier load's stalled pull came back just now: that job runs on.
+                _self_update_limiter.release("", mint)
+                return _read_self_update(path) or current
+            # Named before it starts, so a stalled pull of an earlier load that comes back from
+            # here on stops (_taken_over).
+            previous_owner = sys.__dict__.get(_JOB_OWNER)
+            _own_job(job)
         if restart_refusal is not None:
             # A host that restarts nothing (a plugin host, Hermes Desktop): Conduit can't follow
             # Hermes' own synchronous update there, so it shows a failed pull rather than
@@ -1303,11 +1319,16 @@ def start_self_update(profile: Optional[str], schedule: Callable[[float, Callabl
                 kwargs={"restart_refusal": restart_refusal})
             thread.start()
         except BaseException:
-            # Nothing started: the attempt doesn't count against the limit.
+            # Nothing started: the attempt doesn't count against the limit, and the owner is
+            # who it was.
             _self_update_limiter.release("", mint)
+            with _CLAIM["lock"]:
+                if previous_owner is None:
+                    sys.__dict__.pop(_JOB_OWNER, None)
+                else:
+                    sys.__dict__[_JOB_OWNER] = previous_owner
             raise
         _self_update_job, _self_update_thread = job, thread
-        _own_job()
         return dict(job)
 
 
@@ -1323,12 +1344,12 @@ def _pull_came_back(job: Dict[str, Any]) -> bool:
     """Called as the job's pull returns: whether it still owns the job file, and if so, the
     slot stays its own from here, in the same step, so no newer update can start beside it."""
     global _pull_returned
-    with _self_update_lock:
+    with _self_update_lock, _CLAIM["lock"]:
         if _self_update_job is not None and _self_update_job.get("id") != job.get("id"):
             return False
         if _taken_over(job):
             return False
-        _pull_returned = job.get("id")
+        _pull_returned = _CLAIM["pulled"] = job.get("id")
         return True
 
 
