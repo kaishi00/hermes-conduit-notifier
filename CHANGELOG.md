@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.277.9 (2026-12-15)
+
+### Fixes
+
+- When Hermes reloaded one bot's plugins (a plugin installed or turned on), a reply that bot had
+  just sent to another bot's ask could wait for the next restart before reaching that Bot Chat.
+
 ## 0.277.8 (2026-12-15)
 
 ### Fixes
