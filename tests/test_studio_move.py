@@ -268,10 +268,19 @@ def test_a_film_the_engine_holds_goes_back_to_a_computer(client):
     (folder / ".conduit-studio" / "state.json").write_bytes(STATE)
     (folder / ".conduit-studio" / "mirror.json").write_text("{}")
     (folder / ".conduit-studio" / "cuts" / "working.mp4").write_bytes(CLIP)
+    # Studio's small copies (one still being written) and exports, made again where the film goes, and the host's
+    # own sessions: none of them go; a folder of the film's own named proxies does
+    for made in ("proxies/a1.mp4", "proxies/a1.mp4.3633971.1797332544798.mp4", "export/film.mp4"):
+        (folder / ".conduit-studio" / made).parent.mkdir(parents=True, exist_ok=True)
+        (folder / ".conduit-studio" / made).write_bytes(CLIP)
+    (folder / ".conduit-studio" / "codex.json").write_text("{}")
+    (folder / "proxies").mkdir()
+    (folder / "proxies" / "shot.mov").write_bytes(CLIP)
     (client.root / "registry.json").write_text(json.dumps([{"id": FILM, "title": "Duel", "folder": str(folder), "opened": 1}]))
     listed = client.get(f"{BASE}/studio/moves/out/{FILM}").json()
     assert listed["folder"] == "Duel" and listed["from"] == str(folder.resolve())
-    assert sorted(f["path"] for f in listed["files"]) == [".conduit-studio/cuts/working.mp4", ".conduit-studio/state.json"]
+    assert sorted(f["path"] for f in listed["files"]) == [".conduit-studio/cuts/working.mp4", ".conduit-studio/state.json",
+                                                          "proxies/shot.mov"]
     # each with its time, so a same-size save while the film comes shows
     cut = next(f for f in listed["files"] if f["path"].endswith("working.mp4"))
     assert cut["mtime"] == (folder / ".conduit-studio" / "cuts" / "working.mp4").stat().st_mtime_ns // 1_000_000

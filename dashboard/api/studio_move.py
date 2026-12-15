@@ -52,6 +52,11 @@ REUSE_MIN_BYTES = 64 * 1024
 SCAN_FILES = 400_000
 SCAN_S = 90.0
 SKIP_DIRS = {"node_modules", ".git", ".venv", "venv", "__pycache__", ".cache", "backups", "proc", "sys"}
+# Studio's own folders that stay where the film was, made again where it goes (the small copies it plays and its
+# exports, files the engine is still writing among them), and its own files that belong to the host (where its copy
+# for the phone went, Codex's and Claude Code's sessions here): as the desktop's move leaves them (move.ts)
+STAYS_IN_DATA = {"proxies", "export"}
+LOCAL_FILES = {"mirror.json", "codex.json", "claude.json", "claude-mcp.json"}
 # room the host keeps free after a move
 KEEP_FREE = 2 * 1024 ** 3
 # a move nobody wrote to in a day (stopped without a DELETE, a computer that went away) is cleared
@@ -406,15 +411,16 @@ def _held(film: str) -> Path:
 def film_files(film: str) -> Dict[str, Any]:
     folder = _held(film)
     files = []
+    data = folder / ".conduit-studio"
     for here, dirs, names in os.walk(folder, followlinks=False):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not (Path(here) == data and d in STAYS_IN_DATA)]
         for name in names:
             path = Path(here) / name
             if path.is_symlink() or not path.is_file():
                 continue
             rel = path.relative_to(folder).as_posix()
-            # the host's own: where its copy for the phone went, files on their way
-            if rel in (".conduit-studio/mirror.json",) or name.endswith(".conduit-part"):
+            # the host's own, and files on their way
+            if (Path(here) == data and name in LOCAL_FILES) or name.endswith(".conduit-part"):
                 continue
             try:
                 st = path.stat()
