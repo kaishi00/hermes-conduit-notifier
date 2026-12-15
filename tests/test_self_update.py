@@ -2073,13 +2073,20 @@ def test_an_update_asked_for_as_an_earlier_loads_stalled_pull_comes_back_starts_
     claimant_done = threading.Event()
     claimant = threading.Thread(target=claimant_done.wait, daemon=True)
     claimant.start()
-    monkeypatch.setitem(api.self_update._CLAIM, "thread", claimant)
+    monkeypatch.setitem(api.self_update._CLAIM, "thread", ("j-old", claimant))
     answer = api.self_update.start_self_update(
         None, lambda *a: pytest.fail("scheduled a restart"), path=path,
         steps=(lambda: pytest.fail("pulled a second time"), _restarted),
         homes=lambda: [tmp_path], notify=lambda job: None)
     assert answer["id"] == "j-old" and api.self_update._self_update_thread is None
     assert api.self_update._JOB_OWNER not in sys.__dict__
+    # A claim made by an earlier version names no thread: it holds as it did there.
+    monkeypatch.setitem(api.self_update._CLAIM, "thread", None)
+    assert api.self_update.start_self_update(
+        None, lambda *a: pytest.fail("scheduled a restart"), path=path,
+        steps=(lambda: pytest.fail("pulled a second time"), _restarted),
+        homes=lambda: [tmp_path], notify=lambda job: None)["id"] == "j-old"
+    monkeypatch.setitem(api.self_update._CLAIM, "thread", ("j-old", claimant))
     # A claimant whose thread ended (a write that failed) holds nothing: the start names
     # itself the owner before its thread runs.
     claimant_done.set()

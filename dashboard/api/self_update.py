@@ -1353,17 +1353,18 @@ def _pull_came_back(job: Dict[str, Any]) -> bool:
         if _taken_over(job):
             return False
         _pull_returned = _CLAIM["pulled"] = job.get("id")
-        _CLAIM["thread"] = threading.current_thread()
+        _CLAIM["thread"] = (job.get("id"), threading.current_thread())
         return True
 
 
 def _claimed(job: Optional[Dict[str, Any]]) -> bool:
     """Under _CLAIM's lock: whether this job's stalled pull came back and its thread is still
-    on it. A thread that ended (a write that failed) holds nothing, so an update can start."""
+    on it. A thread that ended (a write that failed) holds nothing, so an update can start. A
+    claim made by an earlier version, which names no thread, holds as it did there."""
     if job is None or _CLAIM.get("pulled") != job.get("id"):
         return False
-    thread = _CLAIM.get("thread")
-    if thread is None or not thread.is_alive():
+    claimant = _CLAIM.get("thread")
+    if isinstance(claimant, tuple) and claimant[0] == job.get("id") and not claimant[1].is_alive():
         return False
     return job.get("code") == "pull_stalled" or job.get("step") in SELF_UPDATE_RUNNING
 
