@@ -145,6 +145,25 @@ def test_the_bot_uploads_a_file_it_has_and_conduit_gets_its_path(listener):
     assert any("upload-marker" in text for text in results), results
 
 
+def test_an_upload_named_by_a_selector_reaches_conduit_with_it(listener):
+    """The upload's file field named by selector rather than ref, as its description offers."""
+    async def script(sock: ConduitSocket) -> Dict[str, Any]:
+        sid = (await sock.result("session.create", _create()))["session_id"]
+        await sock.result("prompt.submit", _submit(
+            sid, 'CALL drive_preview {"action": "upload", "selector": "#cv", "text": "/srv/files/a.txt\\n/srv/files/b.txt"}'))
+        asked = await sock.request("preview.act")
+        await sock.answer(asked, {"value": json.dumps({"success": True, "acted": "put 2 files into selector-marker"})})
+        await sock.event(sid, "message.complete")
+        return asked
+
+    asked = listener.run(script)
+    params = asked["params"]
+    assert params.get("action") == "upload" and params.get("selector") == "#cv", asked
+    assert params.get("text") == "/srv/files/a.txt\n/srv/files/b.txt", asked
+    results = _tool_results('"selector": "#cv"')
+    assert any("selector-marker" in text for text in results), results
+
+
 def test_conduit_answers_a_highlight_as_a_pin_on_the_same_request(listener):
     async def script(sock: ConduitSocket) -> Dict[str, Any]:
         sid = (await sock.result("session.create", _create()))["session_id"]

@@ -61,7 +61,8 @@ UPLOAD = "upload"
 UPLOAD_DESCRIBED = (" Conduit adds upload: puts files you have on this host into a file field of the page, with no "
                     "file picker to answer. ref or selector: the file field, its label, or the button or drop area "
                     "that opens the page's picker (a hidden input[type=file] works too); text: each file's full path "
-                    "on this host, one per line. The site gets them only once its form is sent.")
+                    "on this host, one per line. The page can read and send them as soon as they're in, as many upload "
+                    "fields do, so upload only what the user wants this site to have.")
 UPLOAD_TEXT = " upload: the files' paths on this host, one per line."
 # What an upload's answer adds when Conduit for desktop is from before uploads.
 OLD_APP_UPLOAD_NOTE = ("The user's Conduit for desktop is from before the bot could upload files: updating it is the "
@@ -92,13 +93,13 @@ def install() -> bool:
     loading."""
     try:
         return _install()
-    except Exception:  # noqa: BLE001 — a Hermes that changed under us: no look
-        logger.warning("conduit_push: couldn't add look to Hermes' drive_preview", exc_info=True)
+    except Exception:  # noqa: BLE001 — a Hermes that changed under us: no look or upload
+        logger.warning("conduit_push: couldn't add look and upload to Hermes' drive_preview", exc_info=True)
         return False
 
 
 def installed() -> bool:
-    """Whether this process's Hermes has look: what the browser lines tell the bot follows it."""
+    """Whether this process's Hermes has look and upload: what the browser lines tell the bot follows it."""
     return _saved is not None
 
 
@@ -112,7 +113,7 @@ def _install() -> bool:
             from tools import drive_preview_tool
             from tools.registry import registry
         except Exception:  # noqa: BLE001 — a Hermes without the in-app browser tools
-            logger.debug("conduit_push: no drive_preview to add look to", exc_info=True)
+            logger.debug("conduit_push: no drive_preview to add look and upload to", exc_info=True)
             return False
         actions = getattr(drive_preview_tool, "ACTIONS", None)
         schema = registry.get_schema(TOOL) or getattr(drive_preview_tool, "ACT_PREVIEW_SCHEMA", None)
@@ -121,7 +122,7 @@ def _install() -> bool:
         if (not isinstance(actions, tuple) or not isinstance(action, dict)
                 or not isinstance(action.get("enum"), list) or not isinstance(schema.get("description"), str)):
             logger.warning("conduit_push: Hermes' drive_preview isn't laid out as the plugin knows it; "
-                           "the bot can't look at the shared browser's page")
+                           "the bot can't look at the shared browser's page or upload into it")
             return False
         text = properties.get("text")
         saved = {"module": drive_preview_tool, "actions": actions, "schema": schema,
