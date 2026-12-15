@@ -394,8 +394,14 @@ def _run_dashboard(tmp: Path, isolation: str, script: List[tuple],
     hermes = _hermes_bin()
     home = tmp / "home"
     home.mkdir()
+    # No default plugins: Hermes (v1.0+) installs them into a new home in the
+    # background, and each install reloads the plugins, the gateway's too, over
+    # a dozen times in the first minutes. A reload mid-script drops the tools of
+    # the turn it lands in ("work_ask is not available") and may hold a create
+    # past its wait (notifier#1587); neither is what this file tests. What a
+    # reload does to a batched work update is tested in tests/test_work.py.
     env = {**os.environ, "HERMES_HOME": str(home), "HERMES_DASHBOARD_SESSION_TOKEN": TOKEN, "NO_COLOR": "1",
-           **own_host(home)}
+           "HERMES_DISABLE_LAZY_INSTALLS": "1", **own_host(home)}
     for profile in PROFILES[1:]:
         subprocess.run([hermes, "profile", "create", profile], env=env, check=True, capture_output=True, timeout=180)
     shutil.copytree(ROOT, home / "plugins" / PLUGIN, ignore=COPY_IGNORE)

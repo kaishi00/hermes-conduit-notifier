@@ -26,8 +26,10 @@ report's picks may come up (pulse_candidates.route):
   soon after, else until then, and checked once more before it goes.
 - Busy (``busy``): an event on the phone's calendar now (not all-day, free,
   cancelled or declined), the phone driving or on CarPlay in the last
-  DRIVING_FRESH_S, or a Focus that holds Hermes's calls. A push waits until
-  that's over, and comes up on the Pulse screen without one past BUSY_MAX_S.
+  DRIVING_FRESH_S, or a Focus that holds Hermes's calls. A follow-up's push
+  waits until that's over and comes up on the Pulse screen without one past
+  BUSY_MAX_S; other pushes go quieter, and a place's moment waits,
+  driving aside.
 """
 
 from __future__ import annotations
@@ -301,11 +303,15 @@ def busy(home: Optional[Path], now: float) -> Optional[tuple[str, Optional[float
                         status.get("carplay") is True or (status.get("activity") == "automotive"
                                                           and status.get("activity_confidence") != "low")):
                     return DRIVING, None
-                # The phone sends its Focus as it turns on and as it ends (the
-                # filter runs with its defaults then), so the latest is current
-                # however old it is: a work or sleep Focus lasts for hours. An
-                # end that never came (the phone died or couldn't reach Hermes)
-                # holds each push BUSY_MAX_S at most, then it shows without one.
+                # The phone sends its Focus as it turns on and as it ends, and
+                # reads it again from iOS at each sync and background wake (an
+                # end while Conduit wasn't running has no filter run; app issue
+                # 4594), so the latest stands however old it is: a work or
+                # sleep Focus lasts for hours. An end that never came (the
+                # phone died or couldn't reach Hermes) holds a follow-up's
+                # push BUSY_MAX_S at most, then it comes up on the Pulse screen
+                # (pulse_followup); other pushes stay quieter, and moments
+                # wait, while it stands.
                 if isinstance(focus, dict) and focus.get("active") is True and focus.get("hold_calls") is True:
                     return FOCUS, None
     except Exception:  # noqa: BLE001 — unreadable: not busy, as before

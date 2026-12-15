@@ -62,10 +62,13 @@ export const DEFAULT_BUDGETS = Object.freeze({
 });
 
 // Hermes calls you (#449): call requests per installation in 24 hours.
-// Each host holds its user to their own limits (at most 60 a day); this
-// backstops a host that doesn't.
+// Each profile holds its user to their own limits (at most 60 a day); this
+// backstops a host that doesn't. It is there to keep a runaway bot from
+// ringing the phone all day, not to ration calls: one iPhone paired with
+// several profiles shares it, so it leaves room for four at their own
+// maximum (issue 1507).
 export const DEFAULT_CALL_LIMITS = Object.freeze({
-  callsPerInstallationPerDay: 60,
+  callsPerInstallationPerDay: 240,
 });
 
 const STORE_LIMIT_VARIABLES = Object.freeze({

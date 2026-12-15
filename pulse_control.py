@@ -706,8 +706,8 @@ def done(pulse_store: Any, card_id: Any, is_done: Any = True, now: Optional[floa
 
 def dismiss(pulse_store: Any, card_id: Any, dismissed: Any = True, now: Optional[float] = None,
             until: Any = None, home: Any = None) -> bool:
-    """Swipes a card away ("Not now", nothing learned) until later today,
-    tomorrow or next week (``until``, pulse_followup.RESTS: it comes back
+    """Swipes a card away ("Not now", nothing learned) for half an hour,
+    until later today, tomorrow or next week (``until``, pulse_followup.RESTS: it comes back
     as new then) or for good, or puts it back with False; whether it
     changed. ``home`` gives the user's time zone (pulse.report_zone)."""
     now = time.time() if now is None else now

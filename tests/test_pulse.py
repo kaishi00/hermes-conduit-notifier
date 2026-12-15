@@ -4594,3 +4594,29 @@ def test_put_pulse_levels_passes_home_to_learned(remembering, db, monkeypatch):
     resp = TestClient(app).put("/api/plugins/conduit_push/pulse/levels", json={"kind": "followup", "level": "screen"})
     assert resp.status_code == 200
     assert seen_homes == [home]
+
+
+def test_the_same_thing_due_the_same_day_in_nearly_the_same_words_is_a_repeat():
+    # Issue 4446: two runs of one mail cron each recorded the dental quote,
+    # so one commitment had two items, each with its cards and follow-ups.
+    kept = {**_open(105, "commitment", "Signer le devis dentaire Dr Decamps…", "devis dentaire", chat="cron-1",
+                    due="2026-10-23"), "status": "open"}
+    invoice = {**_open(106, "commitment", "Pay invoice 1234 to ACME Plumbing", "invoice 1234", chat="cron-1",
+                       due="2026-10-23"), "status": "open"}
+    chunk = [_row(1, "user", "Devis dentaire du Dr Decamps à signer vendredi, invoice 1235 to ACME on Friday",
+                  DAY + 60)]
+    said = {"items": [
+        {"kind": "commitment", "text": "Signer le devis dentaire du Dr Decamps et l'envoyer à la mutuelle",
+         "evidence": "Devis dentaire du Dr Decamps à signer vendredi", "line": 1, "due": "2026-10-23",
+         "due_words": "vendredi"},
+        {"kind": "commitment", "text": "Pay invoice 1235 to ACME Plumbing", "evidence": "invoice 1235 to ACME",
+         "line": 1, "due": "2026-10-23", "due_words": "on Friday"}]}
+    items, _, _ = memory.extract(FakeModel(said), chunk, UTC, remembered=[], repeats=[kept, invoice])
+    assert [(item["due"], item["same_as"]) for item in items] == [("2026-10-23", 105), ("2026-10-23", None)]
+    # Another day is another thing.
+    items, _, _ = memory.extract(FakeModel(said), chunk, UTC, remembered=[],
+                                 repeats=[{**kept, "due": "2026-10-30"}])
+    assert items[0]["same_as"] is None
+    assert not store.near_same("Pay rent", "Pay rent for the garage")
+    assert not store.near_same("Send the signed contract to Alice Smith", "Send the signed contract to Brian Smith")
+    assert not store.near_same("Email the report to Eric", "Email the report to Eric and book the meeting room")

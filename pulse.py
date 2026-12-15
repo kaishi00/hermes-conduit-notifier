@@ -821,6 +821,12 @@ def tick(now: Optional[float] = None) -> None:
     # Not now until a time that has come: the card comes back as new (one
     # about something still open after its chat is read, in _memory_run).
     followup.return_rested(pulse_store, now)
+    # One open card per remembered thing: items recorded twice are joined
+    # and an item's extra cards fold into one (issue 4446).
+    try:
+        learning.fold_item_cards(pulse_store, now)
+    except Exception:  # noqa: BLE001 — the cards stay until the next pass
+        logger.exception("Pulse couldn't fold an item's extra cards")
     learning.drop_empty_turns(pulse_store)
     pulse_store.prune_cards(CARDS_KEEP, held_before=now - HELD_DAYS * 86400.0)
     pulse_store.prune_candidates(now - candidates.JOURNAL_DAYS * 86400.0)

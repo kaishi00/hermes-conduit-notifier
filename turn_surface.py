@@ -119,12 +119,17 @@ MAX_MARK_ADDRESS_CHARS = 500
 # opens since its first build; nothing told the bot so, and it named links instead.
 BROWSER_SHOWS = ("A page you open comes up in that browser beside the chat by itself, with nothing for them to "
                  "click, so you can show them one: open a page when seeing it helps, such as what your research "
-                 "found or the thing you're telling them about. A link alone is enough otherwise.")
-# What a bot may ask for: a picture of the page (browser_look). Eric, 2026-12-01: "the bot can't see images,
+                 "found or the thing you're telling them about. A link alone is enough otherwise. Another page of a "
+                 "site you have open loads in that site's tab, so the page before it is a back away; another "
+                 "site gets a tab of its own.")
+# The site's tab: Conduit for desktop loads the bot's next page of a site in the tab it has on it (Eric,
+# 2026-12-14: "staying on one tab especially if it's the same site").
+# What a bot may ask for: a picture of the page, and its files put into the page (browser_look). Eric, 2026-12-01: "the bot can't see images,
 # or look at the websites like i do", and "it shouldn't be automatic. but the agent should be able to see if asked".
 BROWSER_LOOKS = ("drive_preview action look shows you the page as a picture, for when its words aren't enough (an "
                  "image, a chart, a layout, what they point at) or they ask you to look; it's slower than a read, "
-                 "so only then.")
+                 "so only then. Its action upload puts a file you have on this host into the page's file field, "
+                 "with no picker for anyone to answer.")
 BROWSER_HINT = ("You share this browser with them, live: desktop_preview opens and reads its pages, drive_preview "
                 "clicks and types in it, annotate_preview highlights what you point at. " + BROWSER_LOOKS + " "
                 + BROWSER_SHOWS + " "

@@ -4,8 +4,10 @@ What each plugin version brings, newest first. Conduit shows the entries
 between the version on your host and the one an update installs, security
 fixes first, so you can tell whether an update matters to you.
 
-Every version bump in `plugin.yaml` adds an entry here (tests/test_changelog.py
-checks it). The format is fixed, because Conduit reads it:
+PRs don't write here: each adds a note in `changes/`, and
+`.github/workflows/release.yml` turns the notes into the next version's entry
+after the merge (tests/test_changelog.py checks the result). The format is
+fixed, because Conduit reads it:
 
 - `## <version> (<YYYY-MM-DD>)`: the version and the day it reached main.
 - Then any of these sections, in this order: `### Security`, `### Fixes`,
@@ -13,11 +15,316 @@ checks it). The format is fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
-## 0.261.2 (2026-12-12)
+## 0.277.10 (2026-12-15)
+
+### Fixes
+
+- A scheduled job that reports back into the chat it was set up in could push twice when Hermes
+  reported its run twice.
+- A job you asked to be called about could call to say it stopped when Hermes closed its run's chat
+  right after it finished.
+- A Bot Chat's work update could carry the same line twice when another bot's plugins reloaded as
+  that bot handed the line on.
+
+## 0.277.9 (2026-12-15)
+
+### Fixes
+
+- When Hermes reloaded one bot's plugins (a plugin installed or turned on), a reply that bot had
+  just sent to another bot's ask could wait for the next restart before reaching that Bot Chat.
+
+## 0.277.8 (2026-12-15)
+
+### Fixes
+
+- Studio on the Hermes host no longer adopts a second send of a film it already holds; the computer keeps its own copy and is told why.
+- A film whose folder was removed on the host, even while Studio was stopped, is let go, with its copy for the phone, instead of blocking a new send of it or crashing Studio's engine on its next save.
+- A film's records are written whole when it moves, and a record that can't be read fails the move in words the computer shows in its own language.
+
+## 0.277.7 (2026-12-15)
+
+### Fixes
+
+- A continuable scheduled job's push that opens its origin chat threads with that chat's own pushes after a
+  compression, and waits for the report on a Hermes that names no turn too.
+
+## 0.277.6 (2026-12-15)
+
+### Fixes
+
+- A Studio file whose sender went away partway through is refused instead of kept short.
+
+## 0.277.5 (2026-12-15)
+
+### Fixes
+
+- A large upload to Conduit Studio no longer holds up the dashboard while it is written to disk.
+
+## 0.277.4 (2026-12-15)
+
+### Fixes
+
+- Pulse: Undo on a card marked Done after Do it puts its follow-up check back, so the card no longer
+  sits In progress with nothing checking on it.
+
+## 0.277.3 (2026-12-15)
+
+### Fixes
+
+- A continuable cron notification now opens the job's captured origin chat, so Reply continues that conversation instead of opening the read-only cron run.
+
+## 0.277.2 (2026-12-15)
+
+### Fixes
+
+- conduit_phone's status says a Focus that's been on a while may have ended,
+  and to ask the phone with fresh: true when it matters.
+
+## 0.277.1 (2026-12-15)
+
+### Fixes
+
+- The bot is told that another page of a site it has open in Conduit for desktop's browser loads
+  in that site's tab, so the page before it is a back away.
+
+## 0.277.0 (2026-12-15)
 
 ### New and improved
 
-- Long chats with your bot use fewer tokens: the standing guidance the plugin gives each turn is told once while the chat still holds it, not again every turn.
+- In Conduit for desktop's shared browser, your bot can upload a file it has into a page: it puts the file
+  in the page's file field, or in the picker a button opens, with no file picker for you to answer.
+
+## 0.276.0 (2026-12-15)
+
+### New and improved
+
+- Conduit Studio's engine can run on your Hermes host: a film a bot starts there lives there, so it gets new
+  cuts and you can direct it from your phone with your computer off. It needs Node 20 or newer and FFmpeg on the
+  host, starts only while it has a film or a bot asks for one, and opens no port.
+- Conduit Studio can move a film between your computer and your Hermes host, when you ask from the film's menu:
+  files the host already has (a bot's own clips) aren't sent again, and you see the space it takes first.
+
+## 0.275.2 (2026-12-14)
+
+### Fixes
+
+- In Conduit Studio, a computer back after a month away under a new id (a
+  reinstall) is still found by its name for the bots that worked with it,
+  now that computers unseen for a month leave the list.
+
+## 0.275.1 (2026-12-14)
+
+### Fixes
+
+- In Conduit Studio, a computer that died or was retired without turning
+  Studio off no longer keeps its films forever: after a week unseen, another
+  computer can take a film over or forget its copy.
+
+## 0.275.0 (2026-12-14)
+
+### New and improved
+
+- Conduit for desktop opens the films Studio's engine keeps on your Hermes host, at full quality, and you direct
+  them there as you do on your phone.
+
+## 0.274.0 (2026-12-14)
+
+### New and improved
+
+- Conduit Studio's engine can run on your Hermes host: a film a bot starts there lives there, so it gets new
+  cuts and you can direct it from your phone with your computer off. It needs Node 20 or newer and FFmpeg on the
+  host, starts only while it has a film or a bot asks for one, and opens no port.
+
+## 0.273.0 (2026-12-14)
+
+### New and improved
+
+- Pulse's Not now can put a card off for 30 minutes, even across midnight. The card can return after that delay without a push.
+
+## 0.272.3 (2026-12-14)
+
+### Fixes
+
+- Conduit Studio's copy of a film on your Hermes host can no longer be left
+  half removed when your computer writes to it while it's being removed, and
+  a forgotten copy waiting to be cleared out no longer pushes another film's
+  previews off the host.
+
+## 0.272.2 (2026-12-14)
+
+### Fixes
+
+- Conduit Studio removes a film's copy on your Hermes host whole or not at
+  all, and clears out files a restart cut short even when nothing new is sent.
+
+## 0.272.1 (2026-12-14)
+
+### Fixes
+
+- Conduit Studio's copy of a film on your Hermes host no longer keeps an
+  upload cut short by a restart, no longer takes a phone change for a film
+  your computer just removed, and refuses a number that would break the film.
+
+## 0.272.0 (2026-12-14)
+
+### New and improved
+
+- Conduit Studio keeps a copy of each film on your Hermes host: its plan,
+  small previews and what you did on your phone, so Conduit on the phone can
+  follow a film while your computer is off. Your computer applies what you
+  did there the next time Studio is open. A hosted Hermes keeps none.
+
+## 0.271.1 (2026-12-14)
+
+### Fixes
+
+- Updating the plugin from Conduit while a bot other than the default one was
+  open no longer fails with "Plugin 'conduit_push' was not found": the update
+  reaches the main install every bot shares.
+
+## 0.271.0 (2026-12-14)
+
+### New and improved
+
+- Conduit can list what a self-improvement review (an automatic one or /refine) added, changed or removed in
+  memory, the user profile and skills, and open the file each change landed in.
+
+## 0.270.1 (2026-12-14)
+
+### Fixes
+
+- A Pulse card whose Do it is being followed stays tied to its remembered item when a report's plain line and then a pick both update it, so Done on it closes the item right away.
+
+## 0.270.0 (2026-12-13)
+
+### New and improved
+
+- In Conduit Studio, your bot plans each shot with how it's shot and how long
+  it runs (`conduit_studio` action `board`: `camera`, `seconds`), ties a
+  prompt it asks you to generate to its shot and generator (`need`: `beat`,
+  `tool`), and says which prompt a version it publishes was made from
+  (`publish`: `prompt`, `tool`). Studio shows them in the Plan's shot list and
+  under For you to generate.
+
+## 0.269.0 (2026-12-13)
+
+### New and improved
+
+- In Conduit Studio, your bot reads and writes the film's Plan (`conduit_studio`
+  action `page`): pages such as Start here, Script, Characters and look and
+  Decisions, which hold the film written down. Joining a film now hands your
+  bot its Start here page and where the film stands, so it knows what's going
+  on without asking.
+
+## 0.268.2 (2026-12-13)
+
+### Fixes
+
+- A `computer_use` call sent to the user's computer (`device="user"`, Run on
+  this computer in Conduit for desktop) no longer waits for, or holds, the
+  bot's own screen while another chat is using it.
+
+## 0.268.1 (2026-12-13)
+
+### Fixes
+
+- With Run on this computer on in Conduit for desktop, a bot is no longer told
+  not to use `computer_use` on the user's computer: `computer_use` with
+  `device="user"` reaches the same computer as `conduit_user_computer`.
+
+## 0.268.0 (2026-12-13)
+
+### New and improved
+
+- In Conduit Studio, a note on a shelf asset can carry several numbered marks,
+  each on its own frame, and your bot reads them by number.
+
+## 0.267.1 (2026-12-13)
+
+### Fixes
+
+- Conduit Studio: a Bot Chat note from Studio could hold the request for as long as a running turn took, and a Hermes that can't look up its Bot Chat answered with an error page. It now waits at most 10 seconds, and any failure answers briefly so Studio tries again later.
+
+## 0.267.0 (2026-12-13)
+
+### Fixes
+
+- Conduit Studio: bots could name a clip's frames at the Cut's rate or counted from 1, so the frame they meant wasn't the one the user saw in Studio's Shelf. The `conduit_studio` tool now says a clip's frames count from 0 at its own rate, and that `find` gives that rate.
+
+### New and improved
+
+- Conduit Studio can leave a note in a bot's Bot Chat, with no turn, so the Bot Chat says where a film stands: when
+  film work moves to the bot's chat for the film, and when a cut is approved.
+
+## 0.266.5 (2026-12-13)
+
+### Fixes
+
+- GPT-Live's fallback to Codex's GA endpoint no longer sends the `OpenAI-Alpha` header, which GA rejects with a 400. An account that GA serves is no longer told that ChatGPT doesn't offer GPT-Live.
+
+## 0.266.4 (2026-12-13)
+
+### Fixes
+
+- A GPT-Live call whose briefing is too long for ChatGPT's session no longer gets all of it in dozens
+  of pieces after the call starts, which the voice could answer one by one. The session takes as much
+  as fits, the chat's earlier turns giving way first, and only the rest follows.
+- A ChatGPT account that has used up its GPT-Live allowance is told so, with when it resets, instead
+  of being asked to check its Codex sign-in.
+
+## 0.266.3 (2026-12-13)
+
+### Fixes
+
+- Done on a Pulse card that was just updated about a task now closes the task too, and an update due today is no
+  longer held back by a newer card about the same task.
+
+## 0.266.2 (2026-12-13)
+
+### Fixes
+
+- Pulse no longer folds away fresh news about a task whose Do it it is still following: the news goes on that card.
+- Pulse no longer joins two tasks due the same day when the second only adds another task to the first one's words.
+
+## 0.266.1 (2026-12-13)
+
+### Fixes
+
+- One commitment no longer shows as several Pulse cards: a report line about something Pulse remembers keeps to
+  its open card, a follow-up folds that thing's other cards into the one it updates, and cards left over from
+  older versions fold away.
+- A recurring scheduled job that reads the same thing twice (the same task, due the same day, in nearly the same
+  words) no longer makes Pulse remember it twice.
+
+## 0.266.0 (2026-12-13)
+
+### New and improved
+
+- In Conduit Studio, a bot gets a chat of its own for each film, titled "<film> · Studio". Studio sends its notes there, and you talk to the bot there from Studio. The chat isn't a workstream and never counts toward the bot's limit, and conduit_studio now tells the bot to say anything about the whole film there.
+
+## 0.265.0 (2026-12-12)
+
+### New and improved
+
+- In Conduit Studio, a bot can ask you for something it can't make, like a shot you generate elsewhere: it shows on the shelf with the prompt to copy, and the file you drop there goes straight to the bot.
+
+## 0.264.0 (2026-12-12)
+
+### New and improved
+
+- In Conduit Studio, a bot can suggest a change right on the picture, in blue, pointing at what it means; you try it in the working cut, compare before and after, then keep it or dismiss it, without leaving Studio.
+
+## 0.263.0 (2026-12-12)
+
+### New and improved
+
+- In Conduit Studio, a bot puts every image, clip and sound it makes on the shelf as soon as it exists, so you review, compare and approve them in Studio; one you approved in its chat shows there as approved in chat until you confirm it, and the bot hears what you approved or turned down.
+
+## 0.262.0 (2026-12-12)
+
+### New and improved
+
+- In Conduit Studio, a bot can ask you about a change, or answer what you wrote, right on that change in Studio, and start a conversation about the whole film there, so you never have to switch to its chat while you work on the video.
 
 ## 0.261.1 (2026-12-12)
 

@@ -557,6 +557,10 @@ DATE_SUBJECTS = ("person:", "fact:", "deadline:")
 FEED_SUBJECT = re.compile(r"^feed:(.{1,40}):(f_[0-9a-f]{12}):(r_[0-9a-f]{16})\Z")
 
 
+def ref_id(text: str) -> Optional[int]:
+    return int(text) if text.isdigit() else None
+
+
 def same_feed(card_subject: Any, subject: Any) -> bool:
     """Whether two subjects are two reports of one feed (a profile's)."""
     one, two = (FEED_SUBJECT.match(value) if isinstance(value, str) else None for value in (card_subject, subject))
@@ -615,13 +619,25 @@ def resolve(pulse_store: Any, pick: Mapping[str, Any], subject: str, now: float,
     said_by = float(said_by) if isinstance(said_by, (int, float)) and not isinstance(said_by, bool) else None
     if subject and not subject.startswith(DATE_SUBJECTS):
         last = lambda card: max(float(card["created_at"]), float(card.get("updated_at") or 0))
-        open_cards = [card for card in pulse_store.open_cards_with([subject], 0.0) if int(card["id"]) not in closing]
+        # A remembered item's: by its subject, or by its id on a card with
+        # none (a report line with no pick, one from before picks), so a
+        # report card about it never stands beside its open card (issue 4446).
+        item = ref_id(subject[len(ITEM_SUBJECT):]) if subject.startswith(ITEM_SUBJECT) else None
+        about = (pulse_store.open_cards_for_item(item, subject) if item is not None
+                 else pulse_store.open_cards_with([subject], 0.0))
+        open_cards = [card for card in about if int(card["id"]) not in closing]
         open_now = [card for card in open_cards
                     if last(card) >= now - HOLD_S and (said_by is None or last(card) > said_by)]
         if open_now:
             # Its card says it still: no second card (Pulse's open-card rule).
             return DROP, int(open_now[0]["id"]), HOLD
         if open_cards:
+            # One whose Do it is still being followed first: it's the card the
+            # item keeps (pulse_learning.fold_item_cards), so news lands where
+            # it stays. (The hold above reads them newest first, as decide's
+            # due-again mark does.)
+            acting = pulse_store.acted_at([int(card["id"]) for card in open_cards]) if len(open_cards) > 1 else {}
+            open_cards.sort(key=lambda card: int(card["id"]) not in acting)
             # An open card about it from before then, whatever kind the pick
             # gives it now (Eric, 2026-11-22: one phone reminder as a
             # Reminder card on Thursday and a Commitment card on Saturday):

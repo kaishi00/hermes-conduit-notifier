@@ -295,24 +295,80 @@ def test_seeded_items_never_exceed_the_codex_budget(client, openai, monkeypatch,
 
 def test_memory_is_cut_before_the_persona_and_both_are_marked():
     persona, memory = "Warm and brief.\n" * 200, "Zebra Quimby likes tea.\n" * 2_000
-    items, applied, clipped = api.gpt_live._seeded_items(None, _briefing(persona=persona, memory=memory))
+    items, applied, clipped, rest = api.gpt_live._seeded_items(None, _briefing(persona=persona, memory=memory))
     text = items[0]["content"][0]["text"]
-    assert applied and clipped
+    assert applied and clipped and rest == ""
     assert persona.strip() in text, "the persona stays whole while cutting memory is enough"
     assert "\n[…]\n</hermes_memory>" in text
 
-    items, applied, clipped = api.gpt_live._seeded_items(None, _briefing(persona="Warm. " * 20_000, memory=memory))
+    items, applied, clipped, rest = api.gpt_live._seeded_items(None, _briefing(persona="Warm. " * 20_000, memory=memory))
     text = items[0]["content"][0]["text"]
     assert applied and clipped
     assert "<hermes_memory>" not in text and "[You share memory" not in text, "too little memory left: the block and its note go"
     assert "\n[…]\n</hermes_persona>" in text and text.startswith(RULES) and text.endswith(TAIL)
 
 
-def test_a_briefing_whose_rules_alone_dont_fit_is_left_to_conduit():
+LANGUAGE = "\nLanguage: speak German, the user's language, from your first words."
+
+
+def test_a_briefing_whose_rules_dont_fit_drops_the_history_first():
+    """Conduit issues 4342 and 4445: rules and call blocks too long for the session with
+    the chat's turns sent the whole briefing after the start, in 73 pieces."""
+    history = [_turn("user" if i % 2 else "assistant", "words " * 150) for i in range(10)]
+    rules = "[Conduit rules. " + "Delegate real work. " * 1_350 + "]"
+    briefing = _briefing(rules=rules, memory="Likes tea. " * 500) + LANGUAGE
+    assert api.gpt_live._estimated_tokens([api.gpt_live._briefing_item(rules)]) < api.gpt_live.CODEX_ITEMS_BUDGET_TOKENS
+    items, applied, clipped, rest = api.gpt_live._seeded_items(history, briefing)
+    assert applied and clipped and rest == ""
+    assert len(items) < len(history) + 1, "the oldest turns went"
+    assert items[1:] == history[len(history) - len(items) + 1:]
+    text = items[0]["content"][0]["text"]
+    assert text.startswith(rules) and text.endswith(TAIL + LANGUAGE)
+
+
+def test_a_briefing_too_long_alone_seeds_its_start_and_returns_the_rest():
+    blocks = [f"[Conduit rule {i}. " + "Delegate real work to the client. " * 30 + "]" for i in range(60)]
+    body = "\n\n".join(blocks)
+    briefing = body + LANGUAGE
+    items, applied, clipped, rest = api.gpt_live._seeded_items([_turn("user", "hi")], briefing)
+    assert applied and clipped and len(items) == 1, "no history: the briefing needs the room"
+    text = items[0]["content"][0]["text"]
+    assert api.gpt_live._estimated_tokens(items) <= api.gpt_live.CODEX_ITEMS_BUDGET_TOKENS
+    assert text.endswith(api.gpt_live._REST_FOLLOWS + LANGUAGE), "the language rule stays in the session, last"
+    seeded = text[:-len(api.gpt_live._REST_FOLLOWS + LANGUAGE)]
+    assert seeded.endswith("]") and rest.startswith("[Conduit rule "), "cut between blocks"
+    assert seeded + "\n\n" + rest == body, "nothing lost: the rest is everything the session didn't take"
+
+
+def test_a_briefing_too_long_only_by_trailing_space_seeds_whole_with_no_rest_note():
+    gl = api.gpt_live
+    body = "[Conduit rules. " + "x" * (gl.CODEX_ITEMS_BUDGET_TOKENS * 4 - 2_000) + "]"
+    seeded, rest = gl._split_to_fit(body + " " * 4_000 + LANGUAGE)
+    assert rest == "" and seeded == body + LANGUAGE, "nothing but space left over: no rest, no note"
+    assert gl._estimated_tokens([gl._briefing_item(seeded)]) <= gl.CODEX_ITEMS_BUDGET_TOKENS
+
+
+def test_only_a_language_rule_too_long_alone_leaves_the_briefing_to_conduit():
+    briefing = "[Conduit rules.]" + "\nLanguage: " + "x" * (api.gpt_live.CODEX_ITEMS_MAX_TOKENS * 4)
     history = [_turn("user", "hi")]
-    rules = "[Conduit rules. " + "x" * (api.gpt_live.CODEX_ITEMS_MAX_TOKENS * 4) + "]"
-    items, applied, clipped = api.gpt_live._seeded_items(history, _briefing(rules=rules, memory="Likes tea. " * 500))
-    assert items == history and applied is False and clipped is False, "dropped, not reported as cut"
+    items, applied, clipped, rest = api.gpt_live._seeded_items(history, briefing)
+    assert items == history and applied is False and clipped is False and rest == "", "the history keeps its room"
+
+
+def test_a_429_too_deeply_nested_to_read_keeps_the_sign_in_wording(client, openai):
+    openai.reply.update(status=429, answer="[" * 3_000 + "]" * 3_000, location="")
+    response = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER})
+    assert response.status_code == 502 and "check the Codex sign-in" in response.json()["detail"]
+
+
+def test_the_answer_carries_the_rest_only_when_part_went_in(client, openai):
+    blocks = [f"[Conduit rule {i}. " + "Delegate real work to the client. " * 30 + "]" for i in range(60)]
+    body = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "briefing": "\n\n".join(blocks) + LANGUAGE}).json()
+    assert body["briefing_applied"] is True and body["briefing_clipped"] is True
+    assert body["briefing_rest"].startswith("[Conduit rule ") and body["briefing_rest"].endswith("]")
+    assert _developer_text(openai.calls[0][2]["session"]).endswith(LANGUAGE)
+    short = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "briefing": "[Conduit rules]"}).json()
+    assert "briefing_rest" not in short
 
 
 def test_a_bracketed_line_that_doesnt_name_the_block_stays():
@@ -323,11 +379,11 @@ def test_a_bracketed_line_that_doesnt_name_the_block_stays():
 
 def test_history_keeps_its_newest_items_within_its_share():
     history = [_turn("user", f"{i} " + "words " * 200) for i in range(40)]
-    items, applied, _ = api.gpt_live._seeded_items(history, _briefing())
+    items, applied, _, _ = api.gpt_live._seeded_items(history, _briefing())
     assert applied and items[-1] == history[-1]
     assert api.gpt_live._estimated_tokens(items[1:]) <= api.gpt_live.CODEX_HISTORY_MAX_TOKENS
     assert items[1:] == history[-(len(items) - 1):], "oldest turns go first, in order"
-    alone, applied, _ = api.gpt_live._seeded_items(history, None)
+    alone, applied, _, _ = api.gpt_live._seeded_items(history, None)
     assert not applied and len(alone) > len(items) - 1, "without a briefing the history has the whole budget"
 
 
@@ -834,7 +890,7 @@ def test_a_failed_subscription_never_falls_back_to_the_api_key(client, api_key, 
 
 
 @pytest.mark.parametrize("status, answer", [
-    (401, ""), (200, "not json"), (200, json.dumps({"session": {"id": "sess_1"}})),
+    (401, ""), (200, "not json"), (200, "[" * 3_000 + "]" * 3_000), (200, json.dumps({"session": {"id": "sess_1"}})),
     (200, json.dumps({"session": {"id": "bad\nid"}, "transport": {"type": "webrtc", "sdp": ANSWER}})),
     (200, json.dumps({"session": {"id": "x" * 257}, "transport": {"type": "webrtc", "sdp": ANSWER}})),
     (200, json.dumps({"session": {"id": "sess_1"}, "transport": {"type": "webrtc", "sdp": "nope"}})),
@@ -1122,6 +1178,16 @@ def test_an_account_on_the_ga_endpoint_gets_its_call_there_with_ga_events(client
     assert "GA Live requests" not in response.text
 
 
+def test_the_ga_request_goes_without_the_legacy_alpha_header(client, monkeypatch):
+    calls = _ga_openai(monkeypatch)
+    response = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER})
+    assert response.status_code == 200
+    legacy_headers, ga_headers = calls[0][1], calls[1][1]
+    assert legacy_headers["OpenAI-Alpha"] == "quicksilver=v2"
+    assert "OpenAI-Alpha" not in ga_headers
+    assert ga_headers["Authorization"] == f"Bearer {GOOD_TOKEN}" and ga_headers["ChatGPT-Account-Id"] == "acct-1"
+
+
 def test_the_ga_endpoint_answering_with_the_sdp_itself_is_read_too(client, monkeypatch):
     def post(url, headers, body):
         if url == api.gpt_live.GPT_LIVE_URL:
@@ -1133,7 +1199,8 @@ def test_the_ga_endpoint_answering_with_the_sdp_itself_is_read_too(client, monke
     assert body["events"] == "ga" and body["session"] == {"id": "sess_ga2"}
 
 
-@pytest.mark.parametrize("status,answer", [(403, ""), (201, "<html>"), (201, '{"session":{},"transport":{}}')])
+@pytest.mark.parametrize("status,answer", [(403, ""), (201, "<html>"), (201, '{"session":{},"transport":{}}'),
+                                           (201, "[" * 3_000 + "]" * 3_000)])
 def test_a_ga_failure_is_a_502_and_never_another_path(client, monkeypatch, status, answer):
     calls = _ga_openai(monkeypatch, ga_status=status, ga_answer=answer)
     response = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER})
@@ -1413,3 +1480,28 @@ def test_persisted_api_daily_cap_shares_one_limit_across_same_home_aliases_and_w
     # Worker_b can now acquire 1 more slot (reaching 2), then caps again; releasing its earlier slot works too.
     worker_b.release("default", mint_b)
     assert json.loads(state_path.read_text(encoding="utf-8"))["counts"] == {}
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["top-level", "under-error"])
+def test_a_reached_usage_limit_is_said_with_its_reset_not_as_the_sign_in(client, openai, wrapped):
+    """Found probing Conduit issue 4445: a Plus account out of GPT-Live was told to check its sign-in."""
+    limit = {"type": "usage_limit_reached", "message": "The usage limit has been reached", "plan_type": "plus",
+             "resets_at": 1797126874, "resets_in_seconds": 3357}
+    openai.reply.update(status=429, answer=json.dumps({"error": limit} if wrapped else limit), location="")
+    response = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER})
+    assert response.status_code == 429
+    detail = response.json()["detail"]
+    assert detail.startswith("This ChatGPT account has reached its GPT-Live usage limit. It resets in about 56 minutes.")
+    assert "sign-in" not in detail and "plus" not in detail
+
+
+def test_another_429_keeps_the_sign_in_wording(client, openai):
+    openai.reply.update(status=429, answer='{"type": "rate_limited"}', location="")
+    response = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER})
+    assert response.status_code == 502 and "check the Codex sign-in" in response.json()["detail"]
+
+
+def test_the_ga_endpoint_says_a_reached_usage_limit_too(client, monkeypatch):
+    _ga_openai(monkeypatch, ga_status=429, ga_answer=json.dumps({"type": "usage_limit_reached", "resets_in_seconds": 7200}))
+    response = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER})
+    assert response.status_code == 429 and "It resets in about 2 hours." in response.json()["detail"]

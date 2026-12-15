@@ -77,12 +77,24 @@ the modules as conflicts too.
 
 ## Plugin version
 
-A version bump changes `plugin.yaml` and `dashboard/manifest.json` together
-and adds a new entry on top of `CHANGELOG.md` (Conduit shows it as the update
-notice). `events.py` reads its version from `plugin.yaml`, and the tests check
-that the manifest and the changelog agree with it. Parallel PRs
-often pick the same next number, so take the next free version on main right
-before merging. CI fails a PR whose version main already has.
+A PR never bumps the plugin version, whoever writes it, person or agent: it
+leaves `plugin.yaml`'s `version:`, `dashboard/manifest.json`'s `"version"`
+and `CHANGELOG.md`'s entries alone, and CI fails one that changes them. A
+change people running the plugin should hear about adds a note in
+`changes/` instead, one file per PR (`changes/README.md` has the format: the
+sections and lines of a `CHANGELOG.md` entry, without its heading). After the
+merge, `.github/workflows/release.yml` makes the next version from the notes
+on main (`scripts/release_notes.py`): a New and improved line makes a minor,
+Fixes and Security alone a patch. It writes the number to `plugin.yaml` and
+the manifest and the notes as that version's entry on top of `CHANGELOG.md`
+(Conduit shows it as the update notice), then removes the notes. Tests, CI,
+docs, the relay, the mailbox and a refactor that changes no behavior need no
+note: they go out with the next version.
+
+So a PR doesn't know its version until it merges. A hermes-conduit or
+desktop PR that needs this one's version (a README's "plugin 0.263+", a
+feature map line) reads it from main once this one merges, as it already
+merges second.
 
 ## Tests
 
@@ -101,9 +113,9 @@ them locally:
 ## Upstream contract
 
 `upstream/` runs the plugin against a real Hermes dashboard, so a Hermes change
-that breaks us shows up from the daily canary rather than from users
-(`.github/workflows/upstream-contract.yml`; it runs on every PR, and every
-morning on the newest canary and release, opening one `upstream-break` issue
+that breaks us shows up from Hermes' canary rather than from users
+(`.github/workflows/upstream-contract.yml`; it runs on every PR, and every 4
+hours on the newest canary and release, opening one `upstream-break` issue
 per failure). Every PR, because Hermes' install scan reads every file the
 plugin ships: `upstream/test_install_scan.py` fails on a finding that would
 hold the update, a README example included.

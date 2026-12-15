@@ -94,6 +94,9 @@ def test_every_capability_names_a_served_route_family():
         "pc-control": "/pc/",
         "pc-asks": "/pc/ask",
         "studio": "/studio/",
+        "studio-films": "/studio/films",
+        "studio-host": "/studio/engine",
+        "studio-move": "/studio/moves",
         "conduit-settings": "/conduit-settings",
         "conduit-prefs": "/conduit-prefs",
         "pulse": "/pulse",
@@ -112,6 +115,7 @@ def test_every_capability_names_a_served_route_family():
         # The note to Pulse is a setting on the /pulse control route.
         "pulse_note": "/pulse",
         "pulse_rest": "/pulse/dismiss",
+        "pulse_half_hour": "/pulse/dismiss",
         # Something the user asks Pulse to bring up later, from the Pulse screen.
         "pulse_asks": "/pulse/asks",
         "pulse_card_why": "/pulse/feed",
@@ -193,6 +197,7 @@ def test_every_capability_names_a_served_route_family():
         "workspace-files": "/workspace/",
         "workspace-resolve": "/workspace/resolve",
         "workspace-resolve-folders": "/workspace/resolve",
+        "review-changes": "/review-changes",
         "workspace-copy": "/workspace/",
         "workspace-git": "/workspace/git/", "terminals": "/terminals",
         "workspace-preview": "/workspace/preview/",

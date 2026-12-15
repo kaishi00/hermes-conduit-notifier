@@ -1863,3 +1863,81 @@ def test_hermes_managed_config_refuses_self_update_without_pending_restart(monke
             steps=(lambda: pytest.fail("a managed host pulled"), _restarted),
             homes=lambda: [tmp_path], notify=lambda _job: None)
     assert refused.value.status == 409
+
+
+def _linked_profile(monkeypatch, tmp_path, folder="conduit_push"):
+    """A host whose main install holds the plugin and whose profile "gamer" links to it
+    (profile_copies.py), with this process running the profile's copy (notifier issue 1514)."""
+    root = tmp_path / "hermes"
+    install = root / "plugins" / folder
+    install.mkdir(parents=True)
+    profile = root / "profiles" / "gamer"
+    (profile / "plugins").mkdir(parents=True)
+    os.symlink(install, profile / "plugins" / folder, target_is_directory=True)
+    constants = types.ModuleType("hermes_constants")
+    constants.get_hermes_home = lambda: profile
+    constants.get_default_hermes_root = lambda: root
+    monkeypatch.setitem(sys.modules, "hermes_constants", constants)
+    monkeypatch.setattr(api.core, "_plugin_root", lambda: str(profile / "plugins" / folder))
+    return root, profile
+
+
+def test_a_profiles_linked_copy_pulls_in_the_main_install(monkeypatch, tmp_path):
+    root, _ = _linked_profile(monkeypatch, tmp_path)
+    assert api.self_update._install_home() == root
+    _fake_hermes(monkeypatch, lambda profile=None: (None, False))
+    sys.modules["hermes_cli.plugins_cmd"].dashboard_update_user_plugin = lambda name: pytest.fail(
+        "pulled under the profile's plugins/, which Hermes refuses for a link")
+    monkeypatch.setattr(api.self_update, "_hermes_changed_on_disk", lambda hermes_cli: False)
+    runs = []
+
+    def run(argv, **kwargs):
+        runs.append(kwargs)
+        return types.SimpleNamespace(returncode=0, stderr="", stdout=api.self_update._FRESH_PULL_MARK + '{"ok": true}')
+
+    monkeypatch.setattr(api.self_update.subprocess, "run", run)
+    pull, _ = api.self_update._hermes_update_steps(pull_only=True)
+    assert pull() == {"ok": True}
+    kwargs, = runs
+    assert kwargs["env"]["HERMES_HOME"] == str(root)
+
+
+def test_a_main_install_under_another_folder_name_is_found(monkeypatch, tmp_path):
+    root, _ = _linked_profile(monkeypatch, tmp_path, folder="hermes-conduit-notifier")
+    assert api.self_update._install_home() == root
+
+
+def test_a_failed_pull_for_the_main_install_names_it(monkeypatch, tmp_path):
+    root, _ = _linked_profile(monkeypatch, tmp_path)
+    monkeypatch.setattr(api.self_update, "_hermes_changed_on_disk", lambda hermes_cli: False)
+    monkeypatch.setattr(api.self_update.subprocess, "run",
+                        lambda *a, **k: types.SimpleNamespace(returncode=1, stdout="", stderr="Traceback"))
+    error = api.self_update._pull_in_fresh_process(home=root)["error"]
+    assert str(root) in error and "Restart the Hermes dashboard" not in error
+
+
+def test_the_main_install_and_its_own_profile_copy_pull_here(monkeypatch, tmp_path):
+    root, profile = _linked_profile(monkeypatch, tmp_path)
+    sys.modules["hermes_constants"].get_hermes_home = lambda: root
+    monkeypatch.setattr(api.core, "_plugin_root", lambda: str(root / "plugins" / "conduit_push"))
+    assert api.self_update._install_home() is None
+    # A profile with a real copy of its own pulls that copy, as before.
+    (profile / "plugins" / "conduit_push").unlink()
+    (profile / "plugins" / "conduit_push").mkdir()
+    sys.modules["hermes_constants"].get_hermes_home = lambda: profile
+    monkeypatch.setattr(api.core, "_plugin_root", lambda: str(profile / "plugins" / "conduit_push"))
+    assert api.self_update._install_home() is None
+
+
+def test_a_plugin_hosts_job_says_it_pulls_only(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_PLUGIN_HOST_PROCESS", "1")
+    monkeypatch.setattr(api.self_update, "_hermes_update_steps",
+                        lambda force=False, pull_only=False: (lambda: {"ok": False, "error": "nope"},
+                                                              lambda draining=None: 0))
+    path = tmp_path / "job.json"
+    job = api.self_update.start_self_update("gamer", lambda *a: None, path=path,
+                                            homes=lambda: [tmp_path], notify=lambda job: None)
+    api.self_update._self_update_thread.join(5)
+    assert job["pull_only"] is True
+    final = json.loads(path.read_text())
+    assert final["pull_only"] is True and final["failed_step"] == "downloading"

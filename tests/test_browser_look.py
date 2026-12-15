@@ -141,18 +141,18 @@ def hermes(monkeypatch):
         look.uninstall()
 
 
-def test_install_adds_look_to_drive_preview_and_uninstall_takes_it_off(hermes):
+def test_install_adds_look_and_upload_to_drive_preview_and_uninstall_takes_them_off(hermes):
     assert look.install() is True
     schema = hermes.ACT_PREVIEW_SCHEMA
-    assert hermes.ACTIONS == ("elements", "click", "look")
-    assert schema["parameters"]["properties"]["action"]["enum"] == ["elements", "click", "look"]
-    assert schema["description"].endswith(look.LOOK_DESCRIBED)
-    assert schema["parameters"]["properties"]["text"]["description"] == "type: the text." + look.LOOK_TEXT
+    assert hermes.ACTIONS == ("elements", "click", "look", "upload")
+    assert schema["parameters"]["properties"]["action"]["enum"] == ["elements", "click", "look", "upload"]
+    assert schema["description"].endswith(look.LOOK_DESCRIBED + look.UPLOAD_DESCRIBED)
+    assert schema["parameters"]["properties"]["text"]["description"] == "type: the text." + look.LOOK_TEXT + look.UPLOAD_TEXT
     assert look.installed() is True
-    # A second profile's load adds nothing, and its unload leaves look on for the first.
-    assert look.install() is True and hermes.ACTIONS.count("look") == 1
+    # A second profile's load adds nothing, and its unload leaves them on for the first.
+    assert look.install() is True and hermes.ACTIONS.count("look") == 1 and hermes.ACTIONS.count("upload") == 1
     look.uninstall()
-    assert hermes.ACTIONS == ("elements", "click", "look")
+    assert hermes.ACTIONS == ("elements", "click", "look", "upload")
     look.uninstall()
     assert hermes.ACTIONS == ("elements", "click")
     assert schema["parameters"]["properties"]["action"]["enum"] == ["elements", "click"]
@@ -221,3 +221,24 @@ def test_the_picture_goes_to_vision_analyze_through_hermes_dispatch(monkeypatch)
     told = json.loads(look.middleware(tool_name="drive_preview", args={"action": "look"},
                                       next_call=lambda a: ANSWER, task_id="t"))
     assert told["success"] is False and "LookupError" in told["error"]
+
+
+def test_an_upload_goes_through_as_conduit_answered_it():
+    calls = []
+    answer = json.dumps({"success": True, "acted": "put “cv.pdf” into input"})
+
+    def next_call(args):
+        calls.append(args)
+        return answer
+
+    args = {"action": "upload", "ref": "input-resume", "text": "/home/bot/cv.pdf"}
+    assert look.middleware(tool_name="drive_preview", args=args, next_call=next_call) == answer
+    assert calls == [args]
+
+
+def test_an_upload_to_an_app_from_before_uploads_says_updating_it_is_the_fix():
+    old = json.dumps({"success": False, "error": "Conduit’s shared browser doesn’t know the action “upload”."})
+    told = json.loads(look.middleware(tool_name="drive_preview", args={"action": "upload"}, next_call=lambda args: old))
+    assert told["error"].endswith(look.OLD_APP_UPLOAD_NOTE)
+    # Told once, however often it passes through.
+    assert look.uploaded(json.dumps(told)) == json.dumps(told)

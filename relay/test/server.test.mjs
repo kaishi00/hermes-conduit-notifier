@@ -633,6 +633,22 @@ test('normalizePreferences defaults attention_sound on and keeps an explicit opt
   assert.equal(normalizePreferences({ attention_sound: false }).attention_sound, false);
 });
 
+test('a push that makes a sound plays the one picked in Conduit, sealed or not, and never makes one that would be silent', () => {
+  const base = { eventId: 'e:12345678', sessionId: 'sess-1', profile: 'default' };
+  const sound = (event, prefs) => notificationFor({ ...base, ...event }, normalizePreferences(prefs)).payload.aps.sound;
+  assert.equal(sound({ type: 'response.ready' }, {}), 'default', "iOS's own until one is picked");
+  assert.equal(sound({ type: 'response.ready' }, { notification_sound: 'lantern' }), 'notification-lantern.wav');
+  assert.equal(sound({ type: 'approval.needed' }, { notification_sound: 'orbit' }), 'notification-orbit.wav');
+  assert.equal(sound({ type: 'response.ready' }, { notification_sound: 'lantern', completion_sound: false }), undefined,
+    'the pick changes which sound, never whether');
+  assert.equal(sound({ type: 'response.ready', level: 'passive' }, { notification_sound: 'lantern' }), undefined);
+  assert.equal(sound({ type: 'input.needed', e2e: { ...envelope } }, { notification_sound: 'chime' }), 'notification-chime.wav');
+  // A name Conduit doesn't ship, or a path, is never stored.
+  assert.equal(normalizePreferences({ notification_sound: '../../evil' }).notification_sound, 'default');
+  assert.equal(normalizePreferences({ notification_sound: true }).notification_sound, 'default');
+  assert.equal(normalizePreferences({ notification_sound: 'signal' }).notification_sound, 'signal');
+});
+
 test('normalizePreferences treats null as the default preference object', () => {
   assert.deepEqual(normalizePreferences(null), normalizePreferences());
 });
