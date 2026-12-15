@@ -2062,9 +2062,8 @@ class PulseStore:
                     ids.append(card_id)
                 for card_id in closes:
                     if _card_open(conn, card_id):
-                        conn.execute("INSERT INTO card_done(card_id, done_at, done_by, prior_json) VALUES(?,?,?,'{}')",
-                                     (card_id, now, INCIDENT))
-                        conn.execute("UPDATE card_acts SET check_at=NULL WHERE card_id=?", (card_id,))
+                        conn.execute("INSERT INTO card_done(card_id, done_at, done_by, prior_json) VALUES(?,?,?,?)",
+                                     (card_id, now, INCIDENT, json.dumps(_stop_act_check(conn, card_id, {}))))
                 if SPLIT_REPORTS in lists:
                     # Its typed ratings go, and the row stays as a mark that
                     # outlasts the trimmed list, so none are read back later.
@@ -2256,10 +2255,9 @@ class PulseStore:
             if conn.execute("SELECT 1 FROM card_done WHERE card_id=?", (card_id,)).fetchone():
                 conn.execute("ROLLBACK")
                 return False
-            prior = _prior(conn, item_id) if item_id is not None else {}
+            prior = _stop_act_check(conn, card_id, _prior(conn, item_id) if item_id is not None else {})
             conn.execute("INSERT INTO card_done(card_id, done_at, done_by, prior_json) VALUES(?,?,?,?)",
                          (card_id, now, by, json.dumps(prior)))
-            conn.execute("UPDATE card_acts SET check_at=NULL WHERE card_id=?", (card_id,))
             if item_id is not None:
                 # A fact about a yearly date stays: Done on a card drawn from it
                 # is about this year's, and the date comes round again.
@@ -2315,6 +2313,12 @@ class PulseStore:
                              "WHERE item_id=? AND decision='closed'",
                              (prior["decision"], max(float(due), now) if isinstance(due, (int, float)) else None,
                               now, item_id))
+            # The Do it's own check, which the mark stopped: without it the
+            # card read In progress with nothing left to look at it again.
+            act_due = prior.get("act_check_at")
+            if isinstance(act_due, (int, float)) and not isinstance(act_due, bool):
+                conn.execute("UPDATE card_acts SET check_at=? WHERE card_id=? AND check_at IS NULL",
+                             (max(float(act_due), now), card_id))
             conn.execute("COMMIT")
         return True
 
@@ -3464,6 +3468,14 @@ def _current(conn: sqlite3.Connection, item_id: int, *, reminded: bool = False) 
     return None
 
 
+def _stop_act_check(conn: sqlite3.Connection, card_id: int, prior: dict[str, Any]) -> dict[str, Any]:
+    """Stops a card's Do it check for a done mark: ``prior`` with the
+    check's time added (``act_check_at``), so Undo puts it back."""
+    row = conn.execute("SELECT check_at FROM card_acts WHERE card_id=?", (card_id,)).fetchone()
+    conn.execute("UPDATE card_acts SET check_at=NULL WHERE card_id=?", (card_id,))
+    return {**prior, "act_check_at": row["check_at"]} if row is not None and row["check_at"] is not None else prior
+
+
 def _prior(conn: sqlite3.Connection, item_id: int) -> dict[str, Any]:
     """What an item and its checks are now, for a done mark's Undo."""
     item = conn.execute("SELECT status, closed_by, closed_at FROM items WHERE id=?", (item_id,)).fetchone()
@@ -3499,8 +3511,7 @@ def _mark_cards_done(conn: sqlite3.Connection, item_id: int, *, prior: dict[str,
         (item_id, NOTICED))]
     for card_id in ids:
         conn.execute("INSERT INTO card_done(card_id, done_at, done_by, prior_json) VALUES(?,?,?,?)",
-                     (card_id, now, PULSE, json.dumps(prior)))
-        conn.execute("UPDATE card_acts SET check_at=NULL WHERE card_id=?", (card_id,))
+                     (card_id, now, PULSE, json.dumps(_stop_act_check(conn, card_id, prior))))
         conn.execute("UPDATE cards SET seen_at=COALESCE(seen_at, ?) WHERE id=?", (now, card_id))
     return ids
 

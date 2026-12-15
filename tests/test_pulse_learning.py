@@ -1244,6 +1244,36 @@ def test_undo_with_no_closer_named_takes_the_mark_off_and_leaves_the_item(live):
     assert live.store.item(item_id)["status"] == "done"
 
 
+def test_undo_done_puts_the_do_it_check_back(live):
+    """Done stops a Do it's check, and Undo puts it back (kaishi00/hermes-conduit-notifier#1571):
+    before, the card read In progress with nothing left to look at it again."""
+    item_id = promise(live)
+    now = time.time()
+    card_id = learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="screen",
+                                news="Still waiting on the deploy.", why="", chat_title="Deploy", now=now)
+    live.store.act_on_card(card_id, now=now, check_at=now + 1800)
+    assert control.done(live.store, card_id) is True
+    assert live.store.act(card_id)["check_at"] is None
+    assert live.store.due_acts(now + 3600) == []
+    assert live.store.unmark_done(card_id, item_id, closed_by=(), now=now + 60) is True
+    assert live.store.act(card_id)["check_at"] == now + 1800
+    assert [row["card_id"] for row in live.store.due_acts(now + 3600)] == [card_id]
+    # A check whose time went by while it was marked runs at once.
+    assert control.done(live.store, card_id) is True
+    assert live.store.unmark_done(card_id, item_id, closed_by=(), now=now + 7200) is True
+    assert live.store.act(card_id)["check_at"] == now + 7200
+
+
+def test_undo_done_without_a_do_it_starts_no_check(live):
+    item_id = promise(live)
+    now = time.time()
+    card_id = learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="screen",
+                                news="Still waiting on the deploy.", why="", chat_title="Deploy", now=now)
+    assert control.done(live.store, card_id) is True
+    assert live.store.unmark_done(card_id, item_id, closed_by=(), now=now) is True
+    assert live.store.act(card_id) is None
+
+
 def test_a_done_card_leaves_the_morning_brief(live):
     brief_later(live)
     control.set_level(live.store, "followup", "brief")
