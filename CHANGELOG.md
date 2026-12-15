@@ -15,6 +15,17 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.277.10 (2026-12-15)
+
+### Fixes
+
+- A scheduled job that reports back into the chat it was set up in could push twice when Hermes
+  reported its run twice.
+- A job you asked to be called about could call to say it stopped when Hermes closed its run's chat
+  right after it finished.
+- A Bot Chat's work update could carry the same line twice when another bot's plugins reloaded as
+  that bot handed the line on.
+
 ## 0.277.9 (2026-12-15)
 
 ### Fixes
