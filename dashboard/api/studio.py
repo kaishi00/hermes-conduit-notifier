@@ -372,7 +372,8 @@ async def _stream_into(request: Request, part: Any, limit: int, *, whole: bool =
         await _off_loop(file.close)
     # A sender that went away mid-body ends the stream quietly: a short file is never kept as whole.
     # Only a declared length can tell (a chunked body that stops reads as complete); ``whole=False``
-    # leaves the verdict to a caller with a better one, such as a move's listed size and hash.
+    # leaves a short body's verdict to a caller with a better one, such as a move's listed size and
+    # hash. A declared length past ``limit`` is refused before reading either way.
     if whole and declared and declared.isdigit() and written < int(declared):
         raise HTTPException(status_code=400, detail="That file didn't all arrive", headers=NO_CACHE)
     return written
