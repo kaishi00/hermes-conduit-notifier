@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import sys
+import threading
 import time
 import types
 
@@ -141,6 +142,34 @@ def test_a_stop_and_the_engine_taking_the_move_never_both_win(client):
     assert client.post(f"{BASE}/studio/moves/{move}/file", params={"path": ".conduit-studio/state.json"}, content=STATE).status_code == 409
     assert client.post(f"{BASE}/studio/moves/{move}/done", json={"from": "/pc/Anime"}).json() == {"ok": True}
     assert not (folder / "ready.json").exists()
+
+
+def test_two_dones_at_once_never_hand_the_move_over_twice(client, monkeypatch):
+    started = client.post(f"{BASE}/studio/moves", json=manifest()).json()
+    move = started["move"]
+    for path in started["need"]:
+        body = STATE if path.endswith("state.json") else CLIP
+        assert client.post(f"{BASE}/studio/moves/{move}/file", params={"path": path}, content=body).status_code == 200
+    folder = client.root / "engine" / "moves" / move
+    second: dict = {}
+
+    def taken_at_once():
+        # a second done arrives while the first is handing over; the engine takes the move before the first is done
+        thread = threading.Thread(target=lambda: second.update(r=move_mod.finish_move(move, {"from": "/pc/Anime"})))
+        second["t"] = thread
+        thread.start()
+        thread.join(0.2)
+        assert thread.is_alive()
+        os.replace(folder / "ready.json", folder / "taken.json")
+
+    monkeypatch.setattr(api.studio_engine, "_queue", lambda: types.SimpleNamespace(want_engine=taken_at_once))
+    assert move_mod.finish_move(move, {"from": "/pc/Anime"}) == {"ok": True}
+    second["t"].join(5)
+    assert second["r"] == {"ok": True}
+    # no ready.json again for a stop to take: the stop is refused, the folder kept for the engine's answer
+    assert not (folder / "ready.json").exists()
+    assert client.delete(f"{BASE}/studio/moves/{move}").status_code == 409
+    assert folder.is_dir()
 
 
 def test_a_reused_record_is_copied_never_linked(client):
