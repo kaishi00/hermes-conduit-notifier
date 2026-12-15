@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.281.3 (2026-12-15)
+
+### Fixes
+
+- With Quick Things Here, the time you take to answer an approval no longer counts against the Bot Chat's quick steps, so a lookup that asked twice isn't handed to a workstream before its last step.
+
 ## 0.281.2 (2026-12-15)
 
 ### Fixes
