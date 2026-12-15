@@ -1625,7 +1625,7 @@ def _pre_approval_request(**kwargs: Any) -> None:
     _quietly(live_steps.step, _text(kwargs.get("session_id")) or session_id, "approval")
     wait_session = _text(kwargs.get("session_id")) or session_id
     _quietly(work_tool.needs_you, wait_session, description)
-    _quietly(work_tool.steps_wait, wait_session)
+    _quietly(work_tool.steps_wait, wait_session, _approval_named(kwargs))
     # The event id deliberately excludes `id(kwargs)`: CPython recycles ids, so
     # a later, distinct approval with the same session/pattern/command could
     # collide and be silently deduped by the relay for 24h. `turn_id` (forwarded
@@ -1692,6 +1692,15 @@ def _pre_approval_request(**kwargs: Any) -> None:
         calls.follow_approval(session_id, _command)
 
 
+def _approval_named(kwargs: dict) -> str:
+    """Which approval a pre_approval_request or post_approval_response is
+    about, as Hermes passes both the same pattern and command ('' when it
+    names neither): a quick turn's steps wait on each until it's answered."""
+    pattern = kwargs.get("pattern_key") if isinstance(kwargs.get("pattern_key"), str) else ""
+    command = kwargs.get("command") if isinstance(kwargs.get("command"), str) else ""
+    return f"{pattern}\n{command}" if pattern or command else ""
+
+
 def _post_approval_response(**kwargs: Any) -> None:
     if forks.inside():
         return  # a fork's answer is no answer to the chat's approval (_pre_approval_request)
@@ -1700,7 +1709,8 @@ def _post_approval_response(**kwargs: Any) -> None:
     _quietly(live_activity.reporter.thinking, _text(kwargs.get("session_id")) or session_key)
     _quietly(live_steps.step, _text(kwargs.get("session_id")) or session_key, "thinking")
     _quietly(work_tool.answered, _text(kwargs.get("session_id")) or session_key)
-    _quietly(work_tool.steps_resume, _text(kwargs.get("session_id")) or session_key)
+    if kwargs.get("surface") != "smart":  # nor did the chat wait on a smart verdict's (_pre_approval_request)
+        _quietly(work_tool.steps_resume, _text(kwargs.get("session_id")) or session_key, _approval_named(kwargs))
 
 
 def _child_root(session_id: Any) -> str:
