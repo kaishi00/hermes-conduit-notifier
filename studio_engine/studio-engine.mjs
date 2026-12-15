@@ -188,6 +188,13 @@ function cleanSteps(x) {
 		};
 	});
 }
+/**
+* Whether an agent is on a piece of work: calling Studio now, or with steps it hasn't finished (a long step goes
+* minutes between calls, and its steps stay up until it says they're done or it leaves).
+*/
+var onWork = (a) => a.state === "working" || a.state !== "gone" && !!a.steps?.some((x) => x.state !== "done");
+/** How an agent shows: working while it is on a piece of work (see onWork), else its own state. */
+var shownState = (a) => onWork(a) ? "working" : a.state;
 /** The `error` of an export the person stopped: no failure, so the Cut bar says nothing of it. */
 var EXPORT_STOPPED = "Stopped";
 /**
@@ -1156,12 +1163,15 @@ var wait = (ms, signal) => new Promise((done) => {
 	signal.addEventListener("abort", stop, { once: true });
 });
 var sizeWords = (bytes) => bytes >= 1024 ** 3 ? `${+(bytes / 1024 ** 3).toFixed(1)} GB` : bytes >= 1024 ** 2 ? `${+(bytes / 1024 ** 2).toFixed(1)} MB` : `${bytes} bytes`;
-/** A bounded copy of a download: past `max` bytes the stream fails, so a runaway file can't fill the disk. */
-function capped(body, max) {
+/**
+* A bounded copy of a download: past `max` bytes the stream fails, so a runaway file can't fill the disk. `larger`
+* words that for a person; a bot is told in English.
+*/
+function capped(body, max, larger) {
 	let seen = 0;
 	return body.pipeThrough(new TransformStream({ transform(chunk, out) {
 		seen += chunk.byteLength;
-		if (seen > max) out.error(/* @__PURE__ */ new Error(`that file is larger than ${sizeWords(max)}`));
+		if (seen > max) out.error(new Error(larger ? larger(sizeWords(max)) : `that file is larger than ${sizeWords(max)}`));
 		else out.enqueue(chunk);
 	} }));
 }
@@ -1714,6 +1724,15 @@ var PUSH_EVERY_MS = 2e3;
 var RETRY_MS = 3e4;
 /** A host that refused films (a hosted Hermes) is asked again after this. */
 var REFUSED_MS = 6e5;
+/**
+* A host's refusals of one film that the next try wouldn't change: another computer keeps it (until that one has been
+* gone a week), its record is too large, or the host can't read it.
+*/
+var REFUSES_FILM = /* @__PURE__ */ new Set([
+	400,
+	409,
+	413
+]);
 var MAX_UPLOAD_BYTES = 1073741824;
 /** The plugin's caps (studio_store.py): a preview larger than this is never sent. */
 var MAX_PREVIEW_BYTES = 268435456;
@@ -1919,6 +1938,11 @@ var FilmMirror = class {
 	deps;
 	timers = /* @__PURE__ */ new Map();
 	refused = /* @__PURE__ */ new Map();
+	/** Films a host refused for themselves (another computer keeps it, its record too large), asked again after REFUSED_MS. */
+	filmRefused = /* @__PURE__ */ new Map();
+	refusedUntil(id) {
+		return this.filmRefused.get(id)?.until ?? 0;
+	}
 	/** One small copy at a time, so FFmpeg never takes the computer from the person. */
 	previewQueue = Promise.resolve();
 	/** Films whose inbox is being done now. */
@@ -2029,7 +2053,7 @@ var FilmMirror = class {
 		this.timers.set(id, t);
 		t.dirty = true;
 		if (t.running) return;
-		if (t.timer && !t.retry) return;
+		if (t.timer && (!t.retry || this.refusedUntil(id) > this.now())) return;
 		if (t.timer) clearTimeout(t.timer);
 		t.retry = false;
 		const wait = Math.max(0, t.last + PUSH_EVERY_MS - this.now());
@@ -2045,17 +2069,26 @@ var FilmMirror = class {
 		t.dirty = false;
 		t.last = this.now();
 		let placed = false;
+		let refusedNow = false;
 		try {
 			placed = await this.push(id);
 		} catch (e) {
-			console.warn("Conduit Studio: a film’s copy on Hermes did not update:", e.message);
+			const code = e.code ?? 0;
+			refusedNow = REFUSES_FILM.has(code);
+			if (!refusedNow || this.filmRefused.get(id)?.code !== code) console.warn("Conduit Studio: a film’s copy on Hermes did not update:", e.message);
+			if (refusedNow) this.filmRefused.set(id, {
+				until: this.now() + REFUSED_MS,
+				code
+			});
 		} finally {
 			t.running = false;
-			if (t.dirty) this.changed(id);
+			if (!refusedNow) this.filmRefused.delete(id);
+			const refused = this.refusedUntil(id) > this.now();
+			if (t.dirty && !refused) this.changed(id);
 			else if (!placed && !this.stopped && this.deps.film(id)) {
 				t.dirty = true;
 				t.retry = true;
-				t.timer = setTimeout(() => void this.flush(id), RETRY_MS);
+				t.timer = setTimeout(() => void this.flush(id), Math.max(RETRY_MS, this.refusedUntil(id) - this.now()));
 				t.timer.unref?.();
 			}
 		}
@@ -2084,7 +2117,7 @@ var FilmMirror = class {
 			}, 6e4);
 		} catch (e) {
 			const code = e.code;
-			if (code === 403 || code === 404) this.refused.set(host, this.now() + REFUSED_MS);
+			if (code === 403 || code === 404 || code === 501) this.refused.set(host, this.now() + REFUSED_MS);
 			throw e;
 		}
 		if (this.gone.has(id)) {
@@ -4257,7 +4290,7 @@ var Production = class extends EventEmitter {
 	}
 	plan() {
 		try {
-			const p = JSON.parse(readFileSync(join(this.data, "cut.json"), "utf8"));
+			const p = JSON.parse(this.cutText());
 			const rate = cutRate(p.rate);
 			const time = (v) => timeOf(v, rate ?? 30);
 			return planSound({
@@ -4297,13 +4330,34 @@ var Production = class extends EventEmitter {
 	/** The plan's version: its content's hash, so a change can say which plan it was made against. */
 	planVersion() {
 		try {
-			return createHash("sha1").update(readFileSync(join(this.data, "cut.json"))).digest("hex").slice(0, 10);
+			const text = this.cutText();
+			if (this.cutRead?.version) return this.cutRead.version;
+			const version = createHash("sha1").update(text).digest("hex").slice(0, 10);
+			if (this.cutRead) this.cutRead.version = version;
+			return version;
 		} catch {
 			return "none";
 		}
 	}
+	/**
+	* cut.json as it is on disk, read again only when the file changed (a view reads it several times): its time, size,
+	* inode and change time, and always after the watcher saw it written, so a same-size rewrite inside a coarse disk's
+	* time tick is still read.
+	*/
+	cutRead = null;
+	cutText() {
+		const file = join(this.data, "cut.json");
+		const st = statSync(file);
+		const key = `${st.mtimeMs}:${st.size}:${st.ino}:${st.ctimeMs}`;
+		if (this.cutRead?.key !== key) this.cutRead = {
+			key,
+			text: readFileSync(file, "utf8")
+		};
+		return this.cutRead.text;
+	}
 	setPlan(plan) {
 		writeFileSync(join(this.data, "cut.json"), JSON.stringify(plan, null, 1));
+		this.cutRead = null;
 		this.planChanged();
 	}
 	/** The plan changed (here, or an agent edited cut.json): follow its page, render what it lists, reassemble. */
@@ -5655,7 +5709,10 @@ var Production = class extends EventEmitter {
 				const name = String(f ?? "");
 				if (name.replace(/\\/g, "/") === `.conduit-studio/cut.json`) {
 					if (p) clearTimeout(p);
-					p = setTimeout(() => this.planChanged(), 150);
+					p = setTimeout(() => {
+						this.cutRead = null;
+						this.planChanged();
+					}, 150);
 					return;
 				}
 				if (name.replace(/\\/g, "/") === `.conduit-studio/board.json`) {
@@ -7222,6 +7279,7 @@ var Production = class extends EventEmitter {
 		const stayed = n.suggest.state === "trying" && n.suggest.tried !== this.planVersion();
 		if (n.suggest.state === "trying" && !stayed) {
 			writeFileSync(join(this.data, "cut.json"), n.suggest.was ?? "");
+			this.cutRead = null;
 			this.planChanged();
 		}
 		Object.assign(n.suggest, {
@@ -7990,6 +8048,20 @@ var Production = class extends EventEmitter {
 			this.rescan();
 		}
 		this.push();
+	}
+	/** What Home's card shows of an open production: its render and the agents at work, without building its view. */
+	glance() {
+		return {
+			rendering: this.job ? { ...this.job } : null,
+			working: Object.values(this.s.agents).filter((a) => shownState({
+				state: this.agentState(a),
+				steps: a.steps
+			}) === "working").map((a) => ({
+				id: a.id,
+				name: a.name,
+				...a.status ? { doing: a.status } : {}
+			}))
+		};
 	}
 	view(files, problem) {
 		const version = this.planVersion();
@@ -10209,6 +10281,116 @@ function body(req) {
 		req.on("error", fail);
 	});
 }
+// src/main/studio/move.ts
+var isWindowsPath = (p) => /^[A-Za-z]:[\\/]/.test(p) || p.startsWith("\\\\");
+/**
+* A film's record (state.json's text) fit for its new place: every path in the folder it left (`from`) names the
+* same file in `to`, with `to`'s separators; its Hermes bots are reached on `hermes` there.
+*/
+function movedState(text, from, to, hermes) {
+	const fold = isWindowsPath(from);
+	const fromN = from.replace(/\\/g, "/").replace(/\/+$/, "");
+	const toSep = isWindowsPath(to) ? "\\" : "/";
+	const toRoot = to.replace(/[\\/]+$/, "");
+	const moved = (s) => {
+		const n = s.replace(/\\/g, "/");
+		if (!(fold ? n.toLowerCase().startsWith(fromN.toLowerCase()) : n.startsWith(fromN))) return s;
+		const rest = n.slice(fromN.length);
+		if (rest && !rest.startsWith("/")) return s;
+		return toRoot + rest.split("/").join(toSep);
+	};
+	const walk = (v, key) => {
+		if (typeof v === "string") return moved(v);
+		if (Array.isArray(v)) return v.map((x) => walk(x, key));
+		if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x, k)]));
+		return v;
+	};
+	const s = walk(JSON.parse(text), "");
+	if (hermes) {
+		for (const a of Object.values(s.agents ?? {})) if (a && a.kind === "hermes") a.host = hermes;
+	}
+	return JSON.stringify(s, null, 1);
+}
+/**
+* A moved film's records fit for its new place: state.json always (one that can't be read stops the move), and the
+* plan in cut.json when it names a path in the old folder (written only then, so its version stays the same otherwise).
+*/
+function moveRecords(data, from, to, hermes) {
+	const write = (file, text) => {
+		writeFileSync(`${file}.part`, text);
+		renameSync(`${file}.part`, file);
+	};
+	const state = join(data, "state.json");
+	if (existsSync(state)) write(state, movedState(readFileSync(state, "utf8"), from, to, hermes));
+	const cut = join(data, "cut.json");
+	if (!existsSync(cut)) return;
+	let moved = null;
+	try {
+		const text = readFileSync(cut, "utf8");
+		const fitted = movedState(text, from, to);
+		if (fitted !== JSON.stringify(JSON.parse(text), null, 1)) moved = fitted;
+	} catch {}
+	if (moved !== null) write(cut, moved);
+}
+/** A free folder for a film in `home`, by its name ("Anime", "Anime 2", …). */
+function freeFolder(home, name) {
+	const clean = name.replace(/[^\p{L}\p{M}\p{N}_ .()-]+/gu, "-").replace(/^[. ]+|[. ]+$/g, "") || "Film";
+	for (let i = 1;; i++) {
+		const f = join(home, i === 1 ? clean : `${clean} ${i}`);
+		if (!existsSync(f)) return f;
+	}
+}
+/**
+* The moves the plugin finished for the engine: each one's folder put among the engine's films and its record made
+* to fit there; the engine opens it and says so (adopted.json), or why not (failed.json).
+*/
+function takeArrivals(moves, films, hermes, here = () => false) {
+	const out = [];
+	const taken = /* @__PURE__ */ new Set();
+	let names;
+	try {
+		names = readdirSync(moves);
+	} catch {
+		return out;
+	}
+	for (const move of names) {
+		const dir = join(moves, move);
+		if (!existsSync(join(dir, "ready.json")) || existsSync(join(dir, "adopted.json")) || existsSync(join(dir, "failed.json"))) continue;
+		try {
+			const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+			const { from } = JSON.parse(readFileSync(join(dir, "ready.json"), "utf8"));
+			if (here(manifest.film) || taken.has(manifest.film)) {
+				settleMove(moves, move, { film: manifest.film });
+				continue;
+			}
+			mkdirSync(films, { recursive: true });
+			const target = freeFolder(films, manifest.folder || "Film");
+			moveRecords(join(dir, "staging", ".conduit-studio"), from, target, hermes);
+			renameSync(join(dir, "staging"), target);
+			taken.add(manifest.film);
+			out.push({
+				move,
+				film: manifest.film,
+				folder: target
+			});
+		} catch (e) {
+			settleMove(moves, move, { why: e.message });
+		}
+	}
+	return out;
+}
+/** How a move went, for the plugin to tell the computer that sent it. */
+function settleMove(moves, move, r) {
+	try {
+		const file = join(moves, move, "film" in r ? "adopted.json" : "failed.json");
+		writeFileSync(`${file}.part`, JSON.stringify(r));
+		renameSync(`${file}.part`, file);
+		rmSync(join(moves, move, "staging"), {
+			recursive: true,
+			force: true
+		});
+	} catch {}
+}
 // src/host/engine.ts
 /**
 * Conduit Studio's engine on the person's own Hermes host (Conduit Studio on iPhone, stage 3): the films a bot makes
@@ -10253,6 +10435,7 @@ var HostEngine = class {
 	chats;
 	hooks;
 	timer = null;
+	movesTimer = null;
 	constructor(deps) {
 		this.deps = deps;
 		const { root, link } = deps;
@@ -10283,7 +10466,8 @@ var HostEngine = class {
 				p.on("change", () => this.mirror.changed(p.id));
 				return p;
 			},
-			opened: (p) => {
+			opened: (p, keep) => {
+				if (keep) this.mirror.unforget(p.id);
 				if (deps.tools) p.start();
 				this.mirror.changed(p.id);
 			}
@@ -10331,10 +10515,68 @@ var HostEngine = class {
 			for (const p of this.films.open.values()) p.repoke().catch(() => {});
 		}, 3e4);
 		this.timer.unref?.();
+		this.movesTimer = setInterval(() => void this.moves(), 3e3);
+		this.movesTimer.unref?.();
+	}
+	/**
+	* A film that arrived whole opens as one of the engine's films, its record already fit for here (move.ts); one the
+	* computer took has its copy for the phone dropped and its folder set aside, never deleted, so it has one home again.
+	*/
+	moves() {
+		const engineDir = join(this.deps.root, "engine");
+		const movesDir = join(engineDir, "moves");
+		const here = (film) => this.films.open.has(film) || this.films.list().some((e) => e.id === film);
+		for (const a of takeArrivals(movesDir, join(this.deps.root, "films"), HOST_KEY, here)) try {
+			const p = this.films.openFolder(a.folder);
+			settleMove(movesDir, a.move, { film: p.id });
+		} catch (e) {
+			settleMove(movesDir, a.move, { why: e.message });
+		}
+		const releases = join(engineDir, "releases");
+		let names = [];
+		try {
+			names = readdirSync(releases);
+		} catch {
+			return;
+		}
+		const filmsDir = join(this.deps.root, "films");
+		for (const name of names.filter((n) => n.endsWith(".json"))) {
+			const id = basename(name, ".json");
+			const file = join(releases, name);
+			let pending;
+			try {
+				const r = JSON.parse(readFileSync(file, "utf8"));
+				if (typeof r.folder === "string" && dirname(resolve(r.folder)) === resolve(filmsDir)) pending = r.folder;
+			} catch {}
+			const entry = this.films.known(id);
+			const folders = pending ? [pending] : this.films.forget(id).map((r) => {
+				this.mirror.forget(id, join(r.folder, ".conduit-studio")).catch(() => {});
+				return r.folder;
+			});
+			let left;
+			for (const folder of folders) try {
+				const aside = join(engineDir, "released");
+				mkdirSync(aside, { recursive: true });
+				if (existsSync(folder)) renameSync(folder, join(aside, `${basename(folder)}-${Date.now()}`));
+			} catch (e) {
+				if (!pending) console.warn(`Conduit Studio engine: ${entry?.title ?? id} moved away, but its folder stayed for now:`, e.message);
+				left = folder;
+			}
+			try {
+				if (left) writeFileSync(file, JSON.stringify({
+					film: id,
+					folder: left
+				}));
+				else rmSync(file, { force: true });
+			} catch (e) {
+				console.warn(`Conduit Studio engine: the release of ${entry?.title ?? id} couldn’t be noted:`, e.message);
+			}
+		}
 	}
 	stop() {
 		if (this.timer) clearInterval(this.timer);
-		this.timer = null;
+		if (this.movesTimer) clearInterval(this.movesTimer);
+		this.timer = this.movesTimer = null;
 		this.mirror.stop();
 		this.relay.stop();
 		this.films.closeAll();

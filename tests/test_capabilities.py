@@ -96,6 +96,7 @@ def test_every_capability_names_a_served_route_family():
         "studio": "/studio/",
         "studio-films": "/studio/films",
         "studio-host": "/studio/engine",
+        "studio-move": "/studio/moves",
         "conduit-settings": "/conduit-settings",
         "conduit-prefs": "/conduit-prefs",
         "pulse": "/pulse",

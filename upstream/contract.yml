@@ -1357,6 +1357,14 @@ routes:
   - GET /studio/films/{film}/previews
   - POST /studio/films/{film}/upload
   - GET /studio/films/{film}/upload/{entry}
+  - POST /studio/moves
+  - GET /studio/moves/out/{film}
+  - GET /studio/moves/out/{film}/file
+  - POST /studio/moves/out/{film}/release
+  - DELETE /studio/moves/{move}
+  - GET /studio/moves/{move}
+  - POST /studio/moves/{move}/done
+  - POST /studio/moves/{move}/file
   - GET /studio/next
   - POST /studio/note
   - POST /studio/result

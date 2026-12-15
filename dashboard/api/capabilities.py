@@ -488,6 +488,9 @@ ROUTE_CAPABILITIES = (
     # why not) and whether it runs; it is the computer `hermes-host`, where a
     # film a bot makes lives (Conduit Studio on iPhone, stage 3).
     "studio-host",
+    # /studio/moves: a film moved between the person's computer and this
+    # host, a copy they ask for, reusing what the host has by hash (stage 4).
+    "studio-move",
     # POST /workstreams/call-ended: a call kept with the Bot Chat ended in
     # any voice mode, so the updates its workstreams held go out.
     "work-call-ended",
