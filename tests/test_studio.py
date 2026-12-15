@@ -678,6 +678,36 @@ def test_a_fetch_upload_lands_beside_its_call(client):
     assert client.store.blob_path(request["id"], "down").read_bytes() == b"png" * 10
 
 
+def test_a_cancelled_upload_waits_for_its_open_and_closes_the_file(tmp_path):
+    """A timed-out upload can't stop the worker opening its file: the cancel waits for it and closes
+    the file, so the caller's removal finds it and no .part is left behind (#1582)."""
+    import asyncio
+
+    part = tmp_path / "blob.part"
+    started, release = threading.Event(), threading.Event()
+    opened = []
+
+    def slow_open(path, mode):
+        started.set()
+        release.wait(5)
+        handle = open(path, mode)
+        opened.append(handle)
+        return handle
+
+    async def run():
+        task = asyncio.ensure_future(api.studio._off_loop(slow_open, part, "wb", undo=lambda f: f.close()))
+        await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        assert not task.done()  # still waiting on the worker
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
+    assert part.exists() and opened[0].closed  # there for the caller to remove, and closed
+
+
 def test_an_upload_writes_off_the_event_loop_in_batches(client, monkeypatch):
     """A blob of up to a gigabyte comes in on the loop that serves every client's routes: its writes go
     to a thread, a megabyte at a time (#1567)."""

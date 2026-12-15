@@ -315,6 +315,26 @@ async def _films_route(request: Request, response: Response, fn: Callable[[], Di
 _STREAM_WRITE_BYTES = 1 << 20
 
 
+async def _off_loop(fn: Callable[..., Any], *args: Any, undo: Optional[Callable[[Any], Any]] = None) -> Any:
+    """``fn(*args)`` on a worker thread. A cancel (an upload timing out)
+    can't stop the worker, so this waits for it to finish before the cancel
+    goes on, and ``undo`` takes back what it made (closes the file it
+    opened, for the caller to remove): no file opens after its caller gave
+    up, and no write runs on past its file's close."""
+    task = asyncio.ensure_future(asyncio.to_thread(fn, *args))
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        if undo is not None and not task.cancelled() and task.exception() is None:
+            undo(task.result())
+        raise asyncio.CancelledError
+    return task.result()
+
+
 async def _stream_into(request: Request, part: Any, limit: int) -> int:
     """The request's body into ``part``, refused past ``limit`` bytes; the
     caller removes ``part`` on failure. The disk work (open, each write of up
@@ -325,7 +345,7 @@ async def _stream_into(request: Request, part: Any, limit: int) -> int:
         raise HTTPException(status_code=413, detail="That file is too large for Studio", headers=NO_CACHE)
     written = 0
     pending = bytearray()
-    file = await asyncio.to_thread(open, part, "wb")
+    file = await _off_loop(open, part, "wb", undo=lambda opened: opened.close())
     try:
         async for chunk in request.stream():
             written += len(chunk)
@@ -334,11 +354,11 @@ async def _stream_into(request: Request, part: Any, limit: int) -> int:
             pending += chunk
             if len(pending) >= _STREAM_WRITE_BYTES:
                 batch, pending = bytes(pending), bytearray()
-                await asyncio.to_thread(file.write, batch)
+                await _off_loop(file.write, batch)
         if pending:
-            await asyncio.to_thread(file.write, bytes(pending))
+            await _off_loop(file.write, bytes(pending))
     finally:
-        await asyncio.to_thread(file.close)
+        await _off_loop(file.close)
     return written
 
 
