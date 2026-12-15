@@ -1320,6 +1320,14 @@ profile (`/rooms/choices`, `/rooms/defaults` and `DELETE /rooms/sessions`)
 only read and write the profile's home, which works in its plugin host, and
 keep `?profile=`.
 
+So does `POST /self/update`: another profile's update asked with `?profile=`
+lands in that profile's plugin host, which restarts neither the gateway nor
+the dashboard and doesn't know the profile, so its update ended
+`restart_needed` with the dashboard still on the old plugin and nobody heard
+how it ended. With `?conduit_profile=` the update runs in the dashboard
+itself, both restarts included, and tells that profile. Conduit sends it there
+only to a plugin that lists `update-dashboard-profiles`.
+
 With an older plugin or Conduit, run a dashboard for each profile instead
 (`hermes --profile <name> dashboard` on its own port, saved in Conduit as its
 own dashboard): that profile is then the one the dashboard started with. In a
@@ -6999,10 +7007,14 @@ Windows to 0.168.9, the first version that restarts a Windows dashboard.
 From 0.63 the host can run the whole update itself, so Conduit can be closed
 while it runs:
 
-- `POST /api/plugins/conduit_push/self/update?profile=<name>` starts it and
+- `POST /api/plugins/conduit_push/self/update?conduit_profile=<name>` starts it and
   answers `{ok, job}`: Hermes pulls the plugin, the gateway restarts, and the
-  dashboard re-executes once no chat turn runs here. A second call while one
-  runs answers the same job. A host that can't restart itself (a Hermes
+  dashboard re-executes once no chat turn runs here (a profile the dashboard
+  didn't start with comes as `?conduit_profile=`, see above; plain
+  `?profile=` still works for the launch profile). A second call while one
+  runs answers the same job. From Hermes 1.0.4 Hermes' pull loads the new
+  files into the running dashboard; the job stays with the load that started
+  it, and the new load answers for it from there. A host that can't restart itself (a Hermes
   plugin host, Hermes Desktop's dashboard, or one without `sys.orig_argv`)
   still opens the job (0.243.4+): it pulls and points the profiles, skips
   both restarts and ends `done` when the pull brought nothing new, or `failed`

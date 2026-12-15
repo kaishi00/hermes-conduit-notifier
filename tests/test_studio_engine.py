@@ -411,3 +411,22 @@ def test_the_engines_asks_never_count_as_the_app_being_seen():
     link = engine_mod.core.link_status
     assert link._from_conduit({"user-agent": "Python"}) is True
     assert link._from_conduit({"x-conduit-studio-engine": "1"}) is False
+
+
+def test_a_newer_load_of_the_files_takes_the_engine_over(monkeypatch):
+    # Hermes 1.0.4 loads an updated plugin's dashboard files again in the running dashboard:
+    # this load's supervisor stops its engine and lets go of the host's lock for the new one's.
+    sup = engine_mod.Supervisor()
+    stopped, unlocked = [], []
+
+    class Engine:
+        def stop(self, wait=10.0):
+            stopped.append(wait)
+
+    sup.engine = Engine()
+    sup._thread = object()
+    monkeypatch.setattr(sup, "_unlock", lambda: unlocked.append(True))
+    monkeypatch.setattr(sup, "check", lambda: pytest.fail("a superseded load runs no round"))
+    monkeypatch.setattr(engine_mod.core, "superseded", lambda: True)
+    sup._run()
+    assert stopped and unlocked and sup.engine is None and sup._thread is None

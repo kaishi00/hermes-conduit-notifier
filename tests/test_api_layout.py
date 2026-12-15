@@ -276,3 +276,22 @@ def test_no_two_routes_answer_the_same_request():
     for i, (methods, path) in enumerate(routes):
         for other_methods, other_path in routes[i + 1:]:
             assert not (methods & other_methods and _paths_overlap(path, other_path)), f"{path} and {other_path}"
+
+
+def test_a_load_knows_when_a_newer_one_took_over(monkeypatch):
+    # core.superseded: Hermes 1.0.4 loads the files again in the running dashboard after an update.
+    spec = importlib.util.spec_from_file_location("conduit_plugin_api_superseded", ROOT / "dashboard" / "plugin_api.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    package = module.core.__package__
+    loads = sys.modules["conduit_push_dashboard_api_loads"].finished
+    assert module.core.superseded() is False
+    newer = object()
+    monkeypatch.setitem(sys.modules, package, newer)
+    # Still importing: not yet loaded, so this one keeps going.
+    assert module.core.superseded() is False
+    monkeypatch.setitem(loads, package, (loads[package][0] + 1, newer))
+    assert module.core.superseded() is True
+    monkeypatch.delitem(sys.modules, package)
+    # A newer load that failed to import leaves none: this one keeps going.
+    assert module.core.superseded() is False

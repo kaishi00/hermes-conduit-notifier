@@ -426,6 +426,10 @@ ROUTE_CAPABILITIES = (
     # room made for, and this Hermes set up for rooms on, any profile's, on a
     # Hermes that hosts other profiles' plugins apart (hermes-conduit#1336).
     "room-dashboard-profiles",
+    # ?conduit_profile= on POST /self/update: another profile's update runs in
+    # this dashboard, with both restarts and the push to that profile, not in
+    # that profile's plugin host, which restarts nothing.
+    "update-dashboard-profiles",
     # PUT /rooms/choices' Use my data lets a room's agent say when you're
     # busy (conduit_free_busy), times only (Linked Rooms).
     "room-free-busy",

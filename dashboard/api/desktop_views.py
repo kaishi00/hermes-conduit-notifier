@@ -378,11 +378,15 @@ class _DesktopViewHook:
     def _watch(self) -> None:
         deadline = time.monotonic() + DESKTOP_VIEWS_INSTALL_WINDOW_S
         while not self.try_install_quietly():
+            if core.superseded():
+                return  # a newer load of these files waits in its place
             if time.monotonic() >= deadline:
                 logger.info("Conduit: not marking chats Desktop opens as read here (%s)", self.reason)
                 return
             time.sleep(DESKTOP_VIEWS_INSTALL_POLL_S)
-        while True:
+        # A newer load of these files (an update Hermes loaded in place) has
+        # its own watcher, and the wrappers now hand opens to it.
+        while not core.superseded():
             self._wake.wait(DESKTOP_VIEWS_SWEEP_S)
             self._wake.clear()
             try:
@@ -454,11 +458,27 @@ class _DesktopViewHook:
                     methods[name] = self._wrap(handler, server, current_transport)
                 else:
                     # An earlier load of this module wrapped it: opens now
-                    # come here, where the route reads.
+                    # come here, where the route reads, and the chats each
+                    # connection already has open come along (its watcher
+                    # stops once this load is the one loaded).
+                    previous = getattr(handler, _DESKTOP_VIEW_OWNER, None)
+                    if previous is not None and previous is not self:
+                        self._take_focus_from(previous)
                     setattr(handler, _DESKTOP_VIEW_OWNER, self)
             self.reason = None
             logger.info("Conduit: marking chats Desktop opens as read")
             return True
+
+    def _take_focus_from(self, previous: Any) -> None:
+        """The connections an earlier load saw open, and which chat each has
+        selected, so their selection keeps being published from here."""
+        theirs_lock = getattr(previous, "_focus_lock", None)
+        with theirs_lock if theirs_lock is not None else contextlib.nullcontext(), self._focus_lock:
+            for name in ("_focus", "_conduit"):
+                theirs, ours = getattr(previous, name, None), getattr(self, name)
+                if isinstance(theirs, dict):
+                    for key, value in list(theirs.items()):
+                        ours.setdefault(key, value)
 
     def _wrap(self, handler: Callable[..., Any], server: Any, current_transport: Callable[[], Any]) -> Callable[..., Any]:
         @functools.wraps(handler)

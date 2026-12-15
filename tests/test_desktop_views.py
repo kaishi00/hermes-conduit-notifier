@@ -166,6 +166,23 @@ def test_installing_twice_never_wraps_a_wrapper(monkeypatch, tmp_path):
     assert first.read(tmp_path) == {}
 
 
+def test_a_newer_load_takes_the_chats_already_open(monkeypatch, tmp_path):
+    # Hermes 1.0.4 loads the files again in place: a chat Desktop had open before it stays
+    # selected from the new load, whose sweep keeps publishing it once the old watcher stops.
+    gateway = FakeGateway(tmp_path, WSTransport({"user-agent": ELECTRON}))
+    gateway.install(monkeypatch)
+    first = _hook()
+    first.try_install()
+    gateway.call("session.activate", key="a")
+    second = _hook()
+    assert second.try_install()
+    assert set(second._focus) == set(first._focus) and second._focus
+    published = []
+    monkeypatch.setattr(second, "_publish_selection", lambda selection, now: published.append(selection))
+    second.sweep()
+    assert published and any("a" in chats for chats in published[-1].values())
+
+
 def test_a_subclass_of_the_gateway_socket_still_counts(monkeypatch, tmp_path):
     class TLSSocket(WSTransport):
         pass
@@ -452,6 +469,24 @@ def test_a_watcher_that_gave_up_can_start_again(monkeypatch):
     hook._thread = threading.current_thread()
     hook._run()
     assert hook._thread is None
+
+
+def test_a_newer_load_of_the_files_ends_this_loads_watcher(monkeypatch, tmp_path):
+    # Hermes 1.0.4 loads an updated plugin's dashboard files again in the running dashboard: the
+    # new load's watcher takes over, so this one stops, waiting to install or sweeping.
+    sweeps = []
+    monkeypatch.setattr(api.core, "superseded", lambda: True)
+    hook = _hook()
+    monkeypatch.setattr(hook, "try_install_quietly", lambda: False)
+    hook._thread = threading.current_thread()
+    hook._run()
+    assert hook._thread is None
+    hook = _hook()
+    monkeypatch.setattr(hook, "try_install_quietly", lambda: True)
+    monkeypatch.setattr(hook, "sweep", lambda: sweeps.append(1))
+    hook._thread = threading.current_thread()
+    hook._run()
+    assert hook._thread is None and sweeps == []
 
 
 def test_a_failing_install_attempt_keeps_the_watcher_restartable(monkeypatch):

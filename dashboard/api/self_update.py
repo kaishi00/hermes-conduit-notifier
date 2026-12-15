@@ -373,6 +373,32 @@ _self_update_thread: Optional[threading.Thread] = None
 _self_update_job: Optional[Dict[str, Any]] = None
 # The id of the job whose pull last came back: a stall marked on it no longer frees the slot.
 _pull_returned: Optional[str] = None
+# Hermes 1.0.4 loads these files again in the running dashboard once its pull lands, and an
+# update's pull is Hermes': the job runs on in the load that started it, which holds its thread
+# and its restart, so this load would read it as one a restart cut short (and push that it
+# failed). The load that starts a job is named here, for the process, and its job is its own.
+_JOB_OWNER = "_conduit_push_self_update_owner"
+
+
+def _own_job() -> None:
+    # Restart now goes there too: the job waits on that load's own Restart now and force.
+    sys.__dict__[_JOB_OWNER] = {"boot_id": capabilities.BOOT_ID, "status": self_update_status,
+                                "restart_now": post_gateway_restart_now}
+
+
+def _earlier_load(job: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The calls of an earlier load of these files in this process that started `job`; None
+    for a job of this load or of another process (a re-exec starts with none named)."""
+    owner = sys.__dict__.get(_JOB_OWNER)
+    if not isinstance(owner, dict) or not isinstance(job, dict) or owner.get("boot_id") == capabilities.BOOT_ID:
+        return None
+    return owner if job.get("boot_id") == owner.get("boot_id") else None
+
+
+def _earlier_load_runs(job: Optional[Dict[str, Any]]) -> Optional[Callable[..., Optional[Dict[str, Any]]]]:
+    """The status call of the earlier load that started `job` (_earlier_load)."""
+    owner = _earlier_load(job)
+    return owner.get("status") if owner is not None else None
 # Each start pulls and restarts the gateway: a few per hour is plenty.
 _self_update_limiter = core._MintLimiter(3, 600.0, message="Too many plugin updates; try again in a few minutes")
 # Each forced restart cuts the gateway's work: a few in five minutes, not a loop of them.
@@ -1265,6 +1291,7 @@ def start_self_update(profile: Optional[str], schedule: Callable[[float, Callabl
             _self_update_limiter.release("", mint)
             raise
         _self_update_job, _self_update_thread = job, thread
+        _own_job()
         return dict(job)
 
 
@@ -1314,6 +1341,9 @@ def _self_update_status(path: Path, now: Optional[float],
     job = _read_self_update(path)
     if job is None or job.get("step") not in SELF_UPDATE_RUNNING:
         return job
+    earlier = _earlier_load_runs(job)
+    if earlier is not None:
+        return earlier(path, now, notify)
     alive = _self_update_thread is not None and _self_update_thread.is_alive()
     stuck_pull = (job["step"] == "downloading" and job.get("pull_started_at") is not None
                   and (now or time.time()) - _job_time(job.get("pull_started_at")) > SELF_UPDATE_PULL_STALL_S)
@@ -1402,7 +1432,7 @@ def finish_self_update_after_restart(path: Optional[Path] = None,
     or one it marked failed as the gateway restart took it down."""
     path = path or _self_update_path()
     job = _read_self_update(path)
-    if job is None or job.get("boot_id") == capabilities.BOOT_ID:
+    if job is None or job.get("boot_id") == capabilities.BOOT_ID or _earlier_load_runs(job) is not None:
         return None
     taken_down = _taken_down_by_gateway_restart(job)
     if job.get("step") not in SELF_UPDATE_RUNNING and not (taken_down and capabilities.LOADED_VERSION == job.get("version")):
@@ -1479,6 +1509,7 @@ def _resume_gateway_restart(path: Path, job: Dict[str, Any],
         except Exception:  # noqa: BLE001 — a resume that can't begin ends the job, not an hour later
             return give_up()
         _self_update_job, _self_update_thread = job, thread
+        _own_job()
     return job
 
 
@@ -1564,6 +1595,11 @@ async def post_self_update(request: Request, response: Response, profile: Option
         loop.call_soon_threadsafe(loop.call_later, delay, fn)
 
     try:
+        # Another profile's ?profile= would run the update in that profile's plugin host, which
+        # restarts neither the gateway nor this dashboard (and Hermes keeps the profile from it,
+        # so nobody hears how it ended). Conduit names the profile as ?conduit_profile= and the
+        # update runs here, whole, telling that profile (core.CONDUIT_PROFILE_PARAM).
+        profile = await core._conduit_route_profile(request, profile)
         return {"ok": True, "job": await asyncio.to_thread(start_self_update, profile, schedule, force=force)}
     except core.TokenError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc), headers={"Cache-Control": "no-store"})
@@ -1592,6 +1628,11 @@ async def post_gateway_restart_now(request: Request, response: Response, force: 
     for work it can't stop (force_gateway_restart)."""
     response.headers["Cache-Control"] = "no-store"
     _owner_only(request, "Gateway restarts")
+    job = _read_self_update(_self_update_path())
+    earlier = _earlier_load(job) if isinstance(job, dict) and job.get("step") in SELF_UPDATE_RUNNING else None
+    if earlier is not None and callable(earlier.get("restart_now")):
+        # The update runs in an earlier load of these files, which waits on its own Restart now.
+        return await earlier["restart_now"](request, response, force=force)
     if capabilities.is_managed() and not _managed_restart_allowed():
         raise HTTPException(
             status_code=409,
