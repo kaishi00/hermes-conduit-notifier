@@ -840,6 +840,7 @@ def _continuable_run(monkeypatch, states, *, muted=False, on_screen=False, headl
     monkeypatch.setattr(plugin, "_later", later)
     monkeypatch.setattr(plugin, "_continuable_waits", set())
     monkeypatch.setattr(plugin, "_continuable_ends", {})
+    monkeypatch.setattr(plugin, "_continuable_turns", {})
     monkeypatch.setattr(plugin.push_place, "origin_session",
                         lambda session_id, *, task_id=None: "origin-chat")
     monkeypatch.setattr(plugin, "_session_title",
@@ -978,6 +979,40 @@ def test_an_unnamed_turn_that_fails_drops_its_waiting_push(pushed, runs, monkeyp
     work()
     assert outcomes == ["stopped" if end["interrupted"] else "failed"], "the end answers the job's call"
     assert all(event["session_id"] != "origin-chat" for event in pushed), "the waiting reply was dropped"
+    assert plugin._continuable_ends == {}
+
+
+def test_a_run_hermes_reports_twice_sends_one_push(pushed, runs, monkeypatch):
+    # The same unnamed turn reported again: the later report's wait takes over.
+    waits = _continuable_run(monkeypatch, [None, None, True], turn_id=None)
+    plugin._post_llm_call(session_id="local-run", task_id="cron:daily:7", assistant_response="News.")
+    first, second = [work for delay, work in waits if delay == 0.25]
+    waits.clear()
+    first()
+    assert waits == [] and pushed == [], "the earlier wait stops without reading the ledger"
+    second()
+    [event] = pushed
+    assert event["session_id"] == "origin-chat"
+    assert plugin._continuable_turns == {} and plugin._continuable_ends == {}
+
+
+def test_a_chats_close_after_the_answered_end_leaves_the_one_push(pushed, runs, monkeypatch):
+    # Hermes closes the run's chat (interrupted, no turn named) while the
+    # answered turn's push still waits for the report.
+    outcomes = []
+    monkeypatch.setattr(plugin.calls, "turn_ended",
+                        lambda session_id, outcome, *, profile, fallback: outcomes.append(outcome) or False)
+    waits = _continuable_run(monkeypatch, [None, True], turn_id=None)
+    plugin._on_session_end(session_id="local-run", task_id="cron:daily:7", completed=True, failed=False,
+                           interrupted=False)
+    plugin._on_session_end(session_id="local-run", task_id="cron:daily:7", completed=False, failed=False,
+                           interrupted=True)
+    assert outcomes == [], "no stopped call: the turn answered"
+    [(_, work)] = [w for w in waits if w[0] == 0.25]
+    work()
+    [event] = pushed
+    assert event["session_id"] == "origin-chat"
+    assert outcomes == ["done"], "the push answers the job's call watch"
     assert plugin._continuable_ends == {}
 
 

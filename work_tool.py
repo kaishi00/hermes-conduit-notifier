@@ -3469,12 +3469,10 @@ def take_lines(home: Path, items: list[str]) -> int:
     so a reload of that bot's plugins (a plugin installed or enabled, or
     Hermes' reload-plugins) doesn't leave them for the next restart. A line
     already settled, or no longer in the outbox, is skipped, and so is one
-    this copy already has queued (its own load replayed the row). Returns how
-    many were queued."""
+    this copy already has queued or is sending (its own load replayed the row);
+    _queue_wake checks that again as it queues. Returns how many were taken."""
     with _wake_lock:
-        queued = {item for key, kept in _wake_items.items() if key[0] == str(home) for item in kept}
-        queued |= {item for key, held in _call_held.items() if key[0] == str(home) for _line, item in held}
-    wanted = set(items) - queued
+        wanted = {item for item in items if not _line_tracked(home, item)}
     if not wanted:
         return 0
     taken = 0
@@ -7313,6 +7311,19 @@ def _settle_room_line(store: Optional[work_store.Store], item: str, outcome: str
         logger.debug("conduit_push: couldn't mark a room's work line", exc_info=True)
 
 
+def _line_tracked(home: Path, item: str) -> bool:
+    """Whether a line's outbox row is already in one of this copy's updates for
+    a Bot Chat at ``home``: batched, held for a call or being sent. Taken under
+    ``_wake_lock``."""
+    if not item:
+        return False
+    if item in _wake_sending:
+        return True
+    if any(key[0] == str(home) and item in kept for key, kept in _wake_items.items()):
+        return True
+    return any(key[0] == str(home) and any(i == item for _line, i in held) for key, held in _call_held.items())
+
+
 def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", item: str = "",
                 ref: str = "") -> None:
     """A line for a Bot Chat's next work update, batched; ``kind`` "ask"
@@ -7334,6 +7345,8 @@ def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", ite
                 logger.debug("conduit_push: couldn't keep a work update line", exc_info=True)
                 item = ""
         with _wake_lock:
+            if _line_tracked(home, item):
+                return  # replayed and handed on both: one copy of the line
             _call_held.setdefault(key, []).append((line, item))
             start = key not in _call_checks
             if start:
@@ -7356,6 +7369,8 @@ def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", ite
             logger.debug("conduit_push: couldn't keep a work update line", exc_info=True)
             item = ""
     with _wake_lock:
+        if _line_tracked(home, item):
+            return  # replayed and handed on both: one copy of the line
         if item:
             _wake_items.setdefault(key, []).append(item)
         if kind == "ask":
@@ -7431,6 +7446,17 @@ def _send_wake(home: Path, coordinator: str) -> None:
         if not flagged:
             _wake_checks.pop(key, None)
         items = _wake_items.pop(key, [])
+        # Being sent until settled or held again: a hand-off meanwhile skips them.
+        _wake_sending.update(items)
+    try:
+        _send_lines(home, coordinator, lines, held_since, asks, answers, tells, checks, items)
+    finally:
+        with _wake_lock:
+            _wake_sending.difference_update(items)
+
+
+def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Optional[float], asks: set[str],
+                answers: set[str], tells: set[str], checks: set[str], items: list[str]) -> None:
     if not lines:
         return
     # The report this update carries may be ahead of the watch's read (a lost
@@ -7649,6 +7675,9 @@ _wake_items: dict[tuple[str, str], list[str]] = {}
 _finished: set[str] = set()
 # When each held update first found its Bot Chat busy.
 _wake_held: dict[tuple[str, str], float] = {}
+# Line rows an update is sending right now (_send_wake), so a hand-off from
+# another copy's unload doesn't queue them a second time (take_lines).
+_wake_sending: set[str] = set()
 # Lines (and outbox rows) of a call's workstreams, held while the call
 # kept with that Bot Chat is on, and the timer that checks on it.
 _call_held: dict[tuple[str, str], list[tuple[str, str]]] = {}
@@ -7711,6 +7740,7 @@ def stop() -> None:
         _wake_tells.clear()
         _wake_checks.clear()
         _wake_items.clear()
+        _wake_sending.clear()
         _load_verdicts.clear()
         _finished.clear()
         _unjournaled.clear()
