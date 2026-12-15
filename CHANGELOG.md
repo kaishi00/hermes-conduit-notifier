@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.278.0 (2026-12-15)
+
+### New and improved
+
+- Your bot's requests are smaller: the instructions for drawing cards no longer carry every card's full layout, and the bot reads a card's layout the first time it fills one in a chat.
+
 ## 0.277.10 (2026-12-15)
 
 ### Fixes
