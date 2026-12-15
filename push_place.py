@@ -44,6 +44,42 @@ def place(session_id: Any, *, task_id: Any = None, turn_id: Any = None, job: Opt
     return _clean(found)
 
 
+def origin_session(session_id: Any, *, task_id: Any = None, job: Optional[str] = None) -> str:
+    """Return a local origin chat for a continuable cron notification.
+
+    The explicit cron task id is required: a later interactive turn in a historical
+    ``cron_<job>_<timestamp>`` session must never be treated as a scheduled report.
+    Messaging-platform origins are left on the run session until their platform-specific
+    session route is available; guessing a DM/group key would open the wrong chat.
+    """
+    if not isinstance(task_id, str) or not task_id.startswith("cron:"):
+        return ""
+    cron_job = job or cron_runs.job_id(None, task_id)
+    if not cron_job:
+        return ""
+    try:
+        from cron.jobs import get_job
+
+        record = get_job(cron_job)
+    except Exception:  # noqa: BLE001 — notification routing must never fail a turn
+        logger.debug("conduit_push: couldn't read cron origin for %s", cron_job, exc_info=True)
+        return ""
+    if not isinstance(record, dict) or record.get("attach_to_session") is not True:
+        return ""
+    deliver = record.get("deliver")
+    parts = deliver if isinstance(deliver, (list, tuple)) else str(deliver or "").split(",")
+    if not any(str(part).strip().lower() == "origin" for part in parts):
+        return ""
+    origin = record.get("origin")
+    if not isinstance(origin, dict):
+        return ""
+    if _text(origin.get("platform")).lower() != "local":
+        return ""
+    # A local chat's id is a string; an int from a hand-edited jobs.json still names it.
+    chat_id = origin.get("chat_id")
+    return str(chat_id).strip() if isinstance(chat_id, (str, int)) and not isinstance(chat_id, bool) else ""
+
+
 def job_name(job: Optional[str]) -> str:
     """A scheduled job's name as Hermes keeps it; "" for no job, a job with
     no name, or a Hermes without the job reader."""
