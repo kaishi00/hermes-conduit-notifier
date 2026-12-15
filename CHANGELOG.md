@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.277.8 (2026-12-15)
+
+### Fixes
+
+- Studio on the Hermes host no longer adopts a second send of a film it already holds; the computer keeps its own copy and is told why.
+- A film whose folder was removed on the host, even while Studio was stopped, is let go, with its copy for the phone, instead of blocking a new send of it or crashing Studio's engine on its next save.
+- A film's records are written whole when it moves, and a record that can't be read fails the move in words the computer shows in its own language.
+
 ## 0.277.7 (2026-12-15)
 
 ### Fixes
