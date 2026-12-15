@@ -4882,7 +4882,7 @@ disk.
 | POST | `/api/plugins/conduit_push/studio/moves/{move}/done` | `{from}` (where the folder was) | `{ok}`; 409 while a file is missing |
 | GET | `/api/plugins/conduit_push/studio/moves/{move}` | | `{ok, state: sending, ready, adopted (film) or failed (why)}` |
 | DELETE | `/api/plugins/conduit_push/studio/moves/{move}` | | `{ok}` before the engine took it; 409 once it took the film or is taking it (wait for its answer instead) |
-| GET | `/api/plugins/conduit_push/studio/moves/out/{film}` | | `{ok, folder, from, files: [{path, size, mtime}], bytes}` of a film the engine holds (`mtime` in ms), without Studio's small copies, exports or the host's own session files |
+| GET | `/api/plugins/conduit_push/studio/moves/out/{film}` | | `{ok, folder, from, files: [{path, size, mtime}], bytes}` of a film the engine holds (`mtime` in ms), without Studio's small copies, exports, files it is still writing or the host's own session files |
 | GET | `/api/plugins/conduit_push/studio/moves/out/{film}/file?path=` | | that file |
 | POST | `/api/plugins/conduit_push/studio/moves/out/{film}/release` | | `{ok}`: the engine lets the film go |
 
