@@ -147,6 +147,12 @@ notes:
     only when the file is there), else the git root's folder name, as the project tree's automatic projects
     label it (feature map: "Notifications"). A change to those names or the row's columns leaves pushes
     without a project, never without the push.
+  continuable cron push: >-
+    cron_runs.delivery_confirmed asks cron.executions.get_execution(task_id) for a continuable job's run
+    (status in FIRER_FINISHED_STATES, delivery_outcome) so its ready push opens the local origin chat the
+    report reached (feature map: "Notifications"). Until the ledger settles the push waits up to 30 s,
+    then stays on the run; a change to that module, its states or the row's fields leaves the push on
+    the run, never without the push.
   shared browser: >-
     Nothing in the plugin: Conduit for desktop answers Hermes' own in-app browser tools. A chat Conduit
     creates (session.create source gui) is offered desktop_preview, drive_preview and annotate_preview

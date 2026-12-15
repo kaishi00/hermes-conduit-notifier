@@ -1070,31 +1070,51 @@ def _finish_ready(session_id: str, ready: dict[str, Any] | None, send: bool, tas
             enqueue(ready)
 
 
+# A continuable cron push's waits for its delivery (notifier #1576), so an
+# unload stops them; a wait from an earlier load finds the count moved on.
+_continuable_waits: set[Any] = set()
+_continuable_load = [0]
+_continuable_lock = threading.Lock()
+
+
 def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_id: Any,
-                                  deadline: float | None = None) -> None:
+                                  deadline: float | None = None, load: int | None = None) -> None:
     """Wait until cron delivery is admitted before retargeting its push.
 
     The turn-end hook runs before ``deliver=origin`` writes the report. Sending the
     push immediately can open a chat that does not contain the report.
     """
+    load = _continuable_load[0] if load is None else load
+    if load != _continuable_load[0]:
+        return
     deadline = deadline if deadline is not None else time.monotonic() + 30.0
     state = cron_runs.delivery_confirmed(task_id)
     if state is None and time.monotonic() < deadline:
-        _later(0.25, lambda: _defer_continuable_cron_ready(session_id, ready, task_id, deadline))
+        def again() -> None:
+            with _continuable_lock:
+                _continuable_waits.discard(timer)
+            _defer_continuable_cron_ready(session_id, ready, task_id, deadline, load)
+        timer = _later(0.25, again)
+        if timer is not None:
+            with _continuable_lock:
+                _continuable_waits.add(timer)
         return
     routed = dict(ready)
     destination_allowed = True
     if state is True:
         origin = push_place.origin_session(session_id, task_id=task_id)
         if origin:
+            title = _session_title(origin)
+            # A reply's own words title it by its chat: that chat is the origin now.
+            # A conduit_notify headline keeps its title.
+            if not ready.get("headline"):
+                routed["title"] = title
             routed["session_id"] = origin
-            routed["session_title"] = _session_title(origin)
+            routed["session_title"] = title
             routed["room"] = None
-            # Apply preferences to the destination chat too: the worker session is
-            # only the lifecycle source, not where the user sees the notification.
-            destination_allowed = not (_desktop_watched(origin, None)
-                                       or _conduit_watched(origin, None)
-                                       or _chat_muted(origin))
+            # The origin chat's mute and screen apply: the run is only where the turn ran.
+            # Nobody started this turn, so the chat counts as watched while it's on screen.
+            destination_allowed = not (_origin_on_screen(origin) or _chat_muted(origin))
     with _in_session_home(session_id):
         if calls.turn_ended(session_id, "done", profile=_current_profile(), fallback=routed):
             return
@@ -1116,6 +1136,12 @@ def _unload() -> None:
         unnamed = list(_unnamed_ends.values())
         _unnamed_ends.clear()
     for _ready, _send, timer, _home, _task_id in held:
+        _cancel(timer)
+    with _continuable_lock:
+        waits = list(_continuable_waits)
+        _continuable_waits.clear()
+        _continuable_load[0] += 1
+    for timer in waits:
         _cancel(timer)
     for _token, timer, _home in unnamed:
         _cancel(timer)
@@ -1185,6 +1211,17 @@ def _conduit_watched(session_id: str, started: float | None) -> bool:
         return chat_on_screen.attended(started) and chat_on_screen.on_screen(get_hermes_home(), session_id)
     except Exception:  # noqa: BLE001 — can't tell, so the push goes out
         logger.debug("conduit_push: Conduit's on-screen chats unreadable", exc_info=True)
+        return False
+
+
+def _origin_on_screen(session_id: str) -> bool:
+    """Whether a chat is open on screen now, on the desktop or in Conduit:
+    for a continuable cron report landing in it, which nobody started."""
+    try:
+        home = get_hermes_home()
+        return desktop_selected.selected(home, session_id) or chat_on_screen.on_screen(home, session_id)
+    except Exception:  # noqa: BLE001 — can't tell, so the push goes out
+        logger.debug("conduit_push: on-screen chats unreadable", exc_info=True)
         return False
 
 

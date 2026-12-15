@@ -821,16 +821,32 @@ def test_a_continuable_cron_notification_opens_its_origin_chat(pushed, runs, mon
     assert event["session_id"] == "origin-chat"
 
 
-def _continuable_run(monkeypatch, states, *, muted=False):
+class _Timer:
+    def __init__(self):
+        self.cancelled = False
+
+    def cancel(self):
+        self.cancelled = True
+
+
+def _continuable_run(monkeypatch, states, *, muted=False, on_screen=False):
     """A continuable job's run whose delivery ledger answers `states` in turn;
     the waits it asks for are kept to run by hand."""
     waits = []
-    monkeypatch.setattr(plugin, "_later", lambda delay, work: waits.append((delay, work)))
+
+    def later(delay, work):
+        waits.append((delay, work))
+        return _Timer()
+    monkeypatch.setattr(plugin, "_later", later)
+    monkeypatch.setattr(plugin, "_continuable_waits", set())
     monkeypatch.setattr(plugin.push_place, "origin_session",
                         lambda session_id, *, task_id=None: "origin-chat")
+    monkeypatch.setattr(plugin, "_session_title",
+                        lambda session_id: {"origin-chat": "Morning brief chat", "local-run": "Run"}.get(session_id, ""))
     answers = list(states)
     monkeypatch.setattr(plugin.cron_runs, "delivery_confirmed", lambda task_id: answers.pop(0))
     monkeypatch.setattr(plugin, "_chat_muted", lambda session_id: muted and session_id == "origin-chat")
+    monkeypatch.setattr(plugin, "_origin_on_screen", lambda session_id: on_screen and session_id == "origin-chat")
     plugin._post_llm_call(session_id="local-run", turn_id="t", task_id="cron:daily:7",
                           assistant_response="News.")
     # The turn's own grace timer is the first wait; the end comes before it.
@@ -852,6 +868,8 @@ def test_a_continuable_push_waits_for_the_report_to_reach_its_chat(pushed, runs,
         work()
     [event] = pushed
     assert event["session_id"] == "origin-chat"
+    assert (event["title"], event["session_title"]) == ("Morning brief chat", "Morning brief chat"), \
+        "titled by the chat it opens"
     assert waits == []
 
 
@@ -876,6 +894,21 @@ def test_a_continuable_push_stays_on_its_run_when_the_ledger_never_settles(pushe
 def test_a_continuable_push_follows_the_origin_chats_mute(pushed, runs, monkeypatch):
     _continuable_run(monkeypatch, [True], muted=True)
     assert pushed == [], "the origin chat is muted, so its report doesn't ring"
+
+
+def test_a_continuable_push_is_not_sent_while_its_origin_chat_is_on_screen(pushed, runs, monkeypatch):
+    _continuable_run(monkeypatch, [True], on_screen=True)
+    assert pushed == [], "the report lands in the chat the user is looking at"
+
+
+def test_an_unload_stops_a_continuable_push_still_waiting(pushed, runs, monkeypatch):
+    waits = _continuable_run(monkeypatch, [None, True])
+    [(_, work)] = waits
+    [timer] = plugin._continuable_waits
+    plugin._unload()
+    assert timer.cancelled and not plugin._continuable_waits
+    work()  # a wait already running when the plugin went away
+    assert pushed == [], "nothing goes out from an earlier load"
 
 
 def test_each_scheduled_job_keeps_one_notification(pushed, runs):
