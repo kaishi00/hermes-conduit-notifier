@@ -3452,6 +3452,39 @@ def _replay(home: Path, store: work_store.Store, broker: Optional[work_broker.Br
         logger.debug("conduit_push: couldn't read who waits for the screen", exc_info=True)
 
 
+# An update line's outbox row kind, and the _queue_wake kind it goes back in as.
+_LINE_KINDS = {"line": "work", "line_ask": "ask", "line_call": "call", "line_answer": "answer",
+               "line_tell": "tell", "line_check": "check"}
+
+
+def _queue_line_row(home: Path, row: dict) -> None:
+    """An update line's outbox row, queued again for its Bot Chat's next
+    work update. A call's held line is held again while that call is still on."""
+    _queue_wake(home, row["target"], row["text"], kind=_LINE_KINDS[row["kind"]], item=row["id"])
+
+
+def take_lines(home: Path, items: list[str]) -> int:
+    """Lines another bot's copy had batched for a Bot Chat at ``home`` (this
+    copy's bot) when Hermes unloaded it: queued here, from their outbox rows,
+    so a reload of that bot's plugins (a plugin installed or enabled, or
+    Hermes' reload-plugins) doesn't leave them for the next restart. A line
+    already settled, or no longer in the outbox, is skipped, and so is one
+    this copy already has queued (its own load replayed the row). Returns how
+    many were queued."""
+    with _wake_lock:
+        queued = {item for key, kept in _wake_items.items() if key[0] == str(home) for item in kept}
+        queued |= {item for key, held in _call_held.items() if key[0] == str(home) for _line, item in held}
+    wanted = set(items) - queued
+    if not wanted:
+        return 0
+    taken = 0
+    for row in work_store.Store(home).outbox_pending():
+        if row["id"] in wanted and row["kind"] in _LINE_KINDS:
+            _queue_line_row(home, row)
+            taken += 1
+    return taken
+
+
 def _replay_one(home: Path, store: work_store.Store, broker: Optional[work_broker.Broker], row: dict,
                 oldest: float) -> None:
     if row["created_at"] >= _PROCESS_STARTED:
@@ -3470,12 +3503,8 @@ def _replay_one(home: Path, store: work_store.Store, broker: Optional[work_broke
         store.outbox_done(row["id"], "expired")
         return
     kind = row["kind"]
-    if kind in ("line", "line_ask", "line_call", "line_answer", "line_tell", "line_check"):
-        # A call's held line is held again while that call is still on.
-        _queue_wake(home, row["target"], row["text"],
-                    kind={"line_ask": "ask", "line_call": "call", "line_answer": "answer",
-                          "line_tell": "tell", "line_check": "check"}.get(kind, "work"),
-                    item=row["id"])
+    if kind in _LINE_KINDS:
+        _queue_line_row(home, row)
         return
     if kind == "line_room":
         # A room's report a restart cut off: posted again under its own key,
@@ -7636,8 +7665,11 @@ def _coordinator_busy(home: Path, coordinator: str) -> bool:
 
 def stop() -> None:
     """The plugin unloads: batched wakes are dropped with their timers
-    rather than sent through a plugin on its way out. The Bot Chat's next
-    turn still hears of the work, from the digest."""
+    rather than sent through a plugin on its way out. Their lines stay in
+    the outbox: this bot's next copy replays its own, and lines for another
+    bot's Bot Chat go to that bot's loaded copy (take_lines), which isn't
+    reloading. The Bot Chat's next turn still hears of the work, from the
+    digest."""
     # An unloaded copy isn't the bot's any more (copy_for), and its entry
     # would keep this load's modules alive after Hermes drops them (#1262).
     if _pinned_home is not None:
@@ -7655,7 +7687,17 @@ def stop() -> None:
         _not_work.clear()
         _not_compacted.clear()
     work_coord.forget_open_questions()
+    own = str(_pinned_home) if _pinned_home is not None else None
     with _wake_lock:
+        # Lines for another bot's Bot Chat (an answer to its ask, a note to
+        # it) go to that bot's own copy: its next load wouldn't replay them,
+        # since that bot isn't reloading. This bot's own lines are replayed by
+        # its next copy (_replay).
+        handed: dict[str, list[str]] = {}
+        for key in {*_wakes, *_call_held}:
+            if key[0] != own:
+                handed.setdefault(key[0], []).extend(_wake_items.get(key, []))
+                handed[key[0]].extend(item for _line, item in _call_held.get(key, []) if item)
         pending = list(_wakes.values())
         _wakes.clear()
         _wake_held.clear()
@@ -7703,6 +7745,14 @@ def stop() -> None:
         timer.cancel()
     for timer in held_timers:
         timer.cancel()
+    for home, items in handed.items():
+        theirs = copy_for(home)
+        if theirs is None or getattr(theirs, "__dict__", None) is globals() or not items:
+            continue  # that bot has no copy loaded: its next load replays them
+        try:
+            theirs.take_lines(Path(home), items)
+        except Exception:  # noqa: BLE001 — the rows stay for a later load, the digest carries the work
+            logger.debug("conduit_push: couldn't hand a Bot Chat's update lines on", exc_info=True)
     work_watch.stop()
     # Last, and guarded: an import that failed on the way out would otherwise
     # skip the wakes and timers above (#999's review, issue 1000).
