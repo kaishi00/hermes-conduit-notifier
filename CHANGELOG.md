@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.277.2 (2026-12-15)
+
+### Fixes
+
+- conduit_phone's status says a Focus that's been on a while may have ended,
+  and to ask the phone with fresh: true when it matters.
+
 ## 0.277.1 (2026-12-15)
 
 ### Fixes
