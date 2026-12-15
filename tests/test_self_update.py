@@ -2129,6 +2129,10 @@ def test_a_job_of_an_earlier_load_in_this_process_may_wait_out_the_chats_before_
     read = api.self_update._self_update_status(path, now, lambda job: pytest.fail("notified"))
     assert read["step"] == "waiting_for_chats"
     assert json.loads(path.read_text())["step"] == "waiting_for_chats"
+    # A drain allowed longer than the chats counts too.
+    monkeypatch.setattr(api.self_update, "SELF_UPDATE_DRAIN_LIMIT_S", 4 * 3600.0)
+    assert api.self_update._self_update_status(path, now + 3 * 3600, lambda job: pytest.fail("notified"))["step"] == "waiting_for_chats"
+    monkeypatch.setattr(api.self_update, "SELF_UPDATE_DRAIN_LIMIT_S", 7200.0)
     # Past the chats' own limit as well, it is over.
     notified = []
     read = api.self_update._self_update_status(path, now + 3 * 3600, notified.append)
