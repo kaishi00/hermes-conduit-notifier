@@ -57,10 +57,10 @@ SKIP_DIRS = {"node_modules", ".git", ".venv", "venv", "__pycache__", ".cache", "
 # for the phone went, Codex's and Claude Code's sessions here): as the desktop's move leaves them (move.ts)
 STAYS_IN_DATA = {"proxies", "export"}
 LOCAL_FILES = {"mirror.json", "codex.json", "claude.json", "claude-mcp.json"}
-# files Studio is still writing in its own folder (a render or cut before its rename, the picture before its sound,
-# the frames it spills while composing, a cut's list, a still before its rename), gone before they'd be fetched, so a bring-back listing one
-# would stop; and a record a crash left before its rename (the mirror's among them), which isn't the film's: as
-# move.ts leaves them
+# files Studio is still writing in its own folder, gone before they'd be fetched, so a bring-back listing one would
+# stop (a render or cut before its rename, the picture before its sound, the frames it spills while composing, a
+# cut's list, a still before its rename); and a record a crash left before its rename (the mirror's among them),
+# which isn't the film's: as move.ts leaves them
 BEING_WRITTEN = re.compile(r"\.(part|tmp|v)\.mp4$|\.mp4\.txt$|\.frames$|\.(part|tmp)$|^\.mirror\.\d+\.json$|\.\d+\.\d+\.jpg$")
 # room the host keeps free after a move
 KEEP_FREE = 2 * 1024 ** 3
