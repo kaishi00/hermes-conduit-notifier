@@ -1033,7 +1033,17 @@ def _summary(path: Path, pick: Callable[[Any], Any]) -> Any:
     kept = _SUMMARIES.get(key)
     if kept is not None and kept[0] == seen:
         return kept[1]
-    value = pick(_load(path))
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        # not kept: a file in use (Windows, mid-replace) or unreadable for a
+        # moment keeps its stat when it's readable again
+        return pick(None)
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    value = pick(data)
     if len(_SUMMARIES) >= MAX_SUMMARIES:
         _SUMMARIES.clear()  # queued calls come and go under new names
     _SUMMARIES[key] = (seen, value)

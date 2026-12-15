@@ -618,3 +618,21 @@ def test_hot_reads_parse_a_record_and_a_queued_call_once_per_write(films, monkey
     films.studio.forget_computer(PC)
     films.put_view(FILM, MAC, "Anime II", view())
     assert films.computer_of(FILM) == MAC and films.waiting_films(PC) == []
+
+
+def test_a_record_that_couldnt_be_read_is_read_again(films, monkeypatch):
+    """A read that failed (a file in use for a moment) isn't kept as no film."""
+    films.put_view(FILM, PC, "Anime", view())
+    store_mod._SUMMARIES.clear()
+    real = pathlib.Path.read_text
+    failing = [True]
+
+    def read_text(self, *args, **kwargs):
+        if failing[0] and self.name == "film.json":
+            raise PermissionError("in use")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", read_text)
+    assert films.computer_of(FILM) == ""
+    failing[0] = False
+    assert films.computer_of(FILM) == PC
