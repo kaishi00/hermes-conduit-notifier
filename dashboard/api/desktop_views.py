@@ -451,7 +451,7 @@ class _DesktopViewHook:
                 self.reason = "gateway-unsupported"
                 return False
             self.socket_type = ws_transport
-            taken_from: set = set()
+            earlier: List[Any] = []
             for name in DESKTOP_VIEW_METHODS:
                 handler = methods[name]
                 if getattr(handler, _DESKTOP_VIEW_MARKER, None) is None:
@@ -463,10 +463,12 @@ class _DesktopViewHook:
                     # connection already has open come along (its watcher
                     # stops once this load is the one loaded).
                     previous = getattr(handler, _DESKTOP_VIEW_OWNER, None)
-                    if previous is not None and previous is not self and id(previous) not in taken_from:
-                        taken_from.add(id(previous))
-                        self._take_focus_from(previous)
+                    if previous is not None and previous is not self and all(p is not previous for p in earlier):
+                        earlier.append(previous)
                     setattr(handler, _DESKTOP_VIEW_OWNER, self)
+            # Once both methods come here: an open the earlier load saw in between comes too.
+            for previous in earlier:
+                self._take_focus_from(previous)
             self.reason = None
             logger.info("Conduit: marking chats Desktop opens as read")
             return True

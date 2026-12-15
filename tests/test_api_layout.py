@@ -298,11 +298,18 @@ def test_a_load_knows_when_a_newer_one_took_over(monkeypatch):
 
 
 def test_a_second_load_in_the_process_knows_an_earlier_one_ran():
-    first_spec = importlib.util.spec_from_file_location("conduit_plugin_api_beside", ROOT / "dashboard" / "plugin_api.py")
-    first = importlib.util.module_from_spec(first_spec)
-    first_spec.loader.exec_module(first)
-    second_spec = importlib.util.spec_from_file_location("conduit_plugin_api_beside", ROOT / "dashboard" / "plugin_api.py")
-    second = importlib.util.module_from_spec(second_spec)
-    second_spec.loader.exec_module(second)
-    assert first.core.LOADED_BESIDE_AN_EARLIER_LOAD is False
-    assert second.core.LOADED_BESIDE_AN_EARLIER_LOAD is True
+    try:
+        first_spec = importlib.util.spec_from_file_location("conduit_plugin_api_beside", ROOT / "dashboard" / "plugin_api.py")
+        first = importlib.util.module_from_spec(first_spec)
+        first_spec.loader.exec_module(first)
+        second_spec = importlib.util.spec_from_file_location("conduit_plugin_api_beside", ROOT / "dashboard" / "plugin_api.py")
+        second = importlib.util.module_from_spec(second_spec)
+        second_spec.loader.exec_module(second)
+        assert first.core.LOADED_BESIDE_AN_EARLIER_LOAD is False
+        assert second.core.LOADED_BESIDE_AN_EARLIER_LOAD is True
+    finally:
+        for key in [key for key in sys.modules if key.startswith("conduit_plugin_api_beside.api")]:
+            del sys.modules[key]
+        loads = sys.modules.get("conduit_push_dashboard_api_loads")
+        if loads is not None:
+            loads.finished.pop("conduit_plugin_api_beside.api", None)

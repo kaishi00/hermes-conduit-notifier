@@ -384,6 +384,7 @@ _JOB_OWNER = "_conduit_push_self_update_owner"
 # owner under it, and a stalled pull coming back claims its job under it ("pulled"), so neither
 # can slip in between the other's check and its claim.
 _CLAIM = sys.__dict__.setdefault("_conduit_push_self_update_claim", {"lock": threading.Lock(), "pulled": None})
+_CLAIM.setdefault("thread", None)
 
 
 def _own_job(job: Optional[Dict[str, Any]] = None) -> None:
@@ -1295,11 +1296,13 @@ def start_self_update(profile: Optional[str], schedule: Callable[[float, Callabl
         }
         job["pull_started_at"] = job["started_at"]
         with _CLAIM["lock"]:
-            if (current is not None and current.get("code") == "pull_stalled"
-                    and _CLAIM["pulled"] == current.get("id")):
-                # An earlier load's stalled pull came back just now: that job runs on.
+            # Read again under the lock: the stalled pull may have come back, and moved on,
+            # since the status above.
+            fresh = _read_self_update(path) or current
+            if _claimed(fresh):
+                # An earlier load's stalled pull came back: that job runs on.
                 _self_update_limiter.release("", mint)
-                return _read_self_update(path) or current
+                return fresh
             # Named before it starts, so a stalled pull of an earlier load that comes back from
             # here on stops (_taken_over).
             previous_owner = sys.__dict__.get(_JOB_OWNER)
@@ -1350,7 +1353,20 @@ def _pull_came_back(job: Dict[str, Any]) -> bool:
         if _taken_over(job):
             return False
         _pull_returned = _CLAIM["pulled"] = job.get("id")
+        _CLAIM["thread"] = (job.get("id"), threading.current_thread())
         return True
+
+
+def _claimed(job: Optional[Dict[str, Any]]) -> bool:
+    """Under _CLAIM's lock: whether this job's stalled pull came back and its thread is still
+    on it. A thread that ended (a write that failed) holds nothing, so an update can start. A
+    claim made by an earlier version, which names no thread, holds as it did there."""
+    if job is None or _CLAIM.get("pulled") != job.get("id"):
+        return False
+    claimant = _CLAIM.get("thread")
+    if isinstance(claimant, tuple) and claimant[0] == job.get("id") and not claimant[1].is_alive():
+        return False
+    return job.get("code") == "pull_stalled" or job.get("step") in SELF_UPDATE_RUNNING
 
 
 def _superseded(job: Dict[str, Any]) -> bool:
@@ -1373,6 +1389,16 @@ def _job_time(value: Any) -> float:
         return float(value or 0)
     except (TypeError, ValueError):
         return 0.0
+
+
+def _stale_after(job: Dict[str, Any]) -> float:
+    """How long a running job may stay quiet. One an earlier load of these files in this
+    process runs (from a version that names no owner) can wait out the chats and the drain,
+    which write nothing while the count holds, so it gets their limit on top."""
+    if (core.LOADED_BESIDE_AN_EARLIER_LOAD and job.get("pid") == os.getpid()
+            and job.get("boot_id") != capabilities.BOOT_ID):
+        return SELF_UPDATE_CHATS_LIMIT_S + SELF_UPDATE_GATEWAY_WAIT_S + SELF_UPDATE_STALE_S
+    return SELF_UPDATE_STALE_S
 
 
 def _self_update_status(path: Path, now: Optional[float],
@@ -1402,7 +1428,7 @@ def _self_update_status(path: Path, now: Optional[float],
         # The re-exec failed (and was logged): the new plugin waits for a restart.
         _self_update_failed(job, "Restart the Hermes dashboard on this host to finish the update",
                             "restart_needed")
-    elif (now or time.time()) - _job_time(job.get("updated_at")) > SELF_UPDATE_STALE_S:
+    elif (now or time.time()) - _job_time(job.get("updated_at")) > _stale_after(job):
         _self_update_failed(job, "The update didn't finish on the host")
     else:
         return job

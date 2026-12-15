@@ -33,6 +33,7 @@ def _unix_backend(monkeypatch):
     monkeypatch.setattr(api.self_update, "_pull_returned", None)
     monkeypatch.setattr(api.self_update, "_self_update_limiter", api.core._MintLimiter(3, 600.0))
     monkeypatch.setitem(api.self_update._CLAIM, "pulled", None)
+    monkeypatch.setitem(api.self_update._CLAIM, "thread", None)
     monkeypatch.delitem(sys.__dict__, api.self_update._JOB_OWNER, raising=False)
 
 
@@ -2069,20 +2070,51 @@ def test_an_update_asked_for_as_an_earlier_loads_stalled_pull_comes_back_starts_
                "boot_id": "an-earlier-load", "pid": os.getpid(), "started_at": time.time()}
     path.write_text(json.dumps(stalled))
     monkeypatch.setitem(api.self_update._CLAIM, "pulled", "j-old")
+    claimant_done = threading.Event()
+    claimant = threading.Thread(target=claimant_done.wait, daemon=True)
+    claimant.start()
+    monkeypatch.setitem(api.self_update._CLAIM, "thread", ("j-old", claimant))
     answer = api.self_update.start_self_update(
         None, lambda *a: pytest.fail("scheduled a restart"), path=path,
         steps=(lambda: pytest.fail("pulled a second time"), _restarted),
         homes=lambda: [tmp_path], notify=lambda job: None)
     assert answer["id"] == "j-old" and api.self_update._self_update_thread is None
     assert api.self_update._JOB_OWNER not in sys.__dict__
-    # Without that claim, the start names itself the owner before its thread runs.
-    monkeypatch.setitem(api.self_update._CLAIM, "pulled", None)
+    # A claim made by an earlier version names no thread: it holds as it did there.
+    monkeypatch.setitem(api.self_update._CLAIM, "thread", None)
+    assert api.self_update.start_self_update(
+        None, lambda *a: pytest.fail("scheduled a restart"), path=path,
+        steps=(lambda: pytest.fail("pulled a second time"), _restarted),
+        homes=lambda: [tmp_path], notify=lambda job: None)["id"] == "j-old"
+    monkeypatch.setitem(api.self_update._CLAIM, "thread", ("j-old", claimant))
+    # A claimant whose thread ended (a write that failed) holds nothing: the start names
+    # itself the owner before its thread runs.
+    claimant_done.set()
+    claimant.join(5)
     started = api.self_update.start_self_update(
         None, lambda *a: None, path=path, steps=(lambda: {"ok": True}, _restarted),
         homes=lambda: [tmp_path], notify=lambda job: None)
     api.self_update._self_update_thread.join(5)
     assert started["id"] != "j-old"
     assert sys.__dict__[api.self_update._JOB_OWNER]["job_id"] == started["id"]
+
+
+def test_a_job_of_an_earlier_load_in_this_process_may_wait_out_the_chats_before_it_counts_as_stale(monkeypatch, tmp_path):
+    # #1610 review: the chats wait and the drain write nothing while the count holds, longer
+    # than the hour a job may otherwise stay quiet.
+    path = tmp_path / "job.json"
+    now = time.time()
+    job = {"id": "j-older", "step": "waiting_for_chats", "boot_id": "an-earlier-load", "pid": os.getpid(),
+           "started_at": now - 2 * 3600, "updated_at": now - 2 * 3600}
+    path.write_text(json.dumps(job))
+    monkeypatch.setattr(api.core, "LOADED_BESIDE_AN_EARLIER_LOAD", True)
+    read = api.self_update._self_update_status(path, now, lambda job: pytest.fail("notified"))
+    assert read["step"] == "waiting_for_chats"
+    assert json.loads(path.read_text())["step"] == "waiting_for_chats"
+    # Past the chats' own limit as well, it is over.
+    notified = []
+    read = api.self_update._self_update_status(path, now + 3 * 3600, notified.append)
+    assert read["step"] == "failed" and json.loads(path.read_text())["step"] == "failed"
 
 
 def test_restart_now_with_an_unreadable_job_file_reaches_the_load_named_for_the_process(monkeypatch, tmp_path):
