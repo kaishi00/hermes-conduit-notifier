@@ -4302,8 +4302,9 @@ _did: dict[tuple[str, str], list[list[Any]]] = {}
 # How long each quick turn's steps have run: key -> [the seconds of the ones
 # that ended, when the ones running now began, those: [call, its rows in
 # _did], when one of them last ended, since when they wait on the user's
-# approval (0: they don't)]. Steps that run together count once, and a wait
-# for the user counts none (notifier issue 1605).
+# approval (0: they don't), how many approvals they wait on]. Steps that run
+# together count once, and a wait for the user counts none, until the last
+# of the approvals asked meanwhile is answered (notifier issue 1605).
 _ran: dict[tuple[str, str], list] = {}
 # The workstream a quick turn handed its rest to: key -> (ref, title, link).
 _handed: dict[tuple[str, str], tuple[str, str, str]] = {}
@@ -4334,7 +4335,7 @@ def _take_steps(session_id: Any, turn_id: Any, count: int, most: int = QUICK_STE
         if not taken or (not turn_id and now - first > seconds):
             first, taken = now, 0  # the clock starts at a step that runs
             _ran.pop(key, None)
-        ran = _ran.get(key) or [0.0, now, [], 0.0, 0.0]
+        ran = _ran.get(key) or [0.0, now, [], 0.0, 0.0, 0]
         if taken and ran[0] + (now - ran[1] if ran[2] and not ran[4] else 0.0) > seconds:
             return 0
         if taken + count > most:
@@ -4385,7 +4386,7 @@ def step_ran(session_id: Any, turn_id: Any, tool_name: Any, tool_call_id: Any = 
         if not ran[2]:
             if not ran[4]:
                 ran[0] += max(now - ran[1], 0.0)
-            ran[4] = 0.0
+            ran[4], ran[5] = 0.0, 0
         if result is not None and rows:
             # A tool_call batch's answer holds all of its calls': kept with
             # its first, for them all.
@@ -4404,14 +4405,17 @@ def steps_wait(session_id: Any) -> None:
     now = time.monotonic()
     with _steps_lock:
         for key, ran in _ran.items():
-            if key[0] == sid and ran[2] and not ran[4]:
-                ran[0] += max(now - ran[1], 0.0)
-                ran[4] = now
+            if key[0] == sid and ran[2]:
+                if not ran[4]:
+                    ran[0] += max(now - ran[1], 0.0)
+                    ran[4] = now
+                ran[5] += 1
 
 
 def steps_resume(session_id: Any) -> None:
-    """The user answered the approval (post_approval_response): the steps
-    still running count from now."""
+    """The user answered the approval (post_approval_response): once no
+    other approval of the turn's is waiting, the steps still running count
+    from now."""
     sid = str(session_id or "")
     if not sid:
         return
@@ -4419,8 +4423,10 @@ def steps_resume(session_id: Any) -> None:
     with _steps_lock:
         for key, ran in _ran.items():
             if key[0] == sid and ran[4]:
-                ran[1] = now
-                ran[4] = 0.0
+                ran[5] = max(ran[5] - 1, 0)
+                if not ran[5]:
+                    ran[1] = now
+                    ran[4] = 0.0
 
 
 # Work tools that act: a turn that called one did something about its work,
@@ -4565,7 +4571,7 @@ def give_back_steps() -> None:
                 # The ones that ran beside it did run: their time, to the last one's end.
                 if not ran[4]:
                     ran[0] += max(ran[3] - ran[1], 0.0)
-                ran[4] = 0.0
+                ran[4], ran[5] = 0.0, 0
         did = _did.get(key)
         if did:
             did[:] = [row for row in did if not any(row is own for own in running[1])]
