@@ -58,9 +58,10 @@ def say(home: Any, text: Any, *, tone: Any = None, seconds: Any = None, now: flo
         raise PetSayError(f"tone is one of: {', '.join(TONES)}.")
     if seconds is None:
         seconds = SECONDS_DEFAULT
-    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds):
+    number = _number(seconds)
+    if number is None:
         raise PetSayError(f"seconds is {SECONDS_MIN} to {SECONDS_MAX}.")
-    seconds = min(SECONDS_MAX, max(SECONDS_MIN, float(seconds)))
+    seconds = min(SECONDS_MAX, max(SECONDS_MIN, number))
     at = time.time() if now is None else now
     line: dict[str, Any] = {"id": uuid.uuid4().hex, "text": line_text, "at": at, "until": at + seconds}
     if tone:
@@ -92,9 +93,13 @@ def read(home: Any, *, now: float | None = None) -> dict[str, Any] | None:
 
 
 def _number(value: Any) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    # A finite number, else none: an int too big for a float raises OverflowError rather than reading as infinite.
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value)
+    try:
+        return float(value) if math.isfinite(value) else None
+    except OverflowError:
+        return None
 
 
 def _write(path: Path, body: str) -> None:

@@ -34,8 +34,9 @@ def _pet_say() -> Any:
         if _module is None:
             path = os.path.join(core._plugin_root(), "pet_say.py")
             spec = importlib.util.spec_from_file_location("conduit_push_dashboard_pet_say", path)
-            if spec is None or spec.loader is None:
-                raise RuntimeError("This plugin install is missing pet_say.py; update the plugin")
+            if not os.path.isfile(path) or spec is None or spec.loader is None:
+                # 501, as core's loader answers, so Conduit asks for a plugin update.
+                raise core.TokenError(501, "This plugin install is missing pet_say.py; update the plugin")
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             _module = module
