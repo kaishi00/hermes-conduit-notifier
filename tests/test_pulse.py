@@ -2402,7 +2402,7 @@ def test_a_bots_bot_chat_is_a_chat_the_person_had(db, tmp_path):
     work_store.Store(tmp_path).add("workstream", title="Disk", status="done", session_id="ws")
     db.session()
     db.session("bot", title=" Bot Chat ", pinned=0, hidden=1)
-    db.session("bot-tip", title="Bot Chat", pinned=0, hidden=1, parent="bot")  # compressed
+    db.session("bot-tip", title="Bot Chat #2", pinned=0, hidden=1, parent="bot")  # compressed, found by its parent
     db.session("ws", title="Disk", pinned=0, parent="bot")
     db.session("room", title="Ops room", pinned=0, hidden=1)
     db.session("helper", title="Look it up", pinned=0, hidden=1, parent="bot", source="subagent")  # delegate_task
