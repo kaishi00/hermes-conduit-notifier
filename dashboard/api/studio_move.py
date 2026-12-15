@@ -48,6 +48,12 @@ MAX_FILE_BYTES = 8 * 1024 ** 3
 MAX_MANIFEST_BYTES = 8 * 1024 * 1024
 # a file this small is sent, not looked for
 REUSE_MIN_BYTES = 64 * 1024
+# a move's own files, one request each, under a limit of their own: a film of thousands of files goes as fast as the
+# link carries it, and never takes the slots the bots' Studio calls need (the computer waits out a 429 and tries again)
+MOVE_FILE_LIMIT = 3000
+MOVE_FILE_WINDOW_S = 60.0
+_move_file_limiter = core._MintLimiter(MOVE_FILE_LIMIT, MOVE_FILE_WINDOW_S,
+                                       message="Too many Studio requests; try again shortly")
 # what a look for files the host already has reads at most
 SCAN_FILES = 400_000
 SCAN_S = 90.0
@@ -469,11 +475,11 @@ async def _run(fn: Any) -> Dict[str, Any]:
         raise _bad(500, f"Studio couldn't do that here: {exc.strerror or exc}")
 
 
-async def _guard(request: Request) -> None:
+async def _guard(request: Request, file: bool = False) -> None:
     studio._owner_only(request)
     studio._films_here()
-    # a move reads and writes a whole folder: Studio's own limit, as its other routes have
-    await core._scoped_acquire(studio._studio_limiter, None)
+    # a move reads and writes a whole folder: Studio's own limit, as its other routes have, and its files their own
+    await core._scoped_acquire(_move_file_limiter if file else studio._studio_limiter, None)
 
 
 @router.post("/studio/moves")
@@ -489,7 +495,7 @@ async def post_studio_move(request: Request, response: Response) -> Dict[str, An
 @router.post("/studio/moves/{move}/file")
 async def post_studio_move_file(request: Request, response: Response, move: str, path: str) -> Dict[str, Any]:
     """One of the move's files, checked against its size and SHA-256."""
-    await _guard(request)
+    await _guard(request, file=True)
     _no_cache(response)
     folder = await asyncio.to_thread(_move_folder, move)
     # a file sent again after the move was handed over never makes a second staging folder
@@ -578,7 +584,7 @@ async def get_studio_move_out(request: Request, response: Response, film: str) -
 @router.get("/studio/moves/out/{film}/file")
 async def get_studio_move_out_file(request: Request, film: str, path: str) -> Any:
     """One file of a film the engine holds, for a move to the computer."""
-    await _guard(request)
+    await _guard(request, file=True)
     try:
         found = await asyncio.to_thread(film_file_path, film, path)
     except OSError:

@@ -51,6 +51,7 @@ def client(tmp_path, monkeypatch):
     home.mkdir(parents=True)
     monkeypatch.setattr(api.core, "_calls_home", lambda: home)
     monkeypatch.setattr(api.studio, "_studio_limiter", api.core._MintLimiter(1000, 60))
+    monkeypatch.setattr(api.studio_move, "_move_file_limiter", api.core._MintLimiter(1000, 60))
     monkeypatch.setattr(api.workspace, "_managed_boundary", lambda: None)
     monkeypatch.setattr(api.studio_engine.supervisor, "tools", lambda: {"node": "node", "ffmpeg": "ffmpeg", "ffprobe": "ffprobe"})
     monkeypatch.setattr(pathlib.Path, "home", classmethod(lambda cls: tmp_path / "hermes"))
@@ -389,3 +390,21 @@ def test_a_file_waits_for_a_done_handing_the_move_over_and_never_lands_after_it(
         move_mod._keep_file(gone, tmp_path / ".y.part", "a/clip.mov")
     assert getattr(refused.value, "status_code", None) == 404
     assert not gone.exists()
+
+
+def test_a_moves_files_have_a_limit_of_their_own_so_a_big_film_never_takes_the_bots_slots(client, monkeypatch):
+    # Studio's own limit nearly spent: the move's start takes the last slot, its files still go under theirs
+    monkeypatch.setattr(api.studio, "_studio_limiter", api.core._MintLimiter(1, 60))
+    monkeypatch.setattr(api.studio_move, "_move_file_limiter",
+                        api.core._MintLimiter(2, 60, message="Too many Studio requests; try again shortly"))
+    started = client.post(f"{BASE}/studio/moves", json=manifest())
+    assert started.status_code == 200
+    move = started.json()["move"]
+    for path, data in ((".conduit-studio/state.json", STATE), (".conduit-studio/shelf/e1-v1.mp4", CLIP)):
+        sent = client.post(f"{BASE}/studio/moves/{move}/file", params={"path": path}, content=data)
+        assert sent.status_code == 200, sent.text
+    # past the files' own limit: a 429 the computer waits out, not a refusal of the move
+    again = client.post(f"{BASE}/studio/moves/{move}/file", params={"path": ".conduit-studio/state.json"}, content=STATE)
+    assert again.status_code == 429 and "Too many Studio requests" in again.json()["detail"]
+    # and Studio's other routes keep their own count
+    assert client.get(f"{BASE}/studio/moves/{move}").status_code == 429
