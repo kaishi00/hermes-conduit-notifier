@@ -1380,6 +1380,10 @@ def test_an_open_promise_pulse_saw_done_after_do_it_closes_and_undo_reopens_it(l
     assert item["status"] == "done" and item["closed_by"] == learning.ACT_DONE_BY
     control.done(live.store, card_id, False)
     assert live.store.item(item_id)["status"] == "open"
+    # Undo of the mark Pulse made sticks: its check isn't put back to see the same chat and mark it again (#1571).
+    assert live.store.act(card_id)["check_at"] is None
+    run_acts(live, llm_saying(done=True, why="it's out"), acted_at + 10 * followup.ACT_FIRST_S)
+    assert live.store.done_marks([card_id]) == {}
 
 
 def test_a_do_it_check_reads_where_a_long_chat_got_it_done(live):
