@@ -179,6 +179,9 @@ def test_a_film_the_engine_holds_goes_back_to_a_computer(client):
     listed = client.get(f"{BASE}/studio/moves/out/{FILM}").json()
     assert listed["folder"] == "Duel" and listed["from"] == str(folder.resolve())
     assert sorted(f["path"] for f in listed["files"]) == [".conduit-studio/cuts/working.mp4", ".conduit-studio/state.json"]
+    # each with its time, so a same-size save while the film comes shows
+    cut = next(f for f in listed["files"] if f["path"].endswith("working.mp4"))
+    assert cut["mtime"] == (folder / ".conduit-studio" / "cuts" / "working.mp4").stat().st_mtime_ns // 1_000_000
     got = client.get(f"{BASE}/studio/moves/out/{FILM}/file", params={"path": ".conduit-studio/state.json"})
     assert got.content == STATE
     assert client.get(f"{BASE}/studio/moves/out/{FILM}/file", params={"path": "../../registry.json"}).status_code == 404

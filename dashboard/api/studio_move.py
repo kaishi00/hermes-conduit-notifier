@@ -369,7 +369,9 @@ def film_files(film: str) -> Dict[str, Any]:
             # the host's own: where its copy for the phone went, files on their way
             if rel in (".conduit-studio/mirror.json",) or name.endswith(".conduit-part"):
                 continue
-            files.append({"path": rel, "size": path.stat().st_size})
+            st = path.stat()
+            # its time too, so the computer can tell a same-size save made while the film came
+            files.append({"path": rel, "size": st.st_size, "mtime": int(st.st_mtime_ns // 1_000_000)})
             if len(files) > MAX_FILES:
                 raise _bad(413, "That film has too many files to move")
     return {"folder": folder.name, "from": str(folder), "files": files, "bytes": sum(f["size"] for f in files)}
