@@ -2824,14 +2824,14 @@ var Source = class Source {
 		return src;
 	}
 	async spillRange(lo, hi, file) {
+		const fd = openSync(file, "w+");
+		this.spill = {
+			fd,
+			file,
+			from: lo,
+			n: 0
+		};
 		try {
-			const fd = openSync(file, "w+");
-			this.spill = {
-				fd,
-				file,
-				from: lo,
-				n: 0
-			};
 			while (this.at < hi) {
 				const f = await this.reader.next();
 				if (!f) break;
