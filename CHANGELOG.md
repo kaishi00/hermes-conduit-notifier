@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.279.0 (2026-12-15)
+
+### New and improved
+
+- Pulse now reads your Bot Chats too, in its reports, what it remembers and its
+  checks for things already done, so it no longer misses what you tell your
+  bots there. Work updates and bot-to-bot asks stay out.
+
 ## 0.278.0 (2026-12-15)
 
 ### New and improved
