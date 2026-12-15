@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import sys
+import shutil
 import threading
 import time
 import types
@@ -141,6 +142,16 @@ def test_a_stop_and_the_engine_taking_the_move_never_both_win(client):
     assert client.get(f"{BASE}/studio/moves/{move}").status_code == 404
     again = client.post(f"{BASE}/studio/moves/{move}/file", params={"path": ".conduit-studio/state.json"}, content=STATE)
     assert again.status_code == 409 and "stopped" in again.json()["detail"]
+    # and one stopped while its files still came (no ready.json yet) reads the same way
+    started = client.post(f"{BASE}/studio/moves", json=manifest()).json()
+    move_mod.shutil.rmtree = lambda p, **kw: None
+    try:
+        assert client.delete(f"{BASE}/studio/moves/{started['move']}").json() == {"ok": True}
+    finally:
+        move_mod.shutil.rmtree = real
+    assert client.get(f"{BASE}/studio/moves/{started['move']}").status_code == 404
+    late = client.post(f"{BASE}/studio/moves/{started['move']}/file", params={"path": started["need"][0]}, content=CLIP)
+    assert late.status_code == 409 and "stopped" in late.json()["detail"]
     # one the engine refused can be cleared
     move, folder = handed()
     os.replace(folder / "ready.json", folder / "taken.json")
@@ -326,3 +337,29 @@ def test_a_done_sent_again_changes_nothing_and_set_aside_films_go_after_a_week(c
         os.utime(f, (1, 1))
     move_mod.sweep_moves(now)
     assert not old.exists() and fresh.exists()
+
+
+def test_a_file_waits_for_a_done_handing_the_move_over_and_never_lands_after_it(client, tmp_path):
+    folder = tmp_path / "move"
+    (folder / "staging").mkdir(parents=True)
+    part = folder / ".x.part"
+    part.write_bytes(CLIP)
+    errors = []
+
+    def keep():
+        try:
+            move_mod._keep_file(folder, part, "clip.mov")
+        except Exception as exc:  # the 409 the route answers
+            errors.append(exc)
+
+    with move_mod._handover:
+        thread = threading.Thread(target=keep)
+        thread.start()
+        thread.join(0.3)
+        assert thread.is_alive()
+        # the done hands the move over while the file waits: the engine takes staging
+        (folder / "taken.json").write_text("{}")
+        shutil.rmtree(folder / "staging")
+    thread.join(5)
+    assert errors and getattr(errors[0], "status_code", None) == 409
+    assert not (folder / "staging").exists()

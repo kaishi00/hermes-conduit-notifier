@@ -540,6 +540,12 @@ def _drop_move(move: str) -> Dict[str, Any]:
     except FileNotFoundError:
         if (folder / "taken.json").exists() and not (folder / "failed.json").exists():
             raise _bad(409, "The host is taking that film already")
+        # stopped while its files still came: marked the same way, so a folder that can't all go still reads as
+        # stopped (the lock keeps a done from handing it over meanwhile)
+        try:
+            (folder / "stopped.json").write_text("{}", encoding="utf-8")
+        except OSError:
+            pass
     except OSError as exc:
         raise _bad(500, f"Studio couldn't stop that move: {exc.strerror or exc}")
     shutil.rmtree(folder, ignore_errors=True)
