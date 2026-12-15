@@ -812,8 +812,10 @@ def _phone(args: dict[str, Any], store: PhoneStore | None = None, exact: bool = 
     else:
         answer["focus"] = {**state["focus"], "age": _ago(state["focus_at"], now)}
     answer["note"] = ("Each part is the latest the phone sent (see its age); the phone updates it when Conduit is "
-                      "open and on background wakes, so an old age means it may have changed. A Focus label is "
-                      "what the user named it in Conduit's Focus filter.")
+                      "open and on background wakes, so an old age means it may have changed. A Focus's age is "
+                      "since it turned on: one that ended while Conduit wasn't running is seen at the phone's next "
+                      "wake, so when it matters whether a Focus on for a while has ended, ask with fresh: true. A "
+                      "Focus label is what the user named it in Conduit's Focus filter.")
     if refreshed is not None:
         answer["fresh_result"], answer["fresh"] = refreshed
     return answer

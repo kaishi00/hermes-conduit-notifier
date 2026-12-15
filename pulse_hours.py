@@ -301,11 +301,13 @@ def busy(home: Optional[Path], now: float) -> Optional[tuple[str, Optional[float
                         status.get("carplay") is True or (status.get("activity") == "automotive"
                                                           and status.get("activity_confidence") != "low")):
                     return DRIVING, None
-                # The phone sends its Focus as it turns on and as it ends (the
-                # filter runs with its defaults then), so the latest is current
-                # however old it is: a work or sleep Focus lasts for hours. An
-                # end that never came (the phone died or couldn't reach Hermes)
-                # holds each push BUSY_MAX_S at most, then it shows without one.
+                # The phone sends its Focus as it turns on and as it ends, and
+                # reads it again from iOS at each sync and background wake (an
+                # end while Conduit wasn't running has no filter run; app issue
+                # 4594), so the latest stands however old it is: a work or
+                # sleep Focus lasts for hours. An end that never came (the
+                # phone died or couldn't reach Hermes) holds each push
+                # BUSY_MAX_S at most, then it shows without one.
                 if isinstance(focus, dict) and focus.get("active") is True and focus.get("hold_calls") is True:
                     return FOCUS, None
     except Exception:  # noqa: BLE001 — unreadable: not busy, as before
