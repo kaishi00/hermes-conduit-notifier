@@ -2099,6 +2099,24 @@ def test_an_update_asked_for_as_an_earlier_loads_stalled_pull_comes_back_starts_
     assert sys.__dict__[api.self_update._JOB_OWNER]["job_id"] == started["id"]
 
 
+def test_a_claimed_job_that_moved_on_holds_while_its_thread_runs(monkeypatch):
+    # #1612 review: past the download the claim still holds, and lets go once its thread ends.
+    done = threading.Event()
+    claimant = threading.Thread(target=done.wait, daemon=True)
+    claimant.start()
+    monkeypatch.setitem(api.self_update._CLAIM, "pulled", "j-old")
+    monkeypatch.setitem(api.self_update._CLAIM, "thread", ("j-old", claimant))
+    job = {"id": "j-old", "step": "restarting_gateway"}
+    with api.self_update._CLAIM["lock"]:
+        assert api.self_update._claimed(job) is True
+        assert api.self_update._claimed({"id": "j-new", "step": "restarting_gateway"}) is False
+        assert api.self_update._claimed({"id": "j-old", "step": "done"}) is False
+    done.set()
+    claimant.join(5)
+    with api.self_update._CLAIM["lock"]:
+        assert api.self_update._claimed(job) is False
+
+
 def test_a_job_of_an_earlier_load_in_this_process_may_wait_out_the_chats_before_it_counts_as_stale(monkeypatch, tmp_path):
     # #1610 review: the chats wait and the drain write nothing while the count holds, longer
     # than the hour a job may otherwise stay quiet.
@@ -2111,6 +2129,10 @@ def test_a_job_of_an_earlier_load_in_this_process_may_wait_out_the_chats_before_
     read = api.self_update._self_update_status(path, now, lambda job: pytest.fail("notified"))
     assert read["step"] == "waiting_for_chats"
     assert json.loads(path.read_text())["step"] == "waiting_for_chats"
+    # A drain allowed longer than the chats counts too.
+    monkeypatch.setattr(api.self_update, "SELF_UPDATE_DRAIN_LIMIT_S", 4 * 3600.0)
+    assert api.self_update._self_update_status(path, now + 3 * 3600, lambda job: pytest.fail("notified"))["step"] == "waiting_for_chats"
+    monkeypatch.setattr(api.self_update, "SELF_UPDATE_DRAIN_LIMIT_S", 7200.0)
     # Past the chats' own limit as well, it is over.
     notified = []
     read = api.self_update._self_update_status(path, now + 3 * 3600, notified.append)
