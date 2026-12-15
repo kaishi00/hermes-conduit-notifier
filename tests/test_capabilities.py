@@ -220,6 +220,8 @@ def test_every_capability_names_a_served_route_family():
         "room-chats": "/rooms/chats",
         # ?conduit_profile= on the rooms routes that need the dashboard process, the setup's first.
         "room-dashboard-profiles": "/rooms/setup",
+        # ?conduit_profile= on the update, so another profile's runs in the dashboard.
+        "update-dashboard-profiles": "/self/update",
         # Use my data's free/busy, set in the choices.
         "room-free-busy": "/rooms/choices",
         "room-run-work": "/rooms/choices",

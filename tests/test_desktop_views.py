@@ -454,6 +454,24 @@ def test_a_watcher_that_gave_up_can_start_again(monkeypatch):
     assert hook._thread is None
 
 
+def test_a_newer_load_of_the_files_ends_this_loads_watcher(monkeypatch, tmp_path):
+    # Hermes 1.0.4 loads an updated plugin's dashboard files again in the running dashboard: the
+    # new load's watcher takes over, so this one stops, waiting to install or sweeping.
+    sweeps = []
+    monkeypatch.setattr(api.core, "superseded", lambda: True)
+    hook = _hook()
+    monkeypatch.setattr(hook, "try_install_quietly", lambda: False)
+    hook._thread = threading.current_thread()
+    hook._run()
+    assert hook._thread is None
+    hook = _hook()
+    monkeypatch.setattr(hook, "try_install_quietly", lambda: True)
+    monkeypatch.setattr(hook, "sweep", lambda: sweeps.append(1))
+    hook._thread = threading.current_thread()
+    hook._run()
+    assert hook._thread is None and sweeps == []
+
+
 def test_a_failing_install_attempt_keeps_the_watcher_restartable(monkeypatch):
     monkeypatch.setattr(api.desktop_views, "DESKTOP_VIEWS_INSTALL_WINDOW_S", 0.0)
     hook = _hook()

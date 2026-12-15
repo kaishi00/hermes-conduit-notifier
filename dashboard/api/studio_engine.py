@@ -33,6 +33,7 @@ holds here: its renders, Cuts, frames, Shelf files and beats at full quality.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -468,12 +469,24 @@ class Supervisor:
             self._thread = thread
 
     def _run(self) -> None:
-        while True:
+        while not core.superseded():
             try:
                 self.check()
             except Exception:  # noqa: BLE001 — tried again next round
                 logger.warning("Conduit Studio: the engine's supervisor failed a round", exc_info=True)
             time.sleep(CHECK_S)
+        # A newer load of these files (an update Hermes loaded in place) runs the engine from its
+        # own code: this load's stops and lets go of the host's lock for it.
+        self.retire()
+
+    def retire(self) -> None:
+        with self._lock:
+            engine, self.engine = self.engine, None
+            self._thread = None
+        if engine is not None:
+            with contextlib.suppress(Exception):
+                engine.stop()
+        self._unlock()
 
     def _lock_file(self, root: Path) -> bool:
         """One engine per host: held by this process while its engine runs."""

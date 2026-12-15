@@ -378,11 +378,15 @@ class _DesktopViewHook:
     def _watch(self) -> None:
         deadline = time.monotonic() + DESKTOP_VIEWS_INSTALL_WINDOW_S
         while not self.try_install_quietly():
+            if core.superseded():
+                return  # a newer load of these files waits in its place
             if time.monotonic() >= deadline:
                 logger.info("Conduit: not marking chats Desktop opens as read here (%s)", self.reason)
                 return
             time.sleep(DESKTOP_VIEWS_INSTALL_POLL_S)
-        while True:
+        # A newer load of these files (an update Hermes loaded in place) has
+        # its own watcher, and the wrappers now hand opens to it.
+        while not core.superseded():
             self._wake.wait(DESKTOP_VIEWS_SWEEP_S)
             self._wake.clear()
             try:

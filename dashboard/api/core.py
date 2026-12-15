@@ -37,6 +37,21 @@ from . import bot_toolsets, link_status, session_route
 logger = logging.getLogger(__package__.rpartition(".")[0] or __name__)
 
 
+# The package this load of dashboard/api/ made. Hermes 1.0.4 loads the files
+# again in the running dashboard once it pulls an update (its own Update
+# button, its nightly auto-update, and Conduit's update, which pulls through
+# it): the earlier load's loops and jobs run on beside the new one.
+_THIS_LOAD = sys.modules.get(__package__)
+
+
+def superseded() -> bool:
+    """Whether a newer load of these files took over in this process. A loop
+    of this load ends then, and the new load's own takes its place. A newer
+    load that failed to import leaves none, so this one keeps going."""
+    current = sys.modules.get(__package__)
+    return _THIS_LOAD is not None and current is not None and current is not _THIS_LOAD
+
+
 def _dashboard_dir() -> str:
     """dashboard/ (this file is dashboard/api/core.py)."""
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

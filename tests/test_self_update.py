@@ -1721,11 +1721,40 @@ def test_the_update_route_passes_force_on(monkeypatch):
         return {"id": "j", "step": "downloading"}
 
     monkeypatch.setattr(api.self_update, "start_self_update", start)
-    request = types.SimpleNamespace(state=types.SimpleNamespace())
+    request = types.SimpleNamespace(state=types.SimpleNamespace(), query_params={})
     asyncio.run(api.self_update.post_self_update(request, types.SimpleNamespace(headers={}),
                                                  profile="coder", force=True))
     asyncio.run(api.self_update.post_self_update(request, types.SimpleNamespace(headers={})))
     assert seen == [("coder", True), (None, False)]
+
+
+def test_another_profiles_update_named_as_conduit_profile_runs_here_for_it(monkeypatch):
+    # Hermes sends a ?profile= naming another profile to that profile's plugin host, which
+    # restarts nothing: Conduit names it as ?conduit_profile=, the update runs in this
+    # dashboard, and the job (so its push) is that profile's.
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    seen = []
+
+    def start(profile, schedule, *, force=False):
+        seen.append(profile)
+        return {"id": "j", "step": "downloading", "profile": profile or ""}
+
+    async def refused(name):
+        return name == "off"
+
+    monkeypatch.setattr(api.self_update, "start_self_update", start)
+    monkeypatch.setattr(api.core, "_plugin_refused_on", refused)
+    app = FastAPI()
+    app.include_router(api.router)
+    client = TestClient(app)
+    answer = client.post("/self/update?conduit_profile=second")
+    assert answer.status_code == 200 and answer.json()["job"]["profile"] == "second"
+    assert client.post("/self/update?conduit_profile=second&profile=other").status_code == 400
+    # A profile that turned the plugin off is refused as its own requests are.
+    assert client.post("/self/update?conduit_profile=off").status_code == 404
+    assert seen == ["second"]
+    assert "update-dashboard-profiles" in api.capabilities.ROUTE_CAPABILITIES
 
 
 @pytest.mark.parametrize("takes_force", [True, False])
@@ -1941,3 +1970,51 @@ def test_a_plugin_hosts_job_says_it_pulls_only(monkeypatch, tmp_path):
     assert job["pull_only"] is True
     final = json.loads(path.read_text())
     assert final["pull_only"] is True and final["failed_step"] == "downloading"
+
+
+def test_a_job_runs_on_in_the_load_that_started_it_when_hermes_loads_the_files_again(monkeypatch, tmp_path):
+    # Hermes 1.0.4 pulls an update (Conduit's own included) and loads the plugin's dashboard files
+    # again in the same dashboard. The new load must not read the earlier load's job as one a
+    # restart cut short: it would mark it failed and push that it failed while the job runs on.
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    name = "conduit_plugin_api_reloaded"
+    first_spec = importlib.util.spec_from_file_location(name, ROOT / "dashboard" / "plugin_api.py")
+    first = importlib.util.module_from_spec(first_spec)
+    first_spec.loader.exec_module(first)
+    path = first.self_update._self_update_path()
+    job = {"id": "j-reload", "step": "downloading", "from_version": first.capabilities.LOADED_VERSION,
+           "boot_id": first.capabilities.BOOT_ID, "pid": os.getpid(), "profile": "coder",
+           "started_at": time.time(), "pull_started_at": time.time(), "updated_at": time.time()}
+    first.self_update._write_self_update(path, job)
+    release = threading.Event()
+    thread = threading.Thread(target=release.wait, daemon=True)
+    thread.start()
+    monkeypatch.setattr(first.self_update, "_self_update_thread", thread)
+    monkeypatch.setattr(first.self_update, "_self_update_job", job)
+    monkeypatch.delitem(sys.__dict__, first.self_update._JOB_OWNER, raising=False)
+    first.self_update._own_job()
+    try:
+        assert first.core.superseded() is False
+        second_spec = importlib.util.spec_from_file_location(name, ROOT / "dashboard" / "plugin_api.py")
+        second = importlib.util.module_from_spec(second_spec)
+        second_spec.loader.exec_module(second)  # its import finishes a job a restart left: not this one
+        assert second.capabilities.BOOT_ID != first.capabilities.BOOT_ID
+        assert first.core.superseded() is True and second.core.superseded() is False
+        notified = []
+        status = second.self_update.self_update_status(path, notify=notified.append)
+        assert status["id"] == "j-reload" and status["step"] == "downloading"
+        assert json.loads(path.read_text())["step"] == "downloading" and notified == []
+        # A second start answers the same job rather than starting another beside it.
+        again = second.self_update.start_self_update("coder", lambda *_: None, path=path,
+                                                     steps=(lambda: pytest.fail("no second pull"), _restarted))
+        assert again["id"] == "j-reload"
+        # Once its thread is gone without a word, the load that ran it says so, once.
+        release.set()
+        thread.join(5)
+        status = second.self_update.self_update_status(path, notify=notified.append)
+        assert status["step"] == "failed"
+    finally:
+        release.set()
+        sys.__dict__.pop(first.self_update._JOB_OWNER, None)
+        for key in [key for key in sys.modules if key == f"{name}.api" or key.startswith(f"{name}.api.")]:
+            del sys.modules[key]
