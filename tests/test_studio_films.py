@@ -587,3 +587,52 @@ def test_a_set_aside_film_offers_no_work(films):
     films.add_entry(FILM, {"op": "approve-cut"})
     (films.root / FILM).rename(films.root / f".{FILM}.gone-abcd")
     assert films.waiting_films(PC) == []
+
+
+def test_hot_reads_parse_a_record_and_a_queued_call_once_per_write(films, monkeypatch):
+    """The films list, a long poll's ticks and owner checks read a film's
+    record (up to 4 MB) and a queued call (a transcript) once per write,
+    not on every call (notifier#1568)."""
+    films.put_view(FILM, PC, "Anime", view(big="x" * 1000))
+    films.add_entry(FILM, {"op": "chat-say", "text": "hi"})
+    films.studio.add_request(PC, "nahida", "Nahida", "s1", "Chat", "join", {"text": "y" * 1000})
+    parsed = []
+    real = store_mod._load
+    monkeypatch.setattr(store_mod, "_load", lambda path: parsed.append(path.name) or real(path))
+    for _ in range(3):
+        assert films.films()[0]["waiting"] == 1
+        assert films.waiting_films(PC) == [FILM] and films.computer_of(FILM) == PC
+        assert films.studio.has_waiting(PC) and not films.studio.has_waiting(MAC)
+    reads = [name for name in parsed if name != "computers.json"]
+    assert len(set(reads)) == len(reads) <= 3, f"each file parsed once, not per call: {parsed}"
+    # a new record, owner or inbox entry is read at once
+    parsed.clear()
+    films.put_view(FILM, PC, "Anime II", view())
+    films.add_entry(FILM, {"op": "chat-say", "text": "again"})
+    listed = films.films()[0]
+    assert listed["title"] == "Anime II" and listed["waiting"] == 2
+    # a taken call is the whole call, not its summary
+    claimed = films.studio.claim(PC)
+    assert len(claimed) == 1 and claimed[0]["args"] == {"text": "y" * 1000} and claimed[0]["tool"] == "join"
+    assert not films.studio.has_waiting(PC)
+    films.studio.forget_computer(PC)
+    films.put_view(FILM, MAC, "Anime II", view())
+    assert films.computer_of(FILM) == MAC and films.waiting_films(PC) == []
+
+
+def test_a_record_that_couldnt_be_read_is_read_again(films, monkeypatch):
+    """A read that failed (a file in use for a moment) isn't kept as no film."""
+    films.put_view(FILM, PC, "Anime", view())
+    store_mod._SUMMARIES.clear()
+    real = pathlib.Path.read_text
+    failing = [True]
+
+    def read_text(self, *args, **kwargs):
+        if failing[0] and self.name == "film.json":
+            raise PermissionError("in use")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", read_text)
+    assert films.computer_of(FILM) == ""
+    failing[0] = False
+    assert films.computer_of(FILM) == PC

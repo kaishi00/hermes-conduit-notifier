@@ -298,6 +298,11 @@ class StudioStore:
                 if (self._dir("results") / f"{request['id']}.json").exists():
                     continue
                 path = self._dir("requests") / f"{request['id']}.json"
+                # the whole call (its args can carry a transcript) only for one
+                # this computer takes
+                request = _load(path)
+                if not isinstance(request, dict):
+                    continue
                 try:
                     os.replace(path, path.with_suffix(".claimed"))
                 except OSError:
@@ -306,6 +311,8 @@ class StudioStore:
         return sorted(taken, key=lambda item: float(item.get("at") or 0))
 
     def has_waiting(self, computer: str) -> bool:
+        """Asked every poll tick of an open ``/studio/next``: a queued call is
+        parsed once, not on every tick (``_summary``)."""
         return any(request.get("computer") == computer for request in self._requests(include_claimed=False, sweep=False))
 
     def claimed(self, request_id: str, computer: str) -> dict[str, Any] | None:
@@ -371,6 +378,8 @@ class StudioStore:
     # --- files ----------------------------------------------------------------
 
     def _requests(self, include_claimed: bool, *, sweep: bool = True) -> list[dict[str, Any]]:
+        """Each live call's id, computer and time (``_request_head``), not the
+        whole call: ``claim`` reads that for the calls it takes."""
         folder = self.root / "requests"
         if not folder.is_dir():
             if sweep:
@@ -384,8 +393,8 @@ class StudioStore:
                 continue
             if not sweep and not include_claimed and path.suffix != ".json":
                 continue
-            data = _load(path)
-            if not isinstance(data, dict) or not isinstance(data.get("id"), str) or not ID_RE.match(data["id"]):
+            data = _summary(path, _request_head)
+            if data is None:
                 continue
             if now - float(data.get("at") or 0) > STALE_S:
                 if sweep:
@@ -393,7 +402,7 @@ class StudioStore:
                 continue
             known.add(data["id"])
             if path.suffix == ".json" or include_claimed:
-                found.append(data)
+                found.append(dict(data))
         if sweep:
             self._sweep_blobs(known)
         return found
@@ -568,14 +577,14 @@ class FilmStore:
         self._sweep_gone()
         found = []
         for folder in self.root.iterdir():
-            record = _load(folder / "film.json") if folder.is_dir() and ID_RE.match(folder.name) else None
-            if not isinstance(record, dict):
+            record = self._head(folder) if folder.is_dir() and ID_RE.match(folder.name) else None
+            if record is None:
                 continue
-            computer = str(record.get("computer") or "")
-            found.append({"id": folder.name, "title": record.get("title") or "Film", "computer": computer,
+            computer = record["computer"]
+            found.append({"id": folder.name, "title": record["title"], "computer": computer,
                           "computer_name": (computers.get(computer) or {}).get("name") or "",
-                          "online": computer in online, "updated": record.get("updated") or 0,
-                          "waiting": sum(1 for entry in self._entries(folder) if entry.get("state") == "waiting")})
+                          "online": computer in online, "updated": record["updated"],
+                          "waiting": _summary(folder / "inbox.json", _waiting_count) or 0})
         return sorted(found, key=lambda item: -float(item["updated"] or 0))
 
     def film(self, film: str) -> dict[str, Any] | None:
@@ -591,8 +600,15 @@ class FilmStore:
                 "inbox": self._entries(folder)}
 
     def computer_of(self, film: str) -> str:
-        record = _load(self.root / clean_id(film, "film") / "film.json")
-        return str(record.get("computer") or "") if isinstance(record, dict) else ""
+        record = self._head(self.root / clean_id(film, "film"))
+        return record["computer"] if record else ""
+
+    @staticmethod
+    def _head(folder: Path) -> dict[str, Any] | None:
+        """The record's title, computer and time, parsed once per write of the
+        record (up to ``MAX_VIEW_BYTES``) rather than on every listing, long
+        poll and owner check. None with no record."""
+        return _summary(folder / "film.json", _film_head)
 
     def forget(self, film: str, computer: str) -> bool:
         """The film is gone from its computer (or moved home): its copy goes."""
@@ -734,8 +750,8 @@ class FilmStore:
             used = sum(int(value.get("bytes") or 0) for value in data.values() if isinstance(value, dict)) \
                 if isinstance(data, dict) else 0
             total += used
-            record = _load(folder / "film.json")
-            updated = float(record.get("updated") or 0) if isinstance(record, dict) else 0.0
+            record = self._head(folder)
+            updated = float(record["updated"] or 0) if record else 0.0
             if folder.name != keep and used:
                 films.append((updated, folder, used))
         for _, folder, used in sorted(films, key=lambda item: item[0]):
@@ -878,9 +894,8 @@ class FilmStore:
         found = []
         for folder in self.root.iterdir():
             # a forgotten film set aside (``.<film>.gone-*``) offers nothing
-            record = _load(folder / "film.json") if folder.is_dir() and ID_RE.match(folder.name) else None
-            if isinstance(record, dict) and record.get("computer") == computer \
-                    and any(entry.get("state") == "waiting" for entry in self._entries(folder)):
+            record = self._head(folder) if folder.is_dir() and ID_RE.match(folder.name) else None
+            if record and record["computer"] == computer and _summary(folder / "inbox.json", _waiting_count):
                 found.append(folder.name)
         return sorted(found)
 
@@ -997,6 +1012,61 @@ class FilmStore:
             yield state
             if json.dumps(state, sort_keys=True) != before:
                 self.studio._write_file(path, state)
+
+# What a hot read takes from a file, kept per file until the file changes. A
+# write here always replaces the file whole (``_write_file``), so its inode,
+# time or size moves with every write; a file read just as it's replaced is
+# kept under the older stat and read again next time.
+_SUMMARIES: dict[tuple[str, Any], tuple[tuple[int, int, int], Any]] = {}
+MAX_SUMMARIES = 4096
+
+
+def _summary(path: Path, pick: Callable[[Any], Any]) -> Any:
+    """``pick`` of the file's JSON, parsed only when the file changed since
+    the last call. None when there's no file."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    seen = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+    key = (str(path), pick)
+    kept = _SUMMARIES.get(key)
+    if kept is not None and kept[0] == seen:
+        return kept[1]
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        # not kept: a file in use (Windows, mid-replace) or unreadable for a
+        # moment keeps its stat when it's readable again
+        return pick(None)
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    value = pick(data)
+    if len(_SUMMARIES) >= MAX_SUMMARIES:
+        _SUMMARIES.clear()  # queued calls come and go under new names
+    _SUMMARIES[key] = (seen, value)
+    return value
+
+
+def _film_head(record: Any) -> dict[str, Any] | None:
+    if not isinstance(record, dict):
+        return None
+    return {"title": record.get("title") or "Film", "computer": str(record.get("computer") or ""),
+            "updated": record.get("updated") or 0}
+
+
+def _request_head(data: Any) -> dict[str, Any] | None:
+    if not isinstance(data, dict) or not isinstance(data.get("id"), str) or not ID_RE.match(data["id"]):
+        return None
+    return {"id": data["id"], "computer": data.get("computer"), "at": data.get("at")}
+
+
+def _waiting_count(data: Any) -> int:
+    entries = data.get("entries") if isinstance(data, dict) else None
+    return sum(1 for entry in entries or [] if isinstance(entry, dict) and entry.get("state") == "waiting")
+
 
 def _load(path: Path) -> Any:
     try:
