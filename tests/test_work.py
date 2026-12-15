@@ -817,6 +817,30 @@ def test_a_notice_turn_keeps_a_full_report_and_its_own_words_and_says_nothing_ne
     assert on.get(ref).status == "failed" and on.get(ref).last_result == kept
 
 
+def test_a_notice_turn_after_a_short_report_keeps_its_whole_reply_and_one_asking_for_the_screen_keeps_both(
+        on, hermes, home):
+    sid = "20261215_work_notice3"
+    ref = on.add("workstream", title="Scan", status="running", session_id=sid).ref
+    _turns_db(home, sid, [("user", "Start the scan.", None), ("assistant", "REPORT: scan started.", None)])
+    _finish(sid, "REPORT: scan started.")
+    reply = ("The scan finished. " + "Found one thing. " * 70).rstrip()  # past AFTER_REPORT_CHARS, fits beside a short report
+    _turns_db(home, sid, [("user", "[IMPORTANT: Background process proc_1 completed (exit code 0).]", None),
+                          ("assistant", reply, None)])
+    _finish(sid, reply)
+    kept = on.get(ref).last_result
+    assert kept == "REPORT: scan started.\n\n" + work.AFTER_REPORT + reply
+    # A notice turn that stops for the user on the screen keeps the report too.
+    on.update(ref, status="running")
+    _turns_db(home, sid, [("user", "[IMPORTANT: Background process proc_2 completed (exit code 0).]", None),
+                          ("assistant", "Sign in to finish the upload.", None)])
+    work.turn_started(sid)
+    on.update(ref, progress={"screen": "Sign in to the bank", "screen_at": 1e12})
+    work.turn_ended(sid, "Sign in to finish the upload.")
+    work.turn_finished(sid, failed=False, interrupted=False)
+    assert on.get(ref).last_result.startswith("REPORT: scan started.")
+    assert on.get(ref).last_result.endswith(work.AFTER_REPORT + "Sign in to finish the upload.")
+
+
 def test_asks_never_go_in_a_circle_or_deeper_than_two_bots(bots, hermes, monkeypatch):
     assert call("work_ask", {"bot": "nahida", "text": "Help with the report."})["ok"]
     as_bot(monkeypatch, bots, "nahida")
