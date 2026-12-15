@@ -451,7 +451,7 @@ async def post_studio_move_file(request: Request, response: Response, move: str,
     item = await asyncio.to_thread(_listed, folder, path)
     part = folder / f".{os.urandom(6).hex()}.part"
     try:
-        written = await studio._stream_into(request, part, item["size"])
+        written = await studio._stream_into(request, part, item["size"], whole=False)  # the size and hash decide
         # an 8 GB file hashes in its own time; only a different one is refused
         if written != item["size"] or await asyncio.to_thread(_sha256, part, time.monotonic() + 3600) != item["sha256"]:
             raise _bad(400, "That file didn't arrive whole")

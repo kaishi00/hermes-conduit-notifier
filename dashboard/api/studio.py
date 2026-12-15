@@ -340,13 +340,13 @@ async def _off_loop(fn: Callable[..., Any], *args: Any, undo: Optional[Callable[
         elif undo is not None and not task.cancelled():
             try:
                 undo(task.result())
-            except OSError as exc:
+            except Exception as exc:  # never in place of the cancel
                 logger.warning("Studio couldn't undo a cancelled disk step: %r", exc)
         raise asyncio.CancelledError
     return task.result()
 
 
-async def _stream_into(request: Request, part: Any, limit: int) -> int:
+async def _stream_into(request: Request, part: Any, limit: int, *, whole: bool = True) -> int:
     """The request's body into ``part``, refused past ``limit`` bytes; the
     caller removes ``part`` on failure. The disk work (open, each write of up
     to a megabyte, close) runs off the event loop, which serves every
@@ -371,7 +371,9 @@ async def _stream_into(request: Request, part: Any, limit: int) -> int:
     finally:
         await _off_loop(file.close)
     # A sender that went away mid-body ends the stream quietly: a short file is never kept as whole.
-    if declared and declared.isdigit() and written < int(declared):
+    # Only a declared length can tell (a chunked body that stops reads as complete); ``whole=False``
+    # leaves the verdict to a caller with a better one, such as a move's listed size and hash.
+    if whole and declared and declared.isdigit() and written < int(declared):
         raise HTTPException(status_code=400, detail="That file didn't all arrive", headers=NO_CACHE)
     return written
 

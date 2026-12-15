@@ -800,6 +800,8 @@ def test_a_body_cut_off_before_its_length_is_refused(tmp_path):
     with pytest.raises(api.core.HTTPException) as refused:
         asyncio.run(api.studio._stream_into(Streamed(), tmp_path / "blob.part", 100))
     assert refused.value.status_code == 400
+    # A move's file is judged by its listed size and hash, not the transport's length.
+    assert asyncio.run(api.studio._stream_into(Streamed(), tmp_path / "move.part", 100, whole=False)) == 3
 
 
 def test_an_upload_writes_off_the_event_loop_in_batches(client, monkeypatch):
