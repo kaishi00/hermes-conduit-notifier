@@ -59,9 +59,9 @@ STAYS_IN_DATA = {"proxies", "export"}
 LOCAL_FILES = {"mirror.json", "codex.json", "claude.json", "claude-mcp.json"}
 # files Studio is still writing in its own folder, gone before they'd be fetched, so a bring-back listing one would
 # stop (a render or cut before its rename, the picture before its sound, the frames it spills while composing, a
-# cut's list, a still before its rename); and a record a crash left before its rename (the mirror's among them),
-# which isn't the film's: as move.ts leaves them
-BEING_WRITTEN = re.compile(r"\.(part|tmp|v)\.mp4$|\.mp4\.txt$|\.frames$|\.(part|tmp)$|^\.mirror\.\d+\.json$|\.\d+\.\d+\.jpg$")
+# cut's list, a still before its rename, a frame it looks at for a moment); and a record a crash left before its
+# rename (the mirror's among them), which isn't the film's: as move.ts leaves them
+BEING_WRITTEN = re.compile(r"\.(part|tmp|v)\.mp4$|\.mp4\.txt$|\.frames$|\.(part|tmp)$|^\.mirror\.\d+\.json$|\.\d+\.\d+\.jpg$|^tmp-.*\.png$")
 # room the host keeps free after a move
 KEEP_FREE = 2 * 1024 ** 3
 # a move nobody wrote to in a day (stopped without a DELETE, a computer that went away) is cleared

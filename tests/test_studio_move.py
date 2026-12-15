@@ -276,9 +276,11 @@ def test_a_film_the_engine_holds_goes_back_to_a_computer(client):
     (folder / ".conduit-studio" / "codex.json").write_text("{}")
     # files Studio is still writing, gone before they'd be fetched; the person's own keep any name
     (folder / ".conduit-studio" / "renders").mkdir()
+    (folder / ".conduit-studio" / "frames").mkdir()
+    (folder / ".conduit-studio" / "frames" / "c0ffee.png").write_bytes(CLIP)
     for half in ("renders/s1-ab.mp4.part.mp4", "renders/s1-ab.mp4.frames", "cuts/w2.mp4.tmp.mp4", "cuts/w2.mp4.v.mp4",
                  "cuts/w2.mp4.txt", "state.json.tmp", "state.json.42.part", ".mirror.4242.json",
-                 "poster.jpg.4242.1797346800000.jpg"):
+                 "poster.jpg.4242.1797346800000.jpg", "frames/tmp-ab12-over.png", "frames/tmp-look-3.png"):
         (folder / ".conduit-studio" / half).write_bytes(CLIP)
     (folder / "take.part.mp4").write_bytes(CLIP)
     (folder / "proxies").mkdir()
@@ -286,7 +288,8 @@ def test_a_film_the_engine_holds_goes_back_to_a_computer(client):
     (client.root / "registry.json").write_text(json.dumps([{"id": FILM, "title": "Duel", "folder": str(folder), "opened": 1}]))
     listed = client.get(f"{BASE}/studio/moves/out/{FILM}").json()
     assert listed["folder"] == "Duel" and listed["from"] == str(folder.resolve())
-    assert sorted(f["path"] for f in listed["files"]) == [".conduit-studio/cuts/working.mp4", ".conduit-studio/state.json",
+    assert sorted(f["path"] for f in listed["files"]) == [".conduit-studio/cuts/working.mp4", ".conduit-studio/frames/c0ffee.png",
+                                                          ".conduit-studio/state.json",
                                                           "proxies/shot.mov", "take.part.mp4"]
     # each with its time, so a same-size save while the film comes shows
     cut = next(f for f in listed["files"] if f["path"].endswith("working.mp4"))
