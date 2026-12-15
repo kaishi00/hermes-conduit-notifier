@@ -1250,6 +1250,7 @@ routes:
   - GET /pc/state
   - POST /pc/stop
   - GET /personality
+  - GET /pet-said
   - POST /phone/exchange
   - POST /phone/ingest
   - POST /phone/key
