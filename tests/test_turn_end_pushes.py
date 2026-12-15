@@ -1008,10 +1008,23 @@ def test_the_same_report_after_the_push_went_sends_nothing_more(pushed, runs, mo
     assert calls_rang == ["done"]
 
 
+def test_the_same_report_after_a_failed_end_keeps_the_push_dropped(pushed, runs, monkeypatch):
+    monkeypatch.setattr(plugin.calls, "turn_ended", lambda *a, **k: False)
+    monkeypatch.setattr(plugin.calls, "failed_turn", lambda *a, **k: False)
+    waits = _continuable_run(monkeypatch, [None, True], turn_id=None)
+    plugin._on_session_end(session_id="local-run", task_id="cron:daily:7", completed=False, failed=True,
+                           interrupted=False)
+    plugin._post_llm_call(session_id="local-run", task_id="cron:daily:7", assistant_response="News.")
+    [(_, work)] = [w for w in waits if w[0] == 0.25][-1:]
+    work()
+    assert all(event["session_id"] != "origin-chat" for event in pushed), "the failed turn's reply stays dropped"
+
+
 def test_only_the_chats_close_counts_as_the_answered_turns_end(monkeypatch):
     monkeypatch.setattr(plugin, "_continuable_ends", {"local-run": "answered"})
     assert plugin._continuable_end("local-run", True)
     assert plugin._continuable_end("local-run", False, turn_id=None, interrupted=True), "the chat's close"
+    assert plugin._continuable_end("local-run", False, turn_id="", interrupted=True), "Hermes' empty turn id"
     assert not plugin._continuable_end("local-run", False, turn_id="t2", interrupted=True), "a later turn's stop"
     assert not plugin._continuable_end("local-run", False, turn_id=None, interrupted=False), "a failure"
     assert plugin._continuable_ends == {"local-run": "answered"}, "the run's push still goes"

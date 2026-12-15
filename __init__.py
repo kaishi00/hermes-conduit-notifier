@@ -1064,12 +1064,14 @@ def _finish_ready(session_id: str, ready: dict[str, Any] | None, send: bool, tas
         if unnamed:
             # A turn Hermes names no id for ends after this hook: its end settles
             # the waiting push, as a named turn's end settles its held reply. A
-            # report again after its answered end is the same turn's.
+            # report again after its end is the same turn's.
             with _continuable_lock:
                 settled = _continuable_settled.get(session_id)
                 if settled is not None and time.monotonic() - settled < CONTINUABLE_AGAIN_S:
                     return  # the run's push already went: this is the same report again
-                if _continuable_ends.get(session_id) != "answered":
+                # A turn already answered or dropped keeps its mark for the wait
+                # that takes over.
+                if _continuable_ends.get(session_id) not in ("answered", "dropped"):
                     _continuable_ends[session_id] = "waiting"
         _defer_continuable_cron_ready(session_id, ready, task_id)
         return
@@ -1189,7 +1191,8 @@ def _continuable_end(session_id: str, answered: bool, *, turn_id: Any = None, in
     with _continuable_lock:
         state = _continuable_ends.get(session_id)
         if state == "answered":
-            return answered or (turn_id is None and interrupted)
+            unnamed = not isinstance(turn_id, str) or not turn_id  # Hermes passes "" for none too
+            return answered or (unnamed and interrupted)
         if state != "waiting":
             return False
         _continuable_ends[session_id] = "answered" if answered else "dropped"
