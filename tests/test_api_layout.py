@@ -284,8 +284,13 @@ def test_a_load_knows_when_a_newer_one_took_over(monkeypatch):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     package = module.core.__package__
+    loads = sys.modules["conduit_push_dashboard_api_loads"].finished
     assert module.core.superseded() is False
-    monkeypatch.setitem(sys.modules, package, object())
+    newer = object()
+    monkeypatch.setitem(sys.modules, package, newer)
+    # Still importing: not yet loaded, so this one keeps going.
+    assert module.core.superseded() is False
+    monkeypatch.setitem(loads, package, (loads[package][0] + 1, newer))
     assert module.core.superseded() is True
     monkeypatch.delitem(sys.modules, package)
     # A newer load that failed to import leaves none: this one keeps going.

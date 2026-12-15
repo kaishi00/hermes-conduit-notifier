@@ -166,6 +166,23 @@ def test_installing_twice_never_wraps_a_wrapper(monkeypatch, tmp_path):
     assert first.read(tmp_path) == {}
 
 
+def test_a_newer_load_takes_the_chats_already_open(monkeypatch, tmp_path):
+    # Hermes 1.0.4 loads the files again in place: a chat Desktop had open before it stays
+    # selected from the new load, whose sweep keeps publishing it once the old watcher stops.
+    gateway = FakeGateway(tmp_path, WSTransport({"user-agent": ELECTRON}))
+    gateway.install(monkeypatch)
+    first = _hook()
+    first.try_install()
+    gateway.call("session.activate", key="a")
+    second = _hook()
+    assert second.try_install()
+    assert set(second._focus) == set(first._focus) and second._focus
+    published = []
+    monkeypatch.setattr(second, "_publish_selection", lambda selection, now: published.append(selection))
+    second.sweep()
+    assert published and any("a" in chats for chats in published[-1].values())
+
+
 def test_a_subclass_of_the_gateway_socket_still_counts(monkeypatch, tmp_path):
     class TLSSocket(WSTransport):
         pass

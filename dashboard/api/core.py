@@ -46,10 +46,16 @@ _THIS_LOAD = sys.modules.get(__package__)
 
 def superseded() -> bool:
     """Whether a newer load of these files took over in this process. A loop
-    of this load ends then, and the new load's own takes its place. A newer
-    load that failed to import leaves none, so this one keeps going."""
+    of this load ends then, and the new load's own takes its place. Only a
+    load that finished counts (plugin_api.py records it): one still importing,
+    or one that failed, leaves this one going."""
     current = sys.modules.get(__package__)
-    return _THIS_LOAD is not None and current is not None and current is not _THIS_LOAD
+    if _THIS_LOAD is None or current is None or current is _THIS_LOAD:
+        return False
+    loads = sys.modules.get("conduit_push_dashboard_api_loads")
+    finished = getattr(loads, "finished", None)
+    entry = finished.get(__package__) if isinstance(finished, dict) else None
+    return isinstance(entry, tuple) and len(entry) == 2 and entry[1] is current
 
 
 def _dashboard_dir() -> str:

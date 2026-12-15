@@ -2008,6 +2008,15 @@ def test_a_job_runs_on_in_the_load_that_started_it_when_hermes_loads_the_files_a
         again = second.self_update.start_self_update("coder", lambda *_: None, path=path,
                                                      steps=(lambda: pytest.fail("no second pull"), _restarted))
         assert again["id"] == "j-reload"
+        # Restart now reaches the load whose job waits on it.
+        monkeypatch.setattr(first.self_update, "_restart_now", threading.Event())
+        monkeypatch.setattr(second.self_update, "_restart_now", threading.Event())
+        monkeypatch.setattr(first.self_update, "_owner_only", lambda *_: None)
+        monkeypatch.setattr(second.self_update, "_owner_only", lambda *_: None)
+        answer = asyncio.run(second.self_update.post_gateway_restart_now(
+            types.SimpleNamespace(query_params={}, headers={}), types.SimpleNamespace(headers={})))
+        assert answer == {"ok": True, "forced": False}
+        assert first.self_update._restart_now.is_set() and not second.self_update._restart_now.is_set()
         # Once its thread is gone without a word, the load that ran it says so, once.
         release.set()
         thread.join(5)

@@ -381,16 +381,24 @@ _JOB_OWNER = "_conduit_push_self_update_owner"
 
 
 def _own_job() -> None:
-    sys.__dict__[_JOB_OWNER] = {"boot_id": capabilities.BOOT_ID, "status": self_update_status}
+    # Restart now goes there too: the job waits on that load's own Restart now and force.
+    sys.__dict__[_JOB_OWNER] = {"boot_id": capabilities.BOOT_ID, "status": self_update_status,
+                                "restart_now": post_gateway_restart_now}
 
 
-def _earlier_load_runs(job: Optional[Dict[str, Any]]) -> Optional[Callable[..., Optional[Dict[str, Any]]]]:
-    """The status call of an earlier load of these files in this process that started `job`;
-    None for a job of this load or of another process (a re-exec starts with none named)."""
+def _earlier_load(job: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The calls of an earlier load of these files in this process that started `job`; None
+    for a job of this load or of another process (a re-exec starts with none named)."""
     owner = sys.__dict__.get(_JOB_OWNER)
     if not isinstance(owner, dict) or not isinstance(job, dict) or owner.get("boot_id") == capabilities.BOOT_ID:
         return None
-    return owner.get("status") if job.get("boot_id") == owner.get("boot_id") else None
+    return owner if job.get("boot_id") == owner.get("boot_id") else None
+
+
+def _earlier_load_runs(job: Optional[Dict[str, Any]]) -> Optional[Callable[..., Optional[Dict[str, Any]]]]:
+    """The status call of the earlier load that started `job` (_earlier_load)."""
+    owner = _earlier_load(job)
+    return owner.get("status") if owner is not None else None
 # Each start pulls and restarts the gateway: a few per hour is plenty.
 _self_update_limiter = core._MintLimiter(3, 600.0, message="Too many plugin updates; try again in a few minutes")
 # Each forced restart cuts the gateway's work: a few in five minutes, not a loop of them.
@@ -1620,6 +1628,11 @@ async def post_gateway_restart_now(request: Request, response: Response, force: 
     for work it can't stop (force_gateway_restart)."""
     response.headers["Cache-Control"] = "no-store"
     _owner_only(request, "Gateway restarts")
+    job = _read_self_update(_self_update_path())
+    earlier = _earlier_load(job) if isinstance(job, dict) and job.get("step") in SELF_UPDATE_RUNNING else None
+    if earlier is not None and callable(earlier.get("restart_now")):
+        # The update runs in an earlier load of these files, which waits on its own Restart now.
+        return await earlier["restart_now"](request, response, force=force)
     if capabilities.is_managed() and not _managed_restart_allowed():
         raise HTTPException(
             status_code=409,
