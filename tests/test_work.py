@@ -2051,7 +2051,7 @@ def test_other_sessions_turns_are_not_workstreams(on, hermes):
 def test_a_workstream_turn_sends_no_push_of_its_own(on, hermes, monkeypatch):
     start()
     sent = []
-    monkeypatch.setattr(plugin, "_finish_ready", lambda session_id, ready, send, task_id=None: sent.append(ready))
+    monkeypatch.setattr(plugin, "_finish_ready", lambda session_id, ready, send, task_id=None, unnamed=False: sent.append(ready))
     monkeypatch.setattr(plugin, "_later", lambda delay, work: None)
     monkeypatch.setattr(plugin, "_session_title", lambda session_id: "")
     monkeypatch.setattr(plugin.calls, "failed_turn", lambda *args, **kwargs: False, raising=False)
@@ -2084,7 +2084,7 @@ def test_a_question_tells_the_bot_it_may_pass_the_users_answer_on(on, hermes, mo
 def _bot_chat_answer_push(monkeypatch, text, turn_id="t-wait"):
     """What the Bot Chat's answer to the work update ``text`` pushes (None: nothing)."""
     sent = []
-    monkeypatch.setattr(plugin, "_finish_ready", lambda session_id, ready, send, task_id=None: sent.append(ready))
+    monkeypatch.setattr(plugin, "_finish_ready", lambda session_id, ready, send, task_id=None, unnamed=False: sent.append(ready))
     monkeypatch.setattr(plugin, "_later", lambda delay, work: None)
     monkeypatch.setattr(plugin, "_session_title", lambda session_id: "Furina")
     monkeypatch.setattr(plugin.calls, "failed_turn", lambda *args, **kwargs: False, raising=False)
@@ -6763,7 +6763,7 @@ def test_a_calls_job_settles_with_its_turn_without_waking_the_bot_chat(on, herme
 def test_a_calls_job_turn_keeps_its_push(on, hermes, monkeypatch):
     adopt()
     sent = []
-    monkeypatch.setattr(plugin, "_finish_ready", lambda session_id, ready, send, task_id=None: sent.append(ready))
+    monkeypatch.setattr(plugin, "_finish_ready", lambda session_id, ready, send, task_id=None, unnamed=False: sent.append(ready))
     monkeypatch.setattr(plugin, "_later", lambda delay, work: None)
     monkeypatch.setattr(plugin, "_session_title", lambda session_id: "")
     monkeypatch.setattr(plugin.calls, "failed_turn", lambda *args, **kwargs: False, raising=False)

@@ -29,6 +29,7 @@ from .client import enqueue
 from .present_store import PresentStore
 from .events import (approval_decision, clarification_text, event_id, is_silent_response, plain_text, push_event,
                      without_closing_silence_marker)
+from .events import chat_root as _chat_root, session_key as _event_session_key
 
 
 logger = logging.getLogger(__name__)
@@ -864,7 +865,7 @@ def _post_llm_call(**kwargs: Any) -> None:
     # reply waits for it and a failed turn sends only its failure notice.
     turn_id = kwargs.get("turn_id")
     if not isinstance(turn_id, str) or not turn_id:
-        _finish_ready(session_id, ready, send)
+        _finish_ready(session_id, ready, send, kwargs.get("task_id"), unnamed=True)
         if not pulse_turn and not workstream and not automation:
             _hold_unnamed_end(session_id)
         return
@@ -1054,11 +1055,17 @@ def _settle_ready(session_id: str, turn_id: Any, outcome: str) -> bool:
     return bool(found)
 
 
-def _finish_ready(session_id: str, ready: dict[str, Any] | None, send: bool, task_id: Any = None) -> None:
+def _finish_ready(session_id: str, ready: dict[str, Any] | None, send: bool, task_id: Any = None,
+                  unnamed: bool = False) -> None:
     # In the chat's home: another chat's turn sends the oldest held replies
     # when too many are held (notifier issue 1109), and Hermes' close of a
     # chat runs on its own thread.
     if ready is not None and send and push_place.origin_session(session_id, task_id=task_id):
+        if unnamed:
+            # A turn Hermes names no id for ends after this hook: its end settles
+            # the waiting push, as a named turn's end settles its held reply.
+            with _continuable_lock:
+                _continuable_ends[session_id] = "waiting"
         _defer_continuable_cron_ready(session_id, ready, task_id)
         return
     with _in_session_home(session_id):
@@ -1073,6 +1080,10 @@ def _finish_ready(session_id: str, ready: dict[str, Any] | None, send: bool, tas
 # A continuable cron push's waits for its delivery (notifier #1576), so an
 # unload stops them; a wait from an earlier load finds the count moved on.
 _continuable_waits: set[Any] = set()
+# Unnamed turns whose push is waiting ("waiting"), or whose turn then failed or
+# stopped ("dropped"): an answered end leaves the job's call to the push, and a
+# dropped one's push never goes, as a named turn's dropped reply doesn't.
+_continuable_ends: dict[str, str] = {}
 _continuable_load = [0]
 _continuable_lock = threading.Lock()
 
@@ -1090,14 +1101,24 @@ def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_i
     deadline = deadline if deadline is not None else time.monotonic() + 30.0
     state = cron_runs.delivery_confirmed(task_id)
     if state is None and time.monotonic() < deadline:
+        # The wait's timer is kept in a cell its callback reads, so a callback
+        # that runs before `_later` returns finds the cell empty, not unbound,
+        # and marks it run, so its finished timer isn't kept until the unload.
+        held: list[Any] = []
+        ran = [False]
+
         def again() -> None:
             with _continuable_lock:
-                _continuable_waits.discard(timer)
+                ran[0] = True
+                for timer in held:
+                    _continuable_waits.discard(timer)
             _defer_continuable_cron_ready(session_id, ready, task_id, deadline, load)
         timer = _later(0.25, again)
         if timer is not None:
             with _continuable_lock:
-                _continuable_waits.add(timer)
+                if not ran[0]:
+                    held.append(timer)
+                    _continuable_waits.add(timer)
         return
     routed = dict(ready)
     destination_allowed = True
@@ -1112,14 +1133,38 @@ def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_i
             routed["session_id"] = origin
             routed["session_title"] = title
             routed["room"] = None
+            # The chat a compression continues is the origin's, not the run's.
+            root = _chat_root(origin)
+            if root and root != origin and _event_session_key(root):
+                routed["chat"] = root
+            else:
+                routed.pop("chat", None)
             # The origin chat's mute and screen apply: the run is only where the turn ran.
             # Nobody started this turn, so the chat counts as watched while it's on screen.
             destination_allowed = not (_origin_on_screen(origin) or _chat_muted(origin))
+    with _continuable_lock:
+        dropped = _continuable_ends.pop(session_id, None) == "dropped"
+    if dropped:
+        return
     with _in_session_home(session_id):
         if calls.turn_ended(session_id, "done", profile=_current_profile(), fallback=routed):
             return
         if destination_allowed:
             enqueue(routed)
+
+
+def _continuable_end(session_id: str, answered: bool) -> bool:
+    """An unnamed turn's end while its push waits for the report: answered, the
+    push answers the job's call watch, not this end (True); failed or stopped, the
+    push is dropped and the end goes on as usual."""
+    with _continuable_lock:
+        if _continuable_ends.get(session_id) != "waiting":
+            return False
+        if answered:
+            del _continuable_ends[session_id]
+            return True
+        _continuable_ends[session_id] = "dropped"
+    return False
 
 
 def _unload() -> None:
@@ -1140,6 +1185,7 @@ def _unload() -> None:
     with _continuable_lock:
         waits = list(_continuable_waits)
         _continuable_waits.clear()
+        _continuable_ends.clear()
         _continuable_load[0] += 1
     for timer in waits:
         _cancel(timer)
@@ -1433,7 +1479,7 @@ def _on_session_end(**kwargs: Any) -> None:
         # A turn with no reply text skipped post_llm_call: its job and slot
         # are taken here for a background task it started.
         _slot(session_id, kwargs.get("task_id"), written_key, turn_id=kwargs.get("turn_id"), keep=True)
-        if not _settle_ready(session_id, kwargs.get("turn_id"), "done"):
+        if not _settle_ready(session_id, kwargs.get("turn_id"), "done") and not _continuable_end(session_id, True):
             calls.turn_ended(session_id, "done", profile=_current_profile(), fallback=None)
         # A voice job's chat leaves Desktop's list once Hermes has answered
         # what voice asked there (hermes-conduit#1124).
@@ -1443,6 +1489,7 @@ def _on_session_end(**kwargs: Any) -> None:
             logger.debug("conduit_push: voice job archive check failed", exc_info=True)
         return
     _settle_ready(session_id, kwargs.get("turn_id"), "dropped")
+    _continuable_end(session_id, False)
     # Its reply, if it wrote one, never goes out: the replies feed skips it.
     _note_unanswered_turn(session_id, kwargs.get("turn_id"))
     # Taken before any return: a background task this turn started follows
