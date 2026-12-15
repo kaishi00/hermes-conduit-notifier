@@ -18,6 +18,7 @@ from typing import Any, Callable, Optional
 
 from hermes_constants import get_hermes_home
 
+from .interactive_html import interactive_document
 from .page_store import PageError, PageStore, directive
 from .portable_html import portable_document
 
@@ -26,6 +27,7 @@ logger = logging.getLogger("hermes.plugins.conduit_push")
 TOOLSET = "conduit"
 PUBLISH = "conduit_page_publish"
 PORTABLE = "conduit_page_publish_portable"
+INTERACTIVE = "conduit_page_publish_interactive"
 LIST = "conduit_page_list"
 READ = "conduit_page_read"
 DATA = "conduit_page_data"
@@ -45,6 +47,11 @@ PORTABLE_DESCRIPTION = (
     "Publish a plugin's self-contained static HTML as a new Live Page. Pass the UTF-8 HTML text, not a path "
     "or URL. Scripts, event handlers, frames, forms and external assets are not supported. Put the returned "
     "version-pinned directive on its own line in the reply. A subagent can't publish."
+)
+INTERACTIVE_DESCRIPTION = (
+    "Publish a new version-pinned Live Page using bounded declarative blocks. The notifier supplies the only "
+    "page script. Controls are local and reset on reopening. No HTML, code, URLs, storage, or page updates. "
+    "Put the returned directive on its own line in the reply. A subagent can't publish."
 )
 LIST_DESCRIPTION = (
     "List the pages in Conduit's Pages, the one updated last first. Each has its id, title, description, when it "
@@ -88,6 +95,28 @@ PORTABLE_SCHEMA: dict[str, Any] = {
         "additionalProperties": False,
     },
 }
+INTERACTIVE_SCHEMA: dict[str, Any] = {
+    "name": INTERACTIVE,
+    "description": INTERACTIVE_DESCRIPTION,
+    "parameters": {
+        "type": "object",
+        "properties": {
+            **{key: PUBLISH_SCHEMA["parameters"]["properties"][key] for key in ("title", "description", "note")},
+            "document": {
+                "type": "object", "required": ["version", "blocks"], "additionalProperties": False,
+                "properties": {
+                    "version": {"type": "integer", "enum": [1]},
+                    "blocks": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"type": "object"},
+                               "description": "At most 32 blocks total. Exact fields: heading or text: {type,text}; "
+                               "section: {type,title,collapsed:boolean,children:[heading or text]}; "
+                               "counter: {type,label,initial:integer 0–999}. Text max 1024 characters."},
+                },
+            },
+        },
+        "required": ["title", "document"],
+        "additionalProperties": False,
+    },
+}
 LIST_SCHEMA: dict[str, Any] = {
     "name": LIST,
     "description": LIST_DESCRIPTION,
@@ -111,7 +140,7 @@ DATA_SCHEMA: dict[str, Any] = {
     "parameters": {"type": "object", "properties": {"page_id": _PAGE_ID}, "required": ["page_id"]},
 }
 
-SCHEMAS = (PUBLISH_SCHEMA, LIST_SCHEMA, READ_SCHEMA, DATA_SCHEMA, PORTABLE_SCHEMA)
+SCHEMAS = (PUBLISH_SCHEMA, LIST_SCHEMA, READ_SCHEMA, DATA_SCHEMA, PORTABLE_SCHEMA, INTERACTIVE_SCHEMA)
 
 
 
@@ -168,9 +197,10 @@ def handle(name: str, args: Any, *, session_id: Any = None, store: Optional[Page
         # A page is the user's to keep, so the conversation they're in
         # publishes it: a subagent reads pages and hands its HTML back
         # (Eric, 2026-12-08).
-        if name in (PUBLISH, PORTABLE) and is_child(session_id):
+        if name in (PUBLISH, PORTABLE, INTERACTIVE) and is_child(session_id):
             return _answer(ok=False, error="subagent",
-                           note="Only the main conversation publishes pages. Hand the HTML back in your report "
+                           note="Only the main conversation publishes pages. Hand the "
+                                f"{'document' if name == INTERACTIVE else 'HTML'} back in your report "
                                 "and it can publish it.")
         store = store or PageStore(get_hermes_home())
         return _HANDLERS[name](store, args, session_id)
@@ -198,6 +228,12 @@ def _publish_portable(store: PageStore, args: dict, session_id: Any) -> str:
     return _publish(store, {**args, "html": portable_document(args.get("html"))}, session_id, pinned=True)
 
 
+def _publish_interactive(store: PageStore, args: dict, session_id: Any) -> str:
+    if args.keys() - INTERACTIVE_SCHEMA["parameters"]["properties"].keys():
+        raise PageError("invalid", "Interactive output accepts only title, document, description and note")
+    return _publish(store, {**args, "html": interactive_document(args.get("document"))}, session_id, pinned=True)
+
+
 def _list(store: PageStore, args: dict, session_id: Any) -> str:
     pages = [{**page, "created_at": _when(page["created_at"]), "updated_at": _when(page["updated_at"])}
              for page in store.pages()]
@@ -220,4 +256,5 @@ def _data(store: PageStore, args: dict, session_id: Any) -> str:
 
 _HANDLERS: dict[str, Callable[[PageStore, dict, Any], str]] = {
     PUBLISH: _publish, LIST: _list, READ: _read, DATA: _data, PORTABLE: _publish_portable,
+    INTERACTIVE: _publish_interactive,
 }

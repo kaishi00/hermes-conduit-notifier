@@ -3456,12 +3456,55 @@ their normal layout and storage code, but no producer JavaScript is emitted.
 The existing version-pinned viewers treat storage as read-only, scoped to
 that page and profile. A fresh page has no inherited data, and reopening it
 from the Pages list does not give the producer code any access. No app
-credentials, prompt or action bridge is exposed by this tool.
+credentials, prompt or action bridge is exposed by this tool. Static reports
+were verified in the full-screen viewer on Conduit Desktop and the iPhone
+simulator; passive inline rendering of those static reports on iPhone was not
+established.
 
-An interactive plugin export, including a GenUI standalone board that
-requires its bundled scripts and host callbacks, is not a static report.
-Publish a static snapshot from the producer instead; Conduit does not fetch
-or run a producer's standalone endpoint or Desktop SDK.
+An interactive plugin export that requires bundled scripts or host callbacks
+is not a static report. Publish a static snapshot from the producer instead;
+Conduit does not fetch or run a producer's standalone endpoint or Desktop SDK.
+
+### Publish a bounded interactive page from another Hermes plugin
+
+Use `conduit_page_publish_interactive` via `ctx.dispatch_tool`, forwarding the
+current handler's `session_id`:
+
+```python
+result = json.loads(ctx.dispatch_tool("conduit_page_publish_interactive", {
+    "title": "Observation report",
+    "document": {"version": 1, "blocks": [
+        {"type": "heading", "text": "Observation report"},
+        {"type": "section", "title": "Notes", "collapsed": True, "children": [
+            {"type": "text", "text": "All checks complete."},
+        ]},
+        {"type": "counter", "label": "Flags reviewed", "initial": 0},
+    ]},
+}, session_id=session_id))
+```
+
+On success, put `result["directive"]` on its own line. The tool creates a new,
+version-pinned Live Page; it cannot replace an existing page. Subagents cannot
+publish. The v1 contract rejects unknown fields and block types, caps the page
+at 32 blocks including children, and caps each text field at 1,024 characters.
+Only `heading` and `text` may be children of a `section`. A `counter` starts at
+an integer from 0 through 999; it can increment up to 999 and reset. All
+interaction state is local to the open document. Reopening the full-screen
+viewer restored the initial state on Conduit Desktop and the iPhone simulator.
+The controls also worked inline on both tested apps (after tapping Interact on
+iPhone); inline reopen was not scored. No physical iOS device or live instance
+was tested.
+
+This is **JavaScript-driven rendering, not producer JavaScript**. The notifier
+serializes validated data into an HTML text node and runs one fixed renderer
+using DOM text APIs. The runtime does not use storage, host messaging, browser
+credentials, network, or files. It grants no new capabilities. The existing
+Conduit Live Pages viewers can still insert their own layout and storage JS;
+the page CSP allows these inline scripts but blocks external resources and
+inline event attributes. This is not a sandbox for arbitrary JS. Keep using
+`conduit_page_publish_portable` for static HTML. The shared GenUI block shapes
+are a small subset, not a drop-in GenUI board or an import of GenUI's renderer,
+exports, links, widgets, or persistence.
 
 ## Workspace files (plugin 0.109+)
 

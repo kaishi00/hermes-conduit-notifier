@@ -1,0 +1,5 @@
+name: interactive_report
+version: 0.0.1
+description: Synthetic GenUI-shaped report producer for the Live Pages contract test.
+provides_tools:
+  - fixture_interactive_report

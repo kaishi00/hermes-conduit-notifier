@@ -43,6 +43,48 @@ _api_spec.loader.exec_module(api)
 
 HTML = "<!DOCTYPE html><html><body><h1>Habits</h1></body></html>"
 
+INTERACTIVE = "conduit_page_publish_interactive"
+COUNTER = {"version": 1, "blocks": [{"type": "counter", "label": "Count <units> & parts", "initial": 2}]}
+
+
+def test_interactive_publishes_local_runtime_and_pinned_page(store):
+    receipt = _call(INTERACTIVE, {"title": "Count", "document": COUNTER}, store)
+    assert receipt["ok"], receipt
+    html, version = store.html(receipt["id"], receipt["version"])
+    assert version == 1 and receipt["directive"] == f'::page{{id="{receipt["id"]}" v="1"}}'
+    assert "Count &lt;units&gt; &amp; parts" in html
+    assert html.count("<script>") == 1 and ".textContent" in html
+    assert "default-src 'none'" in html and "script-src-attr 'none'" in html
+    assert store.data(receipt["id"]) == {}
+
+
+@pytest.mark.parametrize("args", [
+    {"html": "<p>HTML is not input</p>"},
+    {"script": "console.log('hello')"},
+    {"page_id": "not-an-update"},
+    {"document": {"version": True, "blocks": COUNTER["blocks"]}},
+    {"document": {"version": 2, "blocks": COUNTER["blocks"]}},
+    {"document": {"version": 1, "blocks": [{"type": "storage", "key": "test"}]}},
+    {"document": {"version": 1, "blocks": [{"type": "counter", "label": "Count", "initial": True}]}},
+    {"document": {"version": 1, "blocks": [{"type": "counter", "label": "Count", "initial": 1000}]}},
+    {"document": {"version": 1, "blocks": [{"type": "counter", "label": "Count", "initial": 1, "url": "https://example.invalid"}]}},
+    {"document": {"version": 1, "blocks": [{"type": "text", "text": "x" * 1025}]}},
+    {"document": {"version": 1, "blocks": [{"type": "text", "text": "\ud800"}]}},
+    {"document": {"version": 1, "blocks": [{"type": "text", "text": "Hi"}] * 33}},
+    {"document": {"version": 1, "blocks": [{"type": "section", "title": "Outer", "collapsed": False, "children": COUNTER["blocks"]}]}},
+])
+def test_interactive_rejects_outside_closed_contract_without_writing(store, args):
+    receipt = _call(INTERACTIVE, {"title": "Count", "document": COUNTER, **args}, store)
+    assert receipt["ok"] is False and receipt["error"] == "invalid", receipt
+    assert store.pages() == []
+
+
+def test_interactive_child_cannot_publish(store):
+    receipt = json.loads(tool.handle(INTERACTIVE, {"title": "Count", "document": COUNTER},
+                                    store=store, session_id="child", is_child=lambda sid: sid == "child"))
+    assert receipt["error"] == "subagent", receipt
+    assert store.pages() == []
+
 
 class Clock:
     def __init__(self):
@@ -466,7 +508,8 @@ def test_the_tools_register_in_the_conduit_toolset():
     ctx = types.SimpleNamespace(register_tool=lambda **kwargs: registered.append(kwargs))
     tool.register(ctx)
     assert [entry["name"] for entry in registered] == ["conduit_page_publish", "conduit_page_list", "conduit_page_read",
-                                                       "conduit_page_data", "conduit_page_publish_portable"]
+                                                       "conduit_page_data", "conduit_page_publish_portable",
+                                                       INTERACTIVE]
     yaml = (ROOT / "plugin.yaml").read_text()
     for entry in registered:
         assert entry["toolset"] == "conduit" and entry["schema"]["name"] == entry["name"]
@@ -485,7 +528,7 @@ def test_a_hermes_without_tool_display_fields_still_gets_the_tools():
 
     tool.register(types.SimpleNamespace(register_tool=register_tool))
     assert names == ["conduit_page_publish", "conduit_page_list", "conduit_page_read", "conduit_page_data",
-                     "conduit_page_publish_portable"]
+                     "conduit_page_publish_portable", INTERACTIVE]
 
 
 # --- Routes ------------------------------------------------------------------------

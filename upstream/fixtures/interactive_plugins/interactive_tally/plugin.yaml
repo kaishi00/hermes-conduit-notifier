@@ -1,0 +1,5 @@
+name: interactive_tally
+version: 0.0.1
+description: Synthetic inventory tally producer for the Live Pages contract test.
+provides_tools:
+  - fixture_interactive_tally
