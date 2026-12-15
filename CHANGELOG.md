@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.279.1 (2026-12-15)
+
+### Fixes
+
+- Stopping a film's send to Studio on the Hermes host while the host was taking it no longer reports the send stopped while the film arrives anyway. The stop is refused once the host took the film, and the computer waits for its answer.
+
 ## 0.279.0 (2026-12-15)
 
 ### New and improved
