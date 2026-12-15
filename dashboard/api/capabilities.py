@@ -153,6 +153,10 @@ ROUTE_CAPABILITIES = (
     # /pulse/dismiss takes "until" (later today, tomorrow, next week): the
     # card comes back as new then.
     "pulse_rest",
+    # /pulse/dismiss's "until" also takes "half_hour": the card comes back as
+    # new exactly 30 minutes on (pulse_followup.HALF_HOUR). Conduit offers
+    # +30 minutes only to a plugin that reports this.
+    "pulse_half_hour",
     # A report card's "why" is its reason (why now, where it came from),
     # for Why? on the Pulse screen; "" when it has none.
     "pulse_card_why",
@@ -347,6 +351,10 @@ ROUTE_CAPABILITIES = (
     # folder a file the chat wrote is in) and says `isDirectory` (desktop
     # issue 686).
     "workspace-resolve-folders",
+    # GET /review-changes: what each self-improvement review of a chat
+    # changed in memory and skills, with the file each change landed in
+    # (review_changes.py, hermes-conduit-desktop#1757).
+    "review-changes",
     # POST /workspace/duplicate with "to": a copy pasted into another folder,
     # keeping its name there when free (hermes-conduit#1438).
     "workspace-copy",
@@ -472,6 +480,17 @@ ROUTE_CAPABILITIES = (
     # /studio/computer: Conduit for desktop runs a bot's conduit_studio calls
     # against a production on the user's computer (Conduit Studio).
     "studio",
+    # /studio/films: each film's record, small previews and the phone's
+    # inbox kept on the host for the computer it lives on, so the phone
+    # follows a film while the computer is off (Conduit Studio, 2026-12-14).
+    "studio-films",
+    # GET /studio/engine: whether Studio's engine can run on this host (and
+    # why not) and whether it runs; it is the computer `hermes-host`, where a
+    # film a bot makes lives (Conduit Studio on iPhone, stage 3).
+    "studio-host",
+    # /studio/moves: a film moved between the person's computer and this
+    # host, a copy they ask for, reusing what the host has by hash (stage 4).
+    "studio-move",
     # POST /workstreams/call-ended: a call kept with the Bot Chat ended in
     # any voice mode, so the updates its workstreams held go out.
     "work-call-ended",

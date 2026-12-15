@@ -211,7 +211,8 @@ def _local(epoch: float, zone: tzinfo) -> str:
 
 _CLOSED_WORDS = {store.INCIDENT: " (closed: that occurrence ended)",
                  store.MOVED: " (put away: its day or time changed since, so what it says is out of date)",
-                 store.OFF_CALENDAR: " (put away: it's no longer on the calendar)"}
+                 store.OFF_CALENDAR: " (put away: it's no longer on the calendar)",
+                 store.FOLDED: " (folded into a newer card about the same thing)"}
 
 
 def recent_section(pulse_store: store.PulseStore, zone: tzinfo, now: float) -> str:

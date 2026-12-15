@@ -4,7 +4,8 @@ Run in a child process with a scratch HERMES_HOME, so importing Hermes
 touches no real profile. An optional import is one the plugin guards with a
 try; it still fails here, because a missing one quietly turns a feature off.
 A name tried from several modules of one package (where Hermes moved it), or
-from both homes of a module contract.yml's ``moved_modules`` lists, needs only one.
+from both homes of a module contract.yml's ``moved_modules`` lists, or from a
+module of the package such a module moved to, needs only one.
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ def home(module, name):
             return full
     return None
 
-missing, alternatives = [], {}
+missing, alternatives, links = [], {}, {}
 for module, kinds in json.loads(sys.argv[1]).items():
     for name in kinds.get("required", []):
         if not has(module, name):
@@ -61,6 +62,14 @@ for module, kinds in json.loads(sys.argv[1]).items():
         key = (f"moved {moved_to}" if moved_to else f"{name} {module.split('.')[0]}" if name != "*"
                else f"* {module}")
         alternatives.setdefault(key, []).append((module, name))
+        # A name that later moved again inside its module's new package
+        # (speech.voice.live to speech.voice.live_policy) joins that package's tries.
+        if moved_to and name != "*":
+            links.setdefault(key, set()).add(f"{name} {moved_to.split('.')[0]}")
+for key, others in links.items():
+    for other in others:
+        if other != key and key in alternatives:
+            alternatives[key] += alternatives.pop(other, [])
 # An optional name the plugin tries from several modules (an old and a new
 # home) is there when any of them has it.
 for key, pairs in alternatives.items():

@@ -73,3 +73,8 @@ test('an invalid relay limit names its variable instead of disabling the bound',
     assert.throws(() => limitsFromEnv({ RELAY_MAX_EVENT_IDS: value }), /^Error: RELAY_MAX_EVENT_IDS must be a positive integer\.$/, value);
   }
 });
+
+test('one iPhone may be asked to ring 240 times a day: room for four profiles at their own 60 (issue 1507)', () => {
+  assert.equal(DEFAULT_CALL_LIMITS.callsPerInstallationPerDay, 240);
+  assert.equal(limitsFromEnv({}).callLimits.callsPerInstallationPerDay, 240);
+});

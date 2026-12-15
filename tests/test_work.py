@@ -2051,7 +2051,7 @@ def test_other_sessions_turns_are_not_workstreams(on, hermes):
 def test_a_workstream_turn_sends_no_push_of_its_own(on, hermes, monkeypatch):
     start()
     sent = []
-    monkeypatch.setattr(plugin, "_finish_ready", lambda session_id, ready, send: sent.append(ready))
+    monkeypatch.setattr(plugin, "_finish_ready", lambda session_id, ready, send, task_id=None, unnamed=False: sent.append(ready))
     monkeypatch.setattr(plugin, "_later", lambda delay, work: None)
     monkeypatch.setattr(plugin, "_session_title", lambda session_id: "")
     monkeypatch.setattr(plugin.calls, "failed_turn", lambda *args, **kwargs: False, raising=False)
@@ -2084,7 +2084,7 @@ def test_a_question_tells_the_bot_it_may_pass_the_users_answer_on(on, hermes, mo
 def _bot_chat_answer_push(monkeypatch, text, turn_id="t-wait"):
     """What the Bot Chat's answer to the work update ``text`` pushes (None: nothing)."""
     sent = []
-    monkeypatch.setattr(plugin, "_finish_ready", lambda session_id, ready, send: sent.append(ready))
+    monkeypatch.setattr(plugin, "_finish_ready", lambda session_id, ready, send, task_id=None, unnamed=False: sent.append(ready))
     monkeypatch.setattr(plugin, "_later", lambda delay, work: None)
     monkeypatch.setattr(plugin, "_session_title", lambda session_id: "Furina")
     monkeypatch.setattr(plugin.calls, "failed_turn", lambda *args, **kwargs: False, raising=False)
@@ -3097,6 +3097,93 @@ def test_unload_drops_batched_wakes(on, hermes, monkeypatch):
     assert work._wakes
     work.stop()
     assert not work._wakes
+
+
+def test_an_unload_hands_another_bots_lines_to_that_bots_copy(on, hermes, monkeypatch, tmp_path):
+    """Hermes 1.0 reloads one bot's plugins at a time (a plugin installed or
+    enabled, reload-plugins): an answer this copy batched for another bot's
+    Bot Chat goes to that bot's loaded copy, since no load of that bot
+    replays it (notifier#1587)."""
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    monkeypatch.setattr(work, "_pinned_home", tmp_path / "second")
+    taken = []
+    theirs = types.SimpleNamespace(take_lines=lambda home, items: taken.append((home, list(items))))
+    monkeypatch.setitem(work._copies(), str(on.home), theirs)
+    work._queue_wake(on.home, BOT_CHAT, "- A1: Second answered your ask")
+    item, = work._wake_items[(str(on.home), BOT_CHAT)]
+    work.stop()
+    assert not work._wakes
+    assert taken == [(on.home, [item])]
+
+
+def test_an_unload_leaves_its_own_bots_lines_to_its_next_copy(on, hermes, monkeypatch):
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    monkeypatch.setattr(work, "_pinned_home", on.home)
+    taken = []
+    theirs = types.SimpleNamespace(take_lines=lambda home, items: taken.append(items))
+    monkeypatch.setitem(work._copies(), str(on.home), theirs)
+    work._queue_wake(on.home, BOT_CHAT, "- W1 finished.")
+    work.stop()
+    assert taken == []  # its next copy's _replay queues them
+
+
+def test_handed_lines_are_queued_from_their_rows(on, hermes, monkeypatch, request):
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    request.addfinalizer(work.stop)  # the batch's timer, even when an assert fails
+    asked = on.outbox_add("A1", "line_ask", BOT_CHAT, "- A1: Hermes asks you")
+    told = on.outbox_add("", "line", BOT_CHAT, "- W1 finished.")
+    settled = on.outbox_add("", "line", BOT_CHAT, "- W2 finished.")
+    on.outbox_done(settled, "queued")
+    room = on.outbox_add("", "line_room", "room-1", "a room's line")
+    assert work.take_lines(on.home, [asked, told, settled, room, "out-gone"]) == 2
+    key = (str(on.home), BOT_CHAT)
+    assert work._wake_items[key] == [asked, told]
+    assert work._wakes[key][0] == ["- A1: Hermes asks you", "- W1 finished."]
+    assert work._wake_asks[key] == {"- A1: Hermes asks you"}
+
+
+def test_a_handed_line_this_copy_already_replayed_is_not_queued_twice(on, hermes, monkeypatch, request):
+    """The asking bot reloaded first and its new copy replayed the row; the
+    answering bot's unload then hands the same row on."""
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    request.addfinalizer(work.stop)
+    told = on.outbox_add("A1", "line", BOT_CHAT, "- A1: Second answered your ask")
+    work._queue_line_row(on.home, on.outbox_pending()[0])
+    assert work.take_lines(on.home, [told]) == 0
+    key = (str(on.home), BOT_CHAT)
+    assert work._wake_items[key] == [told] and work._wakes[key][0] == ["- A1: Second answered your ask"]
+
+
+def test_a_line_handed_before_the_replay_is_queued_once(on, hermes, monkeypatch, request):
+    """The answering bot's unload hands the row on before the asking bot's new
+    copy has replayed its outbox; the replay then finds it queued."""
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    request.addfinalizer(work.stop)
+    told = on.outbox_add("A1", "line", BOT_CHAT, "- A1: Second answered your ask")
+    assert work.take_lines(on.home, [told]) == 1
+    work._queue_line_row(on.home, on.outbox_pending()[0])
+    key = (str(on.home), BOT_CHAT)
+    assert work._wake_items[key] == [told] and work._wakes[key][0] == ["- A1: Second answered your ask"]
+
+
+def test_a_line_being_sent_is_not_handed_back(on, hermes, monkeypatch):
+    """The asking bot's copy is sending the row when the answering bot unloads:
+    the hand-off skips it, and once the update settles it's done."""
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    told = on.outbox_add("A1", "line", BOT_CHAT, "- A1: Second answered your ask")
+    work._queue_line_row(on.home, on.outbox_pending()[0])
+    handed = []
+
+    def wake(broker, session_id, text):
+        handed.append(work.take_lines(on.home, [told]))
+        return "queued"
+    monkeypatch.setattr(work.work_broker.Broker, "wake", wake)
+    monkeypatch.setattr(work, "_coordinator_busy", lambda home, coordinator: False)
+    monkeypatch.setattr(work.work_watch, "reading", lambda home: False)
+    work._send_wake(on.home, BOT_CHAT)
+    assert handed == [0], "the line was in the update on its way"
+    assert work._wakes == {} and work._wake_sending == set()
+    assert all(row["id"] != told for row in on.outbox_pending())
 
 
 def test_a_reopen_on_another_profile_is_ended(on, hermes, monkeypatch):
@@ -6763,7 +6850,7 @@ def test_a_calls_job_settles_with_its_turn_without_waking_the_bot_chat(on, herme
 def test_a_calls_job_turn_keeps_its_push(on, hermes, monkeypatch):
     adopt()
     sent = []
-    monkeypatch.setattr(plugin, "_finish_ready", lambda session_id, ready, send: sent.append(ready))
+    monkeypatch.setattr(plugin, "_finish_ready", lambda session_id, ready, send, task_id=None, unnamed=False: sent.append(ready))
     monkeypatch.setattr(plugin, "_later", lambda delay, work: None)
     monkeypatch.setattr(plugin, "_session_title", lambda session_id: "")
     monkeypatch.setattr(plugin.calls, "failed_turn", lambda *args, **kwargs: False, raising=False)

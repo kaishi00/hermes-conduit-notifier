@@ -9,7 +9,7 @@ import pytest
 
 from test_pulse import FIXTURE_SCHEMA, ROOT, SID, StateDB, _load, cli, control, pulse, store
 from test_pulse_candidates import listed, reporting  # noqa: F401
-from test_pulse_followup import CHAT, _iso, check_now, followup, live, llm_saying, logged, promise, tell  # noqa: F401
+from test_pulse_followup import CHAT, _iso, check_now, commitment, followup, live, llm_saying, logged, promise, tell  # noqa: F401
 
 learning = _load("conduit_push.pulse_learning", ROOT / "pulse_learning.py")
 prefs = _load("conduit_push.pulse_prefs", ROOT / "pulse_prefs.py")
@@ -1244,6 +1244,69 @@ def test_undo_with_no_closer_named_takes_the_mark_off_and_leaves_the_item(live):
     assert live.store.item(item_id)["status"] == "done"
 
 
+def test_undo_done_puts_the_do_it_check_back(live):
+    """Done stops a Do it's check, and Undo puts it back (kaishi00/hermes-conduit-notifier#1571):
+    before, the card read In progress with nothing left to look at it again."""
+    item_id = promise(live)
+    now = time.time()
+    card_id = learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="screen",
+                                news="Still waiting on the deploy.", why="", chat_title="Deploy", now=now)
+    live.store.act_on_card(card_id, now=now, check_at=now + 1800)
+    assert control.done(live.store, card_id) is True
+    assert live.store.act(card_id)["check_at"] is None
+    assert live.store.due_acts(now + 3600) == []
+    assert live.store.unmark_done(card_id, item_id, closed_by=(), now=now + 60) is True
+    assert live.store.act(card_id)["check_at"] == now + 1800
+    assert [row["card_id"] for row in live.store.due_acts(now + 3600)] == [card_id]
+    # A check whose time went by while it was marked runs at once.
+    assert control.done(live.store, card_id) is True
+    assert live.store.unmark_done(card_id, item_id, closed_by=(), now=now + 7200) is True
+    assert live.store.act(card_id)["check_at"] == now + 7200
+
+
+def test_undo_done_without_a_do_it_starts_no_check(live):
+    item_id = promise(live)
+    now = time.time()
+    card_id = learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="screen",
+                                news="Still waiting on the deploy.", why="", chat_title="Deploy", now=now)
+    assert control.done(live.store, card_id) is True
+    assert live.store.unmark_done(card_id, item_id, closed_by=(), now=now) is True
+    assert live.store.act(card_id) is None
+
+
+def _card_with_a_do_it(live, now):
+    item_id = promise(live)
+    card_id = learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="screen",
+                                news="Still waiting on the deploy.", why="", chat_title="Deploy", now=now)
+    live.store.act_on_card(card_id, now=now, check_at=now + 1800)
+    return item_id, card_id
+
+
+def test_an_incidents_close_stops_the_do_it_check_and_undo_keeps_it_off(live):
+    """Pulse's own marks don't keep the check for Undo (#1578): put back, it
+    would read the same chat and mark the card done again."""
+    now = time.time()
+    item_id, card_id = _card_with_a_do_it(live, now)
+    live.store.add_cards([], closes=[card_id], now=now)
+    assert live.store.act(card_id)["check_at"] is None
+    assert live.store.unmark_done(card_id, item_id, closed_by=(), now=now + 60) is True
+    assert live.store.act(card_id)["check_at"] is None
+    assert live.store.due_acts(now + 3600) == []
+
+
+def test_a_chat_close_stops_the_do_it_check_and_undo_keeps_it_off(live):
+    now = time.time()
+    item_id, card_id = _card_with_a_do_it(live, now)
+    message_id = live.db.message("assistant", "The deploy finished.", sid=CHAT, at=now)
+    live.store.advance("", CHAT, message_id=message_id, at=now, after_id=live.store.watermark("", CHAT)["message_id"],
+                       closed=[{"id": item_id, "status": "done", "evidence": "The deploy finished.", "message_id": message_id}])
+    assert live.store.done_marks([card_id])[card_id]["done_by"] == "pulse"
+    assert live.store.act(card_id)["check_at"] is None
+    assert live.store.unmark_done(card_id, item_id, closed_by=(), now=now + 60) is True
+    assert live.store.act(card_id)["check_at"] is None
+    assert live.store.due_acts(now + 3600) == []
+
+
 def test_a_done_card_leaves_the_morning_brief(live):
     brief_later(live)
     control.set_level(live.store, "followup", "brief")
@@ -1350,6 +1413,10 @@ def test_an_open_promise_pulse_saw_done_after_do_it_closes_and_undo_reopens_it(l
     assert item["status"] == "done" and item["closed_by"] == learning.ACT_DONE_BY
     control.done(live.store, card_id, False)
     assert live.store.item(item_id)["status"] == "open"
+    # Undo of the mark Pulse made sticks: its check isn't put back to see the same chat and mark it again (#1571).
+    assert live.store.act(card_id)["check_at"] is None
+    run_acts(live, llm_saying(done=True, why="it's out"), acted_at + 10 * followup.ACT_FIRST_S)
+    assert live.store.done_marks([card_id]) == {}
 
 
 def test_a_do_it_check_reads_where_a_long_chat_got_it_done(live):
@@ -2893,3 +2960,319 @@ def test_what_pulse_learned_lists_a_kinds_habits_and_a_reset_forgets_them(live, 
     assert not [entry for entry in control.learned(live.store, now=NOW + 2)["preferences"] if entry["scope"] == "habit"]
     with pytest.raises(learning.Invalid):
         learning.reset(live.store, "habit", "", NOW)
+
+
+def test_a_follow_up_folds_the_items_other_open_cards_into_the_one_it_takes(live):
+    """Issue 4446: the follow-up retold one of the item's two open cards (a
+    report's, and a report line's with no subject) and left the other up.
+    One card says it: the rest fold into it, the item still open."""
+    item_id = promise(live)
+    now = time.time()
+    older = open_card_about(live, item_id, created_at=now - 7200)
+    [plain] = live.store.add_cards([{"kind": store.NOTICED, "item_id": item_id, "level": "screen", "title": "x",
+                                     "news": "The deploy is due today.", "created_at": now - 3600}])
+    card_id = learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="screen",
+                                news="Still waiting on the deploy.", why="", chat_title="Deploy", now=now)
+    assert card_id == plain
+    assert live.store.done_marks([older])[older]["done_by"] == store.FOLDED
+    assert [entry["id"] for entry in control.feed(live.store)["cards"]] == [plain]
+    assert live.store.item(item_id)["status"] == "open" and live.store.signals() == []
+
+
+def test_a_tick_folds_an_items_cards_from_before_the_rule(live):
+    # Two cards from before 0.249.7 on a reminded item: neither ever cleared.
+    item_id = promise(live)
+    now = time.time()
+    with sqlite3.connect(live.store.path) as conn:
+        conn.execute("UPDATE items SET status='reminded' WHERE id=?", (item_id,))
+    noticed = open_card_about(live, item_id, created_at=now - 86400 * 3)
+    [told] = live.store.add_cards([{"kind": "followup", "item_id": item_id, "level": "push", "title": "x",
+                                    "news": "Did the deploy go out?", "created_at": now - 86400,
+                                    "subject": f"item:{item_id}"}])
+    assert learning.fold_item_cards(live.store, now) == 1
+    assert [entry["id"] for entry in control.feed(live.store)["cards"]] == [told]
+    assert learning.fold_item_cards(live.store, now) == 0
+
+
+def test_a_card_whose_do_it_is_being_followed_is_the_one_kept(live):
+    item_id = promise(live)
+    now = time.time()
+    acted = open_card_about(live, item_id, created_at=now - 7200)
+    newer = open_card_about(live, item_id, created_at=now - 60)
+    with sqlite3.connect(live.store.path) as conn:
+        conn.execute("INSERT INTO card_acts(card_id, acted_at, check_at) VALUES(?, ?, ?)", (acted, now - 600, now + 600))
+    assert learning.fold_item_cards(live.store, now) == 1
+    assert live.store.done_marks([newer])[newer]["done_by"] == store.FOLDED and not live.store.done_marks([acted])
+
+
+def test_one_commitment_recorded_twice_is_joined_and_keeps_one_card(live):
+    # Issue 4446: items 105 and 111, one commitment from two runs of a mail
+    # cron, each with its own card; invoice 1234 and 1235 stay two things.
+    now = time.time()
+    first = commitment(live, "Signer le devis dentaire Dr Decamps…", due="2026-12-12", due_at=now + 3600,
+                       words="devis dentaire")
+    second = commitment(live, "Signer le devis dentaire du Dr Decamps et l'envoyer à la mutuelle",
+                        due="2026-12-12", due_at=now + 3600, words="devis dentaire Dr Decamps")
+    rent = commitment(live, "Pay invoice 1234 to ACME Plumbing", due="2026-12-12", due_at=now + 3600,
+                      words="invoice 1234")
+    other = commitment(live, "Pay invoice 1235 to ACME Plumbing", due="2026-12-12", due_at=now + 3600,
+                       words="invoice 1235")
+    old = open_card_about(live, first, created_at=now - 7200)
+    new = open_card_about(live, second, created_at=now - 3600)
+    open_card_about(live, rent, created_at=now - 3600)
+    open_card_about(live, other, created_at=now - 3600)
+    assert learning.fold_item_cards(live.store, now) == 1
+    assert live.store.item(first)["superseded_by"] == second and live.store.current_item(first) == second
+    assert live.store.item(rent)["superseded_by"] is None and live.store.item(other)["superseded_by"] is None
+    assert live.store.done_marks([old])[old]["done_by"] == store.FOLDED and not live.store.done_marks([new])
+    # A card left on the joined item moves to the one standing: Done there closes it.
+    lone = commitment(live, "Renvoyer le formulaire de la mutuelle signé", due="2026-12-13", due_at=now + 86400,
+                      words="formulaire mutuelle")
+    again = commitment(live, "Renvoyer le formulaire de la mutuelle signé avant midi", due="2026-12-13",
+                       due_at=now + 86400, words="formulaire mutuelle midi")
+    kept = open_card_about(live, lone, created_at=now - 600)
+    learning.fold_item_cards(live.store, now)
+    moved = live.store.card(kept)
+    assert moved["item_id"] == again and moved["subject"] == f"item:{again}"
+    control.done(live.store, kept)
+    assert live.store.item(again)["status"] == "done"
+
+
+def test_a_report_line_about_an_item_with_no_pick_keeps_to_its_open_card(live):
+    """Issue 4446: a report line about a remembered item but with no pick
+    had no subject, so it skipped the open-card rule and stood beside the
+    item's card. It's about its item: held for that card within the day,
+    and past it a new card with the item's subject that the older folds into."""
+    from types import SimpleNamespace
+    item_id = promise(live)
+    now = time.time()
+    card = open_card_about(live, item_id, created_at=now - 600)
+    add = lambda at: learning.add_noticed_cards(
+        live.store, turn=SimpleNamespace(session_id=SID, reply_id=7), lines=[("promise", "The deploy is late.", item_id)],
+        chat_id=SID, chat_title="Pulse", shown={item_id: "promise"}, kinds=("promise",),
+        item_chat_title=lambda item: "Deploy", now=at)
+    assert add(now) == [] and [c["id"] for c in live.store.cards()] == [card]
+    # A day on, it comes up as new, with the item's subject, and the older card folds into it.
+    later = now + pulse.pulse_picks.HOLD_S + 60
+    [made] = add(later)
+    assert live.store.card(made)["subject"] == f"item:{item_id}"
+    assert learning.fold_item_cards(live.store, later) == 1
+    assert [entry["id"] for entry in control.feed(live.store)["cards"]] == [made]
+
+
+def test_a_follow_up_goes_on_the_card_whose_do_it_is_being_followed(live):
+    item_id = promise(live)
+    now = time.time()
+    acted = open_card_about(live, item_id, created_at=now - 7200)
+    newer = open_card_about(live, item_id, created_at=now - 60)
+    with sqlite3.connect(live.store.path) as conn:
+        conn.execute("INSERT INTO card_acts(card_id, acted_at, check_at) VALUES(?, ?, ?)", (acted, now - 600, now + 600))
+    card_id = learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="screen",
+                                news="Still waiting on the deploy.", why="", chat_title="Deploy", now=now)
+    assert card_id == acted and live.store.done_marks([newer])[newer]["done_by"] == store.FOLDED
+
+
+def test_joining_moves_put_away_and_subject_only_cards_and_keeps_one_hop(live):
+    # Review of #1520: a card put away for good, or tied to the item by its
+    # subject alone, moves too; three runs of one cron join into one hop.
+    now = time.time()
+    words = ["Signer le devis dentaire Dr Decamps", "Signer le devis dentaire du Dr Decamps",
+             "Signer le devis dentaire du Dr Decamps vite"]
+    first, second, third = (commitment(live, text, due="2026-12-12", due_at=now + 3600, words=f"devis {n}")
+                            for n, text in enumerate(words))
+    away = open_card_about(live, first, created_at=now - 7200)
+    live.store.dismiss_card(away, True, now - 3600)
+    [loose] = live.store.add_cards([{"kind": store.NOTICED, "item_id": None, "level": "screen", "title": "x",
+                                     "news": "Le devis.", "created_at": now - 600, "subject": f"item:{first}"}])
+    learning.fold_item_cards(live.store, now)
+    assert live.store.item(first)["superseded_by"] == third and live.store.item(second)["superseded_by"] == third
+    assert live.store.card(away)["item_id"] == third
+    assert live.store.card(loose)["item_id"] == third and live.store.card(loose)["subject"] == f"item:{third}"
+    # The newest, it's the card kept, and Done on it closes the task.
+    assert list(live.store.open_cards_by_item()) == [third] and live.store.open_cards_by_item()[third][0]["id"] == loose
+    control.done(live.store, loose)
+    assert live.store.item(third)["status"] == "done"
+
+
+def test_news_about_an_item_goes_on_its_card_whose_do_it_is_being_followed(live):
+    """Review of #1520: the fold keeps the card whose Do it is followed, so a
+    pick's update and a plain report line past the day's hold go on it
+    rather than on a card that then folds away unseen."""
+    from types import SimpleNamespace
+    item_id = promise(live)
+    now = time.time()
+    acted = open_card_about(live, item_id, created_at=now - 3 * 86400)
+    newer = open_card_about(live, item_id, created_at=now - 2 * 86400)
+    with sqlite3.connect(live.store.path) as conn:
+        conn.execute("INSERT INTO card_acts(card_id, acted_at, check_at) VALUES(?, ?, ?)", (acted, now - 600, now + 600))
+    pick = {"line": "x", "shape": "plain", "facts": {}, "actions": [], "incident": {"card": "new"}}
+    assert pulse.pulse_picks.resolve(live.store, pick, f"item:{item_id}", now)[:2] == (pulse.pulse_picks.UPDATE, acted)
+    ids = learning.add_noticed_cards(
+        live.store, turn=SimpleNamespace(session_id=SID, reply_id=7), lines=[("promise", "The deploy is late.", item_id)],
+        chat_id=SID, chat_title="Pulse", shown={item_id: "promise"}, kinds=("promise",),
+        item_chat_title=lambda item: "Deploy", now=now)
+    assert ids == [acted] and live.store.card(acted)["news"] == "The deploy is late."
+    learning.fold_item_cards(live.store, now)
+    assert [entry["id"] for entry in control.feed(live.store)["cards"]] == [acted]
+    assert live.store.done_marks([newer])[newer]["done_by"] == store.FOLDED
+
+
+def test_the_hold_reads_cards_newest_first_and_the_update_goes_on_the_do_it_card(live):
+    # Review of #1522: decide stamps a due-today repeat with the card the hold
+    # names, so the hold reads newest first; only the update prefers Do it's card.
+    item_id = promise(live)
+    now = time.time()
+    acted = open_card_about(live, item_id, created_at=now - 3 * 3600)
+    newer = open_card_about(live, item_id, created_at=now - 3600)
+    with sqlite3.connect(live.store.path) as conn:
+        conn.execute("INSERT INTO card_acts(card_id, acted_at, check_at) VALUES(?, ?, ?)", (acted, now - 600, now + 600))
+    picks_ = pulse.pulse_picks
+    pick = {"line": "x", "shape": "plain", "facts": {}, "actions": [], "incident": {"card": "new"}}
+    assert picks_.resolve(live.store, pick, f"item:{item_id}", now) == (picks_.DROP, newer, picks_.HOLD)
+    due_again = {**pick, picks_.DUE_AGAIN: now - 3600}
+    assert picks_.resolve(live.store, due_again, f"item:{item_id}", now)[:2] == (picks_.UPDATE, acted)
+
+
+def test_a_follow_up_ties_a_card_with_only_the_items_subject_to_it(live):
+    item_id = promise(live)
+    now = time.time()
+    [loose] = live.store.add_cards([{"kind": store.NOTICED, "item_id": None, "level": "screen", "title": "x",
+                                     "news": "The deploy.", "created_at": now - 600, "subject": f"item:{item_id}"}])
+    card_id = learning.add_card(live.store, kind="followup", item=live.store.item(item_id), level_name="screen",
+                                news="Still waiting on the deploy.", why="", chat_title="Deploy", now=now)
+    assert card_id == loose and live.store.card(loose)["item_id"] == item_id
+
+
+def _acted_loose_card(live, item_id, now):
+    # A card about the item by its subject alone, whose Do it is being followed.
+    [loose] = live.store.add_cards([{"kind": store.NOTICED, "item_id": None, "level": "screen", "topic": "promise",
+                                     "title": "x", "news": "The deploy.", "created_at": now - 3 * 86400,
+                                     "subject": f"item:{item_id}", "band": "today"}])
+    with sqlite3.connect(live.store.path) as conn:
+        conn.execute("INSERT INTO card_acts(card_id, acted_at, check_at) VALUES(?, ?, ?)", (loose, now - 600, now + 600))
+    return loose
+
+
+def test_plain_lines_onto_an_acted_card_with_only_the_subject_tie_it_once(live):
+    """#1524: a plain line onto the card ties it to its item; a second plain
+    line about the same card in the report is held, not a second update."""
+    from types import SimpleNamespace
+    item_id = promise(live)
+    now = time.time()
+    loose = _acted_loose_card(live, item_id, now)
+    ids = learning.add_noticed_cards(
+        live.store, turn=SimpleNamespace(session_id=SID, reply_id=7),
+        lines=[("promise", "The deploy is late.", item_id), ("promise", "Still no deploy.", item_id)],
+        chat_id=SID, chat_title="Pulse", shown={item_id: "promise"}, kinds=("promise",),
+        item_chat_title=lambda item: "Deploy", now=now)
+    card = live.store.card(loose)
+    assert ids == [loose] and card["item_id"] == item_id and card["news"] == "The deploy is late."
+    [day] = live.store.get(pulse.pulse_picks.PICK_COUNTS).values()
+    assert day.get("update") == 1 and day.get("held_open_subject") == 1
+
+
+def test_a_pick_replacing_a_plain_update_keeps_the_item_tie(live):
+    """#1524: a pick line updating the same card after a plain line keeps the
+    plain line's item_id, so the card isn't untied until the next tick."""
+    from types import SimpleNamespace
+    item_id = promise(live)
+    now = time.time()
+    loose = _acted_loose_card(live, item_id, now)
+    pick = {"line": "The deploy moved to Friday.", "shape": "plain", "facts": {}, "actions": [],
+            "incident": {"card": loose}}
+    ids = learning.add_noticed_cards(
+        live.store, turn=SimpleNamespace(session_id=SID, reply_id=7),
+        lines=[("promise", "The deploy is late.", item_id), ("promise", "The deploy moved to Friday.", None)],
+        chat_id=SID, chat_title="Pulse", shown={item_id: "promise"}, kinds=("promise",),
+        item_chat_title=lambda item: "Deploy", now=now,
+        looks=["", pulse.pulse_picks.dumps(pick)], subjects=["", f"item:{item_id}"])
+    assert ids == [loose] and live.store.card(loose)["item_id"] == item_id
+
+
+def test_a_pick_alone_onto_a_card_with_only_the_subject_ties_it(live):
+    """#1542: a pick line about a remembered item that updates a card tied to
+    it by its subject alone ties the card to the item now, not on the next
+    tick."""
+    from types import SimpleNamespace
+    item_id = promise(live)
+    now = time.time()
+    loose = _acted_loose_card(live, item_id, now)
+    pick = {"line": "The deploy moved to Friday.", "shape": "plain", "facts": {}, "actions": [],
+            "incident": {"card": loose}}
+    ids = learning.add_noticed_cards(
+        live.store, turn=SimpleNamespace(session_id=SID, reply_id=7),
+        lines=[("promise", "The deploy moved to Friday.", item_id)],
+        chat_id=SID, chat_title="Pulse", shown={item_id: "promise"}, kinds=("promise",),
+        item_chat_title=lambda item: "Deploy", now=now,
+        looks=[pulse.pulse_picks.dumps(pick)], subjects=[f"item:{item_id}"])
+    card = live.store.card(loose)
+    assert ids == [loose] and card["item_id"] == item_id and card["news"] == "The deploy moved to Friday."
+
+
+def test_two_picks_onto_one_untied_card_keep_the_first_items_tie(live):
+    """#1555 review: two remembered items' picks updating the same card that
+    has no subject or item yet keep the first one's tie, so its subject and
+    item agree and Done closes the item the card is about."""
+    from types import SimpleNamespace
+    first = promise(live, "Hermes will report the deploy time.")
+    second = promise(live, "Hermes will check the backups.")
+    now = time.time()
+    [blank] = live.store.add_cards([{"kind": store.NOTICED, "item_id": None, "level": "screen", "topic": "promise",
+                                     "title": "x", "news": "Things.", "created_at": now - 3 * 86400,
+                                     "subject": "", "band": "today"}])
+    looks = [pulse.pulse_picks.dumps({"line": line, "shape": "plain", "facts": {}, "actions": [],
+                                      "incident": {"card": pulse.pulse_picks.card_id_text(blank)}})
+             for line in ("The deploy moved to Friday.", "The backups ran.")]
+    ids = learning.add_noticed_cards(
+        live.store, turn=SimpleNamespace(session_id=SID, reply_id=7),
+        lines=[("promise", "The deploy moved to Friday.", first), ("promise", "The backups ran.", second)],
+        chat_id=SID, chat_title="Pulse", shown={first: "promise", second: "promise"}, kinds=("promise",),
+        item_chat_title=lambda item: "Deploy", now=now, looks=looks, subjects=["", ""])
+    card = live.store.card(blank)
+    assert blank in ids and card["subject"] == f"item:{first}" and card["item_id"] == first
+
+
+def test_a_pick_onto_a_look_aheads_fact_card_doesnt_tie_another_item(live):
+    """#1555 review: a pick about one item that updates, by its id, a look
+    ahead's card keyed by another subject leaves the card untied, so Done
+    can't close an item the card isn't about."""
+    from types import SimpleNamespace
+    item_id = promise(live)
+    now = time.time()
+    [fact] = live.store.add_cards([{"kind": store.NOTICED, "item_id": None, "level": "screen", "topic": "promise",
+                                    "title": "x", "news": "Her birthday.", "created_at": now - 3 * 86400,
+                                    "subject": "fact:9", "band": "today"}])
+    pick = {"line": "The deploy moved to Friday.", "shape": "plain", "facts": {}, "actions": [],
+            "incident": {"card": pulse.pulse_picks.card_id_text(fact)}}
+    ids = learning.add_noticed_cards(
+        live.store, turn=SimpleNamespace(session_id=SID, reply_id=7),
+        lines=[("promise", "The deploy moved to Friday.", item_id)],
+        chat_id=SID, chat_title="Pulse", shown={item_id: "promise"}, kinds=("promise",),
+        item_chat_title=lambda item: "Deploy", now=now,
+        looks=[pulse.pulse_picks.dumps(pick)], subjects=[""])
+    card = live.store.card(fact)
+    assert ids == [fact] and card["subject"] == "fact:9" and card["item_id"] is None
+
+
+def test_a_pick_journaled_for_a_replaced_item_ties_its_card_to_the_successor(live):
+    """#1556 review: a report journaled about an item that's since been
+    replaced reads the line's ref as the successor; the card its pick updates
+    by the old item's subject ties to the successor, so Done closes the item
+    that's standing."""
+    from types import SimpleNamespace
+    first = promise(live, "Hermes will report the deploy time.")
+    second = promise(live, "Hermes will report the deploy time by Friday.")
+    now = time.time()
+    with sqlite3.connect(live.store.path) as conn:
+        conn.execute("UPDATE items SET superseded_at=?, superseded_by=? WHERE id=?", (now - 60, second, first))
+    assert live.store.current_item(first) == second
+    loose = _acted_loose_card(live, first, now)
+    pick = {"line": "The deploy moved to Friday.", "shape": "plain", "facts": {}, "actions": [],
+            "incident": {"card": pulse.pulse_picks.card_id_text(loose)}}
+    ids = learning.add_noticed_cards(
+        live.store, turn=SimpleNamespace(session_id=SID, reply_id=7),
+        lines=[("promise", "The deploy moved to Friday.", first)],
+        chat_id=SID, chat_title="Pulse", shown={first: "promise"}, kinds=("promise",),
+        item_chat_title=lambda item: "Deploy", now=now,
+        looks=[pulse.pulse_picks.dumps(pick)], subjects=[f"item:{first}"])
+    assert ids == [loose] and live.store.card(loose)["item_id"] == second

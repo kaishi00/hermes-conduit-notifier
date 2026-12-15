@@ -203,17 +203,20 @@ def _note_from_here(home: Path, chat: str, text: str, for_failure: bool) -> Opti
 
 def _note_from_elsewhere(home: Path, chat: str, text: str, key: str, for_failure: bool,
                          sleep: Optional[Callable[[float], None]] = None,
-                         clock: Optional[Callable[[], float]] = None) -> Optional[str]:
+                         clock: Optional[Callable[[], float]] = None,
+                         marks: Optional[dict] = None, wait_s: Optional[float] = None) -> Optional[str]:
     """The note written straight into the profile's history when its owner
     runs in another process: once per run (keyed by it), and never while
-    a turn holds the chat, so it waits for that turn."""
+    a turn holds the chat, so it waits for that turn, up to *wait_s*
+    (NOTE_WAIT_S when not given).
+    *marks* say whose note it is (a cron report's by default)."""
     from . import hermes_store
 
-    metadata = {"completion_note": [key], "conduit_cron_report": True}
+    metadata = {"completion_note": [key], **(marks if marks is not None else {"conduit_cron_report": True})}
     if for_failure:
         metadata["notification_category"] = "diagnostic"
     sleep, clock = sleep or time.sleep, clock or time.monotonic
-    deadline = clock() + NOTE_WAIT_S
+    deadline = clock() + (NOTE_WAIT_S if wait_s is None else wait_s)
     while True:
         db = None
         try:
@@ -382,21 +385,7 @@ def show(job: dict, content: str, profile: str, *, for_failure: bool = False,
                 _push_unlanded(job, None, name, report, key, for_failure)
             return f"{target}: no Bot Chat yet, so the report has nowhere to show"
         text = HEADER.format(name=name) + "\n\n" + reference_tags(report)
-        here = in_process(home) if in_process is not None else _owned_here(home)
-        error = "its owner runs elsewhere"
-        if here:
-            try:
-                error = _note_from_here(home, chat, text, for_failure)
-            except Exception as exc:  # noqa: BLE001 — Hermes' own write can raise (its store): the history is next
-                error = f"local chat {chat}: {exc!r}"
-        if error is not None:
-            # The owner here doesn't hold the chat as a local one (a Bot
-            # Chat Hermes' own door hasn't adopted yet refuses), or it runs
-            # in another process: the note goes straight into the history.
-            if here:
-                logger.info("conduit_push: the Bot Chat's owner refused the report (%s); writing it into the "
-                            "history", error)
-            error = _note_from_elsewhere(home, chat, text, key, for_failure)
+        error = write_note(home, chat, text, key, for_failure=for_failure, in_process=in_process)
         if error is None:
             job.setdefault("_bot_chat_delivery_receipts", {})[target] = {"status": "shown", "delivery_id": key}
             logger.info("Job '%s': report shown in the %s Bot Chat (no turn)", job.get("id", "?"), profile or "own")
@@ -408,6 +397,71 @@ def show(job: dict, content: str, profile: str, *, for_failure: bool = False,
     except Exception as exc:  # noqa: BLE001 - reported to Hermes as its own delivery reports a failure
         logger.warning("conduit_push: cron report to %s failed", target, exc_info=True)
         return f"{target} report not shown: {exc!r}"
+
+
+def write_note(home: Path, chat: str, text: str, key: str, *, for_failure: bool = False,
+               in_process: Optional[Callable[[Path], bool]] = None, marks: Optional[dict] = None,
+               wait_s: Optional[float] = None) -> Optional[str]:
+    """A note in the chat, no turn: through its owner when it runs in this
+    process, else straight into the history, once for *key*. None once it's
+    written, else why not."""
+    here = in_process(home) if in_process is not None else _owned_here(home)
+    error = "its owner runs elsewhere"
+    if here:
+        try:
+            error = _note_from_here(home, chat, text, for_failure)
+        except Exception as exc:  # noqa: BLE001 — Hermes' own write can raise (its store): the history is next
+            error = f"local chat {chat}: {exc!r}"
+    if error is not None:
+        # The owner here doesn't hold the chat as a local one (a Bot
+        # Chat Hermes' own door hasn't adopted yet refuses), or it runs
+        # in another process: the note goes straight into the history.
+        if here:
+            logger.info("conduit_push: the chat's owner refused the note (%s); writing it into the history", error)
+        error = _note_from_elsewhere(home, chat, text, key, for_failure, marks=marks, wait_s=wait_s)
+    return error
+
+
+# A note asked for over HTTP waits less for a running turn: its caller tries
+# again later, and the wait holds a worker thread.
+BOT_CHAT_NOTE_WAIT_S = 10.0
+
+
+def bot_chat_note(home: Path, text: str, key: str, marks: dict) -> Optional[str]:
+    """A note in the profile's Bot Chat (wherever compaction moved it), no
+    turn: what another feature tells the person and the bot there (Conduit
+    Studio's milestones). Always written into the history, never through the
+    owner's local note, which takes no key or marks: a retry of the same key
+    then lands once wherever the owner runs. The caller owns the text's
+    form (it isn't rewritten as a cron report's references are). Waits at
+    most BOT_CHAT_NOTE_WAIT_S for a running turn; errors come back short and
+    safe (the details stay in the log). None once written, else why not."""
+    try:
+        chat = _bot_chat(home)
+    except Exception as exc:  # noqa: BLE001 - a tip lookup that fails is a note not written, never a 500
+        logger.warning("Bot Chat note %s: no Bot Chat tip: %s", key, exc)
+        return "the Bot Chat is busy or its history can't be written now"
+    if not chat:
+        return "no Bot Chat yet"
+    error = write_note(home, chat, text, key, in_process=lambda _home: False, marks=marks,
+                       wait_s=BOT_CHAT_NOTE_WAIT_S)
+    if error is None:
+        return None
+    # The store's error stays in the log: the caller hears only that it can try again.
+    logger.warning("Bot Chat note %s not written: %s", key, error)
+    return "the Bot Chat is busy or its history can't be written now"
+
+
+def bot_chat_note_supported() -> bool:
+    """Whether this Hermes can take bot_chat_note: the keyed history write and
+    the profile's Bot Chat tip, which is all that path uses."""
+    from . import hermes_store
+
+    try:
+        tip = importlib.import_module("tools.bot_live_delivery")._bot_chat_tip
+    except Exception:  # noqa: BLE001 - a Hermes without it, or with it moved
+        return False
+    return callable(tip) and hermes_store.can("append_completion_note")
 
 
 def _run_id(job: dict) -> Any:

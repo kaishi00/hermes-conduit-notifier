@@ -100,7 +100,8 @@ SHOWS_OR_ASKS = frozenset({"clarify", "conduit_notify", SHOW, "conduit_maps", "b
 # delegated to a workstream").
 SHARED_BROWSER = frozenset({"desktop_preview", "drive_preview", "annotate_preview"})
 # Conduit Studio, where the bot makes a video with the user: Studio tells the
-# chat that joined a production about the user's notes, and a production runs
+# bot's chat for the film (or, before it has one, the chat that joined the
+# production) about the user's notes, and a production runs
 # for many steps. The Bot Chat works in it itself under every setting, never
 # counted as a step (Eric 2026-12-11: "if i use a bot for studio, it shouldn't
 # count towards the workstream tool limit like shared browser doesn't").
@@ -3451,6 +3452,39 @@ def _replay(home: Path, store: work_store.Store, broker: Optional[work_broker.Br
         logger.debug("conduit_push: couldn't read who waits for the screen", exc_info=True)
 
 
+# An update line's outbox row kind, and the _queue_wake kind it goes back in as.
+_LINE_KINDS = {"line": "work", "line_ask": "ask", "line_call": "call", "line_answer": "answer",
+               "line_tell": "tell", "line_check": "check"}
+
+
+def _queue_line_row(home: Path, row: dict) -> None:
+    """An update line's outbox row, queued again for its Bot Chat's next
+    work update. A call's held line is held again while that call is still on."""
+    _queue_wake(home, row["target"], row["text"], kind=_LINE_KINDS[row["kind"]], item=row["id"])
+
+
+def take_lines(home: Path, items: list[str]) -> int:
+    """Lines another bot's copy had batched for a Bot Chat at ``home`` (this
+    copy's bot) when Hermes unloaded it: queued here, from their outbox rows,
+    so a reload of that bot's plugins (a plugin installed or enabled, or
+    Hermes' reload-plugins) doesn't leave them for the next restart. A line
+    already settled, or no longer in the outbox, is skipped, and so is one
+    this copy already has queued or is sending (its own load replayed the row);
+    _queue_wake checks that again as it queues. Returns how many were taken.
+
+    The rows are read under the wake lock with that check: an update that
+    sends one settles its row before it lets go of it (_send_wake), so a row
+    read as pending here isn't one that update has already sent."""
+    if not items:
+        return 0
+    with _wake_lock:
+        rows = [row for row in work_store.Store(home).outbox_pending()
+                if row["id"] in items and row["kind"] in _LINE_KINDS and not _line_tracked(home, row["id"])]
+    for row in rows:
+        _queue_line_row(home, row)
+    return len(rows)
+
+
 def _replay_one(home: Path, store: work_store.Store, broker: Optional[work_broker.Broker], row: dict,
                 oldest: float) -> None:
     if row["created_at"] >= _PROCESS_STARTED:
@@ -3469,12 +3503,8 @@ def _replay_one(home: Path, store: work_store.Store, broker: Optional[work_broke
         store.outbox_done(row["id"], "expired")
         return
     kind = row["kind"]
-    if kind in ("line", "line_ask", "line_call", "line_answer", "line_tell", "line_check"):
-        # A call's held line is held again while that call is still on.
-        _queue_wake(home, row["target"], row["text"],
-                    kind={"line_ask": "ask", "line_call": "call", "line_answer": "answer",
-                          "line_tell": "tell", "line_check": "check"}.get(kind, "work"),
-                    item=row["id"])
+    if kind in _LINE_KINDS:
+        _queue_line_row(home, row)
         return
     if kind == "line_room":
         # A room's report a restart cut off: posted again under its own key,
@@ -6776,8 +6806,10 @@ def digest(session_id: Any) -> Optional[str]:
                 "annotate_preview; a message's Conduit line says when this chat has it) answers only the chat on "
                 "their screen: use it here yourself, for as many steps as the task takes, never through a "
                 "workstream. "
-                "The same goes for Conduit Studio (conduit_studio): the user's notes come to the chat that joined "
-                "the production, so work in it here yourself, never through a workstream. "
+                "The same goes for Conduit Studio (conduit_studio): work in it here yourself, never through a "
+                "workstream. Once Conduit gives you a chat for a film (\"<film> · Studio\", no workstream either), "
+                "the user's notes for it come there and the user talks to you there; until then they come to the "
+                "chat that last joined the production. "
                 "When the user asks for something to run in the "
                 "background, start a workstream for it. ")
     routing += SHOW_RULE + " "
@@ -7281,6 +7313,19 @@ def _settle_room_line(store: Optional[work_store.Store], item: str, outcome: str
         logger.debug("conduit_push: couldn't mark a room's work line", exc_info=True)
 
 
+def _line_tracked(home: Path, item: str) -> bool:
+    """Whether a line's outbox row is already in one of this copy's updates for
+    a Bot Chat at ``home``: batched, held for a call or being sent. Taken under
+    ``_wake_lock``."""
+    if not item:
+        return False
+    if item in _wake_sending:
+        return True
+    if any(key[0] == str(home) and item in kept for key, kept in _wake_items.items()):
+        return True
+    return any(key[0] == str(home) and any(i == item for _line, i in held) for key, held in _call_held.items())
+
+
 def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", item: str = "",
                 ref: str = "") -> None:
     """A line for a Bot Chat's next work update, batched; ``kind`` "ask"
@@ -7302,6 +7347,8 @@ def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", ite
                 logger.debug("conduit_push: couldn't keep a work update line", exc_info=True)
                 item = ""
         with _wake_lock:
+            if _line_tracked(home, item):
+                return  # replayed and handed on both: one copy of the line
             _call_held.setdefault(key, []).append((line, item))
             start = key not in _call_checks
             if start:
@@ -7324,6 +7371,8 @@ def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", ite
             logger.debug("conduit_push: couldn't keep a work update line", exc_info=True)
             item = ""
     with _wake_lock:
+        if _line_tracked(home, item):
+            return  # replayed and handed on both: one copy of the line
         if item:
             _wake_items.setdefault(key, []).append(item)
         if kind == "ask":
@@ -7399,6 +7448,17 @@ def _send_wake(home: Path, coordinator: str) -> None:
         if not flagged:
             _wake_checks.pop(key, None)
         items = _wake_items.pop(key, [])
+        # Being sent until settled or held again: a hand-off meanwhile skips them.
+        _wake_sending.update(items)
+    try:
+        _send_lines(home, coordinator, lines, held_since, asks, answers, tells, checks, items)
+    finally:
+        with _wake_lock:
+            _wake_sending.difference_update(items)
+
+
+def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Optional[float], asks: set[str],
+                answers: set[str], tells: set[str], checks: set[str], items: list[str]) -> None:
     if not lines:
         return
     # The report this update carries may be ahead of the watch's read (a lost
@@ -7617,6 +7677,9 @@ _wake_items: dict[tuple[str, str], list[str]] = {}
 _finished: set[str] = set()
 # When each held update first found its Bot Chat busy.
 _wake_held: dict[tuple[str, str], float] = {}
+# Line rows an update is sending right now (_send_wake), so a hand-off from
+# another copy's unload doesn't queue them a second time (take_lines).
+_wake_sending: set[str] = set()
 # Lines (and outbox rows) of a call's workstreams, held while the call
 # kept with that Bot Chat is on, and the timer that checks on it.
 _call_held: dict[tuple[str, str], list[tuple[str, str]]] = {}
@@ -7633,8 +7696,11 @@ def _coordinator_busy(home: Path, coordinator: str) -> bool:
 
 def stop() -> None:
     """The plugin unloads: batched wakes are dropped with their timers
-    rather than sent through a plugin on its way out. The Bot Chat's next
-    turn still hears of the work, from the digest."""
+    rather than sent through a plugin on its way out. Their lines stay in
+    the outbox: this bot's next copy replays its own, and lines for another
+    bot's Bot Chat go to that bot's loaded copy (take_lines), which isn't
+    reloading. The Bot Chat's next turn still hears of the work, from the
+    digest."""
     # An unloaded copy isn't the bot's any more (copy_for), and its entry
     # would keep this load's modules alive after Hermes drops them (#1262).
     if _pinned_home is not None:
@@ -7652,7 +7718,17 @@ def stop() -> None:
         _not_work.clear()
         _not_compacted.clear()
     work_coord.forget_open_questions()
+    own = str(_pinned_home) if _pinned_home is not None else None
     with _wake_lock:
+        # Lines for another bot's Bot Chat (an answer to its ask, a note to
+        # it) go to that bot's own copy: its next load wouldn't replay them,
+        # since that bot isn't reloading. This bot's own lines are replayed by
+        # its next copy (_replay).
+        handed: dict[str, list[str]] = {}
+        for key in {*_wakes, *_call_held}:
+            if key[0] != own:
+                handed.setdefault(key[0], []).extend(_wake_items.get(key, []))
+                handed[key[0]].extend(item for _line, item in _call_held.get(key, []) if item)
         pending = list(_wakes.values())
         _wakes.clear()
         _wake_held.clear()
@@ -7666,6 +7742,7 @@ def stop() -> None:
         _wake_tells.clear()
         _wake_checks.clear()
         _wake_items.clear()
+        _wake_sending.clear()
         _load_verdicts.clear()
         _finished.clear()
         _unjournaled.clear()
@@ -7700,6 +7777,14 @@ def stop() -> None:
         timer.cancel()
     for timer in held_timers:
         timer.cancel()
+    for home, items in handed.items():
+        theirs = copy_for(home)
+        if theirs is None or getattr(theirs, "__dict__", None) is globals() or not items:
+            continue  # that bot has no copy loaded: its next load replays them
+        try:
+            theirs.take_lines(Path(home), items)
+        except Exception:  # noqa: BLE001 — the rows stay for a later load, the digest carries the work
+            logger.debug("conduit_push: couldn't hand a Bot Chat's update lines on", exc_info=True)
     work_watch.stop()
     # Last, and guarded: an import that failed on the way out would otherwise
     # skip the wakes and timers above (#999's review, issue 1000).
