@@ -75,6 +75,9 @@ _HERMES_ROWS = ("[CONTEXT COMPACTION", "[CONTEXT SUMMARY]:",
                 BACKGROUND_NOTICE_HEAD, "[ASYNC COMPLETE", "[ASYNC DELEGATION", "[ASYNC BATCH",
                 "A background subagent you dispatched earlier has finished.",
                 "A background fan-out of ")
+# Hermes' rows that say something finished and start a turn to answer it.
+_DONE_NOTICES = (BACKGROUND_NOTICE_HEAD, "[ASYNC COMPLETE", "[ASYNC DELEGATION", "[ASYNC BATCH",
+                 "A background subagent you dispatched earlier has finished.", "A background fan-out of ")
 # The summary a context engine plugin writes in place of Hermes' own: LCM-X
 # (hermes-lcm-x, engine.py _summary_part_text) stores its frontier as a user
 # row of parts headed "[Session Arc Summary (d1, node 22)]", and a
@@ -349,8 +352,13 @@ def ended_on_notice(home: Path, session_id: Any) -> bool:
         return False
     finally:
         db.close()
-    return bool(rows) and all(isinstance(content, str) and content.lstrip().startswith(BACKGROUND_NOTICE_HEAD)
-                              for content, in rows)
+    said = [content.lstrip() for content, in rows if isinstance(content, str)]
+    if len(said) < len(rows):
+        return False
+    # Hermes' housekeeping rows (a compaction, the iteration limit, its own
+    # "[System: ..." nudges) start no turn of their own: left out.
+    said = [content for content in said if not (hermes_own(content) and not content.startswith(_DONE_NOTICES))]
+    return bool(said) and all(content.startswith(BACKGROUND_NOTICE_HEAD) for content in said)
 
 
 def _users_own(prompt: tuple[str, Any]) -> bool:

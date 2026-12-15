@@ -788,6 +788,27 @@ def test_a_turn_a_background_notice_started_keeps_the_report_it_followed(on, her
     assert on.get(ref).last_result == "REPORT: pruned 4 branches."
 
 
+def test_a_notice_turn_keeps_a_full_report_and_its_own_words_and_says_nothing_new_when_empty(on, hermes, home):
+    sid = "20261215_work_notice2"
+    ref = on.add("workstream", title="Audit", status="running", session_id=sid).ref
+    report = "REPORT: " + "all checked. " * 200  # past RESULT_CHARS on its own
+    _turns_db(home, sid, [("user", "Audit the repos.", None), ("assistant", report, None)])
+    _finish(sid, report)
+    # Hermes' compaction row in the same gap starts no turn: still a notice turn.
+    _turns_db(home, sid, [("user", "[CONTEXT COMPACTION] earlier turns were summarized", None),
+                          ("user", "[IMPORTANT: Background process proc_8 completed (exit code 0).]", None),
+                          ("assistant", "The scan is done too.", None)])
+    _finish(sid, "The scan is done too.")
+    kept = on.get(ref).last_result
+    assert len(kept) <= store_mod.RESULT_CHARS and kept.startswith("REPORT: all checked.")
+    assert kept.endswith(work.AFTER_REPORT + "The scan is done too.")
+    # A notice turn with nothing to say keeps what was there.
+    _turns_db(home, sid, [("user", "[IMPORTANT: Background process proc_9 completed (exit code 0).]", None),
+                          ("assistant", "", None)])
+    _finish(sid, "")
+    assert on.get(ref).last_result == kept
+
+
 def test_asks_never_go_in_a_circle_or_deeper_than_two_bots(bots, hermes, monkeypatch):
     assert call("work_ask", {"bot": "nahida", "text": "Help with the report."})["ok"]
     as_bot(monkeypatch, bots, "nahida")

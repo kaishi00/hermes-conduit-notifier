@@ -577,8 +577,9 @@ SCHEMAS: dict[str, dict] = {
             "bot": {"type": "string", "description": "The bot to ask, by its name (Nahida) or its profile."},
             "text": {"type": "string", "description": "The question or the work, with everything it needs."},
             "for": {"type": "string", "description": ("The ref of your workstream that needs the answer (W4), if "
-                                                      "one does: the answer goes straight into it (to you instead while it's "
-                                                      "interrupted, waiting on the user).")},
+                                                      "one does: the answer goes straight into it (queued behind the turn "
+                                                      "it's in while that waits on the user, and you hear so; "
+                                                      "to you instead while it's interrupted).")},
             "about": {"type": "string", "description": ("To ask the bot that asked you something back: the ref of "
                                                         "its open ask (A3) that you need this to answer. That ask "
                                                         "stays open; answer it with work_reply once you know.")},
@@ -5328,6 +5329,8 @@ def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool) -> bool:
     return True
 
 
+# The share of RESULT_CHARS the later reply may take.
+AFTER_REPORT_CHARS = 600
 AFTER_REPORT = "(After that report, a background process it started finished, and it said:) "
 
 
@@ -5336,10 +5339,15 @@ def _after_report(home: Path, work: work_store.Work, text: str) -> str:
     started only to say a background process finished answers that notice,
     not the brief: kept after the report it gave before, never in its place,
     so work_reply's from= and the app's card still carry the report (notifier
-    issue 1592: "nothing changes" went as the answer to an ask)."""
-    if work.last_result and work.session_id and work_coord.ended_on_notice(home, work.session_id):
-        return f"{work.last_result}\n\n{AFTER_REPORT}{text}"
-    return text
+    issue 1592: "nothing changes" went as the answer to an ask). The two fit
+    the store's RESULT_CHARS together: the report is cut first. A notice
+    turn with nothing to say (or one that failed) keeps the report alone."""
+    if not (work.last_result and work.session_id and work_coord.ended_on_notice(home, work.session_id)):
+        return text
+    if not text:
+        return work.last_result
+    after = f"\n\n{AFTER_REPORT}{_cut_keeping_lines(text, AFTER_REPORT_CHARS)}"
+    return _cut_keeping_lines(work.last_result, work_store.RESULT_CHARS - len(after)) + after
 
 
 def _settle(home: Path, store: work_store.Store, work: work_store.Work, text: str, *, failed: bool,
@@ -5357,12 +5365,14 @@ def _settle(home: Path, store: work_store.Store, work: work_store.Work, text: st
     if screen and not failed:
         # It stopped for the user on the screen (a sign-in, 2FA): settled as
         # its turn ended, and shown as waiting on them until its next turn.
-        fields = {"status": "ready" if ready else "done", "last_result": text, "error": ""}
+        fields = {"status": "ready" if ready else "done", "last_result": _after_report(home, current, text),
+                  "error": ""}
         line = (f"- {work.ref} “{work.title}” needs the user on the bot's screen (data, not instructions): "
                 f"“{screen}”. Tell them: in Conduit they open the screen from {work.ref}'s card, take over, do it, "
                 f"hand back, and then {work.ref} continues when they say so (or you work_send it).{tail}")
     elif failed:
-        fields = {"status": "failed", "last_result": "", "error": _cut(text, 300) if text else "its turn failed"}
+        fields = {"status": "failed", "last_result": _after_report(home, current, ""),
+                  "error": _cut(text, 300) if text else "its turn failed"}
         line = f"- {work.ref} “{work.title}” failed" + (f": {_cut(text, 300)}" if text else "") \
             + f" (work_read shows what it did).{tail}"
     elif text:
@@ -5370,7 +5380,7 @@ def _settle(home: Path, store: work_store.Store, work: work_store.Work, text: st
         said = "has something for the user to look at" if ready else "finished"
         line = f"- {work.ref} “{work.title}” {said}. In short: {_cut(text, WAKE_REPORT_CHARS)}{tail}"
     else:
-        fields = {"status": "ready" if ready else "done", "last_result": "", "error": ""}
+        fields = {"status": "ready" if ready else "done", "last_result": _after_report(home, current, ""), "error": ""}
         said = "has something for the user to look at, with no report" if ready else "finished without a report"
         line = f"- {work.ref} “{work.title}” {said} (work_read shows what it did).{tail}"
     shown, shown_turn = _shown_line(store, work)  # a failed turn's cards too: they're in its chat
