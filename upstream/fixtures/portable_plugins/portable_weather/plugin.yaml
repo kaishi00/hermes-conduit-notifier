@@ -1,0 +1,5 @@
+name: portable_weather
+version: 0.0.1
+description: Synthetic weather HTML producer for the Live Pages contract test.
+provides_tools:
+  - fixture_weather_report

@@ -8,6 +8,7 @@ import pytest
 from test_turn_surface import plugin
 
 GATED = {"conduit_chat_done": plugin.chat_done_tool, "conduit_page_publish": plugin.page_tool,
+         "conduit_page_publish_portable": plugin.page_tool,
          "conduit_page_list": plugin.page_tool, "conduit_page_read": plugin.page_tool,
          "conduit_page_data": plugin.page_tool, "conduit_react": plugin.reactions}
 

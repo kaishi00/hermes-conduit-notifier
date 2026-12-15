@@ -274,6 +274,60 @@ def test_publish_tells_the_model_to_put_the_directive_on_its_own_line(store):
     assert again["version"] == 2 and again["id"] == page_id and "version 2" in again["note"]
 
 
+def test_portable_publish_returns_a_version_pinned_card_fetchable_by_the_existing_viewer(route_home, monkeypatch):
+    monkeypatch.setattr(tool, "get_hermes_home", lambda: route_home)
+    registered = {}
+    tool.register(types.SimpleNamespace(register_tool=lambda **entry: registered.update({entry["name"]: entry})))
+    body = "<style>p { color: navy }</style><p>Résumé &amp; notes</p>"
+    assert "conduit_page_publish_portable" in registered
+    receipt = json.loads(registered["conduit_page_publish_portable"]["handler"](
+        {"title": "Meeting notes", "html": body}, session_id="fixture-session"))
+    page_id = receipt["id"]
+    assert receipt["ok"] and receipt["directive"] == f'::page{{id="{page_id}" v="1"}}'
+    path = f"{BASE}/pages/{page_id}"
+    first = _http().get(f"{path}/html?v=1")
+    assert first.status_code == 200 and first.headers["x-conduit-page-version"] == "1"
+    assert '<meta http-equiv="Content-Security-Policy"' in first.text
+    assert "<style>p { color: navy }</style></head>" in first.text
+    assert "<body><p>Résumé &amp; notes</p></body>" in first.text
+    assert _http().get(f"{path}/html?v=1").content == first.content
+    assert _http().get(path).json()["page"]["versions"][0]["session_id"] == "fixture-session"
+
+
+@pytest.mark.parametrize(("body", "code"), [
+    ("", "invalid"),
+    (None, "invalid"),
+    ("https://example.invalid/page.html", "invalid"),
+    ("reports/status.html", "invalid"),
+    ("<p>nul\x00</p>", "invalid"),
+    ("<p>bad \ud800</p>", "invalid"),
+    ("<p><em>mismatched</p></em>", "invalid"),
+    ("<p><script>console.log(1)</script></p>", "unsupported_html"),
+    ("<p onclick='demo()'>event</p>", "unsupported_html"),
+    ("<form><input></form>", "unsupported_html"),
+    ("<a href='https://example.invalid'>external</a>", "unsupported_html"),
+    ("<img src='file:///report.png'>", "unsupported_html"),
+    ("<img src='data:image/png;base64,eA==' srcset='https://example.invalid/p.png'>", "unsupported_html"),
+    ("<meta http-equiv='refresh' content='0; url=https://example.invalid'><p>redirect</p>", "unsupported_html"),
+    ("<style><!-- <head> --></style><p>nonsense</p>", "unsupported_html"),
+    ("<p>" + "é" * (pages.MAX_HTML_BYTES // 2) + "</p>", "too_large"),
+])
+def test_portable_publication_refusals_leave_no_page(store, body, code):
+    receipt = _call("conduit_page_publish_portable", {"title": "Rejected", "html": body}, store)
+    assert receipt["ok"] is False and receipt["error"] == code
+    assert store.pages() == [] and not store.root.exists()
+
+
+def test_portable_publish_never_reuses_an_existing_pages_storage(store):
+    existing = _call("conduit_page_publish", {"title": "Personal", "html": HTML}, store)["id"]
+    store.set_data(existing, "private", "user input")
+    args = {"title": "Replacement", "html": "<p>Other</p>", "page_id": existing}
+    receipt = _call("conduit_page_publish_portable", args, store)
+    assert receipt["ok"] is False and receipt["error"] == "invalid"
+    assert store.html(existing) == (HTML, 1)
+    assert store.data(existing) == {"private": "user input"}
+
+
 def test_list_read_and_data(store):
     page_id = _call("conduit_page_publish", {"title": "Habits", "html": HTML}, store)["id"]
     _call("conduit_page_publish", {"title": "Habits", "html": "<p>2</p>", "page_id": page_id}, store)
@@ -316,6 +370,7 @@ def test_a_subagent_reads_pages_but_never_publishes(store):
     refused = as_child("conduit_page_publish", {"title": "Habits", "html": "<p>2</p>", "page_id": page_id})
     assert refused["ok"] is False and refused["error"] == "subagent" and "Hand the HTML back" in refused["note"]
     assert as_child("conduit_page_publish", {"title": "New", "html": HTML})["error"] == "subagent"
+    assert as_child("conduit_page_publish_portable", {"title": "New", "html": HTML})["error"] == "subagent"
     assert [page["id"] for page in store.pages()] == [page_id] and store.page(page_id)["current"] == 1
     assert as_child("conduit_page_read", {"page_id": page_id})["html"] == HTML
     assert as_child("conduit_page_list", {})["ok"] and as_child("conduit_page_data", {"page_id": page_id})["ok"]
@@ -410,7 +465,8 @@ def test_the_tools_register_in_the_conduit_toolset():
     registered = []
     ctx = types.SimpleNamespace(register_tool=lambda **kwargs: registered.append(kwargs))
     tool.register(ctx)
-    assert [entry["name"] for entry in registered] == ["conduit_page_publish", "conduit_page_list", "conduit_page_read", "conduit_page_data"]
+    assert [entry["name"] for entry in registered] == ["conduit_page_publish", "conduit_page_list", "conduit_page_read",
+                                                       "conduit_page_data", "conduit_page_publish_portable"]
     yaml = (ROOT / "plugin.yaml").read_text()
     for entry in registered:
         assert entry["toolset"] == "conduit" and entry["schema"]["name"] == entry["name"]
@@ -428,7 +484,8 @@ def test_a_hermes_without_tool_display_fields_still_gets_the_tools():
         names.append(name)
 
     tool.register(types.SimpleNamespace(register_tool=register_tool))
-    assert names == ["conduit_page_publish", "conduit_page_list", "conduit_page_read", "conduit_page_data"]
+    assert names == ["conduit_page_publish", "conduit_page_list", "conduit_page_read", "conduit_page_data",
+                     "conduit_page_publish_portable"]
 
 
 # --- Routes ------------------------------------------------------------------------

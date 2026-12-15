@@ -19,11 +19,13 @@ from typing import Any, Callable, Optional
 from hermes_constants import get_hermes_home
 
 from .page_store import PageError, PageStore, directive
+from .portable_html import portable_document
 
 logger = logging.getLogger("hermes.plugins.conduit_push")
 
 TOOLSET = "conduit"
 PUBLISH = "conduit_page_publish"
+PORTABLE = "conduit_page_publish_portable"
 LIST = "conduit_page_list"
 READ = "conduit_page_read"
 DATA = "conduit_page_data"
@@ -38,6 +40,11 @@ PUBLISH_DESCRIPTION = (
     "remove and keys, each returning a Promise; values are any JSON, up to 256 KB a page); read it with conduit_page_data. "
     "A page can't send you messages. After publishing, put the directive from the result on its own line in your "
     "reply, so the page shows in the chat."
+)
+PORTABLE_DESCRIPTION = (
+    "Publish a plugin's self-contained static HTML as a new Live Page. Pass the UTF-8 HTML text, not a path "
+    "or URL. Scripts, event handlers, frames, forms and external assets are not supported. Put the returned "
+    "version-pinned directive on its own line in the reply. A subagent can't publish."
 )
 LIST_DESCRIPTION = (
     "List the pages in Conduit's Pages, the one updated last first. Each has its id, title, description, when it "
@@ -69,6 +76,18 @@ PUBLISH_SCHEMA: dict[str, Any] = {
         "required": ["title", "html"],
     },
 }
+PORTABLE_SCHEMA: dict[str, Any] = {
+    "name": PORTABLE,
+    "description": PORTABLE_DESCRIPTION,
+    "parameters": {
+        "type": "object",
+        "properties": {
+            key: prop for key, prop in PUBLISH_SCHEMA["parameters"]["properties"].items() if key != "page_id"
+        },
+        "required": ["title", "html"],
+        "additionalProperties": False,
+    },
+}
 LIST_SCHEMA: dict[str, Any] = {
     "name": LIST,
     "description": LIST_DESCRIPTION,
@@ -92,8 +111,7 @@ DATA_SCHEMA: dict[str, Any] = {
     "parameters": {"type": "object", "properties": {"page_id": _PAGE_ID}, "required": ["page_id"]},
 }
 
-SCHEMAS = (PUBLISH_SCHEMA, LIST_SCHEMA, READ_SCHEMA, DATA_SCHEMA)
-_EMOJI = {PUBLISH: "📄", LIST: "📄", READ: "📄", DATA: "📄"}
+SCHEMAS = (PUBLISH_SCHEMA, LIST_SCHEMA, READ_SCHEMA, DATA_SCHEMA, PORTABLE_SCHEMA)
 
 
 
@@ -116,7 +134,7 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool] = lambda _: False) -> 
         tool = {"name": name, "toolset": TOOLSET, "schema": schema, "handler": handler, "check_fn": available}
         try:
             try:
-                ctx.register_tool(**tool, description=schema["description"], emoji=_EMOJI[name])
+                ctx.register_tool(**tool, description=schema["description"], emoji="📄")
             except TypeError:
                 ctx.register_tool(**tool)
         except Exception:  # noqa: BLE001
@@ -150,7 +168,7 @@ def handle(name: str, args: Any, *, session_id: Any = None, store: Optional[Page
         # A page is the user's to keep, so the conversation they're in
         # publishes it: a subagent reads pages and hands its HTML back
         # (Eric, 2026-12-08).
-        if name == PUBLISH and is_child(session_id):
+        if name in (PUBLISH, PORTABLE) and is_child(session_id):
             return _answer(ok=False, error="subagent",
                            note="Only the main conversation publishes pages. Hand the HTML back in your report "
                                 "and it can publish it.")
@@ -163,15 +181,21 @@ def handle(name: str, args: Any, *, session_id: Any = None, store: Optional[Page
         return _answer(ok=False, error="unavailable", note="Pages couldn't be reached on this host. Tell the user.")
 
 
-def _publish(store: PageStore, args: dict, session_id: Any) -> str:
+def _publish(store: PageStore, args: dict, session_id: Any, *, pinned: bool = False) -> str:
     page_id = args.get("page_id") or None
     meta = store.publish(args.get("title"), args.get("html"), page_id=page_id, description=args.get("description"),
                          note=args.get("note"), session_id=session_id if isinstance(session_id, str) else None)
-    line = directive(meta["id"])
+    line = directive(meta["id"], meta["current"] if pinned else None)
     what = "Published" if page_id is None else f"Published version {meta['current']} of"
     return _answer(ok=True, id=meta["id"], version=meta["current"], title=meta["title"], directive=line,
                    note=f"{what} \"{meta['title']}\". Put {line} on its own line in your reply so Conduit shows "
                         f"the page. Pages keeps it, so the user can open it again later.")
+
+
+def _publish_portable(store: PageStore, args: dict, session_id: Any) -> str:
+    if args.keys() - PORTABLE_SCHEMA["parameters"]["properties"].keys():
+        raise PageError("invalid", "Portable output must create a new page; pass only title, html, description and note")
+    return _publish(store, {**args, "html": portable_document(args.get("html"))}, session_id, pinned=True)
 
 
 def _list(store: PageStore, args: dict, session_id: Any) -> str:
@@ -195,5 +219,5 @@ def _data(store: PageStore, args: dict, session_id: Any) -> str:
 
 
 _HANDLERS: dict[str, Callable[[PageStore, dict, Any], str]] = {
-    PUBLISH: _publish, LIST: _list, READ: _read, DATA: _data,
+    PUBLISH: _publish, LIST: _list, READ: _read, DATA: _data, PORTABLE: _publish_portable,
 }

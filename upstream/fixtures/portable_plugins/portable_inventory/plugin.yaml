@@ -1,0 +1,5 @@
+name: portable_inventory
+version: 0.0.1
+description: Synthetic inventory HTML producer for the Live Pages contract test.
+provides_tools:
+  - fixture_inventory_report

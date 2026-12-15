@@ -37,6 +37,7 @@ provides_tools:
   - conduit_page_list
   - conduit_page_read
   - conduit_page_data
+  - conduit_page_publish_portable
   - conduit_pulse_add
   - conduit_react
   - conduit_health

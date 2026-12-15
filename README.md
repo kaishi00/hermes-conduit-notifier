@@ -3404,6 +3404,65 @@ one (`subagent`): it hands the HTML back to the conversation that asked.
   version served.
 - Conduit shows Pages only on a plugin that reports the `pages` capability.
 
+### Publish static HTML from another Hermes plugin
+
+Opt in from the producer's plugin code by calling the registered
+`conduit_page_publish_portable` tool through `ctx.dispatch_tool`, using the
+context passed to the producer's `register(ctx)`. This works with Hermes'
+`in_process` and `host` plugin isolation modes on versions that expose
+`ctx.dispatch_tool`. Forward the current `session_id` from the producer tool's
+handler; Hermes scopes dispatch to that plugin's profile. The caller chooses
+what to publish; the notifier doesn't scan transcripts, fetch an endpoint or
+open a file. Pass UTF-8 HTML as text (decode bytes first), not a URL or path.
+
+```python
+import json
+
+
+def publish_report(ctx, html: str, *, session_id: str) -> str | None:
+    dispatch = getattr(ctx, "dispatch_tool", None)
+    if not session_id or not callable(dispatch):
+        return None
+    result = json.loads(dispatch(
+        "conduit_page_publish_portable",
+        {"title": "Report", "html": html},
+        session_id=session_id,
+    ))
+    if not result.get("ok"):
+        return None  # Keep the producer's normal text output. Don't retry as a writable page.
+    return result["directive"]
+```
+
+Pass the directive on its own line in the final reply. The receipt has `ok`,
+`id`, `version`, `title` and `directive`; errors have no directive. An old
+notifier does not register the tool. If the dispatcher or tool is unavailable,
+keep the producer's usual text output; don't import Hermes dispatcher internals
+or substitute a different session. Optional `description` and `note` are
+the same as for `conduit_page_publish`; caller-supplied profile and page IDs
+are not accepted. The tool creates a fresh page and pins the reply to that
+version. The normal Pages quota, retention and no-subagent rules still apply.
+
+Supply a static document or fragment with balanced HTML tags. Text, headings,
+tables, lists, disclosure sections, inline CSS and base64 raster images are
+supported; charts can use a raster image. Scripts, event handlers, forms,
+frames, external links, inline SVG and other active markup are refused. The
+input and stored document each have the existing 2 MiB byte cap. Use only
+self-contained CSS and assets: the document's own policy blocks external
+resource loads even when a client rehosts the HTML in its Page viewer.
+
+Both Conduit apps use the existing `::page{id="…" v="…"}` card and fetch
+the stored HTML from the chat's dashboard and profile. The apps may inject
+their normal layout and storage code, but no producer JavaScript is emitted.
+The existing version-pinned viewers treat storage as read-only, scoped to
+that page and profile. A fresh page has no inherited data, and reopening it
+from the Pages list does not give the producer code any access. No app
+credentials, prompt or action bridge is exposed by this tool.
+
+An interactive plugin export, including a GenUI standalone board that
+requires its bundled scripts and host callbacks, is not a static report.
+Publish a static snapshot from the producer instead; Conduit does not fetch
+or run a producer's standalone endpoint or Desktop SDK.
+
 ## Workspace files (plugin 0.109+)
 
 Conduit's Folder tab, beside Artifacts, browses one folder at a time: the
