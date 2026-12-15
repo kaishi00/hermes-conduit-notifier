@@ -29,6 +29,7 @@ from .client import enqueue
 from .present_store import PresentStore
 from .events import (approval_decision, clarification_text, event_id, is_silent_response, plain_text, push_event,
                      without_closing_silence_marker)
+from .events import chat_root as _chat_root, session_key as _event_session_key
 
 
 logger = logging.getLogger(__name__)
@@ -864,7 +865,7 @@ def _post_llm_call(**kwargs: Any) -> None:
     # reply waits for it and a failed turn sends only its failure notice.
     turn_id = kwargs.get("turn_id")
     if not isinstance(turn_id, str) or not turn_id:
-        _finish_ready(session_id, ready, send)
+        _finish_ready(session_id, ready, send, kwargs.get("task_id"))
         if not pulse_turn and not workstream and not automation:
             _hold_unnamed_end(session_id)
         return
@@ -1090,13 +1091,19 @@ def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_i
     deadline = deadline if deadline is not None else time.monotonic() + 30.0
     state = cron_runs.delivery_confirmed(task_id)
     if state is None and time.monotonic() < deadline:
+        # The wait's timer is kept in a cell its callback reads, so a callback
+        # that runs before `_later` returns finds the cell empty, not unbound.
+        held: list[Any] = []
+
         def again() -> None:
             with _continuable_lock:
-                _continuable_waits.discard(timer)
+                for timer in held:
+                    _continuable_waits.discard(timer)
             _defer_continuable_cron_ready(session_id, ready, task_id, deadline, load)
         timer = _later(0.25, again)
         if timer is not None:
             with _continuable_lock:
+                held.append(timer)
                 _continuable_waits.add(timer)
         return
     routed = dict(ready)
@@ -1112,6 +1119,12 @@ def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_i
             routed["session_id"] = origin
             routed["session_title"] = title
             routed["room"] = None
+            # The chat a compression continues is the origin's, not the run's.
+            root = _chat_root(origin)
+            if root and root != origin and _event_session_key(root):
+                routed["chat"] = root
+            else:
+                routed.pop("chat", None)
             # The origin chat's mute and screen apply: the run is only where the turn ran.
             # Nobody started this turn, so the chat counts as watched while it's on screen.
             destination_allowed = not (_origin_on_screen(origin) or _chat_muted(origin))
