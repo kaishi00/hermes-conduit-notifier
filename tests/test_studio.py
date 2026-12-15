@@ -787,6 +787,34 @@ def test_a_disk_error_under_a_cancel_is_logged_and_the_cancel_goes_on(caplog):
         asyncio.run(api.studio._off_loop(broken))
 
 
+def test_a_failing_undo_never_replaces_the_cancel(caplog):
+    import asyncio
+    import logging
+
+    started, release = threading.Event(), threading.Event()
+
+    def opens():
+        started.set()
+        release.wait(5)
+        return "file"
+
+    def undo(_):
+        raise RuntimeError("close went wrong")
+
+    async def run():
+        task = asyncio.ensure_future(api.studio._off_loop(opens, undo=undo))
+        await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(run())
+    assert "close went wrong" in caplog.text
+
+
 def test_a_body_cut_off_before_its_length_is_refused(tmp_path):
     """A sender that goes away mid-body ends the stream quietly: the short file is never kept as whole."""
     import asyncio
