@@ -267,15 +267,33 @@ def _local(epoch: float, zone: tzinfo) -> str:
     return datetime.fromtimestamp(epoch, zone).strftime("%a %d %b %H:%M")
 
 
-def remind_on(due_at: float, zone: Optional[tzinfo]) -> float:
+def remind_on(due_at: float, zone: Optional[tzinfo], day: str = "") -> float:
     """REMIND_HOUR on the day whose midnight is ``due_at`` in ``zone``, read
     on that day's own clock: on a clock change the hour is still 09:00
-    there, not midnight plus nine hours. No zone: midnight plus nine hours
-    (a zone without clock changes, as UTC)."""
+    there, not midnight plus nine hours. ``day``: the date as said
+    ("YYYY-MM-DD..."), which names the day when the zone has changed since
+    ``due_at`` was made (Paris midnight reads as the evening before in
+    London). No zone: midnight plus nine hours (a zone without clock
+    changes, as UTC)."""
     if zone is None:
         return due_at + REMIND_HOUR * 3600.0
-    day = datetime.fromtimestamp(due_at, zone)
-    return day.replace(hour=REMIND_HOUR, minute=0, second=0, microsecond=0).timestamp()
+    if re.match(r"\d{4}-\d{2}-\d{2}", day or ""):
+        try:
+            return datetime.strptime(day[:10], "%Y-%m-%d").replace(hour=REMIND_HOUR, tzinfo=zone).timestamp()
+        except ValueError:
+            pass
+    on = datetime.fromtimestamp(due_at, zone)
+    return on.replace(hour=REMIND_HOUR, minute=0, second=0, microsecond=0).timestamp()
+
+
+def old_remind(item: dict) -> Optional[float]:
+    """When a dated, untimed commitment's check came before a day kept its own clock (midnight
+    plus nine hours), so schedule can move one still waiting for it to the
+    day's own REMIND_HOUR. None for any other item."""
+    due = item.get("due_at")
+    if item.get("kind") != COMMITMENT or not isinstance(due, (int, float)) or isinstance(due, bool):
+        return None
+    return None if "T" in str(item.get("due") or "") else float(due) + REMIND_HOUR * 3600.0
 
 
 def first_check(item: dict, pace: float = 1.0, zone: Optional[tzinfo] = None) -> float:
@@ -290,7 +308,8 @@ def first_check(item: dict, pace: float = 1.0, zone: Optional[tzinfo] = None) ->
             # One the user asked Pulse to bring up (pulse_asks) comes at the
             # time they gave, not an hour before.
             timed = "T" in str(item.get("due") or "")
-            remind = (due - (0.0 if item.get("asked") else REMIND_BEFORE_S)) if timed else remind_on(due, zone)
+            remind = ((due - (0.0 if item.get("asked") else REMIND_BEFORE_S)) if timed
+                      else remind_on(due, zone, str(item.get("due") or "")))
             return max(start, remind)
         return max(start + FIRST_CHECK_S * pace, float(item["valid_from"]) + COMMITMENT_FIRST_S * pace)
     if isinstance(due, (int, float)) and not isinstance(due, bool) and due > start:
@@ -442,7 +461,13 @@ def schedule(pulse_store: store.PulseStore, now: float, zone: Optional[tzinfo] =
                 # Said with its place, or since: it waits for that, not a schedule.
                 pulse_store.place_followup(item["id"], next_check_at=place_wait_end(item), now=now, decision=PLACE)
             else:
-                pulse_store.add_followup(item["id"], next_check_at=first_check(item, pace, zone), now=now)
+                first = first_check(item, pace, zone)
+                pulse_store.add_followup(item["id"], next_check_at=first, now=now)
+                was = old_remind(item)
+                if was is not None and abs(was - first) >= 1.0:
+                    # Scheduled before a day came at its own clock's hour,
+                    # and not checked or moved since: that hour now (#1589).
+                    pulse_store.retime_followup(item["id"], was=was, next_check_at=first, now=now)
     pulse_store.end_followups(keep=open_ids, now=now)
 
 

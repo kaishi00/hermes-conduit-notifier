@@ -1838,6 +1838,15 @@ class PulseStore:
             conn.execute("INSERT OR IGNORE INTO followups(item_id, next_check_at, decision, created_at, updated_at) "
                          "VALUES(?,?,?,?,?)", (item_id, next_check_at, decision, now, now))
 
+    def retime_followup(self, item_id: int, *, was: float, next_check_at: float, now: float) -> None:
+        """Moves an item's first check from ``was`` to ``next_check_at`` when
+        it is still waiting at ``was``: never checked, nothing decided, not
+        moved since."""
+        with _lock, self._connect() as conn:
+            conn.execute("UPDATE followups SET next_check_at=?, updated_at=? WHERE item_id=? AND checks=0 "
+                         "AND decision='' AND ABS(next_check_at - ?) < 1.0",
+                         (next_check_at, now, item_id, was))
+
     def place_followup(self, item_id: int, *, next_check_at: float, now: float, decision: str) -> None:
         """A check schedule waiting for the item's place (``decision``): a
         new one, or one still waiting for its first or next check (as

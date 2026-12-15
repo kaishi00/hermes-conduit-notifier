@@ -187,3 +187,30 @@ def test_a_day_comes_at_its_own_morning_on_a_clock_change(day):
     item = dict(recorded_at=now, kind=followup.COMMITMENT, due=due, due_at=midnight, asked="chat")
     assert (check, followup.first_check(item, zone=paris)) == (morning, morning)
     assert datetime.fromtimestamp(check, paris).hour == followup.REMIND_HOUR
+
+
+def test_a_day_keeps_its_date_when_the_zone_moves_west():
+    # Friday's midnight in Paris is Thursday 23:00 in London: the check still
+    # comes Friday morning, on London's clock.
+    paris, london = ZoneInfo("Europe/Paris"), ZoneInfo("Europe/London")
+    now = datetime(2027, 3, 1, 8, tzinfo=paris).timestamp()
+    due, midnight, _ = asks.due_for("2027-03-12", now=now, zone=paris)
+    item = dict(recorded_at=now, kind=followup.COMMITMENT, due=due, due_at=midnight, asked="chat")
+    assert followup.first_check(item, zone=london) == datetime(2027, 3, 12, 9, tzinfo=london).timestamp()
+
+
+def test_a_day_scheduled_before_the_fix_moves_to_its_own_morning(live):
+    # A row made at midnight plus nine hours, never checked: schedule moves it
+    # to 09:00 that day. One already checked keeps its time.
+    paris = ZoneInfo("Europe/Paris")
+    on(live)
+    now = datetime(2027, 3, 20, 8, tzinfo=paris).timestamp()
+    ids = [json.loads(asks.handle({"what": what, "when": "2027-03-28"}, session_id=CHAT, home=live.home, now=now,
+                                  zone=paris))["id"] for what in ("Call Sam", "Water the plants")]
+    midnight = datetime(2027, 3, 28, tzinfo=paris).timestamp()
+    old = midnight + followup.REMIND_HOUR * 3600.0
+    for checks, item_id in enumerate(ids):
+        live.store.decide_followup(item_id, decision="", news="", why="", checks=checks, next_check_at=old, now=now)
+    followup.schedule(live.store, now, paris)
+    assert live.store.followup(ids[0])["next_check_at"] == datetime(2027, 3, 28, 9, tzinfo=paris).timestamp()
+    assert live.store.followup(ids[1])["next_check_at"] == old
