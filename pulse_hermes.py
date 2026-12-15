@@ -298,14 +298,15 @@ def _subagent(home: Path) -> str:
 # By Conduit's design most of what a person says to their bots is there
 # (issue 4630). Other hidden chats (Pulse's own, rooms) stay out; the work
 # updates and bot-to-bot asks a Bot Chat gets are hidden rows, out as ever.
-def _shown_chat(home: Path) -> str:
+def _shown_chat(home: Path, subagent: Optional[str] = None) -> str:
     """SQL true for a session ``s`` Pulse reads as a chat: one not hidden,
     or a Bot Chat or a chat continuing it that isn't a subagent's run (a
-    Bot Chat's delegate_task children are hidden and its children too)."""
+    Bot Chat's delegate_task children are hidden and its children too).
+    ``subagent`` is ``_subagent(home)`` when the caller has it already."""
     return ("(s.hidden = 0 OR (s.id IN (WITH RECURSIVE bot(id) AS (SELECT id FROM sessions "
             "WHERE hidden = 1 AND TRIM(COALESCE(title, ''), char(32, 9, 10, 13)) = 'Bot Chat' "
             "UNION SELECT c.id FROM sessions c JOIN bot ON c.parent_session_id = bot.id) SELECT id FROM bot) "
-            "AND NOT " + _subagent(home) + "))")
+            "AND NOT " + (subagent or _subagent(home)) + "))")
 
 # The chats a person had: every session but ``excluded`` (the home chat's
 # whole compression chain), cron runs, subagent runs, hidden chats but Bot
@@ -319,9 +320,10 @@ _EXCLUDED = (
 
 
 def _person_rows(home: Path) -> str:
+    subagent = _subagent(home)
     return ("m.role IN ('user', 'assistant') AND m.active = 1 AND m.display_kind IS NULL AND " + _not_summary("m.") + " "
-            "AND (s.source IS NULL OR s.source != 'cron') AND " + _shown_chat(home) + " "
-            "AND s.id NOT IN (SELECT id FROM excluded) AND NOT " + _subagent(home) + " AND " + _NOT_WORK)
+            "AND (s.source IS NULL OR s.source != 'cron') AND " + _shown_chat(home, subagent) + " "
+            "AND s.id NOT IN (SELECT id FROM excluded) AND NOT " + subagent + " AND " + _NOT_WORK)
 
 
 def subagent_chats(home: Path, chat_ids: Iterable[str]) -> set[str]:
