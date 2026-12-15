@@ -48,7 +48,7 @@ MAX_TURN_STARTS = 256
 # (session id, turn id) -> (its "response ready" event or None, whether it
 # goes out, the grace timer, the Hermes home its turn ran in), held from
 # post_llm_call until on_session_end says the turn finished.
-_pending_ready: dict[tuple[str, str], tuple[Any, bool, Any, Any]] = {}
+_pending_ready: dict[tuple[str, str], tuple[Any, bool, Any, Any, Any]] = {}
 _pending_lock = threading.Lock()
 # on_session_end follows post_llm_call in the same finalizer, after only the
 # memory sync; the grace is for a Hermes that never reports the end.
@@ -96,9 +96,10 @@ def _current_profile() -> str:
 
 def _tool_execution(**kwargs: Any) -> Any:
     """The plugin's ``tool_execution`` middleware (the manifest declares one): a look at the shared
-    browser's page has its picture handed to Hermes' vision (browser_look), and a clarify gets a card a
-    backgrounded device can answer (clarify_loop)."""
-    if browser_look.is_look(kwargs.get("tool_name"), kwargs.get("args")):
+    browser's page has its picture handed to Hermes' vision and an upload into it the app's note
+    (browser_look), and a clarify gets a card a backgrounded device can answer (clarify_loop)."""
+    tool, args = kwargs.get("tool_name"), kwargs.get("args")
+    if browser_look.is_look(tool, args) or browser_look.is_upload(tool, args):
         return browser_look.middleware(**kwargs)
     return clarify_loop.middleware(is_child_session=_is_child, **kwargs)
 
@@ -875,7 +876,7 @@ def _post_llm_call(**kwargs: Any) -> None:
     home = _turn_home()
     with _pending_lock:
         earlier = _pending_ready.pop(key, None)
-        _pending_ready[key] = (ready, send, timer, home)
+        _pending_ready[key] = (ready, send, timer, home, kwargs.get("task_id"))
         overflow = []
         while len(_pending_ready) > MAX_TURN_STARTS:
             oldest = next(iter(_pending_ready))
@@ -885,10 +886,10 @@ def _post_llm_call(**kwargs: Any) -> None:
     # Far more turns than ever end at once: the oldest go out now, in the
     # home their turns ran in, not this turn's (notifier issue 1109; the
     # chat's recorded home may be gone by now, as old as the reply).
-    for old_session, (old_ready, old_send, old_timer, old_home) in overflow:
+    for old_session, (old_ready, old_send, old_timer, old_home, old_task_id) in overflow:
         _cancel(old_timer)
         with _in_home(old_home):
-            _finish_ready(old_session, old_ready, old_send)
+            _finish_ready(old_session, old_ready, old_send, old_task_id)
 
 
 def _progress_quiet(session_id: str, turn_id: Any) -> bool:
@@ -1046,17 +1047,20 @@ def _settle_ready(session_id: str, turn_id: Any, outcome: str) -> bool:
             # time, so whatever it holds is that turn's.
             found = [_pending_ready.pop(key) for key in [key for key in _pending_ready if key[0] == session_id]]
     found = [pending for pending in found if pending is not None]
-    for ready, send, timer, _home in found:
+    for ready, send, timer, _home, task_id in found:
         _cancel(timer)
         if outcome == "done":
-            _finish_ready(session_id, ready, send)
+            _finish_ready(session_id, ready, send, task_id)
     return bool(found)
 
 
-def _finish_ready(session_id: str, ready: dict[str, Any] | None, send: bool) -> None:
+def _finish_ready(session_id: str, ready: dict[str, Any] | None, send: bool, task_id: Any = None) -> None:
     # In the chat's home: another chat's turn sends the oldest held replies
     # when too many are held (notifier issue 1109), and Hermes' close of a
     # chat runs on its own thread.
+    if ready is not None and send and push_place.origin_session(session_id, task_id=task_id):
+        _defer_continuable_cron_ready(session_id, ready, task_id)
+        return
     with _in_session_home(session_id):
         # A job the user asked to be called about (#449) ends here: the call
         # request takes the place of the ready notification.
@@ -1064,6 +1068,58 @@ def _finish_ready(session_id: str, ready: dict[str, Any] | None, send: bool) -> 
             return
         if ready is not None and send:
             enqueue(ready)
+
+
+# A continuable cron push's waits for its delivery (notifier #1576), so an
+# unload stops them; a wait from an earlier load finds the count moved on.
+_continuable_waits: set[Any] = set()
+_continuable_load = [0]
+_continuable_lock = threading.Lock()
+
+
+def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_id: Any,
+                                  deadline: float | None = None, load: int | None = None) -> None:
+    """Wait until cron delivery is admitted before retargeting its push.
+
+    The turn-end hook runs before ``deliver=origin`` writes the report. Sending the
+    push immediately can open a chat that does not contain the report.
+    """
+    load = _continuable_load[0] if load is None else load
+    if load != _continuable_load[0]:
+        return
+    deadline = deadline if deadline is not None else time.monotonic() + 30.0
+    state = cron_runs.delivery_confirmed(task_id)
+    if state is None and time.monotonic() < deadline:
+        def again() -> None:
+            with _continuable_lock:
+                _continuable_waits.discard(timer)
+            _defer_continuable_cron_ready(session_id, ready, task_id, deadline, load)
+        timer = _later(0.25, again)
+        if timer is not None:
+            with _continuable_lock:
+                _continuable_waits.add(timer)
+        return
+    routed = dict(ready)
+    destination_allowed = True
+    if state is True:
+        origin = push_place.origin_session(session_id, task_id=task_id)
+        if origin:
+            title = _session_title(origin)
+            # A reply's own words title it by its chat: that chat is the origin now.
+            # A conduit_notify headline keeps its title.
+            if not ready.get("headline"):
+                routed["title"] = title
+            routed["session_id"] = origin
+            routed["session_title"] = title
+            routed["room"] = None
+            # The origin chat's mute and screen apply: the run is only where the turn ran.
+            # Nobody started this turn, so the chat counts as watched while it's on screen.
+            destination_allowed = not (_origin_on_screen(origin) or _chat_muted(origin))
+    with _in_session_home(session_id):
+        if calls.turn_ended(session_id, "done", profile=_current_profile(), fallback=routed):
+            return
+        if destination_allowed:
+            enqueue(routed)
 
 
 def _unload() -> None:
@@ -1079,7 +1135,13 @@ def _unload() -> None:
         _pending_ready.clear()
         unnamed = list(_unnamed_ends.values())
         _unnamed_ends.clear()
-    for _ready, _send, timer, _home in held:
+    for _ready, _send, timer, _home, _task_id in held:
+        _cancel(timer)
+    with _continuable_lock:
+        waits = list(_continuable_waits)
+        _continuable_waits.clear()
+        _continuable_load[0] += 1
+    for timer in waits:
         _cancel(timer)
     for _token, timer, _home in unnamed:
         _cancel(timer)
@@ -1149,6 +1211,17 @@ def _conduit_watched(session_id: str, started: float | None) -> bool:
         return chat_on_screen.attended(started) and chat_on_screen.on_screen(get_hermes_home(), session_id)
     except Exception:  # noqa: BLE001 — can't tell, so the push goes out
         logger.debug("conduit_push: Conduit's on-screen chats unreadable", exc_info=True)
+        return False
+
+
+def _origin_on_screen(session_id: str) -> bool:
+    """Whether a chat is open on screen now, on the desktop or in Conduit:
+    for a continuable cron report landing in it, which nobody started."""
+    try:
+        home = get_hermes_home()
+        return desktop_selected.selected(home, session_id) or chat_on_screen.on_screen(home, session_id)
+    except Exception:  # noqa: BLE001 — can't tell, so the push goes out
+        logger.debug("conduit_push: on-screen chats unreadable", exc_info=True)
         return False
 
 

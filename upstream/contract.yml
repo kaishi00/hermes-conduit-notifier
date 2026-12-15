@@ -147,6 +147,12 @@ notes:
     only when the file is there), else the git root's folder name, as the project tree's automatic projects
     label it (feature map: "Notifications"). A change to those names or the row's columns leaves pushes
     without a project, never without the push.
+  continuable cron push: >-
+    cron_runs.delivery_confirmed asks cron.executions.get_execution(task_id) for a continuable job's run
+    (status in FIRER_FINISHED_STATES, delivery_outcome) so its ready push opens the local origin chat the
+    report reached (feature map: "Notifications"). Until the ledger settles the push waits up to 30 s,
+    then stays on the run; a change to that module, its states or the row's fields leaves the push on
+    the run, never without the push.
   shared browser: >-
     Nothing in the plugin: Conduit for desktop answers Hermes' own in-app browser tools. A chat Conduit
     creates (session.create source gui) is offered desktop_preview, drive_preview and annotate_preview
@@ -166,7 +172,10 @@ notes:
     tools.vision_tools.check_vision_requirements: a _multimodal result for a main model that sees images, the
     auxiliary vision model's words otherwise. A drive_preview laid out differently is left alone (no look); a
     rename of vision_analyze or check_vision_requirements makes every look tell the bot it couldn't be seen.
-    upstream/test_shared_browser.py checks the look end to end.
+    upstream/test_shared_browser.py checks the look end to end. The same install adds "upload" the same way
+    (preview.act {action: "upload", ref or selector, text: the host paths, one per line}): it rides on text
+    because Hermes' handler passes only the fields it names, and Conduit for desktop fetches the files from
+    /api/fs/download with the chat's session_id.
   hermes tools the plugin runs: >-
     tool_dispatch.py runs each Hermes tool the plugin uses on someone's behalf as a tool call, through
     handle_function_call (tools.calls since v0.23.6, model_tools before), so every plugin's pre_tool_call
@@ -854,6 +863,8 @@ imports:
     optional: ["get_clarify_timeout"]
   cron:
     optional: ["jobs"]
+  cron.executions:
+    optional: ["FIRER_FINISHED_STATES", "get_execution"]
   cron.jobs:
     optional: ["get_job", "trigger_job"]
   gateway:
@@ -1036,6 +1047,7 @@ module_paths:
   - agent/web_search_registry
   - approval/clarify_gateway
   - cron
+  - cron/executions
   - cron/jobs
   - gateway
   - gateway/config

@@ -772,7 +772,7 @@ def nudge(change: dict[str, Any], profile: str) -> None:
 
 def _phone(args: dict[str, Any], store: PhoneStore | None = None, exact: bool = False, *,
            session_id: Any = None, profile: str = "default",
-           sleep: Callable[[float], None] = time.sleep) -> dict[str, Any]:
+           sleep: Callable[[float], None] = time.sleep, refreshable: bool = True) -> dict[str, Any]:
     action = args.get("action")
     if action not in PHONE_ACTIONS:
         return {"ok": False, "error": "invalid", "note": f"action is one of {', '.join(PHONE_ACTIONS)}."}
@@ -811,9 +811,15 @@ def _phone(args: dict[str, Any], store: PhoneStore | None = None, exact: bool = 
         answer["focus"] = "nothing received yet"
     else:
         answer["focus"] = {**state["focus"], "age": _ago(state["focus_at"], now)}
-    answer["note"] = ("Each part is the latest the phone sent (see its age); the phone updates it when Conduit is "
-                      "open and on background wakes, so an old age means it may have changed. A Focus label is "
-                      "what the user named it in Conduit's Focus filter.")
+    note = ("Each part is the latest the phone sent (see its age); the phone updates it when Conduit is "
+            "open and on background wakes, so an old age means it may have changed.")
+    # Only a status read can wake the phone (_refresh), and voice reads take
+    # no `fresh` (voice_handle): there the age says enough.
+    focus = answer["focus"]
+    if refreshable and sharing.get("status") and isinstance(focus, dict) and focus.get("active") is True:
+        note += (" This Focus's age is since it turned on: one that ended while Conduit wasn't running is seen "
+                 "at the phone's next wake, so when it matters whether it has ended, ask with fresh: true.")
+    answer["note"] = note + " A Focus label is what the user named it in Conduit's Focus filter."
     if refreshed is not None:
         answer["fresh_result"], answer["fresh"] = refreshed
     return answer
@@ -1340,7 +1346,7 @@ def voice_handle(tool: str, args: Any, *, device_id: str, store: PhoneStore) -> 
             action = given.get("action")
             if action not in VOICE_PHONE_ACTIONS:
                 return {"ok": False, "error": "invalid", "note": f"action is one of {', '.join(VOICE_PHONE_ACTIONS)}."}
-            return _phone({"action": action, "device": device_id}, store=store, exact=True)
+            return _phone({"action": action, "device": device_id}, store=store, exact=True, refreshable=False)
         if tool == CONTACTS_TOOL:
             return _contacts({"action": given.get("action"), "query": given.get("query"), "device": device_id},
                              store=store, exact=True)

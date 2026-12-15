@@ -17,8 +17,15 @@ the picture through Hermes' dispatch (so a host's guard on it applies): a main m
 result), any other gets the words of Hermes' vision model (``auxiliary.vision``) about it; with neither,
 the bot is told it can't see pictures here. The picture's letters never reach the model as text.
 
-A Hermes whose ``drive_preview`` is laid out differently is left as it is: no look, and the rest of the
-plugin works.
+The same install adds ``upload`` (Eric, 2026-12-14: the bot "can't upload a copy of a file they have"
+in the shared browser, "because it opens a file picker"): the bot names a file field, or the button
+that opens a page's picker, and its files by their paths on this host in ``text``, one per line.
+Conduit for desktop copies them down through the dashboard's file route, in the chat's scope, and puts
+them in the field, or in the picker the click opens, caught before it shows; nobody answers a picker.
+Its answer is Conduit's as it comes, with a note when the app is from before uploads.
+
+A Hermes whose ``drive_preview`` is laid out differently is left as it is: no look, no upload, and the
+rest of the plugin works.
 """
 
 from __future__ import annotations
@@ -49,6 +56,19 @@ LOOK_DESCRIBED = (" Conduit adds look: a picture of the page as the user sees it
                   "enough (an image, a chart, a layout, what the user points at) or the user asks you to look; "
                   "slower than a read, so not for every page. text: what to look for.")
 LOOK_TEXT = " look: what to look for on the page."
+UPLOAD = "upload"
+# What the bot is told an upload is: its files into the page with no picker anyone has to answer.
+UPLOAD_DESCRIBED = (" Conduit adds upload: puts files you have on this host into a file field of the page, with no "
+                    "file picker to answer. ref or selector: the file field, its label, or the button or drop area "
+                    "that opens the page's picker (a hidden input[type=file] works too); text: each file's full path "
+                    "on this host, one per line. The page can read and send them as soon as they're in, as many upload "
+                    "fields do, so upload only what the user wants this site to have.")
+UPLOAD_TEXT = " upload: the files' paths on this host, one per line."
+# What an upload's answer adds when Conduit for desktop is from before uploads.
+OLD_APP_UPLOAD_NOTE = ("The user's Conduit for desktop is from before the bot could upload files: updating it is the "
+                       "fix. Until then the user picks the file in the page's picker.")
+# What install adds to drive_preview: each action, with its words in the description and in text's.
+ADDED = ((LOOK, LOOK_DESCRIBED, LOOK_TEXT), (UPLOAD, UPLOAD_DESCRIBED, UPLOAD_TEXT))
 # The question a look with no text asks of the picture.
 LOOK_QUESTION = "What does this page show? Describe what is on screen as the user sees it."
 NO_VISION = ("Conduit took a picture of the page, but this bot's model can't see pictures and Hermes has no vision "
@@ -68,17 +88,18 @@ _loads = 0
 
 
 def install() -> bool:
-    """Adds ``look`` to Hermes' ``drive_preview``: its list of actions and the schema the model is
-    given. True when it's there; anything unexpected leaves it off and the rest of the plugin loading."""
+    """Adds ``look`` and ``upload`` to Hermes' ``drive_preview``: its list of actions and the schema the
+    model is given. True when they're there; anything unexpected leaves them off and the rest of the plugin
+    loading."""
     try:
         return _install()
-    except Exception:  # noqa: BLE001 — a Hermes that changed under us: no look
-        logger.warning("conduit_push: couldn't add look to Hermes' drive_preview", exc_info=True)
+    except Exception:  # noqa: BLE001 — a Hermes that changed under us: no look or upload
+        logger.warning("conduit_push: couldn't add look and upload to Hermes' drive_preview", exc_info=True)
         return False
 
 
 def installed() -> bool:
-    """Whether this process's Hermes has look: what the browser lines tell the bot follows it."""
+    """Whether this process's Hermes has look and upload: what the browser lines tell the bot follows it."""
     return _saved is not None
 
 
@@ -92,7 +113,7 @@ def _install() -> bool:
             from tools import drive_preview_tool
             from tools.registry import registry
         except Exception:  # noqa: BLE001 — a Hermes without the in-app browser tools
-            logger.debug("conduit_push: no drive_preview to add look to", exc_info=True)
+            logger.debug("conduit_push: no drive_preview to add look and upload to", exc_info=True)
             return False
         actions = getattr(drive_preview_tool, "ACTIONS", None)
         schema = registry.get_schema(TOOL) or getattr(drive_preview_tool, "ACT_PREVIEW_SCHEMA", None)
@@ -101,21 +122,22 @@ def _install() -> bool:
         if (not isinstance(actions, tuple) or not isinstance(action, dict)
                 or not isinstance(action.get("enum"), list) or not isinstance(schema.get("description"), str)):
             logger.warning("conduit_push: Hermes' drive_preview isn't laid out as the plugin knows it; "
-                           "the bot can't look at the shared browser's page")
+                           "the bot can't look at the shared browser's page or upload into it")
             return False
         text = properties.get("text")
         saved = {"module": drive_preview_tool, "actions": actions, "schema": schema,
                  "enum": list(action["enum"]), "description": schema["description"],
                  "text": dict(text) if isinstance(text, dict) else None}
         try:
-            if LOOK not in actions:
-                drive_preview_tool.ACTIONS = actions + (LOOK,)
-            if LOOK not in action["enum"]:
-                action["enum"].append(LOOK)
-            if LOOK_DESCRIBED not in schema["description"]:
-                schema["description"] += LOOK_DESCRIBED
-            if isinstance(text, dict) and LOOK_TEXT not in str(text.get("description") or ""):
-                text["description"] = str(text.get("description") or "") + LOOK_TEXT
+            for name, described, said in ADDED:
+                if name not in drive_preview_tool.ACTIONS:
+                    drive_preview_tool.ACTIONS = drive_preview_tool.ACTIONS + (name,)
+                if name not in action["enum"]:
+                    action["enum"].append(name)
+                if described not in schema["description"]:
+                    schema["description"] += described
+                if isinstance(text, dict) and said not in str(text.get("description") or ""):
+                    text["description"] = str(text.get("description") or "") + said
         except Exception:
             # Half added: put back what was there, so neither the tool nor the browser lines offer look.
             _restore(saved)
@@ -149,6 +171,26 @@ def uninstall() -> None:
 def is_look(tool_name: Any, args: Any) -> bool:
     return (tool_name == TOOL and isinstance(args, dict)
             and str(args.get("action") or "").strip().lower() == LOOK)
+
+
+def is_upload(tool_name: Any, args: Any) -> bool:
+    return (tool_name == TOOL and isinstance(args, dict)
+            and str(args.get("action") or "").strip().lower() == UPLOAD)
+
+
+def uploaded(result: Any) -> Any:
+    """An upload's answer as Conduit gave it, with what to do when the app is from before uploads."""
+    if not isinstance(result, str):
+        return result
+    try:
+        answer = json.loads(result)
+    except ValueError:
+        return result
+    error = answer.get("error") if isinstance(answer, dict) else None
+    if isinstance(error, str) and OLD_APP in error and OLD_APP_UPLOAD_NOTE not in error:
+        answer["error"] = f"{error} {OLD_APP_UPLOAD_NOTE}"
+        return json.dumps(answer, ensure_ascii=False)
+    return result
 
 
 def _see(picture: str, question: str, task_id: str, session_id: str = "") -> Any:
@@ -228,8 +270,16 @@ def looked(result: Any, question: Any = None, task_id: Any = "",
 
 
 def middleware(**kwargs: Any) -> Any:
-    """``tool_execution`` middleware: a ``drive_preview`` look's answer handed to Hermes' vision."""
+    """``tool_execution`` middleware: a ``drive_preview`` look's answer handed to Hermes' vision, and an
+    upload's told what to do with an app from before uploads."""
     args = kwargs.get("args") or {}
+    if is_upload(kwargs.get("tool_name"), args):
+        result = kwargs["next_call"](args)
+        try:
+            return uploaded(result)
+        except Exception:  # noqa: BLE001 — middleware must never break the tool call
+            logger.debug("conduit_push: an upload's answer couldn't be read", exc_info=True)
+            return result
     if not is_look(kwargs.get("tool_name"), args):
         return kwargs["next_call"](args)
     result = kwargs["next_call"](args)

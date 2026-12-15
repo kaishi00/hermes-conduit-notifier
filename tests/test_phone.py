@@ -1375,11 +1375,28 @@ def test_phone_status(home):
     answer = json.loads(tool.handle_phone({"action": "status"}))
     assert answer["status"]["battery"] == "42%" and answer["status"]["activity"] == "walking"
     assert answer["focus"]["label"] == "Work" and "age" in answer["focus"]
+    # A Focus on a while may have ended (app issue 4594): ask fresh, only
+    # where a read can wake the phone (status shared, not a voice read).
+    assert "fresh: true" in answer["note"]
     store = phone.PhoneStore(home.path, clock=lambda: NOW)
+    voice = tool._phone({"action": "status"}, store=store, refreshable=False)
+    assert "fresh" not in voice["note"] and "next wake" not in voice["note"]
     handset = Phone("ipad-installation-2", name="iPad")
     handset.accept(store.register_key(handset.key_request()))
     store.ingest(handset.seal(_batch(sent_at="2026-10-14T07:00:00+01:00", sharing=_sharing(status=False))))
-    assert json.loads(tool.handle_phone({"action": "status", "device": "iPad"}))["status"] == "not shared"
+    ipad = json.loads(tool.handle_phone({"action": "status", "device": "iPad"}))
+    assert ipad["status"] == "not shared" and "fresh" not in ipad["note"]
+    # Status shared but not the Focus: nothing to say about a Focus ending.
+    store.ingest(handset.seal(_batch(sent_at="2026-10-14T07:01:00+01:00", sharing=_sharing(focus=False))))
+    no_focus = json.loads(tool.handle_phone({"action": "status", "device": "iPad"}))
+    assert no_focus["focus"] == "not shared" and "fresh" not in no_focus["note"]
+    # A shared Focus that's off: nothing to say about it ending either.
+    store.ingest(handset.seal(_batch(batch_id="batch-0003", sent_at="2026-10-14T07:02:00+01:00",
+                                     sharing=_sharing(),
+                                     focus={"at": "2026-10-14T07:02:00+01:00", "active": False})))
+    off = json.loads(tool.handle_phone({"action": "status", "device": "iPad"}))
+    assert off["focus"]["active"] is False
+    assert "fresh" not in off["note"] and "next wake" not in off["note"]
 
 
 def _fresh_setup(home, monkeypatch, **sharing):

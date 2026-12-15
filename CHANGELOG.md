@@ -15,6 +15,52 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.277.6 (2026-12-15)
+
+### Fixes
+
+- A Studio file whose sender went away partway through is refused instead of kept short.
+
+## 0.277.5 (2026-12-15)
+
+### Fixes
+
+- A large upload to Conduit Studio no longer holds up the dashboard while it is written to disk.
+
+## 0.277.4 (2026-12-15)
+
+### Fixes
+
+- Pulse: Undo on a card marked Done after Do it puts its follow-up check back, so the card no longer
+  sits In progress with nothing checking on it.
+
+## 0.277.3 (2026-12-15)
+
+### Fixes
+
+- A continuable cron notification now opens the job's captured origin chat, so Reply continues that conversation instead of opening the read-only cron run.
+
+## 0.277.2 (2026-12-15)
+
+### Fixes
+
+- conduit_phone's status says a Focus that's been on a while may have ended,
+  and to ask the phone with fresh: true when it matters.
+
+## 0.277.1 (2026-12-15)
+
+### Fixes
+
+- The bot is told that another page of a site it has open in Conduit for desktop's browser loads
+  in that site's tab, so the page before it is a back away.
+
+## 0.277.0 (2026-12-15)
+
+### New and improved
+
+- In Conduit for desktop's shared browser, your bot can upload a file it has into a page: it puts the file
+  in the page's file field, or in the picker a button opens, with no file picker for you to answer.
+
 ## 0.276.0 (2026-12-15)
 
 ### New and improved

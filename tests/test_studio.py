@@ -678,6 +678,172 @@ def test_a_fetch_upload_lands_beside_its_call(client):
     assert client.store.blob_path(request["id"], "down").read_bytes() == b"png" * 10
 
 
+def test_a_cancelled_upload_waits_for_its_open_and_closes_the_file(tmp_path):
+    """A timed-out upload can't stop the worker opening its file: the cancel waits for it and closes
+    the file, so the caller's removal finds it and no .part is left behind (#1582)."""
+    import asyncio
+
+    part = tmp_path / "blob.part"
+    started, release = threading.Event(), threading.Event()
+    opened = []
+
+    def slow_open(path, mode):
+        started.set()
+        release.wait(5)
+        handle = open(path, mode)
+        opened.append(handle)
+        return handle
+
+    async def run():
+        task = asyncio.ensure_future(api.studio._off_loop(slow_open, part, "wb", undo=lambda f: f.close()))
+        await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        assert not task.done()  # still waiting on the worker
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
+    assert part.exists() and opened[0].closed  # there for the caller to remove, and closed
+
+
+def test_a_cancel_during_a_write_waits_for_it_then_closes_the_file(tmp_path, monkeypatch):
+    """Cancelled mid-write, the write finishes before the file closes, and the close still runs."""
+    import asyncio
+
+    monkeypatch.setattr(api.studio, "_STREAM_WRITE_BYTES", 4)
+    part = tmp_path / "blob.part"
+    started, release = threading.Event(), threading.Event()
+    files = []
+    real_open = open
+
+    class SlowFile:
+        def __init__(self, path, mode):
+            self.inner = real_open(path, mode)
+            files.append(self)
+
+        def write(self, data):
+            started.set()
+            release.wait(5)
+            return self.inner.write(data)
+
+        def close(self):
+            self.inner.close()
+
+    monkeypatch.setattr(api.studio, "open", SlowFile, raising=False)
+
+    class Streamed:
+        headers: dict = {}
+
+        async def stream(self):
+            yield b"abcdefgh"
+
+    async def run():
+        task = asyncio.ensure_future(api.studio._stream_into(Streamed(), part, 100))
+        await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        assert not task.done() and not files[0].inner.closed  # the write still runs: the file stays open
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
+    assert files[0].inner.closed and part.read_bytes() == b"abcdefgh"
+
+
+def test_a_disk_error_under_a_cancel_is_logged_and_the_cancel_goes_on(caplog):
+    """A worker that fails after its upload was cancelled: the cancel still goes up, and the error
+    leaves a line."""
+    import asyncio
+    import logging
+
+    started, release = threading.Event(), threading.Event()
+
+    def failing():
+        started.set()
+        release.wait(5)
+        raise OSError(28, "No space left on device")
+
+    async def run():
+        task = asyncio.ensure_future(api.studio._off_loop(failing))
+        await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(run())
+    assert "No space left on device" in caplog.text
+
+    # Not cancelled, the worker's error is the caller's.
+    def broken():
+        raise OSError(5, "I/O error")
+
+    with pytest.raises(OSError):
+        asyncio.run(api.studio._off_loop(broken))
+
+
+def test_a_body_cut_off_before_its_length_is_refused(tmp_path):
+    """A sender that goes away mid-body ends the stream quietly: the short file is never kept as whole."""
+    import asyncio
+
+    class Streamed:
+        headers = {"content-length": "10"}
+
+        async def stream(self):
+            yield b"abc"
+
+    with pytest.raises(api.core.HTTPException) as refused:
+        asyncio.run(api.studio._stream_into(Streamed(), tmp_path / "blob.part", 100))
+    assert refused.value.status_code == 400
+
+
+def test_an_upload_writes_off_the_event_loop_in_batches(client, monkeypatch):
+    """A blob of up to a gigabyte comes in on the loop that serves every client's routes: its writes go
+    to a thread, a megabyte at a time (#1567)."""
+    import asyncio
+
+    calls = []
+    real = asyncio.to_thread
+
+    async def to_thread(fn, *args, **kwargs):
+        calls.append(getattr(fn, "__name__", repr(fn)))
+        return await real(fn, *args, **kwargs)
+
+    monkeypatch.setattr(api.studio.asyncio, "to_thread", to_thread)
+    monkeypatch.setattr(api.studio, "_STREAM_WRITE_BYTES", 64)
+    request = client.store.add_request(PC, "nahida", "", SESSION, "", "fetch", {"slot": "Card"})
+    client.store.claim(PC)
+    body = b"x" * 300
+
+    def chunks():
+        for at in range(0, len(body), 10):
+            yield body[at:at + 10]
+
+    response = client.post(f"{BASE}/studio/blob", params={"computer": PC, "id": request["id"]}, content=chunks())
+    assert response.status_code == 200 and response.json()["bytes"] == 300
+    assert client.store.blob_path(request["id"], "down").read_bytes() == body
+    assert {"open", "write", "close", "replace"} <= set(calls)
+
+    # Chunks as a network delivers them are gathered into batches, not one write each.
+    class Streamed:
+        headers: dict = {}
+
+        async def stream(self):
+            for part in chunks():
+                yield part
+
+    calls.clear()
+    target = client.store.root / "batched.part"
+    assert asyncio.run(api.studio._stream_into(Streamed(), target, 1000)) == 300
+    assert target.read_bytes() == body
+    assert calls.count("write") == 5  # 70 bytes each time past 64, then the 20 left
+
+
 def test_an_upload_for_a_call_given_up_on_is_dropped(client, monkeypatch):
     request = client.store.add_request(PC, "nahida", "", SESSION, "", "fetch", {"slot": "Card"})
     client.store.claim(PC)

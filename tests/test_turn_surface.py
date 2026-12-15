@@ -732,7 +732,8 @@ def test_a_chat_with_the_browser_and_no_page_hears_that_the_tools_open_one(gatew
     # Eric, 2026-11-30: the bot may show them a page unasked, and is told that opening one brings the browser up.
     assert surfaces.BROWSER_SHOWS in ready and surfaces.BROWSER_SHOWS in surfaces.BROWSER_HINT
     for words in ("comes up in that browser beside the chat by itself", "nothing for them to click",
-                  "when seeing it helps", "A link alone is enough otherwise"):
+                  "when seeing it helps", "A link alone is enough otherwise",
+                  "Another page of a site you have open loads in that site's tab", "a back away"):
         assert words in surfaces.BROWSER_SHOWS
     assert not set("[]()\"") & set(surfaces.BROWSER_SHOWS)
     assert gateway.turn(CONDUIT, "Test drive the browser") == ""
