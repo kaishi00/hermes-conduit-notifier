@@ -96,9 +96,10 @@ def _current_profile() -> str:
 
 def _tool_execution(**kwargs: Any) -> Any:
     """The plugin's ``tool_execution`` middleware (the manifest declares one): a look at the shared
-    browser's page has its picture handed to Hermes' vision (browser_look), and a clarify gets a card a
-    backgrounded device can answer (clarify_loop)."""
-    if browser_look.is_look(kwargs.get("tool_name"), kwargs.get("args")):
+    browser's page has its picture handed to Hermes' vision and an upload into it the app's note
+    (browser_look), and a clarify gets a card a backgrounded device can answer (clarify_loop)."""
+    tool, args = kwargs.get("tool_name"), kwargs.get("args")
+    if browser_look.is_look(tool, args) or browser_look.is_upload(tool, args):
         return browser_look.middleware(**kwargs)
     return clarify_loop.middleware(is_child_session=_is_child, **kwargs)
 

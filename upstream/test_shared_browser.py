@@ -124,6 +124,27 @@ def test_the_bot_asks_to_look_and_never_gets_the_pictures_letters(listener):
     assert "Blue mug (https://example.com/mug)" in told and '"analysis"' in told, told
 
 
+def test_the_bot_uploads_a_file_it_has_and_conduit_gets_its_path(listener):
+    """drive_preview action upload (browser_look): Hermes takes the plugin's upload as one of its actions and
+    sends Conduit the target and the file's path on the host in text, the one field its handler is sure to
+    pass; Conduit's answer is the bot's (Eric, 2026-12-14: the bot "can't upload a copy of a file they have")."""
+    async def script(sock: ConduitSocket) -> Dict[str, Any]:
+        sid = (await sock.result("session.create", _create()))["session_id"]
+        await sock.result("prompt.submit", _submit(
+            sid, 'CALL drive_preview {"action": "upload", "ref": "input-resume", "text": "/srv/files/cv.pdf"}'))
+        asked = await sock.request("preview.act")
+        await sock.answer(asked, {"value": json.dumps({"success": True, "acted": "put “cv.pdf” into upload-marker"})})
+        await sock.event(sid, "message.complete")
+        return asked
+
+    asked = listener.run(script)
+    params = asked["params"]
+    assert params.get("action") == "upload" and params.get("ref") == "input-resume", asked
+    assert params.get("text") == "/srv/files/cv.pdf", asked
+    results = _tool_results('"action": "upload"')
+    assert any("upload-marker" in text for text in results), results
+
+
 def test_conduit_answers_a_highlight_as_a_pin_on_the_same_request(listener):
     async def script(sock: ConduitSocket) -> Dict[str, Any]:
         sid = (await sock.result("session.create", _create()))["session_id"]
