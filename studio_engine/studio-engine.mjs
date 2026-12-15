@@ -10459,8 +10459,8 @@ function takeArrivals(moves, films, hermes, here = () => false) {
 	} catch {
 		return out;
 	}
-	const placedFirst = (move) => existsSync(join(moves, move, "target.json")) && !existsSync(join(moves, move, "staging")) ? 0 : 1;
-	names.sort((a, b) => placedFirst(a) - placedFirst(b));
+	const placedFirst = new Map(names.map((m) => [m, existsSync(join(moves, m, "target.json")) && !existsSync(join(moves, m, "staging")) ? 0 : 1]));
+	names.sort((a, b) => placedFirst.get(a) - placedFirst.get(b));
 	for (const move of names) {
 		const dir = join(moves, move);
 		if (existsSync(join(dir, "adopted.json")) || existsSync(join(dir, "failed.json"))) continue;
