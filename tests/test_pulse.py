@@ -2405,12 +2405,14 @@ def test_a_bots_bot_chat_is_a_chat_the_person_had(db, tmp_path):
     db.session("bot-tip", title="Bot Chat", pinned=0, hidden=1, parent="bot")  # compressed
     db.session("ws", title="Disk", pinned=0, parent="bot")
     db.session("room", title="Ops room", pinned=0, hidden=1)
+    db.session("helper", title="Look it up", pinned=0, hidden=1, parent="bot", source="subagent")  # delegate_task
     now = time.time()
     db.message("user", "renew the passport by May", sid="bot", at=now - 120)
     db.message("user", "W3 finished: disk cleaned", sid="bot", display_kind="hidden", at=now - 110)
     db.message("user", "and book the dentist", sid="bot-tip", at=now - 100)
     db.message("user", "from ws", sid="ws", at=now - 90)
     db.message("user", "room talk", sid="room", at=now - 80)
+    db.message("user", "brief: find the dentist's hours", sid="helper", at=now - 70)
     shown = ["renew the passport by May", "and book the dentist"]
     assert [row["content"] for row in hermes.recent_messages(tmp_path, exclude_chat=SID, since=0)] == shown
     assert [row["chat_id"] for row in hermes.chat_activity(tmp_path, exclude_chat=SID, since=0)] == ["bot", "bot-tip"]

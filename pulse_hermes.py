@@ -298,10 +298,14 @@ def _subagent(home: Path) -> str:
 # By Conduit's design most of what a person says to their bots is there
 # (issue 4630). Other hidden chats (Pulse's own, rooms) stay out; the work
 # updates and bot-to-bot asks a Bot Chat gets are hidden rows, out as ever.
-_SHOWN_CHAT = (
-    "(s.hidden = 0 OR s.id IN (WITH RECURSIVE bot(id) AS (SELECT id FROM sessions "
-    "WHERE hidden = 1 AND TRIM(COALESCE(title, ''), char(32, 9, 10, 13)) = 'Bot Chat' "
-    "UNION SELECT c.id FROM sessions c JOIN bot ON c.parent_session_id = bot.id) SELECT id FROM bot))")
+def _shown_chat(home: Path) -> str:
+    """SQL true for a session ``s`` Pulse reads as a chat: one not hidden,
+    or a Bot Chat or a chat continuing it that isn't a subagent's run (a
+    Bot Chat's delegate_task children are hidden and its children too)."""
+    return ("(s.hidden = 0 OR (s.id IN (WITH RECURSIVE bot(id) AS (SELECT id FROM sessions "
+            "WHERE hidden = 1 AND TRIM(COALESCE(title, ''), char(32, 9, 10, 13)) = 'Bot Chat' "
+            "UNION SELECT c.id FROM sessions c JOIN bot ON c.parent_session_id = bot.id) SELECT id FROM bot) "
+            "AND NOT " + _subagent(home) + "))")
 
 # The chats a person had: every session but ``excluded`` (the home chat's
 # whole compression chain), cron runs, subagent runs, hidden chats but Bot
@@ -316,7 +320,7 @@ _EXCLUDED = (
 
 def _person_rows(home: Path) -> str:
     return ("m.role IN ('user', 'assistant') AND m.active = 1 AND m.display_kind IS NULL AND " + _not_summary("m.") + " "
-            "AND (s.source IS NULL OR s.source != 'cron') AND " + _SHOWN_CHAT + " "
+            "AND (s.source IS NULL OR s.source != 'cron') AND " + _shown_chat(home) + " "
             "AND s.id NOT IN (SELECT id FROM excluded) AND NOT " + _subagent(home) + " AND " + _NOT_WORK)
 
 
@@ -416,7 +420,7 @@ _LATER = (
     "SELECT s.id AS chat_id, s.title, s.source, m.role, substr(" + _shown("m.") + ", 1, ?) AS content, m.timestamp, m.id "
     "FROM messages m JOIN sessions s ON s.id = m.session_id "
     "WHERE m.timestamp > ? AND m.role IN ('user', 'assistant') AND m.active = 1 AND m.display_kind IS NULL "
-    "AND " + _not_summary("m.") + " AND " + _SHOWN_CHAT + " AND s.id NOT IN (SELECT id FROM excluded) AND " + _NOT_WORK + " "
+    "AND " + _not_summary("m.") + " AND {shown} AND s.id NOT IN (SELECT id FROM excluded) AND " + _NOT_WORK + " "
     "ORDER BY m.timestamp DESC, m.id DESC LIMIT ?")
 
 
@@ -427,7 +431,7 @@ def later_messages(home: Path, *, after: float, exclude: Iterable[str], max_char
     newest first, each cut to ``max_chars``, with the chat's id, title and
     source."""
     ids = json.dumps([chat for chat in exclude if chat])
-    return _run(home, _LATER, (ids, max_chars, after, _workstreams(home), limit))
+    return _run(home, _LATER.replace("{shown}", _shown_chat(home)), (ids, max_chars, after, _workstreams(home), limit))
 
 
 def chain_ids(home: Path, chat_id: str) -> set[str]:
