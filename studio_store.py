@@ -1039,6 +1039,8 @@ def _summary(path: Path, pick: Callable[[Any], Any]) -> Any:
         # not kept: a file in use (Windows, mid-replace) or unreadable for a
         # moment keeps its stat when it's readable again
         return pick(None)
+    except ValueError:
+        text = ""  # not UTF-8: read as no file, as _load does, until it changes
     try:
         data = json.loads(text)
     except ValueError:
