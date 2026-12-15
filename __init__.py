@@ -1092,19 +1092,23 @@ def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_i
     state = cron_runs.delivery_confirmed(task_id)
     if state is None and time.monotonic() < deadline:
         # The wait's timer is kept in a cell its callback reads, so a callback
-        # that runs before `_later` returns finds the cell empty, not unbound.
+        # that runs before `_later` returns finds the cell empty, not unbound,
+        # and marks it run, so its finished timer isn't kept until the unload.
         held: list[Any] = []
+        ran = [False]
 
         def again() -> None:
             with _continuable_lock:
+                ran[0] = True
                 for timer in held:
                     _continuable_waits.discard(timer)
             _defer_continuable_cron_ready(session_id, ready, task_id, deadline, load)
         timer = _later(0.25, again)
         if timer is not None:
             with _continuable_lock:
-                held.append(timer)
-                _continuable_waits.add(timer)
+                if not ran[0]:
+                    held.append(timer)
+                    _continuable_waits.add(timer)
         return
     routed = dict(ready)
     destination_allowed = True

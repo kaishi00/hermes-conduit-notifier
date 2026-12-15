@@ -940,6 +940,27 @@ def test_a_continuable_push_from_a_turn_hermes_names_no_id_still_waits_for_its_c
     assert event["session_id"] == "origin-chat"
 
 
+def test_a_wait_that_runs_before_its_timer_is_returned_keeps_no_timer(pushed, runs, monkeypatch):
+    # The timer's thread runs the wait before `_later` hands the timer back.
+    _continuable_run(monkeypatch, [False])  # set the run up; its push goes at once
+    pushed.clear()
+    answers = [None, True]
+    monkeypatch.setattr(plugin.cron_runs, "delivery_confirmed", lambda task_id: answers.pop(0))
+    ran = []
+
+    def later(delay, work):
+        if not ran:
+            ran.append(True)
+            work()
+        return _Timer()
+    monkeypatch.setattr(plugin, "_later", later)
+    plugin._defer_continuable_cron_ready("local-run", {"type": "response.ready", "session_id": "local-run",
+                                                       "title": "Run"}, "cron:daily:7")
+    [event] = pushed
+    assert event["session_id"] == "origin-chat"
+    assert plugin._continuable_waits == set(), "a finished wait's timer isn't kept"
+
+
 def test_an_unload_stops_a_continuable_push_still_waiting(pushed, runs, monkeypatch):
     waits = _continuable_run(monkeypatch, [None, True])
     [(_, work)] = waits
