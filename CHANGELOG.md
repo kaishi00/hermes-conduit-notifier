@@ -15,6 +15,15 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.282.0 (2026-12-15)
+
+### New and improved
+
+- A bot with a pet can say a short line through it in Conduit (the new
+  `conduit_pet_say` tool, offered only while the bot has a pet). The line
+  shows in the pet's bubble on the desktop and beside its pet on the phone
+  for a few seconds.
+
 ## 0.281.10 (2026-12-15)
 
 ### Fixes
