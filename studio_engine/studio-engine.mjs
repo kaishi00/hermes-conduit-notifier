@@ -2,7 +2,7 @@ import { appendFileSync, closeSync, copyFileSync, createReadStream, createWriteS
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { homedir, platform, tmpdir } from "node:os";
+import { availableParallelism, homedir, platform, tmpdir } from "node:os";
 import { open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -336,8 +336,34 @@ function encodeArgs(fps) {
 		"0"
 	];
 }
+/**
+* How many FFmpeg runs (FFprobe's included, and a compose as one) go at once in this process, across every film it
+* has open: each production renders one scene at a time, but the host's engine opens every film it keeps and each
+* starts its own (notifier#1569). The rest wait their turn, first come first served.
+*/
+var FF_SLOTS = Math.max(2, Math.min(3, Math.floor(availableParallelism() / 2)));
+var ffBusy = 0;
+var ffWaiting = [];
+/**
+* Runs `run` in one of the FF_SLOTS. Whatever runs in a slot spawns FFmpeg itself and never waits on another slot,
+* so a full set of slots always finishes.
+*/
+async function ffSlot(run) {
+	if (ffBusy < FF_SLOTS) ffBusy++;
+	else await new Promise((r) => ffWaiting.push(r));
+	try {
+		return await run();
+	} finally {
+		const next = ffWaiting.shift();
+		if (next) next();
+		else ffBusy--;
+	}
+}
 /** Runs FFmpeg; `input` writes its stdin (frames), and the promise settles when FFmpeg exits. */
 function ff(tools, args, input) {
+	return ffSlot(() => ffNow(tools, args, input));
+}
+function ffNow(tools, args, input) {
 	return new Promise((resolve, reject) => {
 		const p = spawn(tools.ffmpeg, [
 			"-hide_banner",
@@ -361,6 +387,9 @@ function ff(tools, args, input) {
 	});
 }
 function capture(cmd, args) {
+	return ffSlot(() => captureNow(cmd, args));
+}
+function captureNow(cmd, args) {
 	return new Promise((resolve, reject) => {
 		const p = spawn(cmd, args, {
 			stdio: [
@@ -2688,7 +2717,7 @@ function rawEncoder(tools, out, size, fps) {
 	stdin.on("error", () => {});
 	return {
 		async frame(b) {
-			if (!stdin.write(b)) await new Promise((r) => stdin.once("drain", r));
+			if (!stdin.write(b)) await Promise.race([new Promise((r) => stdin.once("drain", r)), done]);
 		},
 		async finish() {
 			stdin.end();
@@ -2795,14 +2824,14 @@ var Source = class Source {
 		return src;
 	}
 	async spillRange(lo, hi, file) {
-		const fd = openSync(file, "w+");
-		this.spill = {
-			fd,
-			file,
-			from: lo,
-			n: 0
-		};
 		try {
+			const fd = openSync(file, "w+");
+			this.spill = {
+				fd,
+				file,
+				from: lo,
+				n: 0
+			};
 			while (this.at < hi) {
 				const f = await this.reader.next();
 				if (!f) break;
@@ -2812,11 +2841,14 @@ var Source = class Source {
 					this.spill.n = this.at - lo + 1;
 				}
 			}
+			if (!this.spill.n) throw new Error("its picture has no frames");
+		} catch (e) {
+			this.close();
+			throw e;
 		} finally {
 			this.reader.stop();
 		}
 		this.at = -1;
-		if (!this.spill.n) throw new Error("its picture has no frames");
 	}
 	async frame(n) {
 		if (this.spill) {
@@ -2852,13 +2884,17 @@ var hex = (c) => [
 ];
 /** Makes a scene's frames from its picture and its operations; 'stale' when the scene changed meanwhile, else its frame count. */
 async function compose(tools, out, o) {
+	const srcFrames = STILL.test(o.base) ? 1 : await probeFrames(tools, o.base);
+	return ffSlot(() => composeIn(tools, out, o, srcFrames));
+}
+/** In one FFmpeg slot: its source, layers and encoder spawn here directly, never through `ff` (which would wait on another). */
+async function composeIn(tools, out, o, srcFrames) {
 	const size = previewSize(o.stage, o.full);
 	const W = size.w;
 	const H = size.h;
 	const k = W / o.stage.w;
 	const fps = o.fps;
 	const still = STILL.test(o.base);
-	const srcFrames = still ? 1 : await probeFrames(tools, o.base);
 	const map = frameMap(o.scene, fps, srcFrames);
 	const n = map.length;
 	const fb = W * H * 3;
@@ -10423,6 +10459,8 @@ function takeArrivals(moves, films, hermes, here = () => false) {
 	} catch {
 		return out;
 	}
+	const placedFirst = (move) => existsSync(join(moves, move, "target.json")) && !existsSync(join(moves, move, "staging")) ? 0 : 1;
+	names.sort((a, b) => placedFirst(a) - placedFirst(b));
 	for (const move of names) {
 		const dir = join(moves, move);
 		if (existsSync(join(dir, "adopted.json")) || existsSync(join(dir, "failed.json"))) continue;
@@ -10436,6 +10474,23 @@ function takeArrivals(moves, films, hermes, here = () => false) {
 		try {
 			const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
 			const { from } = JSON.parse(readFileSync(claim, "utf8"));
+			const placed = join(dir, "target.json");
+			if (!existsSync(join(dir, "staging")) && existsSync(placed)) {
+				const { folder } = JSON.parse(readFileSync(placed, "utf8"));
+				if (taken.has(manifest.film)) settleMove(moves, move, { why: t("Studio on your Hermes host has this film already, from an earlier send. Bring it here first, then send it again.") });
+				else if (here(manifest.film)) {
+					taken.add(manifest.film);
+					settleMove(moves, move, { film: manifest.film });
+				} else if (typeof folder === "string" && existsSync(folder)) {
+					taken.add(manifest.film);
+					out.push({
+						move,
+						film: manifest.film,
+						folder
+					});
+				} else settleMove(moves, move, { why: t("Studio on your Hermes host couldn’t take that film.") });
+				continue;
+			}
 			if (here(manifest.film) || taken.has(manifest.film)) {
 				settleMove(moves, move, { why: t("Studio on your Hermes host has this film already, from an earlier send. Bring it here first, then send it again.") });
 				continue;
@@ -10443,6 +10498,7 @@ function takeArrivals(moves, films, hermes, here = () => false) {
 			mkdirSync(films, { recursive: true });
 			const target = freeFolder(films, manifest.folder || "Film");
 			moveRecords(join(dir, "staging", ".conduit-studio"), from, target, hermes);
+			writeWhole(placed, JSON.stringify({ folder: target }));
 			renameSync(join(dir, "staging"), target);
 			taken.add(manifest.film);
 			out.push({
@@ -10617,7 +10673,8 @@ var HostEngine = class {
 		this.films.forget(p.id);
 		this.mirror.forget(p.id, join(p.folder, DATA_DIR)).catch(() => {});
 	}
-	/** The ready moves waiting in the engine's moves folder: which film each is for and the folder it asks for. */
+	/** The moves waiting in the engine's moves folder (ready, or taken by an engine that stopped before its answer):
+	*  which film each is for and the folder it asks for. */
 	pendingArrivals(movesDir) {
 		let names = [];
 		try {
@@ -10628,7 +10685,7 @@ var HostEngine = class {
 		const out = [];
 		for (const name of names) {
 			const dir = join(movesDir, name);
-			if (!existsSync(join(dir, "ready.json")) || existsSync(join(dir, "adopted.json")) || existsSync(join(dir, "failed.json"))) continue;
+			if (!(existsSync(join(dir, "ready.json")) || existsSync(join(dir, "taken.json"))) || existsSync(join(dir, "adopted.json")) || existsSync(join(dir, "failed.json"))) continue;
 			try {
 				const m = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
 				if (typeof m.film === "string") out.push({
