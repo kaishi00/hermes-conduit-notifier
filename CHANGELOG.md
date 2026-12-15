@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.277.1 (2026-12-15)
+
+### Fixes
+
+- The bot is told that another page of a site it has open in Conduit for desktop's browser loads
+  in that site's tab, so the page before it is a back away.
+
 ## 0.277.0 (2026-12-15)
 
 ### New and improved
