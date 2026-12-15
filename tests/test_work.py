@@ -8845,6 +8845,37 @@ def test_a_slow_models_thinking_takes_none_of_a_quick_turns_time(on, home, herme
     assert len(work._ran[(BOT_CHAT, "t3")][2]) == 1
 
 
+def test_a_quick_steps_wait_for_the_users_approval_takes_none_of_its_time(on, home, hermes, monkeypatch):
+    # Notifier issue 1605: two approval prompts used up a read-only lookup's time, so its last read was
+    # handed off before it ran. The wait is the user's, not the step's.
+    monkeypatch.setattr(plugin, "_room_tool_block", lambda kwargs: None)
+    monkeypatch.setattr(plugin, "_screen_block", lambda kwargs: None)
+    on.set_policy("lookups")
+    assert work.app_set_settings(home, {"quick_steps": 5})["quick_steps"] == 5  # 60 s of running time
+    clock = [1000.0]
+    monkeypatch.setattr(work.time, "monotonic", lambda: clock[0])
+    plugin._pre_llm_call(session_id=BOT_CHAT, turn_id="t1", user_message="Read the two logs", platform="tui")
+    for n in range(2):
+        assert work.tool_block(BOT_CHAT, "terminal", {}, turn_id="t1", tool_call_id=f"r{n}") is None
+        clock[0] += 5.0
+        plugin._pre_approval_request(session_id=BOT_CHAT, session_key=BOT_CHAT, description="read /var/log",
+                                     command="cat /var/log/syslog", turn_id="t1")
+        clock[0] += 300.0  # the user takes five minutes to answer
+        plugin._post_approval_response(session_id=BOT_CHAT, session_key=BOT_CHAT, choice="once")
+        clock[0] += 5.0
+        work.step_ran(BOT_CHAT, "t1", "terminal", f"r{n}", "ok")
+    assert work._ran[(BOT_CHAT, "t1")][0] == 20.0
+    assert work.tool_block(BOT_CHAT, "terminal", {}, turn_id="t1", tool_call_id="r2") is None  # the last read runs
+    # While a wait is open its time doesn't count either: a check during it finds the steps' own time only.
+    plugin._pre_approval_request(session_id=BOT_CHAT, session_key=BOT_CHAT, description="read /var/log",
+                                 command="cat /var/log/auth.log", turn_id="t1")
+    clock[0] += 600.0
+    assert work.tool_block(BOT_CHAT, "terminal", {}, turn_id="t1", tool_call_id="r3") is None
+    work.step_ran(BOT_CHAT, "t1", "terminal", "r2", "ok")
+    work.step_ran(BOT_CHAT, "t1", "terminal", "r3", "ok")
+    assert work._ran[(BOT_CHAT, "t1")][0] == 20.0 and work._ran[(BOT_CHAT, "t1")][4] == 0.0
+
+
 def test_a_hand_off_carries_what_the_steps_returned(on, hermes, monkeypatch):
     # Issue 2446: the workstream was told the results weren't there, so it began by running the Bot
     # Chat's steps again. It gets each one's result, cut short, masked and marked as data.

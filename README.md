@@ -2150,7 +2150,8 @@ and every bot's own setting too:
   or a minute of those steps running (the user can pick 10 or 20 steps per
   bot, `quick_steps`, with 12 seconds for each; only the time the tools take
   counts, never the model's thinking between them, so a slow model gets its
-  whole step count, plugin 0.172.4+); the step after that doesn't
+  whole step count, plugin 0.172.4+, nor the time you take to answer an
+  approval a step asks for); the step after that doesn't
   run, and the plugin starts a workstream for the rest itself, with the turn's
   ask, the steps it took and what each returned, cut short (0.172.4+), so
   the bot only says so (when it can't, similar

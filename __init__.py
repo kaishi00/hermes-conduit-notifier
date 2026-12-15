@@ -1625,6 +1625,7 @@ def _pre_approval_request(**kwargs: Any) -> None:
     _quietly(live_steps.step, _text(kwargs.get("session_id")) or session_id, "approval")
     wait_session = _text(kwargs.get("session_id")) or session_id
     _quietly(work_tool.needs_you, wait_session, description)
+    _quietly(work_tool.steps_wait, wait_session)
     # The event id deliberately excludes `id(kwargs)`: CPython recycles ids, so
     # a later, distinct approval with the same session/pattern/command could
     # collide and be silently deduped by the relay for 24h. `turn_id` (forwarded
@@ -1699,6 +1700,7 @@ def _post_approval_response(**kwargs: Any) -> None:
     _quietly(live_activity.reporter.thinking, _text(kwargs.get("session_id")) or session_key)
     _quietly(live_steps.step, _text(kwargs.get("session_id")) or session_key, "thinking")
     _quietly(work_tool.answered, _text(kwargs.get("session_id")) or session_key)
+    _quietly(work_tool.steps_resume, _text(kwargs.get("session_id")) or session_key)
 
 
 def _child_root(session_id: Any) -> str:
