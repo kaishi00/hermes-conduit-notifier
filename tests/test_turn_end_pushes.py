@@ -841,6 +841,7 @@ def _continuable_run(monkeypatch, states, *, muted=False, on_screen=False, headl
     monkeypatch.setattr(plugin, "_continuable_waits", set())
     monkeypatch.setattr(plugin, "_continuable_ends", {})
     monkeypatch.setattr(plugin, "_continuable_turns", {})
+    monkeypatch.setattr(plugin, "_continuable_settled", {})
     monkeypatch.setattr(plugin.push_place, "origin_session",
                         lambda session_id, *, task_id=None: "origin-chat")
     monkeypatch.setattr(plugin, "_session_title",
@@ -994,6 +995,26 @@ def test_a_run_hermes_reports_twice_sends_one_push(pushed, runs, monkeypatch):
     [event] = pushed
     assert event["session_id"] == "origin-chat"
     assert plugin._continuable_turns == {} and plugin._continuable_ends == {}
+
+
+def test_the_same_report_after_the_push_went_sends_nothing_more(pushed, runs, monkeypatch):
+    calls_rang = []
+    monkeypatch.setattr(plugin.calls, "turn_ended",
+                        lambda session_id, outcome, *, profile, fallback: calls_rang.append(outcome) or False)
+    waits = _continuable_run(monkeypatch, [True], turn_id=None)
+    [event] = pushed
+    plugin._post_llm_call(session_id="local-run", task_id="cron:daily:7", assistant_response="News.")
+    assert [w for w in waits if w[0] == 0.25] == [] and len(pushed) == 1, "no second wait, no second push"
+    assert calls_rang == ["done"]
+
+
+def test_only_the_chats_close_counts_as_the_answered_turns_end(monkeypatch):
+    monkeypatch.setattr(plugin, "_continuable_ends", {"local-run": "answered"})
+    assert plugin._continuable_end("local-run", True)
+    assert plugin._continuable_end("local-run", False, turn_id=None, interrupted=True), "the chat's close"
+    assert not plugin._continuable_end("local-run", False, turn_id="t2", interrupted=True), "a later turn's stop"
+    assert not plugin._continuable_end("local-run", False, turn_id=None, interrupted=False), "a failure"
+    assert plugin._continuable_ends == {"local-run": "answered"}, "the run's push still goes"
 
 
 def test_a_chats_close_after_the_answered_end_leaves_the_one_push(pushed, runs, monkeypatch):

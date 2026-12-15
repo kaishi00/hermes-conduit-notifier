@@ -3470,17 +3470,19 @@ def take_lines(home: Path, items: list[str]) -> int:
     Hermes' reload-plugins) doesn't leave them for the next restart. A line
     already settled, or no longer in the outbox, is skipped, and so is one
     this copy already has queued or is sending (its own load replayed the row);
-    _queue_wake checks that again as it queues. Returns how many were taken."""
-    with _wake_lock:
-        wanted = {item for item in items if not _line_tracked(home, item)}
-    if not wanted:
+    _queue_wake checks that again as it queues. Returns how many were taken.
+
+    The rows are read under the wake lock with that check: an update that
+    sends one settles its row before it lets go of it (_send_wake), so a row
+    read as pending here isn't one that update has already sent."""
+    if not items:
         return 0
-    taken = 0
-    for row in work_store.Store(home).outbox_pending():
-        if row["id"] in wanted and row["kind"] in _LINE_KINDS:
-            _queue_line_row(home, row)
-            taken += 1
-    return taken
+    with _wake_lock:
+        rows = [row for row in work_store.Store(home).outbox_pending()
+                if row["id"] in items and row["kind"] in _LINE_KINDS and not _line_tracked(home, row["id"])]
+    for row in rows:
+        _queue_line_row(home, row)
+    return len(rows)
 
 
 def _replay_one(home: Path, store: work_store.Store, broker: Optional[work_broker.Broker], row: dict,
