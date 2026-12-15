@@ -9069,6 +9069,30 @@ def test_a_later_approval_keeps_the_steps_paused_to_its_own_timeout(on, home, he
     assert work._ran[(BOT_CHAT, "t1")][0] == 5.0
 
 
+def test_an_approval_that_never_times_out_keeps_the_steps_paused_until_answered(on, home, hermes, monkeypatch):
+    # #1618's review: approvals.timeout 0 or less means Hermes waits for the answer however long it takes.
+    monkeypatch.setattr(plugin, "_room_tool_block", lambda kwargs: None)
+    monkeypatch.setattr(plugin, "_screen_block", lambda kwargs: None)
+    on.set_policy("lookups")
+    monkeypatch.setattr(plugin.calls, "approval_timeout", lambda: 0.0)
+    clock = [1000.0]
+    monkeypatch.setattr(work.time, "monotonic", lambda: clock[0])
+    plugin._pre_llm_call(session_id=BOT_CHAT, turn_id="t1", user_message="Read the log", platform="tui")
+    assert work.tool_block(BOT_CHAT, "terminal", {}, turn_id="t1", tool_call_id="r0") is None
+    clock[0] += 5.0
+    plugin._pre_approval_request(session_id=BOT_CHAT, session_key=BOT_CHAT, description="read /var/log",
+                                 command="cat /var/log/syslog", turn_id="t1")
+    clock[0] += 1500.0  # past any timeout, inside a turn's keep
+    assert work.tool_block(BOT_CHAT, "terminal", {}, turn_id="t1", tool_call_id="r1") is None
+    assert work._ran[(BOT_CHAT, "t1")][4]
+    plugin._post_approval_response(session_id=BOT_CHAT, session_key=BOT_CHAT, command="cat /var/log/syslog",
+                                   choice="once")
+    clock[0] += 5.0
+    work.step_ran(BOT_CHAT, "t1", "terminal", "r0", "ok")
+    work.step_ran(BOT_CHAT, "t1", "terminal", "r1", "ok")
+    assert work._ran[(BOT_CHAT, "t1")][0] == 10.0
+
+
 def test_an_answered_approval_leaves_the_wait_to_the_one_still_asked(on, home, hermes, monkeypatch):
     # #1618's review: the second of two approvals is answered and the first times out first. Hermes
     # names each approval's pattern and command in both hooks, so the answer ends the second's wait
