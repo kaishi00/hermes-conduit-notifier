@@ -1393,11 +1393,12 @@ def _job_time(value: Any) -> float:
 
 def _stale_after(job: Dict[str, Any]) -> float:
     """How long a running job may stay quiet. One an earlier load of these files in this
-    process runs (from a version that names no owner) can wait out the chats and the drain,
-    which write nothing while the count holds, so it gets their limit on top."""
+    process runs (from a version that names no owner) can wait out the chats or the drain,
+    which write nothing while the count holds, so it gets the longer of their limits on top."""
     if (core.LOADED_BESIDE_AN_EARLIER_LOAD and job.get("pid") == os.getpid()
             and job.get("boot_id") != capabilities.BOOT_ID):
-        return SELF_UPDATE_CHATS_LIMIT_S + SELF_UPDATE_GATEWAY_WAIT_S + SELF_UPDATE_STALE_S
+        return (max(SELF_UPDATE_CHATS_LIMIT_S, SELF_UPDATE_DRAIN_LIMIT_S) + SELF_UPDATE_GATEWAY_WAIT_S
+                + SELF_UPDATE_STALE_S)
     return SELF_UPDATE_STALE_S
 
 
