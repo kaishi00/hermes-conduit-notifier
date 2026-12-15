@@ -5374,7 +5374,7 @@ def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool) -> bool:
     return True
 
 
-# The share of RESULT_CHARS the later reply may take.
+# The share of RESULT_CHARS the later reply always gets.
 AFTER_REPORT_CHARS = 600
 AFTER_REPORT = "(After that report, a background process it started finished, and it said:) "
 
@@ -5385,13 +5385,17 @@ def _after_report(home: Path, work: work_store.Work, text: str) -> str:
     not the brief: kept after the report it gave before, never in its place,
     so work_reply's from= and the app's card still carry the report (notifier
     issue 1592: "nothing changes" went as the answer to an ask). The two fit
-    the store's RESULT_CHARS together: the report is cut first. A notice
+    the store's RESULT_CHARS together: the reply takes the room a short
+    report leaves, at least AFTER_REPORT_CHARS, and the report is cut first
+    when they overflow. A notice
     turn with nothing to say (or one that failed) keeps the report alone."""
     if not (work.last_result and work.session_id and work_coord.ended_on_notice(home, work.session_id)):
         return text
     if not text:
         return work.last_result
-    after = f"\n\n{AFTER_REPORT}{_cut_keeping_lines(text, AFTER_REPORT_CHARS)}"
+    head = f"\n\n{AFTER_REPORT}"
+    room = max(AFTER_REPORT_CHARS, work_store.RESULT_CHARS - len(work.last_result) - len(head))
+    after = head + _cut_keeping_lines(text, room)
     return _cut_keeping_lines(work.last_result, work_store.RESULT_CHARS - len(after)) + after
 
 
@@ -5425,9 +5429,15 @@ def _settle(home: Path, store: work_store.Store, work: work_store.Work, text: st
         said = "has something for the user to look at" if ready else "finished"
         line = f"- {work.ref} “{work.title}” {said}. In short: {_cut(text, WAKE_REPORT_CHARS)}{tail}"
     else:
-        fields = {"status": "ready" if ready else "done", "last_result": _after_report(home, current, ""), "error": ""}
-        said = "has something for the user to look at, with no report" if ready else "finished without a report"
-        line = f"- {work.ref} “{work.title}” {said} (work_read shows what it did).{tail}"
+        kept = _after_report(home, current, "")
+        fields = {"status": "ready" if ready else "done", "last_result": kept, "error": ""}
+        if kept:
+            # A notice turn that said nothing: the report it followed stands.
+            said = "has something for the user to look at" if ready else "finished"
+            line = f"- {work.ref} “{work.title}” {said}, with nothing new after its report (work_read shows it).{tail}"
+        else:
+            said = "has something for the user to look at, with no report" if ready else "finished without a report"
+            line = f"- {work.ref} “{work.title}” {said} (work_read shows what it did).{tail}"
     shown, shown_turn = _shown_line(store, work)  # a failed turn's cards too: they're in its chat
     line += shown
     line += _ledger_turn_end(home, store, work, text, failed=failed, began=began)
