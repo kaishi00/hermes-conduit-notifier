@@ -188,6 +188,10 @@ def test_a_film_the_engine_holds_goes_back_to_a_computer(client):
     assert client.get(f"{BASE}/studio/moves/out/f6e5d4c3b2").status_code == 404
     assert client.post(f"{BASE}/studio/moves/out/{FILM}/release").json() == {"ok": True}
     assert (client.root / "engine" / "releases" / f"{FILM}.json").is_file()
+    # while it's here it isn't sent here again: the second copy would be dropped for this one, its edits with it
+    again = client.post(f"{BASE}/studio/moves", json=manifest())
+    assert again.status_code == 409 and "already" in again.json()["detail"]
+    assert not any((client.root / "engine" / "moves").glob("*/manifest.json"))
 
 
 def test_find_here_reads_only_files_of_a_listed_size(tmp_path):

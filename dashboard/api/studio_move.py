@@ -248,7 +248,19 @@ def start_move(body: Any) -> Dict[str, Any]:
         _starting.release()
 
 
+def _holds(film: str) -> bool:
+    try:
+        _held(film)
+        return True
+    except HTTPException:
+        return False
+
+
 def _start(manifest: Dict[str, Any]) -> Dict[str, Any]:
+    # a film the engine holds already isn't sent again: a second copy would be dropped for the one here, its edits
+    # with it
+    if _holds(manifest["film"]):
+        raise _bad(409, "Studio on this host has that film already. Bring it to the computer first, then send it again")
     sweep_moves()
     move = hashlib.sha256(os.urandom(16)).hexdigest()[:20]
     folder = _moves() / move
@@ -369,7 +381,11 @@ def film_files(film: str) -> Dict[str, Any]:
             # the host's own: where its copy for the phone went, files on their way
             if rel in (".conduit-studio/mirror.json",) or name.endswith(".conduit-part"):
                 continue
-            st = path.stat()
+            try:
+                st = path.stat()
+            except OSError:
+                # gone while the folder was read (a render the person deleted): not part of the film now
+                continue
             # its time too, so the computer can tell a same-size save made while the film came
             files.append({"path": rel, "size": st.st_size, "mtime": int(st.st_mtime_ns // 1_000_000)})
             if len(files) > MAX_FILES:
