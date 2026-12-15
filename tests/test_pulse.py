@@ -2393,6 +2393,31 @@ def test_a_bots_workstreams_are_not_chats_the_person_had(db, tmp_path):
                                                              limit=10)] == ["w"]
 
 
+def test_a_bots_bot_chat_is_a_chat_the_person_had(db, tmp_path):
+    # Issue 4630: the apps store a bot's Bot Chat hidden, and most of what a
+    # person says to their bots is there, so Pulse reads it and the chats
+    # that continue it, but not other hidden chats, a work update's hidden
+    # turn or a workstream the Bot Chat started.
+    work_store = _load("conduit_push.work_store", ROOT / "work_store.py")
+    work_store.Store(tmp_path).add("workstream", title="Disk", status="done", session_id="ws")
+    db.session()
+    db.session("bot", title=" Bot Chat ", pinned=0, hidden=1)
+    db.session("bot-tip", title="Bot Chat", pinned=0, hidden=1, parent="bot")  # compressed
+    db.session("ws", title="Disk", pinned=0, parent="bot")
+    db.session("room", title="Ops room", pinned=0, hidden=1)
+    now = time.time()
+    db.message("user", "renew the passport by May", sid="bot", at=now - 120)
+    db.message("user", "W3 finished: disk cleaned", sid="bot", display_kind="hidden", at=now - 110)
+    db.message("user", "and book the dentist", sid="bot-tip", at=now - 100)
+    db.message("user", "from ws", sid="ws", at=now - 90)
+    db.message("user", "room talk", sid="room", at=now - 80)
+    shown = ["renew the passport by May", "and book the dentist"]
+    assert [row["content"] for row in hermes.recent_messages(tmp_path, exclude_chat=SID, since=0)] == shown
+    assert [row["chat_id"] for row in hermes.chat_activity(tmp_path, exclude_chat=SID, since=0)] == ["bot", "bot-tip"]
+    assert sorted(row["content"] for row in hermes.later_messages(tmp_path, after=0, exclude=[SID], max_chars=50,
+                                                                  limit=10)) == sorted(shown)
+
+
 def test_recent_messages_are_bounded(db, tmp_path):
     db.session()
     db.session("w", title="Work", pinned=0)

@@ -291,10 +291,22 @@ def _subagent(home: Path) -> str:
             f"COALESCE(json_extract({marks}, '$._delegate_from'), '') != ''))")
 
 
+# A chat Pulse reads although it's hidden: a bot's Bot Chat, which the apps
+# store hidden under the title "Bot Chat" (session_titles.BOT_CHAT_TITLE; this
+# module is also read on its own, so the title is spelled here), and the
+# chats that continue it.
+# By Conduit's design most of what a person says to their bots is there
+# (issue 4630). Other hidden chats (Pulse's own, rooms) stay out; the work
+# updates and bot-to-bot asks a Bot Chat gets are hidden rows, out as ever.
+_SHOWN_CHAT = (
+    "(s.hidden = 0 OR s.id IN (WITH RECURSIVE bot(id) AS (SELECT id FROM sessions "
+    "WHERE hidden = 1 AND TRIM(COALESCE(title, ''), char(32, 9, 10, 13)) = 'Bot Chat' "
+    "UNION SELECT c.id FROM sessions c JOIN bot ON c.parent_session_id = bot.id) SELECT id FROM bot))")
+
 # The chats a person had: every session but ``excluded`` (the home chat's
-# whole compression chain), cron runs, subagent runs, hidden chats and a
-# bot's workstreams; only their visible user and assistant rows. Takes the
-# home chat's id twice, then the workstreams.
+# whole compression chain), cron runs, subagent runs, hidden chats but Bot
+# Chats, and a bot's workstreams; only their visible user and assistant rows.
+# Takes the home chat's id twice, then the workstreams.
 _EXCLUDED = (
     "WITH RECURSIVE up(id, parent) AS (SELECT id, parent_session_id FROM sessions WHERE id = ? "
     "UNION SELECT s.id, s.parent_session_id FROM sessions s JOIN up ON s.id = up.parent), "
@@ -304,7 +316,7 @@ _EXCLUDED = (
 
 def _person_rows(home: Path) -> str:
     return ("m.role IN ('user', 'assistant') AND m.active = 1 AND m.display_kind IS NULL AND " + _not_summary("m.") + " "
-            "AND (s.source IS NULL OR s.source != 'cron') AND s.hidden = 0 "
+            "AND (s.source IS NULL OR s.source != 'cron') AND " + _SHOWN_CHAT + " "
             "AND s.id NOT IN (SELECT id FROM excluded) AND NOT " + _subagent(home) + " AND " + _NOT_WORK)
 
 
@@ -320,7 +332,7 @@ def recent_messages(home: Path, *, exclude_chat: str, since: float, max_chars: i
                     limit: int = 3000) -> list[sqlite3.Row]:
     """User and assistant rows since ``since`` in the chats a person had:
     not any part of ``exclude_chat``'s compression chain, not cron or subagent runs, hidden
-    chats, a bot's workstreams or hidden rows. The newest ``limit``, each cut to ``max_chars``,
+    chats other than Bot Chats, a bot's workstreams or hidden rows. The newest ``limit``, each cut to ``max_chars``,
     oldest first, with the chat's id and title."""
     return _run(home, (
         _EXCLUDED + "SELECT * FROM (SELECT s.id AS chat_id, s.title, m.role, substr(" + _shown("m.") + ", 1, ?) AS content, "
@@ -393,7 +405,7 @@ def user_text_after(home: Path, *, session_id: str, tag: str) -> list[str]:
 
 
 # Every session but the ones in the json list (each id's whole compression
-# chain, up and down), and no hidden chats, workstreams or hidden rows. Cron runs count:
+# chain, up and down), and no hidden chats but Bot Chats, workstreams or hidden rows. Cron runs count:
 # a job's output is often where the work got done.
 _LATER = (
     "WITH RECURSIVE seed(id) AS (SELECT value FROM json_each(?)), "
@@ -404,7 +416,7 @@ _LATER = (
     "SELECT s.id AS chat_id, s.title, s.source, m.role, substr(" + _shown("m.") + ", 1, ?) AS content, m.timestamp, m.id "
     "FROM messages m JOIN sessions s ON s.id = m.session_id "
     "WHERE m.timestamp > ? AND m.role IN ('user', 'assistant') AND m.active = 1 AND m.display_kind IS NULL "
-    "AND " + _not_summary("m.") + " AND s.hidden = 0 AND s.id NOT IN (SELECT id FROM excluded) AND " + _NOT_WORK + " "
+    "AND " + _not_summary("m.") + " AND " + _SHOWN_CHAT + " AND s.id NOT IN (SELECT id FROM excluded) AND " + _NOT_WORK + " "
     "ORDER BY m.timestamp DESC, m.id DESC LIMIT ?")
 
 
