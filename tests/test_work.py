@@ -3142,6 +3142,18 @@ def test_handed_lines_are_queued_from_their_rows(on, hermes, monkeypatch):
     work.stop()
 
 
+def test_a_handed_line_this_copy_already_replayed_is_not_queued_twice(on, hermes, monkeypatch):
+    """The asking bot reloaded first and its new copy replayed the row; the
+    answering bot's unload then hands the same row on."""
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    told = on.outbox_add("A1", "line", BOT_CHAT, "- A1: Second answered your ask")
+    work._queue_line_row(on.home, on.outbox_pending()[0])
+    assert work.take_lines(on.home, [told]) == 0
+    key = (str(on.home), BOT_CHAT)
+    assert work._wake_items[key] == [told] and work._wakes[key][0] == ["- A1: Second answered your ask"]
+    work.stop()
+
+
 def test_a_reopen_on_another_profile_is_ended(on, hermes, monkeypatch):
     start()
     on.update("W1", status="done")

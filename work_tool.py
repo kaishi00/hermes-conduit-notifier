@@ -3468,9 +3468,13 @@ def take_lines(home: Path, items: list[str]) -> int:
     copy's bot) when Hermes unloaded it: queued here, from their outbox rows,
     so a reload of that bot's plugins (a plugin installed or enabled, or
     Hermes' reload-plugins) doesn't leave them for the next restart. A line
-    already settled, or no longer in the outbox, is skipped. Returns how many
-    were queued."""
-    wanted = set(items)
+    already settled, or no longer in the outbox, is skipped, and so is one
+    this copy already has queued (its own load replayed the row). Returns how
+    many were queued."""
+    with _wake_lock:
+        queued = {item for key, kept in _wake_items.items() if key[0] == str(home) for item in kept}
+        queued |= {item for key, held in _call_held.items() if key[0] == str(home) for _line, item in held}
+    wanted = set(items) - queued
     if not wanted:
         return 0
     taken = 0
