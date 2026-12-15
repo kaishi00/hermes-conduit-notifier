@@ -15,6 +15,16 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.281.5 (2026-12-15)
+
+### Fixes
+
+- When Hermes 1.0.4 loads this update into the running dashboard, the update
+  no longer reads as failed halfway through, even though the version running
+  it is older. Plugin 0.281.2 still did that on the update that brought it.
+- An update whose download stalled can no longer come back to life and restart
+  Hermes beside a newer update started after Hermes loaded the plugin in place.
+
 ## 0.281.4 (2026-12-15)
 
 ### Fixes
