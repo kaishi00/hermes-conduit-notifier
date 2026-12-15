@@ -15,6 +15,15 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.281.8 (2026-12-15)
+
+### Fixes
+
+- An update that Hermes 1.0.4 loaded into the running dashboard while it waited
+  for chats to finish no longer reads as failed after an hour of waiting.
+- An update can be started again after a stalled download that came back ended
+  without finishing, without restarting the dashboard first.
+
 ## 0.281.7 (2026-12-15)
 
 ### Fixes
