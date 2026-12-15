@@ -11,13 +11,19 @@ warm (agent/turn_context.py on Hermes 0.21.1 and later; conversation_loop.py on
 0.21.0). Told again every turn, the same paragraph piles up once per turn for
 the rest of the session.
 
-So a standing note is left out while an earlier user row Hermes replays
-already carries it word for word. The history Hermes hands the hook is the
+So a standing note is left out while the newest earlier user row Hermes
+replays that carries a note of its kind carries it word for word. The history Hermes hands the hook is the
 proof: a compaction that summarised the turn away, a session that started
 over, or a note whose text changed (another phone share, another computer
 online, another drawing rule) finds no copy, and the note is told again. A
 Hermes that doesn't replay injected context stamps no ``api_content``, so it
 gets every note every turn, as before.
+
+A note's kind is its slot: the words every version of it opens with (by
+default its first SLOT_CHARS characters). Only the newest copy of a slot
+counts, so a setting changed and changed back (Coordination: Ask, then Auto,
+then Ask again) is told again: the newest copy the chat holds is Auto's, and
+an older copy of Ask's further back proves nothing.
 """
 
 from __future__ import annotations
@@ -28,7 +34,12 @@ from typing import Any, Callable, Iterable, Optional
 # been compacted many times over, and a note told that far back is told again.
 SCAN_MESSAGES = 400
 
-Told = Callable[[str], bool]
+# A note's default slot (see the module's docstring): long enough to tell
+# one note's kind from another's, short enough that its versions share it.
+# Two kinds that share it only tell their notes again more often.
+SLOT_CHARS = 32
+
+Told = Callable[..., bool]
 
 
 def replayed(history: Any) -> list[str]:
@@ -68,18 +79,27 @@ def whole_in(note: str, text: str) -> bool:
 
 
 class _Told:
-    """Whether a text is already in the replayed context, word for word:
-    called, anywhere in it (a part of a note, such as the browser how-to);
-    ``whole``, as a block of its own (a note the hook adds whole)."""
+    """Whether a text is already in the replayed context, word for word, in
+    the newest row that holds its *slot* (the words every version of it opens
+    with; by default its first SLOT_CHARS characters): called, anywhere in
+    that row (a part of a note, such as the browser how-to); ``whole``, as a
+    block of its own (a note the hook adds whole)."""
 
     def __init__(self, texts: Iterable[str]):
+        # Newest first, as replayed() reads them.
         self._texts = [text for text in texts if text]
 
-    def __call__(self, text: str) -> bool:
-        return bool(text) and any(text in kept for kept in self._texts)
+    def _newest(self, text: str, slot: Optional[str]) -> Optional[str]:
+        mark = slot or text[:SLOT_CHARS]
+        return next((kept for kept in self._texts if mark in kept), None)
 
-    def whole(self, note: str) -> bool:
-        return bool(note) and any(whole_in(note, kept) for kept in self._texts)
+    def __call__(self, text: str, slot: Optional[str] = None) -> bool:
+        kept = self._newest(text, slot) if text else None
+        return kept is not None and text in kept
+
+    def whole(self, note: str, slot: Optional[str] = None) -> bool:
+        kept = self._newest(note, slot) if note else None
+        return kept is not None and whole_in(note, kept)
 
 
 def told_by(texts: Iterable[str]) -> Told:
@@ -87,7 +107,7 @@ def told_by(texts: Iterable[str]) -> Told:
     return _Told(texts)
 
 
-def never_told(_note: str) -> bool:
+def never_told(_note: str, slot: Optional[str] = None) -> bool:
     return False
 
 

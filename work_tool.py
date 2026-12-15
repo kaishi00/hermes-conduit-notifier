@@ -172,11 +172,23 @@ NOTE_CHARS = 8000
 # The coordination rules (work_coord.RULES), once this Bot Chat's replayed
 # context already holds them word for word (standing_notes, notifier#1476).
 COORDINATION_TOLD = "Coordinate the workstreams by the rules told earlier in this chat (they still hold)."
+# The words every version of the coordination rules opens with: only the
+# newest copy the chat holds counts (standing_notes' slot).
+COORDINATION_SLOT = "You also keep this bot's workstreams working together"
 # How the Bot Chat routes its work and reaches the work tools (the note's
 # opening rules), once its replayed context already holds them word for word:
 # about 4 KB that was repeated on every turn (argastefinnen on notifier#1502).
-ROUTING_TOLD = ("Route this bot's work and reach the work tools as told earlier in this chat (that still holds): "
-                "quick things yourself, longer work to a workstream.")
+# By the routing policy, so the short line never says otherwise than the rules.
+ROUTING_TOLD = {
+    "lookups": ("Route this bot's work and reach the work tools as told earlier in this chat (that still holds): "
+                "quick things yourself, longer work to a workstream."),
+    "open": ("Route this bot's work and reach the work tools as told earlier in this chat (that still holds): "
+             "use your tools here, a workstream only for a long task the user shouldn't wait on."),
+    "strict": ("Route this bot's work and reach the work tools as told earlier in this chat (that still holds): "
+               "anything that needs tools goes to a workstream."),
+}
+# The words every version of the routing rules opens with.
+ROUTING_SLOT = "You coordinate this bot's work"
 # Open workstreams the Bot Chat has already heard from that stay in its note.
 DIGEST_HEARD_ITEMS = 6
 READ_MESSAGES = 12
@@ -6684,7 +6696,7 @@ def _chat_title(session_id: str) -> str:
         return ""
 
 
-def digest(session_id: Any, told: Callable[[str], bool] = lambda _text: False) -> Optional[str]:
+def digest(session_id: Any, told: Callable[..., bool] = lambda _text, slot=None: False) -> Optional[str]:
     """The note for a Bot Chat turn: the bot's open work and what changed,
     with how to reach it. None outside a coordinator. *told*: whether the
     chat's replayed context already holds a text word for word; the
@@ -6844,8 +6856,8 @@ def digest(session_id: Any, told: Callable[[str], bool] = lambda _text: False) -
         rules = f"Bot workstreams can't run here: {reason}"
     else:
         try:
-            if told(rules):
-                rules = ROUTING_TOLD
+            if told(rules, slot=ROUTING_SLOT):
+                rules = ROUTING_TOLD.get(mode, ROUTING_TOLD["strict"])
         except Exception:  # noqa: BLE001 — the full rules are the safe side
             logger.debug("conduit_push: couldn't check the replayed routing", exc_info=True)
     screen = _screen_line(home)
@@ -6858,7 +6870,7 @@ def digest(session_id: Any, told: Callable[[str], bool] = lambda _text: False) -
     # The answered ones go first when the rest of the note leaves no room.
     coordination = work_coord.RULES[setting]
     try:
-        if told(coordination):
+        if told(coordination, slot=COORDINATION_SLOT):
             coordination = COORDINATION_TOLD
     except Exception:  # noqa: BLE001 — the full rules are the safe side
         logger.debug("conduit_push: couldn't check the replayed rules", exc_info=True)

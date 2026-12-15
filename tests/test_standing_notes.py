@@ -35,6 +35,25 @@ def test_told_by_matches_word_for_word_only():
     assert standing.unless_told(None, told) is None
 
 
+def test_only_the_newest_copy_of_a_note_counts():
+    # Muse on notifier#1599: a note changed and changed back (A, then B, then
+    # A) is told again, since the chat's newest copy of it is B's.
+    a = "[Conduit: the user's iPhone shares Health with you.]"
+    b = "[Conduit: the user's iPhone shares Health and Location with you.]"
+    told = standing.told_by([f"two\n\n{b}", f"one\n\n{a}"])  # newest first
+    assert standing.unless_told(a, told) == a
+    assert standing.unless_told(b, told) is None
+    assert not told("Health with you.]", slot="[Conduit: the user's iPhone shares")
+    # A pointer told since isn't a copy: the newest full one still counts.
+    told = standing.told_by(["three\n\n[Conduit: as told earlier.]", f"two\n\n{b}"])
+    assert standing.unless_told(b, told) is None
+    # Two kinds of note each have their own newest copy.
+    other = "[Conduit: draw a board when it helps.]"
+    told = standing.told_by([f"two\n\n{b}", f"one\n\n{a}\n\n{other}"])
+    assert standing.unless_told(other, told) is None
+    assert standing.never_told(a, slot="x") is False
+
+
 def test_a_note_that_shrank_to_a_prefix_of_its_older_copy_is_told_again():
     # The board rule loses its saved-templates line when the last template is
     # deleted: the new rule is a prefix of the replayed one, not a copy of it.

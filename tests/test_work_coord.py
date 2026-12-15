@@ -640,14 +640,45 @@ def test_the_routing_rules_are_named_once_the_bot_chat_holds_them(on, hermes):
     standing = sys.modules[work.__package__ + ".standing_notes"]
     full = work.digest(BOT_CHAT)
     rules = full.split("\n")[1]
-    assert rules.startswith("You coordinate this bot's work") and work.ROUTING_TOLD not in full
+    pointer = work.ROUTING_TOLD[work.policy(on.home)]
+    assert rules.startswith("You coordinate this bot's work") and pointer not in full
     short = work.digest(BOT_CHAT, told=standing.told_by([f"earlier message\n\n{full}"]))
-    assert work.ROUTING_TOLD in short and rules not in short
+    assert pointer in short and rules not in short
     assert "Your work (each line's age" in short and len(short) < len(full) - 2000
     # A changed rule (another setting line) is told whole again.
     on.set_coordination("auto")
     again = work.digest(BOT_CHAT, told=standing.told_by(["earlier message\n\nYou coordinate this bot's work. Old rules."]))
-    assert work.ROUTING_TOLD not in again and again.split("\n")[1].startswith("You coordinate this bot's work")
+    assert pointer not in again and again.split("\n")[1].startswith("You coordinate this bot's work")
+
+
+def test_a_setting_changed_back_is_told_whole_again(on, hermes):
+    # Muse on notifier#1599: Ask, then Auto, then Ask again. The chat's newest
+    # copy of the rules is Auto's, so Ask's older copy proves nothing.
+    standing = sys.modules[work.__package__ + ".standing_notes"]
+    on.set_coordination("ask")
+    ask = work.digest(BOT_CHAT)
+    on.set_coordination("auto")
+    auto = work.digest(BOT_CHAT, told=standing.told_by([f"turn one\n\n{ask}"]))
+    assert coord.RULES["auto"] in auto and "you keep the workstreams in step on your own" in auto
+    on.set_coordination("ask")
+    back = work.digest(BOT_CHAT, told=standing.told_by([f"turn two\n\n{auto}", f"turn one\n\n{ask}"]))
+    assert coord.RULES["ask"] in back and work.COORDINATION_TOLD not in back
+    assert "you ask them before you start, stop or redirect work" in back
+    assert not any(line in back for line in work.ROUTING_TOLD.values())
+    # Told whole again, the next turn names it.
+    after = work.digest(BOT_CHAT, told=standing.told_by([f"turn three\n\n{back}", f"turn two\n\n{auto}", f"turn one\n\n{ask}"]))
+    assert work.COORDINATION_TOLD in after and work.ROUTING_TOLD[work.policy(on.home)] in after
+
+
+@pytest.mark.parametrize("policy, wrong", [("strict", "quick things yourself"), ("open", "anything that needs tools goes"),
+                                           ("lookups", "anything that needs tools goes")])
+def test_the_routing_line_says_what_the_policy_says(on, hermes, policy, wrong):
+    # Muse on notifier#1599: under strict, "quick things yourself" contradicted the rules it stood for.
+    standing = sys.modules[work.__package__ + ".standing_notes"]
+    store_mod.Store(on.home).set_policy(policy)
+    full = work.digest(BOT_CHAT)
+    short = work.digest(BOT_CHAT, told=standing.told_by([f"earlier message\n\n{full}"]))
+    assert work.ROUTING_TOLD[policy] in short and wrong not in short
 
 
 def test_under_ask_a_turn_the_user_just_started_isnt_interrupted(on, hermes, home):
