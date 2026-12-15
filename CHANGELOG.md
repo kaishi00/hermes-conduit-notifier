@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.277.3 (2026-12-15)
+
+### Fixes
+
+- A continuable cron notification now opens the job's captured origin chat, so Reply continues that conversation instead of opening the read-only cron run.
+
 ## 0.277.2 (2026-12-15)
 
 ### Fixes
