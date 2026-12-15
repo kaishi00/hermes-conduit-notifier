@@ -2,7 +2,7 @@ import { appendFileSync, closeSync, copyFileSync, createReadStream, createWriteS
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { homedir, platform, tmpdir } from "node:os";
+import { availableParallelism, homedir, platform, tmpdir } from "node:os";
 import { open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -336,8 +336,34 @@ function encodeArgs(fps) {
 		"0"
 	];
 }
+/**
+* How many FFmpeg runs (FFprobe's included, and a compose as one) go at once in this process, across every film it
+* has open: each production renders one scene at a time, but the host's engine opens every film it keeps and each
+* starts its own (notifier#1569). The rest wait their turn, first come first served.
+*/
+var FF_SLOTS = Math.max(2, Math.min(3, Math.floor(availableParallelism() / 2)));
+var ffBusy = 0;
+var ffWaiting = [];
+/**
+* Runs `run` in one of the FF_SLOTS. Whatever runs in a slot spawns FFmpeg itself and never waits on another slot,
+* so a full set of slots always finishes.
+*/
+async function ffSlot(run) {
+	if (ffBusy < FF_SLOTS) ffBusy++;
+	else await new Promise((r) => ffWaiting.push(r));
+	try {
+		return await run();
+	} finally {
+		const next = ffWaiting.shift();
+		if (next) next();
+		else ffBusy--;
+	}
+}
 /** Runs FFmpeg; `input` writes its stdin (frames), and the promise settles when FFmpeg exits. */
 function ff(tools, args, input) {
+	return ffSlot(() => ffNow(tools, args, input));
+}
+function ffNow(tools, args, input) {
 	return new Promise((resolve, reject) => {
 		const p = spawn(tools.ffmpeg, [
 			"-hide_banner",
@@ -361,6 +387,9 @@ function ff(tools, args, input) {
 	});
 }
 function capture(cmd, args) {
+	return ffSlot(() => captureNow(cmd, args));
+}
+function captureNow(cmd, args) {
 	return new Promise((resolve, reject) => {
 		const p = spawn(cmd, args, {
 			stdio: [
@@ -1517,6 +1546,8 @@ var MAX_PAGE = 1e5;
 var MAX_PAGES = 60;
 /** A save refused because the page changed since the writer read it (the window keeps their words). */
 var PAGE_CHANGED = "This page changed while you were editing it.";
+/** A film whose folder was removed outside Studio: writers refuse rather than make the folder again. */
+var FOLDER_GONE = "This film’s folder is gone; nothing more can be saved in it.";
 /** The lines around the part of Start here Studio writes; what's between them is replaced at each update. */
 var FACTS_OPEN = "<!-- Studio keeps this part up to date from the production. Edits here are replaced. -->";
 var FACTS_CLOSE = "<!-- end of the part Studio keeps -->";
@@ -1547,10 +1578,12 @@ var slug = (name) => createHash("sha1").update(name.toLowerCase()).digest("hex")
 var pageNameKey = (name) => name.trim().replace(/\.md$/i, "").toLowerCase();
 /** A production's Plan folder: its pages on disk and their versions. */
 var Pages = class {
+	data;
 	now;
 	dir;
 	versionsDir;
 	constructor(folder, data, now) {
+		this.data = data;
 		this.now = now;
 		this.dir = join(folder, PLAN_DIR);
 		this.versionsDir = join(data, "pages");
@@ -1606,6 +1639,7 @@ var Pages = class {
 		}
 	}
 	keep(name, by, text) {
+		if (!existsSync(this.data)) throw new Error(FOLDER_GONE);
 		const all = this.versions(name);
 		if (all[0]?.text === text) return;
 		const next = [{
@@ -1626,6 +1660,7 @@ var Pages = class {
 	* started from: a page that reads otherwise now is refused, so nobody's edit is lost under someone else's.
 	*/
 	write(rawName, text, by, o = {}) {
+		if (!existsSync(this.data)) throw new Error(FOLDER_GONE);
 		const name = this.find(rawName) ?? rawName.trim().replace(/\.md$/i, "");
 		const problem = pageNameProblem(name);
 		if (problem) throw new Error(problem);
@@ -2682,7 +2717,7 @@ function rawEncoder(tools, out, size, fps) {
 	stdin.on("error", () => {});
 	return {
 		async frame(b) {
-			if (!stdin.write(b)) await new Promise((r) => stdin.once("drain", r));
+			if (!stdin.write(b)) await Promise.race([new Promise((r) => stdin.once("drain", r)), done]);
 		},
 		async finish() {
 			stdin.end();
@@ -2806,11 +2841,14 @@ var Source = class Source {
 					this.spill.n = this.at - lo + 1;
 				}
 			}
+			if (!this.spill.n) throw new Error("its picture has no frames");
+		} catch (e) {
+			this.close();
+			throw e;
 		} finally {
 			this.reader.stop();
 		}
 		this.at = -1;
-		if (!this.spill.n) throw new Error("its picture has no frames");
 	}
 	async frame(n) {
 		if (this.spill) {
@@ -2846,13 +2884,17 @@ var hex = (c) => [
 ];
 /** Makes a scene's frames from its picture and its operations; 'stale' when the scene changed meanwhile, else its frame count. */
 async function compose(tools, out, o) {
+	const srcFrames = STILL.test(o.base) ? 1 : await probeFrames(tools, o.base);
+	return ffSlot(() => composeIn(tools, out, o, srcFrames));
+}
+/** In one FFmpeg slot: its source, layers and encoder spawn here directly, never through `ff` (which would wait on another). */
+async function composeIn(tools, out, o, srcFrames) {
 	const size = previewSize(o.stage, o.full);
 	const W = size.w;
 	const H = size.h;
 	const k = W / o.stage.w;
 	const fps = o.fps;
 	const still = STILL.test(o.base);
-	const srcFrames = still ? 1 : await probeFrames(tools, o.base);
 	const map = frameMap(o.scene, fps, srcFrames);
 	const n = map.length;
 	const fb = W * H * 3;
@@ -4149,6 +4191,8 @@ var Production = class extends EventEmitter {
 	musicSeen = null;
 	/** The last thing board.json broke, so it is logged once. */
 	boardProblem = null;
+	/** Whether the film already said its folder went and its saves are skipped. */
+	saidGone = false;
 	/** Sources' lengths by path, read again when a file's size or time changes. */
 	lengths = /* @__PURE__ */ new Map();
 	/** For each scene Studio makes from its picture, that picture's version (the scene's version is it plus the edits). */
@@ -4259,7 +4303,13 @@ var Production = class extends EventEmitter {
 	}
 	/** Whether the record was written: a folder removed outside Studio has none left to keep. */
 	save() {
-		if (!existsSync(this.data)) return false;
+		if (!existsSync(this.data)) {
+			if (!this.saidGone) {
+				this.saidGone = true;
+				this.log("The film’s folder is gone; changes aren’t being saved.");
+			}
+			return false;
+		}
 		const f = join(this.data, "state.json");
 		const agents = Object.fromEntries(Object.entries(this.s.agents).map(([k, { token: _t, ...a }]) => [k, a]));
 		try {
@@ -4272,6 +4322,7 @@ var Production = class extends EventEmitter {
 			if (e.code === "ENOENT" && !existsSync(this.data)) return false;
 			throw e;
 		}
+		this.saidGone = false;
 		return true;
 	}
 	/** Saves and tells the window, at most every 30 ms. */
@@ -4366,6 +4417,7 @@ var Production = class extends EventEmitter {
 		return this.cutRead.text;
 	}
 	setPlan(plan) {
+		if (!existsSync(this.data)) throw new Error(FOLDER_GONE);
 		writeFileSync(join(this.data, "cut.json"), JSON.stringify(plan, null, 1));
 		this.cutRead = null;
 		this.planChanged();
@@ -4764,6 +4816,7 @@ var Production = class extends EventEmitter {
 	*/
 	markCopies(marks, o) {
 		if (!Array.isArray(marks) || !marks.length || marks.length > 500) throw new Error("copies is a list of { file, of } (at most 500): file is a copy of of; of null unmarks it");
+		if (!existsSync(this.data)) throw new Error(FOLDER_GONE);
 		const fold = this.folds;
 		const copies = readCopies(this.data, fold);
 		/** The key a path is kept under, however its case is spelled. */
@@ -5013,6 +5066,7 @@ var Production = class extends EventEmitter {
 		const slots = new Set(this.s.shelf.map((x) => x.slot));
 		const unknown = [...new Set(next.flatMap((b) => b.refs ?? []).filter((r) => !slots.has(r)))];
 		if (unknown.length) throw new Error(`no shelf slot named ${unknown.map((x) => `“${x}”`).join(", ")}: publish it first, or leave it out of refs`);
+		if (!existsSync(this.data)) throw new Error(FOLDER_GONE);
 		mkdirSync(this.data, { recursive: true });
 		writeFileSync(join(this.data, "board.json"), JSON.stringify({
 			...said ? { idea: said } : {},
@@ -5213,8 +5267,8 @@ var Production = class extends EventEmitter {
 	*/
 	setPlanFrom(a, o) {
 		const plan = this.planFrom(a, o);
-		this.log(`${o.by} changed the Cut's plan`);
 		this.setPlan(plan);
+		this.log(`${o.by} changed the Cut's plan`);
 	}
 	/** The plan an agent's change makes, checked whole, without writing it (a suggestion is checked so before it waits). */
 	planFrom(a, o) {
@@ -5422,8 +5476,8 @@ var Production = class extends EventEmitter {
 			added.push(id);
 		}
 		if (added.length) {
-			this.log(`added ${added.length} clip${added.length > 1 ? "s" : ""} to the Cut`);
 			this.setPlan(plan);
+			this.log(`added ${added.length} clip${added.length > 1 ? "s" : ""} to the Cut`);
 		}
 		return added;
 	}
@@ -5431,8 +5485,8 @@ var Production = class extends EventEmitter {
 		const plan = this.plan();
 		const rel = file ? relative(this.folder, file) : null;
 		plan.music = file && rel ? rel.startsWith("..") || isAbsolute(rel) ? file : rel.split(sep).join("/") : null;
-		this.log(plan.music ? `music: ${basename(file)}` : "no music");
 		this.setPlan(plan);
+		this.log(plan.music ? `music: ${basename(file)}` : "no music");
 	}
 	configure(o) {
 		if (o.title) this.s.title = o.title;
@@ -7242,6 +7296,7 @@ var Production = class extends EventEmitter {
 	trySuggestion(id) {
 		const n = this.suggestion(id);
 		if (n.suggest.state !== "open" || !n.suggest.plan) throw new Error("this suggestion is not waiting to be tried");
+		if (!existsSync(this.data)) throw new Error(FOLDER_GONE);
 		if (n.suggest.base !== this.planVersion()) throw new Error("The plan changed since this was suggested. Reply to ask for it on the plan as it is now.");
 		const by = this.s.agents[n.by ?? ""]?.name ?? "an agent";
 		const plan = this.planFrom({
@@ -7286,6 +7341,7 @@ var Production = class extends EventEmitter {
 	async dismissSuggestion(id, why) {
 		const n = this.suggestion(id);
 		if (n.suggest.state !== "open" && n.suggest.state !== "trying") throw new Error("this suggestion was already decided");
+		if (n.suggest.state === "trying" && !existsSync(this.data)) throw new Error(FOLDER_GONE);
 		const stayed = n.suggest.state === "trying" && n.suggest.tried !== this.planVersion();
 		if (n.suggest.state === "trying" && !stayed) {
 			writeFileSync(join(this.data, "cut.json"), n.suggest.was ?? "");
@@ -10405,10 +10461,17 @@ function takeArrivals(moves, films, hermes, here = () => false) {
 	}
 	for (const move of names) {
 		const dir = join(moves, move);
-		if (!existsSync(join(dir, "ready.json")) || existsSync(join(dir, "adopted.json")) || existsSync(join(dir, "failed.json"))) continue;
+		if (existsSync(join(dir, "adopted.json")) || existsSync(join(dir, "failed.json"))) continue;
+		const claim = join(dir, "taken.json");
+		if (existsSync(join(dir, "ready.json"))) try {
+			renameSync(join(dir, "ready.json"), claim);
+		} catch {
+			continue;
+		}
+		else if (!existsSync(claim)) continue;
 		try {
 			const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
-			const { from } = JSON.parse(readFileSync(join(dir, "ready.json"), "utf8"));
+			const { from } = JSON.parse(readFileSync(claim, "utf8"));
 			if (here(manifest.film) || taken.has(manifest.film)) {
 				settleMove(moves, move, { why: t("Studio on your Hermes host has this film already, from an earlier send. Bring it here first, then send it again.") });
 				continue;
@@ -10468,6 +10531,8 @@ var HOST_COMPUTER = {
 };
 /** The one Hermes the engine reaches, as its relay and mirror name it. */
 var HOST_KEY = "hermes-host";
+/** Passes in a row a film's folder must be missing before the engine lets the film go. */
+var GONE_PASSES = 3;
 /** No browser here: a scene page renders on a computer. */
 var hostRenderer = {
 	render: async () => {
@@ -10491,6 +10556,14 @@ var HostEngine = class {
 	hooks;
 	timer = null;
 	movesTimer = null;
+	/** How many passes in a row each open film's folder has been missing. */
+	goneMisses = /* @__PURE__ */ new Map();
+	/** How many passes in a row each listed (not open) film's folder has been missing. */
+	listedMisses = /* @__PURE__ */ new Map();
+	/** Whether two paths name the same folder, folded where the file system ignores case. */
+	get folds() {
+		return this.deps.foldCase ?? FOLDS_CASE;
+	}
 	constructor(deps) {
 		this.deps = deps;
 		const { root, link } = deps;
@@ -10573,6 +10646,35 @@ var HostEngine = class {
 		this.movesTimer = setInterval(() => void this.moves(), 3e3);
 		this.movesTimer.unref?.();
 	}
+	/** Lets an open film whose folder went close, with no copy for the phone left behind. */
+	letGo(p) {
+		this.goneMisses.delete(p.id);
+		this.listedMisses.delete(p.id);
+		this.films.forget(p.id);
+		this.mirror.forget(p.id, join(p.folder, DATA_DIR)).catch(() => {});
+	}
+	/** The ready moves waiting in the engine's moves folder: which film each is for and the folder it asks for. */
+	pendingArrivals(movesDir) {
+		let names = [];
+		try {
+			names = readdirSync(movesDir);
+		} catch {
+			return [];
+		}
+		const out = [];
+		for (const name of names) {
+			const dir = join(movesDir, name);
+			if (!existsSync(join(dir, "ready.json")) || existsSync(join(dir, "adopted.json")) || existsSync(join(dir, "failed.json"))) continue;
+			try {
+				const m = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+				if (typeof m.film === "string") out.push({
+					film: m.film,
+					folder: typeof m.folder === "string" && m.folder ? m.folder : "Film"
+				});
+			} catch {}
+		}
+		return out;
+	}
 	/**
 	* A film that arrived whole opens as one of the engine's films, its record already fit for here (move.ts); one the
 	* computer took has its copy for the phone dropped and its folder set aside, never deleted, so it has one home again.
@@ -10580,15 +10682,54 @@ var HostEngine = class {
 	moves() {
 		const engineDir = join(this.deps.root, "engine");
 		const movesDir = join(engineDir, "moves");
-		const gone = /* @__PURE__ */ new Map();
-		for (const p of this.films.open.values()) if (!existsSync(join(p.folder, ".conduit-studio"))) gone.set(p.id, p.folder);
-		for (const e of this.films.list()) if (!this.films.open.has(e.id) && !existsSync(join(e.folder, ".conduit-studio"))) gone.set(e.id, e.folder);
-		for (const [id, folder] of gone) {
-			this.films.forget(id);
-			this.mirror.forget(id, join(folder, DATA_DIR)).catch(() => {});
+		for (const id of [...this.goneMisses.keys()]) if (!this.films.open.has(id)) this.goneMisses.delete(id);
+		/** Open films whose folder was missing when this pass began (an arrival may make the folder again). */
+		const goneOpen = /* @__PURE__ */ new Set();
+		for (const p of [...this.films.open.values()]) {
+			if (existsSync(join(p.folder, ".conduit-studio"))) {
+				this.goneMisses.delete(p.id);
+				continue;
+			}
+			goneOpen.add(p.id);
+			const misses = (this.goneMisses.get(p.id) ?? 0) + 1;
+			if (misses < GONE_PASSES) {
+				this.goneMisses.set(p.id, misses);
+				continue;
+			}
+			this.letGo(p);
 		}
-		const here = (film) => this.films.open.has(film) || this.films.known(film) !== void 0;
-		for (const a of takeArrivals(movesDir, join(this.deps.root, "films"), HOST_KEY, here)) try {
+		const listed = new Set(this.films.list().map((e) => e.id));
+		for (const id of [...this.listedMisses.keys()]) if (!listed.has(id) || this.films.open.has(id)) this.listedMisses.delete(id);
+		for (const e of this.films.list()) {
+			if (this.films.open.has(e.id) || existsSync(join(e.folder, ".conduit-studio"))) {
+				this.listedMisses.delete(e.id);
+				continue;
+			}
+			const misses = (this.listedMisses.get(e.id) ?? 0) + 1;
+			if (misses < GONE_PASSES) {
+				this.listedMisses.set(e.id, misses);
+				continue;
+			}
+			this.letGo(e);
+		}
+		const filmsDir = join(this.deps.root, "films");
+		const waiting = this.pendingArrivals(movesDir);
+		if (waiting.length) {
+			for (const p of [...this.films.open.values()]) {
+				if (!goneOpen.has(p.id)) continue;
+				if (waiting.some((a) => a.film === p.id || samePath(freeFolder(filmsDir, a.folder), resolve(p.folder), this.folds))) this.letGo(p);
+			}
+			for (const e of [...this.films.list()]) {
+				if (this.films.open.has(e.id) || !this.listedMisses.has(e.id)) continue;
+				if (waiting.some((a) => a.film === e.id || samePath(freeFolder(filmsDir, a.folder), resolve(e.folder), this.folds))) this.letGo(e);
+			}
+		}
+		const here = (film) => {
+			const open = this.films.open.get(film);
+			if (open) return existsSync(join(open.folder, DATA_DIR));
+			return this.films.known(film) !== void 0;
+		};
+		for (const a of takeArrivals(movesDir, filmsDir, HOST_KEY, here)) try {
 			const p = this.films.openFolder(a.folder);
 			settleMove(movesDir, a.move, { film: p.id });
 		} catch (e) {
@@ -10601,7 +10742,6 @@ var HostEngine = class {
 		} catch {
 			return;
 		}
-		const filmsDir = join(this.deps.root, "films");
 		for (const name of names.filter((n) => n.endsWith(".json"))) {
 			const id = basename(name, ".json");
 			const file = join(releases, name);
