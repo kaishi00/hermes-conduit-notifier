@@ -811,9 +811,6 @@ def _post_llm_call(**kwargs: Any) -> None:
     # there too (quiet_turns.py).
     # A turn in a room this Hermes hosts opens the room, under its name.
     room = None if quiet or pulse_turn else _home_room(session_id)
-    # Keep the run session while the scheduler admits the report.
-    # _finish_ready retargets the push only after delivery is confirmed.
-    notification_session_id = session_id
     chat_title = "" if quiet or pulse_turn else (room and room[1]) or _session_title(session_id)
     # Where the chat lives (its job, the work a Bot Chat's answer is about, its
     # project): a room's name already says it.

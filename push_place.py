@@ -75,8 +75,9 @@ def origin_session(session_id: Any, *, task_id: Any = None, job: Optional[str] =
         return ""
     if _text(origin.get("platform")).lower() != "local":
         return ""
+    # A local chat's id is a string; an int from a hand-edited jobs.json still names it.
     chat_id = origin.get("chat_id")
-    return _text(chat_id)
+    return str(chat_id).strip() if isinstance(chat_id, (str, int)) and not isinstance(chat_id, bool) else ""
 
 
 def job_name(job: Optional[str]) -> str:
@@ -158,9 +159,7 @@ def _made_project(home: Path, folder: str) -> str:
 
 
 def _text(value: Any) -> str:
-    if value is None:
-        return ""
-    return str(value).strip()
+    return value.strip() if isinstance(value, str) else ""
 
 
 def _clean(value: Any) -> str:

@@ -821,6 +821,63 @@ def test_a_continuable_cron_notification_opens_its_origin_chat(pushed, runs, mon
     assert event["session_id"] == "origin-chat"
 
 
+def _continuable_run(monkeypatch, states, *, muted=False):
+    """A continuable job's run whose delivery ledger answers `states` in turn;
+    the waits it asks for are kept to run by hand."""
+    waits = []
+    monkeypatch.setattr(plugin, "_later", lambda delay, work: waits.append((delay, work)))
+    monkeypatch.setattr(plugin.push_place, "origin_session",
+                        lambda session_id, *, task_id=None: "origin-chat")
+    answers = list(states)
+    monkeypatch.setattr(plugin.cron_runs, "delivery_confirmed", lambda task_id: answers.pop(0))
+    monkeypatch.setattr(plugin, "_chat_muted", lambda session_id: muted and session_id == "origin-chat")
+    plugin._post_llm_call(session_id="local-run", turn_id="t", task_id="cron:daily:7",
+                          assistant_response="News.")
+    # The turn's own grace timer is the first wait; the end comes before it.
+    waits.clear()
+    plugin._on_session_end(session_id="local-run", turn_id="t", task_id="cron:daily:7",
+                           completed=True, failed=False, interrupted=False)
+    return waits
+
+
+def test_a_continuable_push_waits_for_the_report_to_reach_its_chat(pushed, runs, monkeypatch):
+    # The turn ends before the scheduler writes the report into the origin
+    # chat: the push waits for the ledger, then opens the chat holding it.
+    waits = _continuable_run(monkeypatch, [None, None, True])
+    assert pushed == [], "no push while the delivery is unsettled"
+    for _ in range(2):
+        [(delay, work)] = waits
+        assert delay == 0.25
+        waits.clear()
+        work()
+    [event] = pushed
+    assert event["session_id"] == "origin-chat"
+    assert waits == []
+
+
+def test_a_continuable_push_stays_on_its_run_when_the_report_was_not_delivered(pushed, runs, monkeypatch):
+    _continuable_run(monkeypatch, [False])
+    [event] = pushed
+    assert event["session_id"] == "local-run", "a chat without the report isn't opened"
+
+
+def test_a_continuable_push_stays_on_its_run_when_the_ledger_never_settles(pushed, runs, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(plugin.time, "monotonic", lambda: clock[0])
+    waits = _continuable_run(monkeypatch, [None, None])
+    assert pushed == []
+    clock[0] += 31
+    [(_, work)] = waits
+    work()
+    [event] = pushed
+    assert event["session_id"] == "local-run"
+
+
+def test_a_continuable_push_follows_the_origin_chats_mute(pushed, runs, monkeypatch):
+    _continuable_run(monkeypatch, [True], muted=True)
+    assert pushed == [], "the origin chat is muted, so its report doesn't ring"
+
+
 def test_each_scheduled_job_keeps_one_notification(pushed, runs):
     # Every run of a job is its own chat; its runs share the job's slot.
     for n, run in enumerate(("cron_daily_20261031_120000", "cron_daily_20261101_120000")):
@@ -1291,3 +1348,23 @@ def test_a_compressed_chats_pushes_name_its_first_session(monkeypatch):
     monkeypatch.setattr(package, "_compaction_ancestors",
                         lambda session_id: (_ for _ in ()).throw(RuntimeError("locked")), raising=False)
     assert "chat" not in events.push_event("response.ready", identifier="r:4", session_id="s2")
+
+
+def test_the_delivery_ledger_answers_by_the_runs_execution(monkeypatch):
+    executions = types.ModuleType("cron.executions")
+    executions.FIRER_FINISHED_STATES = frozenset({"completed", "failed", "cancelled"})
+    records = {"e7": {"status": "running"}}
+    executions.get_execution = lambda execution: records.get(execution)
+    monkeypatch.setitem(sys.modules, "cron.executions", executions)
+    cron_runs = plugin.cron_runs
+    assert cron_runs.execution_id("cron:daily:e7") == "e7"
+    assert cron_runs.execution_id("cron_daily_20261214_120000") is None
+    assert cron_runs.delivery_confirmed("cron:daily:e7") is None, "still running: wait"
+    records["e7"] = {"status": "completed", "delivery_outcome": "delivered"}
+    assert cron_runs.delivery_confirmed("cron:daily:e7") is True
+    records["e7"] = {"status": "completed", "delivery_outcome": "failed"}
+    assert cron_runs.delivery_confirmed("cron:daily:e7") is False
+    assert cron_runs.delivery_confirmed("not-a-cron-task") is False
+    monkeypatch.delitem(sys.modules, "cron.executions")
+    monkeypatch.setitem(sys.modules, "cron.executions", None)
+    assert cron_runs.delivery_confirmed("cron:daily:e7") is False, "a Hermes without the ledger doesn't wait"

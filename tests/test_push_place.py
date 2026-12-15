@@ -68,6 +68,16 @@ def test_a_noncontinuable_or_nonorigin_cron_stays_on_its_run(jobs):
     assert push_place.origin_session("local-run", task_id="cron:local:7") == ""
 
 
+def test_a_cron_origin_on_a_platform_or_without_a_chat_stays_on_its_run(jobs):
+    jobs["tg"] = {"deliver": "origin", "attach_to_session": True,
+                  "origin": {"platform": "telegram", "chat_id": "42"}}
+    jobs["none"] = {"deliver": "origin", "attach_to_session": True, "origin": {"platform": "local"}}
+    jobs["flag"] = {"deliver": "origin", "attach_to_session": True,
+                    "origin": {"platform": "local", "chat_id": True}}
+    for job in ("tg", "none", "flag"):
+        assert push_place.origin_session("local-run", task_id=f"cron:{job}:7") == ""
+
+
 def test_a_runs_push_is_named_by_its_job(jobs, no_project):
     jobs["daily"] = {"id": "daily", "name": "  Daily   digest "}
     assert push_place.place("cron_daily_20261129_080000") == "Daily digest"
