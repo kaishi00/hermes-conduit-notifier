@@ -1063,9 +1063,16 @@ def _finish_ready(session_id: str, ready: dict[str, Any] | None, send: bool, tas
     if ready is not None and send and push_place.origin_session(session_id, task_id=task_id):
         if unnamed:
             # A turn Hermes names no id for ends after this hook: its end settles
-            # the waiting push, as a named turn's end settles its held reply.
+            # the waiting push, as a named turn's end settles its held reply. A
+            # report again after its end is the same turn's.
             with _continuable_lock:
-                _continuable_ends[session_id] = "waiting"
+                settled = _continuable_settled.get(session_id)
+                if settled is not None and time.monotonic() - settled < CONTINUABLE_AGAIN_S:
+                    return  # the run's push already went: this is the same report again
+                # A turn already answered or dropped keeps its mark for the wait
+                # that takes over.
+                if _continuable_ends.get(session_id) not in ("answered", "dropped"):
+                    _continuable_ends[session_id] = "waiting"
         _defer_continuable_cron_ready(session_id, ready, task_id)
         return
     with _in_session_home(session_id):
@@ -1080,24 +1087,38 @@ def _finish_ready(session_id: str, ready: dict[str, Any] | None, send: bool, tas
 # A continuable cron push's waits for its delivery (notifier #1576), so an
 # unload stops them; a wait from an earlier load finds the count moved on.
 _continuable_waits: set[Any] = set()
-# Unnamed turns whose push is waiting ("waiting"), or whose turn then failed or
-# stopped ("dropped"): an answered end leaves the job's call to the push, and a
-# dropped one's push never goes, as a named turn's dropped reply doesn't.
+# Unnamed turns whose push is waiting ("waiting"), whose turn then answered
+# ("answered") or failed or stopped ("dropped"): an answered end leaves the
+# job's call to the push, and so does a chat's close after it; a dropped one's
+# push never goes, as a named turn's dropped reply doesn't.
 _continuable_ends: dict[str, str] = {}
+# Each run's one waiting push: a report Hermes makes again for the same turn
+# starts its own wait, which takes over from the earlier one, so one push goes.
+_continuable_turns: dict[str, object] = {}
+# When each run's push went, so the same unnamed report a moment later (Hermes
+# names no turn to tell them apart) doesn't push or call again.
+_continuable_settled: dict[str, float] = {}
+CONTINUABLE_AGAIN_S = 60.0
 _continuable_load = [0]
 _continuable_lock = threading.Lock()
 
 
 def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_id: Any,
-                                  deadline: float | None = None, load: int | None = None) -> None:
+                                  deadline: float | None = None, load: int | None = None,
+                                  turn: object | None = None) -> None:
     """Wait until cron delivery is admitted before retargeting its push.
 
     The turn-end hook runs before ``deliver=origin`` writes the report. Sending the
     push immediately can open a chat that does not contain the report.
     """
     load = _continuable_load[0] if load is None else load
-    if load != _continuable_load[0]:
-        return
+    with _continuable_lock:
+        if load != _continuable_load[0]:
+            return
+        if turn is None:
+            turn = _continuable_turns[session_id] = object()
+        elif _continuable_turns.get(session_id) is not turn:
+            return  # a later report of this run waits in its place
     deadline = deadline if deadline is not None else time.monotonic() + 30.0
     state = cron_runs.delivery_confirmed(task_id)
     if state is None and time.monotonic() < deadline:
@@ -1112,7 +1133,7 @@ def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_i
                 ran[0] = True
                 for timer in held:
                     _continuable_waits.discard(timer)
-            _defer_continuable_cron_ready(session_id, ready, task_id, deadline, load)
+            _defer_continuable_cron_ready(session_id, ready, task_id, deadline, load, turn)
         timer = _later(0.25, again)
         if timer is not None:
             with _continuable_lock:
@@ -1143,7 +1164,14 @@ def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_i
             # Nobody started this turn, so the chat counts as watched while it's on screen.
             destination_allowed = not (_origin_on_screen(origin) or _chat_muted(origin))
     with _continuable_lock:
+        if _continuable_turns.get(session_id) is not turn:
+            return
+        del _continuable_turns[session_id]
         dropped = _continuable_ends.pop(session_id, None) == "dropped"
+        now = time.monotonic()
+        for done in [sid for sid, at in _continuable_settled.items() if now - at >= CONTINUABLE_AGAIN_S]:
+            del _continuable_settled[done]
+        _continuable_settled[session_id] = now
     if dropped:
         return
     with _in_session_home(session_id):
@@ -1153,18 +1181,22 @@ def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_i
             enqueue(routed)
 
 
-def _continuable_end(session_id: str, answered: bool) -> bool:
+def _continuable_end(session_id: str, answered: bool, *, turn_id: Any = None, interrupted: bool = False) -> bool:
     """An unnamed turn's end while its push waits for the report: answered, the
     push answers the job's call watch, not this end (True); failed or stopped, the
-    push is dropped and the end goes on as usual."""
+    push is dropped and the end goes on as usual (False). Hermes' close of the
+    chat after the answered end (stopped, naming no turn) is the answered
+    turn's too: True, and the push still goes. A later turn's failure (one
+    that names its turn, or failed) is its own and goes on as usual."""
     with _continuable_lock:
-        if _continuable_ends.get(session_id) != "waiting":
+        state = _continuable_ends.get(session_id)
+        if state == "answered":
+            unnamed = not isinstance(turn_id, str) or not turn_id  # Hermes passes "" for none too
+            return answered or (unnamed and interrupted)
+        if state != "waiting":
             return False
-        if answered:
-            del _continuable_ends[session_id]
-            return True
-        _continuable_ends[session_id] = "dropped"
-    return False
+        _continuable_ends[session_id] = "answered" if answered else "dropped"
+    return answered
 
 
 def _unload() -> None:
@@ -1186,6 +1218,8 @@ def _unload() -> None:
         waits = list(_continuable_waits)
         _continuable_waits.clear()
         _continuable_ends.clear()
+        _continuable_turns.clear()
+        _continuable_settled.clear()
         _continuable_load[0] += 1
     for timer in waits:
         _cancel(timer)
@@ -1488,8 +1522,11 @@ def _on_session_end(**kwargs: Any) -> None:
         except Exception:  # noqa: BLE001 — a hook must never break the turn
             logger.debug("conduit_push: voice job archive check failed", exc_info=True)
         return
+    # An end after the run's answered one (its chat's close) changes nothing: its
+    # waiting push still goes and holds the job's call.
+    if _continuable_end(session_id, False, turn_id=kwargs.get("turn_id"), interrupted=bool(kwargs.get("interrupted"))):
+        return
     _settle_ready(session_id, kwargs.get("turn_id"), "dropped")
-    _continuable_end(session_id, False)
     # Its reply, if it wrote one, never goes out: the replies feed skips it.
     _note_unanswered_turn(session_id, kwargs.get("turn_id"))
     # Taken before any return: a background task this turn started follows

@@ -3127,8 +3127,9 @@ def test_an_unload_leaves_its_own_bots_lines_to_its_next_copy(on, hermes, monkey
     assert taken == []  # its next copy's _replay queues them
 
 
-def test_handed_lines_are_queued_from_their_rows(on, hermes, monkeypatch):
+def test_handed_lines_are_queued_from_their_rows(on, hermes, monkeypatch, request):
     monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    request.addfinalizer(work.stop)  # the batch's timer, even when an assert fails
     asked = on.outbox_add("A1", "line_ask", BOT_CHAT, "- A1: Hermes asks you")
     told = on.outbox_add("", "line", BOT_CHAT, "- W1 finished.")
     settled = on.outbox_add("", "line", BOT_CHAT, "- W2 finished.")
@@ -3139,19 +3140,50 @@ def test_handed_lines_are_queued_from_their_rows(on, hermes, monkeypatch):
     assert work._wake_items[key] == [asked, told]
     assert work._wakes[key][0] == ["- A1: Hermes asks you", "- W1 finished."]
     assert work._wake_asks[key] == {"- A1: Hermes asks you"}
-    work.stop()
 
 
-def test_a_handed_line_this_copy_already_replayed_is_not_queued_twice(on, hermes, monkeypatch):
+def test_a_handed_line_this_copy_already_replayed_is_not_queued_twice(on, hermes, monkeypatch, request):
     """The asking bot reloaded first and its new copy replayed the row; the
     answering bot's unload then hands the same row on."""
     monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    request.addfinalizer(work.stop)
     told = on.outbox_add("A1", "line", BOT_CHAT, "- A1: Second answered your ask")
     work._queue_line_row(on.home, on.outbox_pending()[0])
     assert work.take_lines(on.home, [told]) == 0
     key = (str(on.home), BOT_CHAT)
     assert work._wake_items[key] == [told] and work._wakes[key][0] == ["- A1: Second answered your ask"]
-    work.stop()
+
+
+def test_a_line_handed_before_the_replay_is_queued_once(on, hermes, monkeypatch, request):
+    """The answering bot's unload hands the row on before the asking bot's new
+    copy has replayed its outbox; the replay then finds it queued."""
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    request.addfinalizer(work.stop)
+    told = on.outbox_add("A1", "line", BOT_CHAT, "- A1: Second answered your ask")
+    assert work.take_lines(on.home, [told]) == 1
+    work._queue_line_row(on.home, on.outbox_pending()[0])
+    key = (str(on.home), BOT_CHAT)
+    assert work._wake_items[key] == [told] and work._wakes[key][0] == ["- A1: Second answered your ask"]
+
+
+def test_a_line_being_sent_is_not_handed_back(on, hermes, monkeypatch):
+    """The asking bot's copy is sending the row when the answering bot unloads:
+    the hand-off skips it, and once the update settles it's done."""
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    told = on.outbox_add("A1", "line", BOT_CHAT, "- A1: Second answered your ask")
+    work._queue_line_row(on.home, on.outbox_pending()[0])
+    handed = []
+
+    def wake(broker, session_id, text):
+        handed.append(work.take_lines(on.home, [told]))
+        return "queued"
+    monkeypatch.setattr(work.work_broker.Broker, "wake", wake)
+    monkeypatch.setattr(work, "_coordinator_busy", lambda home, coordinator: False)
+    monkeypatch.setattr(work.work_watch, "reading", lambda home: False)
+    work._send_wake(on.home, BOT_CHAT)
+    assert handed == [0], "the line was in the update on its way"
+    assert work._wakes == {} and work._wake_sending == set()
+    assert all(row["id"] != told for row in on.outbox_pending())
 
 
 def test_a_reopen_on_another_profile_is_ended(on, hermes, monkeypatch):
