@@ -88,8 +88,9 @@ def handle(args: Any, *, session_id: Any = None, is_child: Callable[[Any], bool]
     try:
         args = args if isinstance(args, dict) else {}
         session = session_id.strip() if isinstance(session_id, str) else ""
-        # A subagent's words go to its parent, not to the user's screen.
-        if session and is_child(session):
+        # A subagent's words go to its parent, not to the user's screen. Asked with no session too: a fork's
+        # execute_code call carries none, and is_child knows a fork by its context.
+        if is_child(session):
             return _answer(ok=False, error="subagent",
                            note="Only the main conversation speaks through the pet. Report back instead.")
         line = pet_say.say(home if home is not None else get_hermes_home(), args.get("text"),

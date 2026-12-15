@@ -57,7 +57,8 @@ def test_seconds_are_kept_within_bounds(tmp_path):
 
 @pytest.mark.parametrize("text, tone, seconds", [("", None, None), ("   ", None, None), (None, None, None),
                                                  ("x" * (said.TEXT_MAX + 1), None, None), ("hi", "loud", None),
-                                                 ("hi", None, True), ("hi", None, "5"), ("hi", None, float("nan"))])
+                                                 ("hi", None, True), ("hi", None, "5"), ("hi", None, float("nan")),
+                                                 ("hi", None, 10 ** 400)])
 def test_a_bad_line_is_refused(tmp_path, text, tone, seconds):
     with pytest.raises(said.PetSayError):
         said.say(tmp_path, text, tone=tone, seconds=seconds)
@@ -74,6 +75,9 @@ def test_an_unreadable_or_odd_file_is_no_line(tmp_path):
     path.write_text(json.dumps({"id": "a", "text": "hi", "at": 1000, "until": 1010}), encoding="utf-8")
     # A line from the future is from another clock.
     assert said.read(tmp_path, now=10.0) is None
+    # A number too big for a float is no time at all, not a crash.
+    path.write_text('{"id": "a", "text": "hi", "at": 0, "until": 1' + "0" * 400 + '}', encoding="utf-8")
+    assert said.read(tmp_path, now=5.0) is None
 
 
 def test_the_tool_says_it_and_a_subagent_cannot(tmp_path):
@@ -83,8 +87,14 @@ def test_the_tool_says_it_and_a_subagent_cannot(tmp_path):
     child = json.loads(tool.handle({"text": "Me too"}, session_id="child", is_child=lambda s: s == "child", home=tmp_path))
     assert child["error"] == "subagent"
     assert said.read(tmp_path, now=52.0)["text"] == "On it"
+    # A fork's execute_code call carries no session; is_child still knows it by its context.
+    fork = json.loads(tool.handle({"text": "Me three"}, session_id=None, is_child=lambda s: True, home=tmp_path))
+    assert fork["error"] == "subagent"
+    assert said.read(tmp_path, now=52.0)["text"] == "On it"
     bad = json.loads(tool.handle({"text": ""}, session_id="s-1", home=tmp_path))
     assert bad["error"] == "invalid"
+    huge = json.loads(tool.handle({"text": "hi", "seconds": 10 ** 400}, session_id="s-1", home=tmp_path))
+    assert huge["error"] == "invalid"
 
 
 def test_the_tool_is_offered_only_with_a_conduit_and_a_pet(monkeypatch):
@@ -114,3 +124,15 @@ def test_the_route_reads_the_profile_s_line(monkeypatch, tmp_path):
     response = http.get(f"{BASE}/pet-said", params={"profile": "furina"})
     assert response.headers["Cache-Control"] == "no-store"
     assert response.json() == {"ok": True, "said": line}
+
+
+def test_a_missing_pet_say_asks_for_an_update(monkeypatch, tmp_path):
+    monkeypatch.setattr(api.core, "_plugin_root", lambda: str(tmp_path))
+    monkeypatch.setattr(api.core, "_profile_scope", lambda profile: contextlib.nullcontext())
+    monkeypatch.setattr(api.pets, "_module", None)
+    api.pets._pet_said_limiter._mints.clear()
+    app = FastAPI()
+    app.include_router(api.router, prefix=BASE)
+    response = TestClient(app).get(f"{BASE}/pet-said")
+    assert response.status_code == 501
+    assert "update the plugin" in response.json()["detail"]
