@@ -3099,6 +3099,49 @@ def test_unload_drops_batched_wakes(on, hermes, monkeypatch):
     assert not work._wakes
 
 
+def test_an_unload_hands_another_bots_lines_to_that_bots_copy(on, hermes, monkeypatch, tmp_path):
+    """Hermes 1.0 reloads one bot's plugins at a time (a plugin installed or
+    enabled, reload-plugins): an answer this copy batched for another bot's
+    Bot Chat goes to that bot's loaded copy, since no load of that bot
+    replays it (notifier#1587)."""
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    monkeypatch.setattr(work, "_pinned_home", tmp_path / "second")
+    taken = []
+    theirs = types.SimpleNamespace(take_lines=lambda home, items: taken.append((home, list(items))))
+    monkeypatch.setitem(work._copies(), str(on.home), theirs)
+    work._queue_wake(on.home, BOT_CHAT, "- A1: Second answered your ask")
+    item, = work._wake_items[(str(on.home), BOT_CHAT)]
+    work.stop()
+    assert not work._wakes
+    assert taken == [(on.home, [item])]
+
+
+def test_an_unload_leaves_its_own_bots_lines_to_its_next_copy(on, hermes, monkeypatch):
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    monkeypatch.setattr(work, "_pinned_home", on.home)
+    taken = []
+    theirs = types.SimpleNamespace(take_lines=lambda home, items: taken.append(items))
+    monkeypatch.setitem(work._copies(), str(on.home), theirs)
+    work._queue_wake(on.home, BOT_CHAT, "- W1 finished.")
+    work.stop()
+    assert taken == []  # its next copy's _replay queues them
+
+
+def test_handed_lines_are_queued_from_their_rows(on, hermes, monkeypatch):
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    asked = on.outbox_add("A1", "line_ask", BOT_CHAT, "- A1: Hermes asks you")
+    told = on.outbox_add("", "line", BOT_CHAT, "- W1 finished.")
+    settled = on.outbox_add("", "line", BOT_CHAT, "- W2 finished.")
+    on.outbox_done(settled, "queued")
+    room = on.outbox_add("", "line_room", "room-1", "a room's line")
+    assert work.take_lines(on.home, [asked, told, settled, room, "out-gone"]) == 2
+    key = (str(on.home), BOT_CHAT)
+    assert work._wake_items[key] == [asked, told]
+    assert work._wakes[key][0] == ["- A1: Hermes asks you", "- W1 finished."]
+    assert work._wake_asks[key] == {"- A1: Hermes asks you"}
+    work.stop()
+
+
 def test_a_reopen_on_another_profile_is_ended(on, hermes, monkeypatch):
     start()
     on.update("W1", status="done")
