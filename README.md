@@ -4878,11 +4878,11 @@ disk.
 | Method | Path | Body | Answer |
 | --- | --- | --- | --- |
 | POST | `/api/plugins/conduit_push/studio/moves` | `{film, title, folder, files: [{path, size, sha256}]}` | `{ok, move, need, need_bytes, reused_bytes, free_bytes, fits}`; 409 with why where the engine can't run, where Studio here holds that film already (bring it to the computer first), or while another move is getting ready (try again in a minute) |
-| POST | `/api/plugins/conduit_push/studio/moves/{move}/file?path=` | the file | `{ok}`; 400 unless its size and SHA-256 are the ones listed; 409 once the move was handed to the engine |
+| POST | `/api/plugins/conduit_push/studio/moves/{move}/file?path=` | the file | `{ok}`; 400 unless its size and SHA-256 are the ones listed; 409 once the move was handed to the engine or stopped; 404 once a stop removed it |
 | POST | `/api/plugins/conduit_push/studio/moves/{move}/done` | `{from}` (where the folder was) | `{ok}`; 409 while a file is missing |
 | GET | `/api/plugins/conduit_push/studio/moves/{move}` | | `{ok, state: sending, ready, adopted (film) or failed (why)}` |
 | DELETE | `/api/plugins/conduit_push/studio/moves/{move}` | | `{ok}` before the engine took it; 409 once it took the film or is taking it (wait for its answer instead) |
-| GET | `/api/plugins/conduit_push/studio/moves/out/{film}` | | `{ok, folder, from, files: [{path, size, mtime}], bytes}` of a film the engine holds (`mtime` in ms) |
+| GET | `/api/plugins/conduit_push/studio/moves/out/{film}` | | `{ok, folder, from, files: [{path, size, mtime}], bytes}` of a film the engine holds (`mtime` in ms), without Studio's small copies, exports or the host's own session files |
 | GET | `/api/plugins/conduit_push/studio/moves/out/{film}/file?path=` | | that file |
 | POST | `/api/plugins/conduit_push/studio/moves/out/{film}/release` | | `{ok}`: the engine lets the film go |
 

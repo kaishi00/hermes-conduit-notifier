@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import sys
+import shutil
 import threading
 import time
 import types
@@ -131,6 +132,26 @@ def test_a_stop_and_the_engine_taking_the_move_never_both_win(client):
         move_mod.shutil.rmtree = real
     assert "stopped.json" in seen[0] and "ready.json" not in seen[0]
     assert not folder.exists()
+    # stopped, but its folder couldn't all go: it reads as gone, never "sending", and a file sent again says why
+    move, folder = handed()
+    move_mod.shutil.rmtree = lambda p, **kw: None
+    try:
+        assert client.delete(f"{BASE}/studio/moves/{move}").json() == {"ok": True}
+    finally:
+        move_mod.shutil.rmtree = real
+    assert client.get(f"{BASE}/studio/moves/{move}").status_code == 404
+    again = client.post(f"{BASE}/studio/moves/{move}/file", params={"path": ".conduit-studio/state.json"}, content=STATE)
+    assert again.status_code == 409 and "stopped" in again.json()["detail"]
+    # and one stopped while its files still came (no ready.json yet) reads the same way
+    started = client.post(f"{BASE}/studio/moves", json=manifest()).json()
+    move_mod.shutil.rmtree = lambda p, **kw: None
+    try:
+        assert client.delete(f"{BASE}/studio/moves/{started['move']}").json() == {"ok": True}
+    finally:
+        move_mod.shutil.rmtree = real
+    assert client.get(f"{BASE}/studio/moves/{started['move']}").status_code == 404
+    late = client.post(f"{BASE}/studio/moves/{started['move']}/file", params={"path": started["need"][0]}, content=CLIP)
+    assert late.status_code == 409 and "stopped" in late.json()["detail"]
     # one the engine refused can be cleared
     move, folder = handed()
     os.replace(folder / "ready.json", folder / "taken.json")
@@ -247,10 +268,19 @@ def test_a_film_the_engine_holds_goes_back_to_a_computer(client):
     (folder / ".conduit-studio" / "state.json").write_bytes(STATE)
     (folder / ".conduit-studio" / "mirror.json").write_text("{}")
     (folder / ".conduit-studio" / "cuts" / "working.mp4").write_bytes(CLIP)
+    # Studio's small copies (one still being written) and exports, made again where the film goes, and the host's
+    # own sessions: none of them go; a folder of the film's own named proxies does
+    for made in ("proxies/a1.mp4", "proxies/a1.mp4.3633971.1797332544798.mp4", "export/film.mp4"):
+        (folder / ".conduit-studio" / made).parent.mkdir(parents=True, exist_ok=True)
+        (folder / ".conduit-studio" / made).write_bytes(CLIP)
+    (folder / ".conduit-studio" / "codex.json").write_text("{}")
+    (folder / "proxies").mkdir()
+    (folder / "proxies" / "shot.mov").write_bytes(CLIP)
     (client.root / "registry.json").write_text(json.dumps([{"id": FILM, "title": "Duel", "folder": str(folder), "opened": 1}]))
     listed = client.get(f"{BASE}/studio/moves/out/{FILM}").json()
     assert listed["folder"] == "Duel" and listed["from"] == str(folder.resolve())
-    assert sorted(f["path"] for f in listed["files"]) == [".conduit-studio/cuts/working.mp4", ".conduit-studio/state.json"]
+    assert sorted(f["path"] for f in listed["files"]) == [".conduit-studio/cuts/working.mp4", ".conduit-studio/state.json",
+                                                          "proxies/shot.mov"]
     # each with its time, so a same-size save while the film comes shows
     cut = next(f for f in listed["files"] if f["path"].endswith("working.mp4"))
     assert cut["mtime"] == (folder / ".conduit-studio" / "cuts" / "working.mp4").stat().st_mtime_ns // 1_000_000
@@ -316,3 +346,36 @@ def test_a_done_sent_again_changes_nothing_and_set_aside_films_go_after_a_week(c
         os.utime(f, (1, 1))
     move_mod.sweep_moves(now)
     assert not old.exists() and fresh.exists()
+
+
+def test_a_file_waits_for_a_done_handing_the_move_over_and_never_lands_after_it(client, tmp_path):
+    folder = tmp_path / "move"
+    (folder / "staging").mkdir(parents=True)
+    (folder / "manifest.json").write_text("{}")
+    part = folder / ".x.part"
+    part.write_bytes(CLIP)
+    errors = []
+
+    def keep():
+        try:
+            move_mod._keep_file(folder, part, "clip.mov")
+        except Exception as exc:  # the 409 the route answers
+            errors.append(exc)
+
+    with move_mod._handover:
+        thread = threading.Thread(target=keep)
+        thread.start()
+        thread.join(0.3)
+        assert thread.is_alive()
+        # the done hands the move over while the file waits: the engine takes staging
+        (folder / "taken.json").write_text("{}")
+        shutil.rmtree(folder / "staging")
+    thread.join(5)
+    assert errors and getattr(errors[0], "status_code", None) == 409
+    assert not (folder / "staging").exists()
+    # stopped and removed while a file still hashed: refused, and nothing is made again where the move was
+    gone = tmp_path / "gone"
+    with pytest.raises(Exception) as refused:
+        move_mod._keep_file(gone, tmp_path / ".y.part", "a/clip.mov")
+    assert getattr(refused.value, "status_code", None) == 404
+    assert not gone.exists()
