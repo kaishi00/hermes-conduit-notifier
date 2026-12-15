@@ -131,6 +131,16 @@ def test_a_stop_and_the_engine_taking_the_move_never_both_win(client):
         move_mod.shutil.rmtree = real
     assert "stopped.json" in seen[0] and "ready.json" not in seen[0]
     assert not folder.exists()
+    # stopped, but its folder couldn't all go: it reads as gone, never "sending", and a file sent again says why
+    move, folder = handed()
+    move_mod.shutil.rmtree = lambda p, **kw: None
+    try:
+        assert client.delete(f"{BASE}/studio/moves/{move}").json() == {"ok": True}
+    finally:
+        move_mod.shutil.rmtree = real
+    assert client.get(f"{BASE}/studio/moves/{move}").status_code == 404
+    again = client.post(f"{BASE}/studio/moves/{move}/file", params={"path": ".conduit-studio/state.json"}, content=STATE)
+    assert again.status_code == 409 and "stopped" in again.json()["detail"]
     # one the engine refused can be cleared
     move, folder = handed()
     os.replace(folder / "ready.json", folder / "taken.json")
