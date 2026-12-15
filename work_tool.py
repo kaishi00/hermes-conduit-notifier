@@ -4324,9 +4324,11 @@ _did: dict[tuple[str, str], list[list[Any]]] = {}
 # How long each quick turn's steps have run: key -> [the seconds of the ones
 # that ended, when the ones running now began, those: [call, its rows in
 # _did], when one of them last ended, since when they wait on the user's
-# approval (0: they don't), how many approvals they wait on]. Steps that run
-# together count once, and a wait for the user counts none, until the last
-# of the approvals asked meanwhile is answered (notifier issue 1605).
+# approval (0: they don't), the approvals they wait on: [which (its pattern
+# and command), when Hermes denies it unanswered (its approvals.timeout;
+# inf: never)]]. Steps that run together count once, and a wait for the user
+# counts none, until the last of the approvals asked meanwhile is answered
+# (notifier issue 1605) or times out (issue 1613).
 _ran: dict[tuple[str, str], list] = {}
 # The workstream a quick turn handed its rest to: key -> (ref, title, link).
 _handed: dict[tuple[str, str], tuple[str, str, str]] = {}
@@ -4357,7 +4359,8 @@ def _take_steps(session_id: Any, turn_id: Any, count: int, most: int = QUICK_STE
         if not taken or (not turn_id and now - first > seconds):
             first, taken = now, 0  # the clock starts at a step that runs
             _ran.pop(key, None)
-        ran = _ran.get(key) or [0.0, now, [], 0.0, 0.0, 0]
+        ran = _ran.get(key) or [0.0, now, [], 0.0, 0.0, []]
+        _wait_ended(ran, now)
         if taken and ran[0] + (now - ran[1] if ran[2] and not ran[4] else 0.0) > seconds:
             return 0
         if taken + count > most:
@@ -4403,52 +4406,86 @@ def step_ran(session_id: Any, turn_id: Any, tool_name: Any, tool_call_id: Any = 
         at = next((n for call in calls if call for n, running in enumerate(ran[2]) if running[0] == call), None)
         if at is None:
             return
+        _wait_ended(ran, now)
         _, rows = ran[2].pop(at)
         ran[3] = now
         if not ran[2]:
             if not ran[4]:
                 ran[0] += max(now - ran[1], 0.0)
-            ran[4], ran[5] = 0.0, 0
+            ran[4], ran[5] = 0.0, []
         if result is not None and rows:
             # A tool_call batch's answer holds all of its calls': kept with
             # its first, for them all.
             rows[0][1] = _result_kept(result)
 
 
-def steps_wait(session_id: Any) -> None:
+def steps_wait(session_id: Any, approval: str = "") -> None:
     """A Bot Chat's quick step waits on the user's approval (Hermes'
-    pre_approval_request): its turn's clock stops until they answer, so the
-    time they took never ends the turn's quick steps (notifier issue 1605:
-    two prompts used up a read-only lookup's time). The steps and the
-    approval's own timeout are unchanged."""
+    pre_approval_request; ``approval`` names it, by its pattern and command):
+    its turn's clock stops until they answer, so the time they took never
+    ends the turn's quick steps (notifier issue 1605: two prompts used up a
+    read-only lookup's time). The steps and the approval's own timeout are
+    unchanged: one nobody answers ends its wait when Hermes denies it
+    (_wait_ended)."""
     sid = str(session_id or "")
     if not sid:
         return
+    from . import calls
+
+    timeout = calls.approval_timeout()
     now = time.monotonic()
+    until = now + timeout if timeout > 0 else float("inf")
     with _steps_lock:
         for key, ran in _ran.items():
             if key[0] == sid and ran[2]:
+                _wait_ended(ran, now)
                 if not ran[4]:
                     ran[0] += max(now - ran[1], 0.0)
                     ran[4] = now
-                ran[5] += 1
+                ran[5].append([str(approval or ""), until])
 
 
-def steps_resume(session_id: Any) -> None:
-    """The user answered the approval (post_approval_response): once no
-    other approval of the turn's is waiting, the steps still running count
-    from now."""
+def steps_resume(session_id: Any, approval: str = "") -> None:
+    """The user answered the approval ``approval`` names (post_approval_response,
+    which a newer Hermes also sends when it times out): once no other approval
+    of the turn's is waiting, the steps still running count from now. An
+    answer that names none (an older Hermes) answers the oldest one asked."""
     sid = str(session_id or "")
     if not sid:
         return
     now = time.monotonic()
+    approval = str(approval or "")
     with _steps_lock:
         for key, ran in _ran.items():
-            if key[0] == sid and ran[4]:
-                ran[5] = max(ran[5] - 1, 0)
-                if not ran[5]:
-                    ran[1] = now
-                    ran[4] = 0.0
+            _wait_ended(ran, now)
+            if key[0] != sid or not ran[4]:
+                continue
+            at = next((n for n, (which, _) in enumerate(ran[5]) if which == approval), None)
+            if at is None and not approval and ran[5]:
+                at = 0
+            if at is None:
+                continue
+            del ran[5][at]
+            if not ran[5]:
+                ran[1] = now
+                ran[4] = 0.0
+
+
+def _wait_ended(ran: list, now: float) -> None:
+    """An approval nobody answers is denied by Hermes after its timeout, and
+    an older Hermes (or one without post_approval_response) says nothing of
+    it: each such one stops being waited on then, and once none is left the
+    steps still running count from the last one's denial (notifier issue
+    1613). Called under _steps_lock."""
+    if not ran[4]:
+        return
+    over = [until for _, until in ran[5] if now >= until]
+    if not over:
+        return
+    ran[5][:] = [wait for wait in ran[5] if now < wait[1]]
+    if not ran[5]:
+        ran[1] = max(max(over), ran[4])
+        ran[4] = 0.0
 
 
 # Work tools that act: a turn that called one did something about its work,
@@ -4587,13 +4624,15 @@ def give_back_steps() -> None:
         # ran: this take's own entry and rows, whatever else was taken or
         # handed back since.
         ran = _ran.get(key)
+        if ran:
+            _wait_ended(ran, time.monotonic())
         if ran and any(other is running for other in ran[2]):
             ran[2][:] = [other for other in ran[2] if other is not running]
             if not ran[2]:
                 # The ones that ran beside it did run: their time, to the last one's end.
                 if not ran[4]:
                     ran[0] += max(ran[3] - ran[1], 0.0)
-                ran[4], ran[5] = 0.0, 0
+                ran[4], ran[5] = 0.0, []
         did = _did.get(key)
         if did:
             did[:] = [row for row in did if not any(row is own for own in running[1])]

@@ -2067,7 +2067,7 @@ def _approval_due(home, monkeypatch, clock):
 def test_an_approval_at_a_screen_waits_ten_minutes(home, fake, clock, monkeypatch, platform, transport):
     _settings(home, alerts=True)
     _from(monkeypatch, platform, transport)
-    monkeypatch.setattr(calls, "_approval_timeout", lambda: 3600.0)
+    monkeypatch.setattr(calls, "approval_timeout", lambda: 3600.0)
     assert _approval_due(home, monkeypatch, clock) == calls.SCREEN_ALERT_DELAY_S == 600
     assert [event["type"] for event in fake.enqueued] == ["approval.needed"], "its notification still goes"
 
@@ -2076,7 +2076,7 @@ def test_an_approval_in_a_chat_conduit_has_on_screen_waits_too(home, fake, clock
     _settings(home, alerts=True)
     _from(monkeypatch, None, CONDUIT)
     chat_on_screen.hold(home, "mac", ["st-1"], 60)
-    monkeypatch.setattr(calls, "_approval_timeout", lambda: 3600.0)
+    monkeypatch.setattr(calls, "approval_timeout", lambda: 3600.0)
     assert _approval_due(home, monkeypatch, clock) == 600
 
 
@@ -2111,7 +2111,7 @@ class FanoutTransport:
 def test_a_chat_open_on_several_clients_waits_by_its_clients(home, fake, clock, monkeypatch, transport, due):
     _settings(home, alerts=True)
     _from(monkeypatch, "tui", transport)
-    monkeypatch.setattr(calls, "_approval_timeout", lambda: 3600.0)
+    monkeypatch.setattr(calls, "approval_timeout", lambda: 3600.0)
     assert _approval_due(home, monkeypatch, clock) == due
 
 
@@ -2205,14 +2205,14 @@ def test_a_replayed_failure_hook_that_cannot_tell_the_screen_does_not_ring(home,
 def test_an_approval_at_a_screen_rings_before_hermes_denies_it(home, fake, clock, monkeypatch, timeout, due):
     _settings(home, alerts=True)
     _from(monkeypatch, None, DESKTOP)
-    monkeypatch.setattr(calls, "_approval_timeout", lambda: timeout)
+    monkeypatch.setattr(calls, "approval_timeout", lambda: timeout)
     assert _approval_due(home, monkeypatch, clock) == due
 
 
 def test_hermes_approval_timeout_falls_back_to_its_default(monkeypatch):
     monkeypatch.setitem(sys.modules, "tools.approval_context", None)
     monkeypatch.setitem(sys.modules, "tools.approval", None)
-    assert calls._approval_timeout() == 300.0
+    assert calls.approval_timeout() == 300.0
 
 
 @pytest.mark.parametrize("timeout, due", [

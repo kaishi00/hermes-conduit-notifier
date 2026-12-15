@@ -8993,6 +8993,7 @@ def test_a_quick_steps_wait_for_the_users_approval_takes_none_of_its_time(on, ho
     monkeypatch.setattr(plugin, "_screen_block", lambda kwargs: None)
     on.set_policy("lookups")
     assert work.app_set_settings(home, {"quick_steps": 5})["quick_steps"] == 5  # 60 s of running time
+    monkeypatch.setattr(plugin.calls, "approval_timeout", lambda: 3600.0)  # Hermes waits an hour
     clock = [1000.0]
     monkeypatch.setattr(work.time, "monotonic", lambda: clock[0])
     plugin._pre_llm_call(session_id=BOT_CHAT, turn_id="t1", user_message="Read the two logs", platform="tui")
@@ -9017,6 +9018,115 @@ def test_a_quick_steps_wait_for_the_users_approval_takes_none_of_its_time(on, ho
     assert work._ran[(BOT_CHAT, "t1")][0] == 20.0 and work._ran[(BOT_CHAT, "t1")][4] == 0.0
 
 
+def test_an_approval_nobody_answers_stops_pausing_the_steps_when_hermes_denies_it(on, home, hermes, monkeypatch):
+    # Notifier issue 1613: Hermes denies an unanswered approval after its timeout and no
+    # post_approval_response follows, so the steps' clock stayed paused until the last one ended.
+    monkeypatch.setattr(plugin, "_room_tool_block", lambda kwargs: None)
+    monkeypatch.setattr(plugin, "_screen_block", lambda kwargs: None)
+    on.set_policy("lookups")
+    assert work.app_set_settings(home, {"quick_steps": 5})["quick_steps"] == 5  # 60 s of running time
+    monkeypatch.setattr(plugin.calls, "approval_timeout", lambda: 120.0)
+    clock = [1000.0]
+    monkeypatch.setattr(work.time, "monotonic", lambda: clock[0])
+    plugin._pre_llm_call(session_id=BOT_CHAT, turn_id="t1", user_message="Read the logs", platform="tui")
+    assert work.tool_block(BOT_CHAT, "terminal", {}, turn_id="t1", tool_call_id="r0") is None
+    clock[0] += 5.0
+    plugin._pre_approval_request(session_id=BOT_CHAT, session_key=BOT_CHAT, description="read /var/log",
+                                 command="cat /var/log/syslog", turn_id="t1")
+    clock[0] += 100.0  # still waiting: none of it counts
+    assert work.tool_block(BOT_CHAT, "terminal", {}, turn_id="t1", tool_call_id="r1") is None
+    clock[0] += 20.0 + 70.0  # denied at 120 s, then the steps run on for 70 s
+    held = work.tool_block(BOT_CHAT, "terminal", {}, turn_id="t1", tool_call_id="r2")  # 75 s > 60 s: handed on
+    assert held and held["action"] == "block" and "longer work" in held["message"]
+    # An answer that comes after the denial finds no wait, and ending the steps charges their running time.
+    plugin._post_approval_response(session_id=BOT_CHAT, session_key=BOT_CHAT, choice="once")
+    work.step_ran(BOT_CHAT, "t1", "terminal", "r0", "ok")
+    work.step_ran(BOT_CHAT, "t1", "terminal", "r1", "ok")
+    ran = work._ran[(BOT_CHAT, "t1")]
+    assert ran[0] == 75.0 and ran[4] == 0.0 and ran[5] == []
+
+
+def test_a_later_approval_keeps_the_steps_paused_to_its_own_timeout(on, home, hermes, monkeypatch):
+    # Two approvals asked a minute apart, neither answered: the wait lasts until the later one's denial.
+    monkeypatch.setattr(plugin, "_room_tool_block", lambda kwargs: None)
+    monkeypatch.setattr(plugin, "_screen_block", lambda kwargs: None)
+    on.set_policy("lookups")
+    monkeypatch.setattr(plugin.calls, "approval_timeout", lambda: 120.0)
+    clock = [1000.0]
+    monkeypatch.setattr(work.time, "monotonic", lambda: clock[0])
+    plugin._pre_llm_call(session_id=BOT_CHAT, turn_id="t1", user_message="Read the two logs", platform="tui")
+    for n in range(2):
+        assert work.tool_block(BOT_CHAT, "terminal", {}, turn_id="t1", tool_call_id=f"r{n}") is None
+    clock[0] += 2.0
+    plugin._pre_approval_request(session_id=BOT_CHAT, session_key=BOT_CHAT, description="read /var/log",
+                                 command="cat /var/log/syslog", turn_id="t1")
+    clock[0] += 60.0
+    plugin._pre_approval_request(session_id=BOT_CHAT, session_key=BOT_CHAT, description="read /var/log",
+                                 command="cat /var/log/auth.log", turn_id="t1")
+    clock[0] += 120.0 + 3.0  # the second is denied 120 s after it was asked; 3 s more of running
+    work.step_ran(BOT_CHAT, "t1", "terminal", "r0", "ok")
+    work.step_ran(BOT_CHAT, "t1", "terminal", "r1", "ok")
+    assert work._ran[(BOT_CHAT, "t1")][0] == 5.0
+
+
+def test_an_approval_that_never_times_out_keeps_the_steps_paused_until_answered(on, home, hermes, monkeypatch):
+    # #1618's review: approvals.timeout 0 or less means Hermes waits for the answer however long it takes.
+    monkeypatch.setattr(plugin, "_room_tool_block", lambda kwargs: None)
+    monkeypatch.setattr(plugin, "_screen_block", lambda kwargs: None)
+    on.set_policy("lookups")
+    monkeypatch.setattr(plugin.calls, "approval_timeout", lambda: 0.0)
+    clock = [1000.0]
+    monkeypatch.setattr(work.time, "monotonic", lambda: clock[0])
+    plugin._pre_llm_call(session_id=BOT_CHAT, turn_id="t1", user_message="Read the log", platform="tui")
+    assert work.tool_block(BOT_CHAT, "terminal", {}, turn_id="t1", tool_call_id="r0") is None
+    clock[0] += 5.0
+    plugin._pre_approval_request(session_id=BOT_CHAT, session_key=BOT_CHAT, description="read /var/log",
+                                 command="cat /var/log/syslog", turn_id="t1")
+    clock[0] += 1500.0  # past any timeout, inside a turn's keep
+    assert work.tool_block(BOT_CHAT, "terminal", {}, turn_id="t1", tool_call_id="r1") is None
+    assert work._ran[(BOT_CHAT, "t1")][4]
+    plugin._post_approval_response(session_id=BOT_CHAT, session_key=BOT_CHAT, command="cat /var/log/syslog",
+                                   choice="once")
+    clock[0] += 5.0
+    work.step_ran(BOT_CHAT, "t1", "terminal", "r0", "ok")
+    work.step_ran(BOT_CHAT, "t1", "terminal", "r1", "ok")
+    assert work._ran[(BOT_CHAT, "t1")][0] == 10.0
+
+
+def test_an_answered_approval_leaves_the_wait_to_the_one_still_asked(on, home, hermes, monkeypatch):
+    # #1618's review: the second of two approvals is answered and the first times out first. Hermes
+    # names each approval's pattern and command in both hooks, so the answer ends the second's wait
+    # and the first's denial ends the rest, not the answered one's later timeout.
+    monkeypatch.setattr(plugin, "_room_tool_block", lambda kwargs: None)
+    monkeypatch.setattr(plugin, "_screen_block", lambda kwargs: None)
+    on.set_policy("lookups")
+    monkeypatch.setattr(plugin.calls, "approval_timeout", lambda: 120.0)
+    clock = [1000.0]
+    monkeypatch.setattr(work.time, "monotonic", lambda: clock[0])
+    plugin._pre_llm_call(session_id=BOT_CHAT, turn_id="t1", user_message="Read the two logs", platform="tui")
+    for n in range(2):
+        assert work.tool_block(BOT_CHAT, "terminal", {}, turn_id="t1", tool_call_id=f"r{n}") is None
+    asked = {log: dict(session_id=BOT_CHAT, session_key=BOT_CHAT, description="read /var/log",
+                       command=f"cat /var/log/{log}", pattern_key="read", turn_id="t1")
+             for log in ("syslog", "auth.log")}
+    clock[0] += 2.0
+    plugin._pre_approval_request(**asked["syslog"])
+    clock[0] += 60.0
+    plugin._pre_approval_request(**asked["auth.log"])
+    clock[0] += 30.0
+    plugin._post_approval_response(**asked["auth.log"], choice="once")
+    assert work._ran[(BOT_CHAT, "t1")][4]  # syslog's still waits
+    clock[0] += 30.0 + 4.0  # syslog's is denied 120 s after it was asked; 4 s more of running
+    work.step_ran(BOT_CHAT, "t1", "terminal", "r0", "ok")
+    work.step_ran(BOT_CHAT, "t1", "terminal", "r1", "ok")
+    assert work._ran[(BOT_CHAT, "t1")][0] == 6.0
+    # A smart verdict's answer is none of the chat's: it ends no wait (its ask was never one).
+    assert work.tool_block(BOT_CHAT, "terminal", {}, turn_id="t1", tool_call_id="r2") is None
+    plugin._pre_approval_request(**asked["syslog"])
+    plugin._post_approval_response(**asked["syslog"], surface="smart", choice="smart_approve")
+    assert work._ran[(BOT_CHAT, "t1")][4]
+
+
 def test_steps_running_together_wait_until_the_last_approval_is_answered(on, home, hermes, monkeypatch):
     # Two steps run together and both ask: the first answer doesn't start the clock while the
     # second still waits on the user.
@@ -9025,6 +9135,7 @@ def test_steps_running_together_wait_until_the_last_approval_is_answered(on, hom
     on.set_policy("lookups")
     clock = [1000.0]
     monkeypatch.setattr(work.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(plugin.calls, "approval_timeout", lambda: 3600.0)
     plugin._pre_llm_call(session_id=BOT_CHAT, turn_id="t1", user_message="Read the two logs", platform="tui")
     for n in range(2):
         assert work.tool_block(BOT_CHAT, "terminal", {}, turn_id="t1", tool_call_id=f"r{n}") is None

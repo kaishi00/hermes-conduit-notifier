@@ -725,13 +725,13 @@ def _screen_delay(kind: str) -> int:
     """How long an alert at a screen waits: SCREEN_ALERT_DELAY_S, but rung
     while Hermes still waits for the answer. Never less than an alert
     anywhere else waits."""
-    timeout = _approval_timeout() if kind == "approval" else _clarify_timeout()
+    timeout = approval_timeout() if kind == "approval" else _clarify_timeout()
     if timeout <= 0 and kind != "approval":  # a question that never times out
         return SCREEN_ALERT_DELAY_S
     return int(max(ALERT_DELAY_S, min(SCREEN_ALERT_DELAY_S, timeout - ANSWER_MARGIN_S)))
 
 
-def _approval_timeout() -> float:
+def approval_timeout() -> float:
     """Hermes' own approval timeout (approvals.timeout), else its default."""
     try:
         try:
