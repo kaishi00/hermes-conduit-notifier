@@ -44,6 +44,20 @@ logger = logging.getLogger(__package__.rpartition(".")[0] or __name__)
 _THIS_LOAD = sys.modules.get(__package__)
 
 
+def _earlier_load_in_process() -> bool:
+    """At import: whether an earlier load of these files finished in this
+    process (Hermes loading them again in place), whatever version it was. A
+    re-exec starts with none."""
+    loads = sys.modules.get("conduit_push_dashboard_api_loads")
+    finished = getattr(loads, "finished", None)
+    entry = finished.get(__package__) if isinstance(finished, dict) else None
+    return isinstance(entry, tuple) and len(entry) == 2 and entry[1] is not None and entry[1] is not _THIS_LOAD
+
+
+# Read once, at import: plugin_api.py records this load only after it finishes.
+LOADED_BESIDE_AN_EARLIER_LOAD = _earlier_load_in_process()
+
+
 def superseded() -> bool:
     """Whether a newer load of these files took over in this process. A loop
     of this load ends then, and the new load's own takes its place. Only a
