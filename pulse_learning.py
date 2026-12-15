@@ -240,10 +240,47 @@ def add_card(pulse_store: store.PulseStore, *, kind: str, item: dict, level_name
         "chat_id": item["chat_id"], "chat_title": _clip(chat_title, 120), "message_id": item["message_id"],
         "created_at": now, "learned": factor_json(learned), "place": place, "band": band,
         "looked": looked_json(looked), "look": picks.dumps(pick), "subject": subject}
-    for card in pulse_store.open_cards_for_item(item["id"], subject):
+    cards = pulse_store.open_cards_for_item(item["id"], subject)
+    # One whose Do it is still being followed takes it first, as fold_item_cards keeps it.
+    acting = pulse_store.acted_at([int(card["id"]) for card in cards])
+    cards.sort(key=lambda card: int(card["id"]) not in acting)
+    for n, card in enumerate(cards):
         if pulse_store.retell_card(int(card["id"]), retold(card, row, pick), now, out=level_name in OUT_LEVELS):
+            # The item's other open cards fold into it: one card says it (issue 4446).
+            fold_cards(pulse_store, cards[n + 1:], now)
             return int(card["id"])
     return pulse_store.add_card(row)
+
+
+FOLDED = store.FOLDED
+
+
+def fold_cards(pulse_store: store.PulseStore, cards: Sequence[dict], now: float) -> int:
+    """Puts these cards away as folded into another card about the same
+    thing (store.FOLDED): no item closes, nothing is learned, and the feed
+    leaves them out. How many it folded."""
+    return sum(1 for card in cards if pulse_store.mark_done(int(card["id"]), None, closed_by="", now=now, by=FOLDED))
+
+
+def fold_item_cards(pulse_store: store.PulseStore, now: float) -> int:
+    """One open card per remembered thing (Pulse's open-card rule, issue
+    4446): a card tied to an item by its subject alone takes its id, and
+    items recorded twice are joined (store.merge_near_items), first;
+    then each item's open follow-ups and report items fold into one: the one
+    whose Do it is still being followed, else the newest. Catches what came
+    in before the rule held (a card from before 0.249.7 beside a follow-up)
+    and what slipped past it. How many cards it folded."""
+    pulse_store.tie_subject_cards()
+    pulse_store.merge_near_items(now)
+    groups = [cards for cards in pulse_store.open_cards_by_item().values() if len(cards) > 1]
+    if not groups:
+        return 0
+    acting = pulse_store.acted_at([int(card["id"]) for cards in groups for card in cards])
+    folded = 0
+    for cards in groups:
+        keep = next((card for card in cards if int(card["id"]) in acting), cards[0])
+        folded += fold_cards(pulse_store, [card for card in cards if card is not keep], now)
+    return folded
 
 
 # A follow-up told at these levels reached the user now; at "brief" it waits for the morning brief.
@@ -263,6 +300,10 @@ def retold(card: dict, row: dict[str, Any], pick: Optional[dict]) -> dict[str, A
         # One with no subject yet (from before picks, or a report line with
         # no pick) takes the item's, so a later pick about it is held for it.
         change["subject"] = row["subject"]
+    if card.get("item_id") is None:
+        # One tied to the item by its subject alone takes its id now, so Done
+        # on it closes the item (not only on the next tick's tie_subject_cards).
+        change["item_id"] = row["item_id"]
     # A pick's words are its news; the follow-up's own (a week-old ask's included) say it best.
     change["news"] = row["news"]
     if row["level"] in OUT_LEVELS:
@@ -422,9 +463,34 @@ def add_noticed_cards(pulse_store: store.PulseStore, *, turn: Any, lines: list[t
                        message_id=turn.reply_id, chat_title=_clip(chat_title, 120))
         pick = picks.loads(looks[n]) if n < len(looks) else None
         subject = subjects[n] if n < len(subjects) else ""
+        if item is not None and not subject:
+            # A line about a remembered item is about it, pick or not (issue
+            # 4446), so the open-card rule below holds it like any other.
+            subject = f"{picks.ITEM_SUBJECT}{item['id']}"
         link = links[n] if n < len(links) else None
         if pick is None and looks:
             counted.append("plain:no_pick")  # it came up with no pick behind it
+        if pick is None and item is not None:
+            row["subject"] = subject
+            action, target, _ = picks.resolve(pulse_store, {}, subject, now, closes)
+            if action == picks.DROP:
+                # Its card from the last day says it still.
+                counted.append("held_open_subject")
+                continue
+            if action == picks.UPDATE and target is not None and pulse_store.acted_at([target]):
+                # Its card whose Do it is being followed stays (fold_item_cards):
+                # the line's words go on it, plain, rather than on a card that folds.
+                if all(t != target for t, _ in updates):
+                    updates.append((target, {"news": row["news"], "why": row["why"], "subject": subject, "look": "",
+                                             "item_id": item["id"], "fallback": row, "link": link}))
+                    counted.append("update")
+                else:
+                    # The card already takes this report's first line about it.
+                    counted.append("held_open_subject")
+                continue
+            # An older open card about it folds into this one on the next tick
+            # (fold_item_cards): the line's words come up as new, not onto a
+            # card resting with Not now.
         if pick is not None:
             row.update(look=picks.dumps(pick), subject=subject, news=_clip(picks.news(pick), NOTICED_NEWS_LIMIT))
             action, target, why = picks.resolve(pulse_store, pick, subject, now, closes)
@@ -446,11 +512,27 @@ def add_noticed_cards(pulse_store: store.PulseStore, *, turn: Any, lines: list[t
                     earlier = next((n for n, (t, _) in enumerate(updates) if t == target), None)
                     if earlier is not None:
                         card = {**card, "look": updates[earlier][1]["look"],
-                                "subject": updates[earlier][1].get("subject") or card.get("subject") or ""}
+                                "subject": updates[earlier][1].get("subject") or card.get("subject") or "",
+                                "item_id": updates[earlier][1].get("item_id") or card.get("item_id")}
                     update = (target, {**picks.updated_card(card, pick, subject), "fallback": row, "link": link})
-                    if earlier is not None and "subject" in updates[earlier][1] and "subject" not in update[1]:
-                        update[1]["subject"] = updates[earlier][1]["subject"]
+                    about = str(update[1].get("subject") or card.get("subject") or "")
+                    about_id = (picks.ref_id(about[len(picks.ITEM_SUBJECT):])
+                                if about.startswith(picks.ITEM_SUBJECT) else None)
+                    if (item is not None and card.get("item_id") is None and about_id is not None
+                            and pulse_store.current_item(about_id) == item["id"]):
+                        # A card found by its item's subject alone takes the
+                        # item standing for it now (what replaced it, as the
+                        # line's ref is read), not the subject's on the next
+                        # tick (tie_subject_cards); one keyed by another
+                        # subject (a look ahead's fact) isn't tied to an item
+                        # it isn't about.
+                        update[1]["item_id"] = item["id"]
                     if earlier is not None:
+                        # A plain line's update ties the card to its item;
+                        # the pick that replaces it keeps that tie.
+                        for key in ("subject", "item_id"):
+                            if key in updates[earlier][1] and key not in update[1]:
+                                update[1][key] = updates[earlier][1][key]
                         updates[earlier] = update
                     else:
                         updates.append(update)
@@ -576,11 +658,11 @@ def dismiss(pulse_store: store.PulseStore, card_id: Any, dismissed: Any, *, now:
             rest_until: Optional[float] = None) -> bool:
     """Swipes a card away ("Not now"), or puts it back; whether it changed.
     Nothing is learned: the kind keeps its loudness and no rating counts.
-    With ``rest_until`` (pulse_followup.rest_time: later today, tomorrow or
-    next week) the card comes back as new at that time, its chat read first
-    (pulse_followup.return_rested, check_rested), and the remembered thing
-    behind it rests until then; without one it stays away, and the thing
-    rests a week (pulse_report.DISMISS_REST_S). A held card swiped away
+    With ``rest_until`` (pulse_followup.rest_time: half an hour, later
+    today, tomorrow or next week) the card comes back as new at that time,
+    its chat read first (pulse_followup.return_rested, check_rested), and the
+    remembered thing behind it rests until then; without one it stays away,
+    and the thing rests a week (pulse_report.DISMISS_REST_S). A held card swiped away
     stays out of the morning brief while it's away."""
     card = pulse_store.card(card_id) if isinstance(card_id, int) and not isinstance(card_id, bool) else None
     if card is None:

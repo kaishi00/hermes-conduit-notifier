@@ -19,4 +19,12 @@
      Follow-up: the desktop issue or PR, or the feature map entry whose
      Desktop app line records the gap. -->
 
+## Change note
+<!-- Never edit the plugin version (plugin.yaml, dashboard/manifest.json) or
+     add a CHANGELOG.md entry: CI fails it. A change people running the
+     plugin should hear about adds changes/<topic>.md (changes/README.md has
+     the format), and the version follows on its own after the merge. Say
+     which note this PR adds, or why it needs none (tests, CI, docs, relay
+     or mailbox only, a refactor with no behavior change). -->
+
 ## Testing

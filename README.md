@@ -239,7 +239,7 @@ An approval's notification can be answered without opening Conduit (plugin 0.216
 
 A reply's notification says up to 1,000 characters of it (touch and hold it to read them all), 500 when a sealed push or the relay's plain copy can't fit more, and offers Reply: type or dictate, Send, and Conduit opens that chat and sends your words there as if typed (a turn still running gets them as the next one). Not on a group room's reply, whose words would reach every agent in it. Every other notification says up to 500.
 
-The iOS app controls which categories are enabled, how much a notification shows, whether completion sounds play, and whether approval and input-needed notifications play a sound (on by default).
+The iOS app controls which categories are enabled, how much a notification shows, whether completion sounds play, whether approval and input-needed notifications play a sound (on by default), and which sound they play: iOS's own, or one of the six tones Conduit ships (Settings > Notifications > Notification sound; relay 0.32+ names it in each push, and a sealed push plays it on any relay).
 
 ## Privacy and security
 
@@ -583,7 +583,7 @@ integer stops the relay at boot.
 | Live Watch audio bridges across the relay (GPT-Live and Grok on the Watch) | 200 | `RELAY_MAX_WATCH_AUDIO_BRIDGES` |
 | Live Watch audio bridges per gateway | 2 | `RELAY_MAX_WATCH_AUDIO_BRIDGES_PER_GATEWAY` |
 | Watch tool calls per minute | 1,200 | `RELAY_WATCH_CALLS_PER_MINUTE` |
-| Hermes call requests per installation per day (each new request counts, even one that rings no device) | 60 | `RELAY_CALLS_PER_INSTALLATION_PER_DAY` |
+| Hermes call requests per installation per day (each new request counts, even one that rings no device; one iPhone's profiles share it, each also held to its own limit of at most 60) | 240 | `RELAY_CALLS_PER_INSTALLATION_PER_DAY` |
 | Live Activities held in memory, relay-wide / per phone (the oldest is forgotten past either) | 50,000 / 8 | `RELAY_MAX_LIVE_ACTIVITIES` / `RELAY_MAX_LIVE_ACTIVITIES_PER_INSTALLATION` |
 | Live Activity registrations per minute, relay-wide | 3,000 | `RELAY_LIVE_ACTIVITY_REGISTRATIONS_PER_MINUTE` |
 | Live Activity reports for a watched turn per minute, relay-wide | 30,000 | `RELAY_LIVE_ACTIVITY_UPDATES_PER_MINUTE` |
@@ -1006,10 +1006,10 @@ API key. First sign in on the Hermes host with `hermes auth` and choose OpenAI C
 | Method | Path | Returns |
 |--------|------|---------|
 | GET | `/api/plugins/conduit_push/gpt-live/status` | `{ok, auth, available, reason, model, voice, source, api}` |
-| POST | `/api/plugins/conduit_push/gpt-live/session` | `{ok, auth, session: {id}, transport: {type, sdp}, source, voice, briefing_applied, briefing_clipped, greeting_applied}` (plus `model` on the API path, and `events: "ga"` for a call on Codex's GA endpoint) |
+| POST | `/api/plugins/conduit_push/gpt-live/session` | `{ok, auth, session: {id}, transport: {type, sdp}, source, voice, briefing_applied, briefing_clipped, greeting_applied}` (plus `briefing_rest` when the session took only part of the briefing, `model` on the API path, and `events: "ga"` for a call on Codex's GA endpoint) |
 
 The session route takes `{"sdp": "<WebRTC offer>", "history": [...], "voice": "cove", "briefing": "..."}` (history
-optional, last 40 items kept; voice optional and, when given, used instead of `subscription_voice`; briefing optional, up to 65,536 characters (32,768 before 0.52.1), so the model has Conduit's rules before it speaks: on the API path it's added to the session instructions; on the subscription (0.164.5+) it's the first seeded item, a developer message, because gpt-live-1-codex doesn't read the instructions, and Codex allows the seeded items (briefing and history together) 8,192 estimated tokens, so the history keeps its newest turns within about 2,000 of them and what Hermes remembers is cut first, then the persona, never the rules (`briefing_clipped` says so); `briefing_applied` is false when the briefing isn't in the session, and Conduit then sends it as context after the start; greeting optional: absent, the model is told to stay silent until the user speaks; `""` or text (up to 200 characters), Conduit opens the call with its own greeting turn; call_opening optional (0.17.1+): `true` for a call Hermes placed, which Conduit opens with its own turn saying why it rang. `greeting_applied` is always false since 0.130.4: the model no longer speaks first from its instructions (it stays silent until the session idles out), so Conduit's speakable turn is every call's opening) and returns the SDP answer plus the `voice` it used. The plugin posts the
+optional, last 40 items kept; voice optional and, when given, used instead of `subscription_voice`; briefing optional, up to 65,536 characters (32,768 before 0.52.1), so the model has Conduit's rules before it speaks: on the API path it's added to the session instructions; on the subscription (0.164.5+) it's the first seeded item, a developer message, because gpt-live-1-codex doesn't read the instructions, and Codex allows the seeded items (briefing and history together) 8,192 estimated tokens, so the history keeps its newest turns within about 2,000 of them and what Hermes remembers is cut first, then the persona (`briefing_clipped` says so), then the history goes; when Conduit's rules and the call's own blocks still don't fit, the session takes as much of them as fits, from the start, with the language rule, and `briefing_rest` holds the rest, for Conduit to send after the start; `briefing_applied` is false when the briefing isn't in the session, and Conduit then sends it whole as context after the start; greeting optional: absent, the model is told to stay silent until the user speaks; `""` or text (up to 200 characters), Conduit opens the call with its own greeting turn; call_opening optional (0.17.1+): `true` for a call Hermes placed, which Conduit opens with its own turn saying why it rang. `greeting_applied` is always false since 0.130.4: the model no longer speaks first from its instructions (it stays silent until the session idles out), so Conduit's speakable turn is every call's opening) and returns the SDP answer plus the `voice` it used. The plugin posts the
 offer to the Codex voice service with the host's Codex OAuth token and ChatGPT
 account id; neither is ever returned to Conduit or logged (a failure in Hermes' own exchange logs only its exception type).
 ChatGPT is moving accounts to Codex's GA Live endpoint
@@ -2180,7 +2180,9 @@ and every bot's own setting too:
   Chat, a workstream, any other chat; a delegated child counts as the chat
   that delegated it). The first to use it keeps it until its turn ends, or
   until it hasn't touched it for 10 minutes; any other chat's `computer_use`
-  is refused, naming who has the screen. The browser tools aren't held. A
+  is refused, naming who has the screen. The browser tools aren't held, nor
+  is a `computer_use` sent to the user's own computer with `device="user"`
+  (Run on this computer in Conduit for desktop). A
   workstream refused the screen gets a message in its chat once it's free,
   the one that waited longest first (up to 20 waiting per bot; past that it
   isn't promised one). One that can't be told yet is tried again after a
@@ -2792,6 +2794,17 @@ card on the user's iPhone (0.251.0+, see Lock Screen progress).
   Hermes laid out differently hears nothing of it): the plugin adds `look` to Hermes' tool and hands the picture to
   Hermes' vision, the picture itself for a model that sees images, Hermes'
   vision model's words (`auxiliary.vision`) for one that doesn't.
+- The plugin also adds `upload` to `drive_preview`: the bot puts files it has
+  on this host into a page's file field, or into the picker a button there
+  opens, with no picker for anyone to answer. It names the field, its label
+  or the button (`ref` or `selector`, a hidden `input[type=file]` too) and
+  each file's path on this host in `text`, one per line; Conduit for desktop
+  copies them down through `/api/fs/download` in the chat's scope (a relative
+  path is the chat's folder's, and Hermes refuses its sensitive files), up
+  to 10 files of up to 200 MB, and keeps the copies until it quits, since a
+  page reads a file when it sends it. A Conduit for desktop from before
+  uploads says it doesn't know the action, and the plugin adds that updating
+  it is the fix.
 - Conduit for desktop answers those tools only for the chat a window of its
   shows. For any other chat Hermes hears that no window answered and tells
   the bot to open the page again or update its own desktop app; the plugin
@@ -2941,6 +2954,25 @@ plugin adds it to that list on the dashboard, after Hermes' own slots, so
 Conduit's Models & providers > Helper models and Hermes' Models page show and
 set it; Conduit sets `enabled` and the intervals through `/api/config`. A Hermes that lists it
 already keeps its own list.
+
+## What a review changed
+
+Hermes' "💾 Self-improvement review" line says only "Memory updated" unless the
+profile shows verbose updates, and names no file. While Hermes sums up a review
+(an automatic one or `/refine`), the plugin reads the same tool calls and keeps
+what the review added, changed or removed in memory, the user profile and
+skills, with the file each change landed in (MEMORY.md or USER.md in the
+profile's memory folder, or the skill's file), in the profile's
+`conduit-review-changes.json` for a month. Hermes' own line is left as it was;
+a review whose line doesn't show (Never show, or nothing changed) keeps nothing.
+
+- `GET /api/plugins/conduit_push/review-changes?session_id=…` (one or more of
+  the chat's ids, `profile` optional): `reviews`, newest first, each with `at`
+  (seconds), `summary` (Hermes' words after the line's prefix) and `changes`
+  (`area` memory, user or skill; `action` added, changed or removed; `name` and
+  `file` for a skill; `text` and `before`; `path`, and `folder` for a skill).
+- Conduit lists them in the review's card when it's opened, and opens each file
+  in its Folder editor, rooted at the memory folder or the skill's.
 
 ## Clearing a Hermes speech setting (plugin 0.195.8+)
 
@@ -3525,7 +3557,7 @@ and the dashboard routes under one file lock, so they survive restarts:
 - A call held back by your limits, or calls turned off after the watch was
   made, consumes the watch and sends the usual push instead. So does a relay
   that refuses the call request (relays before 0.8 don't know it; 0.8 caps
-  call requests at 60 a day per installation, `call_limit`), one that took
+  call requests per installation a day, `call_limit`: 60 before 0.32.2, 240 since), one that took
   the request but couldn't reach Apple, or one that stays unreachable or keeps
   failing (5xx) after three tries (2 s and 4 s apart, same event id); a cron
   job's worker waits up to 10 seconds for those tries before it exits
@@ -4605,7 +4637,10 @@ enabled for a Maps ID: put it at `deploy/secrets/maps/maps.p8` and set
 Hermes' `computer_use` drives the machine Hermes runs on. `conduit_user_computer`
 drives the computer where the user runs Conduit for desktop, wherever Hermes
 is, so a bot on a server can open an app on the user's PC, read its screen and
-click and type there. Its actions are `computer_use`'s (`capture` with `som`,
+click and type there. With Run on this computer on in Conduit for desktop, a chat
+the desktop is attached to also gets `computer_use` with `device="user"`, which
+reaches the same computer through the same driver, bar and Stop; the turn line
+and this tool's description say either works there. Its actions are `computer_use`'s (`capture` with `som`,
 `vision` or `ax`, `click`, `double_click`, `right_click`, `middle_click`,
 `drag`, `scroll`, `type`, `key`, `set_value`, `wait`, `list_apps`,
 `list_windows`, `focus_app`, plus `launch_app`), and Conduit runs each with
@@ -4661,7 +4696,7 @@ typed or seen); requests and answers are deleted once the tool reads them.
 too, and its answer `stopped`. Capabilities `pc-control` and, from 0.205,
 `pc-asks`.
 
-## Conduit Studio: video productions on the user's computer (plugin 0.252+; sources, transcripts and the Board 0.254+; frames, plan edits and rates 0.256+; operations, sounds and plan versions 0.257+; rhythm 0.259+)
+## Conduit Studio: video productions on the user's computer (plugin 0.252+; sources, transcripts and the Board 0.254+; frames, plan edits and rates 0.256+; operations, sounds and plan versions 0.257+; rhythm 0.259+; reply 0.262+; shelf review 0.263+; suggest 0.264+; need 0.265+; Plan pages 0.269+; shot list and prompts 0.270+; films on the host 0.271+)
 
 Conduit Studio runs in Conduit for desktop: the user watches agents' scenes
 on its Stage and the assembled film in its Cut, and sends changes pinned to
@@ -4670,8 +4705,26 @@ over MCP. A bot on this host joins with `conduit_studio`, the same verbs as
 actions: `join` (the brief; `start: true` with `title` starts a production),
 `notes` (the user's open changes for this bot, with pictures of the frames
 they mean and what they pinned), `ack` (close one with a line on what
-changed; the answer shows the frames after the change), `status`, `publish`
-(a file on this host onto the production's shelf), `find`, `fetch` (a shelf
+changed; the answer shows the frames after the change), `reply` (0.262+:
+say something to the user in Studio, on a note's thread with `id` without
+closing it, or with no `id` a thread of its own about the whole film; the
+user's answers come back on the same thread in `notes`), `suggest` (0.264+:
+a suggestion shown on the picture in blue, at `at_s` of the Working Cut, or
+`at_s` to `to_s`, with a `point` or `box` on that frame as fractions, and a
+`plan` change Studio checks at once; the user tries it in the Working Cut,
+keeps it or dismisses it, and `notes` carries `suggestion_decisions`),
+`need` (0.265+: ask the user for an asset you can't make, by `slot` with the
+`prompt` you would give a generator, `kind` image, video or audio, `shape` and
+`seconds`, and 0.270+ `beat`, the Board beat it is for, and
+`tool`, the generator the prompt is for; Studio shows it on the shelf with the prompt to copy, the user
+drops the file they made elsewhere on it, and it becomes that slot's version,
+approved; you're told at once and `notes` carries `needs_answered`),
+`status`, `publish`
+(a file on this host onto the production's shelf, as soon as it exists, for
+the user to review in Studio; 0.263+: `approved_in_chat` when the user
+approved that exact file in the chat, which Studio shows until they confirm
+it, and `notes` carries `shelf_decisions`, what they approved or turned down;
+0.270+: `prompt` and `tool`, what it was made from), `find`, `fetch` (a shelf
 file onto this host, by default under `<profile home>/studio/<production>/`)
 `plan` (read the Cut's plan, or set its scenes as shelf clips in order,
 its music and `musicIn`, where in the song the Cut starts; 0.256+: `edit`
@@ -4698,14 +4751,23 @@ it, and `copies` of `{file, of}` to mark a file as a copy of another, so
 the list shows the one kept) and `transcript` (0.254+: read a source's transcript, or write
 one with `segments` of `{start, end, text, speaker?}` in the source's
 seconds) and `board` (0.254+: read the Board, or lay it out with `beats` of
-`{id, title, what?, refs?, scene?}`, refs naming up to 12 shelf slots;
+`{id, title, what?, refs?, scene?}`, refs naming up to 12 shelf slots, and
+0.270+: `camera` and `seconds`, so the Board is the Plan's shot list;
 at most 200 beats, and Conduit refuses a beat past its limits rather than
-cutting it short). The
+cutting it short) and `page` (0.269+: the film's Plan, Markdown pages in the
+production's Plan folder: with no `page` it lists them and where the film
+stands, `page` alone reads one, or an earlier `version`, and `page` with
+`text` replaces it, or with `append` adds to its end; Start here is handed
+whole to every agent that joins, so the next one knows the film). The
 production and every file in it stay on the user's computer; a publish's
 file goes with the call and a fetch's comes back with its answer.
 
-When the user sends a bot changes, Conduit says so in the chat the bot last
-used for Studio, as a hidden turn (a steer when a turn is running).
+When the user sends a bot changes, Conduit says so as a hidden turn (a steer
+when a turn is running) in the bot's chat for that film. Conduit makes that
+chat the first time it reaches the bot about the film, titled "<film> ·
+Studio", with no parent, so it is never a workstream. The user talks to the
+bot there from Studio's Room. Until a film has one, Conduit uses the chat the
+bot last used for Studio.
 
 One queue serves every profile on the host, in the root home's
 `conduit-studio/`, so a computer keeps one poll open per Hermes. The tool is
@@ -4724,6 +4786,102 @@ deleted once the tool reads its answer, or after 15 minutes.
 
 These routes answer the dashboard's owner only: a ticket minted for one
 profile is refused, since the queue holds every profile's calls.
+
+### Films on the host (0.271+)
+
+A film lives where its footage is made: on the person's computer or on their
+own Hermes host, never on a service outside their machines. So that Conduit
+on the phone can follow a film while its computer is off, Conduit for
+desktop keeps a copy of each film here, in the root home's
+`conduit-studio/films/<film>/`: the film's record as Studio shows it (no
+paths of the computer's), small previews the phone plays (a cut, a poster
+per shot, a small copy of a Shelf video, never the masters) and an inbox of
+what the person did on the phone. The computer applies each inbox entry
+once, the next time Studio is open there, and says how it went. A film has
+one computer: another is refused until the first turns Studio off, or
+hasn't been seen for a week (a computer that died or was retired keeps no
+film: another can take one over or forget its copy).
+
+Previews are at most 256 MB each and 4 GB for every film together; past
+that, the films updated longest ago give theirs up first, keeping their
+records and inboxes. An inbox holds up to 500 waiting entries; settled ones
+stay a week (the last 100). A hosted Hermes (one with a managed files
+folder) keeps no film: these routes answer 403 there.
+
+| Method | Path | Body | Answer |
+| --- | --- | --- | --- |
+| PUT | `/api/plugins/conduit_push/studio/films/{film}?computer=` | `{title, view}` | `{ok, updated}`: the film's record from its computer, at most 4 MB; 409 from another computer |
+| DELETE | `/api/plugins/conduit_push/studio/films/{film}?computer=` | | `{ok, forgot}`: the film's copy goes |
+| GET | `/api/plugins/conduit_push/studio/films/{film}/previews?computer=` | | `{ok, previews: {<file>: {name, bytes, mime, at}}}` |
+| PUT | `/api/plugins/conduit_push/studio/films/{film}/preview?computer=&f=&mime=` | the preview's bytes | `{ok, preview}`: the small copy of the film's file `f` (a path in the film) |
+| DELETE | `/api/plugins/conduit_push/studio/films/{film}/preview?computer=&f=` | | `{ok, dropped}` |
+| GET | `/api/plugins/conduit_push/studio/films/{film}/inbox?computer=` | | `{ok, entries: [{id, at, by, act, state, seen?, upload?}]}`: what waits for the computer, oldest first |
+| POST | `/api/plugins/conduit_push/studio/films/{film}/inbox/{entry}?computer=` | `{ok, why?}` | `{ok, settled}`: applied, or refused with why; `settled` is false the second time |
+| GET | `/api/plugins/conduit_push/studio/films/{film}/upload/{entry}?computer=` | | a waiting entry's file from the phone |
+| GET | `/api/plugins/conduit_push/studio/films` | | `{ok, films: [{id, title, computer, computer_name, online, updated, waiting}]}`, newest first |
+| GET | `/api/plugins/conduit_push/studio/films/{film}` | | `{ok, film: {id, title, computer, computer_name, online, updated, view, previews, inbox}}` |
+| GET | `/api/plugins/conduit_push/studio/films/{film}/preview?f=` | | the preview, with ranges |
+| POST | `/api/plugins/conduit_push/studio/films/{film}/act` | `{act, seen?}` | `{ok, entry}`: `act` is one of Studio's `change`, `change-edit`, `change-remove`, `submit`, `approve-cut`, `approve-asset`, `decline-asset`, `answer`, `keep-suggestion`, `dismiss-suggestion`, `page-save`, `chat-say`; `seen` is the record's `updated` the phone showed |
+| POST | `/api/plugins/conduit_push/studio/films/{film}/upload?name=&need=` | the file's bytes | `{ok, entry}`: a file for the Shelf as the person's own (for the needed shot `need`); at most 1 GB |
+| DELETE | `/api/plugins/conduit_push/studio/films/{film}/inbox/{entry}` | | `{ok, withdrawn}`: taken back while it waits |
+
+`GET /studio/next` also answers `films`: the computer's films with
+something waiting in their inbox, and returns at once when the phone adds
+one.
+
+### Studio's engine on the host
+
+A film a bot makes on this host can live here too: Studio's engine (Conduit
+for desktop's own, built for Node, in `studio_engine/`) runs on the host as
+one more computer, `hermes-host` ("Hermes host"), renders that film's cuts
+with the host's FFmpeg and applies what the person does on the phone at once,
+so they direct it with their computer off. It runs on a Linux or Mac host with
+Node 20 or newer and FFmpeg, never on a hosted Hermes, in the dashboard's
+process, and only while it holds a film or a bot just asked to start one. It
+talks to the plugin over its own stdin and stdout and opens no port. Its films
+are in the root home's `studio/films/`. A scene page or a render command (a
+film made on a computer) waits for a computer there, saying so. Conduit for
+desktop opens these films too, from Home's "On your Hermes host": it draws
+the film's record from `/studio/films`, plays its files from the route below
+and sends what the person does as the phone does.
+
+`conduit_studio` sends a call here when it names the host (`computer:
+"Hermes host"`), names a film the host keeps, starts a film (`join` with
+`start: true` and no `production` or `computer`), or comes from a bot that
+last worked here. With the host and one computer open, any other call goes to
+the computer. The tool is listed wherever the engine can run.
+
+| Method | Path | Body | Answer |
+| --- | --- | --- | --- |
+| GET | `/api/plugins/conduit_push/studio/engine` | | `{ok, can, why?, running, computer, films}`: whether the engine can run here (and why not), whether it runs, and how many films it holds |
+| GET | `/api/plugins/conduit_push/studio/films/{film}/file?f=` | | A file of a film the engine holds, by its path in the film's `.conduit-studio` (`cuts/working-3f.mp4`): its renders, Cuts, frames, Shelf files and beats at full quality, with ranges, for Conduit for desktop's Studio window. Pictures, clips and sounds (and the beats' JSON) only, judged where a link leads, never its record; 404 for anything else |
+
+### Moving a Studio film
+
+A film moves between the person's computer and this host only when they ask,
+from Studio's film menu, as a copy of its folder. To the host, Conduit for
+desktop lists the folder's files with their SHA-256 first: a file the host
+already has with the same size and hash (a bot's own clip) is taken into the
+move (media linked, records copied, since the engine rewrites them), so only
+the rest is sent, and the answer says how much that is and how much room the
+host has before anything goes. Then Studio's engine opens the folder as one of
+its films, the paths in its record and its plan moved to their new place. To
+the computer, desktop reads the film's files from the engine's folder, checks
+the film didn't change meanwhile, then the engine lets the film go, so it has
+one home; its folder is set aside on the host for a week, then removed. A move
+nobody wrote to in a day is cleared, so a stopped one never holds the host's
+disk.
+
+| Method | Path | Body | Answer |
+| --- | --- | --- | --- |
+| POST | `/api/plugins/conduit_push/studio/moves` | `{film, title, folder, files: [{path, size, sha256}]}` | `{ok, move, need, need_bytes, reused_bytes, free_bytes, fits}`; 409 with why where the engine can't run, where Studio here holds that film already (bring it to the computer first), or while another move is getting ready (try again in a minute) |
+| POST | `/api/plugins/conduit_push/studio/moves/{move}/file?path=` | the file | `{ok}`; 400 unless its size and SHA-256 are the ones listed; 409 once the move was handed to the engine |
+| POST | `/api/plugins/conduit_push/studio/moves/{move}/done` | `{from}` (where the folder was) | `{ok}`; 409 while a file is missing |
+| GET | `/api/plugins/conduit_push/studio/moves/{move}` | | `{ok, state: sending, ready, adopted (film) or failed (why)}` |
+| DELETE | `/api/plugins/conduit_push/studio/moves/{move}` | | `{ok}`, before the engine took it |
+| GET | `/api/plugins/conduit_push/studio/moves/out/{film}` | | `{ok, folder, from, files: [{path, size, mtime}], bytes}` of a film the engine holds (`mtime` in ms) |
+| GET | `/api/plugins/conduit_push/studio/moves/out/{film}/file?path=` | | that file |
+| POST | `/api/plugins/conduit_push/studio/moves/out/{film}/release` | | `{ok}`: the engine lets the film go |
 
 ## Calendar, Reminders, Focus and phone status from Conduit (plugin 0.27+)
 
@@ -6840,7 +6998,12 @@ while it runs:
   plugin host, Hermes Desktop's dashboard, or one without `sys.orig_argv`)
   still opens the job (0.243.4+): it pulls and points the profiles, skips
   both restarts and ends `done` when the pull brought nothing new, or `failed`
-  with `code: "restart_needed"` naming what to restart. 501 only when Hermes
+  with `code: "restart_needed"` naming what to restart. Its job says
+  `pull_only: true`, and Conduit shows a failed pull's words rather than
+  running Hermes' own update, which it can't follow there. A profile whose
+  plugin copy is the link to the main install (named after the install's
+  folder) pulls the main install, in the main Hermes home, since Hermes
+  refuses a link under the profile's `plugins/`; every profile follows it. 501 only when Hermes
   lacks its own pull call (`dashboard_update_user_plugin`), or its gateway
   restart for a host that runs the whole update; Conduit then runs the steps
   above itself. 429 after three starts in ten minutes. On a host that sets
@@ -6902,7 +7065,8 @@ while it runs:
   finish.
 
 Every version is listed in [CHANGELOG.md](CHANGELOG.md), which Conduit's update
-notice reads.
+notice reads. A version is made after each merge that brings a change note
+(`changes/`), so every merge that changes what the plugin does is a release.
 
 ## Hermes Desktop plugins for Conduit for desktop (plugin 0.247+)
 

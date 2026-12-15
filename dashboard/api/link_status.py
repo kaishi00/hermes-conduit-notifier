@@ -61,6 +61,9 @@ def _from_conduit(headers: Any) -> bool:
     and its URLSession requests carry no browser User-Agent. Only Conduit
     calls these routes (this plugin's dashboard bundle reads only the link
     status), so this just keeps a browser poking at them from counting."""
+    if headers.get("x-conduit-studio-engine") is not None:
+        # Studio's engine on this host, asking in-process (api/studio_engine.py): not the app
+        return False
     if headers.get("x-conduit-client") is not None:
         return True
     return not str(headers.get("user-agent") or "").startswith("Mozilla/")

@@ -734,6 +734,13 @@ def _item(raw: Any, chunk: Sequence[Any], zone: tzinfo, remembered: Sequence[dic
         same_as = next((item["id"] for item in (repeats or remembered) if
                         item["kind"] == kind and not _reminded(item) and (
                             _norm(item["evidence"]) == said or _norm(item["text"]) == summary)), None)
+    if same_as is None and replaces is None and due:
+        # Or the same thing due the same day in nearly the same words, as a
+        # recurring cron's next run reads the same mail again (issue 4446):
+        # one item, not two that each get a card and a follow-up.
+        same_as = next((item["id"] for item in (repeats or remembered) if
+                        item["kind"] == kind and not _reminded(item) and item.get("status", "open") == "open"
+                        and store.same_day(item.get("due"), due) and store.near_same(item["text"], text)), None)
     return {"kind": kind, "text": text, "evidence": evidence, "explicit": int(raw.get("explicit") is True),
             "due": due, "due_at": due_at, "message_id": row["id"], "mentioned_at": row["timestamp"],
             "same_as": same_as, "replaces": replaces, "late": late, "every_year": every_year, "occasion": occasion,

@@ -885,7 +885,17 @@ def test_batch_progress_resets_the_poll_backoff():
     _install(fake)
     sleeps = []
     real_sleep = loop.time.sleep
-    loop.time.sleep = lambda seconds: sleeps.append(seconds)
+    # time.sleep is the module's, so another test's thread still winding down
+    # in this worker would land here too: count only this loop's own sleeps.
+    caller = threading.get_ident()
+
+    def fake_sleep(seconds):
+        if threading.get_ident() == caller:
+            sleeps.append(seconds)
+        else:
+            real_sleep(seconds)
+
+    loop.time.sleep = fake_sleep
     original, release = _blocking_original("never used")
     try:
         result = loop.middleware(**_kwargs(original, _batch_args()))

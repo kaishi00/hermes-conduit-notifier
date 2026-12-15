@@ -39,6 +39,8 @@ they run:
                           shows
     chat_previews         Chat list previews: each chat's newest message the
                           chat shows
+    review_changes        What a self-improvement review changed in memory
+                          and skills, file by file
     pairing               End-to-end encrypted notifications and pairing from
                           Conduit
     notifications         Cron and reply notifications, the chat Conduit has on
@@ -116,7 +118,12 @@ they run:
     desktop_plugins       The host's Hermes Desktop plugins, listed and read
                           for Conduit for desktop to run
     studio                Conduit Studio: Conduit for desktop runs a bot's
-                          conduit_studio calls against a production there
+                          conduit_studio calls against a production there,
+                          and keeps each film's copy here for the phone
+    studio_engine         Studio's engine on this host: films a bot makes
+                          here get their cuts with the computer off
+    studio_move           Moving a Studio film between the person's computer
+                          and this host, a copy the person asks for
     feeds                 Inbox feeds: the streams the user's scripts post
                           reports to, their read state and settings, and
                           the feed listener they post through

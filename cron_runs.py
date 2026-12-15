@@ -53,6 +53,39 @@ def job_id(session_id: Any = None, task_id: Any = None) -> str | None:
     return None
 
 
+def execution_id(task_id: Any) -> str | None:
+    """Return the durable execution id from ``cron:<job>:<execution>``."""
+    if not isinstance(task_id, str):
+        return None
+    match = _TASK.match(task_id)
+    if not match:
+        return None
+    execution = task_id.rsplit(":", 1)[-1]
+    return execution or None
+
+
+def delivery_confirmed(task_id: Any) -> bool | None:
+    """Return whether the cron report was delivered, or None while it is unsettled.
+
+    The lifecycle hook runs before the scheduler performs the report delivery, so a
+    continuable notification must wait for the execution ledger rather than opening
+    an origin chat that may not contain the report yet.
+    """
+    execution = execution_id(task_id)
+    if not execution:
+        return False
+    try:
+        from cron.executions import FIRER_FINISHED_STATES, get_execution
+
+        record = get_execution(execution)
+    except Exception:  # noqa: BLE001 — notification fallback must never break a turn
+        logger.debug("conduit_push: cron delivery state unavailable", exc_info=True)
+        return False
+    if not isinstance(record, dict) or record.get("status") not in FIRER_FINISHED_STATES:
+        return None
+    return record.get("delivery_outcome") == "delivered"
+
+
 def is_silent(response: Any) -> bool:
     """Hermes' cron silence rule, from Hermes itself when it has one."""
     try:

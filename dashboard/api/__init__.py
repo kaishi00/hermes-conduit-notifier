@@ -34,6 +34,7 @@ MODULES = (
     "chat_marks",
     "chat_unread",
     "chat_previews",
+    "review_changes",
     "pairing",
     "notifications",
     "hermes_calls",
@@ -73,6 +74,8 @@ MODULES = (
     "directory",
     "desktop_plugins",
     "studio",
+    "studio_engine",
+    "studio_move",
     "feeds",
 )
 

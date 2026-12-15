@@ -62,6 +62,16 @@ def test_a_bridged_computer_use_is_held_too(on, hermes):
     assert bridged["action"] == "block"
 
 
+def test_computer_use_on_the_users_computer_neither_waits_for_nor_holds_this_screen(on, hermes):
+    start()
+    assert click(WORKER) is None
+    # Run on this computer: device="user" drives the user's own computer, not the bot's screen.
+    assert click(BOT_CHAT, device="user") is None
+    assert work.screen_block(BOT_CHAT, "tool_call", {"name": "computer_use", "arguments": {"action": "click", "device": "user"}}) is None
+    # And it took no hold: the worker still has this screen, so the Bot Chat's own click waits.
+    assert click(BOT_CHAT)["action"] == "block"
+
+
 def test_a_delegated_child_drives_the_screen_as_its_parent(on, hermes):
     start()
     lock.child_started("child-1", WORKER)

@@ -147,6 +147,12 @@ notes:
     only when the file is there), else the git root's folder name, as the project tree's automatic projects
     label it (feature map: "Notifications"). A change to those names or the row's columns leaves pushes
     without a project, never without the push.
+  continuable cron push: >-
+    cron_runs.delivery_confirmed asks cron.executions.get_execution(task_id) for a continuable job's run
+    (status in FIRER_FINISHED_STATES, delivery_outcome) so its ready push opens the local origin chat the
+    report reached (feature map: "Notifications"). Until the ledger settles the push waits up to 30 s,
+    then stays on the run; a change to that module, its states or the row's fields leaves the push on
+    the run, never without the push.
   shared browser: >-
     Nothing in the plugin: Conduit for desktop answers Hermes' own in-app browser tools. A chat Conduit
     creates (session.create source gui) is offered desktop_preview, drive_preview and annotate_preview
@@ -166,7 +172,10 @@ notes:
     tools.vision_tools.check_vision_requirements: a _multimodal result for a main model that sees images, the
     auxiliary vision model's words otherwise. A drive_preview laid out differently is left alone (no look); a
     rename of vision_analyze or check_vision_requirements makes every look tell the bot it couldn't be seen.
-    upstream/test_shared_browser.py checks the look end to end.
+    upstream/test_shared_browser.py checks the look end to end. The same install adds "upload" the same way
+    (preview.act {action: "upload", ref or selector, text: the host paths, one per line}): it rides on text
+    because Hermes' handler passes only the fields it names, and Conduit for desktop fetches the files from
+    /api/fs/download with the chat's session_id.
   hermes tools the plugin runs: >-
     tool_dispatch.py runs each Hermes tool the plugin uses on someone's behalf as a tool call, through
     handle_function_call (tools.calls since v0.23.6, model_tools before), so every plugin's pre_tool_call
@@ -320,6 +329,13 @@ notes:
     and stops an automatic review a Pulse ask set off or one in a guarded group room
     (hermes-conduit#3515, feature map: "Pulse"). A stopped review is released with
     finish_background_review_run, as Hermes ends a cancelled one; without it the review just isn't run.
+  what a review changed: >-
+    review_notices also wraps agent.background_review.summarize_background_review_actions, which
+    Hermes' _run_review_in_thread calls by its module name, and reads the same review messages for
+    the memory and skill_manage writes applied, keeping them with their files
+    (tools.memory_tool.get_memory_dir, tools.skill_manager_tool._find_skill) for GET /review-changes
+    (hermes-conduit-desktop#1757, feature map: "Self-improvement updates"). Without the summary
+    function Conduit lists nothing under a review; Hermes' own summary is never changed.
   prediction fork lifecycle: >-
     dashboard/api/chats.py uses agent.background_review.release_cache_parity_fork
     when available to attribute prediction usage and release only fork clients
@@ -722,6 +738,9 @@ known_failures:
     issue: kaishi00/hermes-conduit-notifier (bot_chat_desktop, 2026-11-29)
     upstream: session_rules/legacy_local.py legacy_creation_source adopts a row under the source it carries (tui for a Bot Chat opened natively), and every open re-derives the toolsets from that source
     since: v0.23.5
+    # Hermes v1.0.3 opens the carried row as a desktop chat itself. The workaround stays for hosts on
+    # an older Hermes; fixed_in is v1.0.3's commit.
+    fixed_in: 0d1146454c
     workaround: bot_chat_desktop.py has Hermes open the Bot Chat as a desktop chat (gui)
   - test: test_concurrent_chat_closes_all_reach_on_session_end
     signature: second close skipped
@@ -844,6 +863,8 @@ imports:
     optional: ["get_clarify_timeout"]
   cron:
     optional: ["jobs"]
+  cron.executions:
+    optional: ["FIRER_FINISHED_STATES", "get_execution"]
   cron.jobs:
     optional: ["get_job", "trigger_job"]
   gateway:
@@ -953,6 +974,8 @@ imports:
     optional: ["live"]
   speech.voice.live:
     optional: ["LIVE_PERSONA", "VOICE_LIVE_TURN_NOTE"]
+  speech.voice.live_policy:
+    optional: ["VOICE_LIVE_TURN_NOTE"]
   sqlite_support:
     optional: ["apply_wal_with_fallback"]
   tools:
@@ -986,6 +1009,8 @@ imports:
     required: ["MemoryStore", "get_builtin_memory_config", "get_builtin_memory_store_flags", "get_memory_dir"]
   tools.registry:
     optional: ["registry"]
+  tools.skill_manager_tool:
+    optional: ["_find_skill"]
   tools.tool_backend_helpers:
     optional: ["*"]
   tools.voice_live:
@@ -1022,6 +1047,7 @@ module_paths:
   - agent/web_search_registry
   - approval/clarify_gateway
   - cron
+  - cron/executions
   - cron/jobs
   - gateway
   - gateway/config
@@ -1074,6 +1100,7 @@ module_paths:
   - plugins/memory
   - speech/voice
   - speech/voice/live
+  - speech/voice/live_policy
   - sqlite_support
   - tools
   - tools/approval
@@ -1089,6 +1116,7 @@ module_paths:
   - tools/interrupt
   - tools/memory_tool
   - tools/registry
+  - tools/skill_manager_tool
   - tools/tool_backend_helpers
   - tools/voice_live
   - tools/web_tools
@@ -1259,6 +1287,7 @@ routes:
   - POST /pulse/report
   - GET /qwen-live/status
   - POST /qwen-live/token
+  - GET /review-changes
   - POST /room-files
   - GET /room-files/data-url
   - GET /room-images
@@ -1324,7 +1353,32 @@ routes:
   - GET /studio/blob
   - POST /studio/blob
   - DELETE /studio/computer
+  - GET /studio/engine
+  - GET /studio/films
+  - DELETE /studio/films/{film}
+  - GET /studio/films/{film}
+  - PUT /studio/films/{film}
+  - POST /studio/films/{film}/act
+  - GET /studio/films/{film}/file
+  - GET /studio/films/{film}/inbox
+  - DELETE /studio/films/{film}/inbox/{entry}
+  - POST /studio/films/{film}/inbox/{entry}
+  - DELETE /studio/films/{film}/preview
+  - GET /studio/films/{film}/preview
+  - PUT /studio/films/{film}/preview
+  - GET /studio/films/{film}/previews
+  - POST /studio/films/{film}/upload
+  - GET /studio/films/{film}/upload/{entry}
+  - POST /studio/moves
+  - GET /studio/moves/out/{film}
+  - GET /studio/moves/out/{film}/file
+  - POST /studio/moves/out/{film}/release
+  - DELETE /studio/moves/{move}
+  - GET /studio/moves/{move}
+  - POST /studio/moves/{move}/done
+  - POST /studio/moves/{move}/file
   - GET /studio/next
+  - POST /studio/note
   - POST /studio/result
   - DELETE /terminals
   - GET /terminals
