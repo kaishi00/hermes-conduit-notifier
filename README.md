@@ -2546,6 +2546,24 @@ Marks live in the profile's `conduit-chat-marks.json`, the newest 5,000.
   past 240 requests a minute per profile. Every answer is
   `Cache-Control: no-store`.
 
+## Pets: a bot's line through its pet
+
+Hermes keeps a pet per profile (petdex mascots, `display.pet`), and Conduit
+draws it: the floating pet on the desktop, a small one beside the working
+line on the phone. With the `conduit_pet_say` tool the bot puts a short line
+(one sentence, 140 characters at most, an optional tone of `info`, `wait`,
+`error` or `success`) in its pet's bubble there for 5 to 120 seconds, 20 by
+default: an aside while it works, never its reply. It's offered only while a
+Conduit uses the profile and the bot has a pet turned on. The newest line is
+kept in the profile's `conduit-pet-said.json`.
+
+| Method | Route | Returns |
+| --- | --- | --- |
+| GET | `/api/plugins/conduit_push/pet-said?profile=` | `{said}`: `{id, text, tone?, at, until}` while it shows, else null |
+
+- 429 past 240 requests a minute per profile. Every answer is
+  `Cache-Control: no-store`.
+
 ## Chats opened on Desktop (plugin 0.12+)
 
 Conduit's Unread filter can count a chat as read when you have it open in

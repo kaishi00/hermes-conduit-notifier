@@ -308,6 +308,9 @@ ROUTE_CAPABILITIES = (
     # GET /live-steps: each running chat's step (thinking, a tool's category, waiting), for the
     # bots lists (live_steps.py).
     "live-steps",
+    # GET /pet-said: the line a bot said through its pet with conduit_pet_say, for Conduit's pet
+    # bubble (pet_say.py).
+    "pet-said",
     # GET /sessions/live-work: the open chat's turn running in the gateway (an API chat's, another
     # app's), its step and delegate agents, and the messages queued behind it (live_work.py).
     "chat-live-work",

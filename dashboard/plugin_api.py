@@ -88,6 +88,8 @@ they run:
                           you list
     live_steps            Live steps: what each running chat is doing now,
                           for the bots lists
+    pets                  Pets: the line a bot said through its pet, for
+                          Conduit's pet bubble
     live_work             A chat's turn running in the gateway: its step, its
                           delegate agents and the messages queued behind it
     boards                Boards: the ticks on conduit_show's checklist cards,

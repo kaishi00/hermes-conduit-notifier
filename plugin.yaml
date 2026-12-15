@@ -32,6 +32,7 @@ provides_tools:
   - conduit_show
   - conduit_notify
   - conduit_chat_done
+  - conduit_pet_say
   - conduit_page_publish
   - conduit_page_list
   - conduit_page_read
