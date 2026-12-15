@@ -264,6 +264,13 @@ class PresentStore:
         profile."""
         return bool(self._load()["devices"])
 
+    def used_recently(self) -> bool:
+        """Whether any Conduit, the desktop app included, exchanged with this
+        profile in the last CARD_DEVICE_RECENT_S: a profile one stopped using
+        drops the tools only Conduit acts on (conduit_here.available)."""
+        now = self.clock()
+        return any(0 <= now - device["seen_at"] < CARD_DEVICE_RECENT_S for device in self._load()["devices"].values())
+
     def can_show(self) -> bool:
         """Whether a Conduit that shows cards exchanged with this profile
         recently."""

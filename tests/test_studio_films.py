@@ -597,14 +597,17 @@ def test_hot_reads_parse_a_record_and_a_queued_call_once_per_write(films, monkey
     films.add_entry(FILM, {"op": "chat-say", "text": "hi"})
     films.studio.add_request(PC, "nahida", "Nahida", "s1", "Chat", "join", {"text": "y" * 1000})
     parsed = []
-    real = store_mod._load
-    monkeypatch.setattr(store_mod, "_load", lambda path: parsed.append(path.name) or real(path))
+    real_load, real_read = store_mod._load, pathlib.Path.read_text
+    monkeypatch.setattr(store_mod, "_load", lambda path: parsed.append(path.name) or real_load(path))
+    monkeypatch.setattr(pathlib.Path, "read_text",
+                        lambda self, *args, **kwargs: parsed.append(self.name) or real_read(self, *args, **kwargs))
+    store_mod._SUMMARIES.clear()
     for _ in range(3):
         assert films.films()[0]["waiting"] == 1
         assert films.waiting_films(PC) == [FILM] and films.computer_of(FILM) == PC
         assert films.studio.has_waiting(PC) and not films.studio.has_waiting(MAC)
     reads = [name for name in parsed if name != "computers.json"]
-    assert len(set(reads)) == len(reads) <= 3, f"each file parsed once, not per call: {parsed}"
+    assert len(set(reads)) == len(reads) == 3, f"each file parsed once, not per call: {parsed}"
     # a new record, owner or inbox entry is read at once
     parsed.clear()
     films.put_view(FILM, PC, "Anime II", view())
@@ -636,3 +639,9 @@ def test_a_record_that_couldnt_be_read_is_read_again(films, monkeypatch):
     assert films.computer_of(FILM) == ""
     failing[0] = False
     assert films.computer_of(FILM) == PC
+
+
+def test_a_record_that_isnt_utf8_reads_as_no_film(films):
+    films.put_view(FILM, PC, "Anime", view())
+    (films.root / FILM / "film.json").write_bytes(b"\xff\xfe{")
+    assert films.computer_of(FILM) == "" and films.films() == [] and films.waiting_films(PC) == []

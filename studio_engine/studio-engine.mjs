@@ -10476,7 +10476,7 @@ function takeArrivals(moves, films, hermes, here = () => false) {
 			const { from } = JSON.parse(readFileSync(claim, "utf8"));
 			const placed = join(dir, "target.json");
 			if (!existsSync(join(dir, "staging")) && existsSync(placed)) {
-				const { folder } = JSON.parse(readFileSync(placed, "utf8"));
+				const folder = JSON.parse(readFileSync(placed, "utf8"))?.folder;
 				if (taken.has(manifest.film)) settleMove(moves, move, { why: t("Studio on your Hermes host has this film already, from an earlier send. Bring it here first, then send it again.") });
 				else if (here(manifest.film)) {
 					taken.add(manifest.film);

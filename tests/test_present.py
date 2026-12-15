@@ -537,9 +537,27 @@ def test_the_route_refuses_a_malformed_exchange(route_home):
     assert _http().post(f"{BASE}/present/exchange", json=[1]).status_code == 400
 
 
-def test_the_route_needs_a_paired_profile(route_home):
+def test_a_profile_no_phone_paired_exchanges_and_counts_as_used(route_home):
+    # Conduit for desktop can't pair with the relay: its exchange is how the
+    # plugin learns a Conduit uses the profile (conduit_here, show_tool; #1598).
     (route_home / "conduit-push.json").unlink()
-    assert _http().post(f"{BASE}/present/exchange", json={"installation_id": PHONE}).status_code == 409
+    answer = _http().post(f"{BASE}/present/exchange", json={"installation_id": "desktop-install-1",
+                                                           "device": "Conduit for desktop", "features": ["chat-cards"]})
+    assert answer.status_code == 200 and answer.json()["prompts"] == []
+    store = PresentStore(route_home)
+    assert store.has_device() and store.used_recently()
+    assert store.has_feature("chat-cards")
+
+
+def test_a_conduit_not_seen_for_30_days_no_longer_counts_as_used(tmp_path):
+    now = [1_000_000.0]
+    store = PresentStore(tmp_path, clock=lambda: now[0])
+    assert store.used_recently() is False
+    store.exchange({"installation_id": PHONE})
+    assert store.used_recently() is True
+    now[0] += store_module.CARD_DEVICE_RECENT_S + 1
+    assert store.used_recently() is False
+    assert store.has_device(), "kept until DEVICE_TTL_S, so its answers still land"
 
 
 def test_the_route_is_rate_limited(route_home):
