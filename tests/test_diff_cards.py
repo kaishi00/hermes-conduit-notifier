@@ -278,7 +278,10 @@ def test_a_room_drawn_by_a_conduit_without_diffs_leaves_the_diff_out(tool_home, 
 
 
 def test_the_tool_offers_the_diffs_input():
-    diff = tool.SCHEMA["parameters"]["properties"]["cards"]["items"]["properties"]["diff"]
+    # The schema outlines the field; its shape is the card_fields answer (notifier#1476).
+    assert "diff" in tool.SCHEMA["parameters"]["properties"]["cards"]["items"]["properties"]
+    assert "diff" in tool.SCHEMA["parameters"]["properties"]["card_fields"]["items"]["enum"]
+    diff = tool.card_schema.field_shapes(["diff"])["diff"]
     assert set(diff["properties"]) == {"patch", "patch_file", "before", "after", "name"}
     assert "diff" in tool.SCHEMA["description"] and "patch_file" in tool.SCHEMA["description"]
 

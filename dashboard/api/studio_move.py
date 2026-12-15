@@ -56,10 +56,15 @@ SKIP_DIRS = {"node_modules", ".git", ".venv", "venv", "__pycache__", ".cache", "
 KEEP_FREE = 2 * 1024 ** 3
 # a move nobody wrote to in a day (stopped without a DELETE, a computer that went away) is cleared
 MOVE_KEEP_S = 24 * 3600
+# a move with any of these was handed to the engine (taken.json: the engine took it; stopped.json: the person stopped it)
+HANDED = ("ready.json", "taken.json", "stopped.json", "adopted.json", "failed.json")
 # a film the computer took is set aside by the engine (engine/released), kept a week in case its copy there is lost
 RELEASED_KEEP_S = 7 * 24 * 3600
 # one move looks for files at a time: a second waits for it rather than walking the disk alongside
 _starting = threading.Lock()
+# A done and a stop decide a move's handover one at a time: two dones at once could both pass the check, and the
+# second write ready.json again after the engine had taken the first, for a stop to then remove
+_handover = threading.Lock()
 
 
 def _moves() -> Path:
@@ -320,9 +325,14 @@ def _listed(folder: Path, path: str) -> Dict[str, Any]:
 
 
 def finish_move(move: str, body: Any) -> Dict[str, Any]:
+    with _handover:
+        return _finish_move(move, body)
+
+
+def _finish_move(move: str, body: Any) -> Dict[str, Any]:
     folder = _move_folder(move)
     # a done sent again (a retry after a slow answer) changes nothing once the move was handed over
-    if any((folder / name).exists() for name in ("ready.json", "adopted.json", "failed.json")):
+    if any((folder / name).exists() for name in HANDED):
         return {"ok": True}
     manifest = _manifest_of(folder)
     staging = folder / "staging"
@@ -347,7 +357,7 @@ def move_state(move: str) -> Dict[str, Any]:
             return {"state": state, **json.loads((folder / name).read_text(encoding="utf-8"))}
         except (OSError, ValueError):
             pass
-    return {"state": "ready" if (folder / "ready.json").is_file() else "sending"}
+    return {"state": "ready" if any((folder / name).is_file() for name in ("ready.json", "taken.json")) else "sending"}
 
 
 def _held(film: str) -> Path:
@@ -446,7 +456,7 @@ async def post_studio_move_file(request: Request, response: Response, move: str,
     _no_cache(response)
     folder = await asyncio.to_thread(_move_folder, move)
     # a file sent again after the move was handed over never makes a second staging folder
-    if (folder / "ready.json").exists() or (folder / "adopted.json").exists():
+    if any((folder / name).exists() for name in HANDED):
         raise _bad(409, "That move was handed to the engine already")
     item = await asyncio.to_thread(_listed, folder, path)
     part = folder / f".{os.urandom(6).hex()}.part"
@@ -458,7 +468,7 @@ async def post_studio_move_file(request: Request, response: Response, move: str,
         if written != item["size"] or await asyncio.to_thread(_sha256, part, time.monotonic() + 3600) != item["sha256"]:
             raise _bad(400, "That file didn't arrive whole")
         # handed over while this one came: the engine may have taken staging already
-        if (folder / "ready.json").exists() or (folder / "adopted.json").exists():
+        if any((folder / name).exists() for name in HANDED):
             raise _bad(409, "That move was handed to the engine already")
         target = folder / "staging" / item["path"]
         await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
@@ -489,18 +499,32 @@ async def get_studio_move(request: Request, response: Response, move: str) -> Di
 
 @router.delete("/studio/moves/{move}")
 async def delete_studio_move(request: Request, response: Response, move: str) -> Dict[str, Any]:
-    """The person stopped a move before the engine took it."""
+    """The person stopped a move; refused (409) once the engine took it, or is taking it."""
     await _guard(request)
     _no_cache(response)
 
     def drop() -> Dict[str, Any]:
-        folder = _move_folder(move)
-        if (folder / "adopted.json").exists():
-            raise _bad(409, "The host already took that film")
-        shutil.rmtree(folder, ignore_errors=True)
-        return {"ok": True}
+        with _handover:
+            return _drop_move(move)
 
     return await _run(drop)
+
+
+def _drop_move(move: str) -> Dict[str, Any]:
+    folder = _move_folder(move)
+    if (folder / "adopted.json").exists():
+        raise _bad(409, "The host already took that film")
+    # A handed-over move is stopped by renaming its ready.json, as the engine takes one by renaming it to
+    # taken.json: one of the two wins, so a stop never removes a film the engine is putting among its films.
+    try:
+        os.replace(folder / "ready.json", folder / "stopped.json")
+    except FileNotFoundError:
+        if (folder / "taken.json").exists() and not (folder / "failed.json").exists():
+            raise _bad(409, "The host is taking that film already")
+    except OSError as exc:
+        raise _bad(500, f"Studio couldn't stop that move: {exc.strerror or exc}")
+    shutil.rmtree(folder, ignore_errors=True)
+    return {"ok": True}
 
 
 @router.get("/studio/moves/out/{film}")

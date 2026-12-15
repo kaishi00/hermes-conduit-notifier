@@ -15,6 +15,26 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.279.1 (2026-12-15)
+
+### Fixes
+
+- Stopping a film's send to Studio on the Hermes host while the host was taking it no longer reports the send stopped while the film arrives anyway. The stop is refused once the host took the film, and the computer waits for its answer.
+
+## 0.279.0 (2026-12-15)
+
+### New and improved
+
+- Pulse now reads your Bot Chats too, in its reports, what it remembers and its
+  checks for things already done, so it no longer misses what you tell your
+  bots there. Work updates and bot-to-bot asks stay out.
+
+## 0.278.0 (2026-12-15)
+
+### New and improved
+
+- Your bot's requests are smaller: the instructions for drawing cards no longer carry every card's full layout, and the bot reads a card's layout the first time it fills one in a chat.
+
 ## 0.277.10 (2026-12-15)
 
 ### Fixes
