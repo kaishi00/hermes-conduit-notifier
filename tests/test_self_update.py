@@ -2027,3 +2027,52 @@ def test_a_job_runs_on_in_the_load_that_started_it_when_hermes_loads_the_files_a
         sys.__dict__.pop(first.self_update._JOB_OWNER, None)
         for key in [key for key in sys.modules if key == f"{name}.api" or key.startswith(f"{name}.api.")]:
             del sys.modules[key]
+
+
+def test_a_job_of_an_earlier_load_that_names_no_owner_runs_on(monkeypatch, tmp_path):
+    # The update that brings the owner registration: the earlier load (an older version) runs the
+    # job and named no owner. Loaded in place beside it, this load leaves the job alone.
+    path = tmp_path / api.self_update.SELF_UPDATE_FILE
+    job = {"id": "j-old", "step": "downloading", "boot_id": "an-older-load", "pid": os.getpid(),
+           "profile": "coder", "started_at": time.time(), "updated_at": time.time()}
+    api.self_update._write_self_update(path, job)
+    monkeypatch.delitem(sys.__dict__, api.self_update._JOB_OWNER, raising=False)
+    monkeypatch.setattr(api.core, "LOADED_BESIDE_AN_EARLIER_LOAD", True)
+    notified = []
+    assert api.self_update.finish_self_update_after_restart(path, notified.append, delay=0) is None
+    assert json.loads(path.read_text())["step"] == "downloading" and notified == []
+    # A re-exec (no earlier load in the process) still ends it as before.
+    monkeypatch.setattr(api.core, "LOADED_BESIDE_AN_EARLIER_LOAD", False)
+    assert api.self_update.finish_self_update_after_restart(path, notified.append, delay=0)["step"] == "failed"
+
+
+def test_a_stalled_pull_that_comes_back_after_a_later_load_started_an_update_stops(monkeypatch):
+    job = {"id": "j-stalled"}
+    monkeypatch.setattr(api.self_update, "_self_update_job", job)
+    monkeypatch.setitem(sys.__dict__, api.self_update._JOB_OWNER,
+                        {"boot_id": "a-later-load", "job_id": "j-new"})
+    assert api.self_update._pull_came_back(job) is False
+    assert api.self_update._superseded(job) is True
+    # Its own registration, or a later load's for this same job, keeps it going.
+    monkeypatch.setitem(sys.__dict__, api.self_update._JOB_OWNER,
+                        {"boot_id": "a-later-load", "job_id": "j-stalled"})
+    assert api.self_update._pull_came_back(job) is True
+
+
+def test_restart_now_with_an_unreadable_job_file_reaches_the_load_named_for_the_process(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(api.self_update, "_owner_only", lambda *_: None)
+    monkeypatch.setattr(api.self_update, "_read_self_update", lambda path: None)
+    heard = []
+
+    async def earlier(request, response, force=False):
+        heard.append(force)
+        return {"ok": True, "forced": force}
+
+    monkeypatch.setitem(sys.__dict__, api.self_update._JOB_OWNER,
+                        {"boot_id": "a-later-load", "restart_now": earlier})
+    monkeypatch.setattr(api.self_update, "_restart_now", threading.Event())
+    answer = asyncio.run(api.self_update.post_gateway_restart_now(
+        types.SimpleNamespace(query_params={}, headers={}), types.SimpleNamespace(headers={})))
+    assert answer == {"ok": True, "forced": False} and heard == [False]
+    assert not api.self_update._restart_now.is_set()

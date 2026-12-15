@@ -383,7 +383,23 @@ _JOB_OWNER = "_conduit_push_self_update_owner"
 def _own_job() -> None:
     # Restart now goes there too: the job waits on that load's own Restart now and force.
     sys.__dict__[_JOB_OWNER] = {"boot_id": capabilities.BOOT_ID, "status": self_update_status,
-                                "restart_now": post_gateway_restart_now}
+                                "restart_now": post_gateway_restart_now,
+                                "job_id": str((_self_update_job or {}).get("id") or "")}
+
+
+def _taken_over(job: Dict[str, Any]) -> bool:
+    """A later load of these files in this process started another update since this one: the
+    job file is its job now, and this load's thread, should its stalled pull ever come back,
+    stops there rather than restart beside it."""
+    owner = sys.__dict__.get(_JOB_OWNER)
+    return (isinstance(owner, dict) and owner.get("boot_id") != capabilities.BOOT_ID
+            and bool(owner.get("job_id")) and owner.get("job_id") != job.get("id"))
+
+
+def _registered_earlier_load() -> Optional[Dict[str, Any]]:
+    """The earlier load of these files named for the process, whatever its job file says."""
+    owner = sys.__dict__.get(_JOB_OWNER)
+    return owner if isinstance(owner, dict) and owner.get("boot_id") != capabilities.BOOT_ID else None
 
 
 def _earlier_load(job: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -1310,6 +1326,8 @@ def _pull_came_back(job: Dict[str, Any]) -> bool:
     with _self_update_lock:
         if _self_update_job is not None and _self_update_job.get("id") != job.get("id"):
             return False
+        if _taken_over(job):
+            return False
         _pull_returned = job.get("id")
         return True
 
@@ -1317,7 +1335,7 @@ def _pull_came_back(job: Dict[str, Any]) -> bool:
 def _superseded(job: Dict[str, Any]) -> bool:
     """A newer update started while this job's pull stalled: it owns the job file now."""
     with _self_update_lock:
-        return _self_update_job is not None and _self_update_job.get("id") != job.get("id")
+        return (_self_update_job is not None and _self_update_job.get("id") != job.get("id")) or _taken_over(job)
 
 
 def self_update_status(path: Optional[Path] = None, now: Optional[float] = None,
@@ -1433,6 +1451,12 @@ def finish_self_update_after_restart(path: Optional[Path] = None,
     path = path or _self_update_path()
     job = _read_self_update(path)
     if job is None or job.get("boot_id") == capabilities.BOOT_ID or _earlier_load_runs(job) is not None:
+        return None
+    if (core.LOADED_BESIDE_AN_EARLIER_LOAD and job.get("pid") == os.getpid()
+            and job.get("step") in SELF_UPDATE_RUNNING):
+        # Loaded in place beside an earlier load of these files whose own job this is, from a
+        # version that names no owner (the update that brings this one): its thread carries it
+        # on, and the status's staleness rule ends it only if it goes quiet.
         return None
     taken_down = _taken_down_by_gateway_restart(job)
     if job.get("step") not in SELF_UPDATE_RUNNING and not (taken_down and capabilities.LOADED_VERSION == job.get("version")):
@@ -1629,7 +1653,11 @@ async def post_gateway_restart_now(request: Request, response: Response, force: 
     response.headers["Cache-Control"] = "no-store"
     _owner_only(request, "Gateway restarts")
     job = _read_self_update(_self_update_path())
-    earlier = _earlier_load(job) if isinstance(job, dict) and job.get("step") in SELF_UPDATE_RUNNING else None
+    if job is None:
+        # An unreadable file: the load named for the process may still be waiting on its own.
+        earlier = _registered_earlier_load()
+    else:
+        earlier = _earlier_load(job) if job.get("step") in SELF_UPDATE_RUNNING else None
     if earlier is not None and callable(earlier.get("restart_now")):
         # The update runs in an earlier load of these files, which waits on its own Restart now.
         return await earlier["restart_now"](request, response, force=force)

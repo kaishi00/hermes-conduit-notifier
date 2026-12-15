@@ -295,3 +295,14 @@ def test_a_load_knows_when_a_newer_one_took_over(monkeypatch):
     monkeypatch.delitem(sys.modules, package)
     # A newer load that failed to import leaves none: this one keeps going.
     assert module.core.superseded() is False
+
+
+def test_a_second_load_in_the_process_knows_an_earlier_one_ran():
+    first_spec = importlib.util.spec_from_file_location("conduit_plugin_api_beside", ROOT / "dashboard" / "plugin_api.py")
+    first = importlib.util.module_from_spec(first_spec)
+    first_spec.loader.exec_module(first)
+    second_spec = importlib.util.spec_from_file_location("conduit_plugin_api_beside", ROOT / "dashboard" / "plugin_api.py")
+    second = importlib.util.module_from_spec(second_spec)
+    second_spec.loader.exec_module(second)
+    assert first.core.LOADED_BESIDE_AN_EARLIER_LOAD is False
+    assert second.core.LOADED_BESIDE_AN_EARLIER_LOAD is True
