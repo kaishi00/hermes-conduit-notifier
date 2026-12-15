@@ -26,8 +26,9 @@ report's picks may come up (pulse_candidates.route):
   soon after, else until then, and checked once more before it goes.
 - Busy (``busy``): an event on the phone's calendar now (not all-day, free,
   cancelled or declined), the phone driving or on CarPlay in the last
-  DRIVING_FRESH_S, or a Focus that holds Hermes's calls. A push waits until
-  that's over, and comes up on the Pulse screen without one past BUSY_MAX_S.
+  DRIVING_FRESH_S, or a Focus that holds Hermes's calls. A follow-up's push
+  waits until that's over and comes up on the Pulse screen without one past
+  BUSY_MAX_S; other pushes go quieter, and a place's moment waits.
 """
 
 from __future__ import annotations
