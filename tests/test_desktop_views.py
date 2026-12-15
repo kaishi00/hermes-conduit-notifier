@@ -183,6 +183,34 @@ def test_a_newer_load_takes_the_chats_already_open(monkeypatch, tmp_path):
     assert published and any("a" in chats for chats in published[-1].values())
 
 
+def test_an_open_the_earlier_load_sees_while_the_newer_one_installs_comes_along(monkeypatch, tmp_path):
+    # #1612 review: the focus is taken once both methods come here, so an open the earlier
+    # load handles between the two handovers is in it too.
+    gateway = FakeGateway(tmp_path, WSTransport({"user-agent": ELECTRON}))
+    gateway.install(monkeypatch)
+    first = _hook()
+    first.try_install()
+    gateway.call("session.activate", key="a")
+    owner = api.desktop_views._DESKTOP_VIEW_OWNER
+    opened = []
+
+    def handover(target, name, value):
+        setattr(target, name, value)
+        if name == owner and value is not first and not opened:
+            # The first method is this load's now; the second is still the earlier one's.
+            opened.append(1)
+            gateway.call("session.resume", key="b")
+
+    monkeypatch.setattr(api.desktop_views, "setattr", handover, raising=False)
+    second = _hook()
+    assert second.try_install()
+    assert opened and set(second._focus) == set(first._focus)
+    published = []
+    monkeypatch.setattr(second, "_publish_selection", lambda selection, now: published.append(selection))
+    second.sweep()
+    assert published and any("b" in chats for chats in published[-1].values())
+
+
 def test_a_subclass_of_the_gateway_socket_still_counts(monkeypatch, tmp_path):
     class TLSSocket(WSTransport):
         pass
