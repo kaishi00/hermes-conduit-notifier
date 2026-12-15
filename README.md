@@ -2170,7 +2170,9 @@ and every bot's own setting too:
   Conduit shows as the Tasks line in the workstream's own chat. The
   workstream also marks a result you should look at first (a draft, a diff) as ready. `work_progress` stays offered while
   the bot has a registry, so turning workstreams off doesn't take it from one
-  that's running; anywhere but a workstream it answers that it's only for one.
+  that's running; anywhere but a workstream it answers that it's only for one. The Bot Chat's own work tools
+  are offered while workstreams are on and a Conduit uses the profile (or work is already under way), so a
+  host no Conduit uses doesn't carry their schemas on every request.
   A workstream doesn't save to the bot's `memory`: what's worth keeping goes
   in its report, and the coordinator decides what to remember.
 - The bot's screen (Hermes' Bot Screen, on a Linux host): one of the bot's
@@ -2502,7 +2504,10 @@ never announced.
 The bot reacts back with the `conduit_react` tool (an emoji, `messages_back`
 for an earlier message, an empty string to take it back), which Conduit shows
 on the message. Group rooms have neither: a reaction in a room isn't the
-owner's alone.
+owner's alone. Like `conduit_chat_done` and the `conduit_page_*` tools, it is
+offered only once a Conduit uses the profile: paired with the relay, or a
+Conduit, Conduit for desktop included, that has exchanged with it in the last
+30 days.
 
 ## Done chats (plugin 0.183+)
 
@@ -3161,7 +3166,7 @@ bring this up Friday" or "Pulse, remind me tomorrow to call Sam", and Hermes
 adds it with the `conduit_pulse_add` tool (`what`, in your words, and `when`:
 `YYYY-MM-DD` for that morning, `YYYY-MM-DDTHH:MM` for a time, in Pulse's time
 zone; none for tomorrow morning). Conduit's + on the Pulse screen does the
-same.
+same. The tool is offered only while Pulse is on.
 
 A typed "@pulse" never depends on the model alone (plugin 0.245.0+,
 hermes-conduit issue 4193). The plugin reads the tag itself and tells that
@@ -3584,7 +3589,9 @@ and the dashboard routes under one file lock, so they survive restarts:
   reminders, health, location, phone status, contacts) and saying to use
   the Conduit tool before other tools, skills or CLIs for the same data,
   such as gog. Each of those tools' descriptions ends the same way. Hermes
-  drops `pre_llm_call` context after the turn, so the line never piles up;
+  replays each turn's `pre_llm_call` context on later requests, so the line
+  is told once while the chat's replayed context still holds it, and again
+  once it doesn't (a compaction, a new session, or what's shared changed);
   what's shared is looked up at most once a minute. Subagents don't get it.
 - The call request carries the job's id, outcome, title and session ids so
   Conduit can open the right chat. With end-to-end encryption they are sealed
@@ -4876,11 +4883,11 @@ disk.
 | Method | Path | Body | Answer |
 | --- | --- | --- | --- |
 | POST | `/api/plugins/conduit_push/studio/moves` | `{film, title, folder, files: [{path, size, sha256}]}` | `{ok, move, need, need_bytes, reused_bytes, free_bytes, fits}`; 409 with why where the engine can't run, where Studio here holds that film already (bring it to the computer first), or while another move is getting ready (try again in a minute) |
-| POST | `/api/plugins/conduit_push/studio/moves/{move}/file?path=` | the file | `{ok}`; 400 unless its size and SHA-256 are the ones listed; 409 once the move was handed to the engine |
+| POST | `/api/plugins/conduit_push/studio/moves/{move}/file?path=` | the file | `{ok}`; 400 unless its size and SHA-256 are the ones listed; 409 once the move was handed to the engine or stopped; 404 once a stop removed it |
 | POST | `/api/plugins/conduit_push/studio/moves/{move}/done` | `{from}` (where the folder was) | `{ok}`; 409 while a file is missing |
 | GET | `/api/plugins/conduit_push/studio/moves/{move}` | | `{ok, state: sending, ready, adopted (film) or failed (why)}` |
 | DELETE | `/api/plugins/conduit_push/studio/moves/{move}` | | `{ok}` before the engine took it; 409 once it took the film or is taking it (wait for its answer instead) |
-| GET | `/api/plugins/conduit_push/studio/moves/out/{film}` | | `{ok, folder, from, files: [{path, size, mtime}], bytes}` of a film the engine holds (`mtime` in ms) |
+| GET | `/api/plugins/conduit_push/studio/moves/out/{film}` | | `{ok, folder, from, files: [{path, size, mtime}], bytes}` of a film the engine holds (`mtime` in ms), without Studio's small copies, exports or the host's own session files |
 | GET | `/api/plugins/conduit_push/studio/moves/out/{film}/file?path=` | | that file |
 | POST | `/api/plugins/conduit_push/studio/moves/out/{film}/release` | | `{ok}`: the engine lets the film go |
 

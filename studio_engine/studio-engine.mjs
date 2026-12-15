@@ -10459,6 +10459,8 @@ function takeArrivals(moves, films, hermes, here = () => false) {
 	} catch {
 		return out;
 	}
+	const placedFirst = (move) => existsSync(join(moves, move, "target.json")) && !existsSync(join(moves, move, "staging")) ? 0 : 1;
+	names.sort((a, b) => placedFirst(a) - placedFirst(b));
 	for (const move of names) {
 		const dir = join(moves, move);
 		if (existsSync(join(dir, "adopted.json")) || existsSync(join(dir, "failed.json"))) continue;
@@ -10472,6 +10474,23 @@ function takeArrivals(moves, films, hermes, here = () => false) {
 		try {
 			const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
 			const { from } = JSON.parse(readFileSync(claim, "utf8"));
+			const placed = join(dir, "target.json");
+			if (!existsSync(join(dir, "staging")) && existsSync(placed)) {
+				const folder = JSON.parse(readFileSync(placed, "utf8"))?.folder;
+				if (taken.has(manifest.film)) settleMove(moves, move, { why: t("Studio on your Hermes host has this film already, from an earlier send. Bring it here first, then send it again.") });
+				else if (here(manifest.film)) {
+					taken.add(manifest.film);
+					settleMove(moves, move, { film: manifest.film });
+				} else if (typeof folder === "string" && existsSync(folder)) {
+					taken.add(manifest.film);
+					out.push({
+						move,
+						film: manifest.film,
+						folder
+					});
+				} else settleMove(moves, move, { why: t("Studio on your Hermes host couldn’t take that film.") });
+				continue;
+			}
 			if (here(manifest.film) || taken.has(manifest.film)) {
 				settleMove(moves, move, { why: t("Studio on your Hermes host has this film already, from an earlier send. Bring it here first, then send it again.") });
 				continue;
@@ -10479,6 +10498,7 @@ function takeArrivals(moves, films, hermes, here = () => false) {
 			mkdirSync(films, { recursive: true });
 			const target = freeFolder(films, manifest.folder || "Film");
 			moveRecords(join(dir, "staging", ".conduit-studio"), from, target, hermes);
+			writeWhole(placed, JSON.stringify({ folder: target }));
 			renameSync(join(dir, "staging"), target);
 			taken.add(manifest.film);
 			out.push({
@@ -10653,7 +10673,8 @@ var HostEngine = class {
 		this.films.forget(p.id);
 		this.mirror.forget(p.id, join(p.folder, DATA_DIR)).catch(() => {});
 	}
-	/** The ready moves waiting in the engine's moves folder: which film each is for and the folder it asks for. */
+	/** The moves waiting in the engine's moves folder (ready, or taken by an engine that stopped before its answer):
+	*  which film each is for and the folder it asks for. */
 	pendingArrivals(movesDir) {
 		let names = [];
 		try {
@@ -10664,7 +10685,7 @@ var HostEngine = class {
 		const out = [];
 		for (const name of names) {
 			const dir = join(movesDir, name);
-			if (!existsSync(join(dir, "ready.json")) || existsSync(join(dir, "adopted.json")) || existsSync(join(dir, "failed.json"))) continue;
+			if (!(existsSync(join(dir, "ready.json")) || existsSync(join(dir, "taken.json"))) || existsSync(join(dir, "adopted.json")) || existsSync(join(dir, "failed.json"))) continue;
 			try {
 				const m = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
 				if (typeof m.film === "string") out.push({

@@ -873,7 +873,7 @@ def notes(monkeypatch):
     monkeypatch.setattr(plugin.conduit_first, "note", lambda: NOTES["conduit_first"])
     monkeypatch.setattr(plugin.calls, "outcome_note", lambda session_id: NOTES["calls"])
     monkeypatch.setattr(plugin, "_voice_persona_note", lambda history: NOTES["voice"])
-    monkeypatch.setattr(plugin, "_turn_surface_note", lambda platform, message, session_id="": NOTES["surface"])
+    monkeypatch.setattr(plugin, "_turn_surface_note", lambda platform, message, session_id="", told=None: NOTES["surface"])
     monkeypatch.setattr(plugin.live_activity.reporter, "turn_started", lambda session_id: None)
     return NOTES
 
@@ -912,6 +912,18 @@ def _context(session_id, platform="api_server"):
     result = plugin._pre_llm_call(session_id=session_id, turn_id="t1", platform=platform,
                                   user_message="hi", conversation_history=[])
     return (result or {}).get("context", "")
+
+
+def test_a_room_turn_with_others_gets_no_pulse_note(host, notes, monkeypatch):
+    # The room's framing is all a turn with others hears, so an @pulse there is
+    # never told Pulse is off (or to call conduit_pulse_add): its reply gets no line.
+    monkeypatch.setattr(plugin.pulse_tag, "_pulse_on", lambda: False)
+    for session_id in ("s-home", REMOTE):
+        told = (plugin._pre_llm_call(session_id=session_id, turn_id="t1", platform="api_server",
+                                     user_message="@pulse call Sam friday", conversation_history=[]) or {})
+        context = told.get("context", "")
+        assert "Not your owner" in context or "Answer only for yourself" in context
+        assert plugin.pulse_tag.OFF_NOTE not in context and plugin.pulse_tag.NOTE not in context
 
 
 def test_room_turn_framing_says_who_is_asking_and_not_to_answer_for_others(host, notes):

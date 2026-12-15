@@ -463,9 +463,10 @@ def _present_store() -> Any:
 
 def exchange_present(body: Any) -> Dict[str, Any]:
     """The installation id names a device; it doesn't authenticate one. The
-    dashboard's auth is the boundary, as on every route here."""
-    if core._load_pairing_state(core._pairing_state_path()) is None:
-        raise core.TokenError(409, "This Hermes profile isn't paired with Conduit")
+    dashboard's auth is the boundary, as on every route here. A profile no
+    phone has paired with the relay exchanges too: Conduit for desktop can't
+    pair, and its exchange is what tells the plugin a Conduit uses the profile
+    (conduit_here.available, show_tool.available; notifier#1352, #1598)."""
     module = _present_store()
     try:
         return module.PresentStore(core._calls_home()).exchange(body)

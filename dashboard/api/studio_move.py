@@ -52,6 +52,11 @@ REUSE_MIN_BYTES = 64 * 1024
 SCAN_FILES = 400_000
 SCAN_S = 90.0
 SKIP_DIRS = {"node_modules", ".git", ".venv", "venv", "__pycache__", ".cache", "backups", "proc", "sys"}
+# Studio's own folders that stay where the film was, made again where it goes (the small copies it plays and its
+# exports, files the engine is still writing among them), and its own files that belong to the host (where its copy
+# for the phone went, Codex's and Claude Code's sessions here): as the desktop's move leaves them (move.ts)
+STAYS_IN_DATA = {"proxies", "export"}
+LOCAL_FILES = {"mirror.json", "codex.json", "claude.json", "claude-mcp.json"}
 # room the host keeps free after a move
 KEEP_FREE = 2 * 1024 ** 3
 # a move nobody wrote to in a day (stopped without a DELETE, a computer that went away) is cleared
@@ -357,7 +362,32 @@ def move_state(move: str) -> Dict[str, Any]:
             return {"state": state, **json.loads((folder / name).read_text(encoding="utf-8"))}
         except (OSError, ValueError):
             pass
+    # stopped, but its folder couldn't all go: it's as gone as a stop that removed it
+    if (folder / "stopped.json").exists():
+        raise _bad(404, "No such move")
     return {"state": "ready" if any((folder / name).is_file() for name in ("ready.json", "taken.json")) else "sending"}
+
+
+def _handed_why(folder: Path) -> Optional[str]:
+    if (folder / "stopped.json").exists():
+        return "That move was stopped"
+    if any((folder / name).exists() for name in HANDED):
+        return "That move was handed to the engine already"
+    return None
+
+
+def _keep_file(folder: Path, part: Path, path: str) -> None:
+    # under the handover lock, so a done can't hand staging over between the check and the file going in
+    with _handover:
+        # stopped and removed while the file came: refused, with nothing made again where the move was
+        if not (folder / "manifest.json").is_file():
+            raise _bad(404, "No such move")
+        why = _handed_why(folder)
+        if why:
+            raise _bad(409, why)
+        target = folder / "staging" / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(part, target)
 
 
 def _held(film: str) -> Path:
@@ -381,15 +411,16 @@ def _held(film: str) -> Path:
 def film_files(film: str) -> Dict[str, Any]:
     folder = _held(film)
     files = []
+    data = folder / ".conduit-studio"
     for here, dirs, names in os.walk(folder, followlinks=False):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not (Path(here) == data and d in STAYS_IN_DATA)]
         for name in names:
             path = Path(here) / name
             if path.is_symlink() or not path.is_file():
                 continue
             rel = path.relative_to(folder).as_posix()
-            # the host's own: where its copy for the phone went, files on their way
-            if rel in (".conduit-studio/mirror.json",) or name.endswith(".conduit-part"):
+            # the host's own, and files on their way
+            if (Path(here) == data and name in LOCAL_FILES) or name.endswith(".conduit-part"):
                 continue
             try:
                 st = path.stat()
@@ -456,8 +487,9 @@ async def post_studio_move_file(request: Request, response: Response, move: str,
     _no_cache(response)
     folder = await asyncio.to_thread(_move_folder, move)
     # a file sent again after the move was handed over never makes a second staging folder
-    if any((folder / name).exists() for name in HANDED):
-        raise _bad(409, "That move was handed to the engine already")
+    why = await asyncio.to_thread(_handed_why, folder)
+    if why:
+        raise _bad(409, why)
     item = await asyncio.to_thread(_listed, folder, path)
     part = folder / f".{os.urandom(6).hex()}.part"
     try:
@@ -468,11 +500,7 @@ async def post_studio_move_file(request: Request, response: Response, move: str,
         if written != item["size"] or await asyncio.to_thread(_sha256, part, time.monotonic() + 3600) != item["sha256"]:
             raise _bad(400, "That file didn't arrive whole")
         # handed over while this one came: the engine may have taken staging already
-        if any((folder / name).exists() for name in HANDED):
-            raise _bad(409, "That move was handed to the engine already")
-        target = folder / "staging" / item["path"]
-        await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
-        await asyncio.to_thread(os.replace, part, target)
+        await asyncio.to_thread(_keep_file, folder, part, item["path"])
     except OSError as exc:
         raise _bad(500, f"Studio couldn't keep that file here: {exc.strerror or exc}")
     finally:
@@ -521,6 +549,12 @@ def _drop_move(move: str) -> Dict[str, Any]:
     except FileNotFoundError:
         if (folder / "taken.json").exists() and not (folder / "failed.json").exists():
             raise _bad(409, "The host is taking that film already")
+        # stopped while its files still came: marked the same way, so a folder that can't all go still reads as
+        # stopped (the lock keeps a done from handing it over meanwhile)
+        try:
+            (folder / "stopped.json").write_text("{}", encoding="utf-8")
+        except OSError:
+            pass
     except OSError as exc:
         raise _bad(500, f"Studio couldn't stop that move: {exc.strerror or exc}")
     shutil.rmtree(folder, ignore_errors=True)

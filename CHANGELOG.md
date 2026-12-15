@@ -15,6 +15,30 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.281.0 (2026-12-15)
+
+### Fixes
+
+- Conduit for desktop on a Hermes no phone is paired with now says it's there when it checks for confirmations, so that Hermes offers it cards and the tools only Conduit acts on; before, the check was turned away until a phone paired.
+
+### New and improved
+
+- On a Hermes no Conduit uses yet, your bot isn't offered the tools only Conduit can act on (pages, reactions, Done chats, workstreams), so its requests are smaller; Pulse's add tool is offered only while Pulse is on.
+
+## 0.280.1 (2026-12-15)
+
+### Fixes
+
+- A film's send to your Hermes host that you stopped, but whose folder couldn't all be removed, now reads as stopped instead of still sending, and a file sent to it again says it was stopped.
+- Bringing a film from your Hermes host back to your computer no longer fails with "No such file" when Studio there is still making its small copies for playback: those copies, its exports and the host's own session files stay on the host, as they do when a film goes the other way.
+- A send whose answer was lost no longer fails when your Hermes host had already taken the film, and a send cut short while the host was putting the film in place is finished on the next try instead of being made twice.
+
+## 0.280.0 (2026-12-15)
+
+### New and improved
+
+- Long chats with your bot use fewer tokens: the standing guidance the plugin gives each turn is told once while the chat still holds it, not again every turn.
+
 ## 0.279.1 (2026-12-15)
 
 ### Fixes

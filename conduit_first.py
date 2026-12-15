@@ -5,9 +5,10 @@ on Conduit's sharing has two ways to the same answer, and Hermes takes
 whichever its skills or memory mention first: often the slower one, a CLI that
 asks Google over the network, where Conduit's copy is already on this host
 and covers every account on the phone. So each shared tool's description says
-to use it first, and each turn of a main conversation gets one line naming
-what the phone shares here. Hermes treats ``pre_llm_call`` context as part of
-that turn only, so the line never piles up in the chat.
+to use it first, and a main conversation's turns get one line naming
+what the phone shares here. Hermes replays each turn's ``pre_llm_call`` context on
+later turns (api_content), so the line is told again only once the chat no
+longer holds it word for word (standing_notes, notifier#1476).
 """
 
 from __future__ import annotations

@@ -1,6 +1,8 @@
 """'@pulse' typed in a chat, caught by the plugin (pulse_tag, hermes-conduit issue 4193)."""
 
+import importlib
 import json
+import sqlite3
 import time
 from datetime import datetime, timezone
 
@@ -64,12 +66,34 @@ def test_the_tag_is_a_word_of_its_own_outside_code_and_quotes(message, found):
     assert tag.tagged(message) is found
 
 
-def test_a_tagged_turn_is_told_to_add_it_and_an_untagged_one_forgets_the_last():
+def test_a_tagged_turn_is_told_to_add_it_and_an_untagged_one_forgets_the_last(monkeypatch):
+    monkeypatch.setattr(tag, "_pulse_on", lambda: True)
     assert tag.start(CHAT, "t1", "@pulse call Sam friday") == tag.NOTE
     assert "conduit_pulse_add" in tag.NOTE
     assert tag.start(CHAT, "t2", "thanks") is None
     assert tag._turns == {}
     assert tag.start("", "t1", "@pulse call Sam") is None
+
+
+def test_with_pulse_off_a_tagged_turn_isnt_told_to_call_the_tool_it_isnt_offered(monkeypatch):
+    # notifier#1476: conduit_pulse_add is offered only while Pulse is on.
+    monkeypatch.setattr(tag, "_pulse_on", lambda: False)
+    note = tag.start(CHAT, "t1", "@pulse call Sam friday")
+    assert note == tag.OFF_NOTE and "conduit_pulse_add" not in note
+    assert CHAT in tag._turns, "the turn is kept, so its end still says Pulse is off"
+    assert "don't say it yourself" in note, "the line is Conduit's, not the model's: it isn't told twice"
+
+
+def test_a_pulse_read_that_fails_isnt_taken_for_pulse_off(monkeypatch):
+    store = importlib.import_module(tag.__package__ + ".pulse_store")
+
+    def busy(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "enabled_read_only", busy)
+    assert tag.start(CHAT, "t1", "@pulse call Sam friday") == tag.NOTE
+    asks_module = importlib.import_module(tag.__package__ + ".pulse_asks")
+    assert asks_module.available() is True, "the note and the tool's offer read it the same way"
 
 
 def test_the_models_add_ends_the_reply_with_its_line(live):
@@ -227,6 +251,20 @@ def hooked(live, monkeypatch, draws=True):
     monkeypatch.setattr(plugin.turn_surface, "from_conduit", lambda session_id: True)
     monkeypatch.setattr(live_pulse, "tag_reader", lambda: None)
     return plugin, pulse_tag
+
+
+def test_with_pulse_off_the_hooks_tell_the_turn_once_and_add_one_off_line(live, monkeypatch):
+    # notifier#1476 review: the off note and the reply's line, end to end through the hooks.
+    plugin, pulse_tag = hooked(live, monkeypatch)
+    live.store.set("enabled", False)
+    said(live, "@pulse water the plants")
+    note = plugin._pulse_tag_note(CHAT, "t1", "@pulse water the plants", "tui")
+    assert note == pulse_tag.OFF_NOTE and "conduit_pulse_add" not in note
+    out = plugin._transform_llm_output(response_text="Your plants will be fine.", session_id=CHAT, model="m",
+                                       platform="tui", turn_id="t1")
+    assert out.startswith("Your plants will be fine.\n\n") and out.count("::conduit-pulse{") == 1
+    assert 'error="pulse_off"' in out
+    assert live.store.open_items("commitment") == []
 
 
 def test_the_hooks_tell_the_turn_and_line_its_reply(live, monkeypatch):
