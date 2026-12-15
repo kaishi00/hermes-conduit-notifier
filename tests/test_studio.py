@@ -678,6 +678,48 @@ def test_a_fetch_upload_lands_beside_its_call(client):
     assert client.store.blob_path(request["id"], "down").read_bytes() == b"png" * 10
 
 
+def test_an_upload_writes_off_the_event_loop_in_batches(client, monkeypatch):
+    """A blob of up to a gigabyte comes in on the loop that serves every client's routes: its writes go
+    to a thread, a megabyte at a time (#1567)."""
+    import asyncio
+
+    calls = []
+    real = asyncio.to_thread
+
+    async def to_thread(fn, *args, **kwargs):
+        calls.append(getattr(fn, "__name__", repr(fn)))
+        return await real(fn, *args, **kwargs)
+
+    monkeypatch.setattr(api.studio.asyncio, "to_thread", to_thread)
+    monkeypatch.setattr(api.studio, "_STREAM_WRITE_BYTES", 64)
+    request = client.store.add_request(PC, "nahida", "", SESSION, "", "fetch", {"slot": "Card"})
+    client.store.claim(PC)
+    body = b"x" * 300
+
+    def chunks():
+        for at in range(0, len(body), 10):
+            yield body[at:at + 10]
+
+    response = client.post(f"{BASE}/studio/blob", params={"computer": PC, "id": request["id"]}, content=chunks())
+    assert response.status_code == 200 and response.json()["bytes"] == 300
+    assert client.store.blob_path(request["id"], "down").read_bytes() == body
+    assert {"open", "write", "close", "replace"} <= set(calls)
+
+    # Chunks as a network delivers them are gathered into batches, not one write each.
+    class Streamed:
+        headers: dict = {}
+
+        async def stream(self):
+            for part in chunks():
+                yield part
+
+    calls.clear()
+    target = client.store.root / "batched.part"
+    assert asyncio.run(api.studio._stream_into(Streamed(), target, 1000)) == 300
+    assert target.read_bytes() == body
+    assert calls.count("write") == 5  # 70 bytes each time past 64, then the 20 left
+
+
 def test_an_upload_for_a_call_given_up_on_is_dropped(client, monkeypatch):
     request = client.store.add_request(PC, "nahida", "", SESSION, "", "fetch", {"slot": "Card"})
     client.store.claim(PC)
