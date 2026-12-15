@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.277.5 (2026-12-15)
+
+### Fixes
+
+- A large upload to Conduit Studio no longer holds up the dashboard while it is written to disk.
+
 ## 0.277.4 (2026-12-15)
 
 ### Fixes
