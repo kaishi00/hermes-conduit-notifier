@@ -807,6 +807,14 @@ def test_a_notice_turn_keeps_a_full_report_and_its_own_words_and_says_nothing_ne
                           ("assistant", "", None)])
     _finish(sid, "")
     assert on.get(ref).last_result == kept
+    # Nor does one that fails.
+    on.update(ref, status="running")
+    _turns_db(home, sid, [("user", "[IMPORTANT: Background process proc_10 completed (exit code 1).]", None),
+                          ("assistant", "Provider error.", None)])
+    work.turn_started(sid)
+    work.turn_ended(sid, "Provider error.")
+    work.turn_finished(sid, failed=True, interrupted=False)
+    assert on.get(ref).status == "failed" and on.get(ref).last_result == kept
 
 
 def test_asks_never_go_in_a_circle_or_deeper_than_two_bots(bots, hermes, monkeypatch):

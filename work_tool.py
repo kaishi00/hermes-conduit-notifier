@@ -2461,7 +2461,9 @@ def _deliver_answer(asker_home: Path, asker_store: work_store.Store, theirs: wor
                 # issue 1593). Behind it while the work waits on the user, so
                 # an answer never reads as theirs to a question or approval;
                 # a steer Hermes refuses goes behind it too.
-                how = "add" if needs.status == "running" else "after"
+                # As it stands now: an approval may have come up meanwhile.
+                now_row = asker_store.get(needs.ref)
+                how = "add" if (now_row or needs).status == "running" else "after"
                 outcome, tip = work_broker.Broker(asker_home).send(needs.session_id, text, how, yolo=yolo)
                 _yolo_sent(asker_store, needs.ref, yolo)
             except Exception as error:  # noqa: BLE001 — it goes to the asking Bot Chat instead
