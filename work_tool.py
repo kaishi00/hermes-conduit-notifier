@@ -172,6 +172,11 @@ NOTE_CHARS = 8000
 # The coordination rules (work_coord.RULES), once this Bot Chat's replayed
 # context already holds them word for word (standing_notes, notifier#1476).
 COORDINATION_TOLD = "Coordinate the workstreams by the rules told earlier in this chat (they still hold)."
+# How the Bot Chat routes its work and reaches the work tools (the note's
+# opening rules), once its replayed context already holds them word for word:
+# about 4 KB that was repeated on every turn (argastefinnen on notifier#1502).
+ROUTING_TOLD = ("Route this bot's work and reach the work tools as told earlier in this chat (that still holds): "
+                "quick things yourself, longer work to a workstream.")
 # Open workstreams the Bot Chat has already heard from that stay in its note.
 DIGEST_HEARD_ITEMS = 6
 READ_MESSAGES = 12
@@ -6837,6 +6842,12 @@ def digest(session_id: Any, told: Callable[[str], bool] = lambda _text: False) -
              + _settings_line(home, store))
     if reason:
         rules = f"Bot workstreams can't run here: {reason}"
+    else:
+        try:
+            if told(rules):
+                rules = ROUTING_TOLD
+        except Exception:  # noqa: BLE001 — the full rules are the safe side
+            logger.debug("conduit_push: couldn't check the replayed routing", exc_info=True)
     screen = _screen_line(home)
     if setting == "off" or reason:
         body = "\n".join(line for line, _ in lines) if lines else "- none open"

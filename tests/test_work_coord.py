@@ -635,6 +635,21 @@ def test_the_coordination_rules_are_named_once_the_bot_chat_holds_them(on, herme
     assert coord.RULES["auto"] in work.digest(BOT_CHAT, told=standing.told_by([f"earlier message\n\n{full}"]))
 
 
+def test_the_routing_rules_are_named_once_the_bot_chat_holds_them(on, hermes):
+    # argastefinnen on notifier#1502: the note's opening rules (about 4 KB) were the same every turn too.
+    standing = sys.modules[work.__package__ + ".standing_notes"]
+    full = work.digest(BOT_CHAT)
+    rules = full.split("\n")[1]
+    assert rules.startswith("You coordinate this bot's work") and work.ROUTING_TOLD not in full
+    short = work.digest(BOT_CHAT, told=standing.told_by([f"earlier message\n\n{full}"]))
+    assert work.ROUTING_TOLD in short and rules not in short
+    assert "Your work (each line's age" in short and len(short) < len(full) - 2000
+    # A changed rule (another setting line) is told whole again.
+    on.set_coordination("auto")
+    again = work.digest(BOT_CHAT, told=standing.told_by(["earlier message\n\nYou coordinate this bot's work. Old rules."]))
+    assert work.ROUTING_TOLD not in again and again.split("\n")[1].startswith("You coordinate this bot's work")
+
+
 def test_under_ask_a_turn_the_user_just_started_isnt_interrupted(on, hermes, home):
     """The row says the work is idle, but the user started a turn in its
     chat since: the Bot Chat's own words are added to that turn."""
