@@ -96,6 +96,13 @@ SCHEMAS = (PUBLISH_SCHEMA, LIST_SCHEMA, READ_SCHEMA, DATA_SCHEMA)
 _EMOJI = {PUBLISH: "📄", LIST: "📄", READ: "📄", DATA: "📄"}
 
 
+
+def available() -> bool:
+    """Shown to the model only while a Conduit uses this profile (conduit_here, notifier#1476)."""
+    from . import conduit_here
+
+    return conduit_here.available()
+
 def register(ctx: Any, *, is_child: Callable[[Any], bool] = lambda _: False) -> None:
     """Registers the tools, if this Hermes supports plugin tools."""
     if not hasattr(ctx, "register_tool"):
@@ -106,7 +113,7 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool] = lambda _: False) -> 
         def handler(args: Any, session_id: Any = None, _name: str = name, **_: Any) -> str:
             return handle(_name, args, session_id=session_id, is_child=is_child)
 
-        tool = {"name": name, "toolset": TOOLSET, "schema": schema, "handler": handler}
+        tool = {"name": name, "toolset": TOOLSET, "schema": schema, "handler": handler, "check_fn": available}
         try:
             try:
                 ctx.register_tool(**tool, description=schema["description"], emoji=_EMOJI[name])
