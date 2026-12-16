@@ -996,7 +996,7 @@ imports:
     optional: ["get_clarify_timeout"]
   tools.clarify_tool:
     required: ["strip_recommended"]
-    optional: ["_normalize_questions", "_result"]
+    optional: ["_normalize_questions", "_result", "mark_recommended"]
   tools.context:
     optional: ["is_interrupted"]
   tools.cronjob_tools:

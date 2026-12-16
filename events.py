@@ -55,6 +55,7 @@ PLUGIN_CAPABILITIES = [
 # native clarify path continues) instead of losing the notification.
 MAX_BATCH_QUESTIONS = 8
 MAX_BATCH_CHOICES = 8
+RECOMMENDED_LABEL = "(Recommended)"
 
 # Same accepted-qid contract as the relay's sanitizeBatchQuestions: this
 # plugin must never emit a batch the relay would silently shrink.
@@ -577,6 +578,30 @@ def clarify_decision(
     return decision
 
 
+def mark_recommended_locally(labels: list[str]) -> list[str]:
+    """Local mark_recommended for payload building when the Hermes tool's own
+    helper is unavailable. Mirrors tools.clarify_tool.mark_recommended: the
+    first choice (schema says best-first) is suffixed with "(Recommended)"
+    when there is something to prefer it over; idempotent, and decoration is
+    skipped when the label already carries the suffix."""
+    first = str(labels[0]).strip() if labels else ""
+    if len(labels) < 2 or first.casefold().endswith(RECOMMENDED_LABEL.casefold()):
+        return list(labels)
+    return [f"{first} {RECOMMENDED_LABEL}"] + list(labels[1:])
+
+
+def payload_choice_labels(labels: list[str]) -> list[str]:
+    """Decorated display labels for a card payload. Uses Hermes' own
+    mark_recommended when importable so the card matches the native prompt
+    exactly; falls back to the local mirror otherwise."""
+    try:
+        from tools.clarify_tool import mark_recommended
+
+        return list(mark_recommended(list(labels)))
+    except Exception:
+        return mark_recommended_locally(list(labels))
+
+
 def normalize_clarify_questions(args: Any) -> list[dict[str, Any]]:
     """Normalize every clarify arg shape into one batch-capable list.
 
@@ -605,7 +630,12 @@ def normalize_clarify_questions(args: Any) -> list[dict[str, Any]]:
                         "qid": entry["qid"],
                         "id": entry.get("id"),
                         "question": entry["question"],
-                        "choices": list(entry["choices_offered"] or []),
+                        # Decorated `choices`, not the raw `choices_offered`:
+                        # the card must show the same "(Recommended)" hint the
+                        # native prompt shows. strip_recommended/_full_choice
+                        # strip the suffix on the way back, so answers stay
+                        # clean.
+                        "choices": list(entry["choices"] or []),
                         "multi_select": bool(entry["multi_select"]),
                     }
                     for entry in normalized[:MAX_BATCH_QUESTIONS]
@@ -616,7 +646,7 @@ def normalize_clarify_questions(args: Any) -> list[dict[str, Any]]:
     text = scalar_question_text(args)
     if not text:
         return []
-    labels = flatten_choice_labels(args.get("choices"))
+    labels = payload_choice_labels(flatten_choice_labels(args.get("choices")))
     return [
         {
             "qid": "q0",
@@ -660,7 +690,7 @@ def _normalize_questions_locally(raw_questions: list[Any]) -> list[dict[str, Any
         text = str(item.get("question") or "").strip()
         if not text:
             return []
-        labels = flatten_choice_labels(item.get("choices"))
+        labels = payload_choice_labels(flatten_choice_labels(item.get("choices")))
         normalized.append(
             {
                 "qid": f"q{index}",

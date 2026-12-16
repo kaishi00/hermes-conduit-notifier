@@ -298,7 +298,7 @@ def test_legacy_scalar_invocation_round_trips_scalar_through_the_real_relay(rela
         assert decision["kind"] == "clarify"
         assert decision["request_id"].startswith("conduit-push-")
         assert decision["question"] == "Which environment?"
-        assert decision["choices"] == ["staging", "prod"]
+        assert decision["choices"] == ["staging (Recommended)", "prod"]
         # THE contract: a legacy scalar invocation pushes the scalar decision,
         # so the relay parks it on the scalar path end to end.
         assert "questions" not in decision, "legacy scalar must not push a batch decision"
@@ -319,7 +319,7 @@ def test_legacy_scalar_invocation_round_trips_scalar_through_the_real_relay(rela
         assert "error" not in holder, holder.get("error")
         assert json.loads(holder["result"]) == {
             "question": "Which environment?",
-            "choices_offered": ["staging", "prod"],
+            "choices_offered": ["staging (Recommended)", "prod"],
             "user_response": "staging",
         }
 
@@ -346,7 +346,7 @@ def test_one_entry_questions_invocation_round_trips_batch_through_the_real_relay
         # Strict-boolean sanitizer contract: multi_select rides only when
         # true; the relay's store adds the wire-shape false on intake.
         assert decision["questions"] == [
-            {"qid": "q0", "question": "Which environment?", "choices": ["staging", "prod"]},
+            {"qid": "q0", "question": "Which environment?", "choices": ["staging (Recommended)", "prod"]},
         ]
 
         status, payload = _request(
@@ -364,7 +364,7 @@ def test_one_entry_questions_invocation_round_trips_batch_through_the_real_relay
         assert "error" not in holder, holder.get("error")
         assert json.loads(holder["result"]) == {
             "responses": [
-                {"question": "Which environment?", "choices_offered": ["staging", "prod"], "status": "answered",
+                {"question": "Which environment?", "choices_offered": ["staging (Recommended)", "prod"], "status": "answered",
                  "user_response": "staging"},
             ],
             "outcome": "submitted",

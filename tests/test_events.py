@@ -315,9 +315,9 @@ def test_normalize_clarify_questions_preserves_the_full_batch():
         ("q1", "Which tests?"),
         ("q2", "Just one word?"),
     ]
-    assert batch[0]["choices"] == ["staging", "prod"]
+    assert batch[0]["choices"] == ["staging (Recommended)", "prod"]
     assert batch[1]["multi_select"] is True
-    assert batch[1]["choices"] == ["unit", "ui"], "dict-shaped choices flatten to labels"
+    assert batch[1]["choices"] == ["unit (Recommended)", "ui"], "dict-shaped choices flatten to labels"
     assert batch[2]["multi_select"] is False
 
 
