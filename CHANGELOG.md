@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.286.0 (2026-12-16)
+
+### New and improved
+
+- Media and composed cards in `conduit_show` can now show gateway-local images (such as agent screenshots inside the gateway's `images`, `screenshots` or `cache` folders), validated with `/api/media`'s rules and stamped with their modification time so live cards update frames in place.
+
 ## 0.285.3 (2026-12-16)
 
 ### Fixes
