@@ -397,8 +397,12 @@ def _first_answer_wins(
             # The native path resolved the whole call first (desktop/CLI
             # answered through the gateway). Release the parked decision so
             # a late device answer is rejected (409) instead of being
-            # reported as accepted while its result is discarded.
+            # reported as accepted while its result is discarded, and take
+            # the wait's card off the Needs you list at once: a Conduit with
+            # the chat on screen must not hand out (or draw a second time)
+            # a question Hermes has already had answered (notifier#965).
             _release_decision(request_id, relay_won)
+            calls.forget_waiting_card(request_id)
             if "original_error" in outcome:
                 raise outcome["original_error"]
             return outcome["original"]

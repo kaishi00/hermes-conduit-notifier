@@ -272,7 +272,7 @@ def test_relay_answer_wins_and_formats_like_the_builtin_tool():
     parsed = json.loads(result)
     assert parsed == {
         "question": "Which color?",
-        "choices_offered": ["Red", "Blue"],
+        "choices_offered": ["Red (Recommended)", "Blue"],
         "user_response": "Red",
     }
     # The push carried the plugin-minted, answerable decision.
@@ -283,7 +283,7 @@ def test_relay_answer_wins_and_formats_like_the_builtin_tool():
     assert decision["kind"] == "clarify"
     assert decision["request_id"].startswith("conduit-push-")
     assert decision["question"] == "Which color?"
-    assert decision["choices"] == ["Red", "Blue"]
+    assert decision["choices"] == ["Red (Recommended)", "Blue"]
     # A legacy scalar invocation pushes the SCALAR decision: no questions[],
     # so the relay parks it on the scalar path and answers {"answer": ...}.
     assert "questions" not in decision
@@ -406,7 +406,7 @@ def test_dict_shaped_choices_flatten_to_labels():
         }))
     finally:
         release.set()
-    assert fake.enqueued[0]["decision"]["choices"] == ["Ship it", "Hold", "Ask user"]
+    assert fake.enqueued[0]["decision"]["choices"] == ["Ship it (Recommended)", "Hold", "Ask user"]
 
 
 def test_child_sessions_keep_the_original_path():
@@ -730,7 +730,7 @@ def test_one_question_questions_array_is_batch_protocol_and_formats_batch_result
     parsed = json.loads(result)
     assert parsed == {
         "responses": [
-            {"question": "Which environment?", "choices_offered": ["staging", "prod"], "status": "answered",
+            {"question": "Which environment?", "choices_offered": ["staging (Recommended)", "prod"], "status": "answered",
              "user_response": "staging"},
         ],
         "outcome": "submitted",
@@ -761,7 +761,7 @@ def test_legacy_scalar_single_question_still_formats_scalar_result():
         release.set()
     decision = fake.enqueued[0]["decision"]
     assert decision["question"] == "Which environment?"
-    assert decision["choices"] == ["staging", "prod"]
+    assert decision["choices"] == ["staging (Recommended)", "prod"]
     assert "questions" not in decision, "a scalar invocation must push a scalar decision"
     parsed = json.loads(result)
     assert parsed["user_response"] == "staging"
@@ -831,9 +831,9 @@ def test_batch_push_preserves_every_question_and_relay_completion_wins():
     parsed = json.loads(result)
     assert parsed == {
         "responses": [
-            {"question": "Which environment?", "choices_offered": ["staging", "prod"], "status": "answered",
+            {"question": "Which environment?", "choices_offered": ["staging (Recommended)", "prod"], "status": "answered",
              "user_response": "staging"},
-            {"question": "Which tests should run?", "choices_offered": ["unit", "ui"], "status": "answered",
+            {"question": "Which tests should run?", "choices_offered": ["unit (Recommended)", "ui"], "status": "answered",
              "user_response": ["unit"]},
         ],
         "outcome": "submitted",
@@ -1121,8 +1121,8 @@ def test_relay_answers_are_built_by_hermes_clarify_result_when_it_exists(monkeyp
     assert result == "built by hermes"
     [(normalized, reply)] = seen
     assert normalized == [
-        {"qid": "q0", "question": "Which environment?", "choices_offered": ["staging", "prod"], "multi_select": False},
-        {"qid": "q1", "question": "Which tests should run?", "choices_offered": ["unit", "ui"], "multi_select": True},
+        {"qid": "q0", "question": "Which environment?", "choices_offered": ["staging (Recommended)", "prod"], "multi_select": False},
+        {"qid": "q1", "question": "Which tests should run?", "choices_offered": ["unit (Recommended)", "ui"], "multi_select": True},
     ]
     assert reply == {"answers": {"q0": "staging", "q1": '["unit", "ui"]'}, "outcome": "submitted"}
 
@@ -1133,7 +1133,7 @@ def test_a_relay_answered_batch_has_status_outcome_and_null_absences():
         {"question": "Name for the branch?"},
     ]}, {"q0": "staging", "q1": "fix-login"})
     assert json.loads(result) == {"responses": [
-        {"question": "Which environment?", "choices_offered": ["staging", "prod"], "status": "answered",
+        {"question": "Which environment?", "choices_offered": ["staging (Recommended)", "prod"], "status": "answered",
          "user_response": "staging"},
         {"question": "Name for the branch?", "choices_offered": None, "status": "answered",
          "user_response": "fix-login"},
@@ -1156,7 +1156,8 @@ def test_a_card_label_cut_from_a_long_choice_answers_with_the_full_choice():
     result, _ = _relay_answers(args, {"q0": label})
     [row] = json.loads(result)["responses"]
     assert row["user_response"] == LONG_CHOICE
-    assert row["user_response"] in row["choices_offered"]
+    assert row["user_response"] == row["choices_offered"][0][: -len(" (Recommended)")], (
+        row["user_response"], row["choices_offered"])
 
 
 def test_a_cut_label_maps_back_on_the_relay_s_utf16_cut_and_in_multi_select():
