@@ -276,3 +276,13 @@ def test_where_the_cut_lags_behind_what_was_approved_is_told_until_it_changes(tm
 
 def test_the_guidance_says_approving_a_version_doesnt_change_the_cut():
     assert "nothing the user approves on the shelf reaches it by itself" in note_mod.guidance("Moon Song")
+
+
+def test_a_record_whose_lag_isnt_a_list_still_gets_the_plan_note(tmp_path):
+    _film(tmp_path, [_bot()])
+    record = tmp_path / "conduit-studio" / "films" / FILM / "film.json"
+    data = json.loads(record.read_text(encoding="utf-8"))
+    data["view"]["outOfStep"] = {"not": "a list"}
+    record.write_text(json.dumps(data), encoding="utf-8")
+    text = note_mod.note(tmp_path, CHAT, "nahida", [_user("a")], no_title, user_message="a")
+    assert "Conduit Studio's Plan for “Moon Song”" in text and "is behind" not in text

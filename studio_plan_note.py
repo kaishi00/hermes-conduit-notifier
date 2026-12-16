@@ -66,7 +66,8 @@ def _films_plan(record: Any) -> Optional[dict[str, Any]]:
     pages = [p.get("name") for p in view.get("pages") or ()
              if isinstance(p, dict) and isinstance(p.get("name"), str) and str(p.get("text") or "").strip()]
     # where the Cut lags behind what the user approved, as Studio works it out (Production.outOfStep)
-    behind = [" ".join(line.split())[:MAX_LINE] for line in (view.get("outOfStep") or ())[:MAX_LINES]
+    lines = view.get("outOfStep")
+    behind = [" ".join(line.split())[:MAX_LINE] for line in (lines if isinstance(lines, list) else [])[:MAX_LINES]
               if isinstance(line, str) and line.strip()]
     return {"title": " ".join(str(record.get("title") or view.get("title") or "").split()) or "Film",
             "bots": bots, "pages": pages, "behind": behind}
