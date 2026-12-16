@@ -15,7 +15,12 @@ So a turn of a film's chat is told up to three things (``note``):
 - every ``NUDGE_EVERY`` of the user's messages since the chat last wrote a
   page, a short nudge naming the starter pages still unwritten. Each nudge
   is told on its own turn only, so the chat holds one every few messages at
-  most, never one a turn.
+  most, never one a turn;
+- where the Cut lags behind what the user approved (Studio's ``outOfStep``
+  in the film's view: a shot playing an older version than one approved,
+  approved work nothing plays), told again only when that changes, since
+  nothing approved on the shelf reaches the Cut by itself (Eric,
+  2026-12-16: "nothing really tells it to keep stage and cut up to date").
 
 Which chat is a film's comes from the films' copies on this host
 (studio_store.FilmStore): each film's record lists its agents, a Hermes bot
@@ -27,6 +32,7 @@ it.
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 from pathlib import Path
@@ -67,8 +73,8 @@ def _films_plan(record: Any) -> Optional[dict[str, Any]]:
              if isinstance(p, dict) and isinstance(p.get("name"), str) and str(p.get("text") or "").strip()]
     # where the Cut lags behind what the user approved, as Studio works it out (Production.outOfStep)
     lines = view.get("outOfStep")
-    behind = [" ".join(line.split())[:MAX_LINE] for line in (lines if isinstance(lines, list) else [])
-              if isinstance(line, str) and line.strip()][:MAX_LINES]
+    kept = (line for line in (lines if isinstance(lines, list) else []) if isinstance(line, str) and line.strip())
+    behind = [" ".join(line.split())[:MAX_LINE] for line in itertools.islice(kept, MAX_LINES)]
     return {"title": " ".join(str(record.get("title") or view.get("title") or "").split()) or "Film",
             "bots": bots, "pages": pages, "behind": behind}
 
