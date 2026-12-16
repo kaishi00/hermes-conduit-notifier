@@ -2170,6 +2170,15 @@ def test_edits_hermes_kept_in_a_stash_are_noted_through_the_reload(monkeypatch, 
     assert job["step"] == "restarting_dashboard" and scheduled
     assert job["local_edits_stashed"] is True
     assert STASH_OUTPUT not in json.dumps(job)
+    # The restarted dashboard (a new boot, the new version loaded) finishes the saved job and keeps it.
+    path = tmp_path / api.self_update.SELF_UPDATE_FILE
+    path.write_text(json.dumps({**job, "boot_id": "old", "version": api.capabilities.LOADED_VERSION}))
+    notified = []
+    finished = api.self_update.finish_self_update_after_restart(path, notified.append, delay=0)
+    assert finished["step"] == "done" and finished["local_edits_stashed"] is True
+    api.self_update.time.sleep(0.2)
+    assert [n["step"] for n in notified] == ["done"] and notified[0]["local_edits_stashed"] is True
+    assert json.loads(path.read_text())["local_edits_stashed"] is True
 
 
 def test_a_clean_update_says_nothing_about_a_stash(monkeypatch, tmp_path):
