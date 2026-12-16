@@ -968,12 +968,20 @@ def test_reload_mcp_and_skills_run_in_conduits_shapes_on_the_listener(listener):
         # (the canary after v1.0.4), which turns the prompt off, then reloads or names the servers
         # that didn't connect. Conduit reads either answer.
         always = await sock.call("reload.mcp", {"session_id": sid, "confirm": True, "always": True})
-        if _refusal(always) != "invalid_params":
+        if "error" not in always or _refusal(always) != "invalid_params":
             if "error" in always:
                 assert _refusal(always) == "mcp_servers_unavailable", always
-                assert "did not connect: " in always["error"]["data"]["detail"], always
+                detail = (always["error"].get("data") or {}).get("detail") or ""
+                assert "did not connect: " in detail, always
             else:
                 assert always["result"]["status"] == "reloaded", always
+            # Kept, not just accepted: the next plain reload no longer asks.
+            again = await sock.call("reload.mcp", {"session_id": sid})
+            if "error" in again:
+                assert _refusal(again) == "mcp_servers_unavailable", again
+                assert "did not connect: " in ((again["error"].get("data") or {}).get("detail") or ""), again
+            else:
+                assert again["result"]["status"] == "reloaded", again
 
         rescanned = await sock.result("skills.reload", {"session_id": sid})
         assert "skill(s) available" in rescanned["output"], rescanned
