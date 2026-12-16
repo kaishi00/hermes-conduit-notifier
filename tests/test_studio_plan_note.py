@@ -226,3 +226,23 @@ def test_a_message_of_two_text_parts_is_this_turns_own(tmp_path):
     three = [_user("a"), _user("b"), parts]
     assert "sent 3 messages" in note_mod.note(tmp_path, CHAT, "nahida", three, no_title, told=told,
                                               user_message="[voice note]\nlike this")
+
+
+def test_a_steer_hermes_saved_with_studios_note_and_the_users_words_counts():
+    merged = {"role": "user", "display_kind": "steer", "content":
+              "[OUT-OF-BAND USER MESSAGE]\nConduit Studio: Eric left a note on shot 3\nmake it shorter\n"
+              "[/OUT-OF-BAND USER MESSAGE]"}
+    assert note_mod.messages_since_page([_user("a"), merged]) == 2
+
+
+def test_rows_of_other_kinds_are_not_the_users():
+    done = {"role": "user", "display_kind": "async_delegation_complete", "content": "[ASYNC COMPLETE] the render"}
+    assert note_mod.messages_since_page([_user("a"), done, _user("b")]) == 2
+
+
+def test_a_turn_hermes_started_itself_gets_no_nudge(tmp_path):
+    _film(tmp_path, [_bot()], pages=[(p, "x") for p in note_mod.STARTERS])
+    told = plugin.standing_notes.told_by([note_mod.guidance("Moon Song")])
+    nudge = "[System: Continue now. Your previous reply was cut off]"
+    three = [_user("a"), _user("b"), _user("c"), {"role": "assistant", "content": "ok"}, _user(nudge)]
+    assert note_mod.note(tmp_path, CHAT, "nahida", three, no_title, told=told, user_message=nudge) is None

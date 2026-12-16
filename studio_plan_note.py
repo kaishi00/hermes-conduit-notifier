@@ -131,15 +131,17 @@ STUDIO_SAYS = ("[Conduit Studio]", "Conduit Studio:")  # how Studio's own notes 
 def _not_theirs(message: dict[str, Any]) -> bool:
     """A row the user didn't write: a hidden turn (Studio's handoff, a poke),
     Studio's note steered into a running turn (Hermes wraps a steer in its
-    out-of-band markers), or one Hermes writes itself (its compaction
-    summary, its continue nudges). The user's own steered words count."""
+    out-of-band markers), a row of another kind Hermes or Conduit writes (a
+    finished background task), or one Hermes writes itself with none (its
+    compaction summary, its continue nudges). The user's own steered words
+    count, also when Hermes saved them in one row with Studio's note."""
     shown, text = message.get("display_kind"), _text(message.get("content"))
-    if shown == "hidden":
-        return True
     if shown == "steer":
         said = work_coord._STEER_OPEN.sub("", text).replace(work_coord._STEER_CLOSE, "")
-        return said.lstrip().startswith(STUDIO_SAYS)
-    return shown is None and work_coord.hermes_own(text)
+        lines = [line.strip() for line in said.splitlines() if line.strip()]
+        return bool(lines) and all(line.startswith(STUDIO_SAYS) for line in lines)
+    # as work_coord reads the user's words: only rows with no kind, and not Hermes' own
+    return shown is not None or work_coord.hermes_own(text)
 
 
 def messages_since_page(history: Iterable[Any]) -> int:
