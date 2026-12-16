@@ -1383,6 +1383,20 @@ class CallStore:
         rings = [dict(ring) for ring in kept if since is None or ring["changed"] > since]
         return {"rings": rings, "now": now}
 
+    def pending_ring(self, call_id: str) -> dict[str, Any] | None:
+        state = self._load()
+        if any(r['id'] == call_id and r['state'] == 'ringing' for r in state['rings']):
+            return state['ring_handles'].get(call_id)
+        return None
+
+    def remote_stop(self, call_id: str, ring_id: str, outcome: str) -> None:
+        if outcome not in ('answered', 'declined'):
+            return
+        with self._locked() as state:
+            if state['ring_handles'].get(call_id, {}).get('id') == ring_id:
+                self._settle_rings(state, outcome, call_id)
+                state['ring_handles'].pop(call_id, None)
+
     def _settle_rings(self, state: dict[str, Any], outcome: str, call_id: str | None = None) -> None:
         """Settles the rings still ringing (only ``call_id``'s, when named)."""
         now = self.clock()
