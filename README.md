@@ -4809,6 +4809,14 @@ Studio", with no parent, so it is never a workstream. The user talks to the
 bot there from Studio's Room. Until a film has one, Conduit uses the chat the
 bot last used for Studio.
 
+Each turn of a film's chat is told what goes on which page of the Plan
+(Start here, Script, Characters and look, Decisions), once while the chat
+still holds it, and every third message of the user's since the chat last
+wrote a page it gets a short nudge naming the pages not written yet, so what
+the user and the bot settle there lands on the Plan as they go. The plugin
+knows a film's chat from the film's copy on this host (`/studio/films`), so a
+hosted Hermes, which keeps no films, gets neither.
+
 One queue serves every profile on the host, in the root home's
 `conduit-studio/`, so a computer keeps one poll open per Hermes. The tool is
 listed once a computer had Studio on in the last 30 days, says when none has

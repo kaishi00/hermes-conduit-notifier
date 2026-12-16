@@ -1,0 +1,228 @@
+"""A film's chat in Conduit Studio is told what goes on the Plan's pages, and
+nudged every few messages it writes none (studio_plan_note)."""
+import importlib
+import json
+
+import pytest
+from test_turn_surface import plugin  # noqa: F401
+
+note_mod = importlib.import_module("conduit_push.studio_plan_note")
+
+FILM = "a1b2c3d4e5"
+CHAT = "20261215_190000_abcd"
+
+
+@pytest.fixture(autouse=True)
+def plain_root(monkeypatch):
+    import sys
+
+    if "hermes_constants" in sys.modules:
+        monkeypatch.delattr(sys.modules["hermes_constants"], "get_default_hermes_root", raising=False)
+
+
+def _film(home, agents, pages=(), film=FILM, title="Moon Song"):
+    folder = home / "conduit-studio" / "films" / film
+    folder.mkdir(parents=True, exist_ok=True)
+    view = {"title": title, "agents": agents,
+            "pages": [{"name": name, "text": text, "edited": 1, "versions": []} for name, text in pages]}
+    (folder / "film.json").write_text(json.dumps({"id": film, "title": title, "computer": "pc", "updated": 1,
+                                                  "view": view}), encoding="utf-8")
+
+
+def _bot(chat=CHAT, profile="nahida", name="", state="idle"):
+    return {"id": "a1", "name": "Nahida", "kind": "hermes", "chat": chat, "chatName": name, "profile": profile,
+            "state": state}
+
+
+def _page_call(page="Script"):
+    return {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "c1", "function": {"name": "conduit_studio",
+                                  "arguments": json.dumps({"action": "page", "page": page, "text": "# Script"})}}]}
+
+
+def _done(call_id="c1", ok=True):
+    return {"role": "tool", "tool_call_id": call_id, "content": json.dumps({"ok": ok, "page": "Script"})}
+
+
+def _user(text="what about the ending?"):
+    return {"role": "user", "content": text}
+
+
+def no_title(_session):
+    raise AssertionError("the title is read only when a film could match by it")
+
+
+def test_a_chat_that_is_no_films_gets_nothing(tmp_path):
+    assert note_mod.note(tmp_path, CHAT, "nahida", [], no_title) is None
+    _film(tmp_path, [_bot(chat="another")])
+    assert note_mod.note(tmp_path, CHAT, "nahida", [], no_title) is None
+
+
+def test_another_profiles_bot_in_the_same_chat_id_gets_nothing(tmp_path):
+    _film(tmp_path, [_bot(profile="furina")])
+    assert note_mod.note(tmp_path, CHAT, "nahida", [], no_title) is None
+
+
+def test_a_gone_agent_or_a_claude_code_agent_is_no_film_chat(tmp_path):
+    _film(tmp_path, [_bot(state="gone"), {"kind": "claude-code", "chat": CHAT}])
+    assert note_mod.note(tmp_path, CHAT, "nahida", [], no_title) is None
+
+
+def test_the_films_chat_is_told_what_goes_on_each_page(tmp_path):
+    _film(tmp_path, [_bot()])
+    text = note_mod.note(tmp_path, CHAT, "nahida", [_user()], no_title)
+    assert text.startswith("[Conduit Studio's Plan for “Moon Song”")
+    for page in ("Start here", "Script", "Characters and look", "Decisions"):
+        assert page in text
+    assert "conduit_studio" in text and "same turn" in text
+    # the second message: no nudge yet
+    assert "messages in this chat" not in text
+
+
+def test_the_guidance_is_told_once_while_the_chat_holds_it(tmp_path):
+    _film(tmp_path, [_bot()])
+    told = plugin.standing_notes.told_by(["hi\n\n" + note_mod.guidance("Moon Song")])
+    assert note_mod.note(tmp_path, CHAT, "nahida", [_user()], no_title, told=told) is None
+
+
+def test_every_third_message_without_a_page_is_nudged_naming_the_unwritten_pages(tmp_path):
+    _film(tmp_path, [_bot()], pages=[("Start here", "# Moon Song"), ("Script", "")])
+    told = plugin.standing_notes.told_by([note_mod.guidance("Moon Song")])
+    # as Hermes hands it: the history ends with this turn's own message
+    ok = {"role": "assistant", "content": "ok"}
+    history = [_user(), ok, _user(), ok, _user("and the title?")]
+    text = note_mod.note(tmp_path, CHAT, "nahida", history, no_title, told=told, user_message="and the title?")
+    assert text.startswith("[Conduit Studio's Plan: the user has sent 3 messages")
+    # an empty page counts as unwritten
+    assert "Script, Characters and look and Decisions are not written yet." in text
+    assert note_mod.note(tmp_path, CHAT, "nahida", history + [_user()], no_title, told=told) is None
+    six = history + [_user(), _user(), _user()]
+    assert "the user has sent 6 messages" in note_mod.note(tmp_path, CHAT, "nahida", six, no_title, told=told)
+
+
+def test_a_page_written_starts_the_count_again(tmp_path):
+    _film(tmp_path, [_bot()], pages=[(p, "x") for p in note_mod.STARTERS])
+    told = plugin.standing_notes.told_by([note_mod.guidance("Moon Song")])
+    history = [_user(), _user(), _page_call(), _done(), _user()]
+    assert note_mod.messages_since_page(history) == 1
+    assert note_mod.note(tmp_path, CHAT, "nahida", history, no_title, told=told) is None
+    history += [_user(), _user()]
+    text = note_mod.note(tmp_path, CHAT, "nahida", history, no_title, told=told)
+    assert "sent 3 messages" in text and "not written" not in text
+
+
+def test_reading_a_page_is_no_write(tmp_path):
+    read = {"role": "assistant", "tool_calls": [{"function": {"name": "conduit_studio",
+                                                              "arguments": {"action": "page", "page": "Script"}}}]}
+    assert note_mod.messages_since_page([_user(), read, _user()]) == 2
+    assert note_mod.messages_since_page([_user(), "junk", None, {"role": "assistant", "tool_calls": [None]}]) == 1
+
+
+def test_a_compacted_chat_is_found_by_the_title_studio_gave_it(tmp_path):
+    _film(tmp_path, [_bot(chat="older-session", name="Moon Song · Studio")])
+    assert note_mod.note(tmp_path, CHAT, "nahida", [], lambda s: "Moon Song · Studio") is not None
+    assert note_mod.note(tmp_path, CHAT, "nahida", [], lambda s: "Something else") is None
+
+
+def test_the_hook_tells_a_films_chat_and_never_breaks_the_turn(tmp_path, monkeypatch):
+    monkeypatch.setattr(note_mod, "note", lambda *a, **k: "[Conduit Studio's Plan: x]")
+    assert plugin._studio_plan_note(CHAT, [], plugin.standing_notes.never_told) == "[Conduit Studio's Plan: x]"
+
+    def broken(*_a, **_k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(note_mod, "note", broken)
+    assert plugin._studio_plan_note(CHAT, [], plugin.standing_notes.never_told) is None
+
+
+def test_a_failed_page_write_is_no_write():
+    call = _page_call()
+    assert note_mod.messages_since_page([_user(), _user(), call, _done(ok=False), _user()]) == 3
+    assert note_mod.messages_since_page([_user(), _user(), call, _done(), _user()]) == 1
+    # an interrupted turn's call has no result; one Hermes failed in plain text isn't the tool's answer
+    assert note_mod.messages_since_page([_user(), _user(), call, _user()]) == 3
+    plain = {"role": "tool", "tool_call_id": "c1", "content": "Error: tool timed out"}
+    assert note_mod.messages_since_page([_user(), _user(), call, plain, _user()]) == 3
+
+
+def test_this_turns_message_counts_once_whether_or_not_the_history_holds_it(tmp_path):
+    _film(tmp_path, [_bot()], pages=[(p, "x") for p in note_mod.STARTERS])
+    told = plugin.standing_notes.told_by([note_mod.guidance("Moon Song")])
+    two = [_user("a"), _user("b")]
+    assert "sent 3 messages" in note_mod.note(tmp_path, CHAT, "nahida", two, no_title, told=told, user_message="c")
+    assert note_mod.note(tmp_path, CHAT, "nahida", two, no_title, told=told, user_message="b") is None
+
+
+def test_a_long_chat_keeps_the_cadence():
+    long = [m for _ in range(300) for m in (_user(), {"role": "assistant", "content": "ok"})]
+    assert note_mod.messages_since_page(long) == 300
+
+
+def test_lock_files_beside_the_films_never_crowd_them_out(tmp_path, monkeypatch):
+    films = tmp_path / "conduit-studio" / "films"
+    films.mkdir(parents=True)
+    for i in range(5):
+        (films / f".{i:010d}.lock").write_text("", encoding="utf-8")
+    # an id-shaped folder with no record doesn't take a film's place either
+    (films / "aaaaaaaaaa").mkdir()
+    _film(tmp_path, [_bot()], film="zzzzzzzzzz")
+    monkeypatch.setattr(note_mod, "MAX_FILMS", 1)
+    assert note_mod.film_of(tmp_path, CHAT, "nahida", no_title) is not None
+
+
+def _hidden(text="[Conduit Studio] This is your chat for the film"):
+    return {"role": "user", "content": text, "display_kind": "hidden"}
+
+
+def test_studios_hidden_handoff_and_pokes_are_not_the_users_messages(tmp_path):
+    _film(tmp_path, [_bot()], pages=[(p, "x") for p in note_mod.STARTERS])
+    told = plugin.standing_notes.told_by([note_mod.guidance("Moon Song")])
+    assert note_mod.messages_since_page([_hidden(), _user("a"), _hidden("[Conduit Studio] a note"), _user("b")]) == 2
+    two = [_hidden(), _user("a"), _user("b")]
+    assert note_mod.note(tmp_path, CHAT, "nahida", two, no_title, told=told, user_message="b") is None
+    three = two + [_user("c")]
+    assert "sent 3 messages" in note_mod.note(tmp_path, CHAT, "nahida", three, no_title, told=told, user_message="c")
+    # a poke turn after that isn't the user talking: no nudge on it
+    poke = three + [{"role": "assistant", "content": "ok"}, _hidden("[Conduit Studio] a note")]
+    assert note_mod.note(tmp_path, CHAT, "nahida", poke, no_title, told=told,
+                         user_message="[Conduit Studio] a note") is None
+
+
+def test_a_message_with_a_picture_is_this_turns_own(tmp_path):
+    _film(tmp_path, [_bot()], pages=[(p, "x") for p in note_mod.STARTERS])
+    told = plugin.standing_notes.told_by([note_mod.guidance("Moon Song")])
+    picture = {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:,"}},
+                                           {"type": "text", "text": "like this"}]}
+    three = [_user("a"), _user("b"), picture]
+    assert "sent 3 messages" in note_mod.note(tmp_path, CHAT, "nahida", three, no_title, told=told,
+                                              user_message="like this")
+
+
+def test_studios_note_steered_into_a_running_turn_is_not_the_users_but_their_own_steer_is():
+    studio = {"role": "user", "display_kind": "steer", "content": 'Conduit Studio: Eric left a note on shot 3 in "Moon Song"'}
+    theirs = {"role": "user", "display_kind": "steer", "content": "make it shorter"}
+    assert note_mod.messages_since_page([_user("a"), studio, theirs]) == 2
+
+
+def test_studios_note_is_found_inside_the_out_of_band_wrapper_hermes_saves_a_steer_in():
+    wrapped = {"role": "user", "display_kind": "steer", "content":
+               "[OUT-OF-BAND USER MESSAGE — sent while you were working]\n"
+               'Conduit Studio: Eric left a note on shot 3 in "Moon Song"\n[/OUT-OF-BAND USER MESSAGE]'}
+    theirs = {"role": "user", "display_kind": "steer", "content":
+              "[OUT-OF-BAND USER MESSAGE]\nmake it shorter\n[/OUT-OF-BAND USER MESSAGE]"}
+    assert note_mod.messages_since_page([_user("a"), wrapped, theirs]) == 2
+
+
+def test_hermes_own_rows_after_a_compaction_are_not_the_users():
+    summary = _user("[CONTEXT COMPACTION] Earlier turns were summarized: the film is a moon song")
+    nudge = _user("[System: Continue now. Your previous reply was cut off]")
+    assert note_mod.messages_since_page([summary, _hidden(), _user("a"), nudge, _user("b")]) == 2
+
+
+def test_a_message_of_two_text_parts_is_this_turns_own(tmp_path):
+    _film(tmp_path, [_bot()], pages=[(p, "x") for p in note_mod.STARTERS])
+    told = plugin.standing_notes.told_by([note_mod.guidance("Moon Song")])
+    parts = {"role": "user", "content": [{"type": "text", "text": "[voice note]"}, {"type": "text", "text": "like this"}]}
+    three = [_user("a"), _user("b"), parts]
+    assert "sent 3 messages" in note_mod.note(tmp_path, CHAT, "nahida", three, no_title, told=told,
+                                              user_message="[voice note]\nlike this")
