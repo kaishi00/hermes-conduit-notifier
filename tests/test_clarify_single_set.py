@@ -125,11 +125,19 @@ def test_one_scalar_clarify_pushes_exactly_one_card_with_the_recommendation_show
     assert parsed["user_response"] == "Red"
 
 
-def test_the_native_prompt_and_the_mirrored_card_show_the_same_recommended_set():
-    # Whatever surface the user looks at, the recommended choice is marked the
-    # same way. The middleware's result is built by the built-in tool's own
-    # helper when it is importable, so the native result echoes the same set.
-    fake = harness._FakeState([{"status": "answered", "answer": "Red"}])
+def test_the_mirrored_card_is_decorated_by_hermes_own_helper_when_it_has_one(monkeypatch):
+    # The native prompt is decorated by tools.clarify_tool.mark_recommended;
+    # the card must use that same helper, not the local mirror, so the two
+    # can't drift. A helper with its own spelling shows which one ran.
+    clarify_tool = sys.modules["tools.clarify_tool"]
+    calls = []
+
+    def hermes_mark_recommended(labels):
+        calls.append(list(labels))
+        return [f"{labels[0]} (recommended)"] + list(labels[1:])
+
+    monkeypatch.setattr(clarify_tool, "mark_recommended", hermes_mark_recommended, raising=False)
+    fake = harness._FakeState([{"status": "answered", "answer": "Red (recommended)"}])
     harness._install(fake)
     original, release = harness._blocking_original("never used")
     try:
@@ -137,10 +145,17 @@ def test_the_native_prompt_and_the_mirrored_card_show_the_same_recommended_set()
     finally:
         release.set()
 
-    card_choices = fake.enqueued[0]["decision"]["choices"]
-    native_choices = json.loads(result)["choices_offered"]
-    assert card_choices == native_choices, (card_choices, native_choices)
-    assert _marked(card_choices)
+    assert calls and calls[0] == ["Red", "Blue"], calls
+    assert fake.enqueued[0]["decision"]["choices"] == hermes_mark_recommended(["Red", "Blue"])
+    assert json.loads(result)["user_response"] == "Red"
+
+
+def test_the_local_mirror_decorates_like_hermes_when_its_helper_is_missing(monkeypatch):
+    clarify_tool = sys.modules["tools.clarify_tool"]
+    monkeypatch.delattr(clarify_tool, "mark_recommended", raising=False)
+    assert sys.modules["conduit_push.events"].payload_choice_labels(["Red", "Blue"]) == ["Red (Recommended)", "Blue"]
+    assert sys.modules["conduit_push.events"].payload_choice_labels(["Red"]) == ["Red"], "nothing to prefer it over"
+    assert sys.modules["conduit_push.events"].payload_choice_labels(["Red (Recommended)", "Blue"]) == ["Red (Recommended)", "Blue"]
 
 
 # --- One multi-question clarify: one card, one batch, every question marked --
