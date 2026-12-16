@@ -125,26 +125,35 @@ def _failed(content: Any) -> bool:
     return isinstance(content, dict) and content.get("ok") is False
 
 
+def _hidden(message: dict[str, Any]) -> bool:
+    """A row Studio or Conduit sent unseen (the handoff, a poke), not the user's."""
+    return message.get("display_kind") == "hidden"
+
+
 def messages_since_page(history: Iterable[Any]) -> int:
     """The user's messages in *history* since this chat last wrote a page of
     the Plan (``conduit_studio`` with action page and text, whose result
-    came back and didn't say it failed), newest last. The whole history is
-    read, so a long chat keeps the nudge's cadence. Hermes hands the hook a
-    history that ends with this turn's own message; ``note`` counts it when
-    one doesn't."""
-    rows = [m for m in history or () if isinstance(m, dict)]
-    # a call counts once its result came back and didn't say it failed (an interrupted turn has none)
-    done = {m.get("tool_call_id") for m in rows
-            if m.get("role") == "tool" and m.get("tool_call_id") and not _failed(m.get("content"))}
+    came back and didn't say it failed), newest last. Hidden rows (Studio's
+    handoff and pokes) aren't the user's and don't count. The whole history
+    is read until that write, so a long chat keeps the nudge's cadence.
+    Hermes hands the hook a history that ends with this turn's own message;
+    ``note`` counts it when one doesn't."""
     count = 0
-    for message in reversed(rows):
-        if message.get("role") == "assistant":
+    done: set[Any] = set()  # results come after their call, so the reverse walk sees them first
+    for message in reversed(list(history or ())):
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        if role == "tool":
+            if message.get("tool_call_id") and not _failed(message.get("content")):
+                done.add(message.get("tool_call_id"))
+        elif role == "assistant":
             for call in message.get("tool_calls") or ():
                 args = _args(call)
                 if (args.get("action") == "page" and isinstance(args.get("text"), str)
                         and isinstance(call, dict) and call.get("id") in done):
                     return count
-        elif message.get("role") == "user":
+        elif role == "user" and not _hidden(message):
             count += 1
     return count
 
@@ -181,16 +190,28 @@ def nudge(film: dict[str, Any], since: int) -> Optional[str]:
     )
 
 
-def _holds_this_turn(history: list[Any], user_message: Any) -> bool:
-    """Whether *history* ends with this turn's own message, as Hermes hands it."""
+def _text(content: Any) -> str:
+    """A message's text, from a string or a list of content blocks."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(part["text"] for part in content
+                       if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str))
+    return ""
+
+
+def _this_turn(history: list[Any], user_message: Any) -> Optional[dict[str, Any]]:
+    """The row in *history* that is this turn's own message, as Hermes hands
+    it, or None when the history doesn't end with it."""
     for message in reversed(history):
         if isinstance(message, dict) and message.get("role") == "user":
-            content = message.get("content")
-            return not isinstance(user_message, str) or content == user_message or (
-                isinstance(content, str) and user_message.strip() != "" and content.endswith(user_message))
+            if user_message is None:
+                return message
+            content, said = _text(message.get("content")), _text(user_message)
+            return message if content == said or (said.strip() != "" and content.endswith(said)) else None
         if isinstance(message, dict) and message.get("role") == "assistant":
-            return False
-    return False
+            return None
+    return None
 
 
 def note(home: Path | str, session_id: str, profile: str, history: Any, title: Callable[[str], str],
@@ -200,6 +221,9 @@ def note(home: Path | str, session_id: str, profile: str, history: Any, title: C
     if film is None:
         return None
     rows = history if isinstance(history, list) else []
-    since = messages_since_page(rows) + (0 if _holds_this_turn(rows, user_message) else 1)
-    parts = [standing_notes.unless_told(guidance(film["title"]), told), nudge(film, since)]
+    turn = _this_turn(rows, user_message)
+    since = messages_since_page(rows) + (0 if turn is not None else 1)
+    # a hidden turn (Studio's handoff or a poke) isn't the user talking: the nudge waits for them
+    hidden = turn is not None and _hidden(turn)
+    parts = [standing_notes.unless_told(guidance(film["title"]), told), None if hidden else nudge(film, since)]
     return "\n\n".join(part for part in parts if part) or None

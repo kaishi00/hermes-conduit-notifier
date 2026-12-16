@@ -168,3 +168,31 @@ def test_lock_files_beside_the_films_never_crowd_them_out(tmp_path, monkeypatch)
     _film(tmp_path, [_bot()], film="zzzzzzzzzz")
     monkeypatch.setattr(note_mod, "MAX_FILMS", 1)
     assert note_mod.film_of(tmp_path, CHAT, "nahida", no_title) is not None
+
+
+def _hidden(text="[Conduit Studio] This is your chat for the film"):
+    return {"role": "user", "content": text, "display_kind": "hidden"}
+
+
+def test_studios_hidden_handoff_and_pokes_are_not_the_users_messages(tmp_path):
+    _film(tmp_path, [_bot()], pages=[(p, "x") for p in note_mod.STARTERS])
+    told = plugin.standing_notes.told_by([note_mod.guidance("Moon Song")])
+    assert note_mod.messages_since_page([_hidden(), _user("a"), _hidden("[Conduit Studio] a note"), _user("b")]) == 2
+    two = [_hidden(), _user("a"), _user("b")]
+    assert note_mod.note(tmp_path, CHAT, "nahida", two, no_title, told=told, user_message="b") is None
+    three = two + [_user("c")]
+    assert "sent 3 messages" in note_mod.note(tmp_path, CHAT, "nahida", three, no_title, told=told, user_message="c")
+    # a poke turn after that isn't the user talking: no nudge on it
+    poke = three + [{"role": "assistant", "content": "ok"}, _hidden("[Conduit Studio] a note")]
+    assert note_mod.note(tmp_path, CHAT, "nahida", poke, no_title, told=told,
+                         user_message="[Conduit Studio] a note") is None
+
+
+def test_a_message_with_a_picture_is_this_turns_own(tmp_path):
+    _film(tmp_path, [_bot()], pages=[(p, "x") for p in note_mod.STARTERS])
+    told = plugin.standing_notes.told_by([note_mod.guidance("Moon Song")])
+    picture = {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:,"}},
+                                           {"type": "text", "text": "like this"}]}
+    three = [_user("a"), _user("b"), picture]
+    assert "sent 3 messages" in note_mod.note(tmp_path, CHAT, "nahida", three, no_title, told=told,
+                                              user_message="like this")
