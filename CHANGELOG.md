@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.285.0 (2026-12-16)
+
+### New and improved
+
+- Qwen Live works on a Bailian (百炼) Token Plan: with the plan's sk-sp- key in DASHSCOPE_API_KEY,
+  calls use the plan's qwen-audio realtime model and its longan voices, with no workspace to set.
+
 ## 0.284.0 (2026-12-16)
 
 ### New and improved
