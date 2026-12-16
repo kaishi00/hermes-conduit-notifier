@@ -7104,6 +7104,9 @@ while it runs:
   dashboard, so both still run the old plugin). `pull_stalled` (0.192.1+): Hermes' pull hadn't come
   back 16 minutes after it began, so the job stops reading as
   `downloading`.
+  `local_edits_stashed: true`, in any step: the plugin's own local edits
+  conflicted with the update, so Hermes' pull kept them in a git stash on
+  the host and they're no longer in use.
   A `scan_blocked` job also has `scan_verdict` (`caution` can be accepted
   with `force=true`), `scan_findings` (the worst five: `severity`,
   `category`, `file`, `line`, `description`) and `scan_finding_count`.
@@ -7145,7 +7148,7 @@ while it runs:
 - The job is kept in `conduit-self-update.json` in the Hermes root. The
   restarted dashboard marks it done and sends the profile that asked a
   notification saying which version is running, or why the update didn't
-  finish.
+  finish, and that the local edits were stashed when they were.
 
 Every version is listed in [CHANGELOG.md](CHANGELOG.md), which Conduit's update
 notice reads. A version is made after each merge that brings a change note

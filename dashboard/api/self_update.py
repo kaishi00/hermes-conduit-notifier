@@ -1070,14 +1070,14 @@ def _pull_in_fresh_process(force: bool = False, home: Optional[Path] = None) -> 
 
 
 # Hermes' words for a pull whose local edits conflicted with the update: it keeps them in a git
-# stash and reports success (hermes_cli/plugins_cmd_git.py, in the update's `output`).
-_STASHED_EDITS_MARKS = ("preserved in git stash", "not re-applied")
+# stash and reports success (hermes_cli/plugins_cmd_git.py, in the update's `output`). The stash
+# must be named: "not re-applied" alone could be some other step's words.
+_STASHED_EDITS_MARK = "git stash"
 
 
 def _stashed_local_edits(result: Dict[str, Any]) -> bool:
     """Whether Hermes kept the plugin's local edits in a git stash, as they conflicted with the update."""
-    output = str(result.get("output") or "").casefold()
-    return any(mark in output for mark in _STASHED_EDITS_MARKS)
+    return _STASHED_EDITS_MARK in str(result.get("output") or "").casefold()
 
 
 STASHED_EDITS_NOTE = ("Your own edits to the plugin conflicted with the update, so Hermes kept them in a "

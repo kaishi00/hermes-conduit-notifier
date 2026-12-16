@@ -2187,6 +2187,12 @@ def test_a_clean_update_says_nothing_about_a_stash(monkeypatch, tmp_path):
     assert "local_edits_stashed" not in job
 
 
+def test_only_a_named_stash_counts_as_stashed_edits():
+    assert api.self_update._stashed_local_edits({"output": STASH_OUTPUT})
+    assert not api.self_update._stashed_local_edits({"output": "Some hooks were not re-applied."})
+    assert not api.self_update._stashed_local_edits({})
+
+
 def test_a_done_update_with_stashed_edits_says_so_in_its_notification(monkeypatch, tmp_path):
     job, _, notified, _ = _run(tmp_path, monkeypatch=monkeypatch, version=api.capabilities.LOADED_VERSION,
                                pull=lambda: {"ok": True, "output": STASH_OUTPUT})
