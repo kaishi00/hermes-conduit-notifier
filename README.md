@@ -981,15 +981,16 @@ settings can override without touching Gemini's voice.
 
 | Method | Path | Returns |
 |---|---|---|
-| `GET` | `/api/plugins/conduit_push/qwen-live/status` | `{ok, provider: "qwen", available, model, token_plan, reason?}`; `reason` is `no_api_key` without `DASHSCOPE_API_KEY`, or says which setting is wrong |
+| `GET` | `/api/plugins/conduit_push/qwen-live/status` | `{ok, provider: "qwen", available, model, token_plan?, reason?}`; `reason` is `no_api_key` without `DASHSCOPE_API_KEY`, or says which setting is wrong |
 | `POST` | `/api/plugins/conduit_push/qwen-live/token` | `{ok, provider: "qwen", token, expires_at, model, websocket_url, voice, token_plan}` |
 
 Each token is a DashScope temporary API key (`POST /api/v1/tokens`, valid for
 2 minutes) for one connection; Conduit sends it in the WebSocket upgrade
 header, never in the URL. Both routes take `?profile=` like the Gemini ones,
 answer `no-store`, and are rate limited per profile separately from Gemini. A
-mint that fails is an error: it never falls back to Gemini or returns the
-permanent key. There is no host-wide provider switch.
+pay-as-you-go mint that fails is an error: it never falls back to Gemini or
+returns the permanent key (a plan key on its own host is the one exception,
+below). There is no host-wide provider switch.
 
 ### On a Bailian (百炼) Token Plan
 
