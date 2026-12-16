@@ -28,6 +28,7 @@ it.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
@@ -126,6 +127,7 @@ def _failed(content: Any) -> bool:
 
 
 STUDIO_SAYS = ("[Conduit Studio]", "Conduit Studio:")  # how Studio's own notes and handoff start
+_QUOTED = re.compile(r'"[^"]*"')
 
 
 def _not_theirs(message: dict[str, Any]) -> bool:
@@ -138,6 +140,8 @@ def _not_theirs(message: dict[str, Any]) -> bool:
     shown, text = message.get("display_kind"), _text(message.get("content"))
     if shown == "steer":
         said = work_coord._STEER_OPEN.sub("", text).replace(work_coord._STEER_CLOSE, "")
+        # Studio quotes the person's answer in its note ("…"), line breaks and all: those lines are its note's
+        said = _QUOTED.sub('""', said)
         lines = [line.strip() for line in said.splitlines() if line.strip()]
         return bool(lines) and all(line.startswith(STUDIO_SAYS) for line in lines)
     # as work_coord reads the user's words: only rows with no kind, and not Hermes' own

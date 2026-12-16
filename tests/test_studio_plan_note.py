@@ -246,3 +246,10 @@ def test_a_turn_hermes_started_itself_gets_no_nudge(tmp_path):
     nudge = "[System: Continue now. Your previous reply was cut off]"
     three = [_user("a"), _user("b"), _user("c"), {"role": "assistant", "content": "ok"}, _user(nudge)]
     assert note_mod.note(tmp_path, CHAT, "nahida", three, no_title, told=told, user_message=nudge) is None
+
+
+def test_studios_note_quoting_an_answer_of_several_lines_is_still_studios():
+    note = {"role": "user", "display_kind": "steer", "content":
+            '[OUT-OF-BAND USER MESSAGE]\nConduit Studio: Eric answered on n3 in "Moon Song": "shorter\nand warmer". '
+            "Call studio_notes to read the whole thread.\n[/OUT-OF-BAND USER MESSAGE]"}
+    assert note_mod.messages_since_page([_user("a"), note]) == 1
