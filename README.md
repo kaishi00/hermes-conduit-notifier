@@ -3404,6 +3404,10 @@ one (`subagent`): it hands the HTML back to the conversation that asked.
   version served.
 - Conduit shows Pages only on a plugin that reports the `pages` capability.
 
+For an HTML card that belongs to one private chat reply, see
+[Inline HTML from a trusted plugin](#inline-html-from-a-trusted-plugin).
+That path does not publish a Live Page.
+
 ## Workspace files (plugin 0.109+)
 
 Conduit's Folder tab, beside Artifacts, browses one folder at a time: the
@@ -7164,6 +7168,48 @@ python -m pytest --rootdir=tests tests -n auto --dist worksteal
 ```
 
 Working on a feature with siblings in the app (a voice mode, the Watch, CarPlay)? See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+### Inline HTML from a trusted plugin
+
+Conduit on iPhone and desktop can draw a complete HTML document in an
+ordinary private chat reply. This uses the existing reply renderer and
+sandbox. It is not a Live Page: no publishing tool, directive, page record,
+persistent page storage or new bridge is involved. Installing a plugin does
+not automatically turn its tool results into cards.
+
+**Keep the text reply if eligibility is uncertain.** This recipe is only for
+an explicitly opted-in, ordinary private Conduit chat whose destination and
+reply policy the host can establish from trusted runtime context. It is not
+for rooms (including private rooms), shared chats, or turns routed to voice,
+notifications or another delivery surface. Do not infer the destination or
+opt-in from model text. Conduit's room reply transform redacts credentials;
+Hermes uses the first non-empty `transform_llm_output` rewrite rather than
+passing each rewrite to the next hook. This recipe does not support combining
+reply transforms, including transforms that hold the stream. If you cannot
+verify from the host's configuration and trusted turn context that no other
+transform can apply and all reply safeguards stay intact, leave the inline
+path disabled. Never reorder, disable or bypass a transform to make a card
+appear.
+
+For a producer you control (for example, a forecast tool):
+
+1. Add a typed preview option that is off by default. In `post_tool_call`, only
+   accept a successful call to your own tool with explicit opt-in and a
+   verified eligible turn. Render a small, producer-owned template from
+   validated values, escaping them for their HTML context. Do not accept
+   markup or scripts from the model, user or a remote source, embed secrets,
+   or load external resources. Keep the tool result a plain-text summary.
+2. Key pending HTML by trusted session and turn IDs, not by session alone.
+   At `transform_llm_output`, check eligibility again and consume at most one
+   exact match. On a miss, failure or cancellation, make no rewrite and
+   discard stale state; never carry a card to a later turn.
+3. In that final assistant reply, put the complete document (`<!doctype html>`
+   through `</html>`) first, without a Markdown fence, then a blank line and
+   the existing reply text. Don't send a second message, publish a page or
+   change where the reply goes. Test with the existing clients: the card
+   should appear inline, survive reopening the chat, and leave Live Pages
+   unchanged. Also check that opt-out and ineligible contexts get their normal
+   reply without the card.
 
 ## License
 
