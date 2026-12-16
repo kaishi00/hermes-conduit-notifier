@@ -127,3 +127,26 @@ def test_the_hook_tells_a_films_chat_and_never_breaks_the_turn(tmp_path, monkeyp
 
     monkeypatch.setattr(note_mod, "note", broken)
     assert plugin._studio_plan_note(CHAT, [], plugin.standing_notes.never_told) is None
+
+
+def test_a_failed_page_write_is_no_write():
+    call = _page_call()
+    failed = {"role": "tool", "tool_call_id": "c1", "content": json.dumps({"ok": False, "error": "offline"})}
+    done = {"role": "tool", "tool_call_id": "c1", "content": json.dumps({"ok": True, "page": "Script"})}
+    assert note_mod.messages_since_page([_user(), _user(), call, failed, _user()]) == 3
+    assert note_mod.messages_since_page([_user(), _user(), call, done, _user()]) == 1
+
+
+def test_a_long_chat_keeps_the_cadence():
+    long = [m for _ in range(300) for m in (_user(), {"role": "assistant", "content": "ok"})]
+    assert note_mod.messages_since_page(long) == 300
+
+
+def test_lock_files_beside_the_films_never_crowd_them_out(tmp_path, monkeypatch):
+    films = tmp_path / "conduit-studio" / "films"
+    films.mkdir(parents=True)
+    for i in range(5):
+        (films / f".{i:010d}.lock").write_text("", encoding="utf-8")
+    _film(tmp_path, [_bot()], film="zzzzzzzzzz")
+    monkeypatch.setattr(note_mod, "MAX_FILMS", 1)
+    assert note_mod.film_of(tmp_path, CHAT, "nahida", no_title) is not None

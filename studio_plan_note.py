@@ -40,9 +40,7 @@ START_HERE = "Start here"
 STARTERS = (START_HERE, "Script", "Characters and look", "Decisions")
 # The user's messages between nudges, counted since the chat last wrote a page.
 NUDGE_EVERY = 3
-# Earlier messages read back for the chat's last page write.
-SCAN_MESSAGES = 400
-# A film's record is at most this many films' worth of work per turn.
+# The most films read for a turn.
 MAX_FILMS = 200
 
 
@@ -78,9 +76,9 @@ def film_of(home: Path | str, session_id: str, profile: str, title: Callable[[st
     if not root.is_dir():
         return None
     by_name = []
-    for folder in sorted(root.iterdir())[:MAX_FILMS]:
-        if not (folder.is_dir() and ID_RE.match(folder.name)):
-            continue
+    # the films' lock files sit beside their folders: only film folders count toward the limit
+    folders = sorted(folder for folder in root.iterdir() if ID_RE.match(folder.name) and folder.is_dir())
+    for folder in folders[:MAX_FILMS]:
         film = _summary(folder / "film.json", _films_plan)
         if not film:
             continue
@@ -112,17 +110,32 @@ def _args(call: Any) -> dict[str, Any]:
     return args if isinstance(args, dict) else {}
 
 
+def _failed(content: Any) -> bool:
+    """Whether a ``conduit_studio`` result says the call didn't go through (``ok: false``)."""
+    if isinstance(content, str):
+        try:
+            content = json.loads(content)
+        except ValueError:
+            return False
+    return isinstance(content, dict) and content.get("ok") is False
+
+
 def messages_since_page(history: Iterable[Any]) -> int:
     """The user's messages in *history* since this chat last wrote a page of
-    the Plan (``conduit_studio`` with action page and text), newest last.
-    The message of this turn isn't in the history; the caller counts it."""
-    rows = [m for m in list(history or ())[-SCAN_MESSAGES:] if isinstance(m, dict)]
+    the Plan (``conduit_studio`` with action page and text, whose result
+    didn't say it failed), newest last. The whole history is read, so a long
+    chat keeps the nudge's cadence. The message of this turn isn't in the
+    history; the caller counts it."""
+    rows = [m for m in history or () if isinstance(m, dict)]
+    failed = {m.get("tool_call_id") for m in rows
+              if m.get("role") == "tool" and m.get("tool_call_id") and _failed(m.get("content"))}
     count = 0
     for message in reversed(rows):
         if message.get("role") == "assistant":
             for call in message.get("tool_calls") or ():
                 args = _args(call)
-                if args.get("action") == "page" and isinstance(args.get("text"), str):
+                if (args.get("action") == "page" and isinstance(args.get("text"), str)
+                        and not (isinstance(call, dict) and call.get("id") in failed)):
                     return count
         elif message.get("role") == "user":
             count += 1
