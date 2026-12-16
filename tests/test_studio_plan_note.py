@@ -40,6 +40,10 @@ def _page_call(page="Script"):
                                   "arguments": json.dumps({"action": "page", "page": page, "text": "# Script"})}}]}
 
 
+def _done(call_id="c1", ok=True):
+    return {"role": "tool", "tool_call_id": call_id, "content": json.dumps({"ok": ok, "page": "Script"})}
+
+
 def _user(text="what about the ending?"):
     return {"role": "user", "content": text}
 
@@ -84,8 +88,10 @@ def test_the_guidance_is_told_once_while_the_chat_holds_it(tmp_path):
 def test_every_third_message_without_a_page_is_nudged_naming_the_unwritten_pages(tmp_path):
     _film(tmp_path, [_bot()], pages=[("Start here", "# Moon Song"), ("Script", "")])
     told = plugin.standing_notes.told_by([note_mod.guidance("Moon Song")])
-    history = [_user(), {"role": "assistant", "content": "ok"}, _user()]
-    text = note_mod.note(tmp_path, CHAT, "nahida", history, no_title, told=told)
+    # as Hermes hands it: the history ends with this turn's own message
+    ok = {"role": "assistant", "content": "ok"}
+    history = [_user(), ok, _user(), ok, _user("and the title?")]
+    text = note_mod.note(tmp_path, CHAT, "nahida", history, no_title, told=told, user_message="and the title?")
     assert text.startswith("[Conduit Studio's Plan: the user has sent 3 messages")
     # an empty page counts as unwritten
     assert "Script, Characters and look and Decisions are not written yet." in text
@@ -97,10 +103,10 @@ def test_every_third_message_without_a_page_is_nudged_naming_the_unwritten_pages
 def test_a_page_written_starts_the_count_again(tmp_path):
     _film(tmp_path, [_bot()], pages=[(p, "x") for p in note_mod.STARTERS])
     told = plugin.standing_notes.told_by([note_mod.guidance("Moon Song")])
-    history = [_user(), _user(), _page_call(), _user()]
+    history = [_user(), _user(), _page_call(), _done(), _user()]
     assert note_mod.messages_since_page(history) == 1
     assert note_mod.note(tmp_path, CHAT, "nahida", history, no_title, told=told) is None
-    history += [_user()]
+    history += [_user(), _user()]
     text = note_mod.note(tmp_path, CHAT, "nahida", history, no_title, told=told)
     assert "sent 3 messages" in text and "not written" not in text
 
@@ -131,10 +137,20 @@ def test_the_hook_tells_a_films_chat_and_never_breaks_the_turn(tmp_path, monkeyp
 
 def test_a_failed_page_write_is_no_write():
     call = _page_call()
-    failed = {"role": "tool", "tool_call_id": "c1", "content": json.dumps({"ok": False, "error": "offline"})}
-    done = {"role": "tool", "tool_call_id": "c1", "content": json.dumps({"ok": True, "page": "Script"})}
-    assert note_mod.messages_since_page([_user(), _user(), call, failed, _user()]) == 3
-    assert note_mod.messages_since_page([_user(), _user(), call, done, _user()]) == 1
+    assert note_mod.messages_since_page([_user(), _user(), call, _done(ok=False), _user()]) == 3
+    assert note_mod.messages_since_page([_user(), _user(), call, _done(), _user()]) == 1
+    # an interrupted turn's call has no result; one Hermes failed in plain text isn't the tool's answer
+    assert note_mod.messages_since_page([_user(), _user(), call, _user()]) == 3
+    plain = {"role": "tool", "tool_call_id": "c1", "content": "Error: tool timed out"}
+    assert note_mod.messages_since_page([_user(), _user(), call, plain, _user()]) == 3
+
+
+def test_this_turns_message_counts_once_whether_or_not_the_history_holds_it(tmp_path):
+    _film(tmp_path, [_bot()], pages=[(p, "x") for p in note_mod.STARTERS])
+    told = plugin.standing_notes.told_by([note_mod.guidance("Moon Song")])
+    two = [_user("a"), _user("b")]
+    assert "sent 3 messages" in note_mod.note(tmp_path, CHAT, "nahida", two, no_title, told=told, user_message="c")
+    assert note_mod.note(tmp_path, CHAT, "nahida", two, no_title, told=told, user_message="b") is None
 
 
 def test_a_long_chat_keeps_the_cadence():
@@ -147,6 +163,8 @@ def test_lock_files_beside_the_films_never_crowd_them_out(tmp_path, monkeypatch)
     films.mkdir(parents=True)
     for i in range(5):
         (films / f".{i:010d}.lock").write_text("", encoding="utf-8")
+    # an id-shaped folder with no record doesn't take a film's place either
+    (films / "aaaaaaaaaa").mkdir()
     _film(tmp_path, [_bot()], film="zzzzzzzzzz")
     monkeypatch.setattr(note_mod, "MAX_FILMS", 1)
     assert note_mod.film_of(tmp_path, CHAT, "nahida", no_title) is not None

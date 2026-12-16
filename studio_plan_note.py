@@ -78,10 +78,14 @@ def film_of(home: Path | str, session_id: str, profile: str, title: Callable[[st
     by_name = []
     # the films' lock files sit beside their folders: only film folders count toward the limit
     folders = sorted(folder for folder in root.iterdir() if ID_RE.match(folder.name) and folder.is_dir())
-    for folder in folders[:MAX_FILMS]:
+    read = 0
+    for folder in folders:
         film = _summary(folder / "film.json", _films_plan)
         if not film:
             continue
+        read += 1
+        if read > MAX_FILMS:
+            break
         for bot in film["bots"]:
             if bot["profile"] and profile and bot["profile"] != profile:
                 continue
@@ -111,31 +115,34 @@ def _args(call: Any) -> dict[str, Any]:
 
 
 def _failed(content: Any) -> bool:
-    """Whether a ``conduit_studio`` result says the call didn't go through (``ok: false``)."""
+    """Whether a ``conduit_studio`` result says the call didn't go through:
+    ``ok: false``, or not the tool's JSON at all (a failure Hermes wrote)."""
     if isinstance(content, str):
         try:
             content = json.loads(content)
         except ValueError:
-            return False
+            return True
     return isinstance(content, dict) and content.get("ok") is False
 
 
 def messages_since_page(history: Iterable[Any]) -> int:
     """The user's messages in *history* since this chat last wrote a page of
     the Plan (``conduit_studio`` with action page and text, whose result
-    didn't say it failed), newest last. The whole history is read, so a long
-    chat keeps the nudge's cadence. The message of this turn isn't in the
-    history; the caller counts it."""
+    came back and didn't say it failed), newest last. The whole history is
+    read, so a long chat keeps the nudge's cadence. Hermes hands the hook a
+    history that ends with this turn's own message; ``note`` counts it when
+    one doesn't."""
     rows = [m for m in history or () if isinstance(m, dict)]
-    failed = {m.get("tool_call_id") for m in rows
-              if m.get("role") == "tool" and m.get("tool_call_id") and _failed(m.get("content"))}
+    # a call counts once its result came back and didn't say it failed (an interrupted turn has none)
+    done = {m.get("tool_call_id") for m in rows
+            if m.get("role") == "tool" and m.get("tool_call_id") and not _failed(m.get("content"))}
     count = 0
     for message in reversed(rows):
         if message.get("role") == "assistant":
             for call in message.get("tool_calls") or ():
                 args = _args(call)
                 if (args.get("action") == "page" and isinstance(args.get("text"), str)
-                        and not (isinstance(call, dict) and call.get("id") in failed)):
+                        and isinstance(call, dict) and call.get("id") in done):
                     return count
         elif message.get("role") == "user":
             count += 1
@@ -174,12 +181,25 @@ def nudge(film: dict[str, Any], since: int) -> Optional[str]:
     )
 
 
+def _holds_this_turn(history: list[Any], user_message: Any) -> bool:
+    """Whether *history* ends with this turn's own message, as Hermes hands it."""
+    for message in reversed(history):
+        if isinstance(message, dict) and message.get("role") == "user":
+            content = message.get("content")
+            return not isinstance(user_message, str) or content == user_message or (
+                isinstance(content, str) and user_message.strip() != "" and content.endswith(user_message))
+        if isinstance(message, dict) and message.get("role") == "assistant":
+            return False
+    return False
+
+
 def note(home: Path | str, session_id: str, profile: str, history: Any, title: Callable[[str], str],
-         told: standing_notes.Told = standing_notes.never_told) -> Optional[str]:
+         told: standing_notes.Told = standing_notes.never_told, user_message: Any = None) -> Optional[str]:
     """This turn's Plan note for a film's chat, or None for any other chat."""
     film = film_of(home, session_id, profile, title)
     if film is None:
         return None
-    parts = [standing_notes.unless_told(guidance(film["title"]), told),
-             nudge(film, messages_since_page(history if isinstance(history, list) else ()) + 1)]
+    rows = history if isinstance(history, list) else []
+    since = messages_since_page(rows) + (0 if _holds_this_turn(rows, user_message) else 1)
+    parts = [standing_notes.unless_told(guidance(film["title"]), told), nudge(film, since)]
     return "\n\n".join(part for part in parts if part) or None
