@@ -235,6 +235,7 @@ def test_token_plan_key_calls_the_plans_host_and_model():
 def test_token_plan_refuses_what_the_plan_cannot_serve(values):
     status = api.gemini_qwen_live.qwen_live_status(plan_env(**values))
     assert status["available"] is False
+    assert status["model"] == "qwen-audio-3.0-realtime-plus"
 
 
 def test_token_plan_keeps_a_chosen_qwen_audio_model_and_voice():

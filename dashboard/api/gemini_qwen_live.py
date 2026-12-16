@@ -12,7 +12,9 @@ Tavily…) instead of Google Search, which is metered separately.
 Qwen Live: like Gemini Live, Conduit talks to Alibaba Cloud (DashScope)
 directly from the phone or Watch, and the DASHSCOPE_API_KEY stays on this
 host. Conduit asks for a short-lived temporary key per connection; a failed
-mint never falls back to the permanent key or to Gemini.
+mint never falls back to the permanent key or to Gemini, except that a
+Bailian Token Plan that refuses a temporary key gets its own plan key, for
+the plan's host alone.
 """
 
 from __future__ import annotations
@@ -259,7 +261,8 @@ def qwen_live_status(get_env: Optional[Callable[[str], Optional[str]]] = None) -
     try:
         settings = qwen_live_settings(get_env)
     except core.TokenError as exc:
-        return {"provider": "qwen", "available": False, "reason": str(exc), "model": QWEN_DEFAULT_MODEL}
+        model = QWEN_TOKEN_PLAN_MODEL if is_token_plan_key(_qwen_key(get_env)) else QWEN_DEFAULT_MODEL
+        return {"provider": "qwen", "available": False, "reason": str(exc), "model": model}
     if not _qwen_key(get_env):
         # The same reason code as /gemini-live/status; Conduit words it.
         return {"provider": "qwen", "available": False, "reason": "no_api_key", "model": settings["model"]}
