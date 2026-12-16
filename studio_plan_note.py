@@ -1,0 +1,172 @@
+"""Keeping a film's Plan written down from the chat a bot talks about it in.
+
+Conduit Studio's Plan is the film written down: pages of Markdown (Start
+here, Script, Characters and look, Decisions and any the person names) that
+the next agent reads on join and the person reads in the Plan tab. The person
+settles most of it by talking with the bot in the film's chat ("<film> ·
+Studio", which Studio pins the bot to), and nothing there reminded the bot to
+write it down (Eric, 2026-12-16: "there's nothing that really enforces or
+reminds the agent to actually fill out the stuff in the left").
+
+So a turn of a film's chat is told two things (``note``):
+
+- what the Plan is and what goes on which page, as standing guidance, told
+  once while the chat still holds it (standing_notes);
+- every ``NUDGE_EVERY`` of the user's messages since the chat last wrote a
+  page, a short nudge naming the starter pages still unwritten. Each nudge
+  is told on its own turn only, so the chat holds one every few messages at
+  most, never one a turn.
+
+Which chat is a film's comes from the films' copies on this host
+(studio_store.FilmStore): each film's record lists its agents, a Hermes bot
+with the chat Studio pinned it to (``chat``, its session id) and the title
+Studio gave that chat (``chatName``, which a compaction carries into the new
+session). Only what the note needs is read from a record, once per write of
+it.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Callable, Iterable, Optional
+
+from . import standing_notes
+from .studio_store import FILMS, ID_RE, _summary, host_root
+
+TOOL = "conduit_studio"
+# The pages every film starts with, as Studio names them (desktop's PAGE_STARTERS).
+START_HERE = "Start here"
+STARTERS = (START_HERE, "Script", "Characters and look", "Decisions")
+# The user's messages between nudges, counted since the chat last wrote a page.
+NUDGE_EVERY = 3
+# Earlier messages read back for the chat's last page write.
+SCAN_MESSAGES = 400
+# A film's record is at most this many films' worth of work per turn.
+MAX_FILMS = 200
+
+
+def _films_plan(record: Any) -> Optional[dict[str, Any]]:
+    """What the note needs of a film's record: its title, its Hermes bots'
+    chats and its pages' names."""
+    if not isinstance(record, dict):
+        return None
+    view = record.get("view") if isinstance(record.get("view"), dict) else {}
+    bots = []
+    for agent in view.get("agents") or ():
+        if not isinstance(agent, dict) or agent.get("kind") != "hermes" or agent.get("state") == "gone":
+            continue
+        chat = agent.get("chat") if isinstance(agent.get("chat"), str) else ""
+        name = agent.get("chatName") if isinstance(agent.get("chatName"), str) else ""
+        if chat or name:
+            bots.append({"chat": chat, "chat_name": name,
+                         "profile": agent.get("profile") if isinstance(agent.get("profile"), str) else ""})
+    pages = [p.get("name") for p in view.get("pages") or ()
+             if isinstance(p, dict) and isinstance(p.get("name"), str) and str(p.get("text") or "").strip()]
+    return {"title": " ".join(str(record.get("title") or view.get("title") or "").split()) or "Film",
+            "bots": bots, "pages": pages}
+
+
+def film_of(home: Path | str, session_id: str, profile: str, title: Callable[[str], str]) -> Optional[dict[str, Any]]:
+    """The film whose chat this session is, for this profile's bot, or None.
+    A session Studio pinned is matched by its id; one a compaction started
+    by the title Studio gave the chat (``title`` reads it, only when some
+    film of this profile's could match that way)."""
+    if not session_id:
+        return None
+    root = host_root(home) / "conduit-studio" / FILMS
+    if not root.is_dir():
+        return None
+    by_name = []
+    for folder in sorted(root.iterdir())[:MAX_FILMS]:
+        if not (folder.is_dir() and ID_RE.match(folder.name)):
+            continue
+        film = _summary(folder / "film.json", _films_plan)
+        if not film:
+            continue
+        for bot in film["bots"]:
+            if bot["profile"] and profile and bot["profile"] != profile:
+                continue
+            if bot["chat"] == session_id:
+                return film
+            if bot["chat_name"]:
+                by_name.append((bot["chat_name"], film))
+    if by_name:
+        named = title(session_id)
+        for chat_name, film in by_name:
+            if named and named == chat_name:
+                return film
+    return None
+
+
+def _args(call: Any) -> dict[str, Any]:
+    function = call.get("function") if isinstance(call, dict) else None
+    if not isinstance(function, dict) or function.get("name") != TOOL:
+        return {}
+    args = function.get("arguments")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            return {}
+    return args if isinstance(args, dict) else {}
+
+
+def messages_since_page(history: Iterable[Any]) -> int:
+    """The user's messages in *history* since this chat last wrote a page of
+    the Plan (``conduit_studio`` with action page and text), newest last.
+    The message of this turn isn't in the history; the caller counts it."""
+    rows = [m for m in list(history or ())[-SCAN_MESSAGES:] if isinstance(m, dict)]
+    count = 0
+    for message in reversed(rows):
+        if message.get("role") == "assistant":
+            for call in message.get("tool_calls") or ():
+                args = _args(call)
+                if args.get("action") == "page" and isinstance(args.get("text"), str):
+                    return count
+        elif message.get("role") == "user":
+            count += 1
+    return count
+
+
+def guidance(film: str) -> str:
+    """What the Plan is and what goes on which page: the same every turn."""
+    return (
+        f"[Conduit Studio's Plan for “{film}”: this chat is the film's chat in Studio, and its Plan (the pages "
+        "the user sees on the left of Studio's Plan tab) is the film written down, what the next agent reads to "
+        "know it and what the user reads to see you understood. When you and the user settle something here, write "
+        f"it on its page with {TOOL} (action page, page, text; append=true adds to the end) in that same turn, not "
+        "later: what the film is, where it stands, what's next and the rules anyone working on it keeps on Start "
+        "here; dialogue, narration, lyrics with their times and on-screen text on Script; who is in it and how it "
+        "looks (palette, style, references) on Characters and look; what was chosen or turned down and why on "
+        "Decisions. Read a page before replacing it; nothing settled, nothing to write.]"
+    )
+
+
+def nudge(film: dict[str, Any], since: int) -> Optional[str]:
+    """The nudge for a turn ``since`` user messages after the chat's last page
+    write (this turn's counted), or None on the turns between."""
+    if since < NUDGE_EVERY or since % NUDGE_EVERY:
+        return None
+    written = {name.lower() for name in film["pages"]}
+    unwritten = [name for name in STARTERS if name.lower() not in written]
+    missing = ""
+    if unwritten:
+        names = ", ".join(unwritten[:-1]) + (" and " if len(unwritten) > 1 else "") + unwritten[-1]
+        missing = f" {names} {'is' if len(unwritten) == 1 else 'are'} not written yet."
+    return (
+        f"[Conduit Studio's Plan: the user has sent {since} messages in this chat since it last wrote a page of the Plan.{missing} "
+        "If anything was settled since (a line of the script, a look, a decision), write it on its page now, in "
+        "this turn; if nothing was, carry on.]"
+    )
+
+
+def note(home: Path | str, session_id: str, profile: str, history: Any, title: Callable[[str], str],
+         told: standing_notes.Told = standing_notes.never_told) -> Optional[str]:
+    """This turn's Plan note for a film's chat, or None for any other chat."""
+    film = film_of(home, session_id, profile, title)
+    if film is None:
+        return None
+    parts = [standing_notes.unless_told(guidance(film["title"]), told),
+             nudge(film, messages_since_page(history if isinstance(history, list) else ()) + 1)]
+    return "\n\n".join(part for part in parts if part) or None

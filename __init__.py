@@ -2026,6 +2026,8 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         ("conduit_first", None if child else (lambda: standing_notes.unless_told(conduit_first.note(), told))),
         # The user's computers this profile may drive (pc_control_tool), while one is on.
         ("computer", None if child else (lambda: standing_notes.unless_told(_computer_note(), told))),
+        # A film's chat in Conduit Studio: what goes on its Plan's pages, and a nudge every few messages (studio_plan_note).
+        ("studio_plan", None if child else (lambda: _studio_plan_note(session_id, kwargs.get("conversation_history"), told))),
         # A room's private chat is told which room it's about (room_chats).
         ("room_chat", None if child else (lambda: _room_chat_note(session_id))),
         # A room of only the owner's own Hermes runs as at home, which its turn is told (room_rules.OWN_FRAMING).
@@ -2211,6 +2213,17 @@ def _own_room_note(session_id: str, prompt: Any = None) -> str | None:
     except Exception:  # noqa: BLE001 — the note goes without it
         pictures = None
     return room_rules.OWN_FRAMING + (f"\n- {pictures}" if pictures else "")
+
+
+def _studio_plan_note(session_id: str, history: Any, told: standing_notes.Told) -> str | None:
+    try:
+        from . import studio_plan_note
+
+        return studio_plan_note.note(get_hermes_home(), session_id, _current_profile(), history,
+                                     session_titles.title, told=told)
+    except Exception:  # noqa: BLE001 — a hook must never break the turn
+        logger.debug("conduit_push: studio plan note failed", exc_info=True)
+        return None
 
 
 def _room_chat_note(session_id: str) -> str | None:
