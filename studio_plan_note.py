@@ -31,7 +31,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
-from . import standing_notes
+from . import standing_notes, work_coord
 from .studio_store import FILMS, ID_RE, _summary, host_root
 
 TOOL = "conduit_studio"
@@ -128,19 +128,26 @@ def _failed(content: Any) -> bool:
 STUDIO_SAYS = ("[Conduit Studio]", "Conduit Studio:")  # how Studio's own notes and handoff start
 
 
-def _hidden(message: dict[str, Any]) -> bool:
-    """A row Studio or Conduit sent, not the user: a hidden turn (the handoff,
-    a poke), or Studio's note steered into a running turn. The user's own
-    steered words count."""
-    shown = message.get("display_kind")
-    return shown == "hidden" or (shown == "steer" and _text(message.get("content")).lstrip().startswith(STUDIO_SAYS))
+def _not_theirs(message: dict[str, Any]) -> bool:
+    """A row the user didn't write: a hidden turn (Studio's handoff, a poke),
+    Studio's note steered into a running turn (Hermes wraps a steer in its
+    out-of-band markers), or one Hermes writes itself (its compaction
+    summary, its continue nudges). The user's own steered words count."""
+    shown, text = message.get("display_kind"), _text(message.get("content"))
+    if shown == "hidden":
+        return True
+    if shown == "steer":
+        said = work_coord._STEER_OPEN.sub("", text).replace(work_coord._STEER_CLOSE, "")
+        return said.lstrip().startswith(STUDIO_SAYS)
+    return shown is None and work_coord.hermes_own(text)
 
 
 def messages_since_page(history: Iterable[Any]) -> int:
     """The user's messages in *history* since this chat last wrote a page of
     the Plan (``conduit_studio`` with action page and text, whose result
-    came back and didn't say it failed), newest last. Studio's own rows (its
-    hidden handoff and pokes, its steered notes) aren't the user's and don't count. The whole history
+    came back and didn't say it failed), newest last. Rows the user didn't
+    write (Studio's hidden handoff and pokes, its steered notes, Hermes' own
+    summary and nudges) aren't the user's and don't count. The whole history
     is read until that write, so a long chat keeps the nudge's cadence.
     Hermes hands the hook a history that ends with this turn's own message;
     ``note`` counts it when one doesn't."""
@@ -159,7 +166,7 @@ def messages_since_page(history: Iterable[Any]) -> int:
                 if (args.get("action") == "page" and isinstance(args.get("text"), str)
                         and isinstance(call, dict) and call.get("id") in done):
                     return count
-        elif role == "user" and not _hidden(message):
+        elif role == "user" and not _not_theirs(message):
             count += 1
     return count
 
@@ -201,7 +208,7 @@ def _text(content: Any) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        return "".join(part["text"] for part in content
+        return "\n".join(part["text"] for part in content
                        if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str))
     return ""
 
@@ -230,6 +237,6 @@ def note(home: Path | str, session_id: str, profile: str, history: Any, title: C
     turn = _this_turn(rows, user_message)
     since = messages_since_page(rows) + (0 if turn is not None else 1)
     # a hidden turn (Studio's handoff or a poke) isn't the user talking: the nudge waits for them
-    hidden = turn is not None and _hidden(turn)
+    hidden = turn is not None and _not_theirs(turn)
     parts = [standing_notes.unless_told(guidance(film["title"]), told), None if hidden else nudge(film, since)]
     return "\n\n".join(part for part in parts if part) or None

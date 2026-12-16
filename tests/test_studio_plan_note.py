@@ -202,3 +202,27 @@ def test_studios_note_steered_into_a_running_turn_is_not_the_users_but_their_own
     studio = {"role": "user", "display_kind": "steer", "content": 'Conduit Studio: Eric left a note on shot 3 in "Moon Song"'}
     theirs = {"role": "user", "display_kind": "steer", "content": "make it shorter"}
     assert note_mod.messages_since_page([_user("a"), studio, theirs]) == 2
+
+
+def test_studios_note_is_found_inside_the_out_of_band_wrapper_hermes_saves_a_steer_in():
+    wrapped = {"role": "user", "display_kind": "steer", "content":
+               "[OUT-OF-BAND USER MESSAGE — sent while you were working]\n"
+               'Conduit Studio: Eric left a note on shot 3 in "Moon Song"\n[/OUT-OF-BAND USER MESSAGE]'}
+    theirs = {"role": "user", "display_kind": "steer", "content":
+              "[OUT-OF-BAND USER MESSAGE]\nmake it shorter\n[/OUT-OF-BAND USER MESSAGE]"}
+    assert note_mod.messages_since_page([_user("a"), wrapped, theirs]) == 2
+
+
+def test_hermes_own_rows_after_a_compaction_are_not_the_users():
+    summary = _user("[CONTEXT COMPACTION] Earlier turns were summarized: the film is a moon song")
+    nudge = _user("[System: Continue now. Your previous reply was cut off]")
+    assert note_mod.messages_since_page([summary, _hidden(), _user("a"), nudge, _user("b")]) == 2
+
+
+def test_a_message_of_two_text_parts_is_this_turns_own(tmp_path):
+    _film(tmp_path, [_bot()], pages=[(p, "x") for p in note_mod.STARTERS])
+    told = plugin.standing_notes.told_by([note_mod.guidance("Moon Song")])
+    parts = {"role": "user", "content": [{"type": "text", "text": "[voice note]"}, {"type": "text", "text": "like this"}]}
+    three = [_user("a"), _user("b"), parts]
+    assert "sent 3 messages" in note_mod.note(tmp_path, CHAT, "nahida", three, no_title, told=told,
+                                              user_message="[voice note]\nlike this")
