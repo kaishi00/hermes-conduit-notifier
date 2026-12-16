@@ -2156,3 +2156,42 @@ def test_restart_now_with_an_unreadable_job_file_reaches_the_load_named_for_the_
         types.SimpleNamespace(query_params={}, headers={}), types.SimpleNamespace(headers={})))
     assert answer == {"ok": True, "forced": False} and heard == [False]
     assert not api.self_update._restart_now.is_set()
+
+
+STASH_OUTPUT = ("Local changes in this plugin conflicted with the update and were NOT re-applied. "
+                "They are preserved in git stash.")
+
+
+def test_edits_hermes_kept_in_a_stash_are_noted_through_the_reload(monkeypatch, tmp_path):
+    # Hermes reports success and keeps the conflicting edits in a stash (notifier issue 1628): the job
+    # remembers it for its notification, never Hermes' own words, which can name paths.
+    job, scheduled, _, _ = _run(tmp_path, monkeypatch=monkeypatch,
+                                pull=lambda: {"ok": True, "name": "conduit_push", "output": STASH_OUTPUT})
+    assert job["step"] == "restarting_dashboard" and scheduled
+    assert job["local_edits_stashed"] is True
+    assert STASH_OUTPUT not in json.dumps(job)
+
+
+def test_a_clean_update_says_nothing_about_a_stash(monkeypatch, tmp_path):
+    job, _, _, _ = _run(tmp_path, monkeypatch=monkeypatch,
+                        pull=lambda: {"ok": True, "output": "Updated conduit_push to 9.9.9"})
+    assert "local_edits_stashed" not in job
+
+
+def test_a_done_update_with_stashed_edits_says_so_in_its_notification(monkeypatch, tmp_path):
+    job, _, notified, _ = _run(tmp_path, monkeypatch=monkeypatch, version=api.capabilities.LOADED_VERSION,
+                               pull=lambda: {"ok": True, "output": STASH_OUTPUT})
+    assert job["step"] == "done" and notified and notified[-1]["local_edits_stashed"] is True
+    sent = []
+    events = types.ModuleType("fake_conduit_pkg.events")
+    events.event_id = lambda prefix, *parts: f"{prefix}:{'|'.join(str(p) for p in parts)}"
+    events.push_event = lambda kind, identifier, **fields: {"identifier": identifier, **fields}
+    monkeypatch.setitem(sys.modules, "fake_conduit_pkg.events", events)
+    client = types.SimpleNamespace(__package__="fake_conduit_pkg", load_state=lambda: True, send_now=sent.append)
+    monkeypatch.setattr(api.self_update, "_plugin_client", lambda: client)
+    monkeypatch.setattr(api.core, "_profile_scope", lambda profile: __import__("contextlib").nullcontext())
+    api.self_update._notify_self_update(notified[-1])
+    api.self_update._notify_self_update({"id": "j2", "step": "done", "loaded_version": "0.69.1"})
+    assert sent[0]["title"] == "Conduit plugin updated"
+    assert sent[0]["body"].endswith(api.self_update.STASHED_EDITS_NOTE)
+    assert "stash" not in sent[1]["body"]

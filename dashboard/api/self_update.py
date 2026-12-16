@@ -1069,6 +1069,21 @@ def _pull_in_fresh_process(force: bool = False, home: Optional[Path] = None) -> 
     return {"ok": False, "error": restart}
 
 
+# Hermes' words for a pull whose local edits conflicted with the update: it keeps them in a git
+# stash and reports success (hermes_cli/plugins_cmd_git.py, in the update's `output`).
+_STASHED_EDITS_MARKS = ("preserved in git stash", "not re-applied")
+
+
+def _stashed_local_edits(result: Dict[str, Any]) -> bool:
+    """Whether Hermes kept the plugin's local edits in a git stash, as they conflicted with the update."""
+    output = str(result.get("output") or "").casefold()
+    return any(mark in output for mark in _STASHED_EDITS_MARKS)
+
+
+STASHED_EDITS_NOTE = ("Your own edits to the plugin conflicted with the update, so Hermes kept them in a "
+                      "git stash on the host.")
+
+
 def _self_update_failed(job: Dict[str, Any], detail: str, code: Optional[str] = None) -> None:
     # failed_step says how far it got: Conduit runs the steps itself only
     # when the pull itself failed.
@@ -1124,6 +1139,10 @@ def _run_self_update(job: Dict[str, Any], path: Path, pull: Callable[[], Dict[st
                 job.update(_scan_held(result))
             _self_update_failed(job, str(result.get("error") or "Hermes didn't apply the update"), code)
             return
+        if _stashed_local_edits(result):
+            # Kept through the reload with the job, for its notification: never Hermes' raw words,
+            # which can name paths and files (notifier issue 1628).
+            job["local_edits_stashed"] = True
         version = capabilities._plugin_version()
         if version is None:
             _self_update_failed(job, "The update left a plugin.yaml without a readable version on the host")
@@ -1617,6 +1636,9 @@ def _notify_self_update(job: Dict[str, Any]) -> None:
     else:
         title = "Conduit plugin update didn't finish"
         body = str(job.get("detail") or "Open Conduit to see what happened.")
+    if job.get("local_edits_stashed"):
+        # The pull went through either way: the edits aren't lost, but they're no longer in use.
+        body = f"{body} {STASHED_EDITS_NOTE}"
     try:
         with core._profile_scope(profile):
             client = _plugin_client()
