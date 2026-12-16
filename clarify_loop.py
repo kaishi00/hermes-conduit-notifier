@@ -38,6 +38,7 @@ from typing import Any, Callable
 from . import calls, client, room_rules, turn_surface
 from .session_titles import bot_name, title as chat_title, titled
 from .events import (
+    RECOMMENDED_LABEL,
     card_choice_labels,
     clarify_decision,
     event_id,
@@ -229,6 +230,20 @@ KEPT_NOTICE = ("[the user didn't answer in time, so {what} on their Needs you li
                "withdraw it with work_propose withdraw.]")
 
 
+def _unmarked_choices(labels: list[Any]) -> tuple[list[str], str]:
+    """Card labels as the choices they stand for, without the "(Recommended)"
+    mark ``payload_choice_labels`` gave the first, and that choice."""
+    choices: list[str] = []
+    recommended = ""
+    for label in labels:
+        text = str(label).strip()
+        if text.casefold().endswith(RECOMMENDED_LABEL.casefold()):
+            text = text[: -len(RECOMMENDED_LABEL)].strip()
+            recommended = recommended or text
+        choices.append(text)
+    return choices, recommended
+
+
 def keep_unanswered(result: Any, *, session_id: str, batch: list[dict[str, Any]], request_id: str) -> Any:
     """``result`` with each question it left unanswered kept as a question
     that waits on the user, when the clarify ran out (``timed_out``) in a
@@ -275,12 +290,16 @@ def keep_unanswered(result: Any, *, session_id: str, batch: list[dict[str, Any]]
             if len(waiting) >= work_coord.PROPOSALS_SHOWN or any(
                     work_coord._same_words(row["text"], text) for row in waiting):
                 continue
-            choices = [str(choice) for choice in entry.get("choices") or []]
+            # The card's labels carry Hermes' "(Recommended)" mark; a kept
+            # question holds the choices themselves, the marked one as its
+            # recommendation, so a tap answers with the choice's own words.
+            choices, recommended = _unmarked_choices(entry.get("choices") or [])
             pick = (not entry.get("multi_select")
                     and work_coord.CHOICES_MIN <= len(choices) <= work_coord.CHOICES_MAX)
+            shown = [work_coord._short(choice, work_coord.CHOICE_CHARS) for choice in choices] if pick else []
             ids.append(store.proposal_add(
-                [], text, chat=chat,
-                choices=[work_coord._short(choice, work_coord.CHOICE_CHARS) for choice in choices] if pick else [],
+                [], text, chat=chat, choices=shown,
+                recommended=work_coord._short(recommended, work_coord.CHOICE_CHARS) if pick and recommended else "",
                 source="clarify", source_id=request_id))
             waiting.append({"text": text})
     except Exception:  # noqa: BLE001 — the timed-out result still stands

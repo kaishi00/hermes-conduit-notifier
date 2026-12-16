@@ -1118,7 +1118,7 @@ def test_a_clarify_that_ran_out_is_kept_and_answered_in_words_or_with_a_choice(o
 
     monkeypatch.setattr(clarify_loop, "_card_asks_instead", lambda session: True)
     monkeypatch.setattr(work, "_home", lambda: on.home)
-    batch = [{"qid": "q1", "question": "Which branch?", "choices": ["main", "release"], "multi_select": False},
+    batch = [{"qid": "q1", "question": "Which branch?", "choices": ["main (Recommended)", "release"], "multi_select": False},
              {"qid": "q2", "question": "What should the note say?", "choices": [], "multi_select": False}]
     result = _json.dumps({"responses": [{"question": "Which branch?", "status": "unanswered", "user_response": None},
                                         {"question": "What should the note say?", "status": "unanswered",
@@ -1127,6 +1127,8 @@ def test_a_clarify_that_ran_out_is_kept_and_answered_in_words_or_with_a_choice(o
                                                     request_id="conduit-push-abc"))
     assert "P1, P2" in kept["notice"] and "Needs you" in kept["notice"]
     first, second = on.proposal("P1"), on.proposal("P2")
+    # The card's "(Recommended)" mark isn't one of the choices: the marked one is the recommendation.
+    assert work.work_store.proposal_choices(first) == ["main", "release"] and first["recommended"] == "main"
     assert first["source"] == "clarify" and first["source_id"] == "conduit-push-abc" and first["chat"] == OTHER_CHAT
     assert coord.question_card(first)["actions"] == ["answer", "dismiss"] and coord.question_card(second)["actions"] == ["answer", "dismiss"]
     assert work.app_act(on.home, "P2", "answer", {"choice": "Ship it Friday"})["answer"] == "Ship it Friday"

@@ -79,7 +79,7 @@ loop = harness.loop
 RECOMMENDED = "(Recommended)"
 
 
-def _batch_args(*extra):
+def _batch_args():
     """A three-question clarify invocation in the current wire shape."""
     return {
         "questions": [
@@ -156,6 +156,28 @@ def test_the_local_mirror_decorates_like_hermes_when_its_helper_is_missing(monke
     assert sys.modules["conduit_push.events"].payload_choice_labels(["Red", "Blue"]) == ["Red (Recommended)", "Blue"]
     assert sys.modules["conduit_push.events"].payload_choice_labels(["Red"]) == ["Red"], "nothing to prefer it over"
     assert sys.modules["conduit_push.events"].payload_choice_labels(["Red (Recommended)", "Blue"]) == ["Red (Recommended)", "Blue"]
+
+
+def test_a_batch_takes_hermes_normalizer_decorated_choices_not_the_raw_ones(monkeypatch):
+    # Current Hermes normalizes a batch itself: its entries carry the raw
+    # `choices_offered` and the decorated `choices` the native prompt shows.
+    # The card takes the decorated ones, so a Hermes that stopped decorating
+    # there would show here.
+    clarify_tool = sys.modules["tools.clarify_tool"]
+
+    def hermes_normalize(questions):
+        return [
+            {"qid": f"q{index}", "id": None, "question": q["question"],
+             "choices_offered": list(q["choices"]), "choices": [f"{q['choices'][0]} (Recommended)", *q["choices"][1:]],
+             "multi_select": bool(q.get("multi_select"))}
+            for index, q in enumerate(questions)
+        ], None
+
+    monkeypatch.setattr(clarify_tool, "_normalize_questions", hermes_normalize, raising=False)
+    events = sys.modules["conduit_push.events"]
+    normalized = events.normalize_clarify_questions(_batch_args())
+    assert [entry["choices"] for entry in normalized] == [
+        ["staging (Recommended)", "prod"], ["unit (Recommended)", "ui"], ["sam (Recommended)", "the room"]]
 
 
 # --- One multi-question clarify: one card, one batch, every question marked --
