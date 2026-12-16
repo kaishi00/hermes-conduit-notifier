@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.283.1 (2026-12-16)
+
+### Fixes
+
+- In Conduit Studio, the Plan reminder counts your words in the film's chat more exactly: a note of
+  Studio's that went in with your words no longer hides them, and finished background tasks aren't counted
+  as you.
+
 ## 0.283.0 (2026-12-16)
 
 ### New and improved
