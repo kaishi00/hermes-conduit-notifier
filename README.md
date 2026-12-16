@@ -4813,7 +4813,11 @@ Each turn of a film's chat is told what goes on which page of the Plan
 (Start here, Script, Characters and look, Decisions), once while the chat
 still holds it, and every third message of the user's since the chat last
 wrote a page it gets a short nudge naming the pages not written yet, so what
-the user and the bot settle there lands on the Plan as they go. The plugin
+the user and the bot settle there lands on the Plan as they go. Nothing the
+user approves on the shelf reaches the Cut by itself, so when Studio finds the
+Cut behind what was approved (a shot playing an older version than one
+approved, approved footage or sound nothing plays), the chat is told so, again
+each time that changes, until the bot puts it in the plan. The plugin
 knows a film's chat from the film's copy on this host (`/studio/films`), so a
 hosted Hermes, which keeps no films, gets neither.
 

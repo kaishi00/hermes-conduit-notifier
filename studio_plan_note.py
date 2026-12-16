@@ -43,6 +43,9 @@ STARTERS = (START_HERE, "Script", "Characters and look", "Decisions")
 NUDGE_EVERY = 3
 # The most films read for a turn.
 MAX_FILMS = 200
+# The most of Studio's lines on where the Cut lags that a note carries, and the longest.
+MAX_LINES = 10
+MAX_LINE = 300
 
 
 def _films_plan(record: Any) -> Optional[dict[str, Any]]:
@@ -62,8 +65,12 @@ def _films_plan(record: Any) -> Optional[dict[str, Any]]:
                          "profile": agent.get("profile") if isinstance(agent.get("profile"), str) else ""})
     pages = [p.get("name") for p in view.get("pages") or ()
              if isinstance(p, dict) and isinstance(p.get("name"), str) and str(p.get("text") or "").strip()]
+    # where the Cut lags behind what the user approved, as Studio works it out (Production.outOfStep)
+    lines = view.get("outOfStep")
+    behind = [" ".join(line.split())[:MAX_LINE] for line in (lines if isinstance(lines, list) else [])[:MAX_LINES]
+              if isinstance(line, str) and line.strip()]
     return {"title": " ".join(str(record.get("title") or view.get("title") or "").split()) or "Film",
-            "bots": bots, "pages": pages}
+            "bots": bots, "pages": pages, "behind": behind}
 
 
 def film_of(home: Path | str, session_id: str, profile: str, title: Callable[[str], str]) -> Optional[dict[str, Any]]:
@@ -187,8 +194,22 @@ def guidance(film: str) -> str:
         "later: what the film is, where it stands, what's next and the rules anyone working on it keeps on Start "
         "here; dialogue, narration, lyrics with their times and on-screen text on Script; who is in it and how it "
         "looks (palette, style, references) on Characters and look; what was chosen or turned down and why on "
-        "Decisions. Read a page before replacing it; nothing settled, nothing to write.]"
+        "Decisions. Read a page before replacing it; nothing settled, nothing to write. The Stage and the Cut play "
+        "the plan, and nothing the user approves on the shelf reaches it by itself: when they approve a version, put "
+        f"it in the plan ({TOOL}, action plan) in that turn too.]"
     )
+
+
+def behind(film: dict[str, Any]) -> Optional[str]:
+    """Where the film's Cut lags behind what the user approved, or None when
+    it's in step: told again only when that changes (``unless_told``), since
+    nothing the user approves on the shelf reaches the Cut by itself."""
+    if not film.get("behind"):
+        return None
+    return (f"[Conduit Studio: the Cut of “{film['title']}” is behind what the user approved. "
+            + " ".join(film["behind"])
+            + f" Put each in the plan with {TOOL} (action plan; a scene's asset is the slot, with its version) in "
+            "this turn, or tell the user why it stays out.]")
 
 
 def nudge(film: dict[str, Any], since: int) -> Optional[str]:
@@ -244,5 +265,7 @@ def note(home: Path | str, session_id: str, profile: str, history: Any, title: C
     since = messages_since_page(rows) + (0 if turn is not None else 1)
     # a hidden turn (Studio's handoff or a poke) isn't the user talking: the nudge waits for them
     hidden = turn is not None and _not_theirs(turn)
-    parts = [standing_notes.unless_told(guidance(film["title"]), told), None if hidden else nudge(film, since)]
+    lag = behind(film)
+    parts = [standing_notes.unless_told(guidance(film["title"]), told), None if hidden else nudge(film, since),
+             standing_notes.unless_told(lag, told) if lag else None]
     return "\n\n".join(part for part in parts if part) or None

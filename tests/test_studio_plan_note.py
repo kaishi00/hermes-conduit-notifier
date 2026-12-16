@@ -253,3 +253,36 @@ def test_studios_note_quoting_an_answer_of_several_lines_is_still_studios():
             '[OUT-OF-BAND USER MESSAGE]\nConduit Studio: Eric answered on n3 in "Moon Song": "shorter\nand warmer". '
             "Call studio_notes to read the whole thread.\n[/OUT-OF-BAND USER MESSAGE]"}
     assert note_mod.messages_since_page([_user("a"), note]) == 1
+
+
+def test_where_the_cut_lags_behind_what_was_approved_is_told_until_it_changes(tmp_path):
+    lag = ["Shot s1 plays version 1 of “Opening”; Eric approved version 2."]
+    _film(tmp_path, [_bot()], pages=[(p, "x") for p in note_mod.STARTERS])
+    record = tmp_path / "conduit-studio" / "films" / FILM / "film.json"
+    data = json.loads(record.read_text(encoding="utf-8"))
+    data["view"]["outOfStep"] = lag
+    record.write_text(json.dumps(data), encoding="utf-8")
+    told = plugin.standing_notes.told_by([note_mod.guidance("Moon Song")])
+    text = note_mod.note(tmp_path, CHAT, "nahida", [_user("a")], no_title, told=told, user_message="a")
+    assert "the Cut of “Moon Song” is behind what the user approved. Shot s1 plays version 1" in text
+    assert "conduit_studio (action plan" in text
+    # held back while the chat still carries it
+    told = plugin.standing_notes.told_by([note_mod.guidance("Moon Song"), text])
+    assert note_mod.note(tmp_path, CHAT, "nahida", [_user("a")], no_title, told=told, user_message="a") is None
+    data["view"]["outOfStep"] = []
+    record.write_text(json.dumps(data), encoding="utf-8")
+    assert note_mod.note(tmp_path, CHAT, "nahida", [_user("a")], no_title, told=told, user_message="a") is None
+
+
+def test_the_guidance_says_approving_a_version_doesnt_change_the_cut():
+    assert "nothing the user approves on the shelf reaches it by itself" in note_mod.guidance("Moon Song")
+
+
+def test_a_record_whose_lag_isnt_a_list_still_gets_the_plan_note(tmp_path):
+    _film(tmp_path, [_bot()])
+    record = tmp_path / "conduit-studio" / "films" / FILM / "film.json"
+    data = json.loads(record.read_text(encoding="utf-8"))
+    data["view"]["outOfStep"] = {"not": "a list"}
+    record.write_text(json.dumps(data), encoding="utf-8")
+    text = note_mod.note(tmp_path, CHAT, "nahida", [_user("a")], no_title, user_message="a")
+    assert "Conduit Studio's Plan for “Moon Song”" in text and "is behind" not in text
