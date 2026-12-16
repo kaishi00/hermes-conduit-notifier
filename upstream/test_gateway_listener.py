@@ -977,7 +977,11 @@ def test_reload_mcp_and_skills_run_in_conduits_shapes_on_the_listener(listener):
                 assert always["result"]["status"] == "reloaded", always
             # Kept, not just accepted: the next plain reload no longer asks.
             again = await sock.call("reload.mcp", {"session_id": sid})
-            assert "error" in again or again["result"].get("status") != "confirm_required", again
+            if "error" in again:
+                assert _refusal(again) == "mcp_servers_unavailable", again
+                assert "did not connect: " in ((again["error"].get("data") or {}).get("detail") or ""), again
+            else:
+                assert again["result"]["status"] == "reloaded", again
 
         rescanned = await sock.result("skills.reload", {"session_id": sid})
         assert "skill(s) available" in rescanned["output"], rescanned
