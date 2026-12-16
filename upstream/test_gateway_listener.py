@@ -963,9 +963,17 @@ def test_reload_mcp_and_skills_run_in_conduits_shapes_on_the_listener(listener):
             assert reloaded["error"]["data"]["detail"].startswith("did not connect: "), reloaded
         else:
             assert reloaded["result"]["status"] == "reloaded", reloaded
-        # The dashboard's persistent opt-out isn't the authority's: refused before anything runs.
+        # The persistent opt-out: refused before anything runs by an authority that doesn't keep it
+        # (v1.0.4 and before), so Conduit sends it only off the authority; taken by one that does
+        # (the canary after v1.0.4), which turns the prompt off, then reloads or names the servers
+        # that didn't connect. Conduit reads either answer.
         always = await sock.call("reload.mcp", {"session_id": sid, "confirm": True, "always": True})
-        assert _refusal(always) == "invalid_params", always
+        if _refusal(always) != "invalid_params":
+            if "error" in always:
+                assert _refusal(always) == "mcp_servers_unavailable", always
+                assert "did not connect: " in always["error"]["data"]["detail"], always
+            else:
+                assert always["result"]["status"] == "reloaded", always
 
         rescanned = await sock.result("skills.reload", {"session_id": sid})
         assert "skill(s) available" in rescanned["output"], rescanned
