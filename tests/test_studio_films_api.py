@@ -185,3 +185,22 @@ def test_a_ticket_for_one_profile_is_refused(client, monkeypatch):
     monkeypatch.setattr(api.core, "_native_ticket_home", lambda request: "/home/x/.hermes/profiles/nahida")
     assert client.get(f"{BASE}/studio/films").status_code == 403
     assert put_film(client).status_code == 403
+
+
+def test_a_host_films_file_plays_in_ranges_on_the_phone(client, monkeypatch, tmp_path):
+    """The phone streams a clip of a film on the host from the file itself when
+    no preview is kept yet (Eric 2026-12-16: videos stream everywhere)."""
+    import json as _json
+    root = tmp_path / "engine"
+    data = root / "films" / "Duel" / ".conduit-studio"
+    (data / "shelf").mkdir(parents=True)
+    body = bytes(range(256)) * 4
+    (data / "shelf" / "take.mp4").write_bytes(body)
+    (root / "registry.json").write_text(_json.dumps([{"id": FILM, "folder": str(root / "films" / "Duel")}]))
+    monkeypatch.setattr(api.studio_engine, "studio_root", lambda: root)
+    probe = client.get(f"{BASE}/studio/films/{FILM}/file", params={"f": "shelf/take.mp4"}, headers={"Range": "bytes=0-1"})
+    assert probe.status_code == 206 and probe.content == body[:2]
+    assert probe.headers["content-range"] == f"bytes 0-1/{len(body)}" and probe.headers["content-type"] == "video/mp4"
+    part = client.get(f"{BASE}/studio/films/{FILM}/file", params={"f": "shelf/take.mp4"}, headers={"Range": "bytes=512-"})
+    assert part.status_code == 206 and part.content == body[512:]
+    assert client.get(f"{BASE}/studio/films/{FILM}/file", params={"f": "shelf/none.mp4"}).status_code == 404
