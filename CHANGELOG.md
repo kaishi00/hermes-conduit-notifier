@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.284.0 (2026-12-16)
+
+### New and improved
+
+- In Conduit Studio, a bot in a film's chat is told when the Cut is behind what you approved (a shot
+  playing an older version, approved footage or sound nothing plays), so it puts them in the plan.
+
 ## 0.283.1 (2026-12-16)
 
 ### Fixes
