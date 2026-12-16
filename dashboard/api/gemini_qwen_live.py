@@ -12,7 +12,9 @@ Tavily…) instead of Google Search, which is metered separately.
 Qwen Live: like Gemini Live, Conduit talks to Alibaba Cloud (DashScope)
 directly from the phone or Watch, and the DASHSCOPE_API_KEY stays on this
 host. Conduit asks for a short-lived temporary key per connection; a failed
-mint never falls back to the permanent key or to Gemini.
+mint never falls back to the permanent key or to Gemini, except that a
+Bailian Token Plan that refuses a temporary key gets its own plan key, for
+the plan's host alone.
 """
 
 from __future__ import annotations
@@ -194,10 +196,46 @@ def gemini_live_status(get_env: Optional[Callable[[str], Optional[str]]] = None)
 # through this host; audio connects directly to Google or Alibaba Cloud.
 QWEN_DEFAULT_MODEL = "qwen3.8-omni-flash-realtime"
 QWEN_DEFAULT_VOICE = "Tina"
+# A Bailian (百炼) Token Plan key (`sk-sp-`) reaches only the plan's own host,
+# never DashScope's pay-as-you-go one, and the plan's realtime model is
+# qwen-audio, with its own voices. One key then serves Hermes' Alibaba
+# models and Qwen Live. https://help.aliyun.com/zh/model-studio/token-plan-realtime-voice
+QWEN_TOKEN_PLAN_KEY_PREFIX = "sk-sp-"
+QWEN_TOKEN_PLAN_HOST = "token-plan.cn-beijing.maas.aliyuncs.com"
+QWEN_TOKEN_PLAN_MODEL = "qwen-audio-3.0-realtime-plus"
+QWEN_TOKEN_PLAN_VOICE = "longanqian"
+# How long the device is told a plan key is good for: as a minted key, so a
+# reconnect asks the host again, never keeping it past the call.
+QWEN_TOKEN_PLAN_KEY_TTL_S = 120
 
 
-def qwen_live_settings(get_env: Optional[Callable[[str], Optional[str]]] = None) -> Dict[str, str]:
+def _qwen_key(get_env: Callable[[str], Optional[str]]) -> str:
+    return str(get_env("DASHSCOPE_API_KEY") or "").strip()
+
+
+def is_token_plan_key(key: str) -> bool:
+    return key.startswith(QWEN_TOKEN_PLAN_KEY_PREFIX)
+
+
+def _qwen_token_plan_settings(get_env: Callable[[str], Optional[str]]) -> Dict[str, Any]:
+    region = str(get_env("CONDUIT_QWEN_LIVE_REGION") or "cn-beijing").strip()
+    if region != "cn-beijing":
+        raise core.TokenError(503, "A Bailian Token Plan's realtime voice is in cn-beijing only; unset CONDUIT_QWEN_LIVE_REGION")
+    model = str(get_env("CONDUIT_QWEN_LIVE_MODEL") or "").strip() or QWEN_TOKEN_PLAN_MODEL
+    if not re.fullmatch(r"qwen-audio[A-Za-z0-9._-]*realtime[A-Za-z0-9._-]*", model):
+        raise core.TokenError(503, f"A Bailian Token Plan calls {QWEN_TOKEN_PLAN_MODEL}; set CONDUIT_QWEN_LIVE_MODEL to it or unset it")
+    voice = str(get_env("CONDUIT_QWEN_LIVE_VOICE") or "").strip() or QWEN_TOKEN_PLAN_VOICE
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", voice):
+        raise core.TokenError(503, "Set a Qwen voice name (letters, digits, ., - or _) in CONDUIT_QWEN_LIVE_VOICE")
+    return {"model": model, "token_url": f"https://{QWEN_TOKEN_PLAN_HOST}/api/v1/tokens?expire_in_seconds=120",
+            "websocket_url": f"wss://{QWEN_TOKEN_PLAN_HOST}/api-ws/v1/realtime?" + urllib.parse.urlencode({"model": model}),
+            "voice": voice, "token_plan": True}
+
+
+def qwen_live_settings(get_env: Optional[Callable[[str], Optional[str]]] = None) -> Dict[str, Any]:
     get_env = get_env or _env_value
+    if is_token_plan_key(_qwen_key(get_env)):
+        return _qwen_token_plan_settings(get_env)
     region = str(get_env("CONDUIT_QWEN_LIVE_REGION") or "cn-beijing").strip()
     domains = {"cn-beijing": "dashscope.aliyuncs.com", "ap-southeast-1": "dashscope-intl.aliyuncs.com"}
     if region not in domains:
@@ -215,7 +253,7 @@ def qwen_live_settings(get_env: Optional[Callable[[str], Optional[str]]] = None)
     return {"model": model, "token_url": f"https://{domains[region]}/api/v1/tokens?expire_in_seconds=120",
             "websocket_url": f"wss://{workspace}.{region}.maas.aliyuncs.com/api-ws/v1/realtime?"
                              + urllib.parse.urlencode({"model": model}),
-            "voice": voice}
+            "voice": voice, "token_plan": False}
 
 
 def qwen_live_status(get_env: Optional[Callable[[str], Optional[str]]] = None) -> Dict[str, Any]:
@@ -223,21 +261,27 @@ def qwen_live_status(get_env: Optional[Callable[[str], Optional[str]]] = None) -
     try:
         settings = qwen_live_settings(get_env)
     except core.TokenError as exc:
-        return {"provider": "qwen", "available": False, "reason": str(exc), "model": QWEN_DEFAULT_MODEL}
-    if not str(get_env("DASHSCOPE_API_KEY") or "").strip():
+        model = QWEN_TOKEN_PLAN_MODEL if is_token_plan_key(_qwen_key(get_env)) else QWEN_DEFAULT_MODEL
+        return {"provider": "qwen", "available": False, "reason": str(exc), "model": model}
+    if not _qwen_key(get_env):
         # The same reason code as /gemini-live/status; Conduit words it.
         return {"provider": "qwen", "available": False, "reason": "no_api_key", "model": settings["model"]}
-    return {"provider": "qwen", "available": True, "model": settings["model"]}
+    return {"provider": "qwen", "available": True, "model": settings["model"], "token_plan": settings["token_plan"]}
 
 
 def mint_qwen_live_token(get_env: Optional[Callable[[str], Optional[str]]] = None,
                          post: Optional[Callable[[urllib.request.Request], Any]] = None,
                          limiter_key: Optional[str] = None) -> Dict[str, Any]:
     """A DashScope temporary API key (POST /api/v1/tokens: top-level `token`,
-    `expires_at` in Unix seconds) for one Qwen Live connection."""
+    `expires_at` in Unix seconds) for one Qwen Live connection.
+
+    A Bailian Token Plan asks its own host for one; when the plan refuses
+    (Alibaba documents temporary keys for pay-as-you-go keys only), the
+    device gets the plan key for the call, for the plan's host alone (Eric's
+    ruling, 2026-12-16). Any other refusal or failure still fails."""
     get_env = get_env or _env_value
     settings = qwen_live_settings(get_env)
-    key = str(get_env("DASHSCOPE_API_KEY") or "").strip()
+    key = _qwen_key(get_env)
     if not key:
         raise core.TokenError(503, "Set DASHSCOPE_API_KEY on the Hermes host")
     if limiter_key is not None:
@@ -254,6 +298,9 @@ def mint_qwen_live_token(get_env: Optional[Callable[[str], Optional[str]]] = Non
         logger.warning("Qwen Live token request refused: %s", exc)
         raise core.TokenError(503, "CONDUIT_PUSH_PROXY could not be applied on this Hermes host") from None
     except urllib.error.HTTPError as exc:
+        if settings["token_plan"] and 400 <= exc.code < 500 and exc.code != 429:
+            logger.info("Bailian Token Plan minted no temporary key (HTTP %s); the call uses the plan key", exc.code)
+            return _qwen_answer(settings, key, time.time() + QWEN_TOKEN_PLAN_KEY_TTL_S)
         raise core.TokenError(502, f"Alibaba Cloud rejected the temporary token request (HTTP {exc.code})") from None
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         raise core.TokenError(502, "Could not obtain a Qwen Live temporary token") from None
@@ -262,9 +309,14 @@ def mint_qwen_live_token(get_env: Optional[Callable[[str], Optional[str]]] = Non
     if not isinstance(token, str) or not token.startswith("st-") or not isinstance(expiry, (int, float)) \
             or not math.isfinite(expiry) or not time.time() < expiry <= time.time() + 1800:
         raise core.TokenError(502, "Alibaba Cloud returned an invalid temporary token")
-    # Never substitute the permanent key when minting is unsupported or fails.
+    # A pay-as-you-go key is never substituted when minting is unsupported or fails.
+    return _qwen_answer(settings, token, expiry)
+
+
+def _qwen_answer(settings: Dict[str, Any], token: str, expiry: float) -> Dict[str, Any]:
     return {"provider": "qwen", "token": token, "expires_at": _timestamp(datetime.fromtimestamp(expiry, timezone.utc)),
-            "model": settings["model"], "websocket_url": settings["websocket_url"], "voice": settings["voice"]}
+            "model": settings["model"], "websocket_url": settings["websocket_url"], "voice": settings["voice"],
+            "token_plan": settings["token_plan"]}
 
 
 def _hermes_web_search(query: str, limit: int) -> Any:
