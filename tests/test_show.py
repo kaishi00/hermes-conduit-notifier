@@ -1057,3 +1057,171 @@ def test_cards_not_json_only_from_a_string_that_doesnt_parse(tool_home):
     answer = _call({"title": "Today", "cards": "[{\"type\": \"\ud800\""})
     assert answer["error"] == "cards_not_json"
     json.dumps(answer, ensure_ascii=False).encode("utf-8")
+
+
+def test_local_card_media_validates_roots_symlinks_size_and_stamps_mtime(tool_home, tmp_path, monkeypatch):
+    _exchange(PresentStore(tool_home),
+              features=("chat-cards", "media-cards", "composed-cards", tool.card_schema.LOCAL_MEDIA_FEATURE))
+    shots = tool_home / "screenshots"
+    shots.mkdir(parents=True, exist_ok=True)
+    shot = shots / "step1.png"
+    shot.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+    cache_imgs = tool_home / "cache" / "images"
+    cache_imgs.mkdir(parents=True, exist_ok=True)
+    nested = cache_imgs / "img_01.webp"
+    nested.write_bytes(b"RIFF\x00\x00\x00\x00WEBP")
+    empty = shots / "empty.png"
+    empty.write_bytes(b"")
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+    escaped_link = shots / "escape.png"
+    escaped_link.symlink_to(outside)
+    non_image = shots / "secret.txt"
+    non_image.write_text("top secret", encoding="utf-8")
+    disguised_link = shots / "disguised.png"
+    disguised_link.symlink_to(non_image)
+
+    answer = _call({
+        "title": "Agent screen",
+        "cards": [
+            {
+                "type": "media",
+                "title": "Desktop",
+                "live": "agent-screen",
+                "source": {"name": "Desktop"},
+                "media": [
+                    {"kind": "image", "url": str(shot), "caption": "Step 1"},
+                    {"kind": "image", "url": f"MEDIA:{nested}"},
+                    {"kind": "image", "url": str(outside)},
+                    {"kind": "image", "url": str(escaped_link)},
+                    {"kind": "image", "url": str(disguised_link)},
+                    {"kind": "image", "url": str(empty)},
+                    {"kind": "image", "url": str(shots / "missing.png")},
+                ],
+            },
+            {
+                "type": "composed",
+                "title": "Live status",
+                "live": "agent-status",
+                "sections": [
+                    {"items": [{"kind": "text", "text": "Clicking Continue"},
+                               {"kind": "image", "url": str(shot), "label": "Current frame"}]}
+                ],
+            },
+        ],
+    })
+    assert answer["ok"] is True
+    media_items = answer["cards"][0]["media"]
+    assert len(media_items) == 2
+    assert media_items[0]["url"] == f"MEDIA:{shot.resolve()}"
+    assert isinstance(media_items[0]["mtime"], int) and media_items[0]["mtime"] > 0
+    assert media_items[1]["url"] == f"MEDIA:{nested.resolve()}"
+    composed_img = answer["cards"][1]["sections"][0]["items"][1]
+    assert composed_img["url"] == f"MEDIA:{shot.resolve()}"
+    assert composed_img["mtime"] == media_items[0]["mtime"]
+    problems = "\n".join(answer.get("problems", []))
+    assert "outside the gateway's media folders" in problems
+    assert "not an allowed image type" in problems
+    assert "empty image file" in problems
+    assert "image file not found" in problems
+
+    # Overwriting the same file updates mtime on the next live card show.
+    old_mtime = media_items[0]["mtime"]
+    shot.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x01" * 64)
+    os.utime(shot, ns=(shot.stat().st_atime_ns, shot.stat().st_mtime_ns + 5_000_000_000))
+    updated = _call({
+        "title": "Agent screen",
+        "cards": [{"type": "media", "live": "agent-screen", "source": {"name": "Desktop"}, "media": str(shot)}],
+    })
+    assert updated["ok"] is True
+    assert updated["cards"][0]["media"][0]["mtime"] > old_mtime
+
+    # Over-limit file is dropped with a note.
+    monkeypatch.setattr(tool, "LOCAL_MEDIA_MAX_BYTES", 10)
+    too_big = _call({
+        "title": "Agent screen",
+        "cards": [{"type": "media", "source": {"name": "Desktop"}, "media": str(shot)}],
+    })
+    assert too_big["ok"] is False
+    assert any("over" in p for p in too_big["problems"])
+
+
+def test_local_card_media_is_gated_for_older_conduits(tool_home):
+    _exchange(PresentStore(tool_home), features=("chat-cards", "media-cards", "composed-cards"))
+    shots = tool_home / "screenshots"
+    shots.mkdir(parents=True, exist_ok=True)
+    shot = shots / "frame.png"
+    shot.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+
+    only_local = _call({
+        "title": "Screen",
+        "cards": [{"type": "media", "source": {"name": "Browser"}, "media": str(shot)}],
+    })
+    assert only_local["ok"] is False and only_local["error"] == "unsupported_cards"
+    assert "MEDIA:<path>" in only_local["note"]
+
+    mixed = _call({
+        "title": "Status",
+        "cards": [{"type": "composed", "title": "Working",
+                   "sections": [{"items": [{"kind": "text", "text": "Step 2"},
+                                           {"kind": "image", "url": str(shot)}]}]}],
+    })
+    assert mixed["ok"] is True
+    assert mixed["cards"][0]["sections"] == [{"items": [{"kind": "text", "text": "Step 2"}]}]
+    assert tool.NO_LOCAL_MEDIA_NOTE in mixed["problems"]
+
+
+def test_local_media_validation_uses_original_card_index(tool_home):
+    _exchange(PresentStore(tool_home), features=("chat-cards", "media-cards", "local-card-media"))
+    missing = tool_home / "screenshots" / "missing.png"
+
+    answer = _call({
+        "title": "Mixed",
+        "cards": [
+            {"type": "weather", "title": "Bad"},  # missing required weather payload -> dropped by normalize_cards
+            {"type": "media", "source": {"name": "Browser"}, "media": str(missing)},
+        ],
+    })
+    assert answer["ok"] is False
+    assert any(p.startswith("cards[1].media[0]:") and "not found" in p for p in answer["problems"])
+    assert "cards[1]: dropped" in answer["problems"]
+
+
+def test_local_card_media_is_gated_in_group_rooms(tool_home):
+    shots = tool_home / "screenshots"
+    shots.mkdir(parents=True, exist_ok=True)
+    shot = shots / "room.png"
+    shot.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+    saved_boards = []
+
+    def save_room_board(session, board):
+        saved_boards.append((session, board))
+        return True
+
+    # Room boards supported, but local-card-media missing -> local image stripped with note.
+    _exchange(PresentStore(tool_home), features=("chat-cards", "media-cards", "composed-cards", "room-boards"))
+    mixed = json.loads(tool.handle({
+        "title": "Room update",
+        "cards": [{"type": "composed", "title": "Status",
+                   "sections": [{"items": [{"kind": "text", "text": "Step 1"},
+                                           {"kind": "image", "url": str(shot)}]}]}],
+    }, session_id="room-1", is_room=lambda _: True, room_board=save_room_board))
+    assert mixed["ok"] is True
+    assert tool.NO_LOCAL_MEDIA_NOTE in mixed["problems"]
+    assert saved_boards[-1][1]["cards"][0]["sections"] == [{"items": [{"kind": "text", "text": "Step 1"}]}]
+
+    only_local = json.loads(tool.handle({
+        "title": "Room shot",
+        "cards": [{"type": "media", "source": {"name": "Browser"}, "media": str(shot)}],
+    }, session_id="room-1", is_room=lambda _: True, room_board=save_room_board))
+    assert only_local["ok"] is False and only_local["error"] == "unsupported_cards"
+
+    # With local-card-media advertised, room board keeps the validated local image.
+    _exchange(PresentStore(tool_home),
+              features=("chat-cards", "media-cards", "composed-cards", "room-boards", "local-card-media"))
+    kept = json.loads(tool.handle({
+        "title": "Room shot",
+        "cards": [{"type": "media", "source": {"name": "Browser"}, "media": str(shot)}],
+    }, session_id="room-1", is_room=lambda _: True, room_board=save_room_board))
+    assert kept["ok"] is True
+    assert saved_boards[-1][1]["cards"][0]["media"][0]["url"] == f"MEDIA:{shot.resolve().as_posix()}"

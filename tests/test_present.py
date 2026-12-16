@@ -242,7 +242,7 @@ def test_a_go_prompt_goes_only_to_a_conduit_that_can_open_maps(store, clock):
 SHIPPED_FEATURES = ["maps-navigate", "show-cards", "chat-cards", "info-cards", "media-cards", "live-cards",
                     "text-drafts", "email-texts", "board-cards", "room-boards", "diff-cards", "composed-cards",
                     "review-cards", "room-asks", "link-asks", "room-work", "pulse-looks", "pulse-more-shapes",
-                    "placed-boards", "reply-html", "pc-asks"]
+                    "placed-boards", "reply-html", "pc-asks", "local-card-media"]
 
 
 def test_every_feature_the_phone_sends_is_kept(store):

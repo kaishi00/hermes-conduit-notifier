@@ -150,7 +150,8 @@ def field_shapes(names: Any, extra: dict[str, Any] | None = None,
     return shapes
 
 
-def normalize_cards(value: Any, notes: list[str] | None = None) -> list[dict[str, Any]]:
+def normalize_cards(value: Any, notes: list[str] | None = None,
+                    indices: list[int] | None = None) -> list[dict[str, Any]]:
     """The valid cards in ``value``, normalized; invalid ones are dropped.
 
     With ``notes``, each thing dropped or cut is added to it as a line the
@@ -178,6 +179,8 @@ def normalize_cards(value: Any, notes: list[str] | None = None) -> list[dict[str
             else:
                 live.add(card["live"])
         cards.append(card)
+        if indices is not None:
+            indices.append(index)
     return cards
 
 
@@ -203,7 +206,8 @@ def _prepared(raw: Any, notes: list[str] | None = None, path: str = "card") -> A
     null keeps its place in the row: a string stays as it is (an empty one
     is \u2013), a number becomes its digits, anything else is \u2013. A diff
     card's changes (inputs.diff) read into its files and hunks
-    (``read_diff``)."""
+    (``read_diff``). A media card's shorthand string or item ``media`` path
+    expanded into an image item."""
     if not isinstance(raw, dict) or not isinstance(raw.get("type"), str):
         return raw
     # The kind as _normalize will match it, cleaned, so a hidden character
@@ -211,6 +215,8 @@ def _prepared(raw: Any, notes: list[str] | None = None, path: str = "card") -> A
     kind = clean_text(raw["type"]).lower()
     if kind == "diff":
         return _prepared_diff(raw, notes, path)
+    if kind == "media":
+        return _prepared_media(raw)
     if kind != "table":
         return raw
     table = raw.get("table")
@@ -222,6 +228,29 @@ def _prepared(raw: Any, notes: list[str] | None = None, path: str = "card") -> A
     if isinstance(table.get("rows"), list):
         table["rows"] = [[_cell(cell) for cell in row] if isinstance(row, list) else row for row in table["rows"]]
     return {**raw, "table": table}
+
+
+def _prepared_media(raw: dict[str, Any]) -> dict[str, Any]:
+    """Expand shorthand local-image forms on a media card: a string ``media``
+    field (``"media": "/path/shot.png"``), a string entry in the ``media``
+    list, or an item naming ``media`` instead of ``url``."""
+    media = raw.get("media")
+    if isinstance(media, str):
+        return {**raw, "media": [{"kind": "image", "url": media}]}
+    if not isinstance(media, list):
+        return raw
+    expanded = []
+    changed = False
+    for item in media:
+        if isinstance(item, str):
+            expanded.append({"kind": "image", "url": item})
+            changed = True
+        elif isinstance(item, dict) and "url" not in item and isinstance(item.get("media"), str):
+            expanded.append({**item, "url": item["media"], "kind": item.get("kind") or "image"})
+            changed = True
+        else:
+            expanded.append(item)
+    return {**raw, "media": expanded} if changed else raw
 
 
 _BLANK = "\u2013"
@@ -307,6 +336,17 @@ def _normalize(schema: dict[str, Any], value: Any, path: str = "", notes: list[s
                 _note(notes, f"{path}: not a link (http or https, no spaces, quotes or brackets)")
                 return _INVALID
             return text
+        if schema.get("format") == "media-uri":
+            if _URI.match(text):
+                if limit is not None and len(text) > limit:
+                    _note(notes, f"{path}: over {limit} characters")
+                    return _INVALID
+                return text
+            local = normalize_local_media(text, limit)
+            if local is not None:
+                return local
+            _note(notes, f"{path}: not an https link or local image path (png, jpg, jpeg, gif, webp, bmp or ico)")
+            return _INVALID
         if limit is not None and len(text) > limit:
             _note(notes, f"{path}: cut to {limit} characters")
             text = text[:limit].rstrip()
@@ -394,6 +434,11 @@ COMPOSED_FEATURE = "composed-cards"
 # Options to look at and mark: a quick pick or a design review (plugin 0.147+).
 REVIEW_TYPES = ("review",)
 REVIEW_FEATURE = "review-cards"
+# Gateway-local images inside media and composed cards (notifier#1633, hermes-conduit#4701).
+LOCAL_MEDIA_FEATURE = "local-card-media"
+MEDIA_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico")
+_LOCAL_MEDIA_BANNED = re.compile(r"[\"'`\\<>{}]")
+_WINDOWS_DRIVE_PATH = re.compile(r"^[A-Za-z]:[/\\]")
 FEATURE_TYPES = {"info-cards": INFO_TYPES, "media-cards": MEDIA_TYPES, "live-cards": LIVE_TYPES,
                  BOARD_FEATURE: BOARD_TYPES, DIFF_FEATURE: DIFF_TYPES, COMPOSED_FEATURE: COMPOSED_TYPES,
                  REVIEW_FEATURE: REVIEW_TYPES}
@@ -473,9 +518,23 @@ def _apply_rules(card: dict[str, Any], raw: dict[str, Any], notes: list[str] | N
         if "source" not in card:
             _note(notes, f"{path}.source: a media card needs it")
             return None
-        # The phone loads media over https only.
-        media = [item for item in card["media"] if _is_https(item["url"])]
-        if len(media) < len(card["media"]):
+        # The phone loads media over https, or gateway-local images through the gateway.
+        media = []
+        dropped_non_https = False
+        dropped_local_non_image = False
+        for item in card["media"]:
+            if _is_https(item["url"]):
+                media.append(item)
+            elif is_local_media(item["url"]):
+                if item["kind"] == "image":
+                    media.append(item)
+                else:
+                    dropped_local_non_image = True
+            else:
+                dropped_non_https = True
+        if dropped_local_non_image:
+            _note(notes, f"{path}.media: local paths are for images only, those were left out")
+        if dropped_non_https:
             _note(notes, f"{path}.media: an item's url isn't https, those were left out")
         card["media"] = media
         if not card["media"]:
@@ -486,6 +545,8 @@ def _apply_rules(card: dict[str, Any], raw: dict[str, Any], notes: list[str] | N
                     _note(notes, f"{path}.media: artwork goes with video or audio over https, left out")
             if item["kind"] == "image" and item.pop("duration", None) is not None:
                 _note(notes, f"{path}.media: an image has no duration, left out")
+            if not is_local_media(item["url"]) and item.pop("mtime", None) is not None:
+                _note(notes, f"{path}.media: mtime goes with a local image, left out")
     elif kind == "contact":
         for person in card["people"]:
             # Named by name: people the schema left out are gone by now.
@@ -558,7 +619,7 @@ def _apply_rules(card: dict[str, Any], raw: dict[str, Any], notes: list[str] | N
 
 # Each element kind's own fields, and those it needs.
 _ELEMENT_FIELDS = {"text": ("text", "role", "tone"), "metric": ("value", "label", "change", "tone"),
-                   "badge": ("text", "tone"), "icon": ("symbol", "tone"), "image": ("url", "label"),
+                   "badge": ("text", "tone"), "icon": ("symbol", "tone"), "image": ("url", "label", "mtime"),
                    "progress": ("progress", "label", "tone"), "divider": (),
                    "field": ("id", "input", "label", "value", "lines", "options", "min", "max", "placeholder"),
                    "button": ("label", "action", "id", "target", "symbol", "style", "confirm")}
@@ -661,9 +722,12 @@ def _element_rules(element: dict[str, Any], controls: _Controls, path: str,
         if key not in element:
             _note(notes, f"{path}.{key}: {_a(kind)} needs it, dropped")
             return None
-    if kind == "image" and not _is_https(element["url"]):
-        _note(notes, f"{path}.url: not https, dropped")
-        return None
+    if kind == "image":
+        if not (_is_https(element["url"]) or is_local_media(element["url"])):
+            _note(notes, f"{path}.url: not https or a local image path, dropped")
+            return None
+        if not is_local_media(element["url"]) and element.pop("mtime", None) is not None:
+            _note(notes, f"{path}.mtime: goes with a local image, left out")
     if kind == "field":
         return _field_rules(element, controls, path, notes)
     if kind == "button":
@@ -807,6 +871,35 @@ def without_actions(card: dict[str, Any], keep: tuple[str, ...] = ()) -> dict[st
     return card
 
 
+def has_local_media(card: dict[str, Any]) -> bool:
+    """Whether a card holds any gateway-local MEDIA: image."""
+    if any(is_local_media(item["url"]) for item in card.get("media", [])):
+        return True
+    return any(element["kind"] == "image" and is_local_media(element["url"])
+               for section in card.get("sections", []) for element in section["items"])
+
+
+def without_local_media(card: dict[str, Any]) -> dict[str, Any] | None:
+    """The card with gateway-local MEDIA: images removed; None if nothing is left."""
+    card = dict(card)
+    if "media" in card:
+        kept = [item for item in card["media"] if not is_local_media(item["url"])]
+        if not kept:
+            return None
+        card["media"] = kept
+    if "sections" in card:
+        sections = []
+        for section in card["sections"]:
+            items = [element for element in section["items"]
+                     if not (element["kind"] == "image" and is_local_media(element["url"]))]
+            if items:
+                sections.append({**section, "items": items})
+        if not sections:
+            return None
+        card["sections"] = sections
+    return card
+
+
 def _diff_rules(diff: dict[str, Any], path: str, notes: list[str] | None = None) -> None:
     """A hunk keeps the lines a patch can hold (+, - or a space first) and
     goes when none is left; a binary file has no lines; an id is the host's."""
@@ -927,6 +1020,38 @@ def normalize_layout(value: Any, notes: list[str] | None = None) -> str | None:
 
 def _is_https(url: str) -> bool:
     return url[:8].lower() == "https://"
+
+
+def normalize_local_media(text: str, limit: int | None = None) -> str | None:
+    """A gateway-local image reference (``MEDIA:/path/shot.png``, POSIX
+    absolute/``~/`` path, or Windows drive-letter path with an allowed image
+    extension) normalized to ``MEDIA:<posix-path>``, or None when it isn't one."""
+    raw_path = text[6:].lstrip() if text[:6].lower() == "media:" else text
+    if _WINDOWS_DRIVE_PATH.match(raw_path):
+        raw_path = raw_path.replace("\\", "/")
+    elif not (raw_path.startswith("/") or raw_path.startswith("~/")):
+        return None
+    if _LOCAL_MEDIA_BANNED.search(raw_path):
+        return None
+    segments = raw_path.split("/")
+    if ".." in segments:
+        return None
+    basename = segments[-1]
+    dot = basename.rfind(".")
+    if dot <= 0 or basename[dot:].lower() not in MEDIA_IMAGE_EXTENSIONS:
+        return None
+    normalized = f"MEDIA:{raw_path}"
+    if limit is not None and len(normalized) > limit:
+        return None
+    return normalized
+
+
+def is_local_media(url: str) -> bool:
+    return url.startswith("MEDIA:") and normalize_local_media(url) == url
+
+
+def local_media_path(url: str) -> str:
+    return url[6:] if url.startswith("MEDIA:") else ""
 
 
 def _phone_ok(phone: str) -> bool:
@@ -1526,9 +1651,24 @@ def _number(value: float) -> str:
     return "0" if text in ("-0", "") else text
 
 
+def _media_tag(path: str) -> str:
+    return f"MEDIA:`{path}`" if any(ch in path for ch in " \t()[]") else f"MEDIA:{path}"
+
+
 def _media_markdown(card: dict[str, Any]) -> list[str]:
     rows = []
     for item in card["media"]:
+        if is_local_media(item["url"]):
+            tag = _media_tag(local_media_path(item["url"]))
+            meta = []
+            if item.get("title"):
+                meta.append(f"**{_escape(item['title'])}**")
+            if item.get("by"):
+                meta.append(_escape(item["by"]))
+            if item.get("caption"):
+                meta.append(_escape(item["caption"]))
+            rows.append(f"{' · '.join(meta)}\n{tag}" if meta else tag)
+            continue
         name = _escape(item.get("title") or _MEDIA_KINDS[item["kind"]])
         row = f"- [{name}]({item['url']})"
         if item.get("by"):
@@ -1776,6 +1916,9 @@ def _element_markdown(element: dict[str, Any]) -> str:
     if kind == "badge":
         return f"[{_escape(element['text'])}]"
     if kind == "image":
+        if is_local_media(element["url"]):
+            tag = _media_tag(local_media_path(element["url"]))
+            return f"{_escape(element['label'])}: {tag}" if element.get("label") else tag
         return f"![{_escape(element.get('label', ''))}]({element['url']})"
     if kind == "progress":
         share = f"{round(element['progress'] * 100)}%"

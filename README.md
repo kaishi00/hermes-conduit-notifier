@@ -4026,7 +4026,12 @@ keep only that field.
   delivery, a score or a job's progress up to date by showing it again.
   Cards shown beside the earlier one stay.
 - A Conduit says `media-cards` and `live-cards` in its exchange when it
-  draws them; the same gating as information cards applies.
+  draws them; the same gating as information cards applies. A Conduit that
+  also says `local-card-media` draws gateway-local image files inside `media`
+  and `composed` cards (paths inside the gateway's `images`, `screenshots` or
+  `cache` folders, validated symlink-safe up to 16 MB and stamped with their
+  modification time so live updates swap frames cleanly); older Conduits have
+  those items left out with a note to attach `MEDIA:<path>` in the reply.
 
 ### Boards (plugin 0.128+)
 

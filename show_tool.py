@@ -38,6 +38,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from pathlib import Path
 from typing import Any, Callable
 
 from hermes_constants import get_hermes_home
@@ -63,6 +64,10 @@ ROOM_BOARDS_FEATURE = "room-boards"
 # (``::conduit-board{id="cb-…"}``), and leaves it out of the tool call's row
 # (hermes-conduit issue 3215).
 PLACED_BOARDS_FEATURE = "placed-boards"
+# Maximum size of a gateway-local image shown in a card: matches Conduit's
+# DataURLLimits (16 MB decoded) and Hermes' /api/fs/read-data-url ceiling,
+# well within /api/media's 25 MB cap.
+LOCAL_MEDIA_MAX_BYTES = 16 * 1024 * 1024
 TOOLSET = "conduit"
 
 SCHEMA: dict[str, Any] = {
@@ -104,7 +109,8 @@ SCHEMA: dict[str, Any] = {
         "place ids, and only ratings, hours, prices and photos you actually found, each with its source; never draw "
         "a map of your own as an HTML page. Name the "
         "source of numbers, forecasts, media and statuses you got from a tool or site; a forecast and media need "
-        "one, and media must be direct https links to files you actually found. For anything else, "
+        "one, and media may be a direct https link or a local image file inside the gateway's images, screenshots or "
+        "cache folder (such as a screenshot path from a tool result). For anything else, "
         "write Markdown: tables for data, numbered lists for steps, ![description](url) for images (direct image "
         "URLs you actually found) and [title](url) for links. Then say in a sentence that it's on their screen and "
         "give the gist; don't read it out, and don't repeat it in your reply. In a typed chat, use it only for "
@@ -161,6 +167,8 @@ NO_TEXT_DRAFTS_NOTE = ("This version of Conduit can't fill in a text message, so
                        "give the user the text in your reply.")
 NO_EMAIL_TEXTS_NOTE = ("This version of Conduit can fill in a text only to a phone number, so the message to someone "
                        "with just an email was left off the card: give the user the text in your reply.")
+NO_LOCAL_MEDIA_NOTE = ("This version of Conduit can't draw local host images inside cards, so those were left out: "
+                       "attach them with MEDIA:<path> in your reply instead.")
 SHOWN_NOTE = ("On the user's screen. Say in a sentence that it's there and give the gist; don't read it out or "
               "repeat it in your reply.")
 IN_CHAT_NOTE = ("The cards are shown in the chat; Markdown isn't, so put anything else in your reply. Give the "
@@ -438,7 +446,9 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
     # Every round kept above, however the card spelled its type.
     kept = [card["review"] for card in given if isinstance(card, dict) and _is_review(card)] \
         if isinstance(given, list) and reviews is not None else []
-    cards = card_schema.normalize_cards(given, problems)
+    card_indices: list[int] = []
+    cards = card_schema.normalize_cards(given, problems, indices=card_indices)
+    cards = _validate_local_media(cards, problems, card_indices=card_indices)
     if args.get("cards") not in (None, []) and not cards:
         _drop_unshown(reviews, kept, [])
         if not_json:
@@ -870,6 +880,119 @@ def _filled_templates(given: Any, templates: card_templates.TemplateStore, probl
     return cards
 
 
+def _local_media_roots() -> list[Path]:
+    """Directories gateway-local card images may live under, matching
+    Hermes' ``/api/media`` (``_media_serve_roots``): ``images``,
+    ``screenshots`` and ``cache`` under the active Hermes home."""
+    home = Path(get_hermes_home())
+    roots: list[Path] = []
+    for sub in ("images", "screenshots", "cache"):
+        try:
+            roots.append((home / sub).resolve())
+        except (OSError, RuntimeError):
+            continue
+    return roots
+
+
+_MEDIA_URL_MAX_LENGTH = card_schema.CARD_SCHEMA["properties"]["media"]["items"]["properties"]["url"]["maxLength"]
+_COMPOSED_IMAGE_URL_MAX_LENGTH = (
+    card_schema.CARD_SCHEMA["properties"]["sections"]["items"]["properties"]["items"]["items"]["properties"]["url"]["maxLength"]
+)
+
+
+def _validate_local_media_url(url: str, roots: list[Path], path: str,
+                              problems: list[str],
+                              max_length: int = _MEDIA_URL_MAX_LENGTH) -> tuple[str, int] | None:
+    """Validate a gateway-local ``MEDIA:<path>`` image with the same rules as
+    Hermes' ``/api/media`` (symlink-safe inside ``_media_serve_roots()``,
+    allowed image extension, regular non-empty file <= ``LOCAL_MEDIA_MAX_BYTES``).
+    Returns ``(resolved_url, mtime_ms)`` or None after recording a note."""
+    raw_path = card_schema.local_media_path(url)
+    try:
+        target = Path(raw_path).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        problems.append(f"{path}: invalid local image path, left out")
+        return None
+    if target.suffix.lower() not in card_schema.MEDIA_IMAGE_EXTENSIONS:
+        problems.append(f"{path}: not an allowed image type, left out")
+        return None
+    if not any(target == root or root in target.parents for root in roots):
+        problems.append(f"{path}: outside the gateway's media folders (images, screenshots, cache), left out")
+        return None
+    try:
+        if not target.is_file():
+            problems.append(f"{path}: image file not found, left out")
+            return None
+        stat = target.stat()
+    except OSError:
+        problems.append(f"{path}: image file can't be read, left out")
+        return None
+    if stat.st_size <= 0:
+        problems.append(f"{path}: empty image file, left out")
+        return None
+    if stat.st_size > LOCAL_MEDIA_MAX_BYTES:
+        problems.append(f"{path}: image file is over {LOCAL_MEDIA_MAX_BYTES // (1024 * 1024)} MB, left out")
+        return None
+    resolved_url = f"MEDIA:{target.as_posix()}"
+    if len(resolved_url) > max_length or not card_schema.is_local_media(resolved_url):
+        problems.append(f"{path}: resolved image path can't be used in a card, left out")
+        return None
+    return resolved_url, int(stat.st_mtime_ns // 1_000_000)
+
+
+def _validate_local_media(cards: list[dict[str, Any]], problems: list[str],
+                          card_indices: list[int] | None = None) -> list[dict[str, Any]]:
+    """Validate gateway-local images on normalized cards against the host
+    filesystem and stamp each surviving image's ``mtime`` (ms) for caching."""
+    if not any(card_schema.has_local_media(card) for card in cards):
+        return cards
+    roots = _local_media_roots()
+    kept_cards: list[dict[str, Any]] = []
+    for pos, card in enumerate(cards):
+        index = card_indices[pos] if card_indices is not None and pos < len(card_indices) else pos
+        kind = card["type"]
+        if kind == "media":
+            items = []
+            for item_index, item in enumerate(card["media"]):
+                if not card_schema.is_local_media(item["url"]):
+                    items.append(item)
+                    continue
+                checked = _validate_local_media_url(item["url"], roots,
+                                                    f"cards[{index}].media[{item_index}]", problems)
+                if checked is not None:
+                    resolved_url, mtime = checked
+                    items.append({**item, "url": resolved_url, "mtime": mtime})
+            if not items:
+                problems.append(f"cards[{index}]: dropped")
+                continue
+            kept_cards.append({**card, "media": items})
+        elif kind == "composed":
+            sections = []
+            for sec_index, section in enumerate(card["sections"]):
+                elements = []
+                for el_index, element in enumerate(section["items"]):
+                    if element["kind"] != "image" or not card_schema.is_local_media(element["url"]):
+                        elements.append(element)
+                        continue
+                    checked = _validate_local_media_url(
+                        element["url"], roots, f"cards[{index}].sections[{sec_index}].items[{el_index}]", problems,
+                        max_length=_COMPOSED_IMAGE_URL_MAX_LENGTH)
+                    if checked is not None:
+                        resolved_url, mtime = checked
+                        elements.append({**element, "url": resolved_url, "mtime": mtime})
+                if elements:
+                    sections.append({**section, "items": elements})
+                else:
+                    problems.append(f"cards[{index}].sections[{sec_index}]: no element is left, left out")
+            if not sections:
+                problems.append(f"cards[{index}]: dropped")
+                continue
+            kept_cards.append({**card, "sections": sections})
+        else:
+            kept_cards.append(card)
+    return kept_cards
+
+
 def _handle_cards(args: dict[str, Any], session: str, cards: list[dict[str, Any]], problems: list[str],
                   is_room: Callable[[Any], bool], room_board: Callable[[Any, dict[str, Any]], bool],
                   desktop_board: Callable[[dict[str, Any]], str | None],
@@ -920,6 +1043,13 @@ def _handle_cards(args: dict[str, Any], session: str, cards: list[dict[str, Any]
             # The same for a Conduit that draws a room's boards but not cards built of blocks.
             problems.insert(0, LEFT_OUT_NOTE.format(kinds="composed"))
             cards = [card for card in cards if card["type"] not in card_schema.COMPOSED_TYPES]
+            if not cards:
+                return {"ok": False, "error": "unsupported_cards", "note": problems.pop(0), "problems": problems[:20]}
+        if any(card_schema.has_local_media(card) for card in cards) and \
+                store.has_feature_everywhere(ROOM_BOARDS_FEATURE) and \
+                not store.has_feature_everywhere(card_schema.LOCAL_MEDIA_FEATURE):
+            problems.insert(0, NO_LOCAL_MEDIA_NOTE)
+            cards = [kept for kept in (card_schema.without_local_media(card) for card in cards) if kept is not None]
             if not cards:
                 return {"ok": False, "error": "unsupported_cards", "note": problems.pop(0), "problems": problems[:20]}
         board = {"cards": cards, "markdown": _fallback(cards)}
@@ -982,6 +1112,14 @@ def _handle_cards(args: dict[str, Any], session: str, cards: list[dict[str, Any]
         # Hermes would wait for a tap that can't come.
         problems.insert(0, OLD_ACTIONS_NOTE)
         cards = [card_schema.without_actions(card) or card for card in cards]
+    if any(card_schema.has_local_media(card) for card in cards) and \
+            not store.has_feature_everywhere(card_schema.LOCAL_MEDIA_FEATURE):
+        # An older Conduit only loads https URLs in cards and would drop local
+        # MEDIA: images silently.
+        problems.insert(0, NO_LOCAL_MEDIA_NOTE)
+        cards = [kept for kept in (card_schema.without_local_media(card) for card in cards) if kept is not None]
+        if not cards and not given_markdown:
+            return {"ok": False, "error": "unsupported_cards", "note": problems.pop(0), "problems": problems[:20]}
     if old_board and len(cards) > card_schema.LEGACY_MAX_CARDS:
         # A Conduit from before boards keeps the first four it can draw;
         # Hermes hears to say the rest.
