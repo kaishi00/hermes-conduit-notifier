@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.285.3 (2026-12-16)
+
+### Fixes
+
+- When your own edits to the plugin conflict with an update, Hermes keeps them in a git stash: the update's notification now says so, instead of reading as a plain success.
+
 ## 0.285.2 (2026-12-16)
 
 ### Fixes
