@@ -342,6 +342,11 @@ function Element({ element, values, set }) {
       // Desktop has no SF Symbols: the symbol's name says what it was.
       return null
     case 'image':
+      if (typeof element.url === 'string' && element.url.startsWith('MEDIA:')) {
+        const localPath = element.url.slice(6)
+        const tag = localPath.includes(' ') ? `MEDIA:\`${localPath}\`` : element.url
+        return jsx(MessageTextContent, { text: tag })
+      }
       return jsx('img', { alt: element.label ?? '', className: 'max-h-64 rounded-md', src: element.url })
     case 'progress':
       return jsxs('div', {

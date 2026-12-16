@@ -33,7 +33,10 @@ shows nothing. Then call it again with the board.
   short answer or a few bullet points. When the user has said how they want cards used, do as they say.
 - **Real data only.** Numbers, prices, ratings, forecasts and photos come
   from a tool, a site or the user's files, and name their source. Never fill
-  a table with guesses.
+  a table with guesses. For a screenshot or image file you produced locally
+  (in the gateway's `images`, `screenshots` or `cache` folder), pass its path
+  or `MEDIA:<path>` on a `media` card or a `composed` card's `image` element,
+  and reuse the same `live` name to swap the frame in place as work proceeds.
 - **Short reply.** The board carries the detail; your reply gives the gist in
   a sentence or two and never repeats the cards.
 - **One board is usually enough.** Draw a second board in a reply only when

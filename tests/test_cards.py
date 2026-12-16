@@ -34,7 +34,7 @@ def test_the_schema_uses_only_what_both_sides_implement():
         assert set(schema) <= allowed, f"{path} uses {set(schema) - allowed}"
         assert schema["type"] in ("object", "array", "string", "number", "integer", "boolean"), path
         if schema.get("format") is not None:
-            assert schema["format"] in ("uri", "line"), path
+            assert schema["format"] in ("uri", "media-uri", "line"), path
         for key, inner in schema.get("properties", {}).items():
             walk(inner, f"{path}.{key}")
         if "items" in schema:
@@ -276,3 +276,26 @@ def test_older_kinds_say_what_their_rules_left_out():
 def test_layout_is_tabs_or_the_default():
     assert card_schema.normalize_layout("TABS") == "tabs"
     assert card_schema.normalize_layout("stack") is None and card_schema.normalize_layout("grid") is None
+
+
+def test_local_media_markdown_and_helpers():
+    cards = card_schema.normalize_cards([
+        {"type": "media", "title": "Screen", "source": {"name": "Browser"},
+         "media": [{"kind": "image", "url": "/opt/data/screenshots/step 1.png", "title": "Step 1", "mtime": 100},
+                   {"kind": "image", "url": "https://a.test/x.png", "title": "Remote"}]},
+        {"type": "composed", "title": "Run",
+         "sections": [{"items": [{"kind": "text", "text": "Working"},
+                                 {"kind": "image", "url": "MEDIA:/opt/data/cache/images/now.jpg", "label": "Now"}]}]},
+    ])
+    assert all(card_schema.has_local_media(card) for card in cards)
+    md = card_schema.fallback_markdown(cards)
+    assert "MEDIA:`/opt/data/screenshots/step 1.png`" in md
+    assert "MEDIA:/opt/data/cache/images/now.jpg" in md
+    assert "- [Remote](https://a.test/x.png)" in md
+    stripped = [card_schema.without_local_media(card) for card in cards]
+    assert stripped[0]["media"] == [{"kind": "image", "url": "https://a.test/x.png", "title": "Remote"}]
+    assert stripped[1]["sections"] == [{"items": [{"kind": "text", "text": "Working"}]}]
+    only_local = card_schema.normalize_cards([
+        {"type": "media", "source": {"name": "Browser"}, "media": "/opt/data/screenshots/only.png"},
+    ])[0]
+    assert card_schema.without_local_media(only_local) is None
