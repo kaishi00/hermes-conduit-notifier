@@ -209,3 +209,78 @@ def test_proxy_unavailable_returns_503_on_qwen_live_token(monkeypatch):
         assert response.status_code == 503
         assert response.headers["cache-control"] == "no-store"
         assert "CONDUIT_PUSH_PROXY" in response.json()["detail"]
+
+
+def plan_env(**values):
+    return {"DASHSCOPE_API_KEY": "sk-sp-plan", **values}.get
+
+
+def test_token_plan_key_calls_the_plans_host_and_model():
+    settings = api.gemini_qwen_live.qwen_live_settings(plan_env())
+    assert settings["token_plan"] is True
+    assert settings["model"] == "qwen-audio-3.0-realtime-plus"
+    assert settings["voice"] == "longanqian"
+    assert settings["websocket_url"] == ("wss://token-plan.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime"
+                                         "?model=qwen-audio-3.0-realtime-plus")
+    assert settings["token_url"].startswith("https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/tokens")
+    status = api.gemini_qwen_live.qwen_live_status(plan_env())
+    assert status["available"] is True and status["token_plan"] is True
+    assert api.gemini_qwen_live.qwen_live_status(env())["token_plan"] is False
+
+
+@pytest.mark.parametrize("values", [
+    {"CONDUIT_QWEN_LIVE_REGION": "ap-southeast-1"}, {"CONDUIT_QWEN_LIVE_MODEL": "qwen3.8-omni-flash-realtime"},
+    {"CONDUIT_QWEN_LIVE_VOICE": "evil voice"},
+])
+def test_token_plan_refuses_what_the_plan_cannot_serve(values):
+    status = api.gemini_qwen_live.qwen_live_status(plan_env(**values))
+    assert status["available"] is False
+
+
+def test_token_plan_keeps_a_chosen_qwen_audio_model_and_voice():
+    settings = api.gemini_qwen_live.qwen_live_settings(plan_env(
+        CONDUIT_QWEN_LIVE_MODEL="qwen-audio-3.0-realtime-flash", CONDUIT_QWEN_LIVE_VOICE="longanlufeng",
+        CONDUIT_QWEN_LIVE_WORKSPACE="ignored"))
+    assert settings["model"] == "qwen-audio-3.0-realtime-flash"
+    assert settings["voice"] == "longanlufeng"
+    assert "ignored" not in settings["websocket_url"]
+
+
+def test_token_plan_prefers_a_temporary_key():
+    requests = []
+    def post(request):
+        requests.append(request)
+        return {"token": "st-plan-temporary", "expires_at": time.time() + 120}
+    result = api.gemini_qwen_live.mint_qwen_live_token(plan_env(), post=post)
+    assert requests[0].full_url.startswith("https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/tokens")
+    assert requests[0].get_header("Authorization") == "Bearer sk-sp-plan"
+    assert result["token"] == "st-plan-temporary"
+    assert "sk-sp-plan" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("code", [400, 401, 403, 404, 405])
+def test_token_plan_that_mints_no_key_hands_the_plan_key_for_its_host(code):
+    def post(_):
+        raise urllib.error.HTTPError("https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/tokens", code, "no", {}, None)
+    before = time.time()
+    result = api.gemini_qwen_live.mint_qwen_live_token(plan_env(), post=post)
+    assert result["token"] == "sk-sp-plan"
+    assert result["token_plan"] is True
+    assert result["websocket_url"].startswith("wss://token-plan.cn-beijing.maas.aliyuncs.com/")
+    expiry = api.gemini_qwen_live.datetime.fromisoformat(result["expires_at"].replace("Z", "+00:00")).timestamp()
+    assert before + 100 < expiry <= time.time() + 121
+
+
+@pytest.mark.parametrize("code", [429, 500, 503])
+def test_token_plan_outage_still_fails(code):
+    def post(_):
+        raise urllib.error.HTTPError("https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/tokens", code, "busy", {}, None)
+    with pytest.raises(api.core.TokenError):
+        api.gemini_qwen_live.mint_qwen_live_token(plan_env(), post=post)
+
+
+def test_pay_as_you_go_key_never_falls_back_on_a_refused_mint():
+    def post(_):
+        raise urllib.error.HTTPError("https://dashscope.aliyuncs.com/api/v1/tokens", 404, "no", {}, None)
+    with pytest.raises(api.core.TokenError):
+        api.gemini_qwen_live.mint_qwen_live_token(env(), post=post)
