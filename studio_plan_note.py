@@ -125,16 +125,22 @@ def _failed(content: Any) -> bool:
     return isinstance(content, dict) and content.get("ok") is False
 
 
+STUDIO_SAYS = ("[Conduit Studio]", "Conduit Studio:")  # how Studio's own notes and handoff start
+
+
 def _hidden(message: dict[str, Any]) -> bool:
-    """A row Studio or Conduit sent unseen (the handoff, a poke), not the user's."""
-    return message.get("display_kind") == "hidden"
+    """A row Studio or Conduit sent, not the user: a hidden turn (the handoff,
+    a poke), or Studio's note steered into a running turn. The user's own
+    steered words count."""
+    shown = message.get("display_kind")
+    return shown == "hidden" or (shown == "steer" and _text(message.get("content")).lstrip().startswith(STUDIO_SAYS))
 
 
 def messages_since_page(history: Iterable[Any]) -> int:
     """The user's messages in *history* since this chat last wrote a page of
     the Plan (``conduit_studio`` with action page and text, whose result
-    came back and didn't say it failed), newest last. Hidden rows (Studio's
-    handoff and pokes) aren't the user's and don't count. The whole history
+    came back and didn't say it failed), newest last. Studio's own rows (its
+    hidden handoff and pokes, its steered notes) aren't the user's and don't count. The whole history
     is read until that write, so a long chat keeps the nudge's cadence.
     Hermes hands the hook a history that ends with this turn's own message;
     ``note`` counts it when one doesn't."""

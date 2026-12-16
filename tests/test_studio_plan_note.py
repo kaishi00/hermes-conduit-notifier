@@ -196,3 +196,9 @@ def test_a_message_with_a_picture_is_this_turns_own(tmp_path):
     three = [_user("a"), _user("b"), picture]
     assert "sent 3 messages" in note_mod.note(tmp_path, CHAT, "nahida", three, no_title, told=told,
                                               user_message="like this")
+
+
+def test_studios_note_steered_into_a_running_turn_is_not_the_users_but_their_own_steer_is():
+    studio = {"role": "user", "display_kind": "steer", "content": 'Conduit Studio: Eric left a note on shot 3 in "Moon Song"'}
+    theirs = {"role": "user", "display_kind": "steer", "content": "make it shorter"}
+    assert note_mod.messages_since_page([_user("a"), studio, theirs]) == 2
