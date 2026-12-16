@@ -895,6 +895,9 @@ def _local_media_roots() -> list[Path]:
 
 
 _MEDIA_URL_MAX_LENGTH = card_schema.CARD_SCHEMA["properties"]["media"]["items"]["properties"]["url"]["maxLength"]
+_COMPOSED_IMAGE_URL_MAX_LENGTH = (
+    card_schema.CARD_SCHEMA["properties"]["sections"]["items"]["properties"]["items"]["items"]["properties"]["url"]["maxLength"]
+)
 
 
 def _validate_local_media_url(url: str, roots: list[Path], path: str,
@@ -930,7 +933,7 @@ def _validate_local_media_url(url: str, roots: list[Path], path: str,
     if stat.st_size > LOCAL_MEDIA_MAX_BYTES:
         problems.append(f"{path}: image file is over {LOCAL_MEDIA_MAX_BYTES // (1024 * 1024)} MB, left out")
         return None
-    resolved_url = f"MEDIA:{target}"
+    resolved_url = f"MEDIA:{target.as_posix()}"
     if len(resolved_url) > max_length or not card_schema.is_local_media(resolved_url):
         problems.append(f"{path}: resolved image path can't be used in a card, left out")
         return None
@@ -972,7 +975,8 @@ def _validate_local_media(cards: list[dict[str, Any]], problems: list[str],
                         elements.append(element)
                         continue
                     checked = _validate_local_media_url(
-                        element["url"], roots, f"cards[{index}].sections[{sec_index}].items[{el_index}]", problems)
+                        element["url"], roots, f"cards[{index}].sections[{sec_index}].items[{el_index}]", problems,
+                        max_length=_COMPOSED_IMAGE_URL_MAX_LENGTH)
                     if checked is not None:
                         resolved_url, mtime = checked
                         elements.append({**element, "url": resolved_url, "mtime": mtime})

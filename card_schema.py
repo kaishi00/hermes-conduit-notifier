@@ -337,7 +337,10 @@ def _normalize(schema: dict[str, Any], value: Any, path: str = "", notes: list[s
                 return _INVALID
             return text
         if schema.get("format") == "media-uri":
-            if _URI.match(text) and (limit is None or len(text) <= limit):
+            if _URI.match(text):
+                if limit is not None and len(text) > limit:
+                    _note(notes, f"{path}: over {limit} characters")
+                    return _INVALID
                 return text
             local = normalize_local_media(text, limit)
             if local is not None:
@@ -434,7 +437,8 @@ REVIEW_FEATURE = "review-cards"
 # Gateway-local images inside media and composed cards (notifier#1633, hermes-conduit#4701).
 LOCAL_MEDIA_FEATURE = "local-card-media"
 MEDIA_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico")
-_LOCAL_MEDIA_BANNED = re.compile(r"[\"'`\\<>()\[\]{}]")
+_LOCAL_MEDIA_BANNED = re.compile(r"[\"'`\\<>{}]")
+_WINDOWS_DRIVE_PATH = re.compile(r"^[A-Za-z]:[/\\]")
 FEATURE_TYPES = {"info-cards": INFO_TYPES, "media-cards": MEDIA_TYPES, "live-cards": LIVE_TYPES,
                  BOARD_FEATURE: BOARD_TYPES, DIFF_FEATURE: DIFF_TYPES, COMPOSED_FEATURE: COMPOSED_TYPES,
                  REVIEW_FEATURE: REVIEW_TYPES}
@@ -1019,11 +1023,13 @@ def _is_https(url: str) -> bool:
 
 
 def normalize_local_media(text: str, limit: int | None = None) -> str | None:
-    """A gateway-local image reference (``MEDIA:/path/shot.png`` or an
-    absolute/``~/`` path with an allowed image extension) normalized to
-    ``MEDIA:<path>``, or None when it isn't one."""
+    """A gateway-local image reference (``MEDIA:/path/shot.png``, POSIX
+    absolute/``~/`` path, or Windows drive-letter path with an allowed image
+    extension) normalized to ``MEDIA:<posix-path>``, or None when it isn't one."""
     raw_path = text[6:].lstrip() if text[:6].lower() == "media:" else text
-    if not (raw_path.startswith("/") or raw_path.startswith("~/")):
+    if _WINDOWS_DRIVE_PATH.match(raw_path):
+        raw_path = raw_path.replace("\\", "/")
+    elif not (raw_path.startswith("/") or raw_path.startswith("~/")):
         return None
     if _LOCAL_MEDIA_BANNED.search(raw_path):
         return None
@@ -1646,7 +1652,7 @@ def _number(value: float) -> str:
 
 
 def _media_tag(path: str) -> str:
-    return f"MEDIA:`{path}`" if " " in path else f"MEDIA:{path}"
+    return f"MEDIA:`{path}`" if any(ch in path for ch in " \t()[]") else f"MEDIA:{path}"
 
 
 def _media_markdown(card: dict[str, Any]) -> list[str]:
@@ -1911,7 +1917,8 @@ def _element_markdown(element: dict[str, Any]) -> str:
         return f"[{_escape(element['text'])}]"
     if kind == "image":
         if is_local_media(element["url"]):
-            return _media_tag(local_media_path(element["url"]))
+            tag = _media_tag(local_media_path(element["url"]))
+            return f"{_escape(element['label'])}: {tag}" if element.get("label") else tag
         return f"![{_escape(element.get('label', ''))}]({element['url']})"
     if kind == "progress":
         share = f"{round(element['progress'] * 100)}%"

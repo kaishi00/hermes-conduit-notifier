@@ -1185,3 +1185,43 @@ def test_local_media_validation_uses_original_card_index(tool_home):
     assert answer["ok"] is False
     assert any(p.startswith("cards[1].media[0]:") and "not found" in p for p in answer["problems"])
     assert "cards[1]: dropped" in answer["problems"]
+
+
+def test_local_card_media_is_gated_in_group_rooms(tool_home):
+    shots = tool_home / "screenshots"
+    shots.mkdir(parents=True, exist_ok=True)
+    shot = shots / "room.png"
+    shot.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+    saved_boards = []
+
+    def save_room_board(session, board):
+        saved_boards.append((session, board))
+        return True
+
+    # Room boards supported, but local-card-media missing -> local image stripped with note.
+    _exchange(PresentStore(tool_home), features=("chat-cards", "media-cards", "composed-cards", "room-boards"))
+    mixed = json.loads(tool.handle({
+        "title": "Room update",
+        "cards": [{"type": "composed", "title": "Status",
+                   "sections": [{"items": [{"kind": "text", "text": "Step 1"},
+                                           {"kind": "image", "url": str(shot)}]}]}],
+    }, session_id="room-1", is_room=lambda _: True, room_board=save_room_board))
+    assert mixed["ok"] is True
+    assert tool.NO_LOCAL_MEDIA_NOTE in mixed["problems"]
+    assert saved_boards[-1][1]["cards"][0]["sections"] == [{"items": [{"kind": "text", "text": "Step 1"}]}]
+
+    only_local = json.loads(tool.handle({
+        "title": "Room shot",
+        "cards": [{"type": "media", "source": {"name": "Browser"}, "media": str(shot)}],
+    }, session_id="room-1", is_room=lambda _: True, room_board=save_room_board))
+    assert only_local["ok"] is False and only_local["error"] == "unsupported_cards"
+
+    # With local-card-media advertised, room board keeps the validated local image.
+    _exchange(PresentStore(tool_home),
+              features=("chat-cards", "media-cards", "composed-cards", "room-boards", "local-card-media"))
+    kept = json.loads(tool.handle({
+        "title": "Room shot",
+        "cards": [{"type": "media", "source": {"name": "Browser"}, "media": str(shot)}],
+    }, session_id="room-1", is_room=lambda _: True, room_board=save_room_board))
+    assert kept["ok"] is True
+    assert saved_boards[-1][1]["cards"][0]["media"][0]["url"] == f"MEDIA:{shot.resolve().as_posix()}"

@@ -344,7 +344,7 @@ function Element({ element, values, set }) {
     case 'image':
       if (typeof element.url === 'string' && element.url.startsWith('MEDIA:')) {
         const localPath = element.url.slice(6)
-        const tag = localPath.includes(' ') ? `MEDIA:\`${localPath}\`` : element.url
+        const tag = /[\s()[\]]/.test(localPath) ? `MEDIA:\`${localPath}\`` : element.url
         const text = element.label ? `${element.label}\n${tag}` : tag
         return jsx(MessageTextContent, { text })
       }
