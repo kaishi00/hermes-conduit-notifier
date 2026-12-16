@@ -981,8 +981,8 @@ settings can override without touching Gemini's voice.
 
 | Method | Path | Returns |
 |---|---|---|
-| `GET` | `/api/plugins/conduit_push/qwen-live/status` | `{ok, provider: "qwen", available, model, reason?}`; `reason` is `no_api_key` without `DASHSCOPE_API_KEY`, or says which setting is wrong |
-| `POST` | `/api/plugins/conduit_push/qwen-live/token` | `{ok, provider: "qwen", token, expires_at, model, websocket_url, voice}` |
+| `GET` | `/api/plugins/conduit_push/qwen-live/status` | `{ok, provider: "qwen", available, model, token_plan, reason?}`; `reason` is `no_api_key` without `DASHSCOPE_API_KEY`, or says which setting is wrong |
+| `POST` | `/api/plugins/conduit_push/qwen-live/token` | `{ok, provider: "qwen", token, expires_at, model, websocket_url, voice, token_plan}` |
 
 Each token is a DashScope temporary API key (`POST /api/v1/tokens`, valid for
 2 minutes) for one connection; Conduit sends it in the WebSocket upgrade
@@ -990,6 +990,32 @@ header, never in the URL. Both routes take `?profile=` like the Gemini ones,
 answer `no-store`, and are rate limited per profile separately from Gemini. A
 mint that fails is an error: it never falls back to Gemini or returns the
 permanent key. There is no host-wide provider switch.
+
+### On a Bailian (百炼) Token Plan
+
+A Token Plan key (it starts with `sk-sp-`) serves Hermes' Alibaba models and
+Qwen Live alike: put it in `DASHSCOPE_API_KEY`, the key Hermes' `alibaba`
+provider reads (with `DASHSCOPE_BASE_URL` set to the plan's
+`/compatible-mode/v1` address), and Qwen Live calls the plan's realtime model.
+No workspace is needed; the region is `cn-beijing`, the plan's only one.
+
+```dotenv
+DASHSCOPE_API_KEY=your-token-plan-key
+CONDUIT_QWEN_LIVE_MODEL=qwen-audio-3.0-realtime-plus   # the default on a plan
+CONDUIT_QWEN_LIVE_VOICE=longanqian                     # the default on a plan
+```
+
+Calls go to `wss://token-plan.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime`
+on `qwen-audio`, which speaks the plan's own voices (`longanqian`,
+`longanlingxin`, `longanlingxi`, `longanxiaoxin`, `longanlufeng`, or a cloned
+voice id) and takes voice only, so Conduit's call screen shows no Camera there.
+The token route asks the plan's host for a temporary key first. Alibaba
+documents those for pay-as-you-go keys only, so when the plan refuses one
+(an HTTP 4xx other than 429), the route returns the plan key itself for that
+host, marked valid for 2 minutes, so each reconnect asks again (Eric's ruling,
+2026-12-16). Conduit sends a plan key only to the plan's host, in the upgrade
+header. A busy or failing plan (429, 5xx, no answer) is an error, as above.
+A pay-as-you-go key is never handed out.
 
 On the Watch, a grant asks for `qwen_live_token` instead of `live_token` (see
 Apple Watch lookups and jobs). Saved Qwen calls use the `qwen-live` engine;
