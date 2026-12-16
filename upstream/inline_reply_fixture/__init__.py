@@ -1,0 +1,1 @@
+"""Synthetic-only integration tests for Conduit's existing inline reply renderer."""
