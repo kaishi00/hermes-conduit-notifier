@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.285.1 (2026-12-16)
+
+### Fixes
+
+- On a Bailian Token Plan whose Qwen Live settings are refused, the status names the plan's qwen-audio model instead of the pay-as-you-go one.
+
 ## 0.285.0 (2026-12-16)
 
 ### New and improved
