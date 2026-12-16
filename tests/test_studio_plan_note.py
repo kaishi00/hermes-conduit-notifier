@@ -286,3 +286,9 @@ def test_a_record_whose_lag_isnt_a_list_still_gets_the_plan_note(tmp_path):
     record.write_text(json.dumps(data), encoding="utf-8")
     text = note_mod.note(tmp_path, CHAT, "nahida", [_user("a")], no_title, user_message="a")
     assert "Conduit Studio's Plan for “Moon Song”" in text and "is behind" not in text
+
+
+def test_junk_in_the_lag_never_crowds_out_its_lines():
+    lines = ["", 3, None, "  "] * 3 + [f"line {n}" for n in range(12)]
+    film = note_mod._films_plan({"title": "Moon Song", "view": {"outOfStep": lines}})
+    assert film["behind"] == [f"line {n}" for n in range(10)]
