@@ -150,7 +150,8 @@ def field_shapes(names: Any, extra: dict[str, Any] | None = None,
     return shapes
 
 
-def normalize_cards(value: Any, notes: list[str] | None = None) -> list[dict[str, Any]]:
+def normalize_cards(value: Any, notes: list[str] | None = None,
+                    indices: list[int] | None = None) -> list[dict[str, Any]]:
     """The valid cards in ``value``, normalized; invalid ones are dropped.
 
     With ``notes``, each thing dropped or cut is added to it as a line the
@@ -178,6 +179,8 @@ def normalize_cards(value: Any, notes: list[str] | None = None) -> list[dict[str
             else:
                 live.add(card["live"])
         cards.append(card)
+        if indices is not None:
+            indices.append(index)
     return cards
 
 
@@ -339,7 +342,7 @@ def _normalize(schema: dict[str, Any], value: Any, path: str = "", notes: list[s
             local = normalize_local_media(text, limit)
             if local is not None:
                 return local
-            _note(notes, f"{path}: not an https link or local image path (png, jpg, gif, webp, bmp or ico)")
+            _note(notes, f"{path}: not an https link or local image path (png, jpg, jpeg, gif, webp, bmp or ico)")
             return _INVALID
         if limit is not None and len(text) > limit:
             _note(notes, f"{path}: cut to {limit} characters")

@@ -109,8 +109,8 @@ SCHEMA: dict[str, Any] = {
         "place ids, and only ratings, hours, prices and photos you actually found, each with its source; never draw "
         "a map of your own as an HTML page. Name the "
         "source of numbers, forecasts, media and statuses you got from a tool or site; a forecast and media need "
-        "one, and media may be a direct https link or an image file you produced locally (a screenshot path from a "
-        "tool result). For anything else, "
+        "one, and media may be a direct https link or a local image file inside the gateway's images, screenshots or "
+        "cache folder (such as a screenshot path from a tool result). For anything else, "
         "write Markdown: tables for data, numbered lists for steps, ![description](url) for images (direct image "
         "URLs you actually found) and [title](url) for links. Then say in a sentence that it's on their screen and "
         "give the gist; don't read it out, and don't repeat it in your reply. In a typed chat, use it only for "
@@ -446,8 +446,9 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
     # Every round kept above, however the card spelled its type.
     kept = [card["review"] for card in given if isinstance(card, dict) and _is_review(card)] \
         if isinstance(given, list) and reviews is not None else []
-    cards = card_schema.normalize_cards(given, problems)
-    cards = _validate_local_media(cards, problems)
+    card_indices: list[int] = []
+    cards = card_schema.normalize_cards(given, problems, indices=card_indices)
+    cards = _validate_local_media(cards, problems, card_indices=card_indices)
     if args.get("cards") not in (None, []) and not cards:
         _drop_unshown(reviews, kept, [])
         if not_json:
@@ -893,8 +894,12 @@ def _local_media_roots() -> list[Path]:
     return roots
 
 
+_MEDIA_URL_MAX_LENGTH = card_schema.CARD_SCHEMA["properties"]["media"]["items"]["properties"]["url"]["maxLength"]
+
+
 def _validate_local_media_url(url: str, roots: list[Path], path: str,
-                              problems: list[str]) -> tuple[str, int] | None:
+                              problems: list[str],
+                              max_length: int = _MEDIA_URL_MAX_LENGTH) -> tuple[str, int] | None:
     """Validate a gateway-local ``MEDIA:<path>`` image with the same rules as
     Hermes' ``/api/media`` (symlink-safe inside ``_media_serve_roots()``,
     allowed image extension, regular non-empty file <= ``LOCAL_MEDIA_MAX_BYTES``).
@@ -926,20 +931,22 @@ def _validate_local_media_url(url: str, roots: list[Path], path: str,
         problems.append(f"{path}: image file is over {LOCAL_MEDIA_MAX_BYTES // (1024 * 1024)} MB, left out")
         return None
     resolved_url = f"MEDIA:{target}"
-    if len(resolved_url) > 500 or not card_schema.is_local_media(resolved_url):
+    if len(resolved_url) > max_length or not card_schema.is_local_media(resolved_url):
         problems.append(f"{path}: resolved image path can't be used in a card, left out")
         return None
     return resolved_url, int(stat.st_mtime_ns // 1_000_000)
 
 
-def _validate_local_media(cards: list[dict[str, Any]], problems: list[str]) -> list[dict[str, Any]]:
+def _validate_local_media(cards: list[dict[str, Any]], problems: list[str],
+                          card_indices: list[int] | None = None) -> list[dict[str, Any]]:
     """Validate gateway-local images on normalized cards against the host
     filesystem and stamp each surviving image's ``mtime`` (ms) for caching."""
     if not any(card_schema.has_local_media(card) for card in cards):
         return cards
     roots = _local_media_roots()
     kept_cards: list[dict[str, Any]] = []
-    for index, card in enumerate(cards):
+    for pos, card in enumerate(cards):
+        index = card_indices[pos] if card_indices is not None and pos < len(card_indices) else pos
         kind = card["type"]
         if kind == "media":
             items = []

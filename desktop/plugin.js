@@ -345,7 +345,8 @@ function Element({ element, values, set }) {
       if (typeof element.url === 'string' && element.url.startsWith('MEDIA:')) {
         const localPath = element.url.slice(6)
         const tag = localPath.includes(' ') ? `MEDIA:\`${localPath}\`` : element.url
-        return jsx(MessageTextContent, { text: tag })
+        const text = element.label ? `${element.label}\n${tag}` : tag
+        return jsx(MessageTextContent, { text })
       }
       return jsx('img', { alt: element.label ?? '', className: 'max-h-64 rounded-md', src: element.url })
     case 'progress':

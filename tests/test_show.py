@@ -1169,3 +1169,19 @@ def test_local_card_media_is_gated_for_older_conduits(tool_home):
     assert mixed["ok"] is True
     assert mixed["cards"][0]["sections"] == [{"items": [{"kind": "text", "text": "Step 2"}]}]
     assert tool.NO_LOCAL_MEDIA_NOTE in mixed["problems"]
+
+
+def test_local_media_validation_uses_original_card_index(tool_home):
+    _exchange(PresentStore(tool_home), features=("chat-cards", "media-cards", "local-card-media"))
+    missing = tool_home / "screenshots" / "missing.png"
+
+    answer = _call({
+        "title": "Mixed",
+        "cards": [
+            {"type": "weather", "title": "Bad"},  # missing required weather payload -> dropped by normalize_cards
+            {"type": "media", "source": {"name": "Browser"}, "media": str(missing)},
+        ],
+    })
+    assert answer["ok"] is False
+    assert any(p.startswith("cards[1].media[0]:") and "not found" in p for p in answer["problems"])
+    assert "cards[1]: dropped" in answer["problems"]
