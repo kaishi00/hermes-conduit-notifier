@@ -2608,10 +2608,12 @@ def far_close(links: work_links.WorkLinks, link_id: str, body: dict) -> None:
     theirs = _theirs_far(store, body["ask_id"], "ask_in", link_id)
     if theirs is None:
         return
+    if theirs.status in work_store.ACTIVE:
+        # A reply that never marked it answered: taken back first, so a crash here leaves the ask open and
+        # the close, sent again, redoes this.
+        links.unqueue(f"answer.{body['ask_id']}")
     stored = store.update(theirs.ref, only_if=work_store.ACTIVE, status="stopped", closed_at=time.time(),
                           resolved_by="bot", error="withdrawn by the bot that asked")
-    if stored is not None:
-        links.unqueue(f"answer.{body['ask_id']}")  # a reply that never marked it answered
     chat = _bot_chat_of(home) or theirs.coordinator
     if stored is not None and chat:
         _queue_wake(home, chat, f"- {theirs.ref}: {_ask_bot(theirs)} no longer needs an answer to "
@@ -2935,12 +2937,14 @@ def _deliver_answer(asker_home: Path, asker_store: work_store.Store, theirs: wor
 
 def _decline(home: Path, store: work_store.Store, ask: work_store.Work) -> dict:
     """An ask closed without an answer: the asking bot stops waiting on it."""
-    store.update(ask.ref, status="stopped", closed_at=time.time(), resolved_by="bot")
     far = work_links.parse_far((ask.reply_to or {}).get("bot"))
     if far is not None:
-        links = _far_links(home)
-        links.unqueue(f"answer.{ask.ask_id}")  # one a reply queued before it stopped, so the close stands
-        _far_close(links, far[0], ask.ask_id, far[1], "asked")
+        # One a reply queued before it stopped is taken back first, so a crash here leaves the ask open to
+        # close again rather than closed with that answer still to go.
+        _far_links(home).unqueue(f"answer.{ask.ask_id}")
+    store.update(ask.ref, status="stopped", closed_at=time.time(), resolved_by="bot")
+    if far is not None:
+        _far_close(_far_links(home), far[0], ask.ask_id, far[1], "asked")
         return {"ok": True, "ref": ask.ref, "title": ask.title,
                 "note": f"Closed {ask.ref} without an answer; {_ask_bot(ask)} is told over the user's Link."}
     asker_home = _home_of(home, (ask.reply_to or {}).get("bot"))

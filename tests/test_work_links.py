@@ -484,3 +484,20 @@ def test_an_envelope_taken_back_while_another_sends_doesnt_go(bots, far):
     side._send = send_then_take_back
     side.flush()
     assert [sent["id"] for _, _, sent in far.sent] == ["t1"]
+
+
+def test_withdrawing_an_ask_takes_back_an_answer_a_stopped_reply_left_there(bots, far):
+    call("work_ask", {"bot": "Kazuha on Linux", "text": "Deploy"})
+    far.flush()
+    mine, = store_mod.Store(bots["hermes"]).list()
+    theirs, = store_mod.Store(far.kazuha).list()
+    far.sides["far"].queue(WINDOWS, links_mod.ANSWER, {"v": links_mod.VERSION, "ask_id": theirs.ask_id,
+                                                       "to": "default", "text": "Half done."},
+                           message_id=f"answer.{theirs.ask_id}")
+    far.down = True
+    assert call("work_close", {"ref": mine.ref})["ok"]
+    far.down = False
+    far.now["t"] += links_mod.MAX_BACKOFF_S + 1
+    far.sides["near"].flush()  # the close reaches the far side, which takes its answer back
+    assert far.sides["far"].store.read()["outbox"] == []
+    assert store_mod.Store(far.kazuha).get(theirs.ref).status == "stopped"
