@@ -598,7 +598,7 @@ def test_the_tool_registers_in_the_conduit_toolset_before_a_feed_exists(tmp_path
     assert entry["name"] == "conduit_feeds" and entry["toolset"] == "conduit"
     assert "  - conduit_feeds\n" in (ROOT / "plugin.yaml").read_text()
     assert "check_fn" not in entry
-    assert json.loads(entry["handler"]({"action": "list"}))["error"] == "no_feeds"
+    assert json.loads(entry["handler"]({"action": "feeds"}))["error"] == "no_feeds"
 
 
 # --- The push ---------------------------------------------------------------------------
