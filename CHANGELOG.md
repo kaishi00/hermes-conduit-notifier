@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.286.1 (2026-12-17)
+
+### Fixes
+
+- In a film's chat in Conduit Studio, the reminder to write the Plan no longer counts Studio's own note as your
+  message when the note quotes an answer with an odd quote mark or a list of changes over several lines.
+
 ## 0.286.0 (2026-12-16)
 
 ### New and improved
