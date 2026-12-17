@@ -1,0 +1,125 @@
+"""Connector event rules for Conduit's Edit Bot > Events: which incoming
+messages (an email from a sender, a Slack message in a channel) also reach
+the bot's Bot Chat, as a notice or a turn, and what happened to the ones
+that matched (event_routes_store, event_routes; hermes-conduit FEATURE_MAP
+"Connector events in a Bot Chat").
+
+The rules live in the bot's profile, beside its cron choices; Hermes'
+platform config is never touched. The gateway fires them, on a Hermes whose
+gateway has the ``post_gateway_admission`` hook (``supported``)."""
+
+from __future__ import annotations
+
+from typing import Any, Callable, Dict, Optional
+
+from fastapi import HTTPException, Request, Response
+
+from . import core
+
+router = core.router
+
+NO_STORE = {"Cache-Control": "no-store"}
+MAX_BODY_BYTES = 16 * 1024
+_limiter = core._MintLimiter(120, 60.0, message="Too many event rule requests; try again shortly")
+# Platforms Conduit offers first in its picker; any other a gateway serves can be typed.
+SOURCES = ("email", "slack", "telegram", "discord", "whatsapp", "signal", "sms", "matrix", "mattermost", "teams")
+
+
+def _store_module() -> Any:
+    return core._plugin_package_module("event_routes_store")
+
+
+def supported() -> bool:
+    try:
+        from hermes_cli.plugins import VALID_HOOKS
+
+        return "post_gateway_admission" in VALID_HOOKS
+    except Exception:  # noqa: BLE001 - an older Hermes, or none here (tests)
+        return False
+
+
+def _run(action: Callable[[Any], Dict[str, Any]]) -> Dict[str, Any]:
+    module = _store_module()
+    try:
+        return action(module.EventRoutesStore(core._calls_home()))
+    except module.RuleError as exc:
+        raise core.TokenError(exc.status, str(exc), code=exc.code)
+    except OSError:
+        raise core.TokenError(503, "The event rules can't be read or saved on this host right now")
+
+
+def _state(store: Any) -> Dict[str, Any]:
+    return {"supported": supported(), "rules": store.rules(), "log": store.log(), "sources": list(SOURCES),
+            "limits": {"rules": _store_module().MAX_RULES, "per_hour": _store_module().RATE_LIMIT}}
+
+
+def list_rules() -> Dict[str, Any]:
+    return _run(_state)
+
+
+def add_rule(body: Any) -> Dict[str, Any]:
+    def act(store: Any) -> Dict[str, Any]:
+        rule = store.add(body)
+        return {"rule": rule, **_state(store)}
+    return _run(act)
+
+
+def update_rule(rule_id: str, body: Any) -> Dict[str, Any]:
+    def act(store: Any) -> Dict[str, Any]:
+        rule = store.update(rule_id, body)
+        return {"rule": rule, **_state(store)}
+    return _run(act)
+
+
+def remove_rule(rule_id: str) -> Dict[str, Any]:
+    def act(store: Any) -> Dict[str, Any]:
+        store.remove(rule_id)
+        return _state(store)
+    return _run(act)
+
+
+def _refusal(exc: core.TokenError) -> Any:
+    if not exc.code:
+        raise HTTPException(status_code=exc.status, detail=str(exc), headers=NO_STORE)
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse({"detail": str(exc), "code": exc.code}, status_code=exc.status, headers=NO_STORE)
+
+
+async def _route(request: Request, response: Response, profile: Optional[str],
+                 run: Callable[[], Dict[str, Any]]) -> Any:
+    response.headers["Cache-Control"] = "no-store"
+    profile = await core._conduit_route_profile_no_store(request, profile)
+    try:
+        return {"ok": True, **(await core._run_scoped(profile, core._limited(_limiter, profile, run)))}
+    except core.TokenError as exc:
+        return _refusal(exc)
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **NO_STORE}
+        raise
+    except Exception as exc:
+        raise core._unexpected("event-routes", exc, feature="Connector event rules")
+
+
+@router.get("/event-routes")
+async def get_event_routes(request: Request, response: Response, profile: Optional[str] = None) -> Any:
+    return await _route(request, response, profile, list_rules)
+
+
+@router.post("/event-routes")
+async def post_event_route(request: Request, response: Response, profile: Optional[str] = None) -> Any:
+    body = await core._read_json_body(request, MAX_BODY_BYTES)
+    return await _route(request, response, profile, lambda: add_rule(body))
+
+
+@router.patch("/event-routes/{rule_id}")
+async def patch_event_route(rule_id: str, request: Request, response: Response,
+                            profile: Optional[str] = None) -> Any:
+    body = await core._read_json_body(request, MAX_BODY_BYTES)
+    return await _route(request, response, profile, lambda: update_rule(rule_id, body))
+
+
+@router.delete("/event-routes/{rule_id}")
+async def delete_event_route(rule_id: str, request: Request, response: Response,
+                             profile: Optional[str] = None) -> Any:
+    return await _route(request, response, profile, lambda: remove_rule(rule_id))

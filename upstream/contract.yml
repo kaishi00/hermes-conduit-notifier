@@ -118,6 +118,8 @@ watch_paths:
   - tools/annotate_preview_tool.py
   - gateway/local_desktop_ui.py
   - gateway/session_server_requests.py
+  # event_routes.py: post_gateway_admission's fire site and its kwargs (upstream/test_event_routes.py).
+  - gateway/run_inbound_consumer.py
   - tui_gateway/contracts/server_requests.py
 
 # Words that make a changed hunk worth a closer look.
@@ -127,6 +129,13 @@ keywords: [websocket, profile, plugin_api, isolation, consent, refused, ticket, 
 # What each integration point feeds in Conduit, for whoever reads an alert.
 # Feature map entries are in hermes-conduit docs/FEATURE_MAP.md.
 notes:
+  connector events: >-
+    event_routes.py brings an admitted email, Slack or other platform message that matches one of the bot's
+    rules to its Bot Chat from post_gateway_admission (gateway/run_inbound_consumer.py: session_key,
+    platform, source as SessionSource.to_dict, message_id, text; {"action": "handled"} skips the source
+    turn), shows it with cron_bot_chat.bot_chat_note or wakes it through bots.live_delivery's door keyed by
+    a 64-hex delivery id (feature map: "Connector events in a Bot Chat"; upstream/test_event_routes.py). A
+    renamed kwarg or a hook that fires before authorization would bring strangers' messages or none.
   hand-off titles: >-
     work_tool._model_title names a workstream the plugin starts for a Bot Chat turn's rest with
     agent.title_generator.generate_title(text, timeout=8), the ask and the steps taken, before it starts
@@ -861,6 +870,8 @@ imports:
     optional: ["get_active_search_provider"]
   approval.clarify_gateway:
     optional: ["get_clarify_timeout"]
+  bots.live_delivery:
+    optional: ["deliver_to_live_owner", "find_canonical_live_owner", "read_delivery_result"]
   cron:
     optional: ["jobs"]
   cron.executions:
@@ -933,7 +944,7 @@ imports:
     optional: ["static_model_provider_conflict"]
   hermes_cli.plugins:
     required: ["invoke_hook"]
-    optional: ["clear_thread_tool_whitelist", "set_thread_tool_whitelist"]
+    optional: ["VALID_HOOKS", "clear_thread_tool_whitelist", "set_thread_tool_whitelist"]
   hermes_cli.plugins_cmd:
     optional: ["_discover_all_plugins", "_get_disabled_set", "_get_enabled_set"]
   hermes_cli.plugins_cmd_catalog:
@@ -990,6 +1001,7 @@ imports:
     optional: ["placement", "runtime"]
   tools.bot_live_delivery:
     required: ["_bot_chat_tip"]
+    optional: ["deliver_to_live_owner", "find_canonical_live_owner", "read_delivery_result"]
   tools.calls:
     optional: ["handle_function_call"]
   tools.clarify_gateway:
@@ -1046,6 +1058,7 @@ module_paths:
   - agent/title_generator
   - agent/web_search_registry
   - approval/clarify_gateway
+  - bots/live_delivery
   - cron
   - cron/executions
   - cron/jobs
@@ -1174,6 +1187,10 @@ routes:
   - GET /e2e
   - POST /e2e
   - POST /e2e/rotate
+  - GET /event-routes
+  - POST /event-routes
+  - DELETE /event-routes/{rule_id}
+  - PATCH /event-routes/{rule_id}
   - GET /feeds
   - POST /feeds
   - GET /feeds/listener

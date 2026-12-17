@@ -246,6 +246,7 @@ def test_every_capability_names_a_served_route_family():
         "media-models": "/media-models/",
         "plugin-catalog": "/plugin-catalog",
         "feeds": "/feeds",
+        "event-routes": "/event-routes",
     }
     assert set(prefixes) == set(api.capabilities.ROUTE_CAPABILITIES)
     for capability, prefix in prefixes.items():

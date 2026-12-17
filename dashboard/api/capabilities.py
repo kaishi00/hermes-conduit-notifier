@@ -344,6 +344,10 @@ ROUTE_CAPABILITIES = (
     # through the plugin's feed listener (feed_store, feed_listener,
     # feed_tool; hermes-conduit: Inbox feeds).
     "feeds",
+    # /event-routes: connector event rules, an incoming email or Slack message that also reaches
+    # the bot's Bot Chat as a notice or a turn (event_routes; hermes-conduit: Connector events
+    # in a Bot Chat). GET's "supported" says whether this Hermes' gateway can fire them.
+    "event-routes",
     # /workspace/*: the Folder tab's listings, search, recent files and file actions.
     "workspace-files",
     # GET /workspace/resolve: where a file a reply names by its name is, from

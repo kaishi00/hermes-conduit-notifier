@@ -78,6 +78,7 @@ MODULES = (
     "studio_engine",
     "studio_move",
     "feeds",
+    "event_routes",
 )
 
 
