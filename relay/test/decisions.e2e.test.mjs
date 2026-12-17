@@ -974,6 +974,11 @@ test('a paired Watch rings too, and whichever device answers stops the other', a
     assert.deepEqual(stop.notification.payload, { aps: {}, conduit: { ring: { id: ring.id, settled: 'answered', by: 'watch', start: 'c3RhcnQ' } } },
       'the phone gets the Watch\'s sealed start with the stop');
 
+    const readStop = (credential) => api(base, `/v1/rings/${ring.id}/settled`, { credential });
+    assert.equal((await readStop()).status, 401);
+    assert.equal((await readStop('x'.repeat(43))).status, 404);
+    assert.deepEqual((await readStop(ring.token)).json, stop.notification.payload.conduit.ring);
+
     // The Watch waits for the call's session; the phone stores it.
     assert.deepEqual(await api(base, `${session(ring)}?wait=1`), { status: 401, json: { error: 'unauthorized' } });
     assert.deepEqual(await api(base, session(ring), { credential: 'x'.repeat(43) }), { status: 404, json: { error: 'unknown_ring' } });

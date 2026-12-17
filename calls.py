@@ -145,8 +145,36 @@ def _note_ring(event: dict[str, Any], answer: Any = None) -> None:
         _store(get_hermes_home()).add_ring(
             event.get("call"), name=event.get("profile_name", ""), title=event.get("title", ""), body=event.get("body", ""),
             handle=handle, relay_url=relay_url)
+        if handle and relay_url:
+            store = _store(get_hermes_home())
+            call_id = (event.get("call") or {}).get("id")
+            if store.computer_listens() and store.pending_ring(call_id):
+                _spawn(lambda: _follow_ring(store, call_id))
     except Exception:  # noqa: BLE001
         logger.warning("Conduit could not keep a call for its computers", exc_info=True)
+
+
+def _follow_ring(store: CallStore, call_id: str) -> None:
+    """A Watch answer can precede voice presence, or never reach it."""
+    handle = store.pending_ring(call_id)
+    if not handle or not handle.get("relay_url"):
+        return
+    base = handle["relay_url"].rstrip("/")
+    url = f"{base}/v1/rings/{handle['id']}/settled"
+    for _ in range(30):
+        if _stopped.wait(1.5) or store.pending_ring(call_id) != handle:
+            return
+        try:
+            if (client.load_state() or {}).get("relay_url", "").rstrip("/") != base:
+                return
+            result = client.request_json(url, method="GET", credential=handle["token"], timeout=4)
+        except Exception as error:  # Older relays have no read route.
+            if getattr(error, "status", 0) in (401, 403, 404, 405, 429):
+                return
+            continue
+        if result.get("id") == handle["id"] and result.get("settled") in ("answered", "declined"):
+            store.remote_stop(call_id, handle["id"], result["settled"])
+            return
 
 
 def _deadline() -> float:

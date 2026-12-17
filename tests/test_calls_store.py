@@ -841,6 +841,23 @@ def test_a_ring_without_sessions_or_a_bad_id_is_handled(tmp_path):
     assert [(ring["id"], ring["kind"], ring["session_ids"]) for ring in rings] == [("watch_abcdefgh", None, [])]
 
 
+def test_remote_stop_only_changes_the_exact_pending_ring(tmp_path):
+    clock = Clock()
+    store = _store(tmp_path, clock)
+    for key in ('a', 'b'):
+        store.add_ring({'id': 'watch_' + key * 8, 'kind': 'done', 'session_ids': ['s1']},
+                       handle={'id': key * 22, 'token': key * 43}, relay_url='https://relay.example')
+    first = store.rings()
+    clock.now += 2
+    store.remote_stop('watch_aaaaaaaa', 'b' * 22, 'answered')
+    assert store.rings(first['now'])['rings'] == []
+    store.remote_stop('watch_aaaaaaaa', 'a' * 22, 'answered')
+    delta = store.rings(first['now'])['rings']
+    assert [(r['id'], r['state']) for r in delta] == [('watch_aaaaaaaa', 'answered')]
+    assert store.pending_ring('watch_aaaaaaaa') is None
+    assert store.pending_ring('watch_bbbbbbbb') is not None
+
+
 def test_a_ring_settles_wherever_the_user_acted_on_it(tmp_path):
     clock = Clock()
     store = _store(tmp_path, clock)

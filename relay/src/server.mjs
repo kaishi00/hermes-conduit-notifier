@@ -651,6 +651,21 @@ async function route(request, response) {
   // (rings.mjs): the ring's token is the credential, so the Watch needs no
   // relay sign-in of its own.
   const ringMatch = url.pathname.match(RING_ROUTE);
+  // A lost stop push must not strand a ringing device. Reuse the ring's
+  // bearer and return only the settlement, never the session or controls.
+  if (ringMatch && request.method === 'GET') {
+    enforceRateLimit(`ring-read:${client}`, 150, 60_000);
+    const token = ringBearer(request.headers.authorization);
+    if (!token) return sendJson(response, 401, { error: 'unauthorized' });
+    const ring = rings.find(ringMatch[1], token);
+    if (!ring || ring.adopted) return sendJson(response, 404, { error: 'unknown_ring' });
+    response.setHeader('Cache-Control', 'no-store');
+    if (!ring.settled) { response.writeHead(204); return response.end(); }
+    return sendJson(response, 200, {
+      id: ring.id, by: ring.settled.by, settled: ring.settled.outcome,
+      ...(ring.start && ring.settled.by === 'watch' ? { start: ring.start } : {}),
+    });
+  }
   if (ringMatch && request.method === 'POST') {
     enforcePublicRateLimit(`ring-settle:${client}`, 30, 60_000);
     const settle = validSettle(ringMatch[1], await readJson(request));
