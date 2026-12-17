@@ -83,7 +83,7 @@ def test_a_prep_is_made_only_of_lines_resting_on_what_it_was_given(where, monkey
     text = model.asked[0][1]
     assert "Lease renewal with Dana" in text and f"#{item}" in text and "c1 " in text and "two-year term" in text
     [card] = [card for card in where.store.cards() if card["topic"] == prep.PREP]
-    assert card["subject"] == candidates.event_ref(LEASE)[:40] and card["level"] in ("brief", "screen")
+    assert card["subject"] == candidates.event_ref(LEASE) and card["level"] in ("brief", "screen")
     look = picks.look(card)
     assert look["shape"] == prep.SHAPE
     lines = look["facts"]["lines"]
@@ -216,6 +216,29 @@ def test_a_phone_that_stopped_syncing_its_calendar_is_said(where):
     assert set(lost["what"]) == {"calendar", "reminders"}
     where.store.set("enabled", False)
     assert access.lost(where.store, where.home, synced + access.STALE_S + 60) == []
+
+
+def test_where_you_are_gone_quiet_is_said_only_while_shared_in_the_background(where, monkeypatch):
+    synced = MORNING - access.STALE_S - 60
+    view = {"last_sync": synced, "device_name": "Ul'dah", "sharing": {"background": True}}
+    monkeypatch.setattr(access.places, "view", lambda home: view)
+    assert access.location(where.store, where.home, MORNING) == {"source": access.LOCATION, "device": "Ul'dah",
+                                                                 "since": synced}
+    assert access.location(where.store, where.home, synced + 3600) is None  # not quiet long enough
+    view["sharing"] = {"background": False}  # foreground only: no sync expected
+    assert access.location(where.store, where.home, MORNING) is None
+    view["sharing"] = {"background": True}
+    monkeypatch.setattr(access.places, "on", lambda pulse_store: False)  # Where you are off
+    assert access.location(where.store, where.home, MORNING) is None
+
+
+def test_no_budget_gives_the_slot_back(where):
+    calendar(where)
+    material_for(where)
+    model = Model()
+    run(where, model, budget=0)
+    assert model.asked == [] and where.store.get(prep.LAST)["skipped"] == {prep.BUDGET: 1}
+    assert where.store.get(prep.DAY_KEYS[prep.MORNING]) in (None, "")
 
 
 def test_nothing_shared_is_nothing_lost(where):

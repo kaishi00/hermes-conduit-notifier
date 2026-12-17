@@ -2219,6 +2219,8 @@ def _prep_line(pulse_store: Any, zone: Any) -> str:
     from . import pulse_ahead, pulse_prep
     if not pulse_ahead.enabled(pulse_store):
         return "Prep for calendar entries: off with the look ahead"
+    if not pulse_store.get("memory"):
+        return "Prep for calendar entries: waiting on memory, which it runs with: `hermes conduit-push pulse memory on`"
     last = pulse_store.get(pulse_prep.LAST)
     if not isinstance(last, dict) or not isinstance(last.get("at"), (int, float)):
         return "Prep for calendar entries: on; it hasn't run yet (mornings, and evenings for tomorrow's early ones)"
