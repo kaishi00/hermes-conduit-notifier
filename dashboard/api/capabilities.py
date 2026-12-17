@@ -556,7 +556,9 @@ def _plugin_version() -> Optional[str]:
 # The version this process imported. Hermes imports this file once per
 # dashboard process, so after `hermes plugins update` the version on disk
 # moves ahead of the code that is serving until the dashboard restarts.
-LOADED_VERSION = _plugin_version()
+# A package an older load left (an update mounted in place, notifier#1642) still
+# answers with its own files: its version is the one serving.
+LOADED_VERSION = _plugin_version() if core.STALE_PACKAGE is None else core.STALE_PACKAGE[1]
 # Changes with every dashboard process, so Conduit can tell a restart landed.
 BOOT_ID = os.urandom(8).hex()
 

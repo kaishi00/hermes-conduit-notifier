@@ -557,26 +557,31 @@ def _package_build() -> tuple:
 
 
 # The package is the process's, while these modules are loaded again when Hermes
-# mounts the plugin anew. After an update mounted in place (Hermes' go-live, with
-# no restart), the package's modules from before would still answer the new
-# routes: Pulse kept its old date rules under the new version (notifier#1642).
-# So a load for another folder or version starts the package afresh, once, here:
-# a module an older load still holds then imports the new files too.
+# mounts the plugin anew. Its modules hold live state (open terminals, the feed
+# listener, gateway links), so they aren't loaded again under a running process.
+# After an update mounted in place (Hermes' go-live, with no restart), a package
+# from other files means older code still answers some routes: Pulse kept its old
+# date rules under the new version (notifier#1642). Then the version this process
+# runs is that package's (capabilities.LOADED_VERSION), so Conduit asks for the
+# restart. A package with no mark was made by a plugin from before the mark.
 _PACKAGE_BUILD = _package_build()
 
 
-def _fresh_package() -> None:
+def _stale_package() -> Optional[tuple]:
+    """The build an older load's package came from, ``(None, None)`` when it has no
+    mark, or None when there's no package yet or it's this load's files."""
     with _calls_store_lock:
         package = sys.modules.get(DASHBOARD_PACKAGE)
-        # One with no mark was made by a plugin from before the mark: older files too.
-        if package is None or getattr(package, "_conduit_build", None) == _PACKAGE_BUILD:
-            return
-        for key in [key for key in sys.modules if key == DASHBOARD_PACKAGE or key.startswith(f"{DASHBOARD_PACKAGE}.")]:
-            del sys.modules[key]
-        logger.info("conduit_push: the plugin's files changed since they were loaded; loading them again")
+        if package is None:
+            return None
+        build = getattr(package, "_conduit_build", (None, None))
+        return None if build == _PACKAGE_BUILD else build
 
 
-_fresh_package()
+STALE_PACKAGE = _stale_package()
+if STALE_PACKAGE is not None:
+    logger.warning("conduit_push: this dashboard still runs plugin files from before the update (%s); "
+                   "restart the dashboard to finish it", STALE_PACKAGE[1] or "an older version")
 
 
 def _plugin_package_module(name: str) -> Any:

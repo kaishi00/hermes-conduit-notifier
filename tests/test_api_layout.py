@@ -337,18 +337,19 @@ def _package(build):
     return package
 
 
-@pytest.mark.parametrize("build", [(str(ROOT), "0.0.1"), ("/elsewhere", None), None])
-def test_a_load_of_other_files_starts_the_plugins_own_package_afresh(monkeypatch, build):
-    # notifier#1642: mounted in place after an update, the package's Pulse from before kept answering.
+@pytest.mark.parametrize("build,serving", [((str(ROOT), "0.0.1"), "0.0.1"), (("/elsewhere", None), None),
+                                           (None, None)])
+def test_a_load_beside_another_loads_package_says_a_restart_is_needed(monkeypatch, build, serving):
+    # notifier#1642: mounted in place after an update, the package's Pulse from before kept answering
+    # under the new version. Its modules hold live state (open terminals), so they stay, and the
+    # version serving is theirs.
     old_pulse = types.ModuleType("conduit_push_dashboard_pkg.pulse_asks")
-    old = _package(build)
-    monkeypatch.setitem(sys.modules, "conduit_push_dashboard_pkg", old)
+    monkeypatch.setitem(sys.modules, "conduit_push_dashboard_pkg", _package(build))
     monkeypatch.setitem(sys.modules, "conduit_push_dashboard_pkg.pulse_asks", old_pulse)
-    module = _load_as("conduit_plugin_api_fresh_package")
-    assert sys.modules.get("conduit_push_dashboard_pkg") is not old
-    fresh = module.core._plugin_package_module("pulse_asks")
-    assert fresh is not old_pulse and fresh.__file__ == str(ROOT / "pulse_asks.py")
-    assert sys.modules["conduit_push_dashboard_pkg"]._conduit_build == module.core._PACKAGE_BUILD
+    module = _load_as("conduit_plugin_api_stale_package")
+    assert module.core._plugin_package_module("pulse_asks") is old_pulse
+    assert module.core.STALE_PACKAGE == (build or (None, None))
+    assert module.capabilities.LOADED_VERSION == serving != module.capabilities._plugin_version()
 
 
 def test_a_load_of_the_same_files_keeps_the_package(monkeypatch):
@@ -358,3 +359,5 @@ def test_a_load_of_the_same_files_keeps_the_package(monkeypatch):
     monkeypatch.setitem(sys.modules, "conduit_push_dashboard_pkg.pulse_asks", kept)
     module = _load_as("conduit_plugin_api_same_files")
     assert module.core._plugin_package_module("pulse_asks") is kept
+    assert module.core.STALE_PACKAGE is None
+    assert module.capabilities.LOADED_VERSION == module.capabilities._plugin_version()
