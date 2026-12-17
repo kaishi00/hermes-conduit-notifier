@@ -74,7 +74,10 @@ def set_own(root: Any, peer_id: Any, own: Any, *, clock: Any = time.time) -> dic
     if type(own) is not bool:
         raise OwnPeersError("bad_own", "Expected own: true or false")
     links = room_links.link_peers(root)
-    if own and (links is None or peer_id in links):
+    if own and links is None:
+        raise OwnPeersError("links_unreadable", "Couldn't read this Hermes' Links, so no Hermes can be marked now",
+                            500)
+    if own and peer_id in links:
         raise OwnPeersError("link_peer", "That's a Link's agents: mark the Link as your own on both Hermes instead",
                             409)
     with _update(Path(root)) as state:
@@ -110,14 +113,16 @@ def listed(home: Any) -> dict[str, Any]:
                 continue
             entry = seen.setdefault(peer_id, {"peer_id": peer_id, "handles": [], "rooms": [],
                                               "own": peer_id in own})
+            # Another host's text: only a handle shaped as Hermes writes them is shown.
             handle = str(member.get("handle") or member.get("member_id") or "").strip().lstrip("@")
-            if handle and handle not in entry["handles"]:
+            if room_rules.handle_shaped(handle) and handle not in entry["handles"]:
                 entry["handles"].append(handle)
             if len(entry["rooms"]) < MAX_ROOMS_LISTED and all(r["room_id"] != room_id for r in entry["rooms"]):
                 entry["rooms"].append({"room_id": room_id, "name": name})
     for peer_id in sorted(own - set(seen)):
         seen[peer_id] = {"peer_id": peer_id, "handles": [], "rooms": [], "own": True}
-    return {"peers": sorted(seen.values(), key=lambda entry: (not entry["rooms"], entry["peer_id"]))}
+    return {"peers": sorted(seen.values(), key=lambda entry: (not entry["rooms"], (entry["handles"] or [""])[0].lower(),
+                                                          entry["peer_id"]))}
 
 
 def _empty() -> dict[str, Any]:
