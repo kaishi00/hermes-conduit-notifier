@@ -1719,3 +1719,48 @@ def test_a_peer_id_not_shaped_as_hermes_writes_it_is_refused(tmp_path):
             own_peers.set_own(tmp_path, bad, True)
     with pytest.raises(own_peers.OwnPeersError):
         own_peers.set_own(tmp_path, "install:x", "yes")
+
+
+def test_a_links_agents_are_never_marked_as_a_hermes_peer(tmp_path, monkeypatch):
+    # Greptile on #1661: a Link's agents are kind "peer" too (room_invites.peer_id). Only both sides' mark on
+    # the Link lifts the rules for them, so a one-sided mark can't.
+    from conduit_push import room_links
+
+    own_peers = _own_peers_module()
+    peer_id = _own(monkeypatch, set())
+    home = tmp_path / "hermes"
+    laifu = {**LAIFU, "target": {**LAIFU["target"], "peer_id": peer_id("their-link")}}
+    _room(home / "state.db", "room-link", [FURINA, laifu])
+    _room_session(home, "s-link", "room-link")
+    monkeypatch.setattr(room_links, "link_peers", lambda root: frozenset({peer_id("their-link")}))
+    with pytest.raises(own_peers.OwnPeersError) as refused:
+        own_peers.set_own(home, peer_id("their-link"), True)
+    assert refused.value.code == "link_peer"
+    assert own_peers.listed(home)["peers"] == []
+    # A mark from before the Link (or written by hand) is ignored.
+    monkeypatch.setattr(room_links, "link_peers", lambda root: frozenset())
+    own_peers.set_own(home, peer_id("their-link"), True)
+    monkeypatch.setattr(room_links, "link_peers", lambda root: frozenset({peer_id("their-link")}))
+    assert own_peers.marked(home) == frozenset()
+    assert rules.room_turn("s-link", home).with_others
+    # links.json that can't be read marks no one and lists no one.
+    monkeypatch.setattr(room_links, "link_peers", lambda root: None)
+    assert own_peers.marked(home) == frozenset() and own_peers.listed(home)["peers"] == []
+
+
+def test_the_peers_list_leaves_out_disbanded_rooms_and_names_the_newest_first(tmp_path):
+    own_peers = _own_peers_module()
+    home = tmp_path / "hermes"
+    _room(home / "state.db", "room-old", [FURINA, LAIFU])
+    _room(home / "state.db", "room-gone", [FURINA, LAIFU])
+    _room(home / "profiles" / "nahida" / "state.db", "room-new", [NAHIDA, LAIFU])
+    conn = sqlite3.connect(home / "state.db")
+    conn.execute("UPDATE hosted_rooms SET disbanded_at = 5.0 WHERE room_id = 'room-gone'")
+    conn.commit()
+    conn.close()
+    conn = sqlite3.connect(home / "profiles" / "nahida" / "state.db")
+    conn.execute("UPDATE hosted_rooms SET updated_at = 9.0")
+    conn.commit()
+    conn.close()
+    (peer,) = own_peers.listed(home)["peers"]
+    assert [room["room_id"] for room in peer["rooms"]] == ["room-new", "room-old"]

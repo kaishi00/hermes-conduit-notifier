@@ -27,7 +27,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from . import room_identity, room_rules
+from . import room_identity, room_links, room_rules
 
 logger = logging.getLogger("hermes.plugins.conduit_push")
 
@@ -56,8 +56,12 @@ def path(root: Any) -> Path:
 def marked(root: Any) -> frozenset[str]:
     """The peer ids marked as the owner's own on this Hermes; none when the
     file can't be read."""
+    links = room_links.link_peers(root)
+    if links is None:
+        return frozenset()
     try:
-        return frozenset(_read(Path(root))["peers"])
+        # A Link's agents are its own: only both sides' mark on the Link lifts the rules for them.
+        return frozenset(_read(Path(root))["peers"]) - links
     except Exception:  # noqa: BLE001 - the owner's rules hold
         logger.debug("conduit_push: couldn't read %s", FILE_NAME, exc_info=True)
         return frozenset()
@@ -69,6 +73,10 @@ def set_own(root: Any, peer_id: Any, own: Any, *, clock: Any = time.time) -> dic
         raise OwnPeersError("bad_peer", "Expected a peer id as Hermes writes one")
     if type(own) is not bool:
         raise OwnPeersError("bad_own", "Expected own: true or false")
+    links = room_links.link_peers(root)
+    if own and (links is None or peer_id in links):
+        raise OwnPeersError("link_peer", "That's a Link's agents: mark the Link as your own on both Hermes instead",
+                            409)
     with _update(Path(root)) as state:
         peers = state["peers"]
         if own:
@@ -88,6 +96,9 @@ def listed(home: Any) -> dict[str, Any]:
     home = Path(home)
     root = room_identity.root_home(home)
     own = marked(root)
+    links = room_links.link_peers(root)
+    if links is None:
+        return {"peers": []}
     seen: dict[str, dict[str, Any]] = {}
     for room_id, name, members in room_rules.hosted_rooms(home):
         for member in members:
@@ -95,7 +106,7 @@ def listed(home: Any) -> dict[str, Any]:
             if not isinstance(target, dict) or target.get("kind") != "peer":
                 continue
             peer_id = str(target.get("peer_id") or "")
-            if not PEER_ID.fullmatch(peer_id):
+            if not PEER_ID.fullmatch(peer_id) or peer_id in links:
                 continue
             entry = seen.setdefault(peer_id, {"peer_id": peer_id, "handles": [], "rooms": [],
                                               "own": peer_id in own})

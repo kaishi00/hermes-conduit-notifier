@@ -1078,17 +1078,18 @@ def _peer_room_in(path: Path) -> bool:
 
 
 def hosted_rooms(home: Path) -> list[tuple[str, str, list[Any]]]:
-    """``(room_id, name, members)`` for each room a store here hosts, each room
-    once (the first store that has it, as _room_members reads it); a store
-    that can't be read is left out."""
-    found: dict[str, tuple[str, str, list[Any]]] = {}
+    """``(room_id, name, members)`` for each room a store here hosts and hasn't
+    disbanded, newest first across the stores, each room once (the first
+    store that has it, as _room_members reads it); a store that can't be read
+    is left out."""
+    found: dict[str, tuple[float, str, str, list[Any]]] = {}
     for path in room_stores(home):
         try:
             rows = _read(lambda: _hosted_in(path))
         except Exception:  # noqa: BLE001
             logger.debug("conduit_push: couldn't list the rooms in %s", path, exc_info=True)
             continue
-        for room_id, name, members_json in rows:
+        for room_id, name, members_json, updated in rows:
             if room_id in found:
                 continue
             try:
@@ -1096,8 +1097,9 @@ def hosted_rooms(home: Path) -> list[tuple[str, str, list[Any]]]:
             except (TypeError, ValueError):
                 continue
             if isinstance(members, list) and all(_known_member(member) for member in members):
-                found[room_id] = (room_id, name.strip() if isinstance(name, str) else "", members)
-    return list(found.values())
+                at = float(updated) if isinstance(updated, (int, float)) else 0.0
+                found[room_id] = (at, room_id, name.strip() if isinstance(name, str) else "", members)
+    return [room[1:] for room in sorted(found.values(), key=lambda room: -room[0])]
 
 
 def _hosted_in(path: Path) -> list[tuple[Any, Any, Any]]:
@@ -1106,7 +1108,16 @@ def _hosted_in(path: Path) -> list[tuple[Any, Any, Any]]:
     conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=READ_TIMEOUT)
     try:
         try:
-            return conn.execute("SELECT room_id, name, members_json FROM hosted_rooms").fetchall()
+            return conn.execute("SELECT room_id, name, members_json, updated_at FROM hosted_rooms "
+                                "WHERE disbanded_at IS NULL").fetchall()
+        except sqlite3.OperationalError as error:
+            if "no such table" in str(error).lower():
+                return []
+            if "no such column" not in str(error).lower():
+                raise
+        # A store from before Hermes kept a room's times.
+        try:
+            return [(*row, None) for row in conn.execute("SELECT room_id, name, members_json FROM hosted_rooms")]
         except sqlite3.OperationalError as error:
             if any(missing in str(error).lower() for missing in ("no such table", "no such column")):
                 return []

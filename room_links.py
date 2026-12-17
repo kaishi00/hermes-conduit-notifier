@@ -1532,6 +1532,19 @@ def own_links(root: Any) -> frozenset[str]:
                      if isinstance(link, dict) and _is_own(link))
 
 
+def link_peers(root: Any) -> Optional[frozenset[str]]:
+    """The peer id each Link's agents have in the rooms this Hermes hosts
+    (room_invites.peer_id), whatever the Link's state; None when links.json
+    can't be read, so a caller can't take a Link's agents for a Hermes peer."""
+    from . import room_invites  # room_invites imports room_links
+    try:
+        state = _Store(Path(root)).read()
+    except Exception:  # noqa: BLE001
+        logger.debug("conduit_push: couldn't read links.json for the Links' peers", exc_info=True)
+        return None
+    return frozenset(room_invites.peer_id(link_id) for link_id in state.get("links", {}))
+
+
 def _words(sign: bytes, seal: bytes) -> list[str]:
     try:
         return list(room_identity.fingerprint_words(sign, seal))
