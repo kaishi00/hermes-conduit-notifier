@@ -1743,9 +1743,12 @@ def test_a_links_agents_are_never_marked_as_a_hermes_peer(tmp_path, monkeypatch)
     monkeypatch.setattr(room_links, "link_peers", lambda root: frozenset({peer_id("their-link")}))
     assert own_peers.marked(home) == frozenset()
     assert rules.room_turn("s-link", home).with_others
-    # links.json that can't be read marks no one and lists no one.
+    # links.json that can't be read marks no one, lists no one and says why a mark can't be made.
     monkeypatch.setattr(room_links, "link_peers", lambda root: None)
     assert own_peers.marked(home) == frozenset() and own_peers.listed(home)["peers"] == []
+    with pytest.raises(own_peers.OwnPeersError) as unreadable:
+        own_peers.set_own(home, "install:other", True)
+    assert (unreadable.value.code, unreadable.value.status) == ("links_unreadable", 500)
 
 
 def test_the_peers_list_leaves_out_disbanded_rooms_and_names_the_newest_first(tmp_path):
@@ -1764,3 +1767,13 @@ def test_the_peers_list_leaves_out_disbanded_rooms_and_names_the_newest_first(tm
     conn.close()
     (peer,) = own_peers.listed(home)["peers"]
     assert [room["room_id"] for room in peer["rooms"]] == ["room-new", "room-old"]
+
+
+def test_a_room_another_hermes_hosts_ignores_the_marks_here(tmp_path, monkeypatch):
+    # The marks are this Hermes' for the rooms it hosts: in a room another Hermes hosts, the rules hold.
+    own_peers = _own_peers_module()
+    home = tmp_path / "hermes"
+    _room_session(home, REMOTE, "room-a")
+    _own(monkeypatch, set(), _Rooms({"their-link/room-a": {"link": "their-link", "people": []}}))
+    own_peers.set_own(home, "install:their-hermes", True)
+    assert rules.room_turn(REMOTE, home).with_others
