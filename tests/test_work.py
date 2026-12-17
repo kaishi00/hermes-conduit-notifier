@@ -2229,17 +2229,19 @@ def test_a_question_tells_the_bot_it_may_pass_the_users_answer_on(on, hermes, mo
     assert "(a question)" in line and "pass their answer on with work_send" in line and "you can't" not in line
 
 
-def _bot_chat_answer_push(monkeypatch, text, turn_id="t-wait"):
-    """What the Bot Chat's answer to the work update ``text`` pushes (None: nothing)."""
+def _bot_chat_answer_push(monkeypatch, text, turn_id="t-wait", session_id=BOT_CHAT, headline=None):
+    """What the Bot Chat's answer to the work update ``text`` pushes (None:
+    nothing); ``headline`` stands for one the turn wrote with conduit_notify."""
     sent = []
+    monkeypatch.setattr(plugin.notify_tool, "take", lambda *args, **kwargs: headline)
     monkeypatch.setattr(plugin, "_finish_ready", lambda session_id, ready, send, task_id=None, unnamed=False: sent.append(ready))
     monkeypatch.setattr(plugin, "_later", lambda delay, work: None)
     monkeypatch.setattr(plugin, "_session_title", lambda session_id: "Furina")
     monkeypatch.setattr(plugin.calls, "failed_turn", lambda *args, **kwargs: False, raising=False)
-    plugin._pre_llm_call(session_id=BOT_CHAT, turn_id=turn_id, user_message=text, platform="tui")
-    plugin._post_llm_call(session_id=BOT_CHAT, turn_id=turn_id, assistant_response="W1 is waiting on you.",
+    plugin._pre_llm_call(session_id=session_id, turn_id=turn_id, user_message=text, platform="tui")
+    plugin._post_llm_call(session_id=session_id, turn_id=turn_id, assistant_response="W1 is waiting on you.",
                           platform="tui")
-    plugin._on_session_end(session_id=BOT_CHAT, turn_id=turn_id, completed=True, failed=False, interrupted=False,
+    plugin._on_session_end(session_id=session_id, turn_id=turn_id, completed=True, failed=False, interrupted=False,
                            platform="tui")
     assert len(sent) == 1
     return sent[0]
@@ -2260,6 +2262,70 @@ def test_a_wait_is_one_push_the_plugins_not_the_bot_chats_answer(on, hermes, mon
     assert work._wait_turns == OrderedDict(), "its end forgets it"
     # The same words again are a turn of the user's own, which pushes.
     assert _bot_chat_answer_push(monkeypatch, params["text"], turn_id="t-again") is not None
+
+
+def _notified(title="Deploy is blocked"):
+    return types.SimpleNamespace(title=title, body="Needs your OK.", key="", quiet=False)
+
+
+def test_another_bots_note_and_ask_are_that_bots_to_tell_the_user(bots, hermes, monkeypatch):
+    # Notifier issue 1682 (Eric 2026-12-17): a Bot Chat's answer to another
+    # bot's note or ask sends no push; the bot that asked tells the user.
+    call("work_tell", {"bot": "nahida", "text": "Built."})
+    work.flush_wakes()
+    (_, told, _), = hermes.named("prompt.submit")
+    assert _bot_chat_answer_push(monkeypatch, told["text"], turn_id="t-tell", session_id=NAHIDA_CHAT) is None
+    assert work._wait_turns == OrderedDict(), "its end forgets it"
+    call("work_ask", {"bot": "nahida", "text": "Which branch?"})
+    work.flush_wakes()
+    (_, asked, _), = hermes.named("prompt.submit")[-1:]
+    assert "Which branch?" in asked["text"]
+    assert _bot_chat_answer_push(monkeypatch, asked["text"], turn_id="t-ask", session_id=NAHIDA_CHAT) is None
+    # A push the turn wrote with conduit_notify still goes.
+    call("work_tell", {"bot": "nahida", "text": "Deploy is blocked."})
+    work.flush_wakes()
+    (_, blocked, _), = hermes.named("prompt.submit")[-1:]
+    assert _bot_chat_answer_push(monkeypatch, blocked["text"], turn_id="t-notify", session_id=NAHIDA_CHAT,
+                                 headline=_notified()) is not None
+    # The same words again are a turn of the user's own, which pushes.
+    assert _bot_chat_answer_push(monkeypatch, told["text"], turn_id="t-again", session_id=NAHIDA_CHAT) is not None
+
+
+def test_a_report_on_work_for_another_bots_ask_is_that_bots_to_tell(on, hermes, monkeypatch):
+    # Notifier issue 1682: work started for an open ask answers the bot that
+    # asked, so its report sends no push; the user's own work still does.
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    monkeypatch.setattr(work, "_coordinator_busy", lambda home, chat: False)
+    ask = on.add("ask_in", title="Outage summary", status="running", requested_by={"bot": "nahida", "ref": "A1"})
+    assert start(ask=ask.ref)["ok"]
+    assert on.get("W1").requested_by["ask"] == ask.ref
+    assert start("Own task", "Tidy the README.", new=True)["ok"]
+
+    def report(sid, text, turn_id):
+        work.turn_ended(sid, text)
+        work.turn_finished(sid, failed=False, interrupted=False)
+        work.flush_wakes()
+        (_, params, _), = hermes.named("prompt.submit")[-1:]
+        assert text in params["text"]
+        return _bot_chat_answer_push(monkeypatch, params["text"], turn_id=turn_id)
+
+    assert report("20261031_work_1", "The disk filled up.", "t-for-ask") is None
+    assert report("20261031_work_2", "README tidied.", "t-own") is not None
+    # Once the ask is answered, a later report is the user's to hear again.
+    on.update(ask.ref, status="done")
+    call("work_send", {"ref": "W1", "text": "Check the logs too."})
+    assert report("20261031_work_1", "Logs are clean.", "t-after") is not None
+
+
+def test_work_sent_on_for_an_ask_reports_to_that_bot(on, hermes, monkeypatch):
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    start()
+    ask = on.add("ask_in", title="Login timing", status="running", requested_by={"bot": "nahida", "ref": "A1"})
+    work.turn_ended("20261031_work_1", "Started.")
+    work.turn_finished("20261031_work_1", failed=False, interrupted=False)
+    assert "ask" not in on.get("W1").requested_by
+    assert call("work_send", {"ref": "W1", "text": "Time the login.", "ask": ask.ref})["ok"]
+    assert on.get("W1").requested_by["ask"] == ask.ref
 
 
 def test_a_wait_whose_push_was_dropped_still_pushes_the_bot_chats_answer(on, hermes, monkeypatch):
@@ -2340,7 +2406,9 @@ def test_a_wait_sent_with_an_ask_leaves_nothing_for_a_later_update(on, hermes, m
     work.wait_pushed("20261031_work_1")
     work._queue_wake(on.home, BOT_CHAT, "- Nahida asks: which branch?", kind="ask")
     work.flush_wakes()
-    assert work._wait_tokens == OrderedDict() and work._wait_wakes == OrderedDict()
+    # Its update is another bot's ask and a wait already pushed: counted as
+    # a peer update (issue 1682), never as waits a later update could borrow.
+    assert work._wait_tokens == OrderedDict() and [key[2] for key in work._wait_wakes] == ["peer"]
     work.answered("20261031_work_1")
     work.needs_you("20261031_work_1", "a question", question=True)  # its push is dropped
     work.flush_wakes()

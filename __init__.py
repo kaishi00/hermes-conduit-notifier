@@ -813,6 +813,7 @@ def _post_llm_call(**kwargs: Any) -> None:
              or (pulse_turn and not pulse.pushes(session_id, kwargs.get("turn_id"), response))
              or _member_room_turn(session_id) or _lead_routing(kwargs.get("turn_id"))
              or _waits_only_turn(kwargs.get("turn_id"))
+             or (not headline and _peer_turn(kwargs.get("turn_id")))
              or (automation and not headline)
              or (not headline and _progress_quiet(session_id, kwargs.get("turn_id"))))
     # Conduit for desktop notifies from the gateway's own events: it reads
@@ -2722,6 +2723,17 @@ def _waits_only_turn(turn_id: Any, *, end: bool = False) -> bool:
     sends none (notifier issue 908)."""
     try:
         return work_tool.waits_only_turn(turn_id, end=end)
+    except Exception:  # noqa: BLE001 — a hook must never break the turn
+        return False
+
+
+def _peer_turn(turn_id: Any) -> bool:
+    """Whether this Bot Chat turn answers a work update that is only another
+    bot's (its ask, its note, or work done for its ask): that bot tells the
+    user, so this answer sends no push unless it wrote one with
+    conduit_notify (notifier issue 1682)."""
+    try:
+        return work_tool.peer_turn(turn_id)
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         return False
 

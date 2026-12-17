@@ -2275,6 +2275,11 @@ and every bot's own setting too:
   answers: the Bot Chat hears of the wait too, but its answer to an update
   that only says so sends no second push. A wait whose push was dropped (a
   full queue, a lost pairing) leaves the Bot Chat's answer to tell you.
+  A Bot Chat's answer to another of your bots sends no push
+  either: to its ask or its note (`work_tell`), or to a report from work it
+  started or sent on for that bot's ask (`ask` set), while the ask is open.
+  The bot that asked tells you, once. A turn that writes a push with
+  `conduit_notify` still sends it, and the reply still shows in the chat.
   You answer an approval in the workstream's chat or on its card. A question
   you can also answer from the reply field on its card, or in the Bot Chat:
   the bot passes your answer on with `work_send`, and that answers the

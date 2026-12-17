@@ -1603,12 +1603,12 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
                         "instructions where to work."}
     # An ask's work takes the user's words the ask carried (issue 857).
     # A bad ask ref is refused in a room too, but a room's work quotes no one as the user.
-    ask_words, refused = ("", None) if room is not None and not args.get("ask") else _ask_words(
+    ask_words, refused, for_ask = ("", None, "") if room is not None and not args.get("ask") else _ask_words(
         home, store, args, _bot_name(home), coordinator)
     if refused is not None:
         return refused
     if room is not None:
-        ask_words = ""
+        ask_words, for_ask = "", ""
     # A model the user's words named for this one workstream (issue 2788), checked as Hermes' /model checks it
     # before anything is kept; the Workstream Model stays the default.
     picked = {}
@@ -1622,7 +1622,8 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
     # can't both take the last slot.
     # Started from a room: kept with the bot's Bot Chat (its note, its
     # fallback), reported back into the room it came from.
-    requested_by = {"by": "user", "via": coordinator} if room is None else {
+    # Work for another bot's ask keeps its ref: that bot tells the user, so its reports push nothing (issue 1682).
+    requested_by = {"by": "user", "via": coordinator, **({"ask": for_ask} if for_ask else {})} if room is None else {
         "by": "user", "via": "linked_room" if room.linked else "room", "room": room.room_id,
         "session": room.session_id}
     reply_to = {"to": "coordinator", "session": coordinator} if room is None else _room_reply(room)
@@ -1813,12 +1814,14 @@ def _quoted_words(home: Path, bot: str, coordinator: str) -> str:
 
 
 def _ask_words(home: Path, store: work_store.Store, args: dict, bot: str,
-               coordinator: str) -> tuple[str, Optional[dict]]:
+               coordinator: str) -> tuple[str, Optional[dict], str]:
     """The user's words an ask from another bot carried, quoted as theirs
     for the workstream doing its work (notifier issue 857): the ask named in
     ``ask``, else the one ask the Bot Chat's turn under way was woken with.
     Read from the ask's row, which the plugin wrote, never from the turn's
-    words. ('', refusal) when ``ask`` names no open ask from another bot."""
+    words. ('', refusal, '') when ``ask`` names no open ask from another
+    bot. The third is that ask's ref, words or not: work for it reports to
+    that bot, so its reports send no push (_for_open_ask, issue 1682)."""
     ref = args.get("ask")
     if ref:
         ask = store.get(ref)
@@ -1827,18 +1830,18 @@ def _ask_words(home: Path, store: work_store.Store, args: dict, bot: str,
         if ask is None or ask.kind != "ask_in" or ask.closed_at or ask.status not in work_store.ACTIVE:
             return "", {"ok": False, "error": "ask",
                         "note": "ask names an open ask another bot sent you (A2), the one this work is for. Leave "
-                                "it out for work of your own. Nothing was done."}
+                                "it out for work of your own. Nothing was done."}, ""
         asks = [ask]
     else:
         asks = _turn_asks(home, store, coordinator)
         if len(asks) != 1:
-            return "", None  # none, or several: which one isn't known
+            return "", None, ""  # none, or several: which one isn't known
     ask = asks[0]
     words = str((ask.requested_by or {}).get("user_words") or "")
     if not words:
-        return "", None
+        return "", None, ask.ref
     cut = f", shortened to {USER_WORDS_CHARS} characters" if (ask.requested_by or {}).get("user_words_cut") else ""
-    return ASK_WORK_WORDS.format(asker=_ask_bot(ask), bot=bot, ref=ask.ref, cut=cut, words=words), None
+    return ASK_WORK_WORDS.format(asker=_ask_bot(ask), bot=bot, ref=ask.ref, cut=cut, words=words), None, ask.ref
 
 
 def _turn_asks(home: Path, store: work_store.Store, coordinator: str) -> list:
@@ -3020,12 +3023,12 @@ def _send(home: Path, store: work_store.Store, broker: work_broker.Broker, work:
     # from the Bot Chat this call came from: after a compression the one the
     # work started from holds only older messages.
     quoted = "" if in_room else _quoted_words(home, bot, coordinator)  # a room's words are every member's
-    from_ask = ""
+    from_ask, for_ask = "", ""
     if args.get("ask") or not (in_room or quoted):
         # A follow-up for another bot's ask takes the user's words it carried
         # (issue 857). They're quoted, but never answer a waiting question:
         # this turn isn't one the user's own message started.
-        from_ask, refused = _ask_words(home, store, args, bot, coordinator)
+        from_ask, refused, for_ask = _ask_words(home, store, args, bot, coordinator)
         if refused is not None:
             return {**refused, "ref": work.ref}
     words = _with_unsent_brief(store, work, FOLLOW_UP.format(bot=bot, text=text) + (quoted or ("" if in_room else from_ask)))
@@ -3039,6 +3042,10 @@ def _send(home: Path, store: work_store.Store, broker: work_broker.Broker, work:
                     own=own, said=text)
     if softened and sent.get("outcome") in ("steered", "queued"):
         sent["note"] += work_coord.ADDED_NOT_REDIRECTED
+    if args.get("ask") and for_ask and sent.get("ok") and not in_room:
+        # Named for another bot's ask: what it reports next answers that bot, which tells the user (issue 1682).
+        current = store.get(work.ref) or work
+        store.update(work.ref, requested_by={**(current.requested_by or {}), "ask": for_ask})
     if title and sent.get("ok"):
         # Only once it's sent: a refused send changes nothing, as its reply_to is put back.
         store.update(work.ref, title=title)
@@ -6291,8 +6298,12 @@ _wait_next = itertools.count(1)
 _wait_unpushed: "OrderedDict[str, int]" = OrderedDict()  # chat -> its wait's token, until the push is queued
 _wait_tokens: "OrderedDict[str, list[int]]" = OrderedDict()  # line -> tokens of the waits queued with it, oldest first
 _wait_pushed: "OrderedDict[int, None]" = OrderedDict()  # tokens whose push was queued
-_wait_wakes: "OrderedDict[tuple[str, str], int]" = OrderedDict()  # (Bot Chat, text) -> sendings
-_wait_turns: "OrderedDict[str, None]" = OrderedDict()  # Hermes' turn ids that answer one
+# A work update whose every line is another bot's (its ask, its note, or a
+# report from work done for its ask) is counted the same way: that bot tells
+# the user, so the Bot Chat's answer sends no push (issue 1682, Eric
+# 2026-12-17). Its kind, "waits" or "peer", rides in the key and the turn.
+_wait_wakes: "OrderedDict[tuple[str, str, str], int]" = OrderedDict()  # (Bot Chat, text, kind) -> sendings
+_wait_turns: "OrderedDict[str, str]" = OrderedDict()  # Hermes' turn ids that answer one -> its kind
 _wait_lock = threading.Lock()
 
 
@@ -6353,15 +6364,21 @@ def _return_wait_tokens(lines: list[str], tokens: list[Optional[int]]) -> None:
         _bounded(_wait_tokens)
 
 
-def _note_wait_wake(coordinator: str, tokens: list[Optional[int]], text: str) -> Optional[tuple[str, str]]:
+def _note_wait_wake(coordinator: str, tokens: list[Optional[int]], text: str,
+                    peer: Optional[list[bool]] = None) -> Optional[tuple[str, str, str]]:
     """A work update about to go to ``coordinator``: one whose every line is
     a wait whose own push was queued is kept by its text, for its turn to
-    find. Returns its key, to forget again if it never goes."""
+    find. With ``peer`` (each line's: another bot's ask, note or work for
+    its ask), one whose every line is that or such a wait is kept as a peer
+    update. Returns its key, to forget again if it never goes."""
     if not tokens or not text.strip():
         return None
-    key = (coordinator, text.strip())
+    key = (coordinator, text.strip(), "peer" if peer is not None else "waits")
     with _wait_lock:
-        if not all(token is not None and token in _wait_pushed for token in tokens):
+        pushed = [token is not None and token in _wait_pushed for token in tokens]
+        if peer is not None:
+            pushed = [own or theirs for own, theirs in zip(pushed, peer)]
+        if not all(pushed):
             # A count an earlier send of these words left (one that timed
             # out may never become a turn) mustn't quiet this one's answer
             # (#919 review): an extra banner over a missing one.
@@ -6372,7 +6389,7 @@ def _note_wait_wake(coordinator: str, tokens: list[Optional[int]], text: str) ->
         return key
 
 
-def _forget_wait_wake(key: Optional[tuple[str, str]]) -> None:
+def _forget_wait_wake(key: Optional[tuple[str, str, str]]) -> None:
     """An update counted by ``_note_wait_wake`` that Hermes is known not to
     have taken, or that waits for a retry, gives its count back."""
     if key is None:
@@ -6389,15 +6406,18 @@ def note_wait_wake(session_id: Any, turn_id: Any, user_message: Any) -> None:
     that text word for word (Hermes joined it with another) pushes as before."""
     if not isinstance(turn_id, str) or not turn_id or not isinstance(user_message, str):
         return
-    key = (str(session_id or ""), user_message.strip())
     with _wait_lock:
-        left = _wait_wakes.pop(key, 0)
-        if not left:
+        for kind in ("waits", "peer"):
+            key = (str(session_id or ""), user_message.strip(), kind)
+            left = _wait_wakes.pop(key, 0)
+            if left:
+                break
+        else:
             return
         if left > 1:
             _wait_wakes[key] = left - 1
         _wait_turns.pop(turn_id, None)
-        _wait_turns[turn_id] = None
+        _wait_turns[turn_id] = kind
         while len(_wait_turns) > MAX_WAIT_LINES:
             _wait_turns.popitem(last=False)
 
@@ -6407,13 +6427,41 @@ _MISSING_TURN = object()
 
 def waits_only_turn(turn_id: Any, *, end: bool = False) -> bool:
     """Whether this turn answers a work update of waits only (note_wait_wake),
-    which sends no push; its end forgets it."""
+    which sends no push; its end forgets it (a peer update's too)."""
     if not isinstance(turn_id, str) or not turn_id:
         return False
     with _wait_lock:
         if end:
-            return _wait_turns.pop(turn_id, _MISSING_TURN) is not _MISSING_TURN
-        return turn_id in _wait_turns
+            return _wait_turns.pop(turn_id, _MISSING_TURN) == "waits"
+        return _wait_turns.get(turn_id) == "waits"
+
+
+def peer_turn(turn_id: Any) -> bool:
+    """Whether this turn answers a work update that is only another bot's:
+    its ask, its note, or a report from work done for its ask. That bot
+    tells the user, so the answer sends no push unless the turn wrote one
+    with conduit_notify (issue 1682). Its end forgets it (waits_only_turn)."""
+    if not isinstance(turn_id, str) or not turn_id:
+        return False
+    with _wait_lock:
+        return _wait_turns.get(turn_id) == "peer"
+
+
+def _for_open_ask(store: work_store.Store, line: str) -> bool:
+    """Whether a work update's line reports on a workstream started or sent
+    on for another bot's ask that is still open (work_start or work_send
+    with ask): its report is that bot's answer. An unreadable row counts as
+    the user's own work, which pushes."""
+    found = _UPDATE_REF.match(line)
+    if found is None or not found.group(1).startswith("W"):
+        return False
+    try:
+        work = store.get(found.group(1))
+        ref = (work.requested_by or {}).get("ask") if work is not None else None
+        ask = store.get(ref) if isinstance(ref, str) and ref else None
+    except Exception:  # noqa: BLE001 — pushes as before
+        return False
+    return ask is not None and ask.kind == "ask_in" and not ask.closed_at and ask.status in work_store.ACTIVE
 
 
 
@@ -8141,6 +8189,10 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
     # its answer should be quiet then too. One Hermes is known not to have
     # taken gives the count back.
     quiet = None if asks or tells or answers or checks else _note_wait_wake(coordinator, tokens, text)
+    if quiet is None and not answers and not checks:
+        # Every line another bot's: that bot tells the user (issue 1682).
+        quiet = _note_wait_wake(coordinator, tokens, text,
+                                peer=[line in asks or line in tells or _for_open_ask(store, line) for line in lines])
     if checks:
         # The plugin's own word leads, ahead of what the workstreams report.
         said = CHECK_HEAD.format(lines="\n".join(line for line in lines if line in checks)) + CHECK_TAIL
