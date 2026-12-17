@@ -141,8 +141,13 @@ def _failed(content: Any) -> bool:
 
 STUDIO_SAYS = ("[Conduit Studio]", "Conduit Studio:")  # how Studio's own notes and handoff start
 # A note of Studio's that quotes the person (an answer, or a batch's changes) closes its last quote with
-# `". Call …`: the note runs from its start to there, whatever the quotes hold (an odd `"`, line breaks).
-_QUOTING_NOTE = re.compile(r'^[ \t]*(?:\[Conduit Studio\]|Conduit Studio:)[^\n]*?".*?"\. Call [^\n]*', re.S | re.M)
+# `". Call …`: the note runs from its start to there, whatever the quotes hold (an odd `"`, line breaks),
+# and on through the older notes it names after that ("Still open from before: …"), which quote too.
+_QUOTING_NOTE = re.compile(
+    r'^[ \t]*(?:\[Conduit Studio\]|Conduit Studio:)[^\n]*?".*?"\. Call '
+    r'(?:[^\n]*? Still open from before: .*?The same call returns them; close each once it is handled\.|[^\n]*)',
+    re.S | re.M,
+)
 
 
 def _not_theirs(message: dict[str, Any]) -> bool:

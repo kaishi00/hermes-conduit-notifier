@@ -304,6 +304,17 @@ def test_studios_note_quoting_an_odd_quote_or_a_batch_across_lines_is_still_stud
     assert note_mod.messages_since_page([_user("a"), odd, batch]) == 1
 
 
+def test_studios_note_naming_older_open_notes_quoted_across_lines_is_still_studios():
+    still_open = {"role": "user", "display_kind": "steer", "content":
+                  '[OUT-OF-BAND USER MESSAGE]\nConduit Studio: Eric answered on n3 in "Moon Song": "shorter". '
+                  "Call studio_notes to read the whole thread, then answer with studio_reply or close it with "
+                  'studio_ack. Still open from before: n1 "cut the\ndolly shot"; n2 "warmer\nlight". '
+                  "The same call returns them; close each once it is handled.\n[/OUT-OF-BAND USER MESSAGE]"}
+    assert note_mod.messages_since_page([_user("a"), still_open]) == 1
+    with_words = dict(still_open, content=still_open["content"].replace("[/OUT", "and the drums softer\n[/OUT"))
+    assert note_mod.messages_since_page([_user("a"), with_words]) == 2
+
+
 def test_a_steer_with_studios_quoting_note_and_the_users_words_counts():
     merged = {"role": "user", "display_kind": "steer", "content":
               '[OUT-OF-BAND USER MESSAGE]\nConduit Studio: Eric answered on n3 in "Moon Song": "shorter". '
