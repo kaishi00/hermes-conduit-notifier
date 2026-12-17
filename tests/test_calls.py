@@ -3034,3 +3034,35 @@ def test_the_prewarm_follows_no_redirect():
     refused = dial.process_redirect(moved)
     assert isinstance(refused, ValueError)
     assert calls._speech_server_prewarm_connect(lambda url, **kwargs: None) is None
+
+
+def test_the_direct_prewarm_reads_no_proxy_again(monkeypatch):
+    seen = []
+    root = types.ModuleType("websockets")
+    root.__path__ = []
+    asyncio_mod = types.ModuleType("websockets.asyncio")
+    asyncio_mod.__path__ = []
+    client_mod = types.ModuleType("websockets.asyncio.client")
+
+    class Connect:
+        def __new__(cls, url, *, proxy=True, **kwargs):
+            seen.append({"proxy": proxy, **kwargs})
+            return _FakePrewarmSocket([], "{}")
+
+    client_mod.connect = Connect
+    root.asyncio, asyncio_mod.client = asyncio_mod, client_mod
+    monkeypatch.setitem(sys.modules, "websockets", root)
+    monkeypatch.setitem(sys.modules, "websockets.asyncio", asyncio_mod)
+    monkeypatch.setitem(sys.modules, "websockets.asyncio.client", client_mod)
+
+    class FakeTCP:
+        def settimeout(self, value):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(calls, "_speech_server_prewarm_proxy", lambda url, connect: False)
+    monkeypatch.setattr(calls, "_speech_server_prewarm_socket", lambda url: FakeTCP())
+    assert calls._prewarm_speech_server(("wss://speech.example/v1/realtime", {})) == "warm"
+    assert seen[0]["proxy"] is None and "sock" in seen[0]
