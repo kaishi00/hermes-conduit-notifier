@@ -237,7 +237,13 @@ class WorkLinks:
         except Exception:  # noqa: BLE001 — tried again next pass
             logger.debug("conduit_push: couldn't read the own Links", exc_info=True)
             return
-        for item in self.store.read()["outbox"]:
+        for listed in self.store.read()["outbox"]:
+            # Read again just before it goes: one taken back (a withdrawn ask, a declined ask's answer) or
+            # rewritten while an earlier item was sending is skipped, or goes as it now is.
+            item = next((now_item for now_item in self.store.read()["outbox"] if now_item["id"] == listed["id"]),
+                        None)
+            if item is None:
+                continue
             why = ("it couldn't be sent to that Hermes" if item["until"] <= now else
                    "the Link to that Hermes is no longer marked as your own" if item["link"] not in own else "")
             if not why and item.get("next_at", 0) > now:
