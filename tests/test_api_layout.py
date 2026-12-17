@@ -361,3 +361,13 @@ def test_a_load_of_the_same_files_keeps_the_package(monkeypatch):
     assert module.core._plugin_package_module("pulse_asks") is kept
     assert module.core.STALE_PACKAGE is None
     assert module.capabilities.LOADED_VERSION == module.capabilities._plugin_version()
+
+
+def test_a_load_with_no_package_yet_makes_it_from_its_own_files(monkeypatch):
+    # DeepSeek on #1657: with no package at the check, an older load's request still in flight
+    # could make it from its own files afterwards and go unflagged. The load makes it at once.
+    monkeypatch.delitem(sys.modules, "conduit_push_dashboard_pkg", raising=False)
+    module = _load_as("conduit_plugin_api_no_package")
+    package = sys.modules["conduit_push_dashboard_pkg"]
+    assert package._conduit_build == module.core._PACKAGE_BUILD
+    assert module.core.STALE_PACKAGE is None

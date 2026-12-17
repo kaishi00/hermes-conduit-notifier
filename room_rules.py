@@ -1077,6 +1077,55 @@ def _peer_room_in(path: Path) -> bool:
         conn.close()
 
 
+def hosted_rooms(home: Path) -> list[tuple[str, str, list[Any]]]:
+    """``(room_id, name, members)`` for each room a store here hosts and hasn't
+    disbanded, newest first across the stores, each room once (the first
+    store that has it, as _room_members reads it); a store that can't be read
+    is left out."""
+    found: dict[str, tuple[float, str, str, list[Any]]] = {}
+    for path in room_stores(home):
+        try:
+            rows = _read(lambda: _hosted_in(path))
+        except Exception:  # noqa: BLE001
+            logger.debug("conduit_push: couldn't list the rooms in %s", path, exc_info=True)
+            continue
+        for room_id, name, members_json, updated in rows:
+            if room_id in found:
+                continue
+            try:
+                members = json.loads(members_json)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(members, list) and all(_known_member(member) for member in members):
+                at = float(updated) if isinstance(updated, (int, float)) else 0.0
+                found[room_id] = (at, room_id, name.strip() if isinstance(name, str) else "", members)
+    return [room[1:] for room in sorted(found.values(), key=lambda room: -room[0])]
+
+
+def _hosted_in(path: Path) -> list[tuple[Any, Any, Any]]:
+    if not path.exists():
+        return []
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=READ_TIMEOUT)
+    try:
+        try:
+            return conn.execute("SELECT room_id, name, members_json, updated_at FROM hosted_rooms "
+                                "WHERE disbanded_at IS NULL").fetchall()
+        except sqlite3.OperationalError as error:
+            if "no such table" in str(error).lower():
+                return []
+            if "no such column" not in str(error).lower():
+                raise
+        # A store from before Hermes kept a room's times.
+        try:
+            return [(*row, None) for row in conn.execute("SELECT room_id, name, members_json FROM hosted_rooms")]
+        except sqlite3.OperationalError as error:
+            if any(missing in str(error).lower() for missing in ("no such table", "no such column")):
+                return []
+            raise
+    finally:
+        conn.close()
+
+
 def _room_members(room_id: str, home: Path) -> Optional[list[Any]]:
     """The room's roster, None when no store has the room. A store that
     can't be read only matters when no other store has the room."""
@@ -1236,8 +1285,8 @@ def _lifted(turn: Optional[RoomTurn], home: Optional[Path], fresh: bool = False)
 
 
 def _own_inputs(home: Path) -> tuple:
-    """links.json's and rooms.json's size and time: a write to either changes them."""
-    from . import room_identity, room_invites, room_links
+    """links.json's, rooms.json's and own-peers.json's size and time: a write to any changes them."""
+    from . import room_identity, room_invites, room_links, room_own_peers
     root = room_identity.root_home(home)
 
     def stamp(path: Path) -> tuple:
@@ -1248,7 +1297,8 @@ def _own_inputs(home: Path) -> tuple:
         return (info.st_mtime_ns, info.st_size)
 
     return (stamp(root / room_links.DIRECTORY / room_links.FILE_NAME),
-            stamp(root / room_invites.DIRECTORY / room_invites.FILE_NAME))
+            stamp(root / room_invites.DIRECTORY / room_invites.FILE_NAME),
+            stamp(room_own_peers.path(root)))
 
 
 def _own_verdict(turn: RoomTurn, home: Path) -> tuple[bool, Optional[tuple[str, ...]]]:
@@ -1272,9 +1322,13 @@ _UNREAD = object()
 
 def _own_only(turn: RoomTurn, home: Path, members: Any = _UNREAD) -> bool:
     from . import room_identity, room_invites, room_links  # room_invites imports far more than the rules need
+    from . import room_own_peers
     root = room_identity.root_home(home)
     own = room_links.own_links(root)
-    if not own:
+    # Hermes peers this Hermes marked as the owner's own (notifier#1644): only a room it hosts, whose roster
+    # names them.
+    own_hermes = room_own_peers.marked(root) if turn.side == "home" else frozenset()
+    if not own and not own_hermes:
         return False
     if turn.side == "home":
         # Read again, not taken from the remembered turn: someone else's agent or person joining later brings
@@ -1284,7 +1338,7 @@ def _own_only(turn: RoomTurn, home: Path, members: Any = _UNREAD) -> bool:
         just_me = _just_me_links(turn.room_id, home)
         if members is None or just_me is None or not set(just_me) <= own:
             return False
-        own_peers = {room_invites.peer_id(link_id) for link_id in own}
+        own_peers = {room_invites.peer_id(link_id) for link_id in own} | own_hermes
         return all(peer in own_peers for peer in _peer_ids(members))
     return _own_guest_room(root, turn.room_id, own)
 

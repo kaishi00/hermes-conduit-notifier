@@ -390,6 +390,55 @@ async def put_room_link_own(request: Request, response: Response) -> Any:
     return await _room_links_route(mark, "own", mailbox=True)
 
 
+# Your own Hermes among a room's Hermes peers (room_own_peers.py, notifier#1644): marked
+# on this Hermes alone (Eric, 2026-12-17), so a room it hosts with only your own
+# Hermes runs without the room rules here.
+
+def _own_peers(action: Callable[[Any, Path], Dict[str, Any]]) -> Dict[str, Any]:
+    module = core._plugin_package_module("room_own_peers")
+    home = Path(core._calls_home())
+    try:
+        return action(module, home)
+    except module.OwnPeersError as exc:
+        raise core.TokenError(exc.status, exc.message, exc.code)
+
+
+async def _own_peers_route(action: Callable[[Any, Path], Dict[str, Any]], route: str) -> Any:
+    try:
+        answer = await core._run_scoped(None, core._limited(_room_links_limiter, None, lambda: _own_peers(action)))
+        return {"ok": True, **answer}
+    except core.TokenError as exc:
+        return phone_data._store_refusal(exc)
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
+        raise
+    except Exception as exc:
+        raise core._unexpected(route, exc, feature="Linked Rooms")
+
+
+@router.get("/rooms/own-peers")
+async def get_room_own_peers(response: Response) -> Any:
+    """The Hermes peers in the rooms this Hermes hosts (``peers``: each
+    ``{peer_id, handles, rooms: [{room_id, name}], own}``), and the ones
+    marked as yours that no room names now."""
+    response.headers["Cache-Control"] = "no-store"
+    return await _own_peers_route(lambda module, home: module.listed(home), "own_peers")
+
+
+@router.put("/rooms/own-peers")
+async def put_room_own_peer(request: Request, response: Response) -> Any:
+    """Marks a Hermes peer as your own Hermes on this Hermes, or not
+    (``peer_id``, ``own``). A room this Hermes hosts whose peers are all
+    marked runs without the room rules here; other Hermes keep their own."""
+    response.headers["Cache-Control"] = "no-store"
+    body = _room_links_body(await core._read_json_body(request, ROOM_LINKS_MAX_BODY_BYTES),
+                            '{"peer_id": ..., "own": true|false}')
+    root_of = core._plugin_package_module("room_identity").root_home
+    return await _own_peers_route(
+        lambda module, home: {"peer": module.set_own(root_of(home), body.get("peer_id"), body.get("own"))},
+        "own_peer")
+
+
 @router.delete("/rooms/links/invites")
 async def delete_room_link_invite(response: Response, invite_id: Optional[str] = None) -> Any:
     """Takes an invite back before it's used."""
