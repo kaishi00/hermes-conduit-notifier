@@ -2292,6 +2292,19 @@ def test_another_bots_note_and_ask_are_that_bots_to_tell_the_user(bots, hermes, 
     assert _bot_chat_answer_push(monkeypatch, told["text"], turn_id="t-again", session_id=NAHIDA_CHAT) is not None
 
 
+def test_word_that_this_bots_note_never_arrived_still_pushes(bots, hermes, monkeypatch):
+    # DeepSeek on #1686: the plugin's notice is this bot's news, not another bot's note.
+    monkeypatch.setattr(hermes, "prompt_submit", lambda params: {
+        "status": "rejected" if params["session_id"] == f"rt-{NAHIDA_CHAT}" else "queued"}, raising=False)
+    assert call("work_tell", {"bot": "nahida", "text": "The merge is verified."})["ok"]
+    work.flush_wakes()
+    hermes.calls.clear()
+    work.flush_wakes()
+    told, = [params["text"] for _, params, _ in hermes.named("prompt.submit")
+             if params["session_id"] == f"rt-{BOT_CHAT}" and "never reached it" in params["text"]]
+    assert _bot_chat_answer_push(monkeypatch, told, turn_id="t-unreached") is not None
+
+
 def test_a_report_on_work_for_another_bots_ask_is_that_bots_to_tell(on, hermes, monkeypatch):
     # Notifier issue 1682: work started for an open ask answers the bot that
     # asked, so its report sends no push; the user's own work still does.

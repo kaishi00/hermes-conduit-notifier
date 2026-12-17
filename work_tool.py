@@ -6454,8 +6454,10 @@ def peer_turn(turn_id: Any) -> bool:
         return _wait_turns.get(turn_id) == "peer"
 
 
-# Report lines from work done for another bot's open ask (_for_open_ask), by
-# (home, Bot Chat, line): judged when the line is queued, taken when its update goes.
+# Lines that are another bot's, by (home, Bot Chat, line): its ask, its note,
+# or a report from work done for its open ask (_for_open_ask). Judged when the
+# line is queued, taken when its update goes. A line replayed after a restart
+# isn't marked, and its answer pushes as before.
 _peer_reports: "OrderedDict[tuple[str, str, str], int]" = OrderedDict()
 
 
@@ -6464,8 +6466,11 @@ def _note_peer_report(home: Path, coordinator: str, line: str) -> None:
         peer = _for_open_ask(work_store.Store(home), line)
     except Exception:  # noqa: BLE001 — pushes as before
         peer = False
-    if not peer:
-        return
+    if peer:
+        _mark_peer(home, coordinator, line)
+
+
+def _mark_peer(home: Path, coordinator: str, line: str) -> None:
     key = (str(home), coordinator, line)
     with _wait_lock:
         _peer_reports[key] = _peer_reports.pop(key, 0) + 1
@@ -8087,6 +8092,11 @@ def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", ite
     ``ref`` is kept on the row: an ask's ref, or the profile of the bot that
     sent a note, so a wake Hermes refuses can tell that bot (issue 2395)."""
     key = (str(home), coordinator)
+    if kind == "ask" or (kind == "tell" and ref):
+        # Another bot's own ask or note (one names its sender): that bot tells the user, so the Bot Chat's
+        # answer sends no push (issue 1682). The plugin's word that this bot's note never arrived names
+        # no sender, and pushes (DeepSeek on #1686).
+        _mark_peer(home, coordinator, line)
     if kind == "call" and _call_on(home, coordinator):
         if not item:
             try:
@@ -8250,8 +8260,7 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
     if quiet is None and not answers and not checks:
         # Every line another bot's: that bot tells the user (issue 1682).
         quiet = _note_wait_wake(coordinator, tokens, text,
-                                peer=[token is None and (line in asks or line in tells or report)
-                                      for line, token, report in zip(lines, tokens, reports)])
+                                peer=[token is None and report for token, report in zip(tokens, reports)])
     if checks:
         # The plugin's own word leads, ahead of what the workstreams report.
         said = CHECK_HEAD.format(lines="\n".join(line for line in lines if line in checks)) + CHECK_TAIL
