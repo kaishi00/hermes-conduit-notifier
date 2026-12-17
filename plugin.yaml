@@ -24,6 +24,7 @@ provides_hooks:
   - transform_tool_result
   - transform_llm_output
   - post_gateway_admission
+  - pre_gateway_dispatch
 provides_tools:
   - conduit_call_user
   - conduit_call_watch

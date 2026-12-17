@@ -972,7 +972,7 @@ imports:
     optional: ["_config_profile_scope"]
   hermes_constants:
     required: ["*", "get_hermes_home"]
-    optional: ["get_default_hermes_root", "hermes_home_key", "reset_hermes_home_override", "set_hermes_home_override"]
+    optional: ["get_default_hermes_root", "get_routing_process_hermes_home", "hermes_home_key", "reset_hermes_home_override", "set_hermes_home_override"]
   hermes_state_wal:
     optional: ["apply_wal_with_fallback"]
   hermes_time:
