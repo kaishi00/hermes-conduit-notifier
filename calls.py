@@ -1407,6 +1407,22 @@ def _speech_server_prewarm_proxy(url: str, connect: Any) -> dict[str, Any] | boo
         return False
 
 
+async def _speech_server_prewarm_off_loop(work: Any, url: str) -> Any:
+    """``work(url)`` (a name lookup, a TCP dial) on a thread of its own, or
+    None when it takes longer than the open timeout. The thread isn't waited
+    for, so a resolver that hangs ends the prewarm instead of holding it."""
+    import concurrent.futures
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="conduit-prewarm")
+    try:
+        return await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(executor, work, url),
+                                      timeout=SPEECH_PREWARM_OPEN_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        logger.info("Conduit call prewarm skipped: looking the speech server up took too long")
+        return None
+    finally:
+        executor.shutdown(wait=False)
+
+
 def _prewarm_speech_server(target: tuple[str, dict[str, str]]) -> str:
     """Dials the speech server once so a sleeping host wakes and its realtime
     model starts while the call rings. Closes as soon as the server answers
@@ -1435,7 +1451,7 @@ def _prewarm_speech_server(target: tuple[str, dict[str, str]]) -> str:
             return "not_ready"
         sock = None
         if proxied is False:
-            sock = await asyncio.get_running_loop().run_in_executor(None, _speech_server_prewarm_socket, url)
+            sock = await _speech_server_prewarm_off_loop(_speech_server_prewarm_socket, url)
             if sock is None:
                 return "not_ready"
             sock.settimeout(None)
@@ -1447,9 +1463,8 @@ def _prewarm_speech_server(target: tuple[str, dict[str, str]]) -> str:
             except (TypeError, ValueError):
                 pass
         else:
-            refused = await asyncio.get_running_loop().run_in_executor(
-                None, _speech_server_prewarm_proxied_name_refused, url)
-            if refused:
+            refused = await _speech_server_prewarm_off_loop(_speech_server_prewarm_proxied_name_refused, url)
+            if refused is not False:  # refused, or the lookup didn't finish in time
                 return "not_ready"
             options.update(proxied)
         try:
