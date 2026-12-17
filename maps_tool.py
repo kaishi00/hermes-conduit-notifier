@@ -198,7 +198,8 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
         request = _request(action, args, view or {"places": {}, "sharing": {}}, store.clock())
     except _Refused as refused:
         return refused.answer
-    location_tool._log(store, f"maps {action}", session, label)
+    if view is not None:  # before sharing, nothing of the user's is read and no store is made
+        location_tool._log(store, f"maps {action}", session, label)
     uses_me = _uses_me(request)
     # Saved places' coordinates live on the phone, and only the phone gives
     # transit routes. Lookups about the user ask the phone first (its own
@@ -462,7 +463,7 @@ def _navigate(store: LocationStore, view: dict[str, Any] | None, args: dict[str,
         capable = False
     if not capable:
         note = ("No Conduit that can open Apple Maps has connected to this Hermes profile: none is paired with it "
-                "yet, or the one that is needs updating. ")
+                "yet, or the one that is needs updating or hasn't been in touch lately. ")
         if link:
             return {"ok": False, "error": "not_set_up", "link": link,
                     "note": note + "In a text chat, give the user the link instead; it opens Apple Maps."}
