@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.294.0 (2026-12-17)
+
+### New and improved
+
+- Hermes can now offer Conduit's phone, calendar, contacts, photos, health, location, maps, Inbox feed, computer, Studio and room tools before you have shared what they read, and tells you how to turn each one on. Before, they were hidden until then, so asking for them got "there's no such tool", and a chat already open never saw them appear.
+
 ## 0.293.1 (2026-12-17)
 
 ### Fixes
