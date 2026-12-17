@@ -1571,3 +1571,53 @@ def test_the_delivery_ledger_answers_by_the_runs_execution(monkeypatch):
     monkeypatch.delitem(sys.modules, "cron.executions")
     monkeypatch.setitem(sys.modules, "cron.executions", None)
     assert cron_runs.delivery_confirmed("cron:daily:e7") is False, "a Hermes without the ledger doesn't wait"
+
+
+# --- What a scheduled run's push came to (notifier issue 1490) ----------------
+
+
+def _run_outcome(home):
+    [row] = sys.modules["conduit_push.cron_push_outcomes"].OutcomeStore(home).runs("daily")
+    return row
+
+
+def test_a_scheduled_runs_reply_push_is_its_outcome(pushed, runs, tmp_path):
+    plugin._post_llm_call(session_id="local-run", turn_id="t", task_id="cron:daily:7", assistant_response="News.")
+    plugin._on_session_end(session_id="local-run", turn_id="t", task_id="cron:daily:7",
+                           completed=True, failed=False, interrupted=False)
+    [event] = pushed
+    row = _run_outcome(tmp_path)
+    assert (row["execution_id"], row["session_id"], row["outcome"]) == ("7", "local-run", "pending")
+    assert sys.modules["conduit_push.cron_push_outcomes"].watched(event)
+
+
+def test_a_muted_jobs_run_is_muted_and_a_silent_one_had_nothing_to_report(pushed, runs, tmp_path, monkeypatch):
+    monkeypatch.setattr(plugin.cron_runs, "muted", lambda job: job == "daily")
+    plugin._post_llm_call(session_id="local-run", turn_id="t", task_id="cron:daily:7", assistant_response="News.")
+    assert (_run_outcome(tmp_path)["outcome"], _run_outcome(tmp_path)["reason"]) == ("muted", "job_muted")
+    monkeypatch.setattr(plugin.cron_runs, "muted", lambda job: False)
+    plugin._post_llm_call(session_id="local-run", turn_id="t", task_id="cron:daily:7", assistant_response="[SILENT]")
+    assert (_run_outcome(tmp_path)["outcome"], _run_outcome(tmp_path)["reason"]) == ("muted", "nothing_to_report")
+    assert pushed == []
+
+
+def test_a_run_chat_on_screen_is_muted_there(pushed, runs, tmp_path, monkeypatch):
+    monkeypatch.setattr(plugin, "_desktop_watched", lambda session_id, started: True)
+    plugin._post_llm_call(session_id="local-run", turn_id="t", task_id="cron:daily:7", assistant_response="News.")
+    assert (_run_outcome(tmp_path)["outcome"], _run_outcome(tmp_path)["reason"]) == ("muted", "on_screen")
+
+
+def test_a_failed_runs_notice_replaces_its_reply_as_the_outcome(pushed, runs, tmp_path):
+    plugin._post_llm_call(session_id="local-run", turn_id="t", task_id="cron:daily:7", assistant_response="Oops.")
+    plugin._on_session_end(session_id="local-run", turn_id="t", task_id="cron:daily:7",
+                           completed=False, failed=True, interrupted=False)
+    [event] = pushed
+    assert event["type"] == "turn.failed"
+    assert sys.modules["conduit_push.cron_push_outcomes"].watched(event)
+    assert _run_outcome(tmp_path)["outcome"] == "pending"
+
+
+def test_a_chats_reply_and_a_follow_up_in_a_run_chat_record_nothing(pushed, runs, tmp_path):
+    plugin._post_llm_call(session_id="cron_daily_20261031_120000", turn_id="t", assistant_response="Sure.")
+    plugin._post_llm_call(session_id="s", turn_id="t2", assistant_response="Hi.")
+    assert not (tmp_path / "conduit-cron-push.json").exists()
