@@ -4,23 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import http.client
-import ipaddress
 import json
 import os
 import socket
-import stat
 import threading
 import time
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
-from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, Response, WebSocket
 
-from . import core, grok_live, local_live_read_back, pairing, workspace
+from . import core, grok_live, local_live_read_back, pairing
 
 logger = core.logger
 router = core.router
@@ -67,8 +64,6 @@ SPEECH_SERVER_CLOSE_REFUSED = 4400
 SPEECH_SERVER_CLOSE_UNREACHABLE = 4502
 SPEECH_SERVER_CLOSE_FAILED = 4500
 SPEECH_SERVER_NOT_CONFIGURED = "No speech server is set for this profile (voice.speech_server.url)."
-_SPEECH_SERVER_LAN_SUFFIXES = (".local", ".lan", ".home", ".internal", ".home.arpa", ".localdomain", ".ts.net")
-_CGNAT = ipaddress.ip_network("100.64.0.0/10")  # Tailscale addresses
 
 _speech_server_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="conduit-speech-server")
 _speech_server_limiter = core._MintLimiter(SPEECH_SERVER_LIMIT, SPEECH_SERVER_WINDOW_S,
@@ -302,12 +297,15 @@ _SPEECH_SERVER_PRESET_NAMES = ("model", "voice", "transcription_model")
 _speech_server_presets_cache: Optional[List[Dict[str, Any]]] = None
 
 
+def _speech_server_config() -> Any:
+    """speech_server_config.py in the plugin's package: the URL, key and model
+    rules the gateway's call prewarm dials by too."""
+    return core._plugin_package_module("speech_server_config")
+
+
 def _speech_server_name(value: Any) -> str:
     """A model or voice name as it can go on to a server, or ""."""
-    name = value.strip() if isinstance(value, str) else ""
-    if len(name) > SPEECH_SERVER_MAX_MODEL_NAME_CHARS or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in name):
-        return ""
-    return name
+    return _speech_server_config().name(value)
 
 
 def _speech_server_set_name(settings: Dict[str, Any], key: str) -> str:
@@ -388,13 +386,7 @@ def speech_server_presets() -> List[Dict[str, Any]]:
 
 def _speech_server_with_model(url: str, model: str) -> str:
     """The URL asking for the set model, unless it names one itself."""
-    if not model:
-        return url
-    parts = urllib.parse.urlsplit(url)
-    query = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
-    if any(name == "model" for name, _ in query):
-        return url
-    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query + [("model", model)])))
+    return _speech_server_config().with_model(url, model)
 
 
 def speech_server_abilities(frame: Any) -> Dict[str, Any]:
@@ -527,138 +519,53 @@ def _speech_server_pinned_opener(pinned: List[str], *handlers: Any) -> Any:
 
 
 def _speech_server_host_is_private(host: str) -> bool:
-    """Loopback, private, link-local or Tailscale (CGNAT) address, or a LAN-style name.
-
-    Names are judged by their shape, never resolved: this only decides whether
-    plain ws:// is allowed, and the user picks the server anyway.
-    """
-    name = host.strip("[]").lower().rstrip(".")
-    try:
-        address = ipaddress.ip_address(name)
-    except ValueError:
-        try:
-            # Shorthand IPv4 the resolver still dials, such as 134744072 or 0x08080808.
-            address = ipaddress.IPv4Address(socket.inet_aton(name))
-        except (OSError, ValueError):
-            return name == "localhost" or "." not in name or name.endswith(_SPEECH_SERVER_LAN_SUFFIXES)
-    if address.version == 4 and address in _CGNAT:
-        return True
-    return address.is_loopback or address.is_private or address.is_link_local
+    """Loopback, private, link-local or Tailscale (CGNAT) address, or a LAN-style
+    name (speech_server_config.host_is_private)."""
+    return _speech_server_config().host_is_private(host)
 
 
 def speech_server_url(raw: Any) -> str:
     """The configured URL as the WebSocket URL to dial; TokenError(503) saying what's wrong.
 
     http(s) is accepted and turned into ws(s); a bare host gets the OpenAI
-    Realtime path. Plain ws:// only reaches private hosts.
+    Realtime path. Plain ws:// only reaches private hosts
+    (speech_server_config.url).
     """
-    text = str(raw or "").strip()
-    if not text:
-        raise core.TokenError(503, SPEECH_SERVER_NOT_CONFIGURED)
-    if "://" not in text:
-        text = "ws://" + text
     try:
-        parts = urllib.parse.urlsplit(text)
-        port = parts.port
-    except ValueError:
-        raise core.TokenError(503, "The speech server URL is not valid.")
-    scheme = {"http": "ws", "https": "wss"}.get(parts.scheme.lower(), parts.scheme.lower())
-    host = parts.hostname or ""
-    if scheme not in ("ws", "wss") or not host or parts.username or parts.password or parts.fragment \
-            or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in text):
-        raise core.TokenError(503, "The speech server URL must look like ws://host:8765/v1/realtime.")
-    if _speech_server_host_is_metadata(host):
-        raise core.TokenError(503, SPEECH_SERVER_METADATA_REFUSED)
-    if scheme == "ws" and not _speech_server_host_is_private(host):
-        raise core.TokenError(503, f"{host} is a public address, so the speech server needs wss://.")
-    netloc = f"[{host}]" if ":" in host else host
-    if port is not None:
-        netloc = f"{netloc}:{port}"
-    path = parts.path if parts.path not in ("", "/") else SPEECH_SERVER_DEFAULT_PATH
-    return urllib.parse.urlunsplit((scheme, netloc, path, parts.query, ""))
+        return _speech_server_config().url(raw)
+    except ValueError as exc:
+        raise core.TokenError(503, str(exc)) from None
 
 
-SPEECH_SERVER_MAX_KEY_FILE_BYTES = 16 * 1024
 
 
 def _speech_server_key(settings: Dict[str, Any], config_key: str = "voice.speech_server.api_key_file") -> str:
-    """The key: ``api_key``, else the contents of ``api_key_file``.
-
-    The file is read on every connection, so a key that rotates on disk (a
-    Kubernetes projected service-account token, a sidecar-refreshed secret)
-    is always current. A set file that can't be used (missing, not a regular
-    file, empty, too large, not text, a file that holds Hermes' or Conduit's
-    own secrets) is an error, never "no key"; the reason stays in the log, so
-    the status can't be used to probe the host's files. A file the host's
-    administrator pins in Hermes' managed config is read as set.
+    """The key: ``api_key``, else the contents of ``api_key_file``
+    (speech_server_config.key), read on every connection. A set file that
+    can't be used is an error, never "no key"; the reason stays in the log,
+    so the status can't be used to probe the host's files.
     """
-    key = str(settings.get("api_key") or "").strip()
-    path = str(settings.get("api_key_file") or "").strip()
-    if key or not path:
-        return key
+    config = _speech_server_config()
     try:
-        path = os.path.expanduser(path)
-        if not _speech_server_key_file_pinned(config_key) and (_speech_server_key_file_refused(path)
-                                                     or _speech_server_key_file_refused(os.path.realpath(path))):
-            raise ValueError("a file that holds Hermes' or Conduit's own secrets")
-        key = _read_speech_server_key_file(path)
-    except (OSError, ValueError) as exc:
-        logger.warning("The speech server key file can't be used: %s", exc if isinstance(exc, ValueError)
-                       else type(exc).__name__)
-        raise core.TokenError(503, "The speech server key file (voice.speech_server.api_key_file) can't be used.")
-    return key
+        return config.key(settings, config_key, refused=_speech_server_key_file_refused,
+                          pinned=_speech_server_key_file_pinned, read=_read_speech_server_key_file)
+    except config.KeyFileError as exc:
+        logger.warning("The speech server key file can't be used: %s", exc.reason)
+        raise core.TokenError(503, str(exc)) from None
 
 
 def _speech_server_key_file_pinned(config_key: str) -> bool:
     """Whether the administrator set this key file in Hermes' managed config."""
-    try:
-        from hermes_cli.managed_scope import is_key_managed
-        return bool(is_key_managed(config_key))
-    except Exception:
-        return False
+    return _speech_server_config().key_file_pinned(config_key)
 
 
 def _speech_server_key_file_refused(path: str) -> bool:
-    """A file holding Hermes' or Conduit's own secrets, which would go out as
-    the speech server's key: the managed config folder, a process's memory or
-    environment, a .env or key file, or what Hermes' file routes refuse.
-    Container secrets (/run/secrets) are what this setting is for."""
-    norm = os.path.normpath(path)
-    if any(norm == prefix or norm.startswith(prefix + os.sep) for prefix in ("/etc/hermes", "/proc")):
-        return True
-    try:
-        if workspace._workspace_files().default_sensitive(norm):
-            return True
-    except Exception:
-        return True
-    try:
-        from hermes_cli.web_routers.files import _is_sensitive_path
-    except ImportError:
-        return False
-    except Exception:
-        return True
-    try:
-        return bool(_is_sensitive_path(Path(norm)))
-    except Exception:
-        return True
+    """A file holding Hermes' or Conduit's own secrets (speech_server_config.key_file_refused)."""
+    return _speech_server_config().key_file_refused(path)
 
 
 def _read_speech_server_key_file(path: str) -> str:
-    # Non-blocking, so a FIFO or a device never holds an executor thread.
-    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-    with os.fdopen(descriptor, "rb") as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-            raise ValueError("not a regular file")
-        data = handle.read(SPEECH_SERVER_MAX_KEY_FILE_BYTES + 1)
-    if len(data) > SPEECH_SERVER_MAX_KEY_FILE_BYTES:
-        raise ValueError("larger than 16 KiB")
-    try:
-        key = data.decode("utf-8-sig").strip()
-    except UnicodeDecodeError:
-        raise ValueError("not UTF-8 text") from None
-    if not key:
-        raise ValueError("empty")
-    return key
+    return _speech_server_config().read_key_file(path)
 
 
 def speech_server_target(settings: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
