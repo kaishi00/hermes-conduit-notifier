@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.290.4 (2026-12-17)
+
+### Fixes
+
+- A Studio answer that itself held `". Call ` and a line break no longer
+  counted as your own message toward the film chat's Plan reminder.
+
 ## 0.290.3 (2026-12-17)
 
 ### Fixes
