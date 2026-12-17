@@ -783,6 +783,18 @@ def test_the_routes_listed_are_this_profiles_agent_runs(tmp_path):
     assert webhook_routes.profile_for(tmp_path.parent, tmp_path) is None
 
 
+def test_a_long_route_list_keeps_its_first_entries_and_logs_the_rest(tmp_path, monkeypatch, caplog):
+    routes = {"a": {"events": ["e1", "e2", 3, "e3"]}, "b": {}, "c": {}}
+    (tmp_path / "webhook_subscriptions.json").write_text(json.dumps(routes))
+    monkeypatch.setattr(webhook_routes, "MAX_EVENTS", 2)
+    monkeypatch.setattr(webhook_routes, "MAX_LISTED", 2)
+    with caplog.at_level("INFO"):
+        listed = webhook_routes.listed("default", tmp_path)
+    assert listed == [{"name": "a", "kind": "webhook", "events": ["e1", "e2"]}, {"name": "b", "kind": "webhook"}]
+    assert "listing the first 2 (from c on, unlisted)" in caplog.text
+    assert json.loads((tmp_path / "webhook_subscriptions.json").read_text()) == routes
+
+
 def test_the_routes_answer_lists_webhook_routes(client, tmp_path, monkeypatch):
     (tmp_path / "webhook_subscriptions.json").write_text(json.dumps({"linear": {}}))
     monkeypatch.setattr(api.core._plugin_package_module("webhook_routes"), "_root", lambda: tmp_path)
