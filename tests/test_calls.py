@@ -2651,3 +2651,58 @@ def test_a_store_that_fails_mid_follow_is_logged_not_raised(followed, monkeypatc
     with caplog.at_level("WARNING"):
         calls._follow_ring(followed, _FOLLOWED_CALL)
     assert "could not follow a ringing call's settlement" in caplog.text
+
+
+def test_a_delivered_call_a_computer_listens_for_follows_its_settlement(home, fake, monkeypatch):
+    # The whole path: a call the relay answered with a ring handle, a computer
+    # listening for rings, and a settlement read from the relay ending it.
+    fake.state = {"credential": "x", "relay_url": "https://relay.example.test"}
+    monkeypatch.setattr(calls, "FOLLOW_RING_EVERY_S", 0)
+    reads = []
+
+    def request_json(url, *, method, credential="", timeout=15.0, payload=None):
+        reads.append((url, method))
+        return {"id": RING_HANDLE["id"], "by": "watch", "settled": "answered"}
+
+    fake.request_json = request_json
+    CallStore(home).note_computer()
+    watch_id = _watch(home, "rt-1", "st-1")
+    fake.answers = [{"accepted": True, "delivered": True, "rang": True, "ring": RING_HANDLE}]
+    calls.turn_ended("st-1", "done", profile="default", fallback=READY)
+    assert reads == [(f"https://relay.example.test/v1/rings/{RING_HANDLE['id']}/settled", "GET")]
+    [ring] = CallStore(home).rings()["rings"]
+    assert (ring["id"], ring["state"]) == (watch_id, "answered")
+    assert _handle_of(home, watch_id) is None
+
+
+def test_with_no_computer_listening_a_delivered_call_follows_nothing(home, fake, monkeypatch):
+    fake.state = {"credential": "x", "relay_url": "https://relay.example.test"}
+    fake.request_json = lambda *a, **k: pytest.fail("no computer listens, so nothing reads the relay")
+    _watch(home, "rt-1", "st-1")
+    fake.answers = [{"accepted": True, "delivered": True, "rang": True, "ring": RING_HANDLE}]
+    calls.turn_ended("st-1", "done", profile="default", fallback=READY)
+
+
+def test_a_ring_already_followed_gets_no_second_follower_and_an_old_one_none(followed, monkeypatch):
+    started = []
+    monkeypatch.setattr(calls, "_spawn", lambda work: started.append(work) or True)
+    followed.note_computer()
+    calls.follow_rings(followed)
+    calls.follow_rings(followed)
+    assert len(started) == 1, "one follower a ring, however often the rings feed asks"
+    monkeypatch.setattr(calls, "client", _RingRelay([{"id": _FOLLOWED_HANDLE["id"], "settled": "declined"}]))
+    started[0]()
+    calls.follow_rings(followed)
+    assert len(started) == 1, "a settled ring is followed no more"
+    assert _ring_state(followed) == [(_FOLLOWED_CALL, "declined")]
+
+
+def test_a_ring_past_the_answer_window_is_not_followed(tmp_path, monkeypatch):
+    now = [1000.0]
+    store = CallStore(tmp_path, clock=lambda: now[0])
+    store.note_computer()
+    store.add_ring({"id": _FOLLOWED_CALL, "kind": "done", "session_ids": ["s1"]},
+                   handle=dict(_FOLLOWED_HANDLE), relay_url="https://relay.example")
+    assert store.followed_rings() == [_FOLLOWED_CALL]
+    now[0] += 61
+    assert store.followed_rings() == []

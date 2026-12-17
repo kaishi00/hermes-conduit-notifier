@@ -148,16 +148,45 @@ def _note_ring(event: dict[str, Any], answer: Any = None) -> None:
         handle = answer.get("ring") if isinstance(answer, dict) else None
         # The pairing that took the call (it may have moved): the settle goes there.
         relay_url = (client.load_state() or {}).get("relay_url") if handle else None
-        _store(get_hermes_home()).add_ring(
+        store = _store(get_hermes_home())
+        store.add_ring(
             event.get("call"), name=event.get("profile_name", ""), title=event.get("title", ""), body=event.get("body", ""),
             handle=handle, relay_url=relay_url)
         if handle and relay_url:
-            store = _store(get_hermes_home())
-            call_id = (event.get("call") or {}).get("id")
-            if store.computer_listens() and store.pending_ring(call_id):
-                _spawn(lambda: _follow_ring(store, call_id))
+            follow_rings(store)
     except Exception:  # noqa: BLE001
         logger.warning("Conduit could not keep a call for its computers", exc_info=True)
+
+
+# The rings being followed, by calls file and call: one follower each.
+_following: set[tuple[str, str]] = set()
+_following_lock = threading.Lock()
+
+
+def follow_rings(store: CallStore) -> None:
+    """Follows each call still ringing for a listening computer (_follow_ring),
+    one follower a ring. From the delivery, and again from GET /calls/rings:
+    a long-lived dashboard picks up a ring whose delivering process ended, or
+    one a computer started listening for after it went out."""
+    if not store.computer_listens():
+        return
+    for call_id in store.followed_rings():
+        key = (str(store.path), call_id)
+        with _following_lock:
+            if key in _following:
+                continue
+            _following.add(key)
+
+        def work(call_id: str = call_id, key: tuple[str, str] = key) -> None:
+            try:
+                _follow_ring(store, call_id)
+            finally:
+                with _following_lock:
+                    _following.discard(key)
+
+        if not _spawn(work):
+            with _following_lock:
+                _following.discard(key)
 
 
 def _follow_ring(store: CallStore, call_id: str) -> None:
@@ -177,7 +206,7 @@ def _follow_ring(store: CallStore, call_id: str) -> None:
                 if (client.load_state() or {}).get("relay_url", "").rstrip("/") != base:
                     return
                 result = client.request_json(url, method="GET", credential=handle["token"], timeout=4)
-            except Exception as error:  # noqa: BLE001 - older relays have no read route
+            except Exception as error:  # noqa: BLE001 - an answer that won't change (an older relay, refused, limited) stops it
                 if getattr(error, "status", 0) in (401, 403, 404, 405, 429):
                     return
                 continue
