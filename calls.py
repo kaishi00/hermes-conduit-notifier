@@ -1408,19 +1408,38 @@ def _speech_server_prewarm_proxy(url: str, connect: Any) -> dict[str, Any] | boo
 
 
 async def _speech_server_prewarm_off_loop(work: Any, url: str) -> Any:
-    """``work(url)`` (a name lookup, a TCP dial) on a thread of its own, or
-    None when it takes longer than the open timeout. The thread isn't waited
-    for, so a resolver that hangs ends the prewarm instead of holding it."""
-    import concurrent.futures
-    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="conduit-prewarm")
+    """``work(url)`` (a name lookup, a TCP dial) on a daemon thread of its
+    own, or None when it takes longer than the open timeout. Nothing waits for
+    the thread, the process's exit included, so a resolver that hangs ends the
+    prewarm instead of holding it or a shutdown."""
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+
+    def settle(outcome: Any, error: BaseException | None) -> None:
+        if future.done():
+            return
+        if error is not None:
+            future.set_exception(error)
+        else:
+            future.set_result(outcome)
+
+    def run() -> None:
+        try:
+            outcome, error = work(url), None
+        except BaseException as exc:  # noqa: BLE001 — handed to the waiting prewarm
+            outcome, error = None, exc
+        try:
+            loop.call_soon_threadsafe(settle, outcome, error)
+        except RuntimeError:  # the prewarm's loop already ended
+            if hasattr(outcome, "close"):
+                outcome.close()
+
+    threading.Thread(target=run, name="conduit-prewarm-lookup", daemon=True).start()
     try:
-        return await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(executor, work, url),
-                                      timeout=SPEECH_PREWARM_OPEN_TIMEOUT_S)
+        return await asyncio.wait_for(future, timeout=SPEECH_PREWARM_OPEN_TIMEOUT_S)
     except asyncio.TimeoutError:
         logger.info("Conduit call prewarm skipped: looking the speech server up took too long")
         return None
-    finally:
-        executor.shutdown(wait=False)
 
 
 def _prewarm_speech_server(target: tuple[str, dict[str, str]]) -> str:
