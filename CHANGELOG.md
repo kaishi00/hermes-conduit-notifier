@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.295.0 (2026-12-17)
+
+### New and improved
+
+- A call from Hermes now starts warming the profile's speech server before it rings, so a sleeping realtime-model host wakes and starts while the phone rings. It dials the same URL, model and key (inline or from the key file) the live voice does, and nothing the live voice would refuse.
+
 ## 0.294.0 (2026-12-17)
 
 ### New and improved
