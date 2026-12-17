@@ -1389,6 +1389,16 @@ class CallStore:
             return state['ring_handles'].get(call_id)
         return None
 
+    def followed_rings(self) -> list[str]:
+        """The calls still ringing, under RING_ANSWER_WINDOW_S old, whose
+        relay handle names a relay: the ones worth asking the relay about."""
+        state = self._load()
+        now = self.clock()
+        handles = state['ring_handles']
+        return [ring['id'] for ring in state['rings']
+                if ring['state'] == 'ringing' and now - ring['at'] < RING_ANSWER_WINDOW_S
+                and (handles.get(ring['id']) or {}).get('relay_url')]
+
     def remote_stop(self, call_id: str, ring_id: str, outcome: str) -> None:
         if outcome not in ('answered', 'declined'):
             return

@@ -100,6 +100,13 @@ def test_call(profile: Optional[str]) -> Dict[str, Any]:
 def call_rings(after: Optional[float]) -> Dict[str, Any]:
     store = _calls_store().CallStore(core._calls_home())
     store.note_computer()
+    # A ring whose delivering process ended, or that went out before this
+    # computer listened, is still followed with the relay from here.
+    try:
+        client = self_update._plugin_client()
+        importlib.import_module(f"{client.__package__}.calls").follow_rings(store)
+    except Exception:  # noqa: BLE001
+        logger.warning("Conduit could not follow the ringing calls", exc_info=True)
     # With no iPhone paired, nothing else reports a miss: the computer that
     # rang tells Hermes it went unanswered, as the iPhone does.
     return {**store.rings(after), "paired": core._load_pairing_state(core._pairing_state_path()) is not None}
