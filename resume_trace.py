@@ -294,7 +294,9 @@ def report(resume: _Resume, took: float, outcome: str = TOOK) -> str:
                 f"Pool (up to {busy} of {size} busy): {_listed(resume.pool, resume.pool_threads)}.")
 
 
-OPEN_OUTCOMES = {TOOK: "was answered", FAILED: "failed", CANCELLED: "was cancelled"}
+# Hermes answers a refusal (not found, a retired runtime) with an error frame, not a raise.
+REFUSED = "was refused"
+OPEN_OUTCOMES = {TOOK: "was answered", FAILED: "failed", CANCELLED: "was cancelled", REFUSED: "was refused"}
 
 
 def open_report(watch: _Open, took: float, outcome: str = TOOK) -> str:
@@ -425,7 +427,7 @@ def _traced_dispatch(own: Callable[..., Any]) -> Callable[..., Any]:
         outcome = FAILED
         try:
             result = await own(self, request, *args, **kwargs)
-            outcome = TOOK
+            outcome = REFUSED if isinstance(result, dict) and result.get("error") is not None else TOOK
             return result
         except asyncio.CancelledError:
             outcome = CANCELLED

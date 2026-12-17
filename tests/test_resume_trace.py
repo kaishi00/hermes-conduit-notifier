@@ -30,6 +30,8 @@ def trace(monkeypatch):
             params = request.get("params") or {}
             if "wait" in params:
                 await asyncio.sleep(params["wait"])
+            if params.get("refuse"):
+                return {"jsonrpc": "2.0", "id": request.get("id"), "error": {"code": 4001, "message": "not_found"}}
             if request.get("method") == "session.resume":
                 return await self.resume(None, params)
             return {"ok": True}
@@ -446,3 +448,16 @@ def test_an_expired_socket_stops_being_looked_up(trace, monkeypatch):
 
     connection = asyncio.run(an_idle_socket())
     assert connection not in trace._opens
+
+
+def test_a_first_resume_answered_with_a_refusal_says_refused(trace, caplog):
+    caplog.set_level(logging.INFO)
+    assert trace.install()
+
+    async def a_return():
+        connection = _socket(trace)
+        return await connection.dispatch({"method": "session.resume", "params": {"wait": 0.3, "refuse": True}})
+
+    assert asyncio.run(a_return())["error"]["message"] == "not_found"
+    [line] = _open_lines(caplog)
+    assert "first session.resume was refused 0.3" in line
