@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.288.1 (2026-12-17)
+
+### Fixes
+
+- A scheduled run whose job is muted now reads as muted in its Run history even with no chat to open, and a call's fallback push that
+  never reached the relay shows its own failure instead of "may not have notified".
+
 ## 0.288.0 (2026-12-17)
 
 ### New and improved
