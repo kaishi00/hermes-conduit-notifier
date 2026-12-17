@@ -28,8 +28,9 @@ pushes), else on the Pulse screen without a push. Its look is "prep" where
 every Conduit draws it (FEATURE), plain words otherwise. Its Do it puts the
 prep in a new chat's composer, so the user can ask Hermes for the agenda or
 the email; nothing is sent, booked or changed. Each entry is prepped once
-(PREPPED). Learning treats prep as its own kind (PREP): thumbs down quiets
-it, and its level "off" stops it.
+(PREPPED). Learning treats prep as its own kind (PREP): "too often" caps
+its cards' level, as for the report's kinds; the look ahead's switch turns
+it off.
 """
 
 from __future__ import annotations
@@ -430,7 +431,7 @@ def run(pulse_store: Any, home: Path, llm: candidates.Llm, *, zone: tzinfo, now:
         rows = _rows(pulse_store, Path(home), now)
     except Exception as error:  # noqa: BLE001 — try again tomorrow
         logger.warning("conduit_push: Pulse prep couldn't read the chats", exc_info=True)
-        last["error"] = type(error).__name__
+        last["error"] = f"chats: {type(error).__name__}"
         pulse_store.set(LAST, last)
         return
     memories = places.memories(pulse_store, now)
@@ -467,7 +468,7 @@ def run(pulse_store: Any, home: Path, llm: candidates.Llm, *, zone: tzinfo, now:
             done["tokens"] = done.get("tokens", 0) + len(text) // 4
             done["failed"] = done.get("failed", 0) + 1
             last["tokens"] += len(text) // 4
-            last["error"] = type(error).__name__
+            last["error"] = f"model: {type(error).__name__}"
             continue
         done["tokens"] = done.get("tokens", 0) + tokens
         done["checks"] = done.get("checks", 0) + 1

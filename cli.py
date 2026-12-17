@@ -2227,7 +2227,7 @@ def _prep_line(pulse_store: Any, zone: Any) -> str:
     when = datetime.fromtimestamp(last["at"], zone).strftime("%a %d %b %H:%M")
     skipped = last.get("skipped") if isinstance(last.get("skipped"), dict) else {}
     left = ", ".join(f"{count} {why}" for why, count in sorted(skipped.items()))
-    error = f"; a model call failed: {last['error']}" if last.get("error") else ""
+    error = f"; failed: {last['error']}" if last.get("error") else ""
     return (f"Prep for calendar entries: last ran {when} ({last.get('slot') or '?'}): "
             f"{int(last.get('events') or 0)} entries looked at, {int(last.get('prepped') or 0)} prepped"
             + (f", left out: {left}" if left else "") + error)
