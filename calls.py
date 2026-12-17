@@ -42,7 +42,7 @@ from typing import Any, Callable
 
 from hermes_constants import get_hermes_home
 
-from . import chat_on_screen, client, cron_runs, location_profiles, reply_sources, session_titles, stamps, turn_surface
+from . import chat_on_screen, client, cron_runs, location_profiles, reply_sources, session_titles, speech_server_config, stamps, turn_surface
 # Bound at import, so a test that stands in for client still leaves the exit
 # order on the real one.
 from .client import run_before_exit_drain, stop_running_before_exit_drain
@@ -1273,71 +1273,103 @@ def test_call_summary(result: dict[str, Any]) -> str:
 def _speech_server_prewarm_target() -> tuple[str, dict[str, str]] | None:
     """(url, headers) of this profile's speech server, when it can be warmed.
 
-    None when no ``voice.speech_server.url`` is set, or the settings cannot
-    be read. The URL is normalised like the dashboard's speech server: http
-    and https become ws and wss, and a bare host or path gets /v1/realtime.
-    Only the inline key is sent; a key file is the dashboard dialog's, where
-    it is checked before use."""
+    The URL, key and model are the live voice's own (speech_server_config):
+    the checked URL asking for the set model, and ``api_key`` or else what
+    ``api_key_file`` holds. None when no speech server is set, or what is set
+    is something the live voice wouldn't dial either."""
     try:
         from hermes_cli.config import load_config
         config = load_config()
-        voice = config.get("voice") if isinstance(config, dict) else None
-        server = voice.get("speech_server") if isinstance(voice, dict) else None
-        if not isinstance(server, dict):
-            return None
-        raw = server.get("url")
-        if not isinstance(raw, str) or not raw.strip():
-            return None
-        url = raw.strip()
-        if "://" not in url:
-            url = "ws://" + url
-        parts = urllib.parse.urlsplit(url)
-        scheme = {"http": "ws", "https": "wss"}.get(parts.scheme.lower(), parts.scheme.lower())
-        if scheme not in ("ws", "wss") or not parts.hostname or parts.username or parts.password:
-            return None
-        path = parts.path if parts.path not in ("", "/") else "/v1/realtime"
-        target = urllib.parse.urlunsplit((scheme, parts.netloc, path, parts.query, ""))
-        key = str(server.get("api_key") or "").strip()
-        headers = {"Authorization": f"Bearer {key}"} if key else {}
-        return target, headers
     except Exception:  # noqa: BLE001 — a call rings without a prewarm
         return None
+    voice = config.get("voice") if isinstance(config, dict) else None
+    server = voice.get("speech_server") if isinstance(voice, dict) else None
+    if not isinstance(server, dict) or not str(server.get("url") or "").strip():
+        return None
+    try:
+        url, key = speech_server_config.target(server)
+    except speech_server_config.KeyFileError as error:
+        logger.info("Conduit call prewarm skipped: the speech server key file can't be used: %s", error.reason)
+        return None
+    except ValueError as error:
+        logger.info("Conduit call prewarm skipped: %s", error)
+        return None
+    return url, ({"Authorization": f"Bearer {key}"} if key else {})
+
+
+def _speech_server_prewarm_socket(url: str) -> socket.socket | None:
+    """A TCP connection to the speech server's checked addresses, or None.
+
+    The name is looked up here and every address it gives is checked, as the
+    live voice's dial does: one that is a cloud metadata address refuses the
+    prewarm, and the dial goes to the checked addresses so a second lookup
+    can't answer differently. A name this host can't resolve isn't warmed."""
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname or ""
+    port = parts.port or (443 if parts.scheme == "wss" else 80)
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        logger.info("Conduit call prewarm skipped: the speech server's name didn't resolve")
+        return None
+    addresses = list(dict.fromkeys(str(info[4][0]) for info in infos if info[4]))
+    if not addresses or any(speech_server_config.host_is_metadata(address) for address in addresses):
+        logger.info("Conduit call prewarm skipped: the speech server resolves to a cloud metadata address")
+        return None
+    error: OSError | None = None
+    for address in addresses:
+        try:
+            return socket.create_connection((address, port), timeout=SPEECH_PREWARM_OPEN_TIMEOUT_S)
+        except OSError as exc:
+            error = exc
+    logger.info("Conduit call prewarm: the speech server didn't answer: %s", type(error).__name__)
+    return None
 
 
 def _prewarm_speech_server(target: tuple[str, dict[str, str]]) -> str:
     """Dials the speech server once so a sleeping host wakes and its realtime
     model starts while the call rings. Closes as soon as the server answers
-    (or the timeout passes); never raises into the call. Returns "warm" once
-    it answered, "not_ready" when it didn't, "no_client" when the websockets
-    package is missing."""
+    (or the timeout passes); never raises into the call. Returns, and logs,
+    "warm" once it answered, "not_ready" when it didn't, "no_client" when the
+    websockets package is missing."""
     url, headers = target
 
     async def dial() -> str:
         try:
             from websockets.asyncio.client import connect
-            options = {"additional_headers": headers}
+            options: dict[str, Any] = {"additional_headers": headers}
         except ImportError:  # websockets < 13
             try:
                 from websockets import connect  # type: ignore[no-redef]
                 options = {"extra_headers": headers}
             except ImportError:
                 return "no_client"
+        sock = await asyncio.get_running_loop().run_in_executor(None, _speech_server_prewarm_socket, url)
+        if sock is None:
+            return "not_ready"
+        sock.settimeout(None)
         try:
-            async with connect(url, open_timeout=SPEECH_PREWARM_OPEN_TIMEOUT_S, **options) as socket:
+            async with connect(url, sock=sock, open_timeout=SPEECH_PREWARM_OPEN_TIMEOUT_S, **options) as socket_:
                 try:
-                    await asyncio.wait_for(socket.recv(), timeout=SPEECH_PREWARM_FIRST_EVENT_S)
+                    await asyncio.wait_for(socket_.recv(), timeout=SPEECH_PREWARM_FIRST_EVENT_S)
                 except asyncio.TimeoutError:
                     pass
             return "warm"
         except Exception as error:  # noqa: BLE001 — the ring still goes
+            sock.close()
             logger.info("Conduit call prewarm: the speech server didn't answer: %s", type(error).__name__)
             return "not_ready"
 
     try:
-        return asyncio.run(dial())
+        outcome = asyncio.run(dial())
     except Exception as error:  # noqa: BLE001 — a prewarm must never stop a call
         logger.info("Conduit call prewarm failed: %s", type(error).__name__)
         return "not_ready"
+    if outcome == "warm":
+        logger.info("Conduit call prewarm: the speech server answered")
+    elif outcome == "no_client":
+        logger.info("Conduit call prewarm skipped: the websockets package isn't installed")
+    return outcome
 
 
 def _start_speech_server_prewarm() -> None:

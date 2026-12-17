@@ -2814,6 +2814,53 @@ def test_speech_server_prewarm_target_reads_url_key_and_normalises(monkeypatch):
     assert calls._speech_server_prewarm_target() is None
 
 
+def test_the_prewarm_asks_for_the_model_the_call_will(monkeypatch):
+    _speech_config(monkeypatch, {"url": "wss://speech.example/v1/realtime", "model": "gpt-realtime"})
+    assert calls._speech_server_prewarm_target() == ("wss://speech.example/v1/realtime?model=gpt-realtime", {})
+    _speech_config(monkeypatch, {"url": "wss://speech.example/v1/realtime?model=own", "model": "gpt-realtime"})
+    assert calls._speech_server_prewarm_target()[0] == "wss://speech.example/v1/realtime?model=own"
+
+
+def test_the_prewarm_sends_the_key_files_key(tmp_path, monkeypatch):
+    key_file = tmp_path / "speech_key"
+    key_file.write_text("from-file\n")
+    _speech_config(monkeypatch, {"url": "wss://speech.example", "api_key_file": str(key_file)})
+    assert calls._speech_server_prewarm_target() == (
+        "wss://speech.example/v1/realtime", {"Authorization": "Bearer from-file"})
+    # A key file the live voice can't use isn't "no key": nothing is dialed.
+    _speech_config(monkeypatch, {"url": "wss://speech.example", "api_key_file": str(tmp_path / "missing")})
+    assert calls._speech_server_prewarm_target() is None
+    secrets = tmp_path / ".env"
+    secrets.write_text("SECRET=1\n")
+    _speech_config(monkeypatch, {"url": "wss://speech.example", "api_key_file": str(secrets)})
+    assert calls._speech_server_prewarm_target() is None
+
+
+@pytest.mark.parametrize("url", ["ws://speech.example.com", "ws://169.254.169.254/v1/realtime",
+                                 "wss://metadata.google.internal", "wss://user:pw@speech.example"])
+def test_the_prewarm_dials_nothing_the_live_voice_refuses(monkeypatch, url):
+    _speech_config(monkeypatch, {"url": url, "api_key": "k"})
+    assert calls._speech_server_prewarm_target() is None
+
+
+def test_the_prewarm_refuses_a_name_that_resolves_to_metadata(monkeypatch):
+    monkeypatch.setattr(calls.socket, "getaddrinfo",
+                        lambda *a, **k: [(None, None, None, "", ("169.254.169.254", 443))])
+    dialed = []
+    monkeypatch.setattr(calls.socket, "create_connection", lambda *a, **k: dialed.append(a))
+    assert calls._speech_server_prewarm_socket("wss://speech.example/v1/realtime") is None
+    assert dialed == []
+
+
+def test_the_prewarm_dials_the_checked_address(monkeypatch):
+    monkeypatch.setattr(calls.socket, "getaddrinfo",
+                        lambda *a, **k: [(None, None, None, "", ("192.0.2.7", 8765))])
+    dialed = []
+    monkeypatch.setattr(calls.socket, "create_connection", lambda address, **k: dialed.append(address) or "sock")
+    assert calls._speech_server_prewarm_socket("ws://speech.local:8765/v1/realtime") == "sock"
+    assert dialed == [("192.0.2.7", 8765)]
+
+
 def test_a_call_starts_warming_the_speech_server_before_ringing(home, fake, monkeypatch):
     target = ("wss://speech.example/v1/realtime", {"Authorization": "Bearer k"})
     dialed = []
@@ -2850,7 +2897,7 @@ def _fake_websockets(monkeypatch, connect):
     monkeypatch.setitem(sys.modules, "websockets.asyncio.client", client_mod)
 
 
-def test_prewarm_speech_server_dials_with_the_key_and_closes_on_answer(monkeypatch):
+def test_prewarm_speech_server_dials_with_the_key_and_closes_on_answer(monkeypatch, caplog):
     seen = []
 
     class FakeSocket:
@@ -2868,9 +2915,23 @@ def test_prewarm_speech_server_dials_with_the_key_and_closes_on_answer(monkeypat
         return FakeSocket()
 
     _fake_websockets(monkeypatch, connect)
+
+    class FakeTCP:
+        def settimeout(self, value):
+            seen.append(("timeout", value))
+
+        def close(self):
+            seen.append("tcp closed")
+
+    tcp = FakeTCP()
+    monkeypatch.setattr(calls, "_speech_server_prewarm_socket", lambda url: tcp)
     target = ("wss://speech.example/v1/realtime", {"Authorization": "Bearer k"})
-    assert calls._prewarm_speech_server(target) == "warm"
+    with caplog.at_level("INFO"):
+        assert calls._prewarm_speech_server(target) == "warm"
+    assert "the speech server answered" in caplog.text
+    seen = [entry for entry in seen if entry[0] != "timeout"]
     assert seen[0][0] == "dial" and seen[0][1] == target[0]
+    assert seen[0][2]["sock"] is tcp
     assert seen[0][2]["additional_headers"] == target[1]
     assert seen[0][2]["open_timeout"] == calls.SPEECH_PREWARM_OPEN_TIMEOUT_S
     assert seen[-1] == "closed"
@@ -2881,6 +2942,17 @@ def test_prewarm_speech_server_failure_is_swallowed(monkeypatch, caplog):
         raise OSError("refused")
 
     _fake_websockets(monkeypatch, connect)
+    closed = []
+
+    class FakeTCP:
+        def settimeout(self, value):
+            pass
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(calls, "_speech_server_prewarm_socket", lambda url: FakeTCP())
     with caplog.at_level("INFO"):
         assert calls._prewarm_speech_server(("wss://speech.example/v1/realtime", {})) == "not_ready"
+    assert closed == [True]
     assert "speech server didn't answer" in caplog.text
