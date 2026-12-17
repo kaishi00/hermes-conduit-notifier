@@ -1,5 +1,6 @@
 """A slow session.resume says in the log where its time went (resume_trace)."""
 import asyncio
+import re
 import importlib.util
 import logging
 import sys
@@ -273,6 +274,11 @@ def _socket(trace):
     return trace.connection(None, WSTransport(), {})
 
 
+def _took(line, outcome):
+    """The seconds a new socket's line says its first resume took, for *outcome*."""
+    return float(re.search(rf"first session\.resume {outcome} (\d+\.\d+) s after it opened", line).group(1))
+
+
 def _open_lines(caplog):
     return [record.getMessage() for record in caplog.records if "new socket" in record.getMessage()]
 
@@ -295,9 +301,10 @@ def test_a_late_first_resume_on_a_new_socket_names_its_requests_and_the_pool(tra
 
     assert asyncio.run(a_return()) == {"resumed": True}
     [line] = _open_lines(caplog)
-    assert "first session.resume was answered 0.4" in line
-    assert "First request at 0.4" in line
-    assert "Requests: session.events.since 0.00 s at 0.4" in line and "; session.resume 0.00 s at 0.4" in line
+    # The socket's setup slept 0.4 s; a loaded machine only adds to it.
+    assert _took(line, "was answered") >= 0.4
+    assert float(re.search(r"First request at (\d+\.\d+) s", line).group(1)) >= 0.4
+    assert re.search(r"Requests: session\.events\.since [\d.]+ s at [\d.]+ s; session\.resume [\d.]+ s at ", line)
     assert "slow_probe < test_resume_trace.py" in line and "a_request_handler" in line
     # The resume itself was quick, so it writes no line of its own.
     assert not [entry for entry in _lines(caplog) if "new socket" not in entry]
@@ -383,7 +390,7 @@ def test_two_first_resumes_that_began_together_report_once(trace, caplog, monkey
 
     asyncio.run(two_chats())
     [line] = _open_lines(caplog)
-    assert "was answered 0.3" in line
+    assert _took(line, "was answered") >= 0.3
 
 
 def test_a_failed_first_resume_says_failed(trace, caplog):
@@ -400,7 +407,7 @@ def test_a_failed_first_resume_says_failed(trace, caplog):
     with pytest.raises(LookupError):
         asyncio.run(a_return())
     [line] = _open_lines(caplog)
-    assert "first session.resume failed 0.3" in line
+    assert _took(line, "failed") >= 0.3
 
 
 
@@ -432,7 +439,8 @@ def test_a_chatty_socket_lists_its_resume_and_counts_every_request(trace, caplog
 
     asyncio.run(a_chatty_return())
     [line] = _open_lines(caplog)
-    assert "Requests: session.events.since 0.00 s at 0.00 s; session.resume 0.3" in line
+    assert re.search(r"Requests: session\.events\.since [\d.]+ s at [\d.]+ s; session\.resume ([\d.]+) s", line)
+    assert float(re.search(r"; session\.resume ([\d.]+) s", line).group(1)) >= 0.3
     assert "; 9 more." in line
 
 
@@ -460,4 +468,18 @@ def test_a_first_resume_answered_with_a_refusal_says_refused(trace, caplog):
 
     assert asyncio.run(a_return())["error"]["message"] == "not_found"
     [line] = _open_lines(caplog)
-    assert "first session.resume was refused 0.3" in line
+    assert _took(line, "was refused") >= 0.3
+
+
+def test_a_connection_that_cannot_be_weakly_held_is_still_made(trace):
+    class Slotted:
+        __slots__ = ("authority",)
+
+        def __init__(self, authority=None, transport=None, identity=None):
+            self.authority = authority
+
+    made = trace._traced_open(Slotted.__init__)
+    connection = Slotted.__new__(Slotted)
+    made(connection, "home", WSTransport(), {})
+    assert connection.authority == "home"
+    assert len(trace._opens) == 0

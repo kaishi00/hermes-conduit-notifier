@@ -378,8 +378,11 @@ def _traced_open(own: Callable[..., Any]) -> Callable[..., Any]:
                 _opens[self] = watch
             _begin(watch)
         except Exception:  # noqa: BLE001 - the socket is served whether or not it is watched
-            with _lock:
-                _opens.pop(self, None)
+            try:
+                with _lock:
+                    _opens.pop(self, None)
+            except TypeError:  # a connection that can't be weakly held was never listed
+                pass
             logger.debug("conduit_push: a new socket went unwatched", exc_info=True)
 
     functools.update_wrapper(__init__, own)

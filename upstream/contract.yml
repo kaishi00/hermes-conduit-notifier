@@ -620,8 +620,9 @@ notes:
     since a quick resume can still reach the phone late behind the socket's setup or its serial
     lane (2026-12-17). It changes nothing the resume or any request returns.
     upstream/test_resume_trace.py checks resume is there, a coroutine function taking (self, ref,
-    params), that dispatch is a coroutine function taking (self, request), and that every trace
-    goes on and comes off.
+    params), that dispatch is a coroutine function taking (self, request), that __init__ takes
+    (self, authority, transport) and tui_gateway.ws still names its transport WSTransport (only a
+    socket's connection is watched), and that every trace goes on and comes off.
   hidden turns ending silent: >-
     A bot's work update and the predictive nudge are hidden turns that tell the model to answer
     exactly [SILENT] when the user has nothing to hear (feature map "Bot workstreams"). The gateway
