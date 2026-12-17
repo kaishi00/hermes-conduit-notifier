@@ -52,6 +52,7 @@ NOT_SOURCES = frozenset({"local", "tui", "cli", "api_server", "relay", "bot-chat
 MAX_NAME = 80
 MAX_FILTER_ITEMS = 20
 MAX_FILTER_CHARS = 200
+MAX_FALLBACK_CHARS = 6000  # a full-content note (4000 characters of words) and its frame
 _SOURCE = re.compile(r"^[a-z][a-z0-9_-]{0,39}\Z")
 _RULE_ID = re.compile(r"^er_[0-9a-f]{12}\Z")
 _FILTERS = ("senders", "chats", "words")
@@ -126,13 +127,15 @@ class EventRoutesStore:
             entries = [entry for entry in entries if entry.get("rule_id") == rule_id]
         return [{k: v for k, v in entry.items() if k not in ("receipt", "fallback")} for entry in reversed(entries)]
 
-    def admit(self, rule_id: str, key: str) -> str:
+    def admit(self, rule_id: str, key: str, *, past_limit: bool = False) -> str:
         """Whether a matched event goes on: ``new``, ``duplicate`` (its key
         was seen) or ``held`` (the rule handed over RATE_LIMIT events in the
         last RATE_WINDOW_S; ``held_first`` for the first one held in a
         window, which says so in the Bot Chat once). A held event's key is
         kept apart from a handed-over one's, so a retry of it stays held
-        (and ``peek`` says held, not duplicate)."""
+        (and ``peek`` says held, not duplicate). ``past_limit``: the source
+        turn was already skipped, so the event goes on even past the limit,
+        and no hold is stamped for it."""
         now = self.clock()
         with self._locked() as state:
             seen = _fresh(state["seen"], now)
@@ -143,7 +146,7 @@ class EventRoutesStore:
             if key in held_keys:
                 return "held"
             recent = [at for at in state["rate"].get(rule_id, []) if now - at < RATE_WINDOW_S]
-            if len(recent) >= RATE_LIMIT:
+            if len(recent) >= RATE_LIMIT and not past_limit:
                 _take(held_keys, key, now)
                 held = state["held"].get(rule_id)
                 first = not isinstance(held, (int, float)) or now - held >= RATE_WINDOW_S
@@ -179,7 +182,13 @@ class EventRoutesStore:
                 clean[name] = value[:MAX_FILTER_CHARS]
         fallback = entry.get("fallback")
         if isinstance(fallback, dict) and isinstance(fallback.get("text"), str):
-            clean["fallback"] = fallback  # a queued wake's notice, should its turn not run
+            # A queued wake's notice, should its turn not run: the note (its
+            # words already cut to the rule's length) and its push's lines.
+            clean["fallback"] = {
+                "text": fallback["text"][:MAX_FALLBACK_CHARS],
+                "marks": fallback.get("marks") if isinstance(fallback.get("marks"), dict) else {},
+                **{name: fallback[name][:MAX_FILTER_CHARS] for name in ("title", "body", "place")
+                   if isinstance(fallback.get(name), str)}}
         with self._locked() as state:
             state["log"].append(clean)
             del state["log"][:-LOG_MAX]
@@ -189,21 +198,32 @@ class EventRoutesStore:
         return [entry["receipt"] for entry in self._load()["log"]
                 if entry.get("outcome") == "queued" and isinstance(entry.get("receipt"), str)]
 
-    def settle(self, receipt: str, outcome: str, detail: str) -> list[dict[str, Any]]:
-        """A queued wake's entry takes what its turn came to. Returns the
-        entries it settled (with their notice fallback), so only the caller
-        that settled one shows its notice."""
+    def settle(self, receipt: str, outcome: str, detail: str) -> None:
+        """A queued wake's entry takes what its turn came to. A turn that
+        didn't run keeps its notice fallback (and receipt) until ``shown``."""
         if outcome not in OUTCOMES:
             raise ValueError("unknown outcome")
-        settled = []
         with self._locked() as state:
             for entry in state["log"]:
                 if entry.get("receipt") == receipt and entry.get("outcome") == "queued":
                     entry["outcome"] = outcome
                     entry["detail"] = detail[:MAX_FILTER_CHARS]
+                    if outcome == "delivered" or not isinstance(entry.get("fallback"), dict):
+                        entry.pop("receipt", None)
+                        entry.pop("fallback", None)
+
+    def unshown(self) -> list[tuple[str, dict[str, Any]]]:
+        """Settled wakes whose turn didn't run and whose notice isn't written yet."""
+        return [(entry["receipt"], entry["fallback"]) for entry in self._load()["log"]
+                if entry.get("outcome") != "queued" and isinstance(entry.get("receipt"), str)
+                and isinstance(entry.get("fallback"), dict)]
+
+    def shown(self, receipt: str) -> None:
+        with self._locked() as state:
+            for entry in state["log"]:
+                if entry.get("receipt") == receipt and entry.get("outcome") != "queued":
                     entry.pop("receipt", None)
-                    settled.append({**entry, "fallback": entry.pop("fallback", None)})
-        return settled
+                    entry.pop("fallback", None)
 
     # --- File --------------------------------------------------------------------------
 
