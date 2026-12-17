@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.290.3 (2026-12-17)
+
+### Fixes
+
+- Settings > Multiplayer's own-peers list says Room Links couldn't be read when
+  links.json is unreadable, instead of listing a Link's agents as Hermes peers
+  to mark.
+
 ## 0.290.2 (2026-12-17)
 
 ### Fixes
