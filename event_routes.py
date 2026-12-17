@@ -50,6 +50,7 @@ HELD_NOTE = ('[Connector event "{label}" from {source}: outside content, shown i
 EXCERPT_CHARS = 500
 FULL_CHARS = 4000
 HEADLINE_CHARS = 120
+MAX_DETAIL_CHARS = 200  # the log keeps a detail this long (event_routes_store.MAX_FILTER_CHARS)
 NOTE_ATTEMPTS = 4
 NOTE_RETRY_S = 15.0
 
@@ -325,9 +326,10 @@ def deliver(home: Path, rule: dict[str, Any], event: Event, key: str, admitted: 
 def _fallback(rule: dict[str, Any], event: Event) -> dict[str, Any]:
     """What a queued wake shows instead, should its turn not run."""
     sender = event.sender_name or event.sender_id or event.chat_id
+    title = f"{source_name(event.platform)}: {_line(sender)}" if sender else source_name(event.platform)
     return {"text": note_text(rule, event, wake=False), "marks": marks(rule, event, "notice"),
-            "title": f"{source_name(event.platform)}: {sender}" if sender else source_name(event.platform),
-            "body": event.headline or label(rule), "place": label(rule)}
+            "title": title[:MAX_DETAIL_CHARS], "body": (event.headline or label(rule))[:MAX_DETAIL_CHARS],
+            "place": label(rule)[:MAX_DETAIL_CHARS]}
 
 
 def _deliver(home: Path, rule: dict[str, Any], event: Event, key: str, admitted: str,
@@ -410,7 +412,8 @@ def refresh(home: Path, store: Optional[EventRoutesStore] = None) -> None:
         if outcome == "queued":
             continue
         if outcome in ("blocked", "failed"):
-            detail = f"{detail}; shown instead"
+            suffix = "; shown instead"
+            detail = f"{detail[:MAX_DETAIL_CHARS - len(suffix)]}{suffix}"
         store.settle(key, outcome, detail)
     # A notice the Bot Chat couldn't take yet (busy) is tried again on the next read.
     for key, fallback in store.unshown():

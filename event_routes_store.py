@@ -52,6 +52,7 @@ NOT_SOURCES = frozenset({"local", "tui", "cli", "api_server", "relay", "bot-chat
 MAX_NAME = 80
 MAX_FILTER_ITEMS = 20
 MAX_FILTER_CHARS = 200
+MAX_FALLBACK_CHARS = 6000  # a full-content note (4000 characters of words) and its frame
 _SOURCE = re.compile(r"^[a-z][a-z0-9_-]{0,39}\Z")
 _RULE_ID = re.compile(r"^er_[0-9a-f]{12}\Z")
 _FILTERS = ("senders", "chats", "words")
@@ -181,7 +182,13 @@ class EventRoutesStore:
                 clean[name] = value[:MAX_FILTER_CHARS]
         fallback = entry.get("fallback")
         if isinstance(fallback, dict) and isinstance(fallback.get("text"), str):
-            clean["fallback"] = fallback  # a queued wake's notice, should its turn not run
+            # A queued wake's notice, should its turn not run: the note (its
+            # words already cut to the rule's length) and its push's lines.
+            clean["fallback"] = {
+                "text": fallback["text"][:MAX_FALLBACK_CHARS],
+                "marks": fallback.get("marks") if isinstance(fallback.get("marks"), dict) else {},
+                **{name: fallback[name][:MAX_FILTER_CHARS] for name in ("title", "body", "place")
+                   if isinstance(fallback.get(name), str)}}
         with self._locked() as state:
             state["log"].append(clean)
             del state["log"][:-LOG_MAX]
