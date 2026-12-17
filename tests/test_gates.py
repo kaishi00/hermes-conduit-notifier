@@ -12,6 +12,7 @@ settings), calls that can't ring, and a bot whose workstreams are off.
 """
 
 import importlib.util
+import json
 import os
 import pathlib
 import sys
@@ -88,7 +89,7 @@ def test_the_phone_tools_are_listed_before_a_device_shares_anything():
 ])
 def test_a_tool_is_listed_before_its_data_is_turned_on(module, kwargs, names):
     tools = _registered(module, **kwargs)
-    assert names == [name for name in tools if name in names]
+    assert list(tools) == names
     assert [name for name, entry in tools.items() if "check_fn" in entry] == []
 
 
@@ -110,11 +111,18 @@ def test_the_turn_note_still_learns_what_the_phone_shares():
     (lambda: health.handle({"action": "overview"}), "conduit://settings/health"),
     (lambda: location.handle({"action": "now"}), "conduit://settings/location"),
     (lambda: inbox.handle({"action": "overview"}), "Shortcuts"),
-    (lambda: feeds.handle({"action": "list"}), "feed"),
+    (lambda: feeds.handle({"action": "feeds"}), "Conduit's Inbox"),
 ])
 def test_an_unshared_tool_says_where_to_turn_it_on(answer, hint):
     """Listed without its data, a tool answers with the way to share it, not
     with a dead end."""
     said = answer()
-    assert '"ok": false' in said or '"ok":false' in said
+    assert '"ok": false' in said
     assert hint in said
+
+
+def test_place_rules_before_location_is_shared_say_where_to_turn_it_on(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    said = json.loads(location.handle({"action": "rules"}))
+    assert said["ok"] is True and said["rules"] == []
+    assert "conduit://settings/location" in said["note"]

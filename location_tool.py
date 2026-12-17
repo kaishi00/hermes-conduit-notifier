@@ -187,10 +187,14 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
         # Nothing stored (never shared, or wiped, even while the file waits
         # on its rules' jobs): nothing read, and a log row would bring the
         # wiped file back.
-        if store.exists() and store.status()["stored"]:
+        stored = store.exists() and store.status()["stored"]
+        if stored:
             _log(store, action, session)
-        return {"ok": True, "rules": [_rule_view(rule) for rule in store.rules()],
-                "note": f"Up to {MAX_RULES} rules. They run only while the user shares location in the background."}
+        note = f"Up to {MAX_RULES} rules. They run only while the user shares location in the background."
+        if not stored and owner is None:
+            note += (" The user hasn't shared their location with this Hermes profile yet; they can turn it on in "
+                     f"Conduit's {SETTINGS_LINK} (leave the link out of anything spoken).")
+        return {"ok": True, "rules": [_rule_view(rule) for rule in store.rules()], "note": note}
     if action == "remove_rule":
         return _remove_rule(store, args.get("id"), session)
     if action not in ("now", "locate", "places", "history", "distance_to", "set_rule"):

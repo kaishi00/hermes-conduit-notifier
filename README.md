@@ -4977,7 +4977,8 @@ and sends what the person does as the phone does.
 "Hermes host"`), names a film the host keeps, starts a film (`join` with
 `start: true` and no `production` or `computer`), or comes from a bot that
 last worked here. With the host and one computer open, any other call goes to
-the computer. The tool is listed wherever the engine can run.
+the computer. The tool is always listed; with no computer and no engine here,
+its answer says so.
 
 | Method | Path | Body | Answer |
 | --- | --- | --- | --- |

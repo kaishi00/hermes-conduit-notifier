@@ -338,13 +338,6 @@ def test_with_the_engine_and_one_computer_open_a_call_for_neither_goes_to_the_co
     assert "which_computer" in tool._pick_computer(store, "nahida", None)
 
 
-def test_the_tool_is_listed_where_the_engine_can_run(store, home, monkeypatch):
-    monkeypatch.setattr(tool, "_store", lambda: store)
-    assert tool.available() is False
-    store.note_engine(True)
-    assert tool.available() is True
-
-
 def test_a_large_file_goes_to_the_route_a_chunk_at_a_time(monkeypatch):
     read: list = []
 
