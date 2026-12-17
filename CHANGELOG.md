@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.296.0 (2026-12-17)
+
+### New and improved
+
+- A Bot Chat no longer notifies your phone when it answers another of your bots: its ask, its note, or a
+  report from work done for that bot's ask. The bot that asked tells you once. A notification the bot writes
+  with conduit_notify still goes.
+
 ## 0.295.4 (2026-12-17)
 
 ### Fixes
