@@ -587,3 +587,16 @@ def test_a_taken_over_event_past_the_limit_stamps_no_hold(tmp_path):
         store.admit(rule["id"], f"k{n}")
     assert store.admit(rule["id"], "taken", past_limit=True) == "new"
     assert store.admit(rule["id"], "next") == "held_first"
+
+
+def test_a_log_read_stops_at_the_first_notice_the_bot_chat_cant_take(tmp_path, bot_chat, monkeypatch):
+    _door(monkeypatch, "queued")
+    store = store_module.EventRoutesStore(tmp_path)
+    rule = store.add({"source": "email", "delivery": "wake"})
+    for n in range(3):
+        event = _event(message_id=f"m{n}")
+        routes.deliver(tmp_path, rule, event, event.key(tmp_path))
+    sys.modules["bots.live_delivery"].read_delivery_result = lambda home, key: {"status": "failed"}
+    bot_chat.state["error"] = "the Bot Chat is busy or its history can't be written now"
+    routes.refresh(tmp_path, store)
+    assert len(bot_chat.notes) == 1 and len(store.unshown()) == 3

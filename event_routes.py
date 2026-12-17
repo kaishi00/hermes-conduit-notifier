@@ -419,10 +419,13 @@ def refresh(home: Path, store: Optional[EventRoutesStore] = None) -> None:
             continue
         # A turn that didn't run says "shown instead" once its notice is written (``shown``).
         store.settle(key, outcome, detail)
-    # A notice the Bot Chat couldn't take yet (busy) is tried again on the next read.
+    # A notice the Bot Chat couldn't take yet (busy) is tried again on the
+    # next read. Each try may wait for a running turn, so a read stops at the
+    # first one the Bot Chat still can't take.
     for key, fallback in store.unshown():
-        if _show_fallback(home, key, fallback):
-            store.shown(key, shown_instead)
+        if not _show_fallback(home, key, fallback):
+            break
+        store.shown(key, shown_instead)
 
 
 def _show_fallback(home: Path, key: str, fallback: dict[str, Any]) -> bool:
