@@ -30,6 +30,8 @@ def trace(monkeypatch):
             params = request.get("params") or {}
             if "wait" in params:
                 await asyncio.sleep(params["wait"])
+            if params.get("refuse"):
+                return {"jsonrpc": "2.0", "id": request.get("id"), "error": {"code": 4001, "message": "not_found"}}
             if request.get("method") == "session.resume":
                 return await self.resume(None, params)
             return {"ok": True}
@@ -263,6 +265,14 @@ def test_threads_at_one_place_count_once_per_sample(trace):
     assert places[1].startswith(whole) and "hold_one" in places[1] and "×" not in places[1]
 
 
+class WSTransport:
+    """Stands in for tui_gateway/ws.py's socket transport, by its name."""
+
+
+def _socket(trace):
+    return trace.connection(None, WSTransport(), {})
+
+
 def _open_lines(caplog):
     return [record.getMessage() for record in caplog.records if "new socket" in record.getMessage()]
 
@@ -277,7 +287,7 @@ def test_a_late_first_resume_on_a_new_socket_names_its_requests_and_the_pool(tra
     assert trace.install()
 
     async def a_return():
-        connection = trace.connection()
+        connection = _socket(trace)
         # The socket's own setup holds the pool before its first request is read.
         await asyncio.to_thread(a_request_handler)
         await connection.dispatch({"method": "session.events.since", "params": {}})
@@ -298,7 +308,7 @@ def test_a_new_socket_that_resumes_at_once_writes_nothing(trace, caplog):
     assert trace.install()
 
     async def a_return():
-        connection = trace.connection()
+        connection = _socket(trace)
         return await connection.dispatch({"method": "session.resume", "params": {"steps": quick}})
 
     asyncio.run(a_return())
@@ -311,7 +321,7 @@ def test_only_a_sockets_first_resume_is_timed_from_its_opening(trace, caplog):
     assert trace.install()
 
     async def two_resumes():
-        connection = trace.connection()
+        connection = _socket(trace)
         await connection.dispatch({"method": "session.resume", "params": {"steps": quick}})
         await asyncio.sleep(0.3)
         await connection.dispatch({"method": "session.resume", "params": {"steps": quick}})
@@ -326,7 +336,7 @@ def test_a_socket_that_never_resumes_stops_being_watched(trace, caplog, monkeypa
     assert trace.install()
 
     async def an_idle_socket():
-        connection = trace.connection()
+        connection = _socket(trace)
         await asyncio.sleep(0.3)
         # Past the watch, a resume is no return: nothing timed from the opening.
         await connection.dispatch({"method": "session.resume", "params": {"steps": quick}})
@@ -358,3 +368,96 @@ def test_a_connection_without_its_own_dispatch_keeps_the_resume_trace_alone(trac
     assert trace.install()
     assert trace.connection.__dict__["__init__"] is own_init
     assert getattr(trace.connection.__dict__["resume"], "__wrapped__", None) is trace.own
+
+
+def test_two_first_resumes_that_began_together_report_once(trace, caplog, monkeypatch):
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(trace, "OPEN_WATCH_S", 2.0)
+    assert trace.install()
+
+    async def two_chats():
+        connection = _socket(trace)
+        await asyncio.gather(
+            connection.dispatch({"method": "session.resume", "params": {"wait": 0.3, "steps": quick}}),
+            connection.dispatch({"method": "session.resume", "params": {"wait": 0.4, "steps": quick}}))
+
+    asyncio.run(two_chats())
+    [line] = _open_lines(caplog)
+    assert "was answered 0.3" in line
+
+
+def test_a_failed_first_resume_says_failed(trace, caplog):
+    caplog.set_level(logging.INFO)
+    assert trace.install()
+
+    async def refused(ref):
+        raise LookupError("no such chat")
+
+    async def a_return():
+        connection = _socket(trace)
+        await connection.dispatch({"method": "session.resume", "params": {"wait": 0.3, "steps": refused}})
+
+    with pytest.raises(LookupError):
+        asyncio.run(a_return())
+    [line] = _open_lines(caplog)
+    assert "first session.resume failed 0.3" in line
+
+
+
+def test_the_plugins_own_in_process_link_is_no_new_socket(trace, caplog):
+    caplog.set_level(logging.INFO)
+    assert trace.install()
+
+    class _AuthorityLink:
+        pass
+
+    async def a_fence_read():
+        connection = trace.connection(None, _AuthorityLink(), {})
+        await connection.dispatch({"method": "session.resume", "params": {"wait": 0.3, "steps": quick}})
+
+    asyncio.run(a_fence_read())
+    assert _open_lines(caplog) == [] and len(trace._opens) == 0
+
+
+def test_a_chatty_socket_lists_its_resume_and_counts_every_request(trace, caplog, monkeypatch):
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(trace, "MAX_REQUESTS", 2)
+    assert trace.install()
+
+    async def a_chatty_return():
+        connection = _socket(trace)
+        for _ in range(10):
+            await connection.dispatch({"method": "session.events.since", "params": {}})
+        await connection.dispatch({"method": "session.resume", "params": {"wait": 0.3, "steps": quick}})
+
+    asyncio.run(a_chatty_return())
+    [line] = _open_lines(caplog)
+    assert "Requests: session.events.since 0.00 s at 0.00 s; session.resume 0.3" in line
+    assert "; 9 more." in line
+
+
+def test_an_expired_socket_stops_being_looked_up(trace, monkeypatch):
+    monkeypatch.setattr(trace, "OPEN_WATCH_S", 0.05)
+    assert trace.install()
+
+    async def an_idle_socket():
+        connection = _socket(trace)
+        await asyncio.sleep(0.1)
+        await connection.dispatch({"method": "session.events.since", "params": {}})
+        return connection
+
+    connection = asyncio.run(an_idle_socket())
+    assert connection not in trace._opens
+
+
+def test_a_first_resume_answered_with_a_refusal_says_refused(trace, caplog):
+    caplog.set_level(logging.INFO)
+    assert trace.install()
+
+    async def a_return():
+        connection = _socket(trace)
+        return await connection.dispatch({"method": "session.resume", "params": {"wait": 0.3, "refuse": True}})
+
+    assert asyncio.run(a_return())["error"]["message"] == "not_found"
+    [line] = _open_lines(caplog)
+    assert "first session.resume was refused 0.3" in line

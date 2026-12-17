@@ -72,6 +72,9 @@ METHOD = "resume"
 OPENED = "__init__"
 DISPATCH = "dispatch"
 RESUME_METHOD = "session.resume"
+# A socket's transport (tui_gateway/ws.py); the plugin's own in-process links
+# (gateway_chats) make connections too, and those aren't returns.
+SOCKET_TRANSPORT = "WSTransport"
 _TRACE_FLAG = "__conduit_resume_trace__"
 # Every load's wrapper on duty (on_duty, notifier#1196), one list per method.
 ON_DUTY = "conduit_push_resume_trace_wrappers"
@@ -140,6 +143,8 @@ class _Open(_Resume):
         super().__init__(None, loop_thread)
         self.expires = self.started + OPEN_WATCH_S
         self.requests: list[tuple[str, float, float]] = []
+        # Every request answered, past the list's cap too.
+        self.answered = 0
         self.done = False
 
 
@@ -289,17 +294,26 @@ def report(resume: _Resume, took: float, outcome: str = TOOK) -> str:
                 f"Pool (up to {busy} of {size} busy): {_listed(resume.pool, resume.pool_threads)}.")
 
 
-def open_report(watch: _Open, took: float) -> str:
-    """The log line for a new socket whose first resume was answered *took*
-    seconds after Hermes made its connection."""
-    line = f"conduit_push: a new socket's first session.resume was answered {took:.2f} s after it opened."
+# Hermes answers a refusal (not found, a retired runtime) with an error frame, not a raise.
+REFUSED = "was refused"
+OPEN_OUTCOMES = {TOOK: "was answered", FAILED: "failed", CANCELLED: "was cancelled", REFUSED: "was refused"}
+
+
+def open_report(watch: _Open, took: float, outcome: str = TOOK) -> str:
+    """The log line for a new socket whose first resume ended *took* seconds
+    after Hermes began making its connection."""
+    line = (f"conduit_push: a new socket's first session.resume {OPEN_OUTCOMES.get(outcome, outcome)} "
+            f"{took:.2f} s after it opened.")
     with watch.lock:
         requests = list(watch.requests)
         if requests:
+            # The list keeps a socket's earliest requests, so its first is the first.
             first = min(began for _, began, _ in requests)
-            listed = "; ".join(f"{method} {spent:.2f} s at {began:.2f} s"
-                               for method, began, spent in requests[:MAX_REQUESTS])
-            more = len(requests) - MAX_REQUESTS
+            shown = requests[:MAX_REQUESTS]
+            if len(requests) > MAX_REQUESTS and requests[-1][0] == RESUME_METHOD:
+                shown = requests[:MAX_REQUESTS - 1] + [requests[-1]]  # the resume itself, always
+            more = watch.answered - len(shown)
+            listed = "; ".join(f"{method} {spent:.2f} s at {began:.2f} s" for method, began, spent in shown)
             line += f" First request at {first:.2f} s. Requests: {listed}{f'; {more} more' if more > 0 else ''}."
         if not watch.samples:
             return line + " Not sampled."
@@ -349,13 +363,23 @@ def _traced(own: Callable[..., Any]) -> Callable[..., Any]:
 
 def _traced_open(own: Callable[..., Any]) -> Callable[..., Any]:
     def __init__(self: Any, *args: Any, **kwargs: Any) -> None:
-        own(self, *args, **kwargs)
         try:
-            watch = _Open(threading.get_ident())
+            transport = kwargs.get("transport", args[1] if len(args) > 1 else None)
+            # Made first, so the connection's own making is inside the time.
+            watch: Optional[_Open] = (_Open(threading.get_ident())
+                                      if type(transport).__name__ == SOCKET_TRANSPORT else None)
+        except Exception:  # noqa: BLE001 - the socket is served whether or not it is watched
+            watch = None
+        own(self, *args, **kwargs)
+        if watch is None:
+            return
+        try:
             with _lock:
                 _opens[self] = watch
             _begin(watch)
         except Exception:  # noqa: BLE001 - the socket is served whether or not it is watched
+            with _lock:
+                _opens.pop(self, None)
             logger.debug("conduit_push: a new socket went unwatched", exc_info=True)
 
     functools.update_wrapper(__init__, own)
@@ -363,13 +387,15 @@ def _traced_open(own: Callable[..., Any]) -> Callable[..., Any]:
     return __init__
 
 
-def _note_request(connection: Any, watch: _Open, method: Any, began: float) -> None:
+def _note_request(connection: Any, watch: _Open, method: Any, began: float, outcome: str = TOOK) -> None:
     """One request answered on a watched socket; its first resume ends the
     watch, into the log when the answer came late. Never raises."""
     try:
         now = time.monotonic()
         with watch.lock:
-            if len(watch.requests) < MAX_REQUESTS * 4:
+            watch.answered += 1
+            # The resume that ends the watch is always listed.
+            if len(watch.requests) < MAX_REQUESTS * 4 or method == RESUME_METHOD:
                 watch.requests.append((method if isinstance(method, str) else "?",
                                        began - watch.started, now - began))
         if method != RESUME_METHOD:
@@ -382,7 +408,7 @@ def _note_request(connection: Any, watch: _Open, method: Any, began: float) -> N
             _running.pop(id(watch), None)
         took = now - watch.started
         if took >= SLOW_S:
-            logger.info("%s", open_report(watch, took))
+            logger.info("%s", open_report(watch, took, outcome))
     except Exception:  # noqa: BLE001 - the trace only watches
         logger.debug("conduit_push: a new socket's trace wasn't written", exc_info=True)
 
@@ -390,14 +416,24 @@ def _note_request(connection: Any, watch: _Open, method: Any, began: float) -> N
 def _traced_dispatch(own: Callable[..., Any]) -> Callable[..., Any]:
     async def dispatch(self: Any, request: Any, *args: Any, **kwargs: Any) -> Any:
         watch = _opens.get(self)
-        if watch is None or watch.done or (watch.expires is not None and time.monotonic() >= watch.expires):
+        if watch is not None and (watch.done or (watch.expires is not None and time.monotonic() >= watch.expires)):
+            with _lock:
+                _opens.pop(self, None)  # watched no longer: its later requests go straight through
+            watch = None
+        if watch is None:
             return await own(self, request, *args, **kwargs)
         method = request.get("method") if isinstance(request, dict) else None
         began = time.monotonic()
+        outcome = FAILED
         try:
-            return await own(self, request, *args, **kwargs)
+            result = await own(self, request, *args, **kwargs)
+            outcome = REFUSED if isinstance(result, dict) and result.get("error") is not None else TOOK
+            return result
+        except asyncio.CancelledError:
+            outcome = CANCELLED
+            raise
         finally:
-            _note_request(self, watch, method, began)
+            _note_request(self, watch, method, began, outcome)
 
     functools.update_wrapper(dispatch, own)
     setattr(dispatch, _TRACE_FLAG, True)
