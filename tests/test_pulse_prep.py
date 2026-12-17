@@ -95,6 +95,8 @@ def test_a_prep_is_made_only_of_lines_resting_on_what_it_was_given(where, monkey
     assert look["actions"] == [{"label": "Get ready", "does": "ask",
                                 "say": "Help me get ready for the lease renewal at 14:00."}]
     assert card["why"].startswith("From your chat")
+    # Its words carry the lines too: the brief, a push and the checks read them.
+    assert "Dana still owes you the quote." in card["news"] and "two-year term" in card["news"]
     # Once per entry.
     model = Model(reply(item))
     run(where, model, now=MORNING + 60)
@@ -232,13 +234,12 @@ def test_where_you_are_gone_quiet_is_said_only_while_shared_in_the_background(wh
     assert access.location(where.store, where.home, MORNING) is None
 
 
-def test_no_budget_gives_the_slot_back(where):
+def test_no_budget_says_so(where):
     calendar(where)
     material_for(where)
     model = Model()
     run(where, model, budget=0)
     assert model.asked == [] and where.store.get(prep.LAST)["skipped"] == {prep.BUDGET: 1}
-    assert where.store.get(prep.DAY_KEYS[prep.MORNING]) in (None, "")
 
 
 def test_nothing_shared_is_nothing_lost(where):

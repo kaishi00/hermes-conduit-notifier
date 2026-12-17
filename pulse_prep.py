@@ -442,9 +442,7 @@ def run(pulse_store: Any, home: Path, llm: candidates.Llm, *, zone: tzinfo, now:
         if asked >= MAX_EVENTS:
             break
         if done.get("tokens", 0) >= budget:
-            skip(BUDGET)
-            if not asked:  # nothing asked yet: the slot comes back once the budget does
-                pulse_store.swap(key, day, taken)
+            skip(BUDGET)  # the budget is the day's, so the slot isn't tried again today
             break
         found = material(pulse_store, event, rows, memories, zone=zone, now=now)
         if found.sources < MIN_SOURCES:
