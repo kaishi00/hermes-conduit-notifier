@@ -1,3 +1,4 @@
+import asyncio
 import os
 import importlib.util
 import json
@@ -2956,3 +2957,61 @@ def test_prewarm_speech_server_failure_is_swallowed(monkeypatch, caplog):
         assert calls._prewarm_speech_server(("wss://speech.example/v1/realtime", {})) == "not_ready"
     assert closed == [True]
     assert "speech server didn't answer" in caplog.text
+
+
+class _FakePrewarmSocket:
+    def __init__(self, seen, first=None):
+        self.seen, self.first = seen, first
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        self.seen.append("closed")
+
+    async def recv(self):
+        if self.first is None:
+            await asyncio.sleep(3600)
+        return self.first
+
+
+def test_a_prewarm_through_a_proxy_lets_the_proxy_reach_the_server(monkeypatch):
+    seen = []
+    _fake_websockets(monkeypatch, lambda url, **kwargs: seen.append(kwargs) or _FakePrewarmSocket(seen, "{}"))
+    monkeypatch.setattr(calls, "_speech_server_prewarm_proxy", lambda url, connect: {"proxy": "http://proxy:3128"})
+    monkeypatch.setattr(calls, "_speech_server_prewarm_socket", lambda url: pytest.fail("dialed around the proxy"))
+    assert calls._prewarm_speech_server(("wss://speech.example/v1/realtime", {})) == "warm"
+    assert seen[0]["proxy"] == "http://proxy:3128" and "sock" not in seen[0]
+
+
+def test_a_proxy_that_cant_be_used_warms_nothing(monkeypatch):
+    _fake_websockets(monkeypatch, lambda url, **kwargs: pytest.fail("dialed"))
+    monkeypatch.setattr(calls, "_speech_server_prewarm_proxy", lambda url, connect: None)
+    assert calls._prewarm_speech_server(("wss://speech.example/v1/realtime", {})) == "not_ready"
+
+
+def test_a_server_that_takes_the_socket_but_says_nothing_is_only_connected(monkeypatch, caplog):
+    seen = []
+
+    class FakeTCP:
+        def settimeout(self, value):
+            pass
+
+        def close(self):
+            pass
+
+    _fake_websockets(monkeypatch, lambda url, **kwargs: _FakePrewarmSocket(seen))
+    monkeypatch.setattr(calls, "_speech_server_prewarm_socket", lambda url: FakeTCP())
+    monkeypatch.setattr(calls, "SPEECH_PREWARM_FIRST_EVENT_S", 0.01)
+    with caplog.at_level("INFO"):
+        assert calls._prewarm_speech_server(("wss://speech.example/v1/realtime", {})) == "connected"
+    assert "sent nothing" in caplog.text and "answered" not in caplog.text
+    assert seen == ["closed"]
+
+
+def test_the_prewarm_reads_its_settings_off_the_ring_path(home, fake, monkeypatch):
+    spawned = []
+    monkeypatch.setattr(calls, "_spawn", lambda work: spawned.append(work) or True)
+    monkeypatch.setattr(calls, "_speech_server_prewarm_target", lambda: pytest.fail("read before the ring"))
+    calls._start_speech_server_prewarm()
+    assert len(spawned) == 1

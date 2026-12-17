@@ -1280,7 +1280,8 @@ def _speech_server_prewarm_target() -> tuple[str, dict[str, str]] | None:
     try:
         from hermes_cli.config import load_config
         config = load_config()
-    except Exception:  # noqa: BLE001 — a call rings without a prewarm
+    except Exception as error:  # noqa: BLE001 — a call rings without a prewarm
+        logger.info("Conduit call prewarm skipped: the Hermes config couldn't be read (%s)", type(error).__name__)
         return None
     voice = config.get("voice") if isinstance(config, dict) else None
     server = voice.get("speech_server") if isinstance(voice, dict) else None
@@ -1326,11 +1327,36 @@ def _speech_server_prewarm_socket(url: str) -> socket.socket | None:
     return None
 
 
+def _speech_server_prewarm_proxy(url: str, connect: Any) -> dict[str, Any] | bool | None:
+    """How the prewarm reaches the server, as the live voice does: False when
+    it dials straight to the checked addresses, the connect arguments when
+    CONDUIT_PUSH_PROXY or (websockets 15+) the environment's proxy carries it
+    (the proxy looks the name up), None when a proxy is set but can't be used."""
+    from . import push_proxy
+    try:
+        kwargs = push_proxy.websocket_kwargs(url, connect)
+    except push_proxy.ProxyUnavailableError as error:
+        logger.info("Conduit call prewarm skipped: %s", error)
+        return None
+    if kwargs:
+        return kwargs
+    try:
+        from websockets.proxy import get_proxy
+        from websockets.uri import parse_uri
+    except ImportError:
+        return False
+    try:
+        return {} if get_proxy(parse_uri(url)) is not None else False
+    except Exception:  # noqa: BLE001 — settings it can't read: dial directly, as the live voice does
+        return False
+
+
 def _prewarm_speech_server(target: tuple[str, dict[str, str]]) -> str:
     """Dials the speech server once so a sleeping host wakes and its realtime
     model starts while the call rings. Closes as soon as the server answers
     (or the timeout passes); never raises into the call. Returns, and logs,
-    "warm" once it answered, "not_ready" when it didn't, "no_client" when the
+    "warm" once it answered, "connected" when it took the connection but sent
+    nothing in time, "not_ready" when it didn't, "no_client" when the
     websockets package is missing."""
     url, headers = target
 
@@ -1344,19 +1370,28 @@ def _prewarm_speech_server(target: tuple[str, dict[str, str]]) -> str:
                 options = {"extra_headers": headers}
             except ImportError:
                 return "no_client"
-        sock = await asyncio.get_running_loop().run_in_executor(None, _speech_server_prewarm_socket, url)
-        if sock is None:
+        proxied = _speech_server_prewarm_proxy(url, connect)
+        if proxied is None:
             return "not_ready"
-        sock.settimeout(None)
+        sock = None
+        if proxied is False:
+            sock = await asyncio.get_running_loop().run_in_executor(None, _speech_server_prewarm_socket, url)
+            if sock is None:
+                return "not_ready"
+            sock.settimeout(None)
+            options["sock"] = sock
+        else:
+            options.update(proxied)
         try:
-            async with connect(url, sock=sock, open_timeout=SPEECH_PREWARM_OPEN_TIMEOUT_S, **options) as socket_:
+            async with connect(url, open_timeout=SPEECH_PREWARM_OPEN_TIMEOUT_S, **options) as socket_:
                 try:
                     await asyncio.wait_for(socket_.recv(), timeout=SPEECH_PREWARM_FIRST_EVENT_S)
                 except asyncio.TimeoutError:
-                    pass
+                    return "connected"
             return "warm"
         except Exception as error:  # noqa: BLE001 — the ring still goes
-            sock.close()
+            if sock is not None:
+                sock.close()
             logger.info("Conduit call prewarm: the speech server didn't answer: %s", type(error).__name__)
             return "not_ready"
 
@@ -1367,6 +1402,9 @@ def _prewarm_speech_server(target: tuple[str, dict[str, str]]) -> str:
         return "not_ready"
     if outcome == "warm":
         logger.info("Conduit call prewarm: the speech server answered")
+    elif outcome == "connected":
+        logger.info("Conduit call prewarm: the speech server took the connection but sent nothing in %.0f s",
+                    SPEECH_PREWARM_FIRST_EVENT_S)
     elif outcome == "no_client":
         logger.info("Conduit call prewarm skipped: the websockets package isn't installed")
     return outcome
@@ -1374,14 +1412,19 @@ def _prewarm_speech_server(target: tuple[str, dict[str, str]]) -> str:
 
 def _start_speech_server_prewarm() -> None:
     """Starts the background warm-up dial when this profile has a speech
-    server set. Does not block: the call rings at once."""
+    server set. Does not block: the settings, the key and the dial are all
+    read in the background, and the call rings at once."""
     if _stopped.is_set():
         return
-    target = _speech_server_prewarm_target()
-    if target is None:
-        return
+
+    def warm() -> None:
+        # Read in the background too: a key file on a slow mount mustn't hold the ring.
+        target = _speech_server_prewarm_target()
+        if target is not None:
+            _prewarm_speech_server(target)
+
     try:
-        started = _spawn(lambda: _prewarm_speech_server(target))
+        started = _spawn(warm)
     except Exception as error:  # noqa: BLE001 — a call rings without a prewarm
         logger.info("Conduit call prewarm could not start: %s", type(error).__name__)
         return
