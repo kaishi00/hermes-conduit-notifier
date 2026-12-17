@@ -129,6 +129,9 @@ class Store:
                 store.calls.append(("set_archived", session_id, archived))
                 return types.SimpleNamespace(changed=True, archived_ids=())
 
+            def touch_activity(self, session_id, at=None, *, description=None, provenance=None):
+                store.calls.append(("touch_activity", session_id, at, description, provenance))
+
             def delete(self, session_id, *, media_root):
                 store.calls.append(("delete", session_id, media_root))
                 return (session_id,) if store.sessions_rows.pop(session_id, None) else ()
@@ -379,7 +382,9 @@ def test_a_note_and_an_archive_go_through_the_stores_own_verbs(store_module, int
         assert db._auto_archive_lineage("chat") and db.unarchive_auto_archived("chat")
         db.set_session_hidden("chat", False)
         db.end_session("chat", "voice_call_ended")
+        db.touch_activity("chat")
     calls = interface.opened[-1].calls
+    assert ("touch_activity", "chat", None, None, None) in calls
     assert ("note", "chat", "key", "text", "internal_notification", {"a": 1}) in calls
     assert all(call in calls for call in (("auto_archive", "chat"), ("set_archived", "chat", False),
                                           ("set_hidden", "chat", False), ("end", "chat", "voice_call_ended")))

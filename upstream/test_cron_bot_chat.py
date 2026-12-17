@@ -114,6 +114,19 @@ def _holding(home: Path, text: str) -> str:
         con.close()
 
 
+def _clock(home: Path, text: str) -> Dict[str, Any]:
+    """The activity clock of the Bot Chat holding a row that says this, and
+    that row's time, as the note left them."""
+    con = sqlite3.connect(home / "state.db")
+    try:
+        row = con.execute("SELECT s.last_activity_at, m.timestamp FROM messages m JOIN sessions s ON s.id = m.session_id "
+                          "WHERE s.title = 'Bot Chat' AND m.content LIKE ? ORDER BY m.id DESC LIMIT 1",
+                          (f"%{text}%",)).fetchone()
+        return {"activity": row[0], "note": row[1]} if row else {}
+    finally:
+        con.close()
+
+
 @pytest.fixture(scope="module")
 def ran(tmp_path_factory: pytest.TempPathFactory) -> Dict[str, Any]:
     if not _shows_reports():
@@ -158,6 +171,7 @@ def ran(tmp_path_factory: pytest.TempPathFactory) -> Dict[str, Any]:
                 if act:
                     _http(port, "PUT", f"/api/plugins/{PLUGIN}/cron/notifications", {"job_id": job_id, "act": True})
                 result[f"{key}_choices"] = _http(port, "GET", f"/api/plugins/{PLUGIN}/cron/notifications")
+                result[f"{key}_at"] = time.time()
                 _http(port, "POST", f"/api/cron/jobs/{job_id}/trigger")
                 deadline = time.monotonic() + WAIT_S
                 marker = f"REPORT-{key[:4]}"
@@ -168,6 +182,7 @@ def ran(tmp_path_factory: pytest.TempPathFactory) -> Dict[str, Any]:
                         break
                     time.sleep(0.5)
                 if not act:
+                    result["clock"] = _clock(home, "REPORT-show")
                     # The user's next turn: the bot has the report as context.
                     # In the Bot Chat as it is now: Hermes' door may have moved
                     # it to a session of its own when the bot acted.
@@ -210,6 +225,15 @@ def test_a_report_shows_in_the_bot_chat_as_a_note_without_a_turn(ran: Dict[str, 
     assert not any("[Cronjob" in text and "REPORT-show" in text for text in _users(ran["requests"]))
     assert not any(row.get("role") == "assistant" and "BOT-ACTED" in _text_of(row)
                    for row in ran["rows"][ran["rows"].index(note):ran["rows"].index(note) + 2])
+
+
+def test_a_report_moves_the_bot_chats_activity(ran: Dict[str, Any]) -> None:
+    # Issue 4809: Hermes' Bots roster dates a Bot Chat by its activity clock
+    # alone, and a note between turns doesn't move it, so the plugin does.
+    # Hermes' own door writes the note a moment after it takes it, so the
+    # clock reads the run's time, not the row's to the millisecond.
+    clock = ran["clock"]
+    assert clock.get("note") and clock.get("activity") and clock["activity"] >= ran["shown_at"], (clock, ran["shown_at"])
 
 
 def test_the_bot_has_the_report_on_the_users_next_turn(ran: Dict[str, Any]) -> None:
