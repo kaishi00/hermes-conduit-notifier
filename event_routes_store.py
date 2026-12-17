@@ -219,7 +219,7 @@ class EventRoutesStore:
         """Settled wakes whose turn didn't run and whose notice isn't written yet."""
         return [(entry["receipt"], entry["fallback"]) for entry in self._load()["log"]
                 if entry.get("outcome") != "queued" and isinstance(entry.get("receipt"), str)
-                and isinstance(entry.get("fallback"), dict)]
+                and isinstance(entry.get("fallback"), dict) and isinstance(entry["fallback"].get("text"), str)]
 
     def shown(self, receipt: str, detail: Callable[[str], str] = lambda detail: detail) -> None:
         """A settled wake's notice is written: its detail says so (``detail``)."""
