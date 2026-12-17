@@ -429,6 +429,7 @@ gateway-bound inactive records still require separately reviewed maintenance.
 | GET (WebSocket) | `/v1/watch-audio/:id/host` | The gateway's side of a Watch call's audio (a grant opened with `audio: true`) |
 | GET (WebSocket) | `/v1/watch-audio/:id/watch` | The Watch's side of it (the grant's relay key) |
 | POST | `/v1/rings/:id/settled` | The phone or the Watch answered or declined a call that rings on both (0.10+; the ring's token from the call push) |
+| GET | `/v1/rings/:id/settled` | How the ring settled, for a device whose stop push didn't land: 204 while it rings, else `{id, by, settled}` and the Watch's sealed `start` when it answered (0.34+; the ring's token as the bearer, `no-store`) |
 | PUT | `/v1/rings/:id/session` | The phone stores the sealed session of a call the Watch answered (0.11+; the ring's token) |
 | GET | `/v1/rings/:id/session` | The Watch fetches it, waiting up to `?wait=20` seconds (0.11+; the ring's token as the bearer) |
 | POST | `/v1/rings/:id/control` | The phone or the Watch mutes, unmutes or ends a call the Watch answered that stays on the phone's headset (0.17+; the ring's token) |
@@ -477,8 +478,11 @@ iPhone app gets `TopicDisallowed` for every Watch push. The relay then keeps
 the token and logs `apns key not allowed for this topic`. A Watch push that
 APNs accepts logs `watch voip sent`.
 
-A stop push that doesn't land isn't sent again: the other device rings out on
-its own. The settle answer's `notified` says only that the other device has a
+A stop push that doesn't land isn't sent again. Instead, while a call rings,
+the phone, the Watch and the plugin (for a computer listening for rings) read
+`GET /v1/rings/:id/settled` every second or two, so a lost stop push still
+stops them, and the phone still gets the Watch's sealed start; on a relay
+before 0.34 the read answers 404 and the other device rings out on its own. The settle answer's `notified` says only that the other device has a
 PushKit token at the relay, so a stop push went to it, not that it arrived.
 
 A call answered on the Watch starts through the relay too (0.11+): the Watch's

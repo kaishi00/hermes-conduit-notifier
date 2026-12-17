@@ -127,6 +127,12 @@ _in_flight: set[threading.Event] = set()
 _in_flight_lock = threading.Lock()
 
 
+# A computer ringing for a call asks the relay how it settled, every
+# FOLLOW_RING_EVERY_S for at most FOLLOW_RING_POLLS polls (45 s).
+FOLLOW_RING_EVERY_S = 1.5
+FOLLOW_RING_POLLS = 30
+
+
 def _note_ring(event: dict[str, Any], answer: Any = None) -> None:
     """Keeps the call for Conduit on a computer (GET /calls/rings), which rings
     for it beside the iPhone once the relay says the iPhone rang, so a call the
@@ -145,8 +151,43 @@ def _note_ring(event: dict[str, Any], answer: Any = None) -> None:
         _store(get_hermes_home()).add_ring(
             event.get("call"), name=event.get("profile_name", ""), title=event.get("title", ""), body=event.get("body", ""),
             handle=handle, relay_url=relay_url)
+        if handle and relay_url:
+            store = _store(get_hermes_home())
+            call_id = (event.get("call") or {}).get("id")
+            if store.computer_listens() and store.pending_ring(call_id):
+                _spawn(lambda: _follow_ring(store, call_id))
     except Exception:  # noqa: BLE001
         logger.warning("Conduit could not keep a call for its computers", exc_info=True)
+
+
+def _follow_ring(store: CallStore, call_id: str) -> None:
+    """Asks the relay how a ring this computer is ringing for settled, while it
+    rings: a Watch answer can precede voice presence, or never reach it, and a
+    stop push can be lost. Settles only that ring, and only once."""
+    try:
+        handle = store.pending_ring(call_id)
+        if not handle or not handle.get("relay_url"):
+            return
+        base = handle["relay_url"].rstrip("/")
+        url = f"{base}/v1/rings/{handle['id']}/settled"
+        for _ in range(FOLLOW_RING_POLLS):
+            if _stopped.wait(FOLLOW_RING_EVERY_S) or store.pending_ring(call_id) != handle:
+                return
+            try:
+                if (client.load_state() or {}).get("relay_url", "").rstrip("/") != base:
+                    return
+                result = client.request_json(url, method="GET", credential=handle["token"], timeout=4)
+            except Exception as error:  # noqa: BLE001 - older relays have no read route
+                if getattr(error, "status", 0) in (401, 403, 404, 405, 429):
+                    return
+                continue
+            if not isinstance(result, dict):
+                continue
+            if result.get("id") == handle["id"] and result.get("settled") in ("answered", "declined"):
+                store.remote_stop(call_id, handle["id"], result["settled"])
+                return
+    except Exception:  # noqa: BLE001
+        logger.warning("Conduit could not follow a ringing call's settlement", exc_info=True)
 
 
 def _deadline() -> float:

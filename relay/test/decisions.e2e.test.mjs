@@ -962,6 +962,8 @@ test('a paired Watch rings too, and whichever device answers stops the other', a
     const session = (target) => `/v1/rings/${target.id}/session`;
     assert.deepEqual(await api(base, session(ring), { method: 'PUT', body: { token: ring.token, sealed: 'c2Vzc2lvbg' } }),
       { status: 409, json: { error: 'not_answered_on_watch' } }, 'nothing to store while it rings');
+    assert.deepEqual(await api(base, `/v1/rings/${ring.id}/settled`, { credential: ring.token }), { status: 204, json: null },
+      'a read while it rings says nothing has settled yet');
     assert.deepEqual(await settle(ring, { by: 'watch', outcome: 'banana' }), { status: 400, json: { error: 'invalid_settle' } });
     assert.deepEqual(await settle({ id: ring.id, token: 'x'.repeat(43) }, { by: 'watch', outcome: 'answered' }), { status: 404, json: { error: 'unknown_ring' } });
     assert.deepEqual(await settle(ring, { by: 'watch', outcome: 'answered', start: 'c3RhcnQ' }), { status: 200, json: { settled: true, notified: true } });
@@ -973,6 +975,11 @@ test('a paired Watch rings too, and whichever device answers stops the other', a
     assert.equal(stop.notification.topic, 'com.milim.relay.voip');
     assert.deepEqual(stop.notification.payload, { aps: {}, conduit: { ring: { id: ring.id, settled: 'answered', by: 'watch', start: 'c3RhcnQ' } } },
       'the phone gets the Watch\'s sealed start with the stop');
+
+    const readStop = (credential) => api(base, `/v1/rings/${ring.id}/settled`, { credential });
+    assert.equal((await readStop()).status, 401);
+    assert.equal((await readStop('x'.repeat(43))).status, 404);
+    assert.deepEqual((await readStop(ring.token)).json, stop.notification.payload.conduit.ring);
 
     // The Watch waits for the call's session; the phone stores it.
     assert.deepEqual(await api(base, `${session(ring)}?wait=1`), { status: 401, json: { error: 'unauthorized' } });
