@@ -101,7 +101,8 @@ def listed(home: Any) -> dict[str, Any]:
     own = marked(root)
     links = room_links.link_peers(root)
     if links is None:
-        return {"peers": []}
+        raise OwnPeersError("links_unreadable", "Couldn't read this Hermes' Links, so its Hermes peers can't be told "
+                            "from a Link's agents now", 500)
     seen: dict[str, dict[str, Any]] = {}
     for room_id, name, members in room_rules.hosted_rooms(home):
         for member in members:
@@ -115,7 +116,7 @@ def listed(home: Any) -> dict[str, Any]:
                                               "own": peer_id in own})
             # Another host's text: only a handle shaped as Hermes writes them is shown.
             handle = str(member.get("handle") or member.get("member_id") or "").strip().lstrip("@")
-            if room_rules.handle_shaped(handle) and handle not in entry["handles"]:
+            if room_rules.handle_shaped(handle) and handle.lower() not in {h.lower() for h in entry["handles"]}:
                 entry["handles"].append(handle)
             if len(entry["rooms"]) < MAX_ROOMS_LISTED and all(r["room_id"] != room_id for r in entry["rooms"]):
                 entry["rooms"].append({"room_id": room_id, "name": name})
