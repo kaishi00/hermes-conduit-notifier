@@ -923,10 +923,11 @@ def _note_run_push(session_id: str, task_id: Any, event: dict[str, Any] | None, 
         logger.debug("conduit_push: couldn't record a scheduled push's outcome", exc_info=True)
 
 
-def _run_push_held(event: dict[str, Any], reason: str) -> None:
-    """A scheduled run's push held before it was queued (a call rang in its place)."""
+def _run_push_held(event: dict[str, Any], reason: str, outcome: str = "uncertain") -> None:
+    """A scheduled run's push held before it was queued: a call rang in its
+    place (uncertain), or its chat was muted or on screen (muted)."""
     try:
-        cron_push_outcomes.held(event, "uncertain", reason)
+        cron_push_outcomes.held(event, outcome, reason)
     except Exception:  # noqa: BLE001
         logger.debug("conduit_push: couldn't record a scheduled push's outcome", exc_info=True)
 
@@ -1210,7 +1211,7 @@ def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_i
                     _continuable_waits.add(timer)
         return
     routed = dict(ready)
-    destination_allowed = True
+    destination_allowed, held_reason = True, ""
     if state is True:
         origin = push_place.origin_session(session_id, task_id=task_id)
         if origin:
@@ -1230,7 +1231,9 @@ def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_i
                 routed.pop("chat", None)
             # The origin chat's mute and screen apply: the run is only where the turn ran.
             # Nobody started this turn, so the chat counts as watched while it's on screen.
-            destination_allowed = not (_origin_on_screen(origin) or _chat_muted(origin))
+            on_screen = _origin_on_screen(origin)
+            destination_allowed = not (on_screen or _chat_muted(origin))
+            held_reason = "on_screen" if on_screen else "chat_muted"
     with _continuable_lock:
         if _continuable_turns.get(session_id) is not turn:
             return
@@ -1244,9 +1247,12 @@ def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_i
         return
     with _in_session_home(session_id):
         if calls.turn_ended(session_id, "done", profile=_current_profile(), fallback=routed):
+            _run_push_held(routed, "call")
             return
         if destination_allowed:
             enqueue(routed)
+        else:
+            _run_push_held(routed, held_reason, outcome="muted")
 
 
 def _continuable_end(session_id: str, answered: bool, *, turn_id: Any = None, interrupted: bool = False) -> bool:

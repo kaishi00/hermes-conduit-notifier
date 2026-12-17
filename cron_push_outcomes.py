@@ -139,8 +139,8 @@ def unsent(event: Any, reason: str) -> None:
 
 def held(event: Any, outcome: str, reason: str) -> None:
     """A watched push came to ``outcome`` before any device's queue: a call
-    rang in its place (uncertain), say. Should it go after all (the call's
-    fallback), its devices decide again."""
+    rang in its place (uncertain), say. Once it has reached a device's queue
+    (the call's fallback, even one sent before this lands), its devices decide."""
     found = _found(event)
     if found:
         OutcomeStore(found[0]).set_run(found[1], outcome, reason, event=_digest(event["event_id"]))
@@ -221,6 +221,8 @@ class OutcomeStore:
             record = state["runs"].get(key)
             if record is None or record.get("event") != event:
                 return  # a newer push for the run took over
+            if record["devices"]:
+                return  # it reached a device's queue (a call's fallback): its devices decide
             record.update(outcome=outcome, reason=_clean(reason), updated_at=self.clock())
 
     def set_device(self, key: str, device: str, outcome: str, reason: str, *, event: str) -> None:
@@ -339,7 +341,7 @@ def _normalized(raw: Any, now: float) -> dict[str, Any]:
                 "outcome": record.get("outcome") if record.get("outcome") in _FINAL else "",
                 "reason": _clean(record.get("reason")),
                 "devices": {str(name): {"outcome": d.get("outcome"), "reason": _clean(d.get("reason")),
-                                        "at": float(d.get("at") or 0)}
+                                        "at": _seconds(d.get("at"))}
                             for name, d in devices.items()
                             if isinstance(d, dict) and d.get("outcome") in OUTCOMES},
                 "updated_at": float(at),
@@ -374,3 +376,7 @@ def _exclusive(handle: Any) -> Iterator[None]:
             msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
     else:
         yield
+
+
+def _seconds(value: Any) -> float:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0

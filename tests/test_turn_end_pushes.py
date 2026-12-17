@@ -1621,3 +1621,34 @@ def test_a_chats_reply_and_a_follow_up_in_a_run_chat_record_nothing(pushed, runs
     plugin._post_llm_call(session_id="cron_daily_20261031_120000", turn_id="t", assistant_response="Sure.")
     plugin._post_llm_call(session_id="s", turn_id="t2", assistant_response="Hi.")
     assert not (tmp_path / "conduit-cron-push.json").exists()
+
+
+def test_a_continuable_push_held_by_its_origin_chat_is_muted_there(pushed, runs, tmp_path, monkeypatch):
+    _continuable_run(monkeypatch, [True], muted=True)
+    assert (_run_outcome(tmp_path)["outcome"], _run_outcome(tmp_path)["reason"]) == ("muted", "chat_muted")
+    _continuable_run(monkeypatch, [True], on_screen=True)
+    assert (_run_outcome(tmp_path)["outcome"], _run_outcome(tmp_path)["reason"]) == ("muted", "on_screen")
+
+
+def test_a_continuable_push_a_call_took_the_place_of_is_uncertain(pushed, runs, tmp_path, monkeypatch):
+    monkeypatch.setattr(plugin.calls, "turn_ended", lambda *a, **k: True)
+    _continuable_run(monkeypatch, [True])
+    assert pushed == []
+    assert (_run_outcome(tmp_path)["outcome"], _run_outcome(tmp_path)["reason"]) == ("uncertain", "call")
+
+
+def test_a_calls_fallback_sent_before_the_call_returns_keeps_its_devices_outcome(pushed, runs, tmp_path, monkeypatch):
+    # The relay refuses the ring fast: the call's thread sends the fallback push
+    # before turn_ended returns, so the run's outcome is that push's, not the call's.
+    store = sys.modules["conduit_push.cron_push_outcomes"]
+
+    def turn_ended(session_id, outcome, *, profile, fallback):
+        store.queued(fallback, "phone")
+        store.settled(fallback, "phone", "delivered")
+        return True
+    monkeypatch.setattr(plugin.calls, "turn_ended", turn_ended)
+    plugin._post_llm_call(session_id="local-run", turn_id="t", task_id="cron:daily:7", assistant_response="News.")
+    plugin._on_session_end(session_id="local-run", turn_id="t", task_id="cron:daily:7",
+                           completed=True, failed=False, interrupted=False)
+    row = _run_outcome(tmp_path)
+    assert (row["outcome"], row["final"]) == ("delivered", True)

@@ -547,6 +547,8 @@ def enqueue(event: dict[str, Any]) -> bool:
     instead of polling an answer that can never arrive.
     """
     if _stopped.is_set():
+        if _quietly_watched(event):
+            _outcome(cron_push_outcomes.held, event, "failed", "plugin_stopped")
         return False
     # Every device the profile is paired with gets it (hermes-conduit#2758),
     # each through its own pairing; MAIN_ONLY events only the main one. A

@@ -130,6 +130,28 @@ def test_a_call_in_the_pushs_place_is_uncertain_until_its_fallback_goes(tmp_path
     assert _runs(tmp_path)[0]["outcome"] == "delivered"
 
 
+def test_a_fallback_queued_before_the_call_is_noted_keeps_its_devices_outcome(tmp_path):
+    push = _event()
+    outcomes.watch(tmp_path, push, job="daily", execution="7")
+    outcomes.queued(push, "phone")
+    outcomes.held(push, "uncertain", "call")
+    outcomes.settled(push, "phone", "delivered")
+    assert _runs(tmp_path)[0]["outcome"] == "delivered"
+
+
+def test_a_device_with_an_unreadable_time_still_reads(tmp_path):
+    push = _event()
+    outcomes.watch(tmp_path, push, job="daily", execution="7")
+    outcomes.queued(push, "phone")
+    path = tmp_path / outcomes.FILE_NAME
+    state = json.loads(path.read_text())
+    [record] = state["runs"].values()
+    [device] = record["devices"].values()
+    device["at"] = "soon"
+    path.write_text(json.dumps(state))
+    assert _runs(tmp_path)[0]["execution_id"] == "7"
+
+
 def test_the_store_keeps_the_newest_runs_and_drops_old_ones(tmp_path, monkeypatch):
     monkeypatch.setattr(outcomes, "MAX_RUNS", 2)
     clock = [1000.0]
@@ -230,6 +252,17 @@ def test_a_push_dropped_by_an_unload_failed(tmp_path, monkeypatch):
     assert client.enqueue(event)
     client.stop()
     try:
+        assert (_runs(tmp_path)[0]["outcome"], _runs(tmp_path)[0]["reason"]) == ("failed", "plugin_stopped")
+    finally:
+        client.start()
+
+
+def test_a_push_offered_to_a_stopped_plugin_failed(tmp_path, monkeypatch):
+    event = _event()
+    outcomes.watch(tmp_path, event, job="daily", execution="7")
+    client.stop()
+    try:
+        assert client.enqueue(event) is False
         assert (_runs(tmp_path)[0]["outcome"], _runs(tmp_path)[0]["reason"]) == ("failed", "plugin_stopped")
     finally:
         client.start()
