@@ -191,7 +191,7 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
         if stored:
             _log(store, action, session)
         note = f"Up to {MAX_RULES} rules. They run only while the user shares location in the background."
-        if not stored and owner is None:
+        if owner is None and store.snapshot() is None:
             note += (" The user hasn't shared their location with this Hermes profile yet; they can turn it on in "
                      f"Conduit's {SETTINGS_LINK} (leave the link out of anything spoken).")
         return {"ok": True, "rules": [_rule_view(rule) for rule in store.rules()], "note": note}

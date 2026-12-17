@@ -461,7 +461,8 @@ def _navigate(store: LocationStore, view: dict[str, Any] | None, args: dict[str,
     except Exception:  # noqa: BLE001
         capable = False
     if not capable:
-        note = ("No Conduit that can open Apple Maps has connected to this Hermes profile (Conduit needs updating). ")
+        note = ("No Conduit that can open Apple Maps has connected to this Hermes profile: none is paired with it "
+                "yet, or the one that is needs updating. ")
         if link:
             return {"ok": False, "error": "not_set_up", "link": link,
                     "note": note + "In a text chat, give the user the link instead; it opens Apple Maps."}
@@ -475,7 +476,9 @@ def _navigate(store: LocationStore, view: dict[str, Any] | None, args: dict[str,
                                  ttl_minutes=NAVIGATE_TTL_MINUTES, maps={"to": to, "mode": mode})
     except PresentError as error:
         return {"ok": False, "error": error.code, "note": str(error)}
-    location_tool._log(store, "maps navigate", session, reader)
+    if view is not None:
+        # Only a navigate that read where the user is logs a read; one before sharing leaves no store behind.
+        location_tool._log(store, "maps navigate", session, reader)
     try:
         client.enqueue(push_event("phone.changes", identifier=f"present:{prompt['id']}", profile=profile,
                                   profile_name=session_titles.bot_name(),

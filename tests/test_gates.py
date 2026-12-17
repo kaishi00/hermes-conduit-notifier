@@ -126,3 +126,10 @@ def test_place_rules_before_location_is_shared_say_where_to_turn_it_on(tmp_path,
     said = json.loads(location.handle({"action": "rules"}))
     assert said["ok"] is True and said["rules"] == []
     assert "conduit://settings/location" in said["note"]
+
+
+def test_place_rules_with_only_reads_logged_still_say_where_to_turn_it_on(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    location.LocationStore(tmp_path).log_read("now", "session-1", "")
+    said = json.loads(location.handle({"action": "rules"}))
+    assert "conduit://settings/location" in said["note"]
