@@ -962,6 +962,8 @@ test('a paired Watch rings too, and whichever device answers stops the other', a
     const session = (target) => `/v1/rings/${target.id}/session`;
     assert.deepEqual(await api(base, session(ring), { method: 'PUT', body: { token: ring.token, sealed: 'c2Vzc2lvbg' } }),
       { status: 409, json: { error: 'not_answered_on_watch' } }, 'nothing to store while it rings');
+    assert.deepEqual(await api(base, `/v1/rings/${ring.id}/settled`, { credential: ring.token }), { status: 204, json: null },
+      'a read while it rings says nothing has settled yet');
     assert.deepEqual(await settle(ring, { by: 'watch', outcome: 'banana' }), { status: 400, json: { error: 'invalid_settle' } });
     assert.deepEqual(await settle({ id: ring.id, token: 'x'.repeat(43) }, { by: 'watch', outcome: 'answered' }), { status: 404, json: { error: 'unknown_ring' } });
     assert.deepEqual(await settle(ring, { by: 'watch', outcome: 'answered', start: 'c3RhcnQ' }), { status: 200, json: { settled: true, notified: true } });

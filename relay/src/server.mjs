@@ -654,7 +654,7 @@ async function route(request, response) {
   // A lost stop push must not strand a ringing device. Reuse the ring's
   // bearer and return only the settlement, never the session or controls.
   if (ringMatch && request.method === 'GET') {
-    enforceRateLimit(`ring-read:${client}`, 150, 60_000);
+    enforcePublicRateLimit(`ring-read:${client}`, 150, 60_000);
     const token = ringBearer(request.headers.authorization);
     if (!token) return sendJson(response, 401, { error: 'unauthorized' });
     const ring = rings.find(ringMatch[1], token);

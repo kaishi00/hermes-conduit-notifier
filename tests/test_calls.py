@@ -2541,3 +2541,113 @@ def test_the_handle_is_kept_with_the_pairings_relay_never_one_the_answer_names(h
                      "ring": {**RING_HANDLE, "relay_url": "https://evil.test", "url": "https://evil.test/x"}}]
     calls.turn_ended("st-1", "done", profile="default", fallback=READY)
     assert _handle_of(home, watch_id)["relay_url"] == "https://relay.example.test"
+
+
+class _RingRelay:
+    """The relay as the ring follower sees it: one answer per poll."""
+
+    def __init__(self, answers, relay_url="https://relay.example"):
+        self.answers = list(answers)
+        self.asked = []
+        self.state = {"relay_url": relay_url}
+
+    def load_state(self):
+        return self.state
+
+    def request_json(self, url, *, method, credential="", timeout=15.0, payload=None):
+        self.asked.append((url, method, credential))
+        answer = self.answers.pop(0) if self.answers else {}
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+class _Refused(RuntimeError):
+    def __init__(self, status):
+        super().__init__(status)
+        self.status = status
+
+
+_FOLLOWED_CALL = "watch_aaaaaaaa"
+_FOLLOWED_HANDLE = {"id": "a" * 22, "token": "a" * 43}
+
+
+@pytest.fixture
+def followed(tmp_path, monkeypatch):
+    store = CallStore(tmp_path)
+    store.add_ring({"id": _FOLLOWED_CALL, "kind": "done", "session_ids": ["s1"]},
+                   handle=dict(_FOLLOWED_HANDLE), relay_url="https://relay.example")
+    monkeypatch.setattr(calls, "FOLLOW_RING_EVERY_S", 0)
+    calls._stopped.clear()
+    return store
+
+
+def _ring_state(store):
+    return [(ring["id"], ring["state"]) for ring in store.rings()["rings"]]
+
+
+def test_a_ringing_computer_keeps_asking_until_the_relay_says_how_the_ring_settled(followed, monkeypatch):
+    relay = _RingRelay([{}, {}, {"id": _FOLLOWED_HANDLE["id"], "by": "watch", "settled": "answered"}])
+    monkeypatch.setattr(calls, "client", relay)
+    calls._follow_ring(followed, _FOLLOWED_CALL)
+    assert len(relay.asked) == 3
+    assert relay.asked[0] == (f"https://relay.example/v1/rings/{_FOLLOWED_HANDLE['id']}/settled", "GET",
+                              _FOLLOWED_HANDLE["token"])
+    assert _ring_state(followed) == [(_FOLLOWED_CALL, "answered")]
+    assert followed.pending_ring(_FOLLOWED_CALL) is None
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 405, 429])
+def test_a_relay_that_cant_answer_the_read_stops_the_follow(followed, monkeypatch, status):
+    relay = _RingRelay([_Refused(status), {"id": _FOLLOWED_HANDLE["id"], "settled": "answered"}])
+    monkeypatch.setattr(calls, "client", relay)
+    calls._follow_ring(followed, _FOLLOWED_CALL)
+    assert len(relay.asked) == 1
+    assert _ring_state(followed) == [(_FOLLOWED_CALL, "ringing")]
+
+
+def test_a_failed_read_or_an_answer_of_the_wrong_shape_is_asked_again(followed, monkeypatch):
+    relay = _RingRelay([_Refused(503), None, ["x"], {"id": "b" * 22, "settled": "answered"},
+                        {"id": _FOLLOWED_HANDLE["id"], "settled": "declined"}])
+    monkeypatch.setattr(calls, "client", relay)
+    calls._follow_ring(followed, _FOLLOWED_CALL)
+    assert len(relay.asked) == 5
+    assert _ring_state(followed) == [(_FOLLOWED_CALL, "declined")]
+
+
+def test_the_follow_stops_when_the_relay_moves_or_the_plugin_unloads(followed, monkeypatch):
+    moved = _RingRelay([{"id": _FOLLOWED_HANDLE["id"], "settled": "answered"}], relay_url="https://other.example")
+    monkeypatch.setattr(calls, "client", moved)
+    calls._follow_ring(followed, _FOLLOWED_CALL)
+    assert moved.asked == []
+    unloaded = _RingRelay([{"id": _FOLLOWED_HANDLE["id"], "settled": "answered"}])
+    monkeypatch.setattr(calls, "client", unloaded)
+    calls._stopped.set()
+    try:
+        calls._follow_ring(followed, _FOLLOWED_CALL)
+    finally:
+        calls._stopped.clear()
+    assert unloaded.asked == []
+    assert _ring_state(followed) == [(_FOLLOWED_CALL, "ringing")]
+
+
+def test_the_follow_gives_up_after_its_polls(followed, monkeypatch):
+    relay = _RingRelay([])
+    monkeypatch.setattr(calls, "client", relay)
+    monkeypatch.setattr(calls, "FOLLOW_RING_POLLS", 4)
+    calls._follow_ring(followed, _FOLLOWED_CALL)
+    assert len(relay.asked) == 4
+    assert _ring_state(followed) == [(_FOLLOWED_CALL, "ringing")]
+
+
+def test_a_store_that_fails_mid_follow_is_logged_not_raised(followed, monkeypatch, caplog):
+    relay = _RingRelay([{"id": _FOLLOWED_HANDLE["id"], "settled": "answered"}])
+    monkeypatch.setattr(calls, "client", relay)
+
+    def broken(*args):
+        raise OSError("calls file unreadable")
+
+    monkeypatch.setattr(followed, "remote_stop", broken)
+    with caplog.at_level("WARNING"):
+        calls._follow_ring(followed, _FOLLOWED_CALL)
+    assert "could not follow a ringing call's settlement" in caplog.text
