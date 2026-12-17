@@ -13,8 +13,9 @@ gives a route to or from one no steps.
 
 Like location, it's a building block: search, look a place up, directions
 with leave-by times and travel times to several places, for any chat, cron
-job, place rule or skill. Every lookup is logged in the location read log
-(which action and chat, never the query).
+job, place rule or skill. Once location is shared, every lookup is logged in
+the location read log (which action and chat, never the query); before that,
+nothing is logged and no location store is made.
 
 ``navigate`` opens Apple Maps on the phone with directions. It's a confirm
 prompt (present_store) carrying where to: Conduit opens Maps straight away

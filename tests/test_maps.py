@@ -692,13 +692,12 @@ def test_navigate_before_location_is_shared_leaves_no_location_store(home, monke
     assert "conduit://settings/location" in rules["note"]
 
 
-def test_a_lookup_before_location_is_shared_leaves_no_location_store(home, apple, monkeypatch, tmp_path):
+def test_a_lookup_before_location_is_shared_leaves_no_location_store(home, apple, monkeypatch):
     monkeypatch.setattr(maps, "client", FakeClient({"delivered": True}))
-    monkeypatch.setattr(maps.location_tool, "get_hermes_home", lambda: tmp_path)
     apple.answers["search"] = {"results": [BOOTS]}
     answer = _call({"action": "search", "query": "pharmacy", "near": "51.52,-0.14"})
     assert answer["ok"] and answer["places"][0]["name"] == "Boots"
-    assert not list(tmp_path.glob("conduit-location*"))
+    assert not list(home.glob("conduit-location*"))
 
 
 def test_navigate_from_another_profile_is_logged_under_it(home, monkeypatch):

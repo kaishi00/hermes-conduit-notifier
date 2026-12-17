@@ -4732,8 +4732,8 @@ own position stays on the phone: "from me" answers carry durations,
 distances and places at the detail they chose for background sharing
 ("places only" refuses "me"). It needs background location sharing and a
 Conduit that says it answers maps lookups (`sharing.features`); until both are
-on, the tool's answer says where to turn that sharing on. Lookups are logged
-in the location read log
+on, the tool's answer says where to turn that sharing on. Once location is
+shared, lookups are logged in the location read log
 (action and chat, never the query); budgets are 30 wakes an hour and 120 a
 day, a repeat within 2 minutes is answered from the last answer, and when
 the phone doesn't answer, a trip from "me" to a saved place gets a labelled
