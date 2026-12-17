@@ -3677,6 +3677,11 @@ and the dashboard routes under one file lock, so they survive restarts:
   late retry of the report arrives after. Nothing rings again. A retried
   report keeps the first; a profile keeps at most 20 waiting, each for a
   day. 409 when the profile isn't paired and no computer asked for rings in the last 30 days, 400 for anything malformed.
+- **Call prewarm:** when this profile has a speech server set, a call starts
+  warming it before it rings: a background dial opens the server's realtime
+  socket, waking a sleeping host and starting its model, then closes once the
+  server answers. The call rings at once either way, and a prewarm that fails
+  changes nothing. With no speech server set, nothing is dialed.
 - **Conduit first (0.36+):** every turn of a main conversation also gets one
   line naming what the phone shares with this profile (calendar and
   reminders, health, location, phone status, contacts) and saying to use
