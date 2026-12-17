@@ -2985,6 +2985,8 @@ def test_a_prewarm_through_a_proxy_lets_the_proxy_reach_the_server(monkeypatch):
     _fake_websockets(monkeypatch, lambda url, **kwargs: seen.append(kwargs) or _FakePrewarmSocket(seen, "{}"))
     monkeypatch.setattr(calls, "_speech_server_prewarm_proxy", lambda url, connect: {"proxy": "http://proxy:3128"})
     monkeypatch.setattr(calls, "_speech_server_prewarm_socket", lambda url: pytest.fail("dialed around the proxy"))
+    monkeypatch.setattr(calls.socket, "getaddrinfo",
+                        lambda *a, **k: [(None, None, None, "", ("192.0.2.7", 443))])
     assert calls._prewarm_speech_server(("wss://speech.example/v1/realtime", {})) == "warm"
     assert seen[0]["proxy"] == "http://proxy:3128" and "sock" not in seen[0]
 
@@ -3066,3 +3068,77 @@ def test_the_direct_prewarm_reads_no_proxy_again(monkeypatch):
     monkeypatch.setattr(calls, "_speech_server_prewarm_socket", lambda url: FakeTCP())
     assert calls._prewarm_speech_server(("wss://speech.example/v1/realtime", {})) == "warm"
     assert seen[0]["proxy"] is None and "sock" in seen[0]
+
+
+def test_a_proxied_prewarm_refuses_a_name_this_host_resolves_to_metadata(monkeypatch, caplog):
+    _fake_websockets(monkeypatch, lambda url, **kwargs: pytest.fail("dialed through the proxy"))
+    monkeypatch.setattr(calls, "_speech_server_prewarm_proxy", lambda url, connect: {"proxy": "http://proxy:3128"})
+    monkeypatch.setattr(calls.socket, "getaddrinfo",
+                        lambda *a, **k: [(None, None, None, "", ("169.254.169.254", 443))])
+    with caplog.at_level("INFO"):
+        assert calls._prewarm_speech_server(("wss://speech.example/v1/realtime", {})) == "not_ready"
+    assert "cloud metadata address" in caplog.text
+
+
+def test_a_proxied_prewarm_dials_a_name_only_the_proxy_resolves(monkeypatch):
+    seen = []
+    _fake_websockets(monkeypatch, lambda url, **kwargs: seen.append(kwargs) or _FakePrewarmSocket(seen, "{}"))
+    monkeypatch.setattr(calls, "_speech_server_prewarm_proxy", lambda url, connect: {"proxy": "http://proxy:3128"})
+
+    def unresolvable(*args, **kwargs):
+        raise OSError("no such name")
+
+    monkeypatch.setattr(calls.socket, "getaddrinfo", unresolvable)
+    assert calls._prewarm_speech_server(("wss://speech.internal/v1/realtime", {})) == "warm"
+    assert seen[0]["proxy"] == "http://proxy:3128"
+
+
+def test_a_refused_redirect_is_logged_as_one(monkeypatch, caplog):
+    def connect(url, **kwargs):
+        raise calls._PrewarmRedirectRefused("the call prewarm follows no redirect")
+
+    _fake_websockets(monkeypatch, connect)
+    monkeypatch.setattr(calls, "_speech_server_prewarm_proxy", lambda url, connect: {})
+    monkeypatch.setattr(calls, "_speech_server_prewarm_proxied_name_refused", lambda url: False)
+    with caplog.at_level("INFO"):
+        assert calls._prewarm_speech_server(("wss://speech.example/v1/realtime", {})) == "not_ready"
+    assert "redirect, not followed" in caplog.text and "didn't answer" not in caplog.text
+
+
+def _no_env_proxy(monkeypatch):
+    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
+                 "WSS_PROXY", "wss_proxy", "WS_PROXY", "ws_proxy", "SOCKS_PROXY", "socks_proxy"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_the_prewarm_takes_the_push_proxys_arguments(monkeypatch):
+    from conduit_push import push_proxy
+    monkeypatch.setattr(push_proxy, "websocket_kwargs", lambda url, connect: {"proxy": "http://push:3128"})
+    assert calls._speech_server_prewarm_proxy("wss://speech.example", object) == {"proxy": "http://push:3128"}
+
+
+def test_an_unusable_push_proxy_warms_nothing(monkeypatch):
+    from conduit_push import push_proxy
+
+    def unavailable(url, connect):
+        raise push_proxy.ProxyUnavailableError("websockets too old for the proxy")
+
+    monkeypatch.setattr(push_proxy, "websocket_kwargs", unavailable)
+    assert calls._speech_server_prewarm_proxy("wss://speech.example", object) is None
+
+
+def test_the_environments_proxy_lets_websockets_carry_the_prewarm(monkeypatch):
+    from conduit_push import push_proxy
+    monkeypatch.setattr(push_proxy, "websocket_kwargs", lambda url, connect: {})
+    _no_env_proxy(monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", "http://env-proxy:3128")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    assert calls._speech_server_prewarm_proxy("wss://speech.example", object) == {}
+
+
+def test_without_a_proxy_the_prewarm_dials_directly(monkeypatch):
+    from conduit_push import push_proxy
+    monkeypatch.setattr(push_proxy, "websocket_kwargs", lambda url, connect: {})
+    _no_env_proxy(monkeypatch)
+    assert calls._speech_server_prewarm_proxy("wss://speech.example", object) is False
