@@ -501,3 +501,37 @@ def test_withdrawing_an_ask_takes_back_an_answer_a_stopped_reply_left_there(bots
     far.sides["near"].flush()  # the close reaches the far side, which takes its answer back
     assert far.sides["far"].store.read()["outbox"] == []
     assert store_mod.Store(far.kazuha).get(theirs.ref).status == "stopped"
+
+
+@pytest.mark.parametrize("side", ["decline", "withdraw"])
+def test_a_close_that_stops_midway_leaves_the_ask_open_and_the_answer_taken_back(bots, far, monkeypatch, side):
+    call("work_ask", {"bot": "Kazuha on Linux", "text": "Deploy"})
+    far.flush()
+    mine, = store_mod.Store(bots["hermes"]).list()
+    theirs, = store_mod.Store(far.kazuha).list()
+    answer = f"answer.{theirs.ask_id}"
+    far.sides["far"].queue(WINDOWS, links_mod.ANSWER, {"v": links_mod.VERSION, "ask_id": theirs.ask_id,
+                                                       "to": "default", "text": "Half done."}, message_id=answer)
+    real = work.work_store.Store.update
+
+    def stop(self, ref, **fields):
+        if fields.get("status") == "stopped":
+            raise RuntimeError("the plugin stopped")
+        return real(self, ref, **fields)
+
+    monkeypatch.setattr(work.work_store.Store, "update", stop)
+    with pytest.raises(RuntimeError):
+        if side == "decline":
+            work._decline(far.kazuha, store_mod.Store(far.kazuha), theirs)
+        else:
+            work.far_close(far.sides["far"], WINDOWS, {"v": links_mod.VERSION, "ask_id": theirs.ask_id,
+                                                       "to": "kazuha", "by": "asker", "why": ""})
+    assert store_mod.Store(far.kazuha).get(theirs.ref).status == "running"
+    assert all(item["id"] != answer for item in far.sides["far"].store.read()["outbox"])
+    monkeypatch.setattr(work.work_store.Store, "update", real)
+    if side == "decline":
+        work._decline(far.kazuha, store_mod.Store(far.kazuha), store_mod.Store(far.kazuha).get(theirs.ref))
+    else:
+        work.far_close(far.sides["far"], WINDOWS, {"v": links_mod.VERSION, "ask_id": theirs.ask_id,
+                                                   "to": "kazuha", "by": "asker", "why": ""})
+    assert store_mod.Store(far.kazuha).get(theirs.ref).status == "stopped"
