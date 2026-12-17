@@ -1102,26 +1102,20 @@ def hosted_rooms(home: Path) -> list[tuple[str, str, list[Any]]]:
     return [room[1:] for room in sorted(found.values(), key=lambda room: -room[0])]
 
 
-def _hosted_in(path: Path) -> list[tuple[Any, Any, Any]]:
+def _hosted_in(path: Path) -> list[tuple[Any, Any, Any, Any]]:
+    """``(room_id, name, members_json, updated_at)`` for each room the store hosts
+    and hasn't disbanded. A store from before Hermes kept a column goes without
+    it: no time (oldest), or every room when it can't say which were disbanded."""
     if not path.exists():
         return []
     conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=READ_TIMEOUT)
     try:
-        try:
-            return conn.execute("SELECT room_id, name, members_json, updated_at FROM hosted_rooms "
-                                "WHERE disbanded_at IS NULL").fetchall()
-        except sqlite3.OperationalError as error:
-            if "no such table" in str(error).lower():
-                return []
-            if "no such column" not in str(error).lower():
-                raise
-        # A store from before Hermes kept a room's times.
-        try:
-            return [(*row, None) for row in conn.execute("SELECT room_id, name, members_json FROM hosted_rooms")]
-        except sqlite3.OperationalError as error:
-            if any(missing in str(error).lower() for missing in ("no such table", "no such column")):
-                return []
-            raise
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(hosted_rooms)")}
+        if not {"room_id", "name", "members_json"} <= columns:
+            return []
+        updated = "updated_at" if "updated_at" in columns else "NULL"
+        live = " WHERE disbanded_at IS NULL" if "disbanded_at" in columns else ""
+        return conn.execute(f"SELECT room_id, name, members_json, {updated} FROM hosted_rooms{live}").fetchall()
     finally:
         conn.close()
 
@@ -1405,6 +1399,11 @@ def _peer_ids(members: Optional[list[Any]]) -> tuple[str, ...]:
         if isinstance(target, dict) and target.get("kind") == "peer":
             peers.append(str(target.get("peer_id") or ""))
     return tuple(peers)
+
+
+def handle_shaped(handle: str) -> bool:
+    """Whether a handle from another host's roster is shaped like Hermes' handles."""
+    return bool(_HANDLE.fullmatch(handle))
 
 
 def _others(members: Optional[list[Any]]) -> tuple[str, ...]:

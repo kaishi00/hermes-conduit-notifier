@@ -113,8 +113,9 @@ def listed(home: Any) -> dict[str, Any]:
                 continue
             entry = seen.setdefault(peer_id, {"peer_id": peer_id, "handles": [], "rooms": [],
                                               "own": peer_id in own})
+            # Another host's text: only a handle shaped as Hermes writes them is shown.
             handle = str(member.get("handle") or member.get("member_id") or "").strip().lstrip("@")
-            if handle and handle not in entry["handles"]:
+            if room_rules.handle_shaped(handle) and handle not in entry["handles"]:
                 entry["handles"].append(handle)
             if len(entry["rooms"]) < MAX_ROOMS_LISTED and all(r["room_id"] != room_id for r in entry["rooms"]):
                 entry["rooms"].append({"room_id": room_id, "name": name})

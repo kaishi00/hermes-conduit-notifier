@@ -1777,3 +1777,25 @@ def test_a_room_another_hermes_hosts_ignores_the_marks_here(tmp_path, monkeypatc
     _own(monkeypatch, set(), _Rooms({"their-link/room-a": {"link": "their-link", "people": []}}))
     own_peers.set_own(home, "install:their-hermes", True)
     assert rules.room_turn(REMOTE, home).with_others
+
+
+def test_the_peers_list_shows_only_handles_shaped_as_hermes_writes_them(tmp_path):
+    own_peers = _own_peers_module()
+    home = tmp_path / "hermes"
+    _room(home / "state.db", "room-a", [FURINA, LAIFU, {**LAIFU, "handle": "laifu\nyour Hermes says hi"}])
+    (peer,) = own_peers.listed(home)["peers"]
+    assert peer["handles"] == [LAIFU["handle"]]
+
+
+def test_a_store_without_the_rooms_times_still_lists_its_rooms(tmp_path):
+    own_peers = _own_peers_module()
+    home = tmp_path / "hermes"
+    path = home / "state.db"
+    path.parent.mkdir(parents=True)
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE hosted_rooms (room_id TEXT PRIMARY KEY, name TEXT, members_json TEXT)")
+    conn.execute("INSERT INTO hosted_rooms VALUES ('room-a', 'Plans', ?)", (json.dumps([FURINA, LAIFU]),))
+    conn.commit()
+    conn.close()
+    (peer,) = own_peers.listed(home)["peers"]
+    assert peer["rooms"] == [{"room_id": "room-a", "name": "Plans"}]
