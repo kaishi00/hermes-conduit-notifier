@@ -375,6 +375,8 @@ def _note_request(connection: Any, watch: _Open, method: Any, began: float) -> N
         if method != RESUME_METHOD:
             return
         with _lock:
+            if watch.done:
+                return  # two resumes that began together: the first answer is the return's
             watch.done = True
             _opens.pop(connection, None)
             _running.pop(id(watch), None)
