@@ -808,3 +808,14 @@ def test_moving_a_rule_to_another_kind_of_source_drops_the_other_filters(store):
     assert moved["routes"] == [] and moved["events"] == [] and moved["chats"] == ["#launch"]
     back = store.update(rule["id"], {"source": "webhook"})
     assert back["chats"] == []
+
+
+def test_a_static_route_over_an_mcp_subscription_is_no_mcp_event(tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        "platforms:\n  webhook:\n    extra:\n      routes:\n        mcp-tracker-0123456789ab:\n          prompt: x\n")
+    (tmp_path / "webhook_subscriptions.json").write_text(json.dumps({
+        "mcp-tracker-0123456789ab": {"mcp_event": {"server": "tracker", "name": "ticket.created"}}}))
+    assert webhook_routes.mcp_route_event("mcp-tracker-0123456789ab", tmp_path) is None
+    (tmp_path / "config.yaml").write_text("")
+    assert webhook_routes.mcp_route_event("mcp-tracker-0123456789ab", tmp_path) == {
+        "server": "tracker", "name": "ticket.created"}

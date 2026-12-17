@@ -151,12 +151,13 @@ def listed(profile: Optional[str], root: Optional[Path] = None) -> list[dict[str
 
 def mcp_route_event(name: str, root: Optional[Path] = None) -> Optional[dict[str, str]]:
     """The MCP event an MCP Events route subscribes to (server and event
-    name), or None. Those routes are always dynamic, so only that file is
-    read (the admission hook asks, on the gateway's loop)."""
+    name), or None. Only an ``mcp-`` name can be one (the admission hook
+    asks, on the gateway's loop, so other routes read nothing); a static
+    route of that name wins over the subscription, as in the listener."""
     if not name.startswith("mcp-"):
         return None
     try:
-        found = _dynamic(root or _root()).get(name)
+        found = routes(root).get(name)
     except Exception:  # noqa: BLE001
         return None
     return mcp_event(found) if isinstance(found, dict) else None
