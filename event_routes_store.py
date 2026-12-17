@@ -52,7 +52,10 @@ NOT_SOURCES = frozenset({"local", "tui", "cli", "api_server", "relay", "bot-chat
 MAX_NAME = 80
 MAX_FILTER_ITEMS = 20
 MAX_FILTER_CHARS = 200
-MAX_FALLBACK_CHARS = 6000  # a full-content note (4000 characters of words) and its frame
+# A full-content note at its longest: 4000 characters of words, the two
+# fences around them (each one longer than the words' longest run of
+# backticks or tildes) and its frame. Never cut in practice.
+MAX_FALLBACK_CHARS = 16000
 _SOURCE = re.compile(r"^[a-z][a-z0-9_-]{0,39}\Z")
 _RULE_ID = re.compile(r"^er_[0-9a-f]{12}\Z")
 _FILTERS = ("senders", "chats", "words")
@@ -218,10 +221,12 @@ class EventRoutesStore:
                 if entry.get("outcome") != "queued" and isinstance(entry.get("receipt"), str)
                 and isinstance(entry.get("fallback"), dict)]
 
-    def shown(self, receipt: str) -> None:
+    def shown(self, receipt: str, detail: Callable[[str], str] = lambda detail: detail) -> None:
+        """A settled wake's notice is written: its detail says so (``detail``)."""
         with self._locked() as state:
             for entry in state["log"]:
                 if entry.get("receipt") == receipt and entry.get("outcome") != "queued":
+                    entry["detail"] = detail(entry.get("detail") or "")[:MAX_FILTER_CHARS]
                     entry.pop("receipt", None)
                     entry.pop("fallback", None)
 

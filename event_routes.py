@@ -203,7 +203,7 @@ def _longest_run(text: str, mark: str) -> int:
 
 def marks(rule: dict[str, Any], event: Event, delivery: str) -> dict[str, Any]:
     return {"conduit_event": {"rule_id": rule["id"], "rule": label(rule), "platform": event.platform,
-                              "sender": event.sender, "headline": event.headline, "delivery": delivery}}
+                              "sender": _line(event.sender), "headline": event.headline, "delivery": delivery}}
 
 
 # --- The hook ---------------------------------------------------------------------------
@@ -323,6 +323,12 @@ def deliver(home: Path, rule: dict[str, Any], event: Event, key: str, admitted: 
     return outcome
 
 
+def shown_instead(detail: str) -> str:
+    """A wake's detail that says its notice showed instead, cut to fit the log."""
+    suffix = "; shown instead"
+    return f"{detail[:MAX_DETAIL_CHARS - len(suffix)]}{suffix}"
+
+
 def _fallback(rule: dict[str, Any], event: Event) -> dict[str, Any]:
     """What a queued wake shows instead, should its turn not run."""
     sender = event.sender_name or event.sender_id or event.chat_id
@@ -354,7 +360,7 @@ def _deliver(home: Path, rule: dict[str, Any], event: Event, key: str, admitted:
             return outcome, wake_detail, "wake"
         # Not woken (no door, the bot not running, or the turn refused or
         # failed): the event still shows, as a notice.
-        delivery, detail = "notice", f"{wake_detail}; shown instead" if outcome else wake_detail
+        delivery, detail = "notice", shown_instead(wake_detail) if outcome else wake_detail
     if not chat:
         return "failed", "This bot has no Bot Chat yet", delivery
     text = note_text(rule, event, wake=False)
@@ -411,14 +417,12 @@ def refresh(home: Path, store: Optional[EventRoutesStore] = None) -> None:
         outcome, detail = _receipt_outcome(receipt)
         if outcome == "queued":
             continue
-        if outcome in ("blocked", "failed"):
-            suffix = "; shown instead"
-            detail = f"{detail[:MAX_DETAIL_CHARS - len(suffix)]}{suffix}"
+        # A turn that didn't run says "shown instead" once its notice is written (``shown``).
         store.settle(key, outcome, detail)
     # A notice the Bot Chat couldn't take yet (busy) is tried again on the next read.
     for key, fallback in store.unshown():
         if _show_fallback(home, key, fallback):
-            store.shown(key)
+            store.shown(key, shown_instead)
 
 
 def _show_fallback(home: Path, key: str, fallback: dict[str, Any]) -> bool:

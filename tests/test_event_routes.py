@@ -571,10 +571,12 @@ def test_a_queued_wakes_notice_is_tried_again_while_the_bot_chat_is_busy(tmp_pat
     bot_chat.state["error"] = "the Bot Chat is busy or its history can't be written now"
     routes.refresh(tmp_path, store)
     assert store.log()[0]["outcome"] == "blocked" and len(store.unshown()) == 1 and bot_chat.pushes == []
+    assert not store.log()[0]["detail"].endswith("shown instead")
     bot_chat.state["error"] = None
     routes.refresh(tmp_path, store)
     routes.refresh(tmp_path, store)
     assert store.unshown() == [] and len(bot_chat.notes) == 2 and bot_chat.pushes == ["botchat1"]
+    assert store.log()[0]["detail"].endswith("; shown instead")
 
 
 def test_a_taken_over_event_past_the_limit_stamps_no_hold(tmp_path):
