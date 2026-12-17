@@ -174,6 +174,7 @@ def normalize_cards(value: Any, notes: list[str] | None = None,
         if "live" in card:
             if card["live"] in live:
                 del card["live"]
+                card.pop("frames", None)
                 if notes is not None:
                     notes.append(f"cards[{index}].live: another card has that name, left out")
             else:

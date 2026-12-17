@@ -93,31 +93,37 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
         raise
 
 
-def _copy_file_atomic(source: Path, dest: Path, max_bytes: int) -> bool:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".img-", suffix=dest.suffix, dir=str(dest.parent))
+def _stage_file_with_hash(source: Path, scope_dir: Path, suffix: str, max_bytes: int) -> tuple[str, str, int] | None:
+    """Copy ``source`` into a temporary file under ``scope_dir`` while
+    computing its SHA-256 digest and byte size in a single pass."""
+    scope_dir.mkdir(parents=True, exist_ok=True)
+    tmp_name: str | None = None
     copied = 0
+    hasher = hashlib.sha256()
     try:
-        with open(source, "rb") as reader, os.fdopen(fd, "wb") as writer:
-            while True:
-                chunk = reader.read(65536)
-                if not chunk:
-                    break
-                copied += len(chunk)
-                if copied > max_bytes:
-                    raise ValueError("over size limit")
-                writer.write(chunk)
-            writer.flush()
-        if copied <= 0:
+        with open(source, "rb") as reader:
+            fd, tmp_name = tempfile.mkstemp(prefix=".img-", suffix=suffix, dir=str(scope_dir))
+            with os.fdopen(fd, "wb") as writer:
+                while True:
+                    chunk = reader.read(65536)
+                    if not chunk:
+                        break
+                    copied += len(chunk)
+                    if copied > max_bytes:
+                        raise ValueError("over size limit")
+                    hasher.update(chunk)
+                    writer.write(chunk)
+                writer.flush()
+        if copied <= 0 or tmp_name is None:
             raise ValueError("empty file")
-        os.replace(tmp_name, dest)
-        return True
+        return tmp_name, hasher.hexdigest(), copied
     except (OSError, ValueError):
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        return False
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+        return None
 
 
 def _load_meta(path: Path) -> dict[str, Any]:
@@ -228,14 +234,21 @@ def record_frame(
                             continue
                         stored_frames.append(entry)
 
+                    staged = _stage_file_with_hash(source_resolved, scope_dir, suffix, max_bytes)
+                    if staged is None:
+                        return []
+                    tmp_name, digest, copied_size = staged
                     source_key = source_resolved.as_posix()
                     same_as_latest = (
                         bool(stored_frames)
                         and stored_frames[-1].get("source") == source_key
-                        and stored_frames[-1].get("source_mtime") == mtime_ms
-                        and stored_frames[-1].get("size") == stat.st_size
+                        and stored_frames[-1].get("sha256") == digest
                     )
                     if same_as_latest:
+                        try:
+                            os.unlink(tmp_name)
+                        except OSError:
+                            pass
                         if clean_label is not None:
                             stored_frames[-1]["label"] = clean_label
                     else:
@@ -244,8 +257,18 @@ def record_frame(
                         dest = scope_dir / filename
                         candidate_url = f"MEDIA:{dest.as_posix()}"
                         if len(candidate_url) > max_url_length:
+                            try:
+                                os.unlink(tmp_name)
+                            except OSError:
+                                pass
                             return []
-                        if not _copy_file_atomic(source_resolved, dest, max_bytes):
+                        try:
+                            os.replace(tmp_name, dest)
+                        except OSError:
+                            try:
+                                os.unlink(tmp_name)
+                            except OSError:
+                                pass
                             return []
                         try:
                             dest_mtime = int(dest.stat().st_mtime_ns // 1_000_000)
@@ -257,7 +280,8 @@ def record_frame(
                             "at": at_s,
                             "source": source_key,
                             "source_mtime": mtime_ms,
-                            "size": stat.st_size,
+                            "size": copied_size,
+                            "sha256": digest,
                         }
                         if clean_label is not None:
                             entry["label"] = clean_label
