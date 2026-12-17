@@ -692,6 +692,15 @@ def test_navigate_before_location_is_shared_leaves_no_location_store(home, monke
     assert "conduit://settings/location" in rules["note"]
 
 
+def test_a_lookup_before_location_is_shared_leaves_no_location_store(home, apple, monkeypatch, tmp_path):
+    monkeypatch.setattr(maps, "client", FakeClient({"delivered": True}))
+    monkeypatch.setattr(maps.location_tool, "get_hermes_home", lambda: tmp_path)
+    apple.answers["search"] = {"results": [BOOTS]}
+    answer = _call({"action": "search", "query": "pharmacy", "near": "51.52,-0.14"})
+    assert answer["ok"] and answer["places"][0]["name"] == "Boots"
+    assert not list(tmp_path.glob("conduit-location*"))
+
+
 def test_navigate_from_another_profile_is_logged_under_it(home, monkeypatch):
     work = home / "profiles" / "work"
     for path in (home, work):
@@ -755,6 +764,7 @@ def test_navigate_without_a_conduit_that_opens_maps_gives_the_link(home, monkeyp
     answer = _call({"action": "navigate", "to": "51.5, -0.12", "mode": "cycling"})
     assert answer["ok"] is False and answer["error"] == "not_set_up"
     assert answer["link"] == "https://maps.apple.com/?daddr=51.5%2C-0.12" and not queue.events
+    assert "none is paired with it yet" in answer["note"] and "in touch lately" in answer["note"]
 
 
 def test_a_subagent_cant_navigate(home):
