@@ -29,6 +29,8 @@ logger = logging.getLogger(__name__)
 
 SUBSCRIPTIONS = "webhook_subscriptions.json"
 MAX_LISTED = 200
+# As many event types as a rule can name (event_routes_store.MAX_FILTER_ITEMS).
+MAX_EVENTS = 20
 
 
 def _root() -> Path:
@@ -36,7 +38,9 @@ def _root() -> Path:
     try:
         from hermes_constants import get_routing_process_hermes_home
 
-        return Path(get_routing_process_hermes_home())
+        home = get_routing_process_hermes_home()
+        if home:
+            return Path(home)
     except (ImportError, AttributeError):
         pass
     try:
@@ -54,7 +58,7 @@ def profile_for(home: Path, root: Optional[Path] = None) -> Optional[str]:
     profile's own name under profiles/; None for a home outside both."""
     try:
         home, root = Path(home).resolve(), (root or _root()).resolve()
-    except OSError:
+    except (OSError, TypeError):
         return None
     if home == root:
         return "default"
@@ -129,7 +133,7 @@ def describe(name: str, route: dict[str, Any]) -> dict[str, Any]:
         entry.update(kind="mcp", server=mcp["server"], event=mcp["name"])
     events = route.get("events")
     if isinstance(events, list):
-        entry["events"] = [event for event in events if isinstance(event, str)][:50]
+        entry["events"] = [event for event in events if isinstance(event, str)][:MAX_EVENTS]
     description = route.get("description")
     if isinstance(description, str) and description.strip():
         entry["description"] = " ".join(description.split())[:200]
@@ -145,8 +149,14 @@ def listed(profile: Optional[str], root: Optional[Path] = None) -> list[dict[str
     except Exception:  # noqa: BLE001 — an unreadable store lists none; a rule can still be typed
         logger.debug("conduit_push: webhook routes not read", exc_info=True)
         return []
-    return [describe(name, route) for name, route in sorted(found.items())
-            if profile_of(route) == profile and reaches_rules(route)][:MAX_LISTED]
+    eligible = [describe(name, route) for name, route in sorted(found.items())
+                if profile_of(route) == profile and reaches_rules(route)]
+    if len(eligible) > MAX_LISTED:
+        # Past the cap a route is left off the list, not off the rules: a
+        # rule can still name it, so the log says which ones went unlisted.
+        logger.info("conduit_push: %d webhook routes for %s, listing the first %d (from %s on, unlisted)",
+                    len(eligible), profile, MAX_LISTED, eligible[MAX_LISTED]["name"])
+    return eligible[:MAX_LISTED]
 
 
 def mcp_route_event(name: str, root: Optional[Path] = None) -> Optional[dict[str, str]]:
