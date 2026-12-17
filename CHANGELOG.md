@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.289.1 (2026-12-17)
+
+### Fixes
+
+- Closing an ask from your other Hermes without an answer no longer lets a half-sent answer through.
+
 ## 0.289.0 (2026-12-17)
 
 ### New and improved
