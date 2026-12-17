@@ -681,6 +681,17 @@ def test_navigate_sends_a_go_prompt_carrying_where_to(home, monkeypatch):
     assert store.reads()[0]["action"] == "maps navigate"
 
 
+def test_navigate_before_location_is_shared_leaves_no_location_store(home, monkeypatch, tmp_path):
+    _present(home)
+    monkeypatch.setattr(maps, "client", Enqueued())
+    monkeypatch.setattr(maps.location_tool, "get_hermes_home", lambda: tmp_path)
+    answer = _call({"action": "navigate", "to": "Heathrow Terminal 5"}, session_id="session-1")
+    assert answer["ok"] is True
+    assert not list(tmp_path.glob("conduit-location*"))
+    rules = json.loads(maps.location_tool.handle({"action": "rules"}, session_id="session-1"))
+    assert "conduit://settings/location" in rules["note"]
+
+
 def test_navigate_from_another_profile_is_logged_under_it(home, monkeypatch):
     work = home / "profiles" / "work"
     for path in (home, work):
