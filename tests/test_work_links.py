@@ -300,3 +300,61 @@ def test_chains_read_each_sides_bots_as_its_own():
     out = links_mod.chain_out(["default", f"@{LINUX}/kazuha", "@lnk_other_01/x"], LINUX)
     assert out == [{"mine": "default"}, {"yours": "kazuha"}, {"other": "@lnk_other_01/x"}]
     assert links_mod.chain_in(out, WINDOWS) == [f"@{WINDOWS}/default", "kazuha", "~@lnk_other_01/x"]
+
+
+def test_a_whole_name_two_links_share_is_asked_which_with_their_ids(bots, far, monkeypatch):
+    other = "lnk_linux_0002"
+    near = far.sides["near"]
+    monkeypatch.setattr(near, "_own", lambda: frozenset({LINUX, other}))
+    monkeypatch.setattr(near, "_theirs", lambda: {LINUX: {"bots": LINUX_BOTS}, other: {"bots": LINUX_BOTS}})
+    monkeypatch.setattr(near, "_link", lambda wanted: {"id": wanted, "name": "Linux", "status": "linked",
+                                                       "kinds": list(links_mod.KINDS)})
+    refused = call("work_ask", {"bot": "Kazuha on Linux", "text": "Which?"})
+    assert refused["error"] == "which_bot" and f"@{LINUX}/kazuha" in refused["note"] \
+        and f"@{other}/kazuha" in refused["note"]
+    assert call("work_ask", {"bot": f"@{other}/kazuha", "text": "That one"})["ok"]
+
+
+def test_an_ask_waiting_to_go_over_a_link_no_longer_own_fails_unsent(bots, far, hermes):
+    far.down = True
+    call("work_ask", {"bot": "Kazuha on Linux", "text": "Hi"})
+    far.sides["near"].flush()
+    far.down = False
+    far.own[LINUX] = False
+    far.now["t"] += links_mod.MAX_BACKOFF_S + 1
+    far.sides["near"].flush()
+    mine, = store_mod.Store(bots["hermes"]).list()
+    assert mine.status == "failed" and "no longer marked as your own" in mine.error
+    assert far.kinds_sent() == [] and far.sides["near"].store.read()["outbox"] == []
+
+
+def test_withdrawing_an_ask_that_hasnt_gone_takes_it_back(bots, far):
+    far.down = True
+    call("work_ask", {"bot": "Kazuha on Linux", "text": "Hi"})
+    far.sides["near"].flush()
+    mine, = store_mod.Store(bots["hermes"]).list()
+    assert call("work_close", {"ref": mine.ref})["ok"]
+    far.down = False
+    far.now["t"] += links_mod.MAX_BACKOFF_S + 1
+    far.flush()
+    assert far.kinds_sent() == [links_mod.CLOSE]
+    assert store_mod.Store(far.kazuha).list(include_closed=True) == []
+
+
+def test_a_note_or_an_answer_that_never_went_is_told_to_its_sender(bots, far, hermes, monkeypatch):
+    call("work_ask", {"bot": "Kazuha on Linux", "text": "Deploy"})
+    far.flush()
+    theirs, = store_mod.Store(far.kazuha).list()
+    far.down = True
+    as_home(monkeypatch, far.kazuha)
+    assert call("work_reply", {"ref": theirs.ref, "text": "Deployed."}, session_id=KAZUHA_CHAT)["ok"]
+    assert call("work_tell", {"bot": "Furina on Windows", "text": "Also built."}, session_id=KAZUHA_CHAT)["ok"]
+    far.sides["far"].flush()
+    far.now["t"] += links_mod.LASTS_S + 1
+    far.sides["far"].flush()
+    assert far.sides["far"].store.read()["outbox"] == []
+    hermes.calls.clear()
+    work.flush_wakes()
+    told = submitted(hermes, KAZUHA_CHAT)
+    assert any(f"{theirs.ref}: your answer to “Deploy” never reached Furina on Windows" in text for text in told)
+    assert any("Your note to a bot on Windows («Also built.») never reached it" in text for text in told)

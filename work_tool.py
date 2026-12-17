@@ -2409,7 +2409,9 @@ def _far_bot(home: Path, args: dict, what: str) -> tuple[Optional[work_links.Far
         logger.debug("conduit_push: couldn't look for a bot on the other Hermes", exc_info=True)
         return None, None
     if found is None and could_be:
-        names = ", ".join(bot.label for bot in could_be)
+        labels = [bot.label for bot in could_be]
+        names = ", ".join(bot.label if labels.count(bot.label) == 1 else f"{bot.label} ({bot.id})"
+                          for bot in could_be)
         return None, {"ok": False, "error": "which_bot",
                       "note": f"More than one bot on the user's other Hermes is called {_cut(args.get('bot'), 40)}: "
                               f"{names}. Name the one you mean, as written there. Nothing was sent."}
@@ -2653,6 +2655,42 @@ FAR_SWEEP_S = 600
 _far_swept: dict[str, float] = {}
 
 
+def far_unsent(links: work_links.WorkLinks, link_id: str, kind: str, body: dict, why: str) -> None:
+    """An envelope this side queued that never went (it ran out, or its Link ended or isn't own any more):
+    the bot that sent it hears, as a failed receipt would tell it. A close or a receipt is only logged: the
+    other Hermes hears nothing for a week either way."""
+    if kind == work_links.ASK:
+        far_receipt(links, link_id, {"v": work_links.VERSION, "of": "ask", "id": body.get("ask_id", ""),
+                                     "to": body.get("from", ""), "ok": False, "code": "unsent", "why": why,
+                                     "ref": "", "text": ""})
+    elif kind == work_links.TELL:
+        far_receipt(links, link_id, {"v": work_links.VERSION, "of": "tell", "id": body.get("id", ""),
+                                     "to": body.get("from", ""), "ok": False, "code": "unsent", "why": why,
+                                     "ref": "", "text": _cut(body.get("text", ""), 120)})
+    elif kind == work_links.ANSWER:
+        _answer_unsent(links, link_id, body, why)
+    else:
+        logger.info("conduit_push: a %s over Link %s never went: %s", kind, link_id, why)
+
+
+def _answer_unsent(links: work_links.WorkLinks, link_id: str, body: dict, why: str) -> None:
+    """An answer that never reached the bot that asked from the other Hermes: the bot that answered hears."""
+    from . import location_profiles
+
+    root = Path(links.root)
+    for home in [root] + [path for _, path in location_profiles.profile_homes(root) if path != root]:
+        store = work_store.Store(home)
+        asked = _theirs_far(store, body.get("ask_id", ""), "ask_in", link_id)
+        if asked is None:
+            continue
+        chat = _bot_chat_of(home) or asked.coordinator
+        if chat:
+            who = (asked.requested_by or {}).get("name") or "the bot that asked"
+            _queue_wake(home, chat, f"- {asked.ref}: your answer to “{asked.title}” never reached {who}: {why}. "
+                                    "Tell the user if it still matters.")
+        return
+
+
 def far_sweep(root: Path, now: Optional[float] = None) -> None:
     """Asks to the other Hermes that never got a receipt within the mailbox's hold fail, and their Bot Chats
     hear it: that Hermes was off all that time, or its plugin dropped them."""
@@ -2667,7 +2705,7 @@ def far_sweep(root: Path, now: Optional[float] = None) -> None:
     for home in homes:
         try:
             store = work_store.Store(home)
-            for asked in store.asks_since("ask_out", now - 30 * 86400):
+            for asked in store.asks_since("ask_out", 0):
                 executor = asked.executor or {}
                 if (asked.status != "waiting" or asked.closed_at or executor.get("delivered") is not False
                         or now - asked.created_at < work_links.UNDELIVERED_S):
@@ -2909,7 +2947,11 @@ def _withdraw(home: Path, store: work_store.Store, ask: work_store.Work) -> dict
     profile = (ask.executor or {}).get("bot")
     far = work_links.parse_far(profile)
     if far is not None:
-        _far_close(_far_links(home), far[0], ask.ask_id, far[1], "asker")
+        links = _far_links(home)
+        # An ask still waiting to go is taken back, so a Link that comes back can't carry it after the close;
+        # the close goes all the same, for one already on its way.
+        links.unqueue(f"ask.{ask.ask_id}")
+        _far_close(links, far[0], ask.ask_id, far[1], "asker")
         return {"ok": True, "ref": ask.ref, "title": ask.title,
                 "note": f"Closed {ask.ref}; {_ask_bot(ask)} is told over the user's Link that it no longer needs "
                         "answering."}

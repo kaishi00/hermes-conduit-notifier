@@ -167,7 +167,8 @@ class WorkLinks:
 
     def find(self, wanted: Any) -> tuple[Optional[FarBot], list[FarBot]]:
         """The far bot ``wanted`` names: "Nahida on Linux", its profile on that Hermes, or a bare name or
-        profile only one far bot has. (None, the bots it could be) when a bare name fits several."""
+        profile only one far bot has. (None, the bots it could be) when a name fits several: two own Links
+        may share a name, and two bots a display name, so even a whole name picks one only when it's alone."""
         key = " ".join(str(wanted or "").split()).casefold().lstrip("@")
         if not key:
             return None, []
@@ -175,8 +176,10 @@ class WorkLinks:
         whole = [bot for bot in bots if key in (f"{bot.name} on {bot.hermes}".casefold(),
                                                 f"{bot.profile} on {bot.hermes}".casefold(),
                                                 bot.id.casefold().lstrip("@"))]
-        if whole:
+        if len(whole) == 1:
             return whole[0], []
+        if whole:
+            return None, whole
         bare = [bot for bot in bots if key in (bot.name.casefold(), bot.profile.casefold())]
         if len(bare) == 1:
             return bare[0], []
@@ -200,6 +203,16 @@ class WorkLinks:
                                         "until": now + LASTS_S, "tries": 0, "next_at": 0})
         return message_id
 
+    def unqueue(self, message_id: str) -> bool:
+        """Takes back an envelope that hasn't gone yet. Whether it was still to go."""
+        if not self.store.path.exists():
+            return False
+        with self.store.update() as state:
+            kept = [item for item in state["outbox"] if item["id"] != message_id]
+            taken = len(kept) != len(state["outbox"])
+            state["outbox"] = kept
+        return taken
+
     def pass_once(self) -> None:
         """Sends what's still to go, and now and then fails the asks that never got a receipt."""
         from . import work_tool  # noqa: PLC0415
@@ -209,14 +222,21 @@ class WorkLinks:
             self.flush()
 
     def flush(self) -> None:
-        """Sends what's still to go. One the mailbox didn't take is tried again later, less and less often; one
-        that ran out, or whose Link ended, goes, and an ask in it fails on the asking side."""
+        """Sends what's still to go, over a Link that's still the user's own. One the mailbox didn't take is
+        tried again later, less and less often; one that ran out, or whose Link ended or is no longer marked
+        own, goes, and the side that sent it hears it never arrived."""
         now = int(self.clock())
+        try:
+            own = self.own()
+        except Exception:  # noqa: BLE001 — tried again next pass
+            logger.debug("conduit_push: couldn't read the own Links", exc_info=True)
+            return
         for item in self.store.read()["outbox"]:
-            gone = item["until"] <= now
-            if not gone and item.get("next_at", 0) > now:
+            why = ("it couldn't be sent to that Hermes" if item["until"] <= now else
+                   "the Link to that Hermes is no longer marked as your own" if item["link"] not in own else "")
+            if not why and item.get("next_at", 0) > now:
                 continue
-            if not gone:
+            if not why:
                 try:
                     self.send(item["link"], item["kind"], item["body"], message_id=item["id"])
                 except room_links.LinkError as exc:
@@ -225,11 +245,11 @@ class WorkLinks:
                                     exc.code)
                         self._later(item, now)
                         continue
-                    gone = True
+                    why = "the Link to that Hermes ended"
             with self.store.update() as state:
                 state["outbox"] = [other for other in state["outbox"] if other["id"] != item["id"]]
-            if gone and item["kind"] == ASK:
-                _undelivered(self, item["link"], item["body"], "it couldn't be sent to that Hermes")
+            if why:
+                _undelivered(self, item["link"], item["kind"], item["body"], why)
 
     def _later(self, item: dict, now: int) -> None:
         with self.store.update() as state:
@@ -257,12 +277,14 @@ class WorkLinks:
         handler(self, received.link_id, body)
 
 
-def _undelivered(links: WorkLinks, link_id: str, body: dict, why: str) -> None:
+def _undelivered(links: WorkLinks, link_id: str, kind: str, body: dict, why: str) -> None:
+    """An envelope that never went: its sender here hears it, as a failed receipt would tell it."""
     from . import work_tool  # noqa: PLC0415
 
-    work_tool.far_receipt(links, link_id, {"v": VERSION, "of": "ask", "id": body.get("ask_id", ""),
-                                            "to": body.get("from", ""), "ok": False, "code": "unsent",
-                                            "why": why, "ref": "", "text": ""})
+    try:
+        work_tool.far_unsent(links, link_id, kind, body, why)
+    except Exception:  # noqa: BLE001 — the rest of the outbox still goes
+        logger.warning("conduit_push: couldn't tell a bot its %s never went", kind, exc_info=True)
 
 
 # --- The envelopes' bodies --------------------------------------------------------------------------------
