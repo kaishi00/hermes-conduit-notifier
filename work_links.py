@@ -185,12 +185,6 @@ class WorkLinks:
             return bare[0], []
         return None, bare
 
-    def by_id(self, value: Any) -> Optional[FarBot]:
-        parsed = parse_far(value)
-        if parsed is None:
-            return None
-        return next((bot for bot in self.far_bots() if (bot.link_id, bot.profile) == parsed), None)
-
     # --- What's still to go ----------------------------------------------------------------------------
 
     def queue(self, link_id: str, kind: str, body: dict, message_id: str = "") -> str:
