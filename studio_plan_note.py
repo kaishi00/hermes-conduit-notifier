@@ -141,10 +141,14 @@ def _failed(content: Any) -> bool:
 
 STUDIO_SAYS = ("[Conduit Studio]", "Conduit Studio:")  # how Studio's own notes and handoff start
 # A note of Studio's that quotes the person (an answer, or a batch's changes) closes its last quote with
-# `". Call …`: the note runs from its start to there, whatever the quotes hold (an odd `"`, line breaks),
-# and on through the older notes it names after that ("Still open from before: …"), which quote too.
+# `". Call <its notes tool> `: the note runs from its start to there, whatever the quotes hold (an odd `"`,
+# line breaks, a `". Call ` of the person's own), and on through the older notes it names after that
+# ("Still open from before: …"), which quote too. The tool names and closing sentence are the engine's
+# (studio_engine/studio-engine.mjs deliver() and stillOpen(); tests/test_studio_plan_note.py ties them).
+_STUDIO_NOTES_CALLS = ("conduit_studio with action notes", "studio_notes")
 _QUOTING_NOTE = re.compile(
-    r'^[ \t]*(?:\[Conduit Studio\]|Conduit Studio:)[^\n]*?".*?"\. Call '
+    r'^[ \t]*(?:\[Conduit Studio\]|Conduit Studio:)[^\n]*?".*?"\. Call (?:'
+    + "|".join(map(re.escape, _STUDIO_NOTES_CALLS)) + r') '
     r'(?:[^\n]*? Still open from before: .*?The same call returns them; close each once it is handled\.|[^\n]*)',
     re.S | re.M,
 )

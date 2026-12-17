@@ -2,6 +2,7 @@
 nudged every few messages it writes none (studio_plan_note)."""
 import importlib
 import json
+import pathlib
 
 import pytest
 from test_turn_surface import plugin  # noqa: F401
@@ -313,6 +314,27 @@ def test_studios_note_naming_older_open_notes_quoted_across_lines_is_still_studi
     assert note_mod.messages_since_page([_user("a"), still_open]) == 1
     with_words = dict(still_open, content=still_open["content"].replace("[/OUT", "and the drums softer\n[/OUT"))
     assert note_mod.messages_since_page([_user("a"), with_words]) == 2
+
+
+def test_an_answer_that_itself_holds_a_call_line_is_still_studios():
+    # The person's answer holds `". Call ` and a line break: the note runs on to Studio's own call.
+    note = {"role": "user", "display_kind": "steer", "content":
+            '[OUT-OF-BAND USER MESSAGE]\nConduit Studio: Eric answered on n3 in "Moon Song": "say \"hi\". Call '
+            'me\nafter". Call conduit_studio with action notes to read the whole thread.\n[/OUT-OF-BAND USER MESSAGE]'}
+    assert note_mod.messages_since_page([_user("a"), note]) == 1
+
+
+def test_the_quoting_note_matches_the_engines_wording():
+    # Studio's engine writes these notes; template drift there must fail here.
+    engine = (pathlib.Path(note_mod.__file__).parent / "studio_engine" / "studio-engine.mjs").read_text()
+    deliver = engine[engine.index("const [notes, ack, reply] = a.kind"):]
+    for call in note_mod._STUDIO_NOTES_CALLS:
+        assert f'"{call}"' in deliver[:400]
+    assert deliver.count('. Call ${notes} ') == 2, "both quoting notes close their quote with the notes call"
+    still_open = engine[engine.index("\tstillOpen(agentId, ns) {"):]
+    assert "` Still open from before: ${" in still_open[:600]
+    assert "}. The same call returns them; close each once it is handled.`" in still_open[:600]
+    assert note_mod.STUDIO_SAYS[1] + " ${this.person} answered on" in deliver
 
 
 def test_a_steer_with_studios_quoting_note_and_the_users_words_counts():
