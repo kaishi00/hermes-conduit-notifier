@@ -3143,4 +3143,6 @@ def test_without_a_proxy_the_prewarm_dials_directly(monkeypatch):
     from conduit_push import push_proxy
     monkeypatch.setattr(push_proxy, "websocket_kwargs", lambda url, connect: {})
     _no_env_proxy(monkeypatch)
+    import urllib.request
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {})  # no system proxy either
     assert calls._speech_server_prewarm_proxy("wss://speech.example", object) is False
