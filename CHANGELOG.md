@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.290.0 (2026-12-17)
+
+### New and improved
+
+- Mark your other Hermes among a room's Hermes peers: Settings > Multiplayer in Conduit lists each Hermes that joined the rooms this Hermes hosts through Hermes' own peering, with a switch to mark it as yours. A room whose peers are all marked runs here without your room rules, as a room over your own Links does. The mark is this Hermes' alone; your other Hermes keeps its own (GET/PUT `/rooms/own-peers`).
+
 ## 0.289.1 (2026-12-17)
 
 ### Fixes
