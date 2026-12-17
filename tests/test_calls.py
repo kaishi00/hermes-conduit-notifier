@@ -2578,6 +2578,7 @@ def followed(tmp_path, monkeypatch):
     store.add_ring({"id": _FOLLOWED_CALL, "kind": "done", "session_ids": ["s1"]},
                    handle=dict(_FOLLOWED_HANDLE), relay_url="https://relay.example")
     monkeypatch.setattr(calls, "FOLLOW_RING_EVERY_S", 0)
+    monkeypatch.setattr(calls, "_rings_followed", {})
     calls._stopped.clear()
     return store
 
@@ -2695,6 +2696,54 @@ def test_a_ring_already_followed_gets_no_second_follower_and_an_old_one_none(fol
     calls.follow_rings(followed)
     assert len(started) == 1, "a settled ring is followed no more"
     assert _ring_state(followed) == [(_FOLLOWED_CALL, "declined")]
+
+
+def test_a_ring_the_relay_refused_to_read_is_not_followed_again(followed, monkeypatch):
+    started = []
+    monkeypatch.setattr(calls, "_spawn", lambda work: started.append(work) or True)
+    relay = _RingRelay([_Refused(429)])
+    monkeypatch.setattr(calls, "client", relay)
+    followed.note_computer()
+    calls.follow_rings(followed)
+    started[0]()
+    calls.follow_rings(followed)
+    assert len(started) == 1, "a refused or limited read isn't asked again from the rings feed"
+    assert len(relay.asked) == 1
+    assert _ring_state(followed) == [(_FOLLOWED_CALL, "ringing")]
+
+
+def test_a_follower_that_cant_start_leaves_the_ring_to_the_next_feed_read(followed, monkeypatch):
+    def broken(work):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(calls, "_spawn", broken)
+    followed.note_computer()
+    with pytest.raises(RuntimeError):
+        calls.follow_rings(followed)
+    started = []
+    monkeypatch.setattr(calls, "_spawn", lambda work: started.append(work) or True)
+    calls.follow_rings(followed)
+    assert len(started) == 1
+
+
+def test_a_follow_stops_once_the_ring_is_past_the_answer_window(tmp_path, monkeypatch):
+    now = [1000.0]
+    store = CallStore(tmp_path, clock=lambda: now[0])
+    store.add_ring({"id": _FOLLOWED_CALL, "kind": "done", "session_ids": ["s1"]},
+                   handle=dict(_FOLLOWED_HANDLE), relay_url="https://relay.example")
+    monkeypatch.setattr(calls, "FOLLOW_RING_EVERY_S", 0)
+    calls._stopped.clear()
+    relay = _RingRelay([{}, {}, {}, {}])
+    real = relay.request_json
+
+    def late(*args, **kwargs):
+        now[0] += 31
+        return real(*args, **kwargs)
+
+    relay.request_json = late
+    monkeypatch.setattr(calls, "client", relay)
+    calls._follow_ring(store, _FOLLOWED_CALL)
+    assert len(relay.asked) == 2, "a follower started late stops when the ring's window ends"
 
 
 def test_a_ring_past_the_answer_window_is_not_followed(tmp_path, monkeypatch):

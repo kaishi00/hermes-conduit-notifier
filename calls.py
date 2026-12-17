@@ -44,7 +44,7 @@ from . import chat_on_screen, client, cron_runs, location_profiles, reply_source
 # Bound at import, so a test that stands in for client still leaves the exit
 # order on the real one.
 from .client import run_before_exit_drain, stop_running_before_exit_drain
-from .calls_store import ALERT_DELAY_S, MAX_HOLD_S, CallStore, _settled_signature
+from .calls_store import ALERT_DELAY_S, MAX_HOLD_S, RING_ANSWER_WINDOW_S, CallStore, _settled_signature
 from .location_store import LocationStore
 from .events import push_event
 
@@ -158,8 +158,12 @@ def _note_ring(event: dict[str, Any], answer: Any = None) -> None:
         logger.warning("Conduit could not keep a call for its computers", exc_info=True)
 
 
-# The rings being followed, by calls file and call: one follower each.
+# The rings being followed, by calls file and call: one follower each. A
+# ring whose follower ended (settled, refused or limited by the relay, or out
+# of polls) is not followed again while it could still be listed: _rings_followed
+# keeps when each ended, for twice the answer window.
 _following: set[tuple[str, str]] = set()
+_rings_followed: dict[tuple[str, str], float] = {}
 _following_lock = threading.Lock()
 
 
@@ -173,7 +177,10 @@ def follow_rings(store: CallStore) -> None:
     for call_id in store.followed_rings():
         key = (str(store.path), call_id)
         with _following_lock:
-            if key in _following:
+            now = time.monotonic()
+            for old in [k for k, ended in _rings_followed.items() if now - ended > 2 * RING_ANSWER_WINDOW_S]:
+                del _rings_followed[old]
+            if key in _following or key in _rings_followed:
                 continue
             _following.add(key)
 
@@ -183,8 +190,15 @@ def follow_rings(store: CallStore) -> None:
             finally:
                 with _following_lock:
                     _following.discard(key)
+                    _rings_followed[key] = time.monotonic()
 
-        if not _spawn(work):
+        try:
+            started = _spawn(work)
+        except BaseException:
+            with _following_lock:
+                _following.discard(key)
+            raise
+        if not started:
             with _following_lock:
                 _following.discard(key)
 
@@ -201,6 +215,8 @@ def _follow_ring(store: CallStore, call_id: str) -> None:
         url = f"{base}/v1/rings/{handle['id']}/settled"
         for _ in range(FOLLOW_RING_POLLS):
             if _stopped.wait(FOLLOW_RING_EVERY_S) or store.pending_ring(call_id) != handle:
+                return
+            if call_id not in store.followed_rings():  # past the answer window
                 return
             try:
                 if (client.load_state() or {}).get("relay_url", "").rstrip("/") != base:
