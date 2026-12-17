@@ -21,7 +21,7 @@ from typing import Any, Callable, Optional
 
 from hermes_constants import get_hermes_home
 
-from . import link_asks, room_identity, room_links, room_rules, session_titles
+from . import link_asks, room_identity, room_rules, session_titles
 
 logger = logging.getLogger("hermes.plugins.conduit_push")
 
@@ -88,7 +88,7 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool], profile: Callable[[],
     def handler(args: Any, session_id: Any = None, **_: Any) -> str:
         return handle(args, session_id=session_id, is_child=is_child, profile=profile())
 
-    tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler, "check_fn": available}
+    tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler}
     try:
         try:
             ctx.register_tool(**tool, description=SCHEMA["description"], emoji="🤝")
@@ -96,15 +96,6 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool], profile: Callable[[],
             ctx.register_tool(**tool)
     except Exception:  # noqa: BLE001
         logger.warning("conduit_push: could not register %s", TOOL_NAME, exc_info=True)
-
-
-def available() -> bool:
-    """Shown to the model only on an installation with Links."""
-    try:
-        root = room_identity.root_home(get_hermes_home())
-        return (root / room_identity.DIRECTORY / room_links.FILE_NAME).exists()
-    except Exception:  # noqa: BLE001
-        return False
 
 
 def handle(args: Any, *, session_id: Any = None, is_child: Callable[[Any], bool] = lambda _: False,

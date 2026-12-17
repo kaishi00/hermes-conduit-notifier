@@ -125,7 +125,7 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool], skill_path: Any) -> N
         def handler(args: Any, session_id: Any = None, **_: Any) -> str:
             return handle(args, session_id=session_id, is_child=is_child)
 
-        tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler, "check_fn": available}
+        tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler}
         try:
             try:
                 ctx.register_tool(**tool, description=SCHEMA["description"], emoji="❤️")
@@ -147,7 +147,9 @@ def _store() -> HealthStore:
 
 
 def available() -> bool:
-    """Shown to the model only once a Conduit has synced health data here."""
+    """Whether a Conduit has synced health data here. The tool is listed
+    either way: conduit_first's line reads this, and an unsynced profile's
+    own answer says where to turn the sync on."""
     try:
         return _store().has_synced_device()
     except Exception:  # noqa: BLE001

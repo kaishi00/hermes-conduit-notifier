@@ -3,6 +3,7 @@ agent asks a linked person's Hermes with ``conduit_ask_linked``, waits a little 
 before the chat's next turn.
 """
 import json
+import types
 
 import pytest
 
@@ -133,12 +134,14 @@ def test_at_most_ten_asks_an_hour_to_one_person(pair):
     assert call(pair, {"action": "ask", "to": "Laifu", "question": "Q10?"})["error"] == "too_many"
 
 
-def test_the_tool_is_shown_only_with_links(tmp_path, monkeypatch):
+def test_the_tool_is_listed_before_any_link_exists(tmp_path, monkeypatch):
+    """Links decide what the ask finds, not whether the tool is offered."""
+    registered = []
     monkeypatch.setattr(tool, "get_hermes_home", lambda: tmp_path)
-    assert tool.available() is False
-    (tmp_path / "conduit-rooms").mkdir()
-    (tmp_path / "conduit-rooms" / "links.json").write_text("{}")
-    assert tool.available() is True
+    tool.register(types.SimpleNamespace(register_tool=lambda **kwargs: registered.append(kwargs)),
+                  is_child=lambda _: False, profile=lambda: "default")
+    [entry] = registered
+    assert entry["name"] == "conduit_ask_linked" and "check_fn" not in entry
 
 
 def test_every_answer_with_their_text_is_framed_as_theirs():

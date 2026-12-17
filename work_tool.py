@@ -8829,14 +8829,13 @@ ROOM_WORK_SCHEMA = {
 
 
 def register_room_work(ctx: Any) -> None:
-    """Registers conduit_room_work in the rooms toolset, shown where Linked Rooms are set up."""
+    """Registers conduit_room_work in the rooms toolset, offered unless this bot's workstreams are off:
+    before any room is set up too, and its answer says how to set one up."""
     if not hasattr(ctx, "register_tool"):
         return
 
     def check() -> bool:
-        from . import room_asks
-
-        return available() and room_asks.available()
+        return available()
 
     def handler(args: Any, session_id: Any = None, **_: Any) -> str:
         return handle_room_work(args, session_id=session_id)

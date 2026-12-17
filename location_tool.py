@@ -119,7 +119,7 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool], profile: Callable[[],
         def handler(args: Any, session_id: Any = None, **_: Any) -> str:
             return handle(args, session_id=session_id, is_child=is_child, profile=profile())
 
-        tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler, "check_fn": available}
+        tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler}
         try:
             try:
                 ctx.register_tool(**tool, description=SCHEMA["description"], emoji="📍")
@@ -146,7 +146,9 @@ def _shared_store() -> tuple[LocationStore, str | None]:
 
 
 def available() -> bool:
-    """Shown to the model only once a Conduit has shared location here."""
+    """Whether a Conduit has shared location here. The tool is listed either
+    way: conduit_first's line reads this, and an unshared profile's own
+    answer says where to turn the sharing on."""
     try:
         return _store().snapshot() is not None
     except Exception:  # noqa: BLE001
@@ -185,10 +187,14 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
         # Nothing stored (never shared, or wiped, even while the file waits
         # on its rules' jobs): nothing read, and a log row would bring the
         # wiped file back.
-        if store.exists() and store.status()["stored"]:
+        stored = store.exists() and store.status()["stored"]
+        if stored:
             _log(store, action, session)
-        return {"ok": True, "rules": [_rule_view(rule) for rule in store.rules()],
-                "note": f"Up to {MAX_RULES} rules. They run only while the user shares location in the background."}
+        note = f"Up to {MAX_RULES} rules. They run only while the user shares location in the background."
+        if not stored and owner is None:
+            note += (" The user hasn't shared their location with this Hermes profile yet; they can turn it on in "
+                     f"Conduit's {SETTINGS_LINK} (leave the link out of anything spoken).")
+        return {"ok": True, "rules": [_rule_view(rule) for rule in store.rules()], "note": note}
     if action == "remove_rule":
         return _remove_rule(store, args.get("id"), session)
     if action not in ("now", "locate", "places", "history", "distance_to", "set_rule"):

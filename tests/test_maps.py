@@ -3,6 +3,7 @@ import json
 import pathlib
 import sqlite3
 import sys
+import types
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
@@ -254,11 +255,17 @@ def _answering(store, phone, result=None, seen=None):
     return answer
 
 
-def test_the_tool_hides_until_a_phone_can_answer(home):
-    assert maps.available() is False
-    assert _call({"action": "search", "query": "cafe"})["error"] == "unavailable"
-    _shared(home, fix=fix("significant"))
-    assert maps.available() is True
+def test_the_tool_is_listed_before_a_phone_can_answer(home):
+    """A phone that can answer decides what the tool says, not whether it's
+    offered: a model that can't see the tool can't tell the user how to turn
+    maps sharing on."""
+    registered = []
+    maps.register(types.SimpleNamespace(register_tool=lambda **kw: registered.append(kw)),
+                  is_child=lambda _: False, profile=lambda: "default")
+    [entry] = registered
+    assert entry["name"] == "conduit_maps" and "check_fn" not in entry
+    answer = _call({"action": "search", "query": "cafe"})
+    assert answer["error"] == "unavailable" and "conduit://settings/location" in answer["note"]
 
 
 def test_directions_go_to_the_phone_and_come_back_readable(home, monkeypatch):

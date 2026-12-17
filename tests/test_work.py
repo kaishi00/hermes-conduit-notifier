@@ -4479,6 +4479,18 @@ def test_the_checklist_tool_stays_offered_while_the_bot_has_work(on, hermes, mon
     assert registered["work_start"]["check_fn"]() is False
 
 
+def test_room_work_is_offered_on_the_workstreams_setting_alone(on, hermes):
+    """Listed before any room is set up (notifier#1678); only workstreams off hides it."""
+    registered = {}
+    ctx = types.SimpleNamespace(register_tool=lambda **tool: registered.update({tool["name"]: tool}))
+    work.register_room_work(ctx)
+    check = registered[work.ROOM_WORK_TOOL]["check_fn"]
+    assert check() is True
+    on.set_policy("off")
+    work._policy_cache.clear()
+    assert check() is False
+
+
 def test_checklist_calls_leave_the_step_journal_alone(on, hermes):
     start()
     work.step_started(WORKER, "terminal", {"command": "ls"}, tool_call_id="c1")

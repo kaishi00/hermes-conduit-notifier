@@ -74,7 +74,7 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool]) -> None:
     def handler(args: Any, session_id: Any = None, **_: Any) -> str:
         return handle(args, session_id=session_id, is_child=is_child)
 
-    tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler, "check_fn": available}
+    tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler}
     try:
         try:
             ctx.register_tool(**tool, description=SCHEMA["description"], emoji="📰")
@@ -86,14 +86,6 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool]) -> None:
 
 def _store() -> FeedStore:
     return FeedStore(get_hermes_home())
-
-
-def available() -> bool:
-    """Shown to the model only once this profile has a feed."""
-    try:
-        return bool(_store().feeds())
-    except Exception:  # noqa: BLE001
-        return False
 
 
 def handle(args: Any, *, session_id: Any = None, is_child: Callable[[Any], bool] = lambda _: False,
