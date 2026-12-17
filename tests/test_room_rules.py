@@ -1830,9 +1830,10 @@ def test_a_store_with_one_of_the_rooms_times_uses_it(tmp_path, column):
 def test_the_peers_list_goes_by_each_hermes_first_handle(tmp_path):
     own_peers = _own_peers_module()
     home = tmp_path / "hermes"
-    zed = {**LAIFU, "handle": "zed", "member_id": "zed", "target": {**LAIFU["target"], "peer_id": "install:aaa"}}
-    amy = {**LAIFU, "handle": "Amy", "member_id": "amy", "target": {**LAIFU["target"], "peer_id": "install:zzz"}}
-    _room(home / "state.db", "room-a", [FURINA, zed, amy, {**amy, "handle": "amy"}])
+    # "Zed" sorts before "amy" case-sensitively, after it once folded.
+    zed = {**LAIFU, "handle": "Zed", "member_id": "zed", "target": {**LAIFU["target"], "peer_id": "install:aaa"}}
+    amy = {**LAIFU, "handle": "amy", "member_id": "amy", "target": {**LAIFU["target"], "peer_id": "install:zzz"}}
+    _room(home / "state.db", "room-a", [FURINA, zed, amy, {**amy, "handle": "Amy"}])
     peers = own_peers.listed(home)["peers"]
     assert [peer["peer_id"] for peer in peers] == ["install:zzz", "install:aaa"]
-    assert peers[0]["handles"] == ["Amy"]
+    assert peers[0]["handles"] == ["amy"]
