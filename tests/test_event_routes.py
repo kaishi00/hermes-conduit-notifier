@@ -841,5 +841,14 @@ def test_no_launch_home_falls_back_to_the_root(tmp_path, monkeypatch):
     assert webhook_routes.profile_for(tmp_path) == "default"
 
 
+def test_a_home_that_is_no_path_names_no_profile(tmp_path, monkeypatch):
+    def no_root():
+        raise TypeError("expected str, bytes or os.PathLike object, not NoneType")
+    monkeypatch.setattr(webhook_routes, "_root", no_root)
+    assert webhook_routes.profile_for(tmp_path) is None
+    assert webhook_routes.profile_for(None, tmp_path) is None
+    assert webhook_routes.listed(webhook_routes.profile_for(tmp_path)) == []
+
+
 def test_a_link_scheme_in_capitals_still_shows():
     assert routes.payload_facts({"url": "HTTPS://example.com/x"})["url"] == "HTTPS://example.com/x"
