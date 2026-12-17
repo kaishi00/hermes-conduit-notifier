@@ -23,6 +23,7 @@ provides_hooks:
   - post_api_request
   - transform_tool_result
   - transform_llm_output
+  - post_gateway_admission
 provides_tools:
   - conduit_call_user
   - conduit_call_watch
@@ -42,6 +43,7 @@ provides_tools:
   - conduit_health
   - conduit_inbox
   - conduit_feeds
+  - conduit_event_routes
   - conduit_location
   - conduit_user_computer
   - conduit_studio
