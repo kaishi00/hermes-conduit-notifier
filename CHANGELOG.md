@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.295.1 (2026-12-17)
+
+### Fixes
+
+- Asking for directions before location is shared no longer leaves an empty location store behind, so a later question about place rules still says where to turn location on. Directions with no Conduit that opens Apple Maps now say it may not be paired yet, not only that it needs updating.
+
 ## 0.295.0 (2026-12-17)
 
 ### New and improved
