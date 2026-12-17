@@ -209,7 +209,8 @@ def follow_rings(store: CallStore) -> None:
 def _follow_ring(store: CallStore, call_id: str) -> bool | None:
     """Asks the relay how a ring this computer is ringing for settled, while it
     rings: a Watch answer can precede voice presence, or never reach it, and a
-    stop push can be lost. Settles only that ring, and only once."""
+    stop push can be lost. Settles only that ring, and only once. False when
+    the plugin unloaded mid-follow, so the ring may be followed again."""
     try:
         handle = store.pending_ring(call_id)
         if not handle or not handle.get("relay_url"):
