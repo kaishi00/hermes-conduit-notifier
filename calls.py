@@ -1299,6 +1299,42 @@ def _speech_server_prewarm_target() -> tuple[str, dict[str, str]] | None:
     return url, ({"Authorization": f"Bearer {key}"} if key else {})
 
 
+def _speech_server_prewarm_port(url: str) -> int:
+    parts = urllib.parse.urlsplit(url)
+    return parts.port or (443 if parts.scheme == "wss" else 80)
+
+
+def _speech_server_prewarm_addresses(url: str) -> list[str] | None:
+    """The addresses this host resolves the speech server's name to, or None
+    when it can't resolve it."""
+    host = urllib.parse.urlsplit(url).hostname or ""
+    try:
+        infos = socket.getaddrinfo(host, _speech_server_prewarm_port(url), type=socket.SOCK_STREAM)
+    except OSError:
+        return None
+    return list(dict.fromkeys(str(info[4][0]) for info in infos if info[4]))
+
+
+def _speech_server_prewarm_refuses(addresses: list[str]) -> bool:
+    """True, and logged, when any address is a cloud metadata address."""
+    if any(speech_server_config.host_is_metadata(address) for address in addresses):
+        logger.info("Conduit call prewarm skipped: the speech server resolves to a cloud metadata address")
+        return True
+    return False
+
+
+def _speech_server_prewarm_proxied_name_refused(url: str) -> bool:
+    """The live voice's check before a proxied dial: a name this host resolves
+    to a cloud metadata address is refused even though the proxy dials it. A
+    name only the proxy can resolve is allowed."""
+    addresses = _speech_server_prewarm_addresses(url)
+    return bool(addresses) and _speech_server_prewarm_refuses(addresses)
+
+
+class _PrewarmRedirectRefused(ValueError):
+    """A redirect the prewarm's handshake was answered with and didn't follow."""
+
+
 def _speech_server_prewarm_socket(url: str) -> socket.socket | None:
     """A TCP connection to the speech server's checked addresses, or None.
 
@@ -1306,17 +1342,12 @@ def _speech_server_prewarm_socket(url: str) -> socket.socket | None:
     live voice's dial does: one that is a cloud metadata address refuses the
     prewarm, and the dial goes to the checked addresses so a second lookup
     can't answer differently. A name this host can't resolve isn't warmed."""
-    parts = urllib.parse.urlsplit(url)
-    host = parts.hostname or ""
-    port = parts.port or (443 if parts.scheme == "wss" else 80)
-    try:
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except OSError:
+    port = _speech_server_prewarm_port(url)
+    addresses = _speech_server_prewarm_addresses(url)
+    if addresses is None:
         logger.info("Conduit call prewarm skipped: the speech server's name didn't resolve")
         return None
-    addresses = list(dict.fromkeys(str(info[4][0]) for info in infos if info[4]))
-    if not addresses or any(speech_server_config.host_is_metadata(address) for address in addresses):
-        logger.info("Conduit call prewarm skipped: the speech server resolves to a cloud metadata address")
+    if not addresses or _speech_server_prewarm_refuses(addresses):
         return None
     error: OSError | None = None
     for address in addresses:
@@ -1338,12 +1369,16 @@ def _speech_server_prewarm_connect(connect: Any) -> Any:
 
     class NoRedirect(connect):  # type: ignore[misc, valid-type]
         def process_redirect(self, exc: Exception) -> Any:  # websockets 13+
-            # The client follows a returned URL and raises a returned exception, so this refuses every hop.
-            return ValueError("the call prewarm follows no redirect")
+            # Every connection error comes here; the client follows a returned URL and raises a
+            # returned exception, so only a redirect it would follow becomes a refusal.
+            followed = super().process_redirect(exc)
+            if isinstance(followed, str):
+                return _PrewarmRedirectRefused("the call prewarm follows no redirect")
+            return followed
 
         def handle_redirect(self, uri: str) -> None:  # the legacy client
             # The legacy client follows unless this raises.
-            raise ValueError("the call prewarm follows no redirect")
+            raise _PrewarmRedirectRefused("the call prewarm follows no redirect")
 
     return NoRedirect
 
@@ -1412,6 +1447,10 @@ def _prewarm_speech_server(target: tuple[str, dict[str, str]]) -> str:
             except (TypeError, ValueError):
                 pass
         else:
+            refused = await asyncio.get_running_loop().run_in_executor(
+                None, _speech_server_prewarm_proxied_name_refused, url)
+            if refused:
+                return "not_ready"
             options.update(proxied)
         try:
             async with connect(url, open_timeout=SPEECH_PREWARM_OPEN_TIMEOUT_S, **options) as socket_:
@@ -1423,7 +1462,10 @@ def _prewarm_speech_server(target: tuple[str, dict[str, str]]) -> str:
         except Exception as error:  # noqa: BLE001 — the ring still goes
             if sock is not None:
                 sock.close()
-            logger.info("Conduit call prewarm: the speech server didn't answer: %s", type(error).__name__)
+            if isinstance(error, _PrewarmRedirectRefused) or isinstance(error.__cause__, _PrewarmRedirectRefused):
+                logger.info("Conduit call prewarm: the speech server answered with a redirect, not followed")
+            else:
+                logger.info("Conduit call prewarm: the speech server didn't answer: %s", type(error).__name__)
             return "not_ready"
 
     try:
