@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import inspect
 import logging
 import os
 import socket
@@ -1337,9 +1338,11 @@ def _speech_server_prewarm_connect(connect: Any) -> Any:
 
     class NoRedirect(connect):  # type: ignore[misc, valid-type]
         def process_redirect(self, exc: Exception) -> Any:  # websockets 13+
+            # The client follows a returned URL and raises a returned exception, so this refuses every hop.
             return ValueError("the call prewarm follows no redirect")
 
         def handle_redirect(self, uri: str) -> None:  # the legacy client
+            # The legacy client follows unless this raises.
             raise ValueError("the call prewarm follows no redirect")
 
     return NoRedirect
@@ -1402,6 +1405,12 @@ def _prewarm_speech_server(target: tuple[str, dict[str, str]]) -> str:
                 return "not_ready"
             sock.settimeout(None)
             options["sock"] = sock
+            # Direct by construction, as the live voice's direct dial: no proxy is read again.
+            try:
+                if "proxy" in inspect.signature(connect).parameters:
+                    options["proxy"] = None
+            except (TypeError, ValueError):
+                pass
         else:
             options.update(proxied)
         try:
