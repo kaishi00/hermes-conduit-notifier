@@ -23,6 +23,19 @@ a dictionary entry; one that took ``SLOW_S`` or more writes one line:
 Every list counts samples, so none credits more time than the resume took;
 "×6" says six of the pool's threads were at that place at once.
 
+A resume that is quick on its own can still reach the phone late, when the
+new socket's own setup (its ready frame) or a request ahead of it on the
+socket's serial lane took the time (2026-12-17: four slow returns on Eric's
+host left no line above). So a new socket is watched too, from the moment
+Hermes makes its connection until its first resume is answered, at most
+``OPEN_WATCH_S``; when that took ``SLOW_S`` or more, one line says when the
+socket's first request arrived and what each request before the answer took,
+with the loop's and the pool's places over the whole wait:
+
+    conduit_push: a new socket's first session.resume was answered 2.4 s
+    after it opened. First request at 1.9 s. Requests: session.events.since
+    0.02 s at 1.90 s; session.resume 0.45 s at 1.92 s. Loop: ... Pool ...
+
 Frames are a file, a line and a function's name, never a value.
 """
 
@@ -37,6 +50,7 @@ import os
 import sys
 import threading
 import time
+import weakref
 from typing import Any, Callable, Optional
 
 try:
@@ -54,9 +68,22 @@ logger = logging.getLogger(__name__)
 CONTROLS = "gateway.session_controls"
 CONNECTION = "AuthorityConnection"
 METHOD = "resume"
+# A new socket's connection is made, then its requests are answered here.
+OPENED = "__init__"
+DISPATCH = "dispatch"
+RESUME_METHOD = "session.resume"
 _TRACE_FLAG = "__conduit_resume_trace__"
-# Every load's wrapper on duty (on_duty, notifier#1196).
+# Every load's wrapper on duty (on_duty, notifier#1196), one list per method.
 ON_DUTY = "conduit_push_resume_trace_wrappers"
+ON_DUTY_BY_METHOD = {
+    METHOD: ON_DUTY,
+    OPENED: "conduit_push_resume_trace_open_wrappers",
+    DISPATCH: "conduit_push_resume_trace_dispatch_wrappers",
+}
+# A new socket is watched this long for its first resume (a return resumes at once).
+OPEN_WATCH_S = 5.0
+# The requests a slow socket's line names, in the order they came.
+MAX_REQUESTS = 8
 
 # A resume this long is written to the log.
 SLOW_S = 0.5
@@ -74,9 +101,11 @@ POOL_PREFIX = "asyncio_"
 _STDLIB = os.path.dirname(os.__file__)
 
 _lock = threading.Lock()
-# Hermes' class, its own resume, and this load's wrapper.
-_installed: Optional[tuple[Any, Callable[..., Any], Callable[..., Any]]] = None
+# Hermes' class, and per method its own function and this load's wrapper.
+_installed: Optional[tuple[Any, dict[str, tuple[Callable[..., Any], Callable[..., Any]]]]] = None
 _running: dict[int, "_Resume"] = {}
+# The new sockets still waiting for their first resume, by connection.
+_opens: "weakref.WeakKeyDictionary[Any, _Open]" = weakref.WeakKeyDictionary()
 _sampler: Optional[threading.Thread] = None
 
 
@@ -98,6 +127,20 @@ class _Resume:
         self.pool: collections.Counter = collections.Counter()
         self.pool_threads: dict[str, int] = {}
         self.busy = (0, 0)
+        # Past this (monotonic) the watch is dropped unreported; None: until it ends.
+        self.expires: Optional[float] = None
+
+
+class _Open(_Resume):
+    """A new socket until its first resume is answered: no coroutine of its
+    own, so only the loop and the pool are sampled, and the requests it was
+    answered, each as (method, began, took) from the socket's opening."""
+
+    def __init__(self, loop_thread: int) -> None:
+        super().__init__(None, loop_thread)
+        self.expires = self.started + OPEN_WATCH_S
+        self.requests: list[tuple[str, float, float]] = []
+        self.done = False
 
 
 def _place(frame: Any) -> str:
@@ -154,14 +197,15 @@ def _idle(frame: Any) -> bool:
 
 
 def _sample(resume: _Resume, frames: dict[int, Any], pool: list[int]) -> None:
-    waiting = _awaited(resume.coroutine)
+    waiting = _awaited(resume.coroutine) if resume.coroutine is not None else ""
     loop_frame = frames.get(resume.loop_thread)
     loop = _thread_place(loop_frame) if loop_frame is not None else ""
     working = [_thread_place(frame) for frame in (frames.get(ident) for ident in pool)
                if frame is not None and not _idle(frame)]
     with resume.lock:
         resume.samples += 1
-        resume.waiting[waiting] += 1
+        if waiting:
+            resume.waiting[waiting] += 1
         if loop:
             resume.loop[loop] += 1
         at_once = collections.Counter(working)
@@ -177,6 +221,10 @@ def _sample_running() -> bool:
     is running, and the sampler stops."""
     now = time.monotonic()
     with _lock:
+        for key, resume in list(_running.items()):
+            if resume.expires is not None and now >= resume.expires:
+                # A socket that never resumed (a computer's, or one left idle): no return to report.
+                del _running[key]
         if not _running:
             return False
         due = [resume for resume in _running.values()
@@ -241,6 +289,25 @@ def report(resume: _Resume, took: float, outcome: str = TOOK) -> str:
                 f"Pool (up to {busy} of {size} busy): {_listed(resume.pool, resume.pool_threads)}.")
 
 
+def open_report(watch: _Open, took: float) -> str:
+    """The log line for a new socket whose first resume was answered *took*
+    seconds after Hermes made its connection."""
+    line = f"conduit_push: a new socket's first session.resume was answered {took:.2f} s after it opened."
+    with watch.lock:
+        requests = list(watch.requests)
+        if requests:
+            first = min(began for _, began, _ in requests)
+            listed = "; ".join(f"{method} {spent:.2f} s at {began:.2f} s"
+                               for method, began, spent in requests[:MAX_REQUESTS])
+            more = len(requests) - MAX_REQUESTS
+            line += f" First request at {first:.2f} s. Requests: {listed}{f'; {more} more' if more > 0 else ''}."
+        if not watch.samples:
+            return line + " Not sampled."
+        busy, size = watch.busy
+        return (f"{line} Loop: {_listed(watch.loop)}. "
+                f"Pool (up to {busy} of {size} busy): {_listed(watch.pool, watch.pool_threads)}.")
+
+
 def _end(resume: _Resume, outcome: str) -> None:
     """The resume is answered: off the sampler's list, and into the log when
     it was slow. Never raises, so the resume's own answer or error stands."""
@@ -280,9 +347,82 @@ def _traced(own: Callable[..., Any]) -> Callable[..., Any]:
     return resume
 
 
+def _traced_open(own: Callable[..., Any]) -> Callable[..., Any]:
+    def __init__(self: Any, *args: Any, **kwargs: Any) -> None:
+        own(self, *args, **kwargs)
+        try:
+            watch = _Open(threading.get_ident())
+            with _lock:
+                _opens[self] = watch
+            _begin(watch)
+        except Exception:  # noqa: BLE001 - the socket is served whether or not it is watched
+            logger.debug("conduit_push: a new socket went unwatched", exc_info=True)
+
+    functools.update_wrapper(__init__, own)
+    setattr(__init__, _TRACE_FLAG, True)
+    return __init__
+
+
+def _note_request(connection: Any, watch: _Open, method: Any, began: float) -> None:
+    """One request answered on a watched socket; its first resume ends the
+    watch, into the log when the answer came late. Never raises."""
+    try:
+        now = time.monotonic()
+        with watch.lock:
+            if len(watch.requests) < MAX_REQUESTS * 4:
+                watch.requests.append((method if isinstance(method, str) else "?",
+                                       began - watch.started, now - began))
+        if method != RESUME_METHOD:
+            return
+        with _lock:
+            if watch.done:
+                return  # two resumes that began together: the first answer is the return's
+            watch.done = True
+            _opens.pop(connection, None)
+            _running.pop(id(watch), None)
+        took = now - watch.started
+        if took >= SLOW_S:
+            logger.info("%s", open_report(watch, took))
+    except Exception:  # noqa: BLE001 - the trace only watches
+        logger.debug("conduit_push: a new socket's trace wasn't written", exc_info=True)
+
+
+def _traced_dispatch(own: Callable[..., Any]) -> Callable[..., Any]:
+    async def dispatch(self: Any, request: Any, *args: Any, **kwargs: Any) -> Any:
+        watch = _opens.get(self)
+        if watch is None or watch.done or (watch.expires is not None and time.monotonic() >= watch.expires):
+            return await own(self, request, *args, **kwargs)
+        method = request.get("method") if isinstance(request, dict) else None
+        began = time.monotonic()
+        try:
+            return await own(self, request, *args, **kwargs)
+        finally:
+            _note_request(self, watch, method, began)
+
+    functools.update_wrapper(dispatch, own)
+    setattr(dispatch, _TRACE_FLAG, True)
+    return dispatch
+
+
+_WRAPS: dict[str, Callable[[Callable[..., Any]], Callable[..., Any]]] = {
+    METHOD: _traced, OPENED: _traced_open, DISPATCH: _traced_dispatch,
+}
+
+
+def _hermes_own(connection: Any, name: str) -> Optional[Callable[..., Any]]:
+    """Hermes' own *name* on *connection*, under any trace an earlier load of
+    the plugin left on it."""
+    own = vars(connection).get(name)
+    while callable(own) and getattr(own, _TRACE_FLAG, False):
+        own = getattr(own, "__wrapped__", None)
+    return own if callable(own) else None
+
+
 def install() -> bool:
-    """Puts the trace on Hermes' resume, once per process. False when this
-    Hermes has no session authority, whose resumes then go unwatched."""
+    """Puts the trace on Hermes' resume, and on its connections' making and
+    answering, once per process. False when this Hermes has no session
+    authority, whose resumes then go unwatched. A connection without
+    ``__init__`` or ``dispatch`` of its own keeps the resume's trace alone."""
     global _installed
     with _lock:
         if _installed is not None:
@@ -292,25 +432,29 @@ def install() -> bool:
         except Exception:  # noqa: BLE001 - not in Hermes' process (tests, the CLI), or an older Hermes
             logger.debug("conduit_push: no Hermes session controls to trace", exc_info=True)
             return False
-        own = vars(connection).get(METHOD) if isinstance(connection, type) else None
-        # A trace an earlier load of the plugin left behind wraps Hermes' own.
-        while callable(own) and getattr(own, _TRACE_FLAG, False):
-            own = getattr(own, "__wrapped__", None)
-        if not callable(own):
+        if not isinstance(connection, type) or _hermes_own(connection, METHOD) is None:
             logger.info("conduit_push: this Hermes has no %s.%s, so a slow resume isn't traced", CONNECTION, METHOD)
             return False
-        wrapper = _traced(own)
-        on_duty.put_on(ON_DUTY, connection, METHOD, wrapper)
-        _installed = (connection, own, wrapper)
+        names = [METHOD] + [name for name in (OPENED, DISPATCH) if _hermes_own(connection, name) is not None]
+        if len(names) == 2:
+            names = [METHOD]  # a socket is watched from its making to its answers, or not at all
+        wrapped: dict[str, tuple[Callable[..., Any], Callable[..., Any]]] = {}
+        for name in names:
+            own = _hermes_own(connection, name)
+            wrapper = _WRAPS[name](own)
+            on_duty.put_on(ON_DUTY_BY_METHOD[name], connection, name, wrapper)
+            wrapped[name] = (own, wrapper)
+        _installed = (connection, wrapped)
         return True
 
 
 def uninstall() -> None:
-    """Takes this load's trace off duty (the plugin unloads): another load's
-    takes over, else Hermes' own resume goes back (on_duty)."""
+    """Takes this load's traces off duty (the plugin unloads): another load's
+    take over, else Hermes' own functions go back (on_duty)."""
     global _installed
     with _lock:
         installed, _installed = _installed, None
     if installed is not None:
-        connection, own, wrapper = installed
-        on_duty.hand_back(ON_DUTY, connection, METHOD, own, wrapper)
+        connection, wrapped = installed
+        for name, (own, wrapper) in wrapped.items():
+            on_duty.hand_back(ON_DUTY_BY_METHOD[name], connection, name, own, wrapper)

@@ -4,7 +4,11 @@
 The plugin wraps ``gateway.session_controls.AuthorityConnection.resume`` to
 say in the log where a slow resume's time went. It needs the method on the
 class, a coroutine function taking ``(self, ref, params)``; the wrapper passes
-every argument through and returns what Hermes returns.
+every argument through and returns what Hermes returns. It also wraps the
+class's ``__init__`` (a new socket's connection, made right after the socket is
+accepted, ``tui_gateway/ws.py``) and its ``dispatch(request)`` coroutine, which
+answers each of the socket's requests, so a socket's first resume is timed
+from the socket's opening.
 """
 
 from __future__ import annotations
@@ -25,6 +29,9 @@ def test_the_trace_goes_on_hermes_resume_and_comes_off() -> None:
     own = AuthorityConnection.__dict__["resume"]
     assert inspect.iscoroutinefunction(own)
     assert list(inspect.signature(own).parameters)[:3] == ["self", "ref", "params"]
+    own_init, own_dispatch = AuthorityConnection.__dict__["__init__"], AuthorityConnection.__dict__["dispatch"]
+    assert inspect.iscoroutinefunction(own_dispatch)
+    assert list(inspect.signature(own_dispatch).parameters) == ["self", "request"]
 
     spec = importlib.util.spec_from_file_location("conduit_resume_trace", ROOT / "resume_trace.py")
     module = importlib.util.module_from_spec(spec)
@@ -35,7 +42,12 @@ def test_the_trace_goes_on_hermes_resume_and_comes_off() -> None:
         on_duty = AuthorityConnection.__dict__["resume"]
         assert on_duty is not own and on_duty.__wrapped__ is own
         assert inspect.iscoroutinefunction(on_duty)
+        assert AuthorityConnection.__dict__["__init__"].__wrapped__ is own_init
+        dispatch = AuthorityConnection.__dict__["dispatch"]
+        assert dispatch.__wrapped__ is own_dispatch and inspect.iscoroutinefunction(dispatch)
     finally:
         module.uninstall()
         sys.modules.pop(spec.name, None)
     assert AuthorityConnection.__dict__["resume"] is own
+    assert AuthorityConnection.__dict__["__init__"] is own_init
+    assert AuthorityConnection.__dict__["dispatch"] is own_dispatch

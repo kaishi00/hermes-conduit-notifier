@@ -20,8 +20,19 @@ def trace(monkeypatch):
     controls = types.ModuleType("gateway.session_controls")
 
     class AuthorityConnection:
+        def __init__(self, authority=None, transport=None, identity=None, *, operator=False):
+            self.authority = authority
+
         async def resume(self, ref, params):
             return await params["steps"](ref)
+
+        async def dispatch(self, request):
+            params = request.get("params") or {}
+            if "wait" in params:
+                await asyncio.sleep(params["wait"])
+            if request.get("method") == "session.resume":
+                return await self.resume(None, params)
+            return {"ok": True}
 
     controls.AuthorityConnection = AuthorityConnection
     gateway = types.ModuleType("gateway")
@@ -34,9 +45,16 @@ def trace(monkeypatch):
     monkeypatch.setattr(module, "SLOW_S", 0.25)
     monkeypatch.setattr(module, "SAMPLE_AFTER_S", 0.05)
     monkeypatch.setattr(module, "INTERVAL_S", 0.02)
+    # A test's sockets stop being watched soon, so no test's sampler outlives the next one's checks.
+    monkeypatch.setattr(module, "OPEN_WATCH_S", 0.5)
     module.connection, module.own = AuthorityConnection, AuthorityConnection.__dict__["resume"]
     yield module
     module.uninstall()
+
+
+def _resumes(trace):
+    """The resumes being watched, without the new sockets'."""
+    return [watch for watch in trace._running.values() if not isinstance(watch, trace._Open)]
 
 
 def _lines(caplog):
@@ -84,7 +102,7 @@ def test_a_quick_resume_writes_nothing(trace, caplog):
 
     assert asyncio.run(trace.connection().resume("ref", {"steps": quick})) == "ref"
     assert _lines(caplog) == []
-    assert trace._running == {}
+    assert _resumes(trace) == []
 
 
 def test_a_resume_that_blocks_the_loop_says_running_and_where(trace, caplog):
@@ -113,10 +131,12 @@ def test_a_failed_slow_resume_is_reported_and_its_error_kept(trace, caplog):
         asyncio.run(trace.connection().resume("ref", {"steps": fails}))
     (line,) = _lines(caplog)
     assert line.startswith("conduit_push: session.resume failed after 0.")
-    assert trace._running == {}
+    assert _resumes(trace) == []
 
 
-def test_the_sampler_stops_when_no_resume_is_running(trace):
+def test_the_sampler_stops_when_no_resume_is_running(trace, monkeypatch):
+    # The new socket the resume came on is watched only this long.
+    monkeypatch.setattr(trace, "OPEN_WATCH_S", 0.1)
     assert trace.install()
     asyncio.run(trace.connection().resume("ref", {"steps": inventory_step}))
     deadline = time.monotonic() + 2
@@ -173,14 +193,14 @@ def test_a_cancelled_slow_resume_says_cancelled_not_failed(trace, caplog):
     asyncio.run(dropped())
     (line,) = _lines(caplog)
     assert line.startswith("conduit_push: session.resume was cancelled after 0.")
-    assert trace._running == {}
+    assert _resumes(trace) == []
 
 
 def test_a_trace_that_cannot_be_written_leaves_the_resumes_answer(trace, monkeypatch):
     assert trace.install()
     monkeypatch.setattr(trace, "report", lambda *args: 1 / 0)
     assert asyncio.run(trace.connection().resume("ref", {"steps": inventory_step})) == "probed"
-    assert trace._running == {}
+    assert _resumes(trace) == []
 
 
 def test_no_thread_for_the_sampler_leaves_the_resume_unwatched_and_the_next_one_tries_again(trace, monkeypatch):
@@ -241,3 +261,100 @@ def test_threads_at_one_place_count_once_per_sample(trace):
     assert len(places) == 2 and "busy" not in pool.split("): ", 1)[1]
     assert places[0].startswith(whole) and "hold_many" in places[0] and places[0].endswith(" ×8")
     assert places[1].startswith(whole) and "hold_one" in places[1] and "×" not in places[1]
+
+
+def _open_lines(caplog):
+    return [record.getMessage() for record in caplog.records if "new socket" in record.getMessage()]
+
+
+async def quick(ref):
+    return {"resumed": True}
+
+
+def test_a_late_first_resume_on_a_new_socket_names_its_requests_and_the_pool(trace, caplog, monkeypatch):
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(trace, "OPEN_WATCH_S", 2.0)
+    assert trace.install()
+
+    async def a_return():
+        connection = trace.connection()
+        # The socket's own setup holds the pool before its first request is read.
+        await asyncio.to_thread(a_request_handler)
+        await connection.dispatch({"method": "session.events.since", "params": {}})
+        return await connection.dispatch({"method": "session.resume", "params": {"steps": quick}})
+
+    assert asyncio.run(a_return()) == {"resumed": True}
+    [line] = _open_lines(caplog)
+    assert "first session.resume was answered 0.4" in line
+    assert "First request at 0.4" in line
+    assert "Requests: session.events.since 0.00 s at 0.4" in line and "; session.resume 0.00 s at 0.4" in line
+    assert "slow_probe < test_resume_trace.py" in line and "a_request_handler" in line
+    # The resume itself was quick, so it writes no line of its own.
+    assert not [entry for entry in _lines(caplog) if "new socket" not in entry]
+
+
+def test_a_new_socket_that_resumes_at_once_writes_nothing(trace, caplog):
+    caplog.set_level(logging.INFO)
+    assert trace.install()
+
+    async def a_return():
+        connection = trace.connection()
+        return await connection.dispatch({"method": "session.resume", "params": {"steps": quick}})
+
+    asyncio.run(a_return())
+    assert _open_lines(caplog) == []
+    assert len(trace._opens) == 0 and trace._running == {}
+
+
+def test_only_a_sockets_first_resume_is_timed_from_its_opening(trace, caplog):
+    caplog.set_level(logging.INFO)
+    assert trace.install()
+
+    async def two_resumes():
+        connection = trace.connection()
+        await connection.dispatch({"method": "session.resume", "params": {"steps": quick}})
+        await asyncio.sleep(0.3)
+        await connection.dispatch({"method": "session.resume", "params": {"steps": quick}})
+
+    asyncio.run(two_resumes())
+    assert _open_lines(caplog) == []
+
+
+def test_a_socket_that_never_resumes_stops_being_watched(trace, caplog, monkeypatch):
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(trace, "OPEN_WATCH_S", 0.1)
+    assert trace.install()
+
+    async def an_idle_socket():
+        connection = trace.connection()
+        await asyncio.sleep(0.3)
+        # Past the watch, a resume is no return: nothing timed from the opening.
+        await connection.dispatch({"method": "session.resume", "params": {"steps": quick}})
+        return connection
+
+    connection = asyncio.run(an_idle_socket())
+    assert _open_lines(caplog) == []
+    deadline = time.monotonic() + 2
+    while trace._running and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not trace._running
+    assert connection.authority is None  # Hermes' own __init__ still ran
+
+
+def test_the_socket_traces_come_off_with_the_resume_trace(trace):
+    own_init, own_dispatch = trace.connection.__dict__["__init__"], trace.connection.__dict__["dispatch"]
+    assert trace.install()
+    assert trace.connection.__dict__["__init__"].__wrapped__ is own_init
+    assert trace.connection.__dict__["dispatch"].__wrapped__ is own_dispatch
+    trace.uninstall()
+    assert trace.connection.__dict__["__init__"] is own_init
+    assert trace.connection.__dict__["dispatch"] is own_dispatch
+    assert trace.connection.__dict__["resume"] is trace.own
+
+
+def test_a_connection_without_its_own_dispatch_keeps_the_resume_trace_alone(trace):
+    own_init = trace.connection.__dict__["__init__"]
+    del trace.connection.dispatch
+    assert trace.install()
+    assert trace.connection.__dict__["__init__"] is own_init
+    assert getattr(trace.connection.__dict__["resume"], "__wrapped__", None) is trace.own
