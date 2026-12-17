@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.286.3 (2026-12-17)
+
+### Fixes
+
+- A computer still stops ringing for a call answered on the phone or the Watch
+  when the process that sent the call has ended, or when the computer started
+  listening after the call went out.
+
 ## 0.286.2 (2026-12-17)
 
 ### Fixes
