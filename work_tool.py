@@ -2814,12 +2814,25 @@ def _reply(home: Path, store: work_store.Store, args: dict) -> dict:
     asker = (ask.reply_to or {}).get("bot")
     far = work_links.parse_far(asker)
     if far is not None:
-        # From the user's other Hermes: the answer goes back over their Link.
+        # From the user's other Hermes: the answer goes back over their Link. It's queued before the ask is
+        # marked answered, so a crash between the two leaves an ask that can be answered again (the same
+        # message id, so it goes once) rather than one marked answered whose answer never went. Whichever
+        # reply marks it answered, the envelope still to go is made to carry that answer.
+        links = _far_links(home)
+        message_id = f"answer.{ask.ask_id}"
+
+        def body(text: str) -> dict:
+            return {"v": work_links.VERSION, "ask_id": ask.ask_id, "to": far[1], "text": text}
+
+        links.queue(far[0], work_links.ANSWER, body(answer), message_id=message_id)
         if store.update(ask.ref, only_if=("running",), status="done", last_result=answer, error="") is None:
+            now = store.get(ask.ref)
+            if now is not None and now.status == "done":
+                links.rewrite(message_id, body(now.last_result or ""))
+            else:
+                links.unqueue(message_id)
             return {"ok": False, "ref": ask.ref, "error": "answered", "note": f"{ask.ref} was closed meanwhile."}
-        _far_links(home).queue(far[0], work_links.ANSWER, {"v": work_links.VERSION, "ask_id": ask.ask_id,
-                                                           "to": far[1], "text": answer},
-                               message_id=f"answer.{ask.ask_id}")
+        links.rewrite(message_id, body(answer))
         return {"ok": True, "ref": ask.ref, "status": "done",
                 "note": f"Answered {ask.ref}; it goes back to {_ask_bot(ask)} over the user's Link to that Hermes."
                         + _reply_directory(home, ask, args)}

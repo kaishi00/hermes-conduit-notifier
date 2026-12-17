@@ -185,12 +185,6 @@ class WorkLinks:
             return bare[0], []
         return None, bare
 
-    def by_id(self, value: Any) -> Optional[FarBot]:
-        parsed = parse_far(value)
-        if parsed is None:
-            return None
-        return next((bot for bot in self.far_bots() if (bot.link_id, bot.profile) == parsed), None)
-
     # --- What's still to go ----------------------------------------------------------------------------
 
     def queue(self, link_id: str, kind: str, body: dict, message_id: str = "") -> str:
@@ -202,6 +196,16 @@ class WorkLinks:
                 state["outbox"].append({"id": message_id, "link": link_id, "kind": kind, "body": body,
                                         "until": now + LASTS_S, "tries": 0, "next_at": 0})
         return message_id
+
+    def rewrite(self, message_id: str, body: dict) -> bool:
+        """Changes the body of an envelope that hasn't gone yet. Whether it was still to go."""
+        if not self.store.path.exists():
+            return False
+        with self.store.update() as state:
+            items = [item for item in state["outbox"] if item["id"] == message_id]
+            for item in items:
+                item["body"] = body
+        return bool(items)
 
     def unqueue(self, message_id: str) -> bool:
         """Takes back an envelope that hasn't gone yet. Whether it was still to go."""

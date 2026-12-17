@@ -358,3 +358,80 @@ def test_a_note_or_an_answer_that_never_went_is_told_to_its_sender(bots, far, he
     told = submitted(hermes, KAZUHA_CHAT)
     assert any(f"{theirs.ref}: your answer to “Deploy” never reached Furina on Windows" in text for text in told)
     assert any("Your note to a bot on Windows («Also built.») never reached it" in text for text in told)
+
+
+def test_work_list_says_when_an_ask_to_the_other_hermes_hasnt_arrived(bots, far):
+    call("work_ask", {"bot": "Kazuha on Linux", "text": "Deploy the site."})
+
+    def mine():
+        listed = call("work_list", {})
+        rows = [row for row in listed.get("work", listed.get("items", [])) if row.get("kind") == "ask_out"]
+        assert len(rows) == 1, listed
+        return rows[0]
+
+    assert mine()["delivered"].startswith("not yet")
+    far.flush()
+    assert "delivered" not in mine()
+
+
+def test_an_answer_that_couldnt_be_marked_isnt_sent(bots, far, monkeypatch):
+    call("work_ask", {"bot": "Kazuha on Linux", "text": "Deploy"})
+    far.flush()
+    theirs, = store_mod.Store(far.kazuha).list()
+    store_mod.Store(far.kazuha).update(theirs.ref, status="stopped")
+    as_home(monkeypatch, far.kazuha)
+    # The row is no longer running: the reply is refused, and the answer queued first is taken back.
+    monkeypatch.setattr(work.work_store.Store, "get", lambda self, ref: theirs)
+    refused = call("work_reply", {"ref": theirs.ref, "text": "Deployed."}, session_id=KAZUHA_CHAT)
+    assert refused["error"] == "answered", refused
+    assert far.sides["far"].store.read()["outbox"] == []
+
+
+def test_an_answer_survives_a_crash_before_the_ask_is_marked_and_a_retry_sends_the_retry(bots, far, monkeypatch):
+    call("work_ask", {"bot": "Kazuha on Linux", "text": "Deploy"})
+    far.flush()
+    theirs, = store_mod.Store(far.kazuha).list()
+    as_home(monkeypatch, far.kazuha)
+    far.down = True
+    real = work.work_store.Store.update
+
+    def crash(self, ref, **fields):
+        if fields.get("status") == "done":
+            raise RuntimeError("the plugin stopped")
+        return real(self, ref, **fields)
+
+    monkeypatch.setattr(work.work_store.Store, "update", crash)
+    with pytest.raises(RuntimeError):
+        work._reply(far.kazuha, store_mod.Store(far.kazuha), {"ref": theirs.ref, "text": "Deployed."})
+    item, = far.sides["far"].store.read()["outbox"]
+    assert item["kind"] == links_mod.ANSWER and item["body"]["text"] == "Deployed."
+    monkeypatch.setattr(work.work_store.Store, "update", real)
+    assert call("work_reply", {"ref": theirs.ref, "text": "Deployed to prod."}, session_id=KAZUHA_CHAT)["ok"]
+    far.down = False
+    far.now["t"] += links_mod.MAX_BACKOFF_S + 1
+    far.flush()
+    mine = store_mod.Store(bots["hermes"]).by_ask(theirs.ask_id, "ask_out")
+    assert mine.status == "done" and mine.last_result == "Deployed to prod."
+
+
+def test_a_reply_that_loses_a_race_keeps_the_winners_answer_queued(bots, far, monkeypatch):
+    call("work_ask", {"bot": "Kazuha on Linux", "text": "Deploy"})
+    far.flush()
+    theirs, = store_mod.Store(far.kazuha).list()
+    far.down = True
+    as_home(monkeypatch, far.kazuha)
+    real_get = work.work_store.Store.get
+    calls = {"n": 0}
+
+    def stale_then_done(self, ref):
+        calls["n"] += 1
+        if calls["n"] == 1:  # this reply reads it running, then the other reply marks it first
+            row = real_get(self, ref)
+            store_mod.Store(far.kazuha).update(ref, status="done", last_result="Winner.")
+            return row
+        return real_get(self, ref)
+
+    monkeypatch.setattr(work.work_store.Store, "get", stale_then_done)
+    assert call("work_reply", {"ref": theirs.ref, "text": "Loser."}, session_id=KAZUHA_CHAT)["error"] == "answered"
+    item, = far.sides["far"].store.read()["outbox"]
+    assert item["body"]["text"] == "Winner."
