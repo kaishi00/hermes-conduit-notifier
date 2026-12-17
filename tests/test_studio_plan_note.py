@@ -292,3 +292,36 @@ def test_junk_in_the_lag_never_crowds_out_its_lines():
     lines = ["", 3, None, "  "] * 3 + [f"line {n}" for n in range(12)]
     film = note_mod._films_plan({"title": "Moon Song", "view": {"outOfStep": lines}})
     assert film["behind"] == [f"line {n}" for n in range(10)]
+
+
+def test_studios_note_quoting_an_odd_quote_or_a_batch_across_lines_is_still_studios():
+    odd = {"role": "user", "display_kind": "steer", "content":
+           '[OUT-OF-BAND USER MESSAGE]\nConduit Studio: Eric answered on n3 in "Moon Song": "make it 12" wide\n'
+           'and warmer". Call studio_notes to read the whole thread.\n[/OUT-OF-BAND USER MESSAGE]'}
+    batch = {"role": "user", "display_kind": "steer", "content":
+             'Conduit Studio: Eric sent 2 changes together on "Moon Song" (b1): n1 "cut the\nintro"; n2 "louder". '
+             "Call studio_notes to get them with their frames."}
+    assert note_mod.messages_since_page([_user("a"), odd, batch]) == 1
+
+
+def test_a_steer_with_studios_quoting_note_and_the_users_words_counts():
+    merged = {"role": "user", "display_kind": "steer", "content":
+              '[OUT-OF-BAND USER MESSAGE]\nConduit Studio: Eric answered on n3 in "Moon Song": "shorter". '
+              "Call studio_notes to read the whole thread.\nand make the drums softer\n[/OUT-OF-BAND USER MESSAGE]"}
+    assert note_mod.messages_since_page([_user("a"), merged]) == 2
+
+
+def test_an_empty_steer_is_not_the_users():
+    empty = {"role": "user", "display_kind": "steer", "content": "[OUT-OF-BAND USER MESSAGE]\n\n[/OUT-OF-BAND USER MESSAGE]"}
+    assert note_mod.messages_since_page([_user("a"), empty]) == 1
+
+
+def test_the_nudge_fires_on_a_merged_steer_holding_the_users_words(tmp_path):
+    _film(tmp_path, [_bot()], pages=[(p, "x") for p in note_mod.STARTERS])
+    told = plugin.standing_notes.told_by([note_mod.guidance("Moon Song")])
+    merged = {"role": "user", "display_kind": "steer", "content":
+              "[OUT-OF-BAND USER MESSAGE]\nConduit Studio: Eric left a note on shot 3\nmake it shorter\n"
+              "[/OUT-OF-BAND USER MESSAGE]"}
+    three = [_user("a"), _user("b"), merged]
+    assert "sent 3 messages" in note_mod.note(tmp_path, CHAT, "nahida", three, no_title, told=told,
+                                              user_message=merged["content"])

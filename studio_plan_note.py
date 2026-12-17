@@ -140,7 +140,9 @@ def _failed(content: Any) -> bool:
 
 
 STUDIO_SAYS = ("[Conduit Studio]", "Conduit Studio:")  # how Studio's own notes and handoff start
-_QUOTED = re.compile(r'"[^"]*"')
+# A note of Studio's that quotes the person (an answer, or a batch's changes) closes its last quote with
+# `". Call …`: the note runs from its start to there, whatever the quotes hold (an odd `"`, line breaks).
+_QUOTING_NOTE = re.compile(r'^[ \t]*(?:\[Conduit Studio\]|Conduit Studio:)[^\n]*?".*?"\. Call [^\n]*', re.S | re.M)
 
 
 def _not_theirs(message: dict[str, Any]) -> bool:
@@ -153,10 +155,11 @@ def _not_theirs(message: dict[str, Any]) -> bool:
     shown, text = message.get("display_kind"), _text(message.get("content"))
     if shown == "steer":
         said = work_coord._STEER_OPEN.sub("", text).replace(work_coord._STEER_CLOSE, "")
-        # Studio quotes the person's answer in its note ("…"), line breaks and all: those lines are its note's
-        said = _QUOTED.sub('""', said)
+        # Studio quotes the person in its note ("…"), line breaks and all: those lines are its note's
+        said = _QUOTING_NOTE.sub(STUDIO_SAYS[1], said)
         lines = [line.strip() for line in said.splitlines() if line.strip()]
-        return bool(lines) and all(line.startswith(STUDIO_SAYS) for line in lines)
+        # an empty steer holds nothing the user said either
+        return all(line.startswith(STUDIO_SAYS) for line in lines)
     # as work_coord reads the user's words: only rows with no kind, and not Hermes' own
     return shown is not None or work_coord.hermes_own(text)
 
