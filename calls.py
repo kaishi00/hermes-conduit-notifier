@@ -216,6 +216,8 @@ def _follow_ring(store: CallStore, call_id: str) -> None:
         for _ in range(FOLLOW_RING_POLLS):
             if _stopped.wait(FOLLOW_RING_EVERY_S) or store.pending_ring(call_id) != handle:
                 return
+            if call_id not in store.followed_rings():  # past the answer window
+                return
             try:
                 if (client.load_state() or {}).get("relay_url", "").rstrip("/") != base:
                     return

@@ -2726,6 +2726,26 @@ def test_a_follower_that_cant_start_leaves_the_ring_to_the_next_feed_read(follow
     assert len(started) == 1
 
 
+def test_a_follow_stops_once_the_ring_is_past_the_answer_window(tmp_path, monkeypatch):
+    now = [1000.0]
+    store = CallStore(tmp_path, clock=lambda: now[0])
+    store.add_ring({"id": _FOLLOWED_CALL, "kind": "done", "session_ids": ["s1"]},
+                   handle=dict(_FOLLOWED_HANDLE), relay_url="https://relay.example")
+    monkeypatch.setattr(calls, "FOLLOW_RING_EVERY_S", 0)
+    calls._stopped.clear()
+    relay = _RingRelay([{}, {}, {}, {}])
+    real = relay.request_json
+
+    def late(*args, **kwargs):
+        now[0] += 31
+        return real(*args, **kwargs)
+
+    relay.request_json = late
+    monkeypatch.setattr(calls, "client", relay)
+    calls._follow_ring(store, _FOLLOWED_CALL)
+    assert len(relay.asked) == 2, "a follower started late stops when the ring's window ends"
+
+
 def test_a_ring_past_the_answer_window_is_not_followed(tmp_path, monkeypatch):
     now = [1000.0]
     store = CallStore(tmp_path, clock=lambda: now[0])

@@ -1,5 +1,6 @@
 import os
 import contextlib
+import importlib
 import importlib.util
 import json
 import pathlib
@@ -758,3 +759,15 @@ def test_waiting_clarify_timeout_prefers_approval_gateway_with_tools_fallback(mo
     monkeypatch.delitem(sys.modules, "approval.clarify_gateway")
     monkeypatch.delitem(sys.modules, "approval")
     assert api.waiting._clarify_timeout() == 420.0
+
+
+def test_the_rings_feed_follows_the_calls_still_ringing(home, monkeypatch):
+    # A ring whose delivering process ended is followed from the feed.
+    followed = []
+    calls = importlib.import_module(f"{api.self_update._plugin_client().__package__}.calls")
+    monkeypatch.setattr(calls, "follow_rings",
+                        lambda store: followed.append(store.path))
+    store = api.hermes_calls._calls_store().CallStore(home)
+    store.add_ring({"id": "watch_abcdefgh", "kind": "done", "session_ids": ["s1"]})
+    assert _http().get(f"{BASE}/calls/rings").status_code == 200
+    assert followed == [store.path]
