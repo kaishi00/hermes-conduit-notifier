@@ -45,9 +45,11 @@ DELIVERIES = ("notice", "wake")
 CONTENTS = ("excerpt", "full")
 OUTCOMES = ("delivered", "queued", "held", "blocked", "duplicate", "failed")
 # Platforms a rule can't name: Conduit's and Hermes' own chats (a Bot Chat,
-# the terminal, the API), which would loop back into the Bot Chat, and the
-# webhook routes, which come in a later stage.
-NOT_SOURCES = frozenset({"local", "tui", "cli", "api_server", "relay", "bot-chat", "webhook", "msgraph_webhook"})
+# the terminal, the API), which would loop back into the Bot Chat, and
+# Microsoft Graph's change notifications, which carry no message. A webhook
+# route's deliveries (MCP events included) come as "webhook".
+NOT_SOURCES = frozenset({"local", "tui", "cli", "api_server", "relay", "bot-chat", "msgraph_webhook"})
+WEBHOOK = "webhook"
 
 MAX_NAME = 80
 MAX_FILTER_ITEMS = 20
@@ -58,7 +60,11 @@ MAX_FILTER_CHARS = 200
 MAX_FALLBACK_CHARS = 16000
 _SOURCE = re.compile(r"^[a-z][a-z0-9_-]{0,39}\Z")
 _RULE_ID = re.compile(r"^er_[0-9a-f]{12}\Z")
-_FILTERS = ("senders", "chats", "words")
+_FILTERS = ("senders", "chats", "words", "routes", "events")
+# Who sent it and where only a chat platform says; a webhook's sender is
+# its route, and its payload names the event.
+_CHAT_FILTERS = ("senders", "chats")
+_WEBHOOK_FILTERS = ("routes", "events")
 _thread_lock = threading.Lock()
 
 
@@ -279,8 +285,8 @@ def _clean(rule: dict[str, Any], fields: dict[str, Any], *, require_source: bool
         source = fields.get("source")
         source = source.strip().lower() if isinstance(source, str) else source
         if not valid_source(source):
-            raise RuleError("malformed", "source is the platform the event comes from, such as email or slack "
-                                         "(not a Bot Chat, the terminal, the API or a webhook)")
+            raise RuleError("malformed", "source is the platform the event comes from, such as email, slack "
+                                         "or webhook (not a Bot Chat, the terminal or the API)")
         rule["source"] = source
     if "name" in fields:
         name = fields["name"]
@@ -307,6 +313,15 @@ def _clean(rule: dict[str, Any], fields: dict[str, Any], *, require_source: bool
     for name in _FILTERS:
         if name in fields:
             rule[name] = _filter(name, fields[name])
+    # A rule moved to another kind of source drops the other kind's filters;
+    # naming them for it is refused, so they never read as matching all.
+    unused = _WEBHOOK_FILTERS if rule.get("source") != WEBHOOK else _CHAT_FILTERS
+    for name in unused:
+        if rule.get(name):
+            if name in fields:
+                raise RuleError("malformed", "routes and events are for a webhook rule; senders and chats for a "
+                                             "chat platform's")
+            rule[name] = []
     return rule
 
 

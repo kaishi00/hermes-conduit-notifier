@@ -22,7 +22,9 @@ NO_STORE = {"Cache-Control": "no-store"}
 MAX_BODY_BYTES = 16 * 1024
 _limiter = core._MintLimiter(120, 60.0, message="Too many event rule requests; try again shortly")
 # Platforms Conduit offers first in its picker; any other a gateway serves can be typed.
-SOURCES = ("email", "slack", "telegram", "discord", "whatsapp", "signal", "sms", "matrix", "mattermost", "teams")
+# "webhook" is a webhook route's deliveries, MCP event subscriptions' included.
+SOURCES = ("email", "slack", "telegram", "discord", "whatsapp", "signal", "sms", "matrix", "mattermost", "teams",
+           "webhook")
 
 
 def _store_module() -> Any:
@@ -56,9 +58,21 @@ def _refresh(store: Any) -> None:
         pass
 
 
+def _webhook_routes() -> list:
+    """The gateway's webhook routes and MCP event subscriptions that serve
+    this bot's profile and start an agent run (webhook_routes.listed): what
+    a webhook rule can name. Empty for a home the listener can't name."""
+    try:
+        routes = core._plugin_package_module("webhook_routes")
+        return routes.listed(routes.profile_for(core._calls_home()))
+    except Exception:  # noqa: BLE001 — a route can still be typed
+        return []
+
+
 def _state(store: Any) -> Dict[str, Any]:
     _refresh(store)
     return {"supported": supported(), "rules": store.rules(), "log": store.log(), "sources": list(SOURCES),
+            "webhook_routes": _webhook_routes(),
             "limits": {"rules": _store_module().MAX_RULES, "per_hour": _store_module().RATE_LIMIT}}
 
 

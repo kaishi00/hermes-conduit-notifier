@@ -136,6 +136,14 @@ notes:
     turn), shows it with cron_bot_chat.bot_chat_note or wakes it through bots.live_delivery's door keyed by
     a 64-hex delivery id (feature map: "Connector events in a Bot Chat"; upstream/test_event_routes.py). A
     renamed kwarg or a hook that fires before authorization would bring strangers' messages or none.
+    Webhook routes and MCP events (stage 2): pre_gateway_dispatch, which webhook_ingress.admit_producer
+    fires after the delivery's authorization and just before post_gateway_admission, gives
+    event_routes.on_dispatch the payload (event.raw_message) under the same source chat_id and message_id;
+    it only reads it (event type, action, title, link) and always allows. webhook_routes.py lists the routes
+    from the listener's launch home (hermes_constants.get_routing_process_hermes_home: config.yaml
+    platforms.webhook.extra.routes, webhook_subscriptions.json with mcp_event blocks) by their profile.
+    upstream/test_event_routes_webhook.py posts a signed delivery to the real WebhookAdapter. A hook
+    order change or a moved subscriptions file would lose a webhook event's type and link, or list no routes.
   hand-off titles: >-
     work_tool._model_title names a workstream the plugin starts for a Bot Chat turn's rest with
     agent.title_generator.generate_title(text, timeout=8), the ask and the steps taken, before it starts
@@ -972,7 +980,7 @@ imports:
     optional: ["_config_profile_scope"]
   hermes_constants:
     required: ["*", "get_hermes_home"]
-    optional: ["get_default_hermes_root", "hermes_home_key", "reset_hermes_home_override", "set_hermes_home_override"]
+    optional: ["get_default_hermes_root", "get_routing_process_hermes_home", "hermes_home_key", "reset_hermes_home_override", "set_hermes_home_override"]
   hermes_state_wal:
     optional: ["apply_wal_with_fallback"]
   hermes_time:

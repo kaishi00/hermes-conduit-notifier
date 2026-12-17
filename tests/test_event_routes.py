@@ -79,7 +79,8 @@ def test_a_new_rule_shows_without_a_turn_and_keeps_the_source_chat(store):
 
 
 @pytest.mark.parametrize("fields", [
-    {"source": "tui"}, {"source": "bot-chat"}, {"source": "webhook"}, {"source": "Not a platform"},
+    {"source": "tui"}, {"source": "bot-chat"}, {"source": "msgraph_webhook"}, {"source": "Not a platform"},
+        {"source": "email", "routes": ["linear"]}, {"source": "webhook", "senders": ["alice"]},
     {"source": "email", "delivery": "loud"}, {"source": "email", "content": "all"},
     {"source": "email", "bot_chat_only": "yes"}, {"source": "email", "sender": ["typo"]},
     {"source": "email", "words": [1]},
@@ -275,7 +276,7 @@ def test_the_delivery_thread_keeps_the_receiving_profiles_context(tmp_path, monk
     ("tui", {**EMAIL, "platform": "tui"}), ("webhook", {**EMAIL, "platform": "webhook"}),
     ("email", {**EMAIL, "is_bot": True}), ("email", None),
 ])
-def test_own_chats_bots_and_webhooks_never_reach_a_rule(tmp_path, platform, source):
+def test_own_chats_and_bots_never_reach_an_email_rule(tmp_path, platform, source):
     store_module.EventRoutesStore(tmp_path).add({"source": "email"})
     assert _admit(tmp_path, platform, source) == (None, [])
 
@@ -641,3 +642,180 @@ def test_a_long_reason_still_says_shown_instead_on_both_paths(tmp_path, bot_chat
     sys.modules["bots.live_delivery"].read_delivery_result = lambda h, k: {"status": "refused", "reason": reason}
     routes.refresh(home, store)
     assert store.log()[0]["detail"] == inline
+
+
+# --- Webhook routes and MCP events (stage 2) ----------------------------------------------------
+
+webhook_routes = _load("conduit_push.webhook_routes", ROOT / "webhook_routes.py")
+LINEAR = {"platform": "webhook", "chat_id": "webhook:default:linear:d1", "chat_name": "webhook/linear",
+          "chat_type": "webhook", "user_id": "webhook:linear", "user_name": "linear"}
+LINEAR_PAYLOAD = {"action": "create", "type": "Issue", "url": "https://linear.app/acme/issue/ENG-12/login-fails",
+                  "data": {"identifier": "ENG-12", "title": "Login fails on Safari", "url": "https://linear.app/x"}}
+MCP = {**LINEAR, "chat_id": "webhook:default:mcp-tracker-0123456789ab:mcp-event:e1",
+       "chat_name": "webhook/mcp-tracker-0123456789ab", "user_id": "webhook:mcp-tracker-0123456789ab",
+       "user_name": "mcp-tracker-0123456789ab"}
+
+
+def _dispatch(source, payload, message_id="d1"):
+    event = types.SimpleNamespace(source=types.SimpleNamespace(platform=types.SimpleNamespace(value=source["platform"]),
+                                                               chat_id=source["chat_id"]),
+                                  raw_message=payload, message_id=message_id)
+    assert routes.on_dispatch(event=event, gateway=None, session_store=None) is None
+
+
+def test_a_linear_payload_names_its_event_title_and_link():
+    facts = routes.payload_facts(LINEAR_PAYLOAD)
+    assert facts == {"type": "Issue", "action": "create", "title": "ENG-12 Login fails on Safari",
+                     "url": "https://linear.app/acme/issue/ENG-12/login-fails"}
+
+
+@pytest.mark.parametrize("payload,kind", [
+    ({"repository": {}, "action": "opened", "pull_request": {"title": "Fix", "html_url": "https://github.com/a/b/pull/1"}},
+     "pull_request"),
+    ({"repository": {}, "action": "created", "issue": {"title": "Bug"}, "comment": {"html_url": "https://github.com/c"}},
+     "issue_comment"),
+    ({"repository": {}, "action": "created", "pull_request": {}, "comment": {}}, "pull_request_review_comment"),
+    ({"repository": {}, "action": "submitted", "pull_request": {}, "review": {}}, "pull_request_review"),
+    ({"repository": {}, "ref": "refs/heads/main", "commits": [], "head_commit": {"message": "Ship it\n\nbody"},
+      "compare": "https://github.com/a/b/compare/x...y"}, "push"),
+    ({"event_type": "deploy.finished"}, "deploy.finished"),
+    ({"hello": "there"}, None),
+])
+def test_a_github_payload_is_named_by_its_shape(payload, kind):
+    assert routes.payload_facts(payload).get("type") == kind
+
+
+def test_a_link_is_only_ever_http():
+    assert "url" not in routes.payload_facts({"url": "javascript:alert(1)"})
+    assert "url" not in routes.payload_facts({"url": "https://a b"})
+
+
+def test_a_webhook_rule_matches_its_route_and_event_type(tmp_path):
+    store = store_module.EventRoutesStore(tmp_path)
+    store.add({"source": "webhook", "routes": ["Linear"], "events": ["issue.create"]})
+    _dispatch(LINEAR, LINEAR_PAYLOAD)
+    answer, started = _admit(tmp_path, "webhook", LINEAR, "Webhook event 'Issue' on route 'linear'", "d1")
+    assert answer is None and len(started) == 1
+    # Another route, or another event type, matches nothing.
+    _dispatch({**LINEAR, "user_name": "github", "chat_id": "c2"}, LINEAR_PAYLOAD, "d2")
+    assert _admit(tmp_path, "webhook", {**LINEAR, "user_name": "github", "chat_id": "c2"}, "x", "d2")[1] == []
+    _dispatch({**LINEAR, "chat_id": "c3"}, {**LINEAR_PAYLOAD, "action": "update"}, "d3")
+    assert _admit(tmp_path, "webhook", {**LINEAR, "chat_id": "c3"}, "x", "d3")[1] == []
+
+
+def test_a_webhook_events_facts_are_read_once():
+    _dispatch(LINEAR, LINEAR_PAYLOAD, "once")
+    assert routes.recall(LINEAR["chat_id"], "once")["type"] == "Issue"
+    assert routes.recall(LINEAR["chat_id"], "once") == {}
+
+
+def test_kept_facts_are_bounded(monkeypatch):
+    monkeypatch.setattr(routes, "FACTS_MAX", 3)
+    for n in range(5):
+        _dispatch({**LINEAR, "chat_id": f"bound{n}"}, LINEAR_PAYLOAD, "x")
+    assert routes.recall("bound0", "x") == {} and routes.recall("bound4", "x")["type"] == "Issue"
+
+
+def test_the_dispatch_hook_ignores_chat_messages():
+    _dispatch(SLACK, {"type": "message"}, "s1")
+    assert routes.recall(SLACK["chat_id"], "s1") == {}
+
+
+def test_a_webhook_notice_names_the_route_event_and_link():
+    event = routes.Event("webhook", LINEAR, "d1", "Webhook event 'Issue' on route 'linear':\n\n{...}",
+                         routes.payload_facts(LINEAR_PAYLOAD))
+    rule = {"id": "er_000000000001", "source": "webhook"}
+    text = routes.note_text(rule, event, wake=False)
+    lines = text.splitlines()
+    assert lines[0] == routes.NOTICE_HEADER.format(label="Webhook event", source="Webhook")
+    assert lines[1:5] == ["From: linear", "Event: Issue.create", "Headline: ENG-12 Login fails on Safari",
+                          "Link: https://linear.app/acme/issue/ENG-12/login-fails"]
+    assert "In: " not in text
+    mark = routes.marks(rule, event, "notice")["conduit_event"]
+    assert mark["event"] == "Issue.create" and mark["link"].startswith("https://linear.app/")
+    assert routes._fallback(rule, event)["title"] == "Webhook: linear"
+
+
+def test_an_mcp_event_is_named_by_its_subscription(tmp_path, monkeypatch):
+    (tmp_path / "webhook_subscriptions.json").write_text(json.dumps({
+        "mcp-tracker-0123456789ab": {"profile": "default", "mcp_event": {"server": "tracker", "name": "ticket.created"}}}))
+    monkeypatch.setattr(webhook_routes, "_root", lambda: tmp_path)
+    store = store_module.EventRoutesStore(tmp_path)
+    store.add({"source": "webhook", "events": ["ticket.created"]})
+    _dispatch(MCP, {"eventId": "e1", "data": {"title": "Printer on fire", "url": "https://tracker.example/t/9"}},
+              "mcp-event:e1")
+    answer, started = _admit(tmp_path, "webhook", MCP, "An MCP event 'ticket.created' arrived", "mcp-event:e1")
+    assert len(started) == 1
+    event = routes.Event("webhook", MCP, "mcp-event:e1", "x", {"title": "Printer on fire"},
+                         webhook_routes.mcp_route_event("mcp-tracker-0123456789ab", tmp_path))
+    text = routes.note_text({"id": "er_000000000001", "source": "webhook", "name": "Tickets"}, event, wake=False)
+    assert text.splitlines()[:4] == [routes.NOTICE_HEADER.format(label="Tickets", source="MCP"),
+                                     "From: tracker (MCP server)", "Event: ticket.created",
+                                     "Headline: Printer on fire"]
+
+
+def test_bot_chat_only_skips_the_routes_own_run(tmp_path, monkeypatch):
+    _with_bot_chat(monkeypatch)
+    store_module.EventRoutesStore(tmp_path).add({"source": "webhook", "bot_chat_only": True})
+    assert _admit(tmp_path, "webhook", LINEAR, "x", "d9")[0] == {"action": "handled"}
+
+
+def test_the_routes_listed_are_this_profiles_agent_runs(tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        "platforms:\n  webhook:\n    enabled: true\n    extra:\n      routes:\n"
+        "        github:\n          events: [pull_request]\n          description: PRs\n"
+        "        relay:\n          deliver_only: true\n          deliver: telegram\n"
+        "        furina-only:\n          profile: furina\n")
+    (tmp_path / "webhook_subscriptions.json").write_text(json.dumps({
+        "linear": {"description": "Linear issues"}, "nightly": {"cron_job": "j1"},
+        "off": {"enabled": False}, "github": {"description": "shadowed by the static one"},
+        "mcp-tracker-0123456789ab": {"profile": "default", "mcp_event": {"server": "tracker", "name": "ticket.created"}},
+    }))
+    listed = webhook_routes.listed("default", tmp_path)
+    assert listed == [
+        {"name": "github", "kind": "webhook", "events": ["pull_request"], "description": "PRs"},
+        {"name": "linear", "kind": "webhook", "description": "Linear issues"},
+        {"name": "mcp-tracker-0123456789ab", "kind": "mcp", "server": "tracker", "event": "ticket.created"},
+    ]
+    assert [r["name"] for r in webhook_routes.listed("furina", tmp_path)] == ["furina-only"]
+    assert webhook_routes.profile_for(tmp_path, tmp_path) == "default"
+    assert webhook_routes.profile_for(tmp_path / "profiles" / "furina", tmp_path) == "furina"
+    assert webhook_routes.profile_for(tmp_path.parent, tmp_path) is None
+
+
+def test_the_routes_answer_lists_webhook_routes(client, tmp_path, monkeypatch):
+    (tmp_path / "webhook_subscriptions.json").write_text(json.dumps({"linear": {}}))
+    monkeypatch.setattr(api.core._plugin_package_module("webhook_routes"), "_root", lambda: tmp_path)
+    answer = client.get(f"{BASE}/event-routes").json()
+    assert "webhook" in answer["sources"] and answer["webhook_routes"] == [{"name": "linear", "kind": "webhook"}]
+    added = client.post(f"{BASE}/event-routes", json={"source": "webhook", "routes": ["linear"],
+                                                      "events": ["Issue"]}).json()
+    assert added["rule"]["routes"] == ["linear"] and added["rule"]["senders"] == []
+
+
+def test_the_tool_lists_routes_and_makes_a_webhook_rule(store, monkeypatch):
+    (store.home / "webhook_subscriptions.json").write_text(json.dumps({"linear": {}}))
+    monkeypatch.setattr(webhook_routes, "_root", lambda: store.home)
+    assert _tool(store, action="routes")["routes"] == [{"name": "linear", "kind": "webhook"}]
+    added = _tool(store, action="add", source="webhook", routes=["linear"], events=["Issue.create"])
+    assert added["ok"] and added["rule"]["routes"] == ["linear"]
+    assert "webhook event" in added["note"] and "route's own run" in added["note"]
+
+
+def test_moving_a_rule_to_another_kind_of_source_drops_the_other_filters(store):
+    rule = store.add({"source": "webhook", "routes": ["linear"], "events": ["Issue"]})
+    moved = store.update(rule["id"], {"source": "slack", "chats": ["#launch"]})
+    assert moved["routes"] == [] and moved["events"] == [] and moved["chats"] == ["#launch"]
+    back = store.update(rule["id"], {"source": "webhook"})
+    assert back["chats"] == []
+
+
+def test_a_static_route_over_an_mcp_subscription_is_no_mcp_event(tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        "platforms:\n  webhook:\n    extra:\n      routes:\n        mcp-tracker-0123456789ab:\n          prompt: x\n")
+    (tmp_path / "webhook_subscriptions.json").write_text(json.dumps({
+        "mcp-tracker-0123456789ab": {"mcp_event": {"server": "tracker", "name": "ticket.created"}}}))
+    assert webhook_routes.mcp_route_event("mcp-tracker-0123456789ab", tmp_path) is None
+    (tmp_path / "config.yaml").write_text("")
+    assert webhook_routes.mcp_route_event("mcp-tracker-0123456789ab", tmp_path) == {
+        "server": "tracker", "name": "ticket.created"}
