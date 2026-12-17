@@ -435,3 +435,52 @@ def test_a_reply_that_loses_a_race_keeps_the_winners_answer_queued(bots, far, mo
     assert call("work_reply", {"ref": theirs.ref, "text": "Loser."}, session_id=KAZUHA_CHAT)["error"] == "answered"
     item, = far.sides["far"].store.read()["outbox"]
     assert item["body"]["text"] == "Winner."
+
+
+def test_declining_an_ask_takes_back_an_answer_a_stopped_reply_left(bots, far, monkeypatch):
+    call("work_ask", {"bot": "Kazuha on Linux", "text": "Deploy"})
+    far.flush()
+    theirs, = store_mod.Store(far.kazuha).list()
+    far.down = True
+    far.sides["far"].queue(WINDOWS, links_mod.ANSWER, {"v": links_mod.VERSION, "ask_id": theirs.ask_id,
+                                                       "to": "default", "text": "Half done."},
+                           message_id=f"answer.{theirs.ask_id}")
+    as_home(monkeypatch, far.kazuha)
+    assert call("work_close", {"ref": theirs.ref}, session_id=KAZUHA_CHAT)["ok"]
+    assert [item["kind"] for item in far.sides["far"].store.read()["outbox"]] == [links_mod.CLOSE]
+
+
+def test_a_rewritten_envelope_gets_a_fresh_hold_and_goes_at_once(bots, far):
+    side = far.sides["near"]
+    side.queue(LINUX, links_mod.TELL, {"v": links_mod.VERSION, "id": "t1", "from": "default", "from_name": "Furina",
+                                       "to": "default", "text": "One"}, message_id="m1")
+    far.down = True
+    side.flush()
+    side.flush()  # held back now: tried, and its next try is later
+    item, = side.store.read()["outbox"]
+    assert item["tries"] == 1 and item["next_at"] > far.now["t"]
+    far.down = False
+    far.now["t"] += links_mod.LASTS_S - 10
+    assert side.rewrite("m1", {**item["body"], "text": "Two"})
+    item, = side.store.read()["outbox"]
+    assert item["tries"] == 0 and item["next_at"] == 0 and item["until"] == int(far.now["t"]) + links_mod.LASTS_S
+    side.flush()
+    assert far.sent[-1][2]["text"] == "Two" and side.store.read()["outbox"] == []
+
+
+def test_an_envelope_taken_back_while_another_sends_doesnt_go(bots, far):
+    side = far.sides["near"]
+    body = {"v": links_mod.VERSION, "id": "t", "from": "default", "from_name": "Furina", "to": "default",
+            "text": "x"}
+    side.queue(LINUX, links_mod.TELL, {**body, "id": "t1"}, message_id="first")
+    side.queue(LINUX, links_mod.TELL, {**body, "id": "t2"}, message_id="second")
+    sending = side._send
+
+    def send_then_take_back(link, kind, sent, message_id=None):
+        if message_id == "first":
+            side.unqueue("second")
+        return sending(link, kind, sent, message_id=message_id)
+
+    side._send = send_then_take_back
+    side.flush()
+    assert [sent["id"] for _, _, sent in far.sent] == ["t1"]

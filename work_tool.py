@@ -2610,6 +2610,8 @@ def far_close(links: work_links.WorkLinks, link_id: str, body: dict) -> None:
         return
     stored = store.update(theirs.ref, only_if=work_store.ACTIVE, status="stopped", closed_at=time.time(),
                           resolved_by="bot", error="withdrawn by the bot that asked")
+    if stored is not None:
+        links.unqueue(f"answer.{body['ask_id']}")  # a reply that never marked it answered
     chat = _bot_chat_of(home) or theirs.coordinator
     if stored is not None and chat:
         _queue_wake(home, chat, f"- {theirs.ref}: {_ask_bot(theirs)} no longer needs an answer to "
@@ -2936,7 +2938,9 @@ def _decline(home: Path, store: work_store.Store, ask: work_store.Work) -> dict:
     store.update(ask.ref, status="stopped", closed_at=time.time(), resolved_by="bot")
     far = work_links.parse_far((ask.reply_to or {}).get("bot"))
     if far is not None:
-        _far_close(_far_links(home), far[0], ask.ask_id, far[1], "asked")
+        links = _far_links(home)
+        links.unqueue(f"answer.{ask.ask_id}")  # one a reply queued before it stopped, so the close stands
+        _far_close(links, far[0], ask.ask_id, far[1], "asked")
         return {"ok": True, "ref": ask.ref, "title": ask.title,
                 "note": f"Closed {ask.ref} without an answer; {_ask_bot(ask)} is told over the user's Link."}
     asker_home = _home_of(home, (ask.reply_to or {}).get("bot"))
