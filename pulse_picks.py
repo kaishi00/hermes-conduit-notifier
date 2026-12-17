@@ -50,6 +50,9 @@ SHAPES = ("date", "due", "runs", "promise", "status", "steps", NUMBER, WAITING, 
 # The morning brief's own look (pulse_brief.look): made in code from its
 # reply, never a shape the model picks.
 BRIEF = "brief"
+# Getting ready for a calendar entry (pulse_prep.pick): made in code from its
+# run's sourced lines, never a shape a model picks.
+PREP = "prep"
 ASK, OPEN, DRAFT, DONE, LATER = "ask", "open", "draft", "done", "later"
 ACTIONS = (ASK, OPEN, DRAFT, DONE, LATER)
 MAX_ACTIONS = 2
@@ -528,7 +531,7 @@ def look(card: Mapping[str, Any]) -> dict:
     if pick is None:
         return {"shape": PLAIN, "facts": {}, "actions": []}
     actions = pick.get("actions") if isinstance(pick.get("actions"), list) else []
-    return {"shape": pick.get("shape") if pick.get("shape") in SHAPES + (BRIEF,) else PLAIN,
+    return {"shape": pick.get("shape") if pick.get("shape") in SHAPES + (BRIEF, PREP) else PLAIN,
             "facts": pick.get("facts") if isinstance(pick.get("facts"), dict) else {},
             # A card kept from before calendar entries lost the button loses it too.
             "actions": off_calendar(actions) if from_calendar(card.get("subject"), pick.get("subject")) else actions,

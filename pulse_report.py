@@ -47,9 +47,12 @@ from . import pulse_store as store
 # lists what one follows and checks it does (pulse_candidates.found_row), and
 # its level starts at the brief.
 NEXT = "next"
+# Getting ready for a calendar entry (pulse_prep): only its own run makes one,
+# never a report's model, and its level starts at the brief.
+PREP = "prep"
 KINDS = ("commitment", "promise", "date", "follow-up", "reminder", "watch", "intention", "interest", "fact", "other",
-         pulse_memory.DEADLINE, NEXT)
-FOUND_KINDS = tuple(kind for kind in KINDS if kind not in (pulse_memory.DEADLINE, NEXT))
+         pulse_memory.DEADLINE, NEXT, PREP)
+FOUND_KINDS = tuple(kind for kind in KINDS if kind not in (pulse_memory.DEADLINE, NEXT, PREP))
 LIST_KINDS = FOUND_KINDS + (NEXT,)
 DEFAULT_TIMES = "08:00,13:00,18:00"
 # A report covers what happened since the last delivered one, within these bounds.

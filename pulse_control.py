@@ -13,7 +13,7 @@ from typing import Any, Optional
 from . import pulse, pulse_candidates, pulse_delivery, pulse_followup, pulse_hermes, pulse_learning, pulse_memory
 from . import pulse_ahead, pulse_claims, pulse_hours, pulse_places, pulse_proposals, pulse_push, pulse_quiet, pulse_spots
 from . import pulse_host as host
-from . import pulse_prefs
+from . import pulse_access, pulse_prefs
 from . import pulse_report
 from . import pulse_picks
 
@@ -620,6 +620,9 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
             # Its turns failing in a row (pulse.turn_trouble), for a banner
             # on the Pulse screen: the line, or "" while they get through.
             "trouble": ((pulse.turn_trouble(pulse_store, zone) or {}).get("line", "") if on else ""),
+            # What Pulse lost sight of (pulse_access): a shared source that
+            # stopped syncing, which the apps word in a banner of their own.
+            "lost_access": pulse_access.lost(pulse_store, home, now) if on else [],
             # The night (pulse_hours): Not now's "later today" ends when it starts,
             # and at night it's just before the morning brief.
             "night": pulse_hours.night_text(pulse_store),
