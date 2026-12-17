@@ -124,32 +124,34 @@ class EventRoutesStore:
         entries = self._load()["log"]
         if rule_id is not None:
             entries = [entry for entry in entries if entry.get("rule_id") == rule_id]
-        return [{k: v for k, v in entry.items() if k != "receipt"} for entry in reversed(entries)]
+        return [{k: v for k, v in entry.items() if k not in ("receipt", "fallback")} for entry in reversed(entries)]
 
     def admit(self, rule_id: str, key: str) -> str:
         """Whether a matched event goes on: ``new``, ``duplicate`` (its key
         was seen) or ``held`` (the rule handed over RATE_LIMIT events in the
         last RATE_WINDOW_S; ``held_first`` for the first one held in a
-        window, which says so in the Bot Chat once). The key is taken either
-        way, so a retry of a held event stays held."""
+        window, which says so in the Bot Chat once). A held event's key is
+        kept apart from a handed-over one's, so a retry of it stays held
+        (and ``peek`` says held, not duplicate)."""
         now = self.clock()
         with self._locked() as state:
-            seen = {k: at for k, at in state["seen"].items() if now - at < SEEN_TTL_S}
+            seen = _fresh(state["seen"], now)
+            held_keys = _fresh(state["held_keys"], now)
+            state["seen"], state["held_keys"] = seen, held_keys
             if key in seen:
-                state["seen"] = seen
                 return "duplicate"
-            seen[key] = now
-            while len(seen) > SEEN_MAX:
-                seen.pop(next(iter(seen)))
-            state["seen"] = seen
+            if key in held_keys:
+                return "held"
             recent = [at for at in state["rate"].get(rule_id, []) if now - at < RATE_WINDOW_S]
             if len(recent) >= RATE_LIMIT:
+                _take(held_keys, key, now)
                 held = state["held"].get(rule_id)
                 first = not isinstance(held, (int, float)) or now - held >= RATE_WINDOW_S
                 if first:
                     state["held"][rule_id] = now
                 state["rate"][rule_id] = recent
                 return "held_first" if first else "held"
+            _take(seen, key, now)
             recent.append(now)
             state["rate"][rule_id] = recent
             return "new"
@@ -161,6 +163,8 @@ class EventRoutesStore:
         state = self._load()
         if now - state["seen"].get(key, -SEEN_TTL_S) < SEEN_TTL_S:
             return "duplicate"
+        if now - state["held_keys"].get(key, -SEEN_TTL_S) < SEEN_TTL_S:
+            return "held"
         recent = [at for at in state["rate"].get(rule_id, []) if now - at < RATE_WINDOW_S]
         return "held" if len(recent) >= RATE_LIMIT else "new"
 
@@ -173,6 +177,9 @@ class EventRoutesStore:
             value = entry.get(name)
             if isinstance(value, str) and value:
                 clean[name] = value[:MAX_FILTER_CHARS]
+        fallback = entry.get("fallback")
+        if isinstance(fallback, dict) and isinstance(fallback.get("text"), str):
+            clean["fallback"] = fallback  # a queued wake's notice, should its turn not run
         with self._locked() as state:
             state["log"].append(clean)
             del state["log"][:-LOG_MAX]
@@ -182,16 +189,21 @@ class EventRoutesStore:
         return [entry["receipt"] for entry in self._load()["log"]
                 if entry.get("outcome") == "queued" and isinstance(entry.get("receipt"), str)]
 
-    def settle(self, receipt: str, outcome: str, detail: str) -> None:
-        """A queued wake's entry takes what its turn came to."""
+    def settle(self, receipt: str, outcome: str, detail: str) -> list[dict[str, Any]]:
+        """A queued wake's entry takes what its turn came to. Returns the
+        entries it settled (with their notice fallback), so only the caller
+        that settled one shows its notice."""
         if outcome not in OUTCOMES:
             raise ValueError("unknown outcome")
+        settled = []
         with self._locked() as state:
             for entry in state["log"]:
                 if entry.get("receipt") == receipt and entry.get("outcome") == "queued":
                     entry["outcome"] = outcome
                     entry["detail"] = detail[:MAX_FILTER_CHARS]
                     entry.pop("receipt", None)
+                    settled.append({**entry, "fallback": entry.pop("fallback", None)})
+        return settled
 
     # --- File --------------------------------------------------------------------------
 
@@ -312,13 +324,25 @@ def _normalized(raw: Any) -> dict[str, Any]:
                 cleaned.setdefault(key, [])
             rules.append(cleaned)
     log = [entry for entry in raw.get("log") or [] if isinstance(entry, dict) and entry.get("outcome") in OUTCOMES]
-    seen = {key: at for key, at in (raw.get("seen") or {}).items()
-            if isinstance(key, str) and isinstance(at, (int, float)) and not isinstance(at, bool)} \
-        if isinstance(raw.get("seen"), dict) else {}
+    seen, held_keys = (
+        {key: at for key, at in (raw.get(name) or {}).items()
+         if isinstance(key, str) and isinstance(at, (int, float)) and not isinstance(at, bool)}
+        if isinstance(raw.get(name), dict) else {}
+        for name in ("seen", "held_keys"))
     rate = {key: [at for at in value if isinstance(at, (int, float))]
             for key, value in (raw.get("rate") or {}).items() if isinstance(value, list)} \
         if isinstance(raw.get("rate"), dict) else {}
     held = {key: at for key, at in (raw.get("held") or {}).items() if isinstance(at, (int, float))} \
         if isinstance(raw.get("held"), dict) else {}
     return {"version": VERSION, "rules": rules[:MAX_RULES], "log": log[-LOG_MAX:], "seen": seen,
-            "rate": rate, "held": held}
+            "held_keys": held_keys, "rate": rate, "held": held}
+
+
+def _fresh(keys: dict[str, float], now: float) -> dict[str, float]:
+    return {key: at for key, at in keys.items() if now - at < SEEN_TTL_S}
+
+
+def _take(keys: dict[str, float], key: str, now: float) -> None:
+    keys[key] = now
+    while len(keys) > SEEN_MAX:
+        keys.pop(next(iter(keys)))

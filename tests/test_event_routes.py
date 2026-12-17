@@ -300,7 +300,7 @@ def bot_chat(monkeypatch):
         return state["error"]
 
     monkeypatch.setattr(cron, "bot_chat_note", note)
-    monkeypatch.setattr(routes, "_push", lambda home, chat, rule, event, key: pushes.append(chat))
+    monkeypatch.setattr(routes, "_push", lambda home, chat, key, **_: pushes.append(chat))
     monkeypatch.setattr(routes, "_muted", lambda home, chat: False)
     return types.SimpleNamespace(notes=notes, pushes=pushes, state=state)
 
@@ -499,3 +499,63 @@ def test_the_tools_log_shows_a_queued_wake_settled(store, monkeypatch):
 def test_the_routes_log_shows_a_queued_wake_settled(client, tmp_path, monkeypatch):
     _queued_entry(store_module.EventRoutesStore(tmp_path), monkeypatch)
     assert [e["outcome"] for e in client.get(f"{BASE}/event-routes").json()["log"]] == ["delivered"]
+
+
+def test_a_held_events_retry_still_reaches_its_own_chat(tmp_path, monkeypatch):
+    # A held key is kept apart from a handed-over one: a Bot Chat only
+    # rule's retry of a held event is held, not a duplicate, so the hook
+    # leaves it to its own chat instead of skipping it.
+    store = store_module.EventRoutesStore(tmp_path)
+    rule = store.add({"source": "email", "bot_chat_only": True})
+    _with_bot_chat(monkeypatch)
+    for n in range(store_module.RATE_LIMIT):
+        assert store.admit(rule["id"], f"k{n}") == "new"
+    assert store.admit(rule["id"], "late") == "held_first"
+    assert store.peek(rule["id"], "late") == "held" and store.admit(rule["id"], "late") == "held"
+    assert store.peek(rule["id"], "k0") == "duplicate"
+
+
+def test_a_taken_over_event_reaches_the_bot_chat_even_if_held_since(tmp_path, bot_chat, monkeypatch):
+    # The hook decides from a read, then the delivery thread admits: when
+    # another event took the hour's last place in between, the one whose
+    # source turn was already skipped still shows in the Bot Chat.
+    store = store_module.EventRoutesStore(tmp_path)
+    rule = store.add({"source": "email", "bot_chat_only": True})
+    _with_bot_chat(monkeypatch)
+    for n in range(store_module.RATE_LIMIT - 1):
+        store.admit(rule["id"], f"k{n}")
+    answer, started = _admit(tmp_path)
+    assert answer == {"action": "handled"}
+    store.admit(rule["id"], "the-other-one")  # takes the last place first
+    started[0]()
+    assert store.log()[0]["outcome"] == "delivered" and len(bot_chat.notes) == 1
+
+
+def test_the_hook_decides_before_the_delivery_thread_runs(tmp_path, monkeypatch):
+    # A delivery thread that runs at once (and takes the key) can't make the
+    # hook read its own event as a duplicate.
+    _with_bot_chat(monkeypatch)
+    store_module.EventRoutesStore(tmp_path).add({"source": "email", "bot_chat_only": True})
+    order = []
+    monkeypatch.setattr(routes, "handle", lambda *a, **k: order.append(("handle", k.get("took_over"))))
+    answer = routes._admission("email", EMAIL, "m1", "[Subject: Contract]\n\nSign", home=tmp_path,
+                               start=lambda run: run())
+    assert answer == {"action": "handled"} and order == [("handle", True)]
+
+
+@pytest.mark.parametrize("status", ["refused", "failed"])
+def test_a_queued_wake_whose_turn_doesnt_run_shows_its_notice_once(tmp_path, bot_chat, monkeypatch, status):
+    _door(monkeypatch, "queued")
+    store = store_module.EventRoutesStore(tmp_path)
+    rule = store.add({"source": "email", "delivery": "wake"})
+    event = _event()
+    assert routes.deliver(tmp_path, rule, event, event.key(tmp_path)) == "queued"
+    assert "fallback" not in store.log()[0]
+    sys.modules["bots.live_delivery"].read_delivery_result = lambda home, key: {"status": status}
+    routes.refresh(tmp_path, store)
+    routes.refresh(tmp_path, store)
+    (entry,) = store.log()
+    assert entry["outcome"] in ("blocked", "failed") and entry["detail"].endswith("; shown instead")
+    (text, key, marks), = bot_chat.notes
+    assert text.startswith("[Connector event") and key == f"conduit-event:{event.key(tmp_path)}"
+    assert marks["conduit_event"]["delivery"] == "notice" and bot_chat.pushes == ["botchat1"]

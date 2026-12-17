@@ -17,8 +17,9 @@ doesn't run.
 
 Hermes fires ``post_gateway_admission`` once per inbound message that passed
 its authorization (an unknown sender's never reaches a rule), in the
-receiving bot's profile scope, on the gateway's event loop: matching reads
-the rules file and returns at once, and the delivery runs on a thread.
+receiving bot's profile scope, on the gateway's event loop: matching (and,
+for a Bot Chat only rule, finding the Bot Chat) only reads, and returns at
+once; the delivery, and every write, runs on a thread.
 The note says the words are outside content, not the user's and no
 approval to act, and fences them as the sender's data.
 """
@@ -240,10 +241,13 @@ def _admission(platform: Any, source: Any, message_id: Any, text: Any, *,
     rule = first_match(rules, event)
     if rule is None:
         return None
-    # Everything that writes (the replay key, the hour's count, the log) runs
-    # on the delivery thread, so a busy store never holds the gateway loop.
-    (start or _start)(lambda: handle(home, rule, event))
-    return {"action": "handled"} if rule.get("bot_chat_only") and _takes_over(home, store, rule, event) else None
+    # Whether the source turn is skipped is settled first, from reads, so the
+    # delivery that follows knows it. Everything that writes (the replay
+    # key, the hour's count, the log) runs on the delivery thread, so a busy
+    # store never holds the gateway loop.
+    took_over = bool(rule.get("bot_chat_only")) and _takes_over(home, store, rule, event)
+    (start or _start)(lambda: handle(home, rule, event, took_over=took_over))
+    return {"action": "handled"} if took_over else None
 
 
 def _takes_over(home: Path, store: EventRoutesStore, rule: dict[str, Any], event: Event) -> bool:
@@ -268,9 +272,12 @@ def _start(run: Callable[[], None]) -> None:
                      daemon=True).start()
 
 
-def handle(home: Path, rule: dict[str, Any], event: Event) -> str:
+def handle(home: Path, rule: dict[str, Any], event: Event, *, took_over: bool = False) -> str:
     """Admits one matched event (a replay is logged once as a duplicate) and
-    delivers it; returns its outcome."""
+    delivers it; returns its outcome. ``took_over``: the hook already told
+    Hermes to skip the source turn, so a hold that only came about since
+    (another event took the hour's last place first) doesn't keep this one
+    from the Bot Chat: it reaches one chat or the other, never neither."""
     store = EventRoutesStore(home)
     key = event.key(home)
     try:
@@ -280,6 +287,8 @@ def handle(home: Path, rule: dict[str, Any], event: Event) -> str:
         # turn may already be skipped (Bot Chat only), so the event still
         # goes on, unchecked for a replay, rather than reaching no chat.
         logger.warning("conduit_push: event rule %s not admitted; delivering anyway", rule.get("id"), exc_info=True)
+        admitted = "new"
+    if took_over and admitted.startswith("held"):
         admitted = "new"
     if admitted == "duplicate":
         try:
@@ -307,12 +316,20 @@ def deliver(home: Path, rule: dict[str, Any], event: Event, key: str, admitted: 
     except Exception as exc:  # noqa: BLE001 — recorded, never raised on a gateway thread
         logger.warning("conduit_push: event rule %s delivery failed", rule.get("id"), exc_info=True)
         outcome, detail, delivery = "failed", f"Not delivered: {type(exc).__name__}", rule.get("delivery", "notice")
-    fields = {"receipt": key} if outcome == "queued" else {}
+    fields = {"receipt": key, "fallback": _fallback(rule, event)} if outcome == "queued" else {}
     try:
         store.record(_entry(rule, event, outcome, detail=detail, delivery=delivery, **fields))
     except Exception:  # noqa: BLE001
         logger.debug("conduit_push: event rule log not written", exc_info=True)
     return outcome
+
+
+def _fallback(rule: dict[str, Any], event: Event) -> dict[str, Any]:
+    """What a queued wake shows instead, should its turn not run."""
+    sender = event.sender_name or event.sender_id or event.chat_id
+    return {"text": note_text(rule, event, wake=False), "marks": marks(rule, event, "notice"),
+            "title": f"{source_name(event.platform)}: {sender}" if sender else source_name(event.platform),
+            "body": event.headline or label(rule), "place": label(rule)}
 
 
 def _deliver(home: Path, rule: dict[str, Any], event: Event, key: str, admitted: str,
@@ -350,7 +367,7 @@ def _deliver(home: Path, rule: dict[str, Any], event: Event, key: str, admitted:
             sleep(NOTE_RETRY_S)
     if error is not None:
         return "failed", f"Not shown: {error}", delivery
-    _push(home, chat, rule, event, key)
+    _push_event(home, chat, rule, event, key)
     return "delivered", detail or "Shown in the Bot Chat", delivery
 
 
@@ -394,8 +411,29 @@ def refresh(home: Path, store: Optional[EventRoutesStore] = None) -> None:
         if receipt is None:
             continue
         outcome, detail = _receipt_outcome(receipt)
-        if outcome != "queued":
-            store.settle(key, outcome, detail)
+        if outcome == "queued":
+            continue
+        if outcome in ("blocked", "failed"):
+            detail = f"{detail}; shown instead"
+        for entry in store.settle(key, outcome, detail):
+            if outcome != "delivered" and isinstance(entry.get("fallback"), dict):
+                _show_fallback(home, key, entry["fallback"])
+
+
+def _show_fallback(home: Path, key: str, fallback: dict[str, Any]) -> None:
+    """A queued wake whose turn was refused or failed still shows, as its
+    notice (with its push), so a Bot Chat only event reaches a chat."""
+    from . import cron_bot_chat
+
+    try:
+        if cron_bot_chat.bot_chat_note(home, fallback["text"], f"conduit-event:{key}", fallback.get("marks") or {}):
+            return
+        chat = cron_bot_chat._bot_chat(home)
+        if chat:
+            _push(home, chat, key, title=fallback.get("title") or "", body=fallback.get("body") or "",
+                  place=fallback.get("place") or "")
+    except Exception:  # noqa: BLE001 — the log read must never fail on it
+        logger.debug("conduit_push: event fallback notice failed", exc_info=True)
 
 
 def _wake(home: Path, rule: dict[str, Any], event: Event, key: str) -> tuple[Optional[str], str]:
@@ -436,7 +474,12 @@ def _muted(home: Path, chat: str) -> bool:
         return False
 
 
-def _push(home: Path, chat: str, rule: dict[str, Any], event: Event, key: str) -> None:
+def _push_event(home: Path, chat: str, rule: dict[str, Any], event: Event, key: str) -> None:
+    fallback = _fallback(rule, event)
+    _push(home, chat, key, title=fallback["title"], body=fallback["body"], place=fallback["place"])
+
+
+def _push(home: Path, chat: str, key: str, *, title: str, body: str, place: str) -> None:
     """The notice's one push: opens the Bot Chat, titled by the source and
     sender, its body the headline; held while the chat is muted."""
     try:
@@ -447,7 +490,6 @@ def _push(home: Path, chat: str, rule: dict[str, Any], event: Event, key: str) -
         if _muted(home, chat):
             return
         profile = session_titles.current_profile()
-        sender = event.sender_name or event.sender_id or event.chat_id
         enqueue(push_event(
             "response.ready",
             identifier=event_id("event-note", key, chat),
@@ -455,10 +497,10 @@ def _push(home: Path, chat: str, rule: dict[str, Any], event: Event, key: str) -
             profile=profile,
             profile_name=session_titles.bot_name(),
             session_title=session_titles.title(chat),
-            title=f"{source_name(event.platform)}: {sender}" if sender else source_name(event.platform),
+            title=title,
             title_label="response.ready",
-            body=event.headline or label(rule),
-            place=label(rule),
+            body=body,
+            place=place,
         ))
     except Exception:  # noqa: BLE001 — a push must never break the delivery
         logger.debug("conduit_push: event notice push failed", exc_info=True)
