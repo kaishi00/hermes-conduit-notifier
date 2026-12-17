@@ -6181,8 +6181,9 @@ peering (not a Link) lifts the same way once you mark each of them as yours on
 this Hermes: Conduit's Settings > Multiplayer > Your other Hermes, or GET and
 PUT `/rooms/own-peers` (`{peer_id, own}`). The mark is this Hermes' alone
 (unlike an own Link, which both sides mark): your other Hermes keeps its own
-marks for the rooms it hosts, and your agents in a room another Hermes hosts
-keep the rules there until that Hermes marks yours. A Link's agents can't be
+marks for the rooms it hosts. A mark only lifts rooms the marking Hermes
+hosts: your agents in a room another Hermes hosts over peering keep your
+rules on your own Hermes, whatever that Hermes marks. A Link's agents can't be
 marked this way; only both sides' mark on the Link lifts the rules for them.
 
 Over an own Link each Hermes also tells the other which bots it has

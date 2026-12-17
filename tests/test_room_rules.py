@@ -1743,9 +1743,12 @@ def test_a_links_agents_are_never_marked_as_a_hermes_peer(tmp_path, monkeypatch)
     monkeypatch.setattr(room_links, "link_peers", lambda root: frozenset({peer_id("their-link")}))
     assert own_peers.marked(home) == frozenset()
     assert rules.room_turn("s-link", home).with_others
-    # links.json that can't be read marks no one, lists no one and says why a mark can't be made.
+    # links.json that can't be read marks no one, and the list and a mark say why.
     monkeypatch.setattr(room_links, "link_peers", lambda root: None)
-    assert own_peers.marked(home) == frozenset() and own_peers.listed(home)["peers"] == []
+    assert own_peers.marked(home) == frozenset()
+    with pytest.raises(own_peers.OwnPeersError) as unlisted:
+        own_peers.listed(home)
+    assert unlisted.value.code == "links_unreadable"
     with pytest.raises(own_peers.OwnPeersError) as unreadable:
         own_peers.set_own(home, "install:other", True)
     assert (unreadable.value.code, unreadable.value.status) == ("links_unreadable", 500)
@@ -1822,3 +1825,14 @@ def test_a_store_with_one_of_the_rooms_times_uses_it(tmp_path, column):
     (peer,) = own_peers.listed(home)["peers"]
     expected = ["room-new", "room-old"] if column == "updated_at" else ["room-live"]
     assert [room["room_id"] for room in peer["rooms"]] == expected
+
+
+def test_the_peers_list_goes_by_each_hermes_first_handle(tmp_path):
+    own_peers = _own_peers_module()
+    home = tmp_path / "hermes"
+    zed = {**LAIFU, "handle": "zed", "member_id": "zed", "target": {**LAIFU["target"], "peer_id": "install:aaa"}}
+    amy = {**LAIFU, "handle": "Amy", "member_id": "amy", "target": {**LAIFU["target"], "peer_id": "install:zzz"}}
+    _room(home / "state.db", "room-a", [FURINA, zed, amy, {**amy, "handle": "amy"}])
+    peers = own_peers.listed(home)["peers"]
+    assert [peer["peer_id"] for peer in peers] == ["install:zzz", "install:aaa"]
+    assert peers[0]["handles"] == ["Amy"]
