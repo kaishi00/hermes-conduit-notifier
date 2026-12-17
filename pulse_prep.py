@@ -28,8 +28,9 @@ pushes), else on the Pulse screen without a push. Its look is "prep" where
 every Conduit draws it (FEATURE), plain words otherwise. Its Do it puts the
 prep in a new chat's composer, so the user can ask Hermes for the agenda or
 the email; nothing is sent, booked or changed. Each entry is prepped once
-(PREPPED). Learning treats prep as its own kind (PREP): thumbs down quiets
-it, and its level "off" stops it.
+(PREPPED). Learning treats prep as its own kind (PREP): "too often" caps
+its cards' level, as for the report's kinds; the look ahead's switch turns
+it off.
 """
 
 from __future__ import annotations
@@ -92,7 +93,7 @@ FEATURE = "pulse-prep"
 SHAPE = pulse_picks.PREP
 ENTRY = "entry"
 # Why an entry got no prep, for `pulse status`.
-THIN, UNDERWAY, DECLINED, FEW_LINES, OFF = "thin", "underway", "declined", "few_lines", "off"
+THIN, UNDERWAY, DECLINED, FEW_LINES, OFF, BUDGET = "thin", "underway", "declined", "few_lines", "off", "budget"
 
 SCHEMA = {"type": "object", "properties": {"prep": {}, "line": {}, "why": {}, "lines": {}, "ask": {}}}
 
@@ -430,7 +431,7 @@ def run(pulse_store: Any, home: Path, llm: candidates.Llm, *, zone: tzinfo, now:
         rows = _rows(pulse_store, Path(home), now)
     except Exception as error:  # noqa: BLE001 — try again tomorrow
         logger.warning("conduit_push: Pulse prep couldn't read the chats", exc_info=True)
-        last["error"] = type(error).__name__
+        last["error"] = f"chats: {type(error).__name__}"
         pulse_store.set(LAST, last)
         return
     memories = places.memories(pulse_store, now)
@@ -438,7 +439,10 @@ def run(pulse_store: Any, home: Path, llm: candidates.Llm, *, zone: tzinfo, now:
     held = ahead.brief_ahead(pulse_store, zone, now)
     asked = 0
     for event in found_events:
-        if asked >= MAX_EVENTS or done.get("tokens", 0) >= budget:
+        if asked >= MAX_EVENTS:
+            break
+        if done.get("tokens", 0) >= budget:
+            skip(BUDGET)  # the budget is the day's, so the slot isn't tried again today
             break
         found = material(pulse_store, event, rows, memories, zone=zone, now=now)
         if found.sources < MIN_SOURCES:
@@ -461,7 +465,8 @@ def run(pulse_store: Any, home: Path, llm: candidates.Llm, *, zone: tzinfo, now:
             logger.warning("conduit_push: Pulse prep call failed", exc_info=True)
             done["tokens"] = done.get("tokens", 0) + len(text) // 4
             done["failed"] = done.get("failed", 0) + 1
-            last["error"] = type(error).__name__
+            last["tokens"] += len(text) // 4
+            last["error"] = f"model: {type(error).__name__}"
             continue
         done["tokens"] = done.get("tokens", 0) + tokens
         done["checks"] = done.get("checks", 0) + 1
@@ -476,20 +481,21 @@ def run(pulse_store: Any, home: Path, llm: candidates.Llm, *, zone: tzinfo, now:
         if not still_leader():
             pulse_store.swap(key, day, taken)
             return
-        if put(pulse_store, found, pick(reply, found, lines, drawn), _why(reply, lines),
+        if put(pulse_store, found, pick(reply, found, lines, drawn), _why(reply, lines), lines=lines,
                level=prefs.quieter("brief" if held and slot == MORNING else "screen", learned), now=now):
             last["prepped"] += 1
         _mark_prepped(pulse_store, candidates.event_ref(event), now)
     pulse_store.set(LAST, last)
 
 
-def put(pulse_store: Any, found: Material, chosen: dict, why: str, *, level: str, now: float) -> bool:
+def put(pulse_store: Any, found: Material, chosen: dict, why: str, *, lines: Sequence[dict], level: str,
+        now: float) -> bool:
     """The prep on its entry's card: the open card about it updated in
     place, else a new one at ``level``. Whether a card got it."""
     subject = chosen["subject"]
     # The card's words carry the lines either way: the brief, a push and the checks read them.
-    said = pulse_picks.news({**chosen, "detail": " ".join(line["text"] for line in chosen["facts"].get("lines", []))}) \
-        if chosen["shape"] == SHAPE else pulse_picks.news(chosen)
+    # Every line, drawn or not: an app that can't draw prep reads them here past the detail's limit.
+    said = pulse_picks.news({**chosen, "detail": " ".join(line["text"] for line in lines)})
     change = {"look": pulse_picks.dumps(chosen), "news": _clip(said, learning.NOTICED_NEWS_LIMIT),
               "why": why, "topic": PREP}
     # Any open card about it, however long ago it came up (the look ahead's, two weeks before).
