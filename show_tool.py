@@ -43,7 +43,7 @@ from typing import Any, Callable
 
 from hermes_constants import get_hermes_home
 
-from . import calls, card_schema, card_templates, reply_sources, review_store, turn_surface
+from . import calls, card_schema, card_templates, live_frame_store, reply_sources, review_store, turn_surface
 from .present_store import (CHAT_CARDS_FEATURE, MAX_CARD_MARKDOWN_CHARS, MAX_CARD_TITLE_CHARS, PresentError,
                             PresentStore, clip_markdown)
 
@@ -448,6 +448,8 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
         if isinstance(given, list) and reviews is not None else []
     card_indices: list[int] = []
     cards = card_schema.normalize_cards(given, problems, indices=card_indices)
+    # frames is host-populated from live_frame_store; never trust model-provided frame lists.
+    cards = [{k: v for k, v in card.items() if k != "frames"} if "frames" in card else card for card in cards]
     cards = _validate_local_media(cards, problems, card_indices=card_indices)
     if args.get("cards") not in (None, []) and not cards:
         _drop_unshown(reviews, kept, [])
@@ -993,6 +995,71 @@ def _validate_local_media(cards: list[dict[str, Any]], problems: list[str],
     return kept_cards
 
 
+_FRAMES_URL_MAX_LENGTH = (
+    card_schema.CARD_SCHEMA["properties"]["frames"]["items"]["properties"]["url"]["maxLength"]
+)
+
+
+def _first_local_image(card: dict[str, Any]) -> tuple[str, int, str | None] | None:
+    """First validated gateway-local image on a live media or composed card:
+    ``(raw_path, mtime_ms, label)``."""
+    kind = card.get("type")
+    if kind == "media":
+        for item in card.get("media", []):
+            if item.get("kind") == "image" and card_schema.is_local_media(item.get("url", "")):
+                return (
+                    card_schema.local_media_path(item["url"]),
+                    int(item.get("mtime", 0)),
+                    item.get("caption") or item.get("title") or card.get("title"),
+                )
+    elif kind == "composed":
+        for section in card.get("sections", []):
+            for element in section.get("items", []):
+                if element.get("kind") == "image" and card_schema.is_local_media(element.get("url", "")):
+                    return (
+                        card_schema.local_media_path(element["url"]),
+                        int(element.get("mtime", 0)),
+                        element.get("label") or card.get("title"),
+                    )
+    return None
+
+
+def _attach_live_frames(cards: list[dict[str, Any]], session: str) -> list[dict[str, Any]]:
+    """Record each live local-image card's current frame in the host ring and
+    attach ``frames`` once at least two frames exist so Conduit can offer a
+    frame-history scrubber."""
+    if not session:
+        return cards
+    home = Path(get_hermes_home())
+    updated: list[dict[str, Any]] = []
+    for card in cards:
+        live_name = card.get("live")
+        if not live_name:
+            updated.append(card)
+            continue
+        first = _first_local_image(card)
+        if first is None:
+            updated.append(card)
+            continue
+        raw_path, mtime_ms, label = first
+        ring = live_frame_store.record_frame(
+            hermes_home=home,
+            session_id=session,
+            live_name=live_name,
+            source_path=Path(raw_path),
+            mtime_ms=mtime_ms,
+            max_bytes=LOCAL_MEDIA_MAX_BYTES,
+            max_url_length=_FRAMES_URL_MAX_LENGTH,
+            label=label,
+        )
+        ring = [frame for frame in ring if card_schema.is_local_media(frame["url"])]
+        if len(ring) >= 2:
+            updated.append({**card, "frames": ring})
+        else:
+            updated.append(card)
+    return updated
+
+
 def _handle_cards(args: dict[str, Any], session: str, cards: list[dict[str, Any]], problems: list[str],
                   is_room: Callable[[Any], bool], room_board: Callable[[Any, dict[str, Any]], bool],
                   desktop_board: Callable[[dict[str, Any]], str | None],
@@ -1120,6 +1187,9 @@ def _handle_cards(args: dict[str, Any], session: str, cards: list[dict[str, Any]
         cards = [kept for kept in (card_schema.without_local_media(card) for card in cards) if kept is not None]
         if not cards and not given_markdown:
             return {"ok": False, "error": "unsupported_cards", "note": problems.pop(0), "problems": problems[:20]}
+    if session and cards and store.has_feature_everywhere(card_schema.LOCAL_MEDIA_FEATURE) and \
+            store.has_feature_everywhere(card_schema.LIVE_FRAMES_FEATURE):
+        cards = _attach_live_frames(cards, session)
     if old_board and len(cards) > card_schema.LEGACY_MAX_CARDS:
         # A Conduit from before boards keeps the first four it can draw;
         # Hermes hears to say the rest.

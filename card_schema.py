@@ -174,6 +174,7 @@ def normalize_cards(value: Any, notes: list[str] | None = None,
         if "live" in card:
             if card["live"] in live:
                 del card["live"]
+                card.pop("frames", None)
                 if notes is not None:
                     notes.append(f"cards[{index}].live: another card has that name, left out")
             else:
@@ -342,8 +343,11 @@ def _normalize(schema: dict[str, Any], value: Any, path: str = "", notes: list[s
                     _note(notes, f"{path}: over {limit} characters")
                     return _INVALID
                 return text
-            local = normalize_local_media(text, limit)
+            local = normalize_local_media(text, limit=None)
             if local is not None:
+                if limit is not None and len(local) > limit:
+                    _note(notes, f"{path}: over {limit} characters")
+                    return _INVALID
                 return local
             _note(notes, f"{path}: not an https link or local image path (png, jpg, jpeg, gif, webp, bmp or ico)")
             return _INVALID
@@ -411,10 +415,10 @@ def _cleaned(text: str, hidden: str) -> str:
 # Each type's own field; a card keeps it and the shared fields, and nothing else.
 _TYPE_FIELDS = {"map": ("places", "route"), "place": ("places",), "places": ("places",), "stats": ("stats",),
                 "chart": ("chart",), "weather": ("weather",), "comparison": ("options",), "steps": ("steps", "needs"),
-                "media": ("media",), "contact": ("people",), "status": ("status",), "table": ("table",),
+                "media": ("media", "frames"), "contact": ("people",), "status": ("status",), "table": ("table",),
                 "timeline": ("timeline",), "checklist": ("checklist",), "list": ("list", "ranked"),
                 "progress": ("progress",), "callout": ("callout",), "diff": ("diff",), "review": ("review",),
-                "composed": ("sections",)}
+                "composed": ("sections", "frames")}
 PLACE_TYPES = ("map", "place", "places")
 # The information cards (plugin 0.46+), media and contacts, and statuses
 # (0.47+): a Conduit draws each group only when its exchange names it.
@@ -436,6 +440,7 @@ REVIEW_TYPES = ("review",)
 REVIEW_FEATURE = "review-cards"
 # Gateway-local images inside media and composed cards (notifier#1633, hermes-conduit#4701).
 LOCAL_MEDIA_FEATURE = "local-card-media"
+LIVE_FRAMES_FEATURE = "live-card-frames"
 MEDIA_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico")
 _LOCAL_MEDIA_BANNED = re.compile(r"[\"'`\\<>{}]")
 _WINDOWS_DRIVE_PATH = re.compile(r"^[A-Za-z]:[/\\]")
@@ -482,6 +487,18 @@ def _apply_rules(card: dict[str, Any], raw: dict[str, Any], notes: list[str] | N
             card["actions"] = actions
         else:
             del card["actions"]
+    if "frames" in card:
+        if not card.get("live"):
+            del card["frames"]
+            _note(notes, f"{path}.frames: only kept on a live card, left out")
+        else:
+            frames = [frame for frame in card["frames"] if is_local_media(frame["url"])]
+            if len(frames) < len(card["frames"]):
+                _note(notes, f"{path}.frames: non-local frame urls were left out")
+            if frames:
+                card["frames"] = frames
+            else:
+                del card["frames"]
     if kind in PLACE_TYPES:
         return _place_rules(card, raw, path, notes)
     if kind == "chart":
@@ -875,6 +892,8 @@ def has_local_media(card: dict[str, Any]) -> bool:
     """Whether a card holds any gateway-local MEDIA: image."""
     if any(is_local_media(item["url"]) for item in card.get("media", [])):
         return True
+    if any(is_local_media(frame["url"]) for frame in card.get("frames", [])):
+        return True
     return any(element["kind"] == "image" and is_local_media(element["url"])
                for section in card.get("sections", []) for element in section["items"])
 
@@ -882,6 +901,7 @@ def has_local_media(card: dict[str, Any]) -> bool:
 def without_local_media(card: dict[str, Any]) -> dict[str, Any] | None:
     """The card with gateway-local MEDIA: images removed; None if nothing is left."""
     card = dict(card)
+    card.pop("frames", None)
     if "media" in card:
         kept = [item for item in card["media"] if not is_local_media(item["url"])]
         if not kept:
@@ -1024,10 +1044,11 @@ def _is_https(url: str) -> bool:
 
 def normalize_local_media(text: str, limit: int | None = None) -> str | None:
     """A gateway-local image reference (``MEDIA:/path/shot.png``, POSIX
-    absolute/``~/`` path, or Windows drive-letter path with an allowed image
-    extension) normalized to ``MEDIA:<posix-path>``, or None when it isn't one."""
+    absolute/``~/`` path, Windows ``~\\`` home-relative path, or Windows
+    drive-letter path with an allowed image extension) normalized to
+    ``MEDIA:<posix-path>``, or None when it isn't one."""
     raw_path = text[6:].lstrip() if text[:6].lower() == "media:" else text
-    if _WINDOWS_DRIVE_PATH.match(raw_path):
+    if _WINDOWS_DRIVE_PATH.match(raw_path) or raw_path.startswith("~\\"):
         raw_path = raw_path.replace("\\", "/")
     elif not (raw_path.startswith("/") or raw_path.startswith("~/")):
         return None

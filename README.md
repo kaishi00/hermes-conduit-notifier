@@ -4065,7 +4065,13 @@ keep only that field.
   and `composed` cards (paths inside the gateway's `images`, `screenshots` or
   `cache` folders, validated symlink-safe up to 16 MB and stamped with their
   modification time so live updates swap frames cleanly); older Conduits have
-  those items left out with a note to attach `MEDIA:<path>` in the reply.
+  those items left out with a note to attach `MEDIA:<path>` in the reply. A
+  Conduit that also says `live-card-frames` receives a host-maintained
+  `frames` ring (up to 12 archived frames per `live` media/composed card under
+  `<hermes_home>/cache/conduit-live-frames/`, up to 200 rings, 7-day retention)
+  once two or more frames exist, so the user can scrub back through earlier
+  screenshots even when an agent overwrites the same path in place;
+  model-supplied `frames` are always stripped before recording.
 
 ### Boards (plugin 0.128+)
 
