@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.288.2 (2026-12-17)
+
+### Fixes
+
+- An answer to an ask from your other Hermes is no longer lost if the plugin stops just as the bot answers.
+
 ## 0.288.1 (2026-12-17)
 
 ### Fixes
