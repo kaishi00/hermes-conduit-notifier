@@ -3034,7 +3034,9 @@ def test_the_prewarm_follows_no_redirect():
     dial = wrapped("wss://speech.example/v1/realtime")
     moved = InvalidStatus(Response(302, "Found", Headers({"Location": "wss://elsewhere.example/v1/realtime"})))
     refused = dial.process_redirect(moved)
-    assert isinstance(refused, ValueError)
+    assert isinstance(refused, calls._PrewarmRedirectRefused)
+    other = InvalidStatus(Response(500, "Server Error", Headers()))
+    assert dial.process_redirect(other) is other
     assert calls._speech_server_prewarm_connect(lambda url, **kwargs: None) is None
 
 

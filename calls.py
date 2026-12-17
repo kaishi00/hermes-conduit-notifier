@@ -1369,8 +1369,12 @@ def _speech_server_prewarm_connect(connect: Any) -> Any:
 
     class NoRedirect(connect):  # type: ignore[misc, valid-type]
         def process_redirect(self, exc: Exception) -> Any:  # websockets 13+
-            # The client follows a returned URL and raises a returned exception, so this refuses every hop.
-            return _PrewarmRedirectRefused("the call prewarm follows no redirect")
+            # Every connection error comes here; the client follows a returned URL and raises a
+            # returned exception, so only a redirect it would follow becomes a refusal.
+            followed = super().process_redirect(exc)
+            if isinstance(followed, str):
+                return _PrewarmRedirectRefused("the call prewarm follows no redirect")
+            return followed
 
         def handle_redirect(self, uri: str) -> None:  # the legacy client
             # The legacy client follows unless this raises.
