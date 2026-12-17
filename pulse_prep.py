@@ -37,10 +37,11 @@ from __future__ import annotations
 import logging
 import re
 import secrets
+import sys
 from dataclasses import dataclass, field
 from datetime import date, datetime, time as clock, timedelta, tzinfo
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Iterable, Optional, Sequence
 
 from . import pulse_ahead as ahead
 from . import pulse_brief as brief
@@ -54,6 +55,7 @@ from . import pulse_learning as learning
 from . import pulse_ledger as ledger
 from . import pulse_picks
 from . import pulse_places as places
+from . import pulse_prefs as prefs
 from . import pulse_quiet as quiet
 from . import pulse_report as report
 from . import pulse_store as store
@@ -223,6 +225,8 @@ class Material:
     chats: dict[str, Any] = field(default_factory=dict)
     notes: str = ""
     text: str = ""
+    # A line of the user's about it in the last UNDERWAY_S, among every row, not only those the text holds.
+    busy: bool = False
 
     @property
     def sources(self) -> int:
@@ -261,6 +265,8 @@ def material(pulse_store: Any, event: dict, rows: Sequence[Any], memories: place
         found.items[item["id"]] = item
     for n, row in enumerate(evidence.related(rows, _subject(event), after=now - LOOK_BACK_S, budget=CHAT_BUDGET), 1):
         found.chats[f"c{n}"] = row
+    found.busy = any(row["role"] == "user" for row in
+                     evidence.related(rows, _subject(event), after=now - UNDERWAY_S, budget=sys.maxsize))
     starts = event["starts"]
     people = ", ".join(_clip(person.get("name"), 60) for person in event.get("attendees") or []
                        if isinstance(person, dict) and person.get("name"))
@@ -283,7 +289,8 @@ def material(pulse_store: Any, event: dict, rows: Sequence[Any], memories: place
 
 def underway(found: Material, now: float) -> bool:
     """The user worked on it lately: a line of theirs about it in the last UNDERWAY_S."""
-    return any(row["role"] == "user" and float(row["timestamp"]) >= now - UNDERWAY_S for row in found.chats.values())
+    return found.busy or any(row["role"] == "user" and float(row["timestamp"]) >= now - UNDERWAY_S
+                             for row in found.chats.values())
 
 
 # What it says ----------------------------------------------------------------
@@ -343,11 +350,22 @@ def pick(reply: dict, found: Material, lines: list[dict], drawn: bool) -> dict:
     facts = {"event": title, "at": f"{starts:%Y-%m-%dT%H:%M}",
              "lines": [{key: value for key, value in entry.items() if value not in ("", None)} for entry in lines]}
     # Drawn, the lines are the look and the detail would say them twice.
-    return {"line": line, "detail": "" if drawn else _clip(" ".join(entry["text"] for entry in lines),
-                                                            pulse_picks.DETAIL_LIMIT),
+    return {"line": line, "detail": "" if drawn else _fitting(entry["text"] for entry in lines),
             "shape": SHAPE if drawn else pulse_picks.PLAIN, "facts": facts if drawn else {},
             "actions": [{"label": label, "does": pulse_picks.ASK, "say": say}],
-            "incident": {"card": pulse_picks.NEW}, "subject": candidates.event_ref(found.event)[:40]}
+            "incident": {"card": pulse_picks.NEW}, "subject": candidates.event_ref(found.event)}
+
+
+def _fitting(texts: Iterable[str]) -> str:
+    """As many whole lines as the detail holds, so an app that can't draw
+    prep never gets one cut off mid-sentence."""
+    kept = ""
+    for text in texts:
+        joined = f"{kept} {text}" if kept else text
+        if len(joined) > pulse_picks.DETAIL_LIMIT:
+            break
+        kept = joined
+    return kept
 
 
 def draws(home: Path) -> bool:
@@ -396,7 +414,8 @@ def run(pulse_store: Any, home: Path, llm: candidates.Llm, *, zone: tzinfo, now:
     def skip(why: str) -> None:
         last["skipped"][why] = last["skipped"].get(why, 0) + 1
 
-    if learning.level(pulse_store, PREP) == "off":
+    learned = learning.level(pulse_store, PREP)  # a ceiling: "too often" turns it down
+    if learned == "off":
         skip(OFF)
         pulse_store.set(LAST, last)
         return
@@ -458,7 +477,7 @@ def run(pulse_store: Any, home: Path, llm: candidates.Llm, *, zone: tzinfo, now:
             pulse_store.swap(key, day, taken)
             return
         if put(pulse_store, found, pick(reply, found, lines, drawn), _why(reply, lines),
-               level="brief" if held and slot == MORNING else "screen", now=now):
+               level=prefs.quieter("brief" if held and slot == MORNING else "screen", learned), now=now):
             last["prepped"] += 1
         _mark_prepped(pulse_store, candidates.event_ref(event), now)
     pulse_store.set(LAST, last)
@@ -473,7 +492,8 @@ def put(pulse_store: Any, found: Material, chosen: dict, why: str, *, level: str
         if chosen["shape"] == SHAPE else pulse_picks.news(chosen)
     change = {"look": pulse_picks.dumps(chosen), "news": _clip(said, learning.NOTICED_NEWS_LIMIT),
               "why": why, "topic": PREP}
-    for card in pulse_store.open_cards_with([subject], now - PREPPED_KEPT_S):
+    # Any open card about it, however long ago it came up (the look ahead's, two weeks before).
+    for card in pulse_store.open_cards_with([subject], 0.0):
         if pulse_store.retell_card(card["id"], change, now, out=False):
             followup.mark_read(pulse_store, [card["id"]], now)
             return True

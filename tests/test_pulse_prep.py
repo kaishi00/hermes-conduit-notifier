@@ -141,9 +141,10 @@ def test_fewer_than_two_sourced_lines_make_no_prep(where, monkeypatch):
 def test_the_entrys_open_card_gets_the_prep_instead_of_a_second(where, monkeypatch):
     calendar(where)
     item = material_for(where)
-    subject = candidates.event_ref(LEASE)[:40]
+    subject = candidates.event_ref(LEASE)  # whole, as the report's calendar cards keep it
+    # Brought up by the two-week look ahead, long before the prep's own three days.
     card_id = where.store.add_card({"kind": "noticed", "level": "screen", "topic": "reminder", "title": "Lease",
-                                    "news": "The lease renewal is today at 14:00.", "created_at": MORNING - 3600,
+                                    "news": "The lease renewal is today at 14:00.", "created_at": MORNING - 10 * 86400,
                                     "subject": subject})
     monkeypatch.setattr(prep, "draws", lambda home: True)
     run(where, Model(reply(item)))
@@ -187,6 +188,21 @@ def test_a_quieted_prep_stops(where, monkeypatch):
     model = Model()
     run(where, model)
     assert model.asked == [] and where.store.get(prep.LAST)["skipped"] == {prep.OFF: 1}
+
+
+def test_too_often_on_prep_holds_its_cards_for_the_brief(where, monkeypatch):
+    calendar(where)
+    item = material_for(where)
+    monkeypatch.setattr(prep, "draws", lambda home: True)
+    monkeypatch.setattr(prep.learning, "level", lambda pulse_store, kind: "brief" if kind == prep.PREP else "push")
+    run(where, Model(reply(item)))
+    [card] = [card for card in where.store.cards() if card["topic"] == prep.PREP]
+    assert card["level"] == "brief"
+
+
+def test_an_old_apps_words_keep_only_whole_lines():
+    lines = ["a" * 190, "b" * 190, "c" * 190]
+    assert prep._fitting(lines) == " ".join(lines[:2])
 
 
 # What Pulse lost sight of ----------------------------------------------------
