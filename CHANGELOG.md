@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.287.0 (2026-12-17)
+
+### New and improved
+
+- A Bot Chat can now ask or tell a bot on your other Hermes, over a Link you marked as your own: name it as
+  "Nahida on Linux". That bot's Bot Chat does the work under its own settings and approvals, and the answer
+  comes back as it does from a bot on the same Hermes.
+
 ## 0.286.5 (2026-12-17)
 
 ### Fixes
