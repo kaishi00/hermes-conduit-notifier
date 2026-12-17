@@ -567,14 +567,25 @@ def _package_build() -> tuple:
 _PACKAGE_BUILD = _package_build()
 
 
+def _ensure_package() -> Any:
+    """The process's package, made from this load's files when there's none yet.
+    Call with _calls_store_lock held."""
+    package = sys.modules.get(DASHBOARD_PACKAGE)
+    if package is None:
+        package = types.ModuleType(DASHBOARD_PACKAGE)
+        package.__path__ = [_plugin_root()]
+        package._conduit_build = _PACKAGE_BUILD
+        sys.modules[DASHBOARD_PACKAGE] = package
+    return package
+
+
 def _stale_package() -> Optional[tuple]:
     """The build an older load's package came from, ``(None, None)`` when it has no
-    mark, or None when there's no package yet or it's this load's files."""
+    mark, or None when it's this load's files. The package is made here when
+    there's none, so an older load's request still in flight can't make it from
+    its own files after this check."""
     with _calls_store_lock:
-        package = sys.modules.get(DASHBOARD_PACKAGE)
-        if package is None:
-            return None
-        build = getattr(package, "_conduit_build", (None, None))
+        build = getattr(_ensure_package(), "_conduit_build", (None, None))
         return None if build == _PACKAGE_BUILD else build
 
 
@@ -585,13 +596,8 @@ if STALE_PACKAGE is not None:
 
 
 def _plugin_package_module(name: str) -> Any:
-    root = _plugin_root()
     with _calls_store_lock:
-        if DASHBOARD_PACKAGE not in sys.modules:
-            package = types.ModuleType(DASHBOARD_PACKAGE)
-            package.__path__ = [root]
-            package._conduit_build = _PACKAGE_BUILD
-            sys.modules[DASHBOARD_PACKAGE] = package
+        _ensure_package()
     try:
         return importlib.import_module(f"{DASHBOARD_PACKAGE}.{name}")
     except ModuleNotFoundError as exc:
