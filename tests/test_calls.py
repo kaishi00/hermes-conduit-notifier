@@ -2890,7 +2890,12 @@ def _fake_websockets(monkeypatch, connect):
     asyncio_mod = types.ModuleType("websockets.asyncio")
     asyncio_mod.__path__ = []
     client_mod = types.ModuleType("websockets.asyncio.client")
-    client_mod.connect = connect
+
+    class Connect:
+        def __new__(cls, url, **kwargs):
+            return connect(url, **kwargs)
+
+    client_mod.connect = Connect
     root.asyncio = asyncio_mod
     asyncio_mod.client = client_mod
     monkeypatch.setitem(sys.modules, "websockets", root)
@@ -3015,3 +3020,17 @@ def test_the_prewarm_reads_its_settings_off_the_ring_path(home, fake, monkeypatc
     monkeypatch.setattr(calls, "_speech_server_prewarm_target", lambda: pytest.fail("read before the ring"))
     calls._start_speech_server_prewarm()
     assert len(spawned) == 1
+
+
+def test_the_prewarm_follows_no_redirect():
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+    from websockets.datastructures import Headers
+
+    wrapped = calls._speech_server_prewarm_connect(connect)
+    dial = wrapped("wss://speech.example/v1/realtime")
+    moved = InvalidStatus(Response(302, "Found", Headers({"Location": "wss://elsewhere.example/v1/realtime"})))
+    refused = dial.process_redirect(moved)
+    assert isinstance(refused, ValueError)
+    assert calls._speech_server_prewarm_connect(lambda url, **kwargs: None) is None

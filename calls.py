@@ -1327,6 +1327,24 @@ def _speech_server_prewarm_socket(url: str) -> socket.socket | None:
     return None
 
 
+def _speech_server_prewarm_connect(connect: Any) -> Any:
+    """``connect`` (the `websockets` client, new or legacy) that follows no
+    redirect: the prewarm's handshake carries the speech server's key, and a
+    warm-up has nowhere else to go. None when ``connect`` can't be wrapped, so
+    nothing is dialed rather than a dial that might follow one."""
+    if not isinstance(connect, type):
+        return None
+
+    class NoRedirect(connect):  # type: ignore[misc, valid-type]
+        def process_redirect(self, exc: Exception) -> Any:  # websockets 13+
+            return ValueError("the call prewarm follows no redirect")
+
+        def handle_redirect(self, uri: str) -> None:  # the legacy client
+            raise ValueError("the call prewarm follows no redirect")
+
+    return NoRedirect
+
+
 def _speech_server_prewarm_proxy(url: str, connect: Any) -> dict[str, Any] | bool | None:
     """How the prewarm reaches the server, as the live voice does: False when
     it dials straight to the checked addresses, the connect arguments when
@@ -1370,6 +1388,10 @@ def _prewarm_speech_server(target: tuple[str, dict[str, str]]) -> str:
                 options = {"extra_headers": headers}
             except ImportError:
                 return "no_client"
+        connect = _speech_server_prewarm_connect(connect)
+        if connect is None:
+            logger.info("Conduit call prewarm skipped: this websockets client can't be kept from following redirects")
+            return "not_ready"
         proxied = _speech_server_prewarm_proxy(url, connect)
         if proxied is None:
             return "not_ready"

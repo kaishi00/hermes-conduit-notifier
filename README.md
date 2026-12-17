@@ -3683,7 +3683,7 @@ and the dashboard routes under one file lock, so they survive restarts:
   server answers. It dials what the live voice would: the same URL with the
   set `model`, the inline key or the key file's, and never a URL, a key file
   or a cloud metadata address the live voice refuses, through `CONDUIT_PUSH_PROXY`
-  when it's set. The settings and the key are read in the background, so the call rings at once
+  when it's set, and it follows no redirect, so the key goes nowhere else. The settings and the key are read in the background, so the call rings at once
   either way, and a prewarm that fails changes nothing; the gateway log says
   how it went. With no speech server set, nothing is dialed.
 - **Conduit first (0.36+):** every turn of a main conversation also gets one
