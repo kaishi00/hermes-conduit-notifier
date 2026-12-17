@@ -59,18 +59,13 @@ SOURCE_NAMES = {
     "irc": "IRC", "line": "LINE", "simplex": "SimpleX", "ntfy": "ntfy",
 }
 
-hooked = False
-
-
 def register(ctx: Any) -> bool:
     """Hooks admitted messages, on a Hermes that has the hook (v1.0.x)."""
-    global hooked
     try:
         ctx.register_hook(HOOK, on_admission)
     except Exception:  # noqa: BLE001 — an older Hermes: no rule fires, and the apps offer none (capabilities)
         logger.info("conduit_push: %s unavailable; connector event rules can't fire", HOOK)
         return False
-    hooked = True
     return True
 
 
@@ -266,8 +261,11 @@ def handle(home: Path, rule: dict[str, Any], event: Event) -> str:
     try:
         admitted = store.admit(rule["id"], key)
     except Exception:  # noqa: BLE001 — never raised on a delivery thread
-        logger.warning("conduit_push: event rule %s not admitted", rule.get("id"), exc_info=True)
-        return "failed"
+        # The store can't be written (a full or read-only home). The source
+        # turn may already be skipped (Bot Chat only), so the event still
+        # goes on, unchecked for a replay, rather than reaching no chat.
+        logger.warning("conduit_push: event rule %s not admitted; delivering anyway", rule.get("id"), exc_info=True)
+        admitted = "new"
     if admitted == "duplicate":
         try:
             store.record(_entry(rule, event, "duplicate", detail="Already handed over"))

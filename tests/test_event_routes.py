@@ -438,3 +438,15 @@ def test_the_routes_add_change_and_remove_a_rule(client):
 
 def test_capabilities_name_event_routes():
     assert "event-routes" in api.capabilities.ROUTE_CAPABILITIES
+
+
+def test_an_unwritable_store_still_delivers_the_event(tmp_path, monkeypatch):
+    # A Bot Chat only rule has already skipped the source turn: the event
+    # must reach the Bot Chat even when the replay check can't be written.
+    store = store_module.EventRoutesStore(tmp_path)
+    rule = store.add({"source": "email", "bot_chat_only": True})
+    delivered = []
+    monkeypatch.setattr(store_module.EventRoutesStore, "admit", lambda self, rule_id, key: (_ for _ in ()).throw(OSError("read-only")))
+    monkeypatch.setattr(routes, "deliver", lambda home, rule, event, key, admitted: delivered.append(admitted))
+    routes.handle(tmp_path, rule, _event())
+    assert delivered == ["new"]
