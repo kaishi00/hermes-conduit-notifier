@@ -72,6 +72,11 @@ out["unmatched"] = list(admit("bob@other.com", "<m2@other.com>"))
 store.update(rule["id"], {"bot_chat_only": True})
 out["only"] = list(admit("alice@acme.com", "<m3@acme.com>"))
 out["started"] = len(started)
+delivered = []
+routes.deliver = lambda home, rule, event, key, admitted: delivered.append(admitted)
+for run in started:
+    run()  # the delivery thread's work: admit, then deliver or log the duplicate
+out["delivered"] = len(delivered)
 out["log"] = [entry["outcome"] for entry in store.log()]
 out["kwargs"] = seen[0]
 event = routes.Event("email", {"chat_id": "a@acme.com"}, "<m1@acme.com>", "x")
@@ -93,6 +98,7 @@ def test_one_matching_email_is_handed_over_once(tmp_path):
     assert out["first"] == [False, None]  # handed over, and the email's own chat still runs
     assert out["duplicate"] == [False, None] and out["unmatched"] == [False, None]
     assert out["only"] == [True, None]  # Bot Chat only: Hermes skips the source turn
-    assert out["started"] == 2  # the first and the Bot Chat only one; never the duplicate or the stranger
+    assert out["started"] == 3  # the first, its duplicate and the Bot Chat only one; never the stranger
+    assert out["delivered"] == 2  # the duplicate is only logged
     assert out["log"] == ["duplicate"]
     assert out["key_ok"] is True

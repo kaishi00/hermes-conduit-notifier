@@ -48,7 +48,16 @@ def _run(action: Callable[[Any], Dict[str, Any]]) -> Dict[str, Any]:
         raise core.TokenError(503, "The event rules can't be read or saved on this host right now")
 
 
+def _refresh(store: Any) -> None:
+    """Queued wakes take their turns' outcomes before the log is shown."""
+    try:
+        core._plugin_package_module("event_routes").refresh(store.home, store)
+    except Exception:  # noqa: BLE001 — the log as it stands
+        pass
+
+
 def _state(store: Any) -> Dict[str, Any]:
+    _refresh(store)
     return {"supported": supported(), "rules": store.rules(), "log": store.log(), "sources": list(SOURCES),
             "limits": {"rules": _store_module().MAX_RULES, "per_hour": _store_module().RATE_LIMIT}}
 

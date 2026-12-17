@@ -871,7 +871,7 @@ imports:
   approval.clarify_gateway:
     optional: ["get_clarify_timeout"]
   bots.live_delivery:
-    optional: ["deliver_to_live_owner", "find_canonical_live_owner", "read_delivery_result"]
+    optional: ["*"]
   cron:
     optional: ["jobs"]
   cron.executions:
@@ -1001,7 +1001,7 @@ imports:
     optional: ["placement", "runtime"]
   tools.bot_live_delivery:
     required: ["_bot_chat_tip"]
-    optional: ["deliver_to_live_owner", "find_canonical_live_owner", "read_delivery_result"]
+    optional: ["*"]
   tools.calls:
     optional: ["handle_function_call"]
   tools.clarify_gateway:

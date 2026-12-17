@@ -25,6 +25,7 @@ approval to act, and fences them as the sender's data.
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import logging
@@ -244,18 +245,36 @@ def _admission(platform: Any, source: Any, message_id: Any, text: Any, *,
     rule = first_match(rules, event)
     if rule is None:
         return None
-    key = event.key(home)
-    admitted = store.admit(rule["id"], key)
-    if admitted == "duplicate":
-        store.record(_entry(rule, event, "duplicate", detail="Already handed over"))
-    else:
-        run = lambda: deliver(home, rule, event, key, admitted)  # noqa: E731
-        (start or _start)(run)
+    # Everything that writes (the replay key, the hour's count, the log) runs
+    # on the delivery thread, so a busy store never holds the gateway loop.
+    (start or _start)(lambda: handle(home, rule, event))
     return {"action": "handled"} if rule.get("bot_chat_only") else None
 
 
 def _start(run: Callable[[], None]) -> None:
-    threading.Thread(target=run, name="conduit-event-route", daemon=True).start()
+    # In the receiving profile's context, as the plugin's other delivery
+    # workers start: the push reads that profile's name and pairing.
+    threading.Thread(target=contextvars.copy_context().run, args=(run,), name="conduit-event-route",
+                     daemon=True).start()
+
+
+def handle(home: Path, rule: dict[str, Any], event: Event) -> str:
+    """Admits one matched event (a replay is logged once as a duplicate) and
+    delivers it; returns its outcome."""
+    store = EventRoutesStore(home)
+    key = event.key(home)
+    try:
+        admitted = store.admit(rule["id"], key)
+    except Exception:  # noqa: BLE001 — never raised on a delivery thread
+        logger.warning("conduit_push: event rule %s not admitted", rule.get("id"), exc_info=True)
+        return "failed"
+    if admitted == "duplicate":
+        try:
+            store.record(_entry(rule, event, "duplicate", detail="Already handed over"))
+        except Exception:  # noqa: BLE001
+            logger.debug("conduit_push: event rule log not written", exc_info=True)
+        return "duplicate"
+    return deliver(home, rule, event, key, admitted)
 
 
 def _entry(rule: dict[str, Any], event: Event, outcome: str, **fields: Any) -> dict[str, Any]:
@@ -275,8 +294,9 @@ def deliver(home: Path, rule: dict[str, Any], event: Event, key: str, admitted: 
     except Exception as exc:  # noqa: BLE001 — recorded, never raised on a gateway thread
         logger.warning("conduit_push: event rule %s delivery failed", rule.get("id"), exc_info=True)
         outcome, detail, delivery = "failed", f"Not delivered: {type(exc).__name__}", rule.get("delivery", "notice")
+    fields = {"receipt": key} if outcome == "queued" else {}
     try:
-        store.record(_entry(rule, event, outcome, detail=detail, delivery=delivery))
+        store.record(_entry(rule, event, outcome, detail=detail, delivery=delivery, **fields))
     except Exception:  # noqa: BLE001
         logger.debug("conduit_push: event rule log not written", exc_info=True)
     return outcome
@@ -319,17 +339,58 @@ def _deliver(home: Path, rule: dict[str, Any], event: Event, key: str, admitted:
     return "delivered", detail or "Shown in the Bot Chat", delivery
 
 
+def _door() -> Optional[Any]:
+    """Hermes' Bot Chat door, or None on a Hermes without it."""
+    try:
+        # Where Hermes keeps the door since it moved out of tools (its shim still answers there).
+        import bots.live_delivery as door
+    except Exception:  # noqa: BLE001
+        try:
+            import tools.bot_live_delivery as door
+        except Exception:  # noqa: BLE001
+            return None
+    return door
+
+
+def _receipt_outcome(receipt: Any) -> tuple[str, str]:
+    status = receipt.get("status") if isinstance(receipt, dict) else None
+    if status == "settled":
+        return "delivered", "Woke the Bot Chat"
+    if status in ("queued", "claimed", "admitted"):
+        return "queued", "Waiting for the Bot Chat's turn"
+    if status == "refused":
+        return "blocked", f"The Bot Chat refused it: {receipt.get('reason') or receipt.get('error') or 'refused'}"
+    return "failed", f"Not woken ({status or 'no receipt'})"
+
+
+def refresh(home: Path, store: Optional[EventRoutesStore] = None) -> None:
+    """Brings queued wakes in the log up to their receipts, so a turn that
+    since ran (or failed) says so. Called before the log is read."""
+    store = store or EventRoutesStore(home)
+    pending = store.pending_receipts()
+    door = _door() if pending else None
+    if door is None:
+        return
+    for key in pending:
+        try:
+            receipt = door.read_delivery_result(home, key)
+        except Exception:  # noqa: BLE001
+            continue
+        if receipt is None:
+            continue
+        outcome, detail = _receipt_outcome(receipt)
+        if outcome != "queued":
+            store.settle(key, outcome, detail)
+
+
 def _wake(home: Path, rule: dict[str, Any], event: Event, key: str) -> tuple[Optional[str], str]:
     """A Bot Chat turn through Hermes' door. (None, why) when the door isn't
     there or its owner isn't running, so the event shows as a notice instead."""
-    try:
-        # Where Hermes keeps the door since it moved out of tools (its shim still answers there).
-        from bots.live_delivery import deliver_to_live_owner, find_canonical_live_owner, read_delivery_result
-    except Exception:  # noqa: BLE001
-        try:
-            from tools.bot_live_delivery import deliver_to_live_owner, find_canonical_live_owner, read_delivery_result
-        except Exception:  # noqa: BLE001 — a Hermes without the door
-            return None, "This Hermes can't wake a Bot Chat, so it was shown"
+    door = _door()
+    if door is None:
+        return None, "This Hermes can't wake a Bot Chat, so it was shown"
+    deliver_to_live_owner, find_canonical_live_owner, read_delivery_result = (
+        door.deliver_to_live_owner, door.find_canonical_live_owner, door.read_delivery_result)
     message = note_text(rule, event, wake=True)
     receipt = read_delivery_result(home, key)
     if receipt is None:
@@ -340,14 +401,7 @@ def _wake(home: Path, rule: dict[str, Any], event: Event, key: str) -> tuple[Opt
         if owner is None:
             return None, "The bot has no chat store yet, so it was shown"
         receipt = deliver_to_live_owner(home, owner, message, delivery_id=key)
-    status = receipt.get("status") if isinstance(receipt, dict) else None
-    if status == "settled":
-        return "delivered", "Woke the Bot Chat"
-    if status in ("queued", "claimed", "admitted"):
-        return "queued", "Waiting for the Bot Chat's turn"
-    if status == "refused":
-        return "blocked", f"The Bot Chat refused it: {receipt.get('reason') or receipt.get('error') or 'refused'}"
-    return "failed", f"Not woken ({status or 'no receipt'})"
+    return _receipt_outcome(receipt)
 
 
 def _muted(home: Path, chat: str) -> bool:

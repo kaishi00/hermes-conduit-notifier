@@ -217,12 +217,39 @@ def test_an_unmatched_message_changes_nothing_and_is_not_logged(tmp_path):
     assert store.log() == []
 
 
-def test_a_duplicate_starts_nothing(tmp_path):
+def test_a_duplicate_is_logged_once_and_never_delivered(tmp_path, monkeypatch):
     store = store_module.EventRoutesStore(tmp_path)
     store.add({"source": "email"})
-    assert len(_admit(tmp_path)[1]) == 1
-    assert _admit(tmp_path)[1] == []
+    delivered = []
+    monkeypatch.setattr(routes, "deliver", lambda home, rule, event, key, admitted: delivered.append(admitted))
+    for _ in range(2):
+        _, started = _admit(tmp_path)
+        assert len(started) == 1
+        started[0]()
+    assert delivered == ["new"]
     assert [entry["outcome"] for entry in store.log()] == ["duplicate"]
+
+
+def test_the_hook_writes_nothing_before_the_delivery_thread_runs(tmp_path):
+    store = store_module.EventRoutesStore(tmp_path)
+    store.add({"source": "email"})
+    before = store.path.read_text()
+    _admit(tmp_path)
+    assert store.path.read_text() == before
+
+
+def test_the_delivery_thread_keeps_the_receiving_profiles_context(tmp_path, monkeypatch):
+    # The push reads the profile's name and pairing from the ambient home, so
+    # the thread runs in the hook's context, as the other delivery workers do.
+    import contextvars
+    import threading
+
+    profile = contextvars.ContextVar("profile", default="launch")
+    seen, done = [], threading.Event()
+    profile.set("bot-b")
+    routes._start(lambda: (seen.append(profile.get()), done.set()))
+    assert done.wait(5)
+    assert seen == ["bot-b"]
 
 
 @pytest.mark.parametrize("platform,source", [
@@ -318,6 +345,21 @@ def test_wake_goes_through_hermes_door_keyed_by_the_event(tmp_path, bot_chat, mo
     (message, key), = sent
     assert "not approval to act" in message.splitlines()[0] and len(key) == 64
     assert bot_chat.notes == []
+
+
+def test_a_queued_wake_takes_its_turns_outcome_when_the_log_is_read(tmp_path, bot_chat, monkeypatch):
+    _door(monkeypatch, "queued")
+    store = store_module.EventRoutesStore(tmp_path)
+    rule = store.add({"source": "email", "delivery": "wake"})
+    event = _event()
+    assert routes.deliver(tmp_path, rule, event, event.key(tmp_path)) == "queued"
+    assert "receipt" not in store.log()[0]
+    routes.refresh(tmp_path, store)
+    assert store.log()[0]["outcome"] == "queued"  # no receipt yet: still waiting
+    sys.modules["bots.live_delivery"].read_delivery_result = lambda home, key: {"status": "settled"}
+    routes.refresh(tmp_path, store)
+    assert [(e["outcome"], e["detail"]) for e in store.log()] == [("delivered", "Woke the Bot Chat")]
+    assert store.pending_receipts() == []
 
 
 def test_wake_shows_a_notice_when_the_bot_isnt_running(tmp_path, bot_chat, monkeypatch):

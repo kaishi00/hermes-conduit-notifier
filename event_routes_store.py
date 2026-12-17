@@ -67,7 +67,8 @@ class RuleError(ValueError):
 
 class EventRoutesStore:
     def __init__(self, home: Path, clock: Callable[[], float] = time.time) -> None:
-        self.path = Path(home) / FILE_NAME
+        self.home = Path(home)
+        self.path = self.home / FILE_NAME
         self.clock = clock
 
     # --- Rules ---------------------------------------------------------------------------
@@ -123,7 +124,7 @@ class EventRoutesStore:
         entries = self._load()["log"]
         if rule_id is not None:
             entries = [entry for entry in entries if entry.get("rule_id") == rule_id]
-        return [dict(entry) for entry in reversed(entries)]
+        return [{k: v for k, v in entry.items() if k != "receipt"} for entry in reversed(entries)]
 
     def admit(self, rule_id: str, key: str) -> str:
         """Whether a matched event goes on: ``new``, ``duplicate`` (its key
@@ -158,13 +159,29 @@ class EventRoutesStore:
         if outcome not in OUTCOMES:
             raise ValueError("unknown outcome")
         clean = {"at": self.clock(), "outcome": outcome}
-        for name in ("rule_id", "rule", "platform", "sender", "chat", "headline", "detail", "delivery"):
+        for name in ("rule_id", "rule", "platform", "sender", "chat", "headline", "detail", "delivery", "receipt"):
             value = entry.get(name)
             if isinstance(value, str) and value:
                 clean[name] = value[:MAX_FILTER_CHARS]
         with self._locked() as state:
             state["log"].append(clean)
             del state["log"][:-LOG_MAX]
+
+    def pending_receipts(self) -> list[str]:
+        """The receipt keys of queued wakes still in the log."""
+        return [entry["receipt"] for entry in self._load()["log"]
+                if entry.get("outcome") == "queued" and isinstance(entry.get("receipt"), str)]
+
+    def settle(self, receipt: str, outcome: str, detail: str) -> None:
+        """A queued wake's entry takes what its turn came to."""
+        if outcome not in OUTCOMES:
+            raise ValueError("unknown outcome")
+        with self._locked() as state:
+            for entry in state["log"]:
+                if entry.get("receipt") == receipt and entry.get("outcome") == "queued":
+                    entry["outcome"] = outcome
+                    entry["detail"] = detail[:MAX_FILTER_CHARS]
+                    entry.pop("receipt", None)
 
     # --- File --------------------------------------------------------------------------
 
