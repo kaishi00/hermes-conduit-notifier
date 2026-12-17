@@ -127,6 +127,49 @@ async def put_cron_notifications(request: Request, response: Response,
     return await _cron_route(profile, response, lambda: update_cron_notifications(body), "settings")
 
 
+# --- Scheduled runs' push outcomes (issue 1490) ------------------------------
+#
+# What each cron run's push came to (delivered, muted, failed, uncertain, or
+# pending while a device's retries run), kept by the plugin's hooks in the
+# profile's conduit-cron-push.json through cron_push_outcomes.py (loaded by
+# path, as cron_store.py is). Conduit lays it over the job's Run history by
+# each run's execution id, else its session id; a tool on the host can read it
+# by the same ids. No message text or device names: only each outcome's
+# reason word and how many devices came to each.
+
+_push_outcomes_module: Any = None
+
+
+def _push_outcomes() -> Any:
+    global _push_outcomes_module
+    with _cron_store_lock:
+        if _push_outcomes_module is None:
+            path = os.path.join(core._plugin_root(), "cron_push_outcomes.py")
+            spec = importlib.util.spec_from_file_location("conduit_push_dashboard_cron_push_outcomes", path)
+            if spec is None or spec.loader is None or not os.path.isfile(path):
+                raise core.TokenError(501, "This plugin install is missing cron_push_outcomes.py; update the plugin")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            _push_outcomes_module = module
+        return _push_outcomes_module
+
+
+def cron_push_outcomes(job_id: Optional[str], limit: int) -> Dict[str, Any]:
+    module = _push_outcomes()
+    if job_id is not None and _cron_store().valid_job_id(job_id) is None:
+        raise core.TokenError(400, "job_id must be a cron job id")
+    return {"runs": module.OutcomeStore(_cron_home()).runs(job_id, limit),
+            "keep_days": int(module.KEEP_S // 86400)}
+
+
+@router.get("/cron/push-outcomes")
+async def get_cron_push_outcomes(response: Response, profile: Optional[str] = None,
+                                 job_id: Optional[str] = None,
+                                 limit: int = Query(50, ge=1, le=500)) -> Dict[str, Any]:
+    return await _cron_route(profile, response, lambda: cron_push_outcomes(job_id, limit), "push outcomes",
+                             feature="Scheduled push outcomes")
+
+
 # --- Reply notifications by source (#115) ------------------------------------
 #
 # The user picks in Conduit which sources' replies push "reply ready": Conduit,

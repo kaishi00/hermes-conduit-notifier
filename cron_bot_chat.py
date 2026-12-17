@@ -301,6 +301,7 @@ def _push_note(job: dict, chat: str, name: str, report: str, key: str, for_failu
         from hermes_constants import get_hermes_home
 
         if job_muted(str(job.get("id") or "")):
+            _run_outcome(job, outcome="muted", reason="job_muted")
             return
         # The push rides the same delivery read the quiet rule makes: on a
         # Hermes without the job reader (or a job it can't find) it can't
@@ -322,9 +323,10 @@ def _push_note(job: dict, chat: str, name: str, report: str, key: str, for_failu
             except Exception:  # noqa: BLE001 — the walk needs the entry module
                 ancestors = []
             if store.muted([chat]) or store.muted(ancestors):
+                _run_outcome(job, outcome="muted", reason="chat_muted")
                 return
         load = _load_profile()
-        enqueue(push_event(
+        note = push_event(
             "turn.failed" if for_failure else "response.ready",
             identifier=event_id("cron-note", key, chat),
             session_id=chat,
@@ -337,9 +339,29 @@ def _push_note(job: dict, chat: str, name: str, report: str, key: str, for_failu
             slot=f"cron:{load}:{job.get('id', '?')}",
             # The job it comes from, over the Bot Chat's title (push_place).
             place=name,
-        ))
+        )
+        # The run's one push: what it comes to is the run's outcome (issue 1490).
+        _run_outcome(job, event=note)
+        enqueue(note)
     except Exception:  # noqa: BLE001 — a push must never break the delivery
         logger.debug("conduit_push: cron note push failed", exc_info=True)
+
+
+def _run_outcome(job: dict, *, event: Optional[dict] = None, outcome: str = "", reason: str = "") -> None:
+    """The run's push outcome from its Bot Chat delivery (cron_push_outcomes):
+    this note's push, or why none goes. Filed under the run's execution, as
+    its own turn filed it."""
+    try:
+        from . import cron_push_outcomes
+        from hermes_constants import get_hermes_home
+
+        run = {"job": job.get("id"), "execution": job.get("execution_id"), "session_id": _run_chat(job)}
+        if event is not None:
+            cron_push_outcomes.watch(get_hermes_home(), event, **run)
+        else:
+            cron_push_outcomes.note(get_hermes_home(), outcome, reason, **run)
+    except Exception:  # noqa: BLE001 — the record never costs the delivery
+        logger.debug("conduit_push: couldn't record a cron note push's outcome", exc_info=True)
 
 
 def _push_unlanded(job: dict, bot_chat: Optional[str], name: str, report: str, key: str,
@@ -357,6 +379,7 @@ def _push_unlanded(job: dict, bot_chat: Optional[str], name: str, report: str, k
     if not chat:
         logger.info("conduit_push: job '%s': report not delivered and no chat to open, so no push",
                     job.get("id", "?"))
+        _run_outcome(job, outcome="failed", reason="no_chat_to_open")
         return
     _push_note(job, chat, name, report, key, for_failure)
 
@@ -376,6 +399,8 @@ def show(job: dict, content: str, profile: str, *, for_failure: bool = False,
         if _suppressed(home, for_failure):
             job.setdefault("_bot_chat_delivery_receipts", {})[target] = {"status": "suppressed"}
             job["_notification_all_targets_suppressed"] = True
+            if _own_target(profile):
+                _run_outcome(job, outcome="muted", reason="warnings_off")
             return None
         chat = _bot_chat(home)
         name, report = _note_parts(job, content)
