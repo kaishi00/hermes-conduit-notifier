@@ -317,24 +317,23 @@ def test_studios_note_naming_older_open_notes_quoted_across_lines_is_still_studi
 
 
 def test_an_answer_that_itself_holds_a_call_line_is_still_studios():
-    # The person's answer holds `". Call ` and a line break: the note runs on to Studio's own call.
+    # The person's answer holds `". Call studio_notes` and a line break: the note runs on to Studio's own call.
     note = {"role": "user", "display_kind": "steer", "content":
-            '[OUT-OF-BAND USER MESSAGE]\nConduit Studio: Eric answered on n3 in "Moon Song": "say \"hi\". Call '
-            'me\nafter". Call conduit_studio with action notes to read the whole thread.\n[/OUT-OF-BAND USER MESSAGE]'}
+            '[OUT-OF-BAND USER MESSAGE]\nConduit Studio: Eric answered on n3 in "Moon Song": "say "hi". Call '
+            'studio_notes\nafter". Call conduit_studio with action notes to read the whole thread.\n[/OUT-OF-BAND USER MESSAGE]'}
     assert note_mod.messages_since_page([_user("a"), note]) == 1
 
 
 def test_the_quoting_note_matches_the_engines_wording():
     # Studio's engine writes these notes; template drift there must fail here.
     engine = (pathlib.Path(note_mod.__file__).parent / "studio_engine" / "studio-engine.mjs").read_text()
-    deliver = engine[engine.index("const [notes, ack, reply] = a.kind"):]
     for call in note_mod._STUDIO_NOTES_CALLS:
-        assert f'"{call}"' in deliver[:400]
-    assert deliver.count('. Call ${notes} ') == 2, "both quoting notes close their quote with the notes call"
-    still_open = engine[engine.index("\tstillOpen(agentId, ns) {"):]
-    assert "` Still open from before: ${" in still_open[:600]
-    assert "}. The same call returns them; close each once it is handled.`" in still_open[:600]
-    assert note_mod.STUDIO_SAYS[1] + " ${this.person} answered on" in deliver
+        assert f'"{call}"' in engine, "the notes tool Studio names"
+    assert '". Call ${notes} to read the whole thread' in engine, "an answer's note"
+    assert '.join("; ")}. Call ${notes} to get them' in engine, "a batch's note"
+    assert "` Still open from before: ${" in engine
+    assert "}. The same call returns them; close each once it is handled.`" in engine
+    assert note_mod.STUDIO_SAYS[1] + " ${this.person} answered on" in engine
 
 
 def test_a_steer_with_studios_quoting_note_and_the_users_words_counts():

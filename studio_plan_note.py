@@ -148,7 +148,7 @@ STUDIO_SAYS = ("[Conduit Studio]", "Conduit Studio:")  # how Studio's own notes 
 _STUDIO_NOTES_CALLS = ("conduit_studio with action notes", "studio_notes")
 _QUOTING_NOTE = re.compile(
     r'^[ \t]*(?:\[Conduit Studio\]|Conduit Studio:)[^\n]*?".*?"\. Call (?:'
-    + "|".join(map(re.escape, _STUDIO_NOTES_CALLS)) + r') '
+    + "|".join(map(re.escape, _STUDIO_NOTES_CALLS)) + r') to (?:read the whole thread|get them)'
     r'(?:[^\n]*? Still open from before: .*?The same call returns them; close each once it is handled\.|[^\n]*)',
     re.S | re.M,
 )
