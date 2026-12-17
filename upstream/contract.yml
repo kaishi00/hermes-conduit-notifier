@@ -614,9 +614,14 @@ notes:
     "Reconnecting to Hermes"), reached by name on the class, to sample where a resume that runs
     long is suspended, what the loop's thread is doing and what the default thread pool
     (asyncio.to_thread, thread names asyncio_N) is running, and writes one log line for a resume
-    of half a second or more. It changes nothing the resume returns. upstream/test_resume_trace.py
-    checks the method is there, a coroutine function taking (self, ref, params), and that the
-    trace goes on and comes off it.
+    of half a second or more. It also wraps the class's __init__ (a new socket's connection, made
+    right after tui_gateway/ws.py accepts the socket) and its dispatch(request) coroutine, to time
+    a socket's first resume from the socket's opening and name each request answered before it,
+    since a quick resume can still reach the phone late behind the socket's setup or its serial
+    lane (2026-12-17). It changes nothing the resume or any request returns.
+    upstream/test_resume_trace.py checks resume is there, a coroutine function taking (self, ref,
+    params), that dispatch is a coroutine function taking (self, request), and that every trace
+    goes on and comes off.
   hidden turns ending silent: >-
     A bot's work update and the predictive nudge are hidden turns that tell the model to answer
     exactly [SILENT] when the user has nothing to hear (feature map "Bot workstreams"). The gateway
