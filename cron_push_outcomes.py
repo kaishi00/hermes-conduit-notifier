@@ -16,8 +16,10 @@ an integration on the host can read it (the dashboard's
 - ``uncertain``: it may have arrived: an attempt timed out after the request
   went out, the host stopped before the retries ended, a call rang in its
   place, or the job's Bot Chat turn sends the run's notification itself.
-- ``pending``: a device's retries haven't ended yet. Every other outcome is
-  final: it is set once each paired device's retries end.
+- ``pending``: no device has come to an outcome yet.
+
+``final`` is true once no paired device's retries are left: a run can be
+``delivered`` to one device while another still retries.
 
 Across devices, any delivered wins, then pending, uncertain, muted, and
 failed last, so a failure means no device got it or may have.
@@ -275,16 +277,22 @@ class OutcomeStore:
         self.path.chmod(0o600)
 
 
-def combined(record: dict[str, Any], now: float) -> tuple[str, str]:
-    """The run's outcome and why: its own, else its devices' by precedence."""
-    if record.get("outcome") in _FINAL:
-        return record["outcome"], record.get("reason", "")
+def _devices(record: dict[str, Any], now: float) -> list[tuple[str, str]]:
+    """Each device's outcome and why; one left pending past STALE_S never finished."""
     devices = []
     for device in record.get("devices", {}).values():
         outcome, reason = device.get("outcome"), device.get("reason", "")
         if outcome == "pending" and now - float(device.get("at") or 0) > STALE_S:
             outcome, reason = "uncertain", "host_stopped"
         devices.append((outcome, reason))
+    return devices
+
+
+def combined(record: dict[str, Any], now: float) -> tuple[str, str]:
+    """The run's outcome and why: its own, else its devices' by precedence."""
+    if record.get("outcome") in _FINAL:
+        return record["outcome"], record.get("reason", "")
+    devices = _devices(record, now)
     for wanted in _PRECEDENCE:
         reasons = [reason for outcome, reason in devices if outcome == wanted]
         if reasons:
@@ -297,15 +305,18 @@ def combined(record: dict[str, Any], now: float) -> tuple[str, str]:
 def _served(record: dict[str, Any], now: float) -> dict[str, Any]:
     outcome, reason = combined(record, now)
     counts: dict[str, int] = {}
-    for device in record.get("devices", {}).values():
-        counts[device["outcome"]] = counts.get(device["outcome"], 0) + 1
+    devices = [] if record.get("outcome") in _FINAL else _devices(record, now)
+    for device_outcome, _ in devices:
+        counts[device_outcome] = counts.get(device_outcome, 0) + 1
     return {
         "job_id": record.get("job", ""),
         "execution_id": record.get("execution") or None,
         "session_id": record.get("session") or None,
         "outcome": outcome,
         "reason": reason or None,
-        "final": outcome != "pending",
+        # Final once no device's retries are left: a device can be notified
+        # while another still retries.
+        "final": outcome != "pending" and "pending" not in counts,
         "devices": counts,
         "updated_at": float(record.get("updated_at") or 0),
     }

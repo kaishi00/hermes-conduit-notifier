@@ -1306,17 +1306,24 @@ def stop(timeout: float = 1.0) -> None:
         _keep_alive.close_idle()
         running, _worker, _worker_started = _worker, None, False
         dropped = 0
+        unsent = []
         while True:
             try:
-                _events.get_nowait()
+                item = _events.get_nowait()
             except queue.Empty:
                 break
             _events.task_done()
             dropped += 1
+            if item is not None and len(item) >= 6:
+                unsent.append(item)
         if running is not None:
             _events.put_nowait(_WAKE)  # wakes the worker; the queue was just emptied
     if dropped:
         logger.info("Conduit dropped %d queued notification(s): the plugin was unloaded", dropped)
+    # A scheduled run's copy dropped here never went out.
+    for item in unsent:
+        if _quietly_watched(item[3]):
+            _outcome(cron_push_outcomes.settled, item[3], item[4][0], "failed", "plugin_stopped")
     if running is not None:
         running.join(timeout)
         # The send that was in progress may have handed its connection back.
@@ -1588,8 +1595,11 @@ def _deliver(event: dict[str, Any], *, sleep: Callable[[float], None] = _pause,
         _note_push(True)
         _log_accepted(tag, answer, tries, _timing(queued, started, clock()))
         declined = (isinstance(answer, dict) and answer.get("delivered") is False and not answer.get("duplicate"))
-        end("muted" if declined else "delivered",
-            (_relay_word(answer.get("reason")) or "device_preferences") if declined else "")
+        # A duplicate after a timeout is the timed-out try's: the relay took
+        # it then, but this answer doesn't say whether it pushed or declined.
+        repeat = isinstance(answer, dict) and bool(answer.get("duplicate")) and ambiguous
+        end("muted" if declined else "uncertain" if repeat else "delivered",
+            (_relay_word(answer.get("reason")) or "device_preferences") if declined else "timed_out" if repeat else "")
         return True
     return False  # not reached: the last attempt has no delay
 

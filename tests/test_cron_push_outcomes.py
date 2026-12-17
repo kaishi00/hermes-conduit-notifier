@@ -72,6 +72,29 @@ def test_a_device_left_pending_by_a_dead_process_is_uncertain():
     assert outcomes.combined(record, now=100.0 + outcomes.STALE_S + 1) == ("uncertain", "host_stopped")
 
 
+def test_a_run_is_final_only_once_no_device_still_retries(tmp_path):
+    push = _event()
+    outcomes.watch(tmp_path, push, job="daily", execution="7")
+    outcomes.queued(push, "phone")
+    outcomes.queued(push, "ipad")
+    outcomes.settled(push, "phone", "delivered")
+    [row] = _runs(tmp_path)
+    assert (row["outcome"], row["final"], row["devices"]) == ("delivered", False, {"delivered": 1, "pending": 1})
+    outcomes.settled(push, "ipad", "failed", "unreachable")
+    [row] = _runs(tmp_path)
+    assert (row["outcome"], row["final"]) == ("delivered", True)
+
+
+def test_a_stale_device_counts_as_uncertain_too(tmp_path):
+    clock = [1000.0]
+    store = Store(tmp_path, clock=lambda: clock[0])
+    store.start("x:7", job="daily", execution="7", session_id=None, event="e")
+    store.set_device("x:7", "phone", "pending", "", event="e")
+    clock[0] += outcomes.STALE_S + 1
+    [row] = store.runs()
+    assert (row["outcome"], row["final"], row["devices"]) == ("uncertain", True, {"uncertain": 1})
+
+
 def test_a_run_is_filed_by_its_execution_else_its_chat(tmp_path):
     outcomes.note(tmp_path, "muted", "job_muted", job="daily", execution="7", session_id="local-run")
     outcomes.note(tmp_path, "muted", "nothing_to_report", job="daily", session_id="cron_daily_20261217_080000")
@@ -190,6 +213,26 @@ def test_a_timeout_keeps_the_push_uncertain_through_a_later_sure_failure(paired)
 
 def test_a_retry_that_lands_after_a_timeout_is_delivered(paired):
     assert paired(socket.timeout("timed out"), {"accepted": True, "delivered": True}) == ("delivered", None)
+
+
+def test_a_duplicate_after_a_timeout_is_uncertain(paired):
+    # The timed-out try reached the relay, which may have declined it for the device's settings.
+    assert paired(socket.timeout("timed out"), {"accepted": True, "duplicate": True}) == ("uncertain", "timed_out")
+
+
+def test_a_push_dropped_by_an_unload_failed(tmp_path, monkeypatch):
+    monkeypatch.setattr(client, "state_path", lambda: tmp_path / "conduit-push.json")
+    client.save_state({"credential": "inst.gw.secret", "installation_id": "inst", "gateway_id": "gw",
+                       "gateway_name": "box", "relay_url": "https://relay.invalid"})
+    monkeypatch.setattr(client, "_start_worker_locked", lambda: None)  # nothing sends it
+    event = _event()
+    outcomes.watch(tmp_path, event, job="daily", execution="7")
+    assert client.enqueue(event)
+    client.stop()
+    try:
+        assert (_runs(tmp_path)[0]["outcome"], _runs(tmp_path)[0]["reason"]) == ("failed", "plugin_stopped")
+    finally:
+        client.start()
 
 
 def test_a_push_with_no_pairing_failed(tmp_path, monkeypatch):
