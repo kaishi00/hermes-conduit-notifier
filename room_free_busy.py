@@ -72,8 +72,7 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool]) -> None:
     def handler(args: Any, session_id: Any = None, **_: Any) -> str:
         return handle(args, session_id=session_id, is_child=is_child)
 
-    tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler,
-            "check_fn": room_asks.available}
+    tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler}
     try:
         try:
             ctx.register_tool(**tool, description=SCHEMA["description"], emoji="📅")

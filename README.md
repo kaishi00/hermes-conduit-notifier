@@ -4355,8 +4355,9 @@ the rest of Apple Health's types), with how far back to start.
 - **Read-only tool.** `conduit_health` (actions `overview`, `daily`,
   `hourly`, `sleep`, `workouts`, `cycle`, `symptoms`, `records`, `samples`; at
   most 92 days per call) with
-  its skill `conduit_push:reading-health-data`. It shows only once a phone
-  has synced data, and subagents can't use it. What it returns goes to your
+  its skill `conduit_push:reading-health-data`. It's listed whether or not a
+  phone has synced data yet, and until it has, its answer says where to turn
+  the sharing on; subagents can't use it. What it returns goes to your
   agent's model like any tool result, which Conduit tells the user before
   they turn sharing on.
 - **Detailed readings.** For `samples`, request one metric and optionally
@@ -4721,8 +4722,9 @@ MapKit and posts the sealed answer (`POST /location/maps/{id}`). The user's
 own position stays on the phone: "from me" answers carry durations,
 distances and places at the detail they chose for background sharing
 ("places only" refuses "me"). It needs background location sharing and a
-Conduit that says it answers maps lookups (`sharing.features`), and the
-tool is hidden until then. Lookups are logged in the location read log
+Conduit that says it answers maps lookups (`sharing.features`); until both are
+on, the tool's answer says where to turn that sharing on. Lookups are logged
+in the location read log
 (action and chat, never the query); budgets are 30 wakes an hour and 120 a
 day, a repeat within 2 minutes is answered from the last answer, and when
 the phone doesn't answer, a trip from "me" to a saved place gets a labelled
@@ -4787,8 +4789,9 @@ The user is in charge on that computer:
   every waiting action as stopped and forgets the chat's permission, so its
   next action asks again; Stop on the phone takes the computer's bar away.
 
-The tool is listed once a computer offered control in the last 30 days, and
-says when none is online, when more than one is (the bot names one with
+The tool is listed whether or not a computer has offered control (one that has,
+in the last 30 days, can be named), and says when none is online, when more
+than one is (the bot names one with
 `computer`), when the user didn't answer the ask in two minutes, or when they
 turned it down or stopped it. Subagents can't use it. The plugin logs each
 action's time, chat and outcome in `conduit-pc/log.jsonl` (never what was
@@ -4895,7 +4898,8 @@ hosted Hermes, which keeps no films, gets neither.
 
 One queue serves every profile on the host, in the root home's
 `conduit-studio/`, so a computer keeps one poll open per Hermes. The tool is
-listed once a computer had Studio on in the last 30 days, says when none has
+listed whether or not a computer has had Studio on (one that has, in the last
+30 days, can be named), says when none has
 it open now or when more than one has (the bot names one with `computer`),
 and keeps to the computer a profile last worked with. A call's files are
 deleted once the tool reads its answer, or after 15 minutes.
@@ -5073,8 +5077,9 @@ whether notes and attendees are included (off by default).
   alone; a write with `receipt_only` answers with its own change id and
   status and leaves earlier changes' outcomes unread, for a scheduled job,
   plugin 0.244+) and `conduit_phone` (`status`), with the
-  skill `conduit_push:using-calendar`. Each shows only once a phone shares
-  what it reads; subagents can't use them. Reads say how fresh the copy is
+  skill `conduit_push:using-calendar`. Each is listed whether or not a phone
+  shares what it reads yet, and until it does, its answer says where to turn
+  the sharing on; subagents can't use them. Reads say how fresh the copy is
   ("as of" the last sync). What they return goes to your agent's model like
   any tool result, which Conduit tells the user before they turn sharing on.
 - **A fresh reading (plugin 0.167+).** `conduit_phone` `status` with

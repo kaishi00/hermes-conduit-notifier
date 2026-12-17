@@ -119,7 +119,7 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool], profile: Callable[[],
         def handler(args: Any, session_id: Any = None, **_: Any) -> str:
             return handle(args, session_id=session_id, is_child=is_child, profile=profile())
 
-        tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler, "check_fn": available}
+        tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler}
         try:
             try:
                 ctx.register_tool(**tool, description=SCHEMA["description"], emoji="📍")
@@ -146,7 +146,9 @@ def _shared_store() -> tuple[LocationStore, str | None]:
 
 
 def available() -> bool:
-    """Shown to the model only once a Conduit has shared location here."""
+    """Whether a Conduit has shared location here. The tool is listed either
+    way: conduit_first's line reads this, and an unshared profile's own
+    answer says where to turn the sharing on."""
     try:
         return _store().snapshot() is not None
     except Exception:  # noqa: BLE001

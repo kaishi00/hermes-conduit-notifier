@@ -8834,9 +8834,7 @@ def register_room_work(ctx: Any) -> None:
         return
 
     def check() -> bool:
-        from . import room_asks
-
-        return available() and room_asks.available()
+        return available()
 
     def handler(args: Any, session_id: Any = None, **_: Any) -> str:
         return handle_room_work(args, session_id=session_id)
