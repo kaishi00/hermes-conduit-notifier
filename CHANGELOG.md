@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.290.1 (2026-12-17)
+
+### Fixes
+
+- An event rule's turn that Hermes refuses after queueing it now shows in the Bot Chat as a notice, tried again while the Bot Chat is busy, and an event a Bot Chat only rule took past the hour's limit counts as handed over.
+
 ## 0.290.0 (2026-12-17)
 
 ### New and improved
