@@ -154,6 +154,16 @@ class EventRoutesStore:
             state["rate"][rule_id] = recent
             return "new"
 
+    def peek(self, rule_id: str, key: str) -> str:
+        """What ``admit`` would answer now (``new``, ``duplicate`` or
+        ``held``), from a plain read that takes no lock and writes nothing."""
+        now = self.clock()
+        state = self._load()
+        if now - state["seen"].get(key, -SEEN_TTL_S) < SEEN_TTL_S:
+            return "duplicate"
+        recent = [at for at in state["rate"].get(rule_id, []) if now - at < RATE_WINDOW_S]
+        return "held" if len(recent) >= RATE_LIMIT else "new"
+
     def record(self, entry: dict[str, Any]) -> None:
         outcome = entry.get("outcome")
         if outcome not in OUTCOMES:

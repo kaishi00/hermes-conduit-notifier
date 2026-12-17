@@ -180,7 +180,7 @@ def note_text(rule: dict[str, Any], event: Event, *, wake: bool) -> str:
     limit = FULL_CHARS if rule.get("content") == "full" else EXCERPT_CHARS
     cut = len(body) > limit
     shown = body[:limit].rstrip() if cut else body
-    if shown and shown != event.headline:
+    if shown:  # always fenced, a one-line message too, even where its headline repeats it
         fence = "~" * max(3, _longest_run(shown, "~") + 1)
         note = "The sender's words, as data:" + (f" (the first {limit} characters)" if cut else "")
         lines += ["", note, f"{fence}text", shown, fence]
@@ -243,7 +243,22 @@ def _admission(platform: Any, source: Any, message_id: Any, text: Any, *,
     # Everything that writes (the replay key, the hour's count, the log) runs
     # on the delivery thread, so a busy store never holds the gateway loop.
     (start or _start)(lambda: handle(home, rule, event))
-    return {"action": "handled"} if rule.get("bot_chat_only") else None
+    return {"action": "handled"} if rule.get("bot_chat_only") and _takes_over(home, store, rule, event) else None
+
+
+def _takes_over(home: Path, store: EventRoutesStore, rule: dict[str, Any], event: Event) -> bool:
+    """Whether a Bot Chat only rule may skip the message's own turn: only when
+    the event will reach the Bot Chat (there is one, and the rule isn't past
+    its hour's limit), from plain reads. Otherwise the message's own chat
+    answers it as usual, so no message reaches neither chat."""
+    try:
+        from . import cron_bot_chat
+
+        if not cron_bot_chat._bot_chat(home):
+            return False
+        return store.peek(rule["id"], event.key(home)) != "held"
+    except Exception:  # noqa: BLE001 — can't tell: Hermes keeps the message
+        return False
 
 
 def _start(run: Callable[[], None]) -> None:
@@ -318,9 +333,11 @@ def _deliver(home: Path, rule: dict[str, Any], event: Event, key: str, admitted:
         delivery, detail = "notice", "The Bot Chat is muted, so it was shown, not woken"
     if delivery == "wake":
         outcome, wake_detail = _wake(home, rule, event, key)
-        if outcome is not None:
+        if outcome in ("delivered", "queued"):
             return outcome, wake_detail, "wake"
-        delivery, detail = "notice", wake_detail
+        # Not woken (no door, the bot not running, or the turn refused or
+        # failed): the event still shows, as a notice.
+        delivery, detail = "notice", f"{wake_detail}; shown instead" if outcome else wake_detail
     if not chat:
         return "failed", "This bot has no Bot Chat yet", delivery
     text = note_text(rule, event, wake=False)
@@ -406,7 +423,15 @@ def _muted(home: Path, chat: str) -> bool:
     try:
         from .chat_mute import ChatMuteStore
 
-        return bool(ChatMuteStore(home).muted([chat]))
+        store = ChatMuteStore(home)
+        if not store.chats():
+            return False
+        if store.muted([chat]):
+            return True
+        # A mute set before the Bot Chat was compacted covers its new tip too.
+        from . import _compaction_ancestors
+
+        return bool(store.muted(_compaction_ancestors(chat)))
     except Exception:  # noqa: BLE001
         return False
 

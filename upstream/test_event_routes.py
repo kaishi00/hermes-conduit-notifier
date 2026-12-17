@@ -44,6 +44,8 @@ from bots.live_delivery import _delivery_id
 
 started = []
 routes._start = started.append
+# A Bot Chat to take over to (a throwaway home has none): Bot Chat only skips the source turn only then.
+importlib.import_module("conduit_push.cron_bot_chat")._bot_chat = lambda home: "botchat1"
 seen = []
 
 
