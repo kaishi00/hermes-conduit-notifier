@@ -358,3 +358,37 @@ def test_a_connection_without_its_own_dispatch_keeps_the_resume_trace_alone(trac
     assert trace.install()
     assert trace.connection.__dict__["__init__"] is own_init
     assert getattr(trace.connection.__dict__["resume"], "__wrapped__", None) is trace.own
+
+
+def test_two_first_resumes_that_began_together_report_once(trace, caplog, monkeypatch):
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(trace, "OPEN_WATCH_S", 2.0)
+    assert trace.install()
+
+    async def two_chats():
+        connection = trace.connection()
+        await asyncio.gather(
+            connection.dispatch({"method": "session.resume", "params": {"wait": 0.3, "steps": quick}}),
+            connection.dispatch({"method": "session.resume", "params": {"wait": 0.4, "steps": quick}}))
+
+    asyncio.run(two_chats())
+    [line] = _open_lines(caplog)
+    assert "was answered 0.3" in line
+
+
+def test_a_failed_first_resume_says_failed(trace, caplog):
+    caplog.set_level(logging.INFO)
+    assert trace.install()
+
+    async def refused(ref):
+        raise LookupError("no such chat")
+
+    async def a_return():
+        connection = trace.connection()
+        await connection.dispatch({"method": "session.resume", "params": {"wait": 0.3, "steps": refused}})
+
+    with pytest.raises(LookupError):
+        asyncio.run(a_return())
+    [line] = _open_lines(caplog)
+    assert "first session.resume failed 0.3" in line
+

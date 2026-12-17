@@ -289,13 +289,18 @@ def report(resume: _Resume, took: float, outcome: str = TOOK) -> str:
                 f"Pool (up to {busy} of {size} busy): {_listed(resume.pool, resume.pool_threads)}.")
 
 
-def open_report(watch: _Open, took: float) -> str:
-    """The log line for a new socket whose first resume was answered *took*
-    seconds after Hermes made its connection."""
-    line = f"conduit_push: a new socket's first session.resume was answered {took:.2f} s after it opened."
+OPEN_OUTCOMES = {TOOK: "was answered", FAILED: "failed", CANCELLED: "was cancelled"}
+
+
+def open_report(watch: _Open, took: float, outcome: str = TOOK) -> str:
+    """The log line for a new socket whose first resume ended *took* seconds
+    after Hermes began making its connection."""
+    line = (f"conduit_push: a new socket's first session.resume {OPEN_OUTCOMES.get(outcome, outcome)} "
+            f"{took:.2f} s after it opened.")
     with watch.lock:
         requests = list(watch.requests)
         if requests:
+            # The list keeps a socket's earliest requests, so its first is the first.
             first = min(began for _, began, _ in requests)
             listed = "; ".join(f"{method} {spent:.2f} s at {began:.2f} s"
                                for method, began, spent in requests[:MAX_REQUESTS])
@@ -349,9 +354,15 @@ def _traced(own: Callable[..., Any]) -> Callable[..., Any]:
 
 def _traced_open(own: Callable[..., Any]) -> Callable[..., Any]:
     def __init__(self: Any, *args: Any, **kwargs: Any) -> None:
-        own(self, *args, **kwargs)
         try:
-            watch = _Open(threading.get_ident())
+            # Made first, so the connection's own making is inside the time.
+            watch: Optional[_Open] = _Open(threading.get_ident())
+        except Exception:  # noqa: BLE001 - the socket is served whether or not it is watched
+            watch = None
+        own(self, *args, **kwargs)
+        if watch is None:
+            return
+        try:
             with _lock:
                 _opens[self] = watch
             _begin(watch)
@@ -363,7 +374,7 @@ def _traced_open(own: Callable[..., Any]) -> Callable[..., Any]:
     return __init__
 
 
-def _note_request(connection: Any, watch: _Open, method: Any, began: float) -> None:
+def _note_request(connection: Any, watch: _Open, method: Any, began: float, outcome: str = TOOK) -> None:
     """One request answered on a watched socket; its first resume ends the
     watch, into the log when the answer came late. Never raises."""
     try:
@@ -382,7 +393,7 @@ def _note_request(connection: Any, watch: _Open, method: Any, began: float) -> N
             _running.pop(id(watch), None)
         took = now - watch.started
         if took >= SLOW_S:
-            logger.info("%s", open_report(watch, took))
+            logger.info("%s", open_report(watch, took, outcome))
     except Exception:  # noqa: BLE001 - the trace only watches
         logger.debug("conduit_push: a new socket's trace wasn't written", exc_info=True)
 
@@ -394,10 +405,16 @@ def _traced_dispatch(own: Callable[..., Any]) -> Callable[..., Any]:
             return await own(self, request, *args, **kwargs)
         method = request.get("method") if isinstance(request, dict) else None
         began = time.monotonic()
+        outcome = FAILED
         try:
-            return await own(self, request, *args, **kwargs)
+            result = await own(self, request, *args, **kwargs)
+            outcome = TOOK
+            return result
+        except asyncio.CancelledError:
+            outcome = CANCELLED
+            raise
         finally:
-            _note_request(self, watch, method, began)
+            _note_request(self, watch, method, began, outcome)
 
     functools.update_wrapper(dispatch, own)
     setattr(dispatch, _TRACE_FLAG, True)
