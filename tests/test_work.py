@@ -1545,8 +1545,10 @@ def test_a_model_hermes_cant_run_starts_nothing(on, home, hermes, monkeypatch):
     refused = start(reasoning_effort="high")
     assert refused["error"] == "model" and "needs the model" in refused["note"] and on.get("W1") is None
     assert "provider name is too long" in start(model={"model": "m", "provider": "p" * 201})["note"]
-    # A Hermes that can't check (too old: no hermes_cli here) passes it on as given; its own
-    # session.create still refuses a pair it knows is wrong.
+    # A Hermes that can't check (too old: no hermes_cli picker) passes it on as given; its own
+    # session.create still refuses a pair it knows is wrong. Hidden here, so a test run where
+    # Hermes is installed takes the same branch (notifier#1641).
+    monkeypatch.setitem(sys.modules, "hermes_cli.inventory", None)
     assert hermes_check(home, "default", "opus", "") == {}
     monkeypatch.setattr(work_models, "_switch", hermes_check)
     # Hermes refusing at the start names the model the bot named, not Edit Bot > Work.
@@ -1996,6 +1998,7 @@ def test_stopping_a_waiting_workstream_stops_its_agents(on, hermes, monkeypatch)
     registry = types.ModuleType("tools.delegate_tool_registry")
     registry.interrupt_subagent = lambda subagent_id: interrupted.append(subagent_id) or subagent_id != "sa-2"
     monkeypatch.setitem(sys.modules, "tools.delegate_tool_registry", registry)
+    _no_newer_registry(monkeypatch)
 
     stopped = call("work_stop", {"ref": "W1"})
     assert stopped["ok"] and "and its background agent." in stopped["note"], "the one Hermes found"
@@ -2036,11 +2039,18 @@ def test_a_stop_reaches_hermes_0_23_6s_subagent_registry(on, hermes, monkeypatch
     assert (interrupted, older) == (["sa-1"], [])
 
 
+def _no_newer_registry(monkeypatch) -> None:
+    """The registry before Hermes 0.23.6 alone, even where Hermes is installed: its
+    agent/subagents/registry.py is tried first (notifier#1641)."""
+    monkeypatch.setitem(sys.modules, "agent.subagents.registry", None)
+
+
 def fake_registry(monkeypatch) -> list:
     interrupted: list = []
     registry = types.ModuleType("tools.delegate_tool_registry")
     registry.interrupt_subagent = lambda subagent_id: interrupted.append(subagent_id) or True
     monkeypatch.setitem(sys.modules, "tools.delegate_tool_registry", registry)
+    _no_newer_registry(monkeypatch)
     return interrupted
 
 
@@ -6582,6 +6592,8 @@ def test_resolved_work_shows_in_desktop_so_its_link_opens(on, hermes, monkeypatc
             pass
 
     monkeypatch.setitem(sys.modules, "hermes_state", types.SimpleNamespace(SessionDB=SessionDB))
+    # The SessionDB of a Hermes before its storage interface, even where a newer one is installed (notifier#1641).
+    monkeypatch.setattr(work.hermes_store, "has_storage_interface", lambda: False)
     start()
     start(title="Other", instructions="Something else.", new=True)
     on.update("W1", status="done")

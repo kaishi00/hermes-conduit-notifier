@@ -22,6 +22,7 @@ import json
 import logging
 import threading
 import time
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 from hermes_constants import get_hermes_home
@@ -108,11 +109,13 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool], profile: Callable[[],
 
 
 def available() -> bool:
-    """Shown to the model only on an installation that has had a room over a Link: one it hosts or a copy."""
+    """Shown to the model only on an installation that has had a room with another installation's agent: over a
+    Link (one it hosts or a copy), or through Hermes' own peering (room_rules.peer_rooms, notifier#1644)."""
     try:
-        root = room_identity.root_home(get_hermes_home())
+        home = get_hermes_home()
+        root = room_identity.root_home(home)
         return (root / room_identity.DIRECTORY / "rooms.json").exists() or \
-            room_copies.path(root).exists()
+            room_copies.path(root).exists() or room_rules.peer_rooms(Path(home))
     except Exception:  # noqa: BLE001
         return False
 

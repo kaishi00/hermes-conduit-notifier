@@ -829,6 +829,7 @@ def forget() -> None:
     """Drops what room_turn remembers (tests, the plugin unloading)."""
     with _lock:
         _remembered.clear()
+        _peer_rooms_seen.clear()
         _own_verdicts.clear()
         _brief.clear()
         _warned.clear()
@@ -1009,6 +1010,71 @@ def room_stores(home: Path) -> list[Path]:
         if path not in unique:
             unique.append(path)
     return unique
+
+
+# How long peer_rooms keeps its answer: a tool list is built for every turn, and a
+# room with another installation's agent is seen within this long of its start.
+PEER_ROOMS_TTL_S = 15.0
+_peer_rooms_seen: dict[str, tuple[float, bool]] = {}
+
+
+def peer_rooms(home: Path, *, clock: Callable[[], float] = time.monotonic) -> bool:
+    """Whether this Hermes has a room with another installation's agent in it
+    that came through Hermes' own peering rather than a Conduit Link: a room it
+    hosts with a peer member, or a session it runs in someone else's room. The
+    room tools (conduit_ask_owner, conduit_room_work, conduit_free_busy) are
+    shown there too, since the room rules hold there and the room's framing
+    names them (notifier#1644). A store that can't be read counts as none."""
+    key = str(home)
+    now = clock()
+    with _lock:
+        seen = _peer_rooms_seen.get(key)
+    if seen is not None and now - seen[0] < PEER_ROOMS_TTL_S:
+        return seen[1]
+    found = _has_peer_room(home)
+    with _lock:
+        _peer_rooms_seen[key] = (now, found)
+    return found
+
+
+def _has_peer_room(home: Path) -> bool:
+    for path in room_stores(home):
+        try:
+            if _read(lambda: _peer_room_in(path)):
+                return True
+        except Exception:  # noqa: BLE001 - the tools stay hidden, as before
+            logger.debug("conduit_push: couldn't look for peer rooms in %s", path, exc_info=True)
+    return False
+
+
+def _peer_room_in(path: Path) -> bool:
+    if not path.exists():
+        return False
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=READ_TIMEOUT)
+    try:
+        try:
+            # A session this Hermes runs as a member of another host's room (ROOM_SESSION_ID).
+            if conn.execute("SELECT 1 FROM sessions WHERE id >= 'room_' AND id < 'room`' LIMIT 1").fetchone():
+                return True
+        except sqlite3.OperationalError as error:
+            if not any(missing in str(error).lower() for missing in ("no such table", "no such column")):
+                raise
+        try:
+            rows = conn.execute("SELECT members_json FROM hosted_rooms WHERE members_json LIKE '%peer%'").fetchall()
+        except sqlite3.OperationalError as error:
+            if any(missing in str(error).lower() for missing in ("no such table", "no such column")):
+                return False
+            raise
+        for (members_json,) in rows:
+            try:
+                members = json.loads(members_json)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(members, list) and _peer_ids(members):
+                return True
+        return False
+    finally:
+        conn.close()
 
 
 def _room_members(room_id: str, home: Path) -> Optional[list[Any]]:

@@ -539,12 +539,58 @@ def _calls_home() -> Any:
 DASHBOARD_PACKAGE = "conduit_push_dashboard_pkg"
 
 
+def _package_build() -> tuple:
+    """What the package's modules were loaded from: the plugin's folder and the
+    version its plugin.yaml names (None when unreadable)."""
+    root = _plugin_root()
+    version = None
+    try:
+        with open(os.path.join(root, "plugin.yaml"), encoding="utf-8") as handle:
+            for line in handle:
+                key, _, value = line.partition(":")
+                if key.strip() == "version":
+                    version = value.strip().strip("\"'") or None
+                    break
+    except (OSError, UnicodeDecodeError):
+        pass
+    return (root, version)
+
+
+# The package is the process's, while these modules are loaded again when Hermes
+# mounts the plugin anew. Its modules hold live state (open terminals, the feed
+# listener, gateway links), so they aren't loaded again under a running process.
+# After an update mounted in place (Hermes' go-live, with no restart), a package
+# from other files means older code still answers some routes: Pulse kept its old
+# date rules under the new version (notifier#1642). Then the version this process
+# runs is that package's (capabilities.LOADED_VERSION), so Conduit asks for the
+# restart. A package with no mark was made by a plugin from before the mark.
+_PACKAGE_BUILD = _package_build()
+
+
+def _stale_package() -> Optional[tuple]:
+    """The build an older load's package came from, ``(None, None)`` when it has no
+    mark, or None when there's no package yet or it's this load's files."""
+    with _calls_store_lock:
+        package = sys.modules.get(DASHBOARD_PACKAGE)
+        if package is None:
+            return None
+        build = getattr(package, "_conduit_build", (None, None))
+        return None if build == _PACKAGE_BUILD else build
+
+
+STALE_PACKAGE = _stale_package()
+if STALE_PACKAGE is not None:
+    logger.warning("conduit_push: this dashboard still runs plugin files from before the update (%s); "
+                   "restart the dashboard to finish it", STALE_PACKAGE[1] or "an older version")
+
+
 def _plugin_package_module(name: str) -> Any:
     root = _plugin_root()
     with _calls_store_lock:
         if DASHBOARD_PACKAGE not in sys.modules:
             package = types.ModuleType(DASHBOARD_PACKAGE)
             package.__path__ = [root]
+            package._conduit_build = _PACKAGE_BUILD
             sys.modules[DASHBOARD_PACKAGE] = package
     try:
         return importlib.import_module(f"{DASHBOARD_PACKAGE}.{name}")

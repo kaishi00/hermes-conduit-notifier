@@ -741,3 +741,77 @@ def test_a_fork_of_a_room_turn_leaves_the_turn_its_answers(room_plugin, store, s
     room_plugin._post_llm_call(session_id=ROOM_SESSION, assistant_response="I can't share that.", turn_id="t1")
     room_plugin._on_session_end(session_id=ROOM_SESSION, turn_id="t1", completed=True, interrupted=False)
     assert "said no" not in (room_plugin._room_framing(ROOM_SESSION) or ""), "the turn heard what it was framed with"
+
+
+# --- Shown where a room has another installation's agent (notifier#1644) ---------------------------------------------
+
+
+def _state_db(home, *, sessions=(), rooms=()):
+    import sqlite3
+
+    home.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(home / "state.db")
+    conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, title TEXT)")
+    conn.execute("CREATE TABLE hosted_rooms (room_id TEXT PRIMARY KEY, members_json TEXT NOT NULL)")
+    conn.executemany("INSERT INTO sessions VALUES (?, 'bot_room', '')", [(s,) for s in sessions])
+    conn.executemany("INSERT INTO hosted_rooms VALUES (?, ?)", [(r, json.dumps(m)) for r, m in rooms])
+    conn.commit()
+    conn.close()
+
+
+LOCAL = {"member_id": "nahida", "handle": "nahida", "target": {"kind": "local", "profile": "nahida"}}
+PEER = {"member_id": "laifu", "handle": "laifu", "target": {"kind": "peer", "peer_id": "install:abc"}}
+
+
+@pytest.fixture
+def hermes_home(tmp_path, monkeypatch):
+    home = tmp_path / "hermes"
+    monkeypatch.setattr(asks, "get_hermes_home", lambda: home)
+    asks.room_rules.forget()
+    yield home
+    asks.room_rules.forget()
+
+
+def test_a_hermes_with_no_rooms_keeps_the_room_tools_hidden(hermes_home):
+    _state_db(hermes_home)
+    assert asks.available() is False
+
+
+def test_a_room_of_only_this_hosts_agents_keeps_them_hidden(hermes_home):
+    _state_db(hermes_home, rooms=[("desk", [LOCAL])])
+    assert asks.available() is False
+
+
+def test_a_hosted_room_with_a_hermes_peer_member_shows_them_without_a_link(hermes_home):
+    _state_db(hermes_home, rooms=[("desk", [LOCAL, PEER])])
+    assert asks.available() is True
+
+
+def test_a_peer_room_hosted_in_another_profile_shows_them(hermes_home):
+    _state_db(hermes_home)
+    _state_db(hermes_home / "profiles" / "zhongli", rooms=[("desk", [LOCAL, PEER])])
+    assert asks.available() is True
+
+
+def test_a_session_in_another_hosts_room_shows_them(hermes_home):
+    _state_db(hermes_home, sessions=[ROOM_SESSION])
+    assert asks.available() is True
+
+
+def test_peer_rooms_reads_again_after_a_moment(hermes_home):
+    now = [0.0]
+    _state_db(hermes_home)
+    assert asks.room_rules.peer_rooms(hermes_home, clock=lambda: now[0]) is False
+    import sqlite3
+
+    with sqlite3.connect(hermes_home / "state.db") as conn:
+        conn.execute("INSERT INTO hosted_rooms VALUES ('desk', ?)", (json.dumps([LOCAL, PEER]),))
+    assert asks.room_rules.peer_rooms(hermes_home, clock=lambda: now[0]) is False   # kept for a moment
+    now[0] += asks.room_rules.PEER_ROOMS_TTL_S
+    assert asks.room_rules.peer_rooms(hermes_home, clock=lambda: now[0]) is True
+
+
+def test_an_unreadable_store_keeps_them_hidden(hermes_home):
+    hermes_home.mkdir(parents=True)
+    (hermes_home / "state.db").write_text("not a database")
+    assert asks.available() is False
