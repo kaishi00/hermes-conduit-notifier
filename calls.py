@@ -174,12 +174,13 @@ def follow_rings(store: CallStore) -> None:
     one a computer started listening for after it went out."""
     if not store.computer_listens():
         return
+    with _following_lock:
+        now = time.monotonic()
+        for old in [k for k, ended in _rings_followed.items() if now - ended > 2 * RING_ANSWER_WINDOW_S]:
+            del _rings_followed[old]
     for call_id in store.followed_rings():
         key = (str(store.path), call_id)
         with _following_lock:
-            now = time.monotonic()
-            for old in [k for k, ended in _rings_followed.items() if now - ended > 2 * RING_ANSWER_WINDOW_S]:
-                del _rings_followed[old]
             if key in _following or key in _rings_followed:
                 continue
             _following.add(key)
@@ -190,7 +191,8 @@ def follow_rings(store: CallStore) -> None:
             finally:
                 with _following_lock:
                     _following.discard(key)
-                    _rings_followed[key] = time.monotonic()
+                    if not _stopped.is_set():  # an unload leaves the ring to the next start
+                        _rings_followed[key] = time.monotonic()
 
         try:
             started = _spawn(work)
