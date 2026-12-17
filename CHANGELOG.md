@@ -15,6 +15,15 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.288.0 (2026-12-17)
+
+### New and improved
+
+- Each scheduled run now records what became of its notification: delivered, held back on purpose
+  (the job's notifications off, nothing to report, a muted chat, your device's settings), failed
+  and why, or uncertain when it may have arrived. Conduit shows it in the job's Run history, and
+  a tool on the host can read it from the dashboard. No message text or device names are kept.
+
 ## 0.287.0 (2026-12-17)
 
 ### New and improved
