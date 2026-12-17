@@ -198,13 +198,15 @@ class WorkLinks:
         return message_id
 
     def rewrite(self, message_id: str, body: dict) -> bool:
-        """Changes the body of an envelope that hasn't gone yet. Whether it was still to go."""
+        """Changes the body of an envelope that hasn't gone yet, and gives it a fresh hold and an early try:
+        it's being sent anew. Whether it was still to go."""
         if not self.store.path.exists():
             return False
+        now = int(self.clock())
         with self.store.update() as state:
             items = [item for item in state["outbox"] if item["id"] == message_id]
             for item in items:
-                item["body"] = body
+                item.update(body=body, until=now + LASTS_S, tries=0, next_at=0)
         return bool(items)
 
     def unqueue(self, message_id: str) -> bool:

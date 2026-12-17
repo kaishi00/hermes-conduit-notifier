@@ -435,3 +435,25 @@ def test_a_reply_that_loses_a_race_keeps_the_winners_answer_queued(bots, far, mo
     assert call("work_reply", {"ref": theirs.ref, "text": "Loser."}, session_id=KAZUHA_CHAT)["error"] == "answered"
     item, = far.sides["far"].store.read()["outbox"]
     assert item["body"]["text"] == "Winner."
+
+
+def test_declining_an_ask_takes_back_an_answer_a_stopped_reply_left(bots, far, monkeypatch):
+    call("work_ask", {"bot": "Kazuha on Linux", "text": "Deploy"})
+    far.flush()
+    theirs, = store_mod.Store(far.kazuha).list()
+    far.down = True
+    far.sides["far"].queue(WINDOWS, links_mod.ANSWER, {"v": links_mod.VERSION, "ask_id": theirs.ask_id,
+                                                       "to": "default", "text": "Half done."},
+                           message_id=f"answer.{theirs.ask_id}")
+    as_home(monkeypatch, far.kazuha)
+    assert call("work_close", {"ref": theirs.ref}, session_id=KAZUHA_CHAT)["ok"]
+    assert [item["kind"] for item in far.sides["far"].store.read()["outbox"]] == [links_mod.CLOSE]
+
+
+def test_a_rewritten_envelope_gets_a_fresh_hold(bots, far):
+    side = far.sides["near"]
+    side.queue(LINUX, links_mod.TELL, {"x": 1}, message_id="m1")
+    far.now["t"] += links_mod.LASTS_S - 10
+    assert side.rewrite("m1", {"x": 2})
+    item, = side.store.read()["outbox"]
+    assert item["body"] == {"x": 2} and item["until"] == int(far.now["t"]) + links_mod.LASTS_S
