@@ -3042,10 +3042,16 @@ def _send(home: Path, store: work_store.Store, broker: work_broker.Broker, work:
                     own=own, said=text)
     if softened and sent.get("outcome") in ("steered", "queued"):
         sent["note"] += work_coord.ADDED_NOT_REDIRECTED
-    if args.get("ask") and for_ask and sent.get("ok") and not in_room:
-        # Named for another bot's ask: what it reports next answers that bot, which tells the user (issue 1682).
+    if sent.get("ok") and not in_room:
+        # Named for another bot's ask: a report from a turn that starts after this send answers that bot,
+        # which tells the user (issue 1682); a turn under way finishes the user's own. A send that names no
+        # ask is the user's own again.
         current = store.get(work.ref) or work
-        store.update(work.ref, requested_by={**(current.requested_by or {}), "ask": for_ask})
+        kept = {key: value for key, value in (current.requested_by or {}).items() if key not in ("ask", "ask_at")}
+        if args.get("ask") and for_ask:
+            kept.update(ask=for_ask, ask_at=time.time())
+        if kept != (current.requested_by or {}):
+            store.update(work.ref, requested_by=kept)
     if title and sent.get("ok"):
         # Only once it's sent: a refused send changes nothing, as its reply_to is put back.
         store.update(work.ref, title=title)
@@ -6368,9 +6374,10 @@ def _note_wait_wake(coordinator: str, tokens: list[Optional[int]], text: str,
                     peer: Optional[list[bool]] = None) -> Optional[tuple[str, str, str]]:
     """A work update about to go to ``coordinator``: one whose every line is
     a wait whose own push was queued is kept by its text, for its turn to
-    find. With ``peer`` (each line's: another bot's ask, note or work for
-    its ask), one whose every line is that or such a wait is kept as a peer
-    update. Returns its key, to forget again if it never goes."""
+    find. With ``peer`` (each line's: another bot's ask, note or a report
+    from work for its ask, never a wait), one whose every line is that or
+    such a wait is kept as a peer update: a wait counts only by its push,
+    which the bot that asked can't send for it. Returns its key, to forget again if it never goes."""
     if not tokens or not text.strip():
         return None
     key = (coordinator, text.strip(), "peer" if peer is not None else "waits")
@@ -6450,14 +6457,19 @@ def peer_turn(turn_id: Any) -> bool:
 def _for_open_ask(store: work_store.Store, line: str) -> bool:
     """Whether a work update's line reports on a workstream started or sent
     on for another bot's ask that is still open (work_start or work_send
-    with ask): its report is that bot's answer. An unreadable row counts as
-    the user's own work, which pushes."""
+    with ask): its report is that bot's answer. Work sent on for one counts
+    only from a turn that started after the send (``ask_at``): the turn
+    under way when it was sent finishes the user's own. An unreadable row
+    counts as the user's own work, which pushes."""
     found = _UPDATE_REF.match(line)
     if found is None or not found.group(1).startswith("W"):
         return False
     try:
         work = store.get(found.group(1))
-        ref = (work.requested_by or {}).get("ask") if work is not None else None
+        asked = (work.requested_by or {}) if work is not None else {}
+        ref, since = asked.get("ask"), asked.get("ask_at")
+        if isinstance(since, (int, float)) and not work.turn_at >= since:
+            return False
         ask = store.get(ref) if isinstance(ref, str) and ref else None
     except Exception:  # noqa: BLE001 — pushes as before
         return False
@@ -8192,7 +8204,8 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
     if quiet is None and not answers and not checks:
         # Every line another bot's: that bot tells the user (issue 1682).
         quiet = _note_wait_wake(coordinator, tokens, text,
-                                peer=[line in asks or line in tells or _for_open_ask(store, line) for line in lines])
+                                peer=[token is None and (line in asks or line in tells or _for_open_ask(store, line))
+                                      for line, token in zip(lines, tokens)])
     if checks:
         # The plugin's own word leads, ahead of what the workstreams report.
         said = CHECK_HEAD.format(lines="\n".join(line for line in lines if line in checks)) + CHECK_TAIL

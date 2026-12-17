@@ -2326,6 +2326,26 @@ def test_work_sent_on_for_an_ask_reports_to_that_bot(on, hermes, monkeypatch):
     assert "ask" not in on.get("W1").requested_by
     assert call("work_send", {"ref": "W1", "text": "Time the login.", "ask": ask.ref})["ok"]
     assert on.get("W1").requested_by["ask"] == ask.ref
+    line = "- W1 “Login bug” finished."
+    # Greptile on #1686: a turn under way when the ask was sent finishes the user's own task, which pushes.
+    assert not work._for_open_ask(on, line)
+    work.turn_started("20261031_work_1")
+    assert work._for_open_ask(on, line)
+    # A later send that names no ask is the user's own again.
+    assert call("work_send", {"ref": "W1", "text": "Also check signup."})["ok"]
+    assert "ask" not in on.get("W1").requested_by and not work._for_open_ask(on, line)
+
+
+def test_a_wait_on_work_for_an_ask_counts_only_by_its_own_push(on, hermes, monkeypatch):
+    # Greptile on #1686: the bot that asked can't send a dropped wait's push.
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    monkeypatch.setattr(work, "_coordinator_busy", lambda home, chat: False)
+    ask = on.add("ask_in", title="Outage summary", status="running", requested_by={"bot": "nahida", "ref": "A1"})
+    assert start(ask=ask.ref)["ok"]
+    work.needs_you("20261031_work_1", "a question", question=True)  # its push is dropped
+    work.flush_wakes()
+    (_, params, _), = hermes.named("prompt.submit")[-1:]
+    assert _bot_chat_answer_push(monkeypatch, params["text"], turn_id="t-dropped") is not None
 
 
 def test_a_wait_whose_push_was_dropped_still_pushes_the_bot_chats_answer(on, hermes, monkeypatch):
