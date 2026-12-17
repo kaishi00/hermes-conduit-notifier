@@ -1225,3 +1225,105 @@ def test_local_card_media_is_gated_in_group_rooms(tool_home):
     }, session_id="room-1", is_room=lambda _: True, room_board=save_room_board))
     assert kept["ok"] is True
     assert saved_boards[-1][1]["cards"][0]["media"][0]["url"] == f"MEDIA:{shot.resolve().as_posix()}"
+
+
+def test_live_frames_attached_when_feature_present_and_spoofed_stripped(tool_home):
+    shots = tool_home / "screenshots"
+    shots.mkdir(parents=True, exist_ok=True)
+    f1 = shots / "step1.png"
+    f2 = shots / "step2.png"
+    f3 = shots / "step3.png"
+    f1.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x01" * 32)
+    f2.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x02" * 40)
+    f3.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x03" * 48)
+
+    _exchange(
+        PresentStore(tool_home),
+        features=("chat-cards", "board-cards", "media-cards", "composed-cards",
+                  "local-card-media", "live-card-frames"),
+    )
+
+    # Frame 1: recorded on host, no frames array yet, spoofed model frames stripped.
+    ans1 = json.loads(tool.handle({
+        "title": "Agent Screen",
+        "cards": [{
+            "type": "media",
+            "title": "Agent Screen",
+            "live": "agent-screen",
+            "source": {"name": "Browser"},
+            "media": [{"kind": "image", "url": str(f1), "caption": "Opening page"}],
+            "frames": [{"url": "MEDIA:/outside/spoofed.png", "label": "Spoofed"}],
+        }],
+    }, session_id="chat-frames-1"))
+    assert ans1["ok"] is True
+    assert "frames" not in ans1["cards"][0]
+
+    # Frame 2: ring now has 2 frames, attached to card.
+    ans2 = json.loads(tool.handle({
+        "title": "Agent Screen",
+        "cards": [{
+            "type": "media",
+            "title": "Agent Screen",
+            "live": "agent-screen",
+            "source": {"name": "Browser"},
+            "media": [{"kind": "image", "url": str(f2), "caption": "Clicked submit"}],
+        }],
+    }, session_id="chat-frames-1"))
+    assert ans2["ok"] is True
+    frames = ans2["cards"][0].get("frames")
+    assert frames is not None and len(frames) == 2
+    assert [frame["label"] for frame in frames] == ["Opening page", "Clicked submit"]
+
+    # Older Conduit without live-card-frames never receives frames.
+    _exchange(
+        PresentStore(tool_home),
+        features=("chat-cards", "board-cards", "media-cards", "local-card-media"),
+    )
+    ans3 = json.loads(tool.handle({
+        "title": "Agent Screen",
+        "cards": [{
+            "type": "media",
+            "title": "Agent Screen",
+            "live": "agent-screen",
+            "source": {"name": "Browser"},
+            "media": [{"kind": "image", "url": str(f3), "caption": "Done"}],
+        }],
+    }, session_id="chat-frames-1"))
+    assert ans3["ok"] is True
+    assert "frames" not in ans3["cards"][0]
+
+
+def test_live_frames_attached_on_composed_cards(tool_home):
+    shots = tool_home / "screenshots"
+    shots.mkdir(parents=True, exist_ok=True)
+    f1 = shots / "c1.png"
+    f2 = shots / "c2.png"
+    f1.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x04" * 32)
+    f2.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x05" * 40)
+
+    _exchange(
+        PresentStore(tool_home),
+        features=("chat-cards", "board-cards", "composed-cards",
+                  "local-card-media", "live-card-frames"),
+    )
+
+    for path, label in ((f1, "Before click"), (f2, "After click")):
+        ans = json.loads(tool.handle({
+            "title": "Browser Agent",
+            "cards": [{
+                "type": "composed",
+                "title": "Browser Agent",
+                "live": "browser-agent",
+                "sections": [{
+                    "items": [
+                        {"kind": "text", "text": label},
+                        {"kind": "image", "url": str(path), "label": label},
+                    ],
+                }],
+            }],
+        }, session_id="chat-composed-1"))
+        assert ans["ok"] is True
+
+    frames = ans["cards"][0].get("frames")
+    assert frames is not None and len(frames) == 2
+    assert [frame["label"] for frame in frames] == ["Before click", "After click"]
