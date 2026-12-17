@@ -32,6 +32,9 @@ def test_the_trace_goes_on_hermes_resume_and_comes_off() -> None:
     own_init, own_dispatch = AuthorityConnection.__dict__["__init__"], AuthorityConnection.__dict__["dispatch"]
     assert inspect.iscoroutinefunction(own_dispatch)
     assert list(inspect.signature(own_dispatch).parameters) == ["self", "request"]
+    # A socket's connection is told by its transport, the second argument (tui_gateway/ws.py).
+    assert list(inspect.signature(own_init).parameters)[:3] == ["self", "authority", "transport"]
+    assert pytest.importorskip("tui_gateway.ws").WSTransport.__name__ == "WSTransport"
 
     spec = importlib.util.spec_from_file_location("conduit_resume_trace", ROOT / "resume_trace.py")
     module = importlib.util.module_from_spec(spec)
