@@ -101,6 +101,10 @@ routes.deliver = lambda home, rule, event, key, admitted: handled.append(
 for run in started:
     run()
 out["handled"] = handled
+# The route list reads the listener's launch home as this Hermes names it.
+(home / "webhook_subscriptions.json").write_text(json.dumps({"linear-dyn": {"description": "Linear"}}))
+webhook_routes = importlib.import_module("conduit_push.webhook_routes")
+out["listed"] = [r["name"] for r in webhook_routes.listed(webhook_routes.profile_for(home))]
 json.dump(out, sys.stdout)
 """
 
@@ -132,3 +136,4 @@ def test_a_linear_webhook_reaches_its_rule_with_its_event_type_and_link(tmp_path
     assert event["link"] == "https://linear.app/acme/issue/ENG-12"
     assert event["note"][1:5] == ["From: linear", "Event: Issue.create", "Headline: ENG-12 Login fails on Safari",
                                   "Link: https://linear.app/acme/issue/ENG-12"]
+    assert out["listed"] == ["linear-dyn"]

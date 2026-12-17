@@ -120,6 +120,8 @@ watch_paths:
   - gateway/session_server_requests.py
   # event_routes.py: post_gateway_admission's fire site and its kwargs (upstream/test_event_routes.py).
   - gateway/run_inbound_consumer.py
+  # event_routes.on_dispatch: pre_gateway_dispatch's webhook fire site, just before admission (stage 2).
+  - gateway/platforms/webhook_ingress.py
   - tui_gateway/contracts/server_requests.py
 
 # Words that make a changed hunk worth a closer look.

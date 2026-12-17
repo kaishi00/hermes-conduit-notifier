@@ -819,3 +819,15 @@ def test_a_static_route_over_an_mcp_subscription_is_no_mcp_event(tmp_path):
     (tmp_path / "config.yaml").write_text("")
     assert webhook_routes.mcp_route_event("mcp-tracker-0123456789ab", tmp_path) == {
         "server": "tracker", "name": "ticket.created"}
+
+
+def test_no_launch_home_falls_back_to_the_root(tmp_path, monkeypatch):
+    constants = sys.modules["hermes_constants"]
+    monkeypatch.setattr(constants, "get_routing_process_hermes_home", lambda: None, raising=False)
+    monkeypatch.setattr(constants, "get_default_hermes_root", lambda: tmp_path, raising=False)
+    assert webhook_routes._root() == tmp_path
+    assert webhook_routes.profile_for(tmp_path) == "default"
+
+
+def test_a_link_scheme_in_capitals_still_shows():
+    assert routes.payload_facts({"url": "HTTPS://example.com/x"})["url"] == "HTTPS://example.com/x"

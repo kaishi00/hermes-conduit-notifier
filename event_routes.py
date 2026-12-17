@@ -395,7 +395,7 @@ def payload_facts(payload: dict[str, Any]) -> dict[str, str]:
             break
     for path in _LINKS:
         link = _text(_at(payload, path))
-        if link.startswith(("https://", "http://")) and len(link) <= MAX_LINK_CHARS and not any(c.isspace() for c in link):
+        if link.lower().startswith(("https://", "http://")) and len(link) <= MAX_LINK_CHARS and not any(c.isspace() for c in link):
             facts["url"] = link
             break
     return facts
