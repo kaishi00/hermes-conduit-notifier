@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.291.0 (2026-12-17)
+
+### New and improved
+
+- Connector event rules can bring webhook deliveries into a Bot Chat too: a signed Linear or GitHub
+  webhook, or an MCP event subscription, picked by route and event type, shown with its title and link.
+
 ## 0.290.4 (2026-12-17)
 
 ### Fixes
