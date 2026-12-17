@@ -281,14 +281,12 @@ def handle(home: Path, rule: dict[str, Any], event: Event, *, took_over: bool = 
     store = EventRoutesStore(home)
     key = event.key(home)
     try:
-        admitted = store.admit(rule["id"], key)
+        admitted = store.admit(rule["id"], key, past_limit=took_over)
     except Exception:  # noqa: BLE001 — never raised on a delivery thread
         # The store can't be written (a full or read-only home). The source
         # turn may already be skipped (Bot Chat only), so the event still
         # goes on, unchecked for a replay, rather than reaching no chat.
         logger.warning("conduit_push: event rule %s not admitted; delivering anyway", rule.get("id"), exc_info=True)
-        admitted = "new"
-    if took_over and admitted.startswith("held"):
         admitted = "new"
     if admitted == "duplicate":
         try:
@@ -401,9 +399,7 @@ def refresh(home: Path, store: Optional[EventRoutesStore] = None) -> None:
     store = store or EventRoutesStore(home)
     pending = store.pending_receipts()
     door = _door() if pending else None
-    if door is None:
-        return
-    for key in pending:
+    for key in pending if door is not None else ():
         try:
             receipt = door.read_delivery_result(home, key)
         except Exception:  # noqa: BLE001
@@ -415,25 +411,31 @@ def refresh(home: Path, store: Optional[EventRoutesStore] = None) -> None:
             continue
         if outcome in ("blocked", "failed"):
             detail = f"{detail}; shown instead"
-        for entry in store.settle(key, outcome, detail):
-            if outcome != "delivered" and isinstance(entry.get("fallback"), dict):
-                _show_fallback(home, key, entry["fallback"])
+        store.settle(key, outcome, detail)
+    # A notice the Bot Chat couldn't take yet (busy) is tried again on the next read.
+    for key, fallback in store.unshown():
+        if _show_fallback(home, key, fallback):
+            store.shown(key)
 
 
-def _show_fallback(home: Path, key: str, fallback: dict[str, Any]) -> None:
+def _show_fallback(home: Path, key: str, fallback: dict[str, Any]) -> bool:
     """A queued wake whose turn was refused or failed still shows, as its
-    notice (with its push), so a Bot Chat only event reaches a chat."""
+    notice (with its push), so a Bot Chat only event reaches a chat. The
+    note is keyed by the event, so a second try never shows it twice.
+    True once written."""
     from . import cron_bot_chat
 
     try:
         if cron_bot_chat.bot_chat_note(home, fallback["text"], f"conduit-event:{key}", fallback.get("marks") or {}):
-            return
+            return False
         chat = cron_bot_chat._bot_chat(home)
         if chat:
             _push(home, chat, key, title=fallback.get("title") or "", body=fallback.get("body") or "",
                   place=fallback.get("place") or "")
+        return True
     except Exception:  # noqa: BLE001 — the log read must never fail on it
         logger.debug("conduit_push: event fallback notice failed", exc_info=True)
+        return False
 
 
 def _wake(home: Path, rule: dict[str, Any], event: Event, key: str) -> tuple[Optional[str], str]:
