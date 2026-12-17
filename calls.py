@@ -186,12 +186,13 @@ def follow_rings(store: CallStore) -> None:
             _following.add(key)
 
         def work(call_id: str = call_id, key: tuple[str, str] = key) -> None:
+            unloaded = False
             try:
-                _follow_ring(store, call_id)
+                unloaded = _follow_ring(store, call_id) is False
             finally:
                 with _following_lock:
                     _following.discard(key)
-                    if not _stopped.is_set():  # an unload leaves the ring to the next start
+                    if not unloaded:  # an unload leaves the ring to the next start
                         _rings_followed[key] = time.monotonic()
 
         try:
@@ -205,7 +206,7 @@ def follow_rings(store: CallStore) -> None:
                 _following.discard(key)
 
 
-def _follow_ring(store: CallStore, call_id: str) -> None:
+def _follow_ring(store: CallStore, call_id: str) -> bool | None:
     """Asks the relay how a ring this computer is ringing for settled, while it
     rings: a Watch answer can precede voice presence, or never reach it, and a
     stop push can be lost. Settles only that ring, and only once."""
@@ -216,7 +217,9 @@ def _follow_ring(store: CallStore, call_id: str) -> None:
         base = handle["relay_url"].rstrip("/")
         url = f"{base}/v1/rings/{handle['id']}/settled"
         for _ in range(FOLLOW_RING_POLLS):
-            if _stopped.wait(FOLLOW_RING_EVERY_S) or store.pending_ring(call_id) != handle:
+            if _stopped.wait(FOLLOW_RING_EVERY_S):
+                return False  # the plugin unloaded: the next start may follow it again
+            if store.pending_ring(call_id) != handle:
                 return
             if call_id not in store.followed_rings():  # past the answer window
                 return

@@ -2727,6 +2727,26 @@ def test_a_follower_ended_by_an_unload_leaves_the_ring_to_the_next_start(followe
     assert len(started) == 2
 
 
+def test_a_follower_unloaded_before_a_restart_still_leaves_the_ring(followed, monkeypatch):
+    # stop() wakes the follower, start() clears the stop before it finishes.
+    started = []
+    monkeypatch.setattr(calls, "_spawn", lambda work: started.append(work) or True)
+    monkeypatch.setattr(calls, "client", _RingRelay([]))
+    followed.note_computer()
+    calls.follow_rings(followed)
+    real_wait = calls._stopped.wait
+
+    def stopped_then_restarted(timeout=None):
+        return True
+
+    monkeypatch.setattr(calls._stopped, "wait", stopped_then_restarted)
+    started[0]()
+    monkeypatch.setattr(calls._stopped, "wait", real_wait)
+    assert not calls._stopped.is_set()
+    calls.follow_rings(followed)
+    assert len(started) == 2
+
+
 def test_a_follower_that_cant_start_leaves_the_ring_to_the_next_feed_read(followed, monkeypatch):
     def broken(work):
         raise RuntimeError("can't start new thread")
