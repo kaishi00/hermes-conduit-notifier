@@ -822,6 +822,7 @@ def _pulse(args: argparse.Namespace) -> int:
     else:
         print("Follow-ups: off")
     print(_ahead_line(pulse_store, zone))
+    print(_prep_line(pulse_store, zone))
     print(_inbox_line(pulse_store, zone))
     print(_look_line(pulse_store))
     print(_where_line(pulse_store, home))
@@ -2212,6 +2213,24 @@ def _ahead_line(pulse_store: Any, zone: Any) -> str:
     return f"Look ahead: on; last ran {when}: {came}{why}"
 
 
+def _prep_line(pulse_store: Any, zone: Any) -> str:
+    """Getting ready for calendar entries (pulse_prep), for `pulse ahead`
+    and `pulse status`: it runs with the look ahead, and its last run."""
+    from . import pulse_ahead, pulse_prep
+    if not pulse_ahead.enabled(pulse_store):
+        return "Prep for calendar entries: off with the look ahead"
+    last = pulse_store.get(pulse_prep.LAST)
+    if not isinstance(last, dict) or not isinstance(last.get("at"), (int, float)):
+        return "Prep for calendar entries: on; it hasn't run yet (mornings, and evenings for tomorrow's early ones)"
+    when = datetime.fromtimestamp(last["at"], zone).strftime("%a %d %b %H:%M")
+    skipped = last.get("skipped") if isinstance(last.get("skipped"), dict) else {}
+    left = ", ".join(f"{count} {why}" for why, count in sorted(skipped.items()))
+    error = f"; a model call failed: {last['error']}" if last.get("error") else ""
+    return (f"Prep for calendar entries: last ran {when} ({last.get('slot') or '?'}): "
+            f"{int(last.get('events') or 0)} entries looked at, {int(last.get('prepped') or 0)} prepped"
+            + (f", left out: {left}" if left else "") + error)
+
+
 def _pulse_dates(pulse_store: Any, home: Any) -> int:
     """The dates that come back every year that Pulse knows (pulse_dates),
     and when each next comes up."""
@@ -2273,6 +2292,7 @@ def _pulse_ahead(pulse_store: Any, home: Any, value: str) -> int:
         return 2
     zone = pulse.report_zone(pulse_store, home)
     print(_ahead_line(pulse_store, zone))
+    print(_prep_line(pulse_store, zone))
     last = pulse_store.get(pulse_ahead.LAST)
     rows = pulse_store.run_candidates(last["run"]) if isinstance(last, dict) and isinstance(last.get("run"), str) \
         and last["run"] else []

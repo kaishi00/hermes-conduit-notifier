@@ -70,6 +70,7 @@ from . import pulse_learning as learning
 from . import pulse_ledger as ledger
 from . import pulse_memory as memory
 from . import pulse_places as places
+from . import pulse_prep as prep
 from . import pulse_picks
 from . import pulse_prefs as prefs
 from . import pulse_proposals as proposals
@@ -1502,12 +1503,16 @@ def _memory_run(home: Path, home_chat_id: str, now: float, stopped: threading.Ev
         # on the follow-up budget, whatever follow-ups' switch; with the
         # budget spent, the dates due still come up, in code's words.
         looks = ahead.due(pulse_store, zone, now, asked=pulse_store.take_request(ahead.REQUESTED))
+        # Getting ready for today's calendar entries (pulse_prep): in the
+        # morning after the look ahead, and in the evening for tomorrow's
+        # early ones, on what the look ahead leaves of the follow-up budget.
+        preps = prep.due(pulse_store, zone, now)
         # What waits for a place the user just got to (pulse_places): first,
         # on the finite daily reserve cap even when regular budgets are spent.
         moments = (followup.moment_due(pulse_store, now)
                    if pulse_store.get("followups") and reserve_used < reserve_cap else [])
         if used >= cap and not follows and not acts and not holds and not rests and not founds and not looks \
-                and not moments:
+                and not moments and not preps:
             return  # `pulse status` says so
         # Read once, with the sources: a backfill this run finishes counts
         # for the profiles the run read, whatever the setting says by then.
@@ -1524,6 +1529,7 @@ def _memory_run(home: Path, home_chat_id: str, now: float, stopped: threading.Ev
         acted: dict[str, int] = {}
         found: dict[str, int] = {}
         looked: dict[str, int] = {}
+        prepared: dict[str, int] = {}
         placed: dict[str, int] = {}
         try:
             if moments:
@@ -1578,6 +1584,17 @@ def _memory_run(home: Path, home_chat_id: str, now: float, stopped: threading.Ev
                 finally:
                     follow_used += looked.get("tokens", 0)
                     _count_checks(pulse_store, looked)  # in the totals, as the held checks are
+            if preps:
+                try:
+                    prep.run(pulse_store, home, functools.partial(ask, purpose="pulse prep"), zone=zone,
+                             now=max(now, time.time()), slot=preps,
+                             still_leader=lambda: not stopped.is_set() and _leads(pulse_store),
+                             budget=follow_cap - follow_used, done=prepared)
+                except Exception:  # noqa: BLE001 — the entries' cards stay as they are
+                    logger.warning("conduit_push: Pulse prep failed", exc_info=True)
+                finally:
+                    follow_used += prepared.get("tokens", 0)
+                    _count_checks(pulse_store, prepared)
             if holds or rests:
                 try:
                     if holds:
@@ -1626,7 +1643,8 @@ def _memory_run(home: Path, home_chat_id: str, now: float, stopped: threading.Ev
             # A run stopped by an unreadable state.db still spent its tokens.
             if done.get("tokens"):
                 pulse_store.add_daily_tokens("memory_today", day, done["tokens"])
-            followup_delta = placed.get("tokens", 0) + looked.get("tokens", 0) + checked.get("tokens", 0)
+            followup_delta = (placed.get("tokens", 0) + looked.get("tokens", 0) + prepared.get("tokens", 0)
+                              + checked.get("tokens", 0))
             if followup_delta:
                 pulse_store.add_daily_tokens("followup_today", day, followup_delta)
             reserve_delta = placed.get("tokens", 0) + acted.get("tokens", 0)
