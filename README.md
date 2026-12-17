@@ -3677,6 +3677,13 @@ and the dashboard routes under one file lock, so they survive restarts:
   late retry of the report arrives after. Nothing rings again. A retried
   report keeps the first; a profile keeps at most 20 waiting, each for a
   day. 409 when the profile isn't paired and no computer asked for rings in the last 30 days, 400 for anything malformed.
+- **Call prewarm:** when a phone shares anything with this profile, a call
+  first sends a silent background `phone.changes` wake and waits up to 5
+  seconds for the phone to check in, then rings whether or not it did. A
+  locked or sleeping iPhone already wakes for the VoIP push itself; the
+  prewarm catches a phone that is offline or whose app was force-quit, and
+  logs which case it saw. It never blocks a call past the wait, and is
+  skipped when no phone store exists or the phone checked in that second.
 - **Conduit first (0.36+):** every turn of a main conversation also gets one
   line naming what the phone shares with this profile (calendar and
   reminders, health, location, phone status, contacts) and saying to use

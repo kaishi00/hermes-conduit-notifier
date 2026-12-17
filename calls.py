@@ -90,6 +90,14 @@ DELIVERY_WAIT_S = 3.0
 # How long the process's exit waits for call requests still on their way
 # (their retries, or the usual push they fall back to).
 EXIT_WAIT_S = 10.0
+# A call wakes the phone before it rings it: a silent background push
+# (phone.changes, mode background) makes Conduit sync and check in, and that
+# check-in tells us the phone was reachable just before the ring. A phone
+# that is off, offline or force-quit never checks in; the wait is bounded so
+# the call still rings after PREWARM_WAIT_S at the latest (APNs keeps a VoIP
+# push for an offline phone, which Conduit then shows as a missed call).
+PREWARM_WAIT_S = 5.0
+PREWARM_POLL_S = 0.5
 # The relay's errors for an event it took but Apple didn't (relay/src/server.mjs).
 APNS_FAILURES = frozenset({"apns_rejected", "apns_unreachable"})
 # Where a turn's message came from (reply_sources.turn_source) when the user
@@ -1262,6 +1270,59 @@ def test_call_summary(result: dict[str, Any]) -> str:
     return "Nothing rang: no iPhone is paired with this profile and no computer running Conduit is asking for rings."
 
 
+def _prewarm_phone(event: dict[str, Any], call_id: str) -> str:
+    """Wakes the paired phone silently and waits for it to check in before
+    the call rings. How it went: "warm" when it checked in, "no_answer"
+    when it didn't in time, "not_asked" when the wake couldn't be sent,
+    "skipped" when there is nothing to wake or the plugin is unloading.
+    Never raises and never stops the call."""
+    try:
+        if _stopped.is_set():
+            return "skipped"
+        from .phone_store import PhoneStore
+        store = PhoneStore(get_hermes_home(), clock=lambda: _clock())
+        if not store.exists():
+            return "skipped"
+        with store.reader("any", None, exact=False) as opened:
+            if opened is None:
+                return "skipped"
+            db, picked = opened
+            device_id = picked["id"]
+            before = store.last_contact(db, device_id) or 0
+        asked = int(store.clock())
+        if before >= asked:  # checked in this very second: already awake
+            return "warm"
+        # The same silent push a fresh status read sends (phone_tool._refresh).
+        wake = push_event("phone.changes", identifier=f"call-prewarm:{call_id}",
+                          profile=event.get("profile") or "default",
+                          profile_name=session_titles.bot_name(), mode="background")
+        try:
+            sent = client.send_now(wake)
+        except Exception as error:  # noqa: BLE001 — the ring still goes
+            logger.info("Conduit call prewarm: couldn't wake the phone: %s", error)
+            return "not_asked"
+        if isinstance(sent, dict) and sent.get("delivered") is False:
+            logger.info("Conduit call prewarm: the relay didn't deliver the wake: %s", sent.get("reason"))
+            return "not_asked"
+        waited = 0.0
+        while waited < PREWARM_WAIT_S:
+            _sleep(PREWARM_POLL_S)
+            waited += PREWARM_POLL_S
+            if _stopped.is_set():
+                return "skipped"
+            with store.reader("phone", device_id, exact=True) as opened:
+                if opened is None:
+                    break
+                db, _ = opened
+                contact = store.last_contact(db, device_id) or 0
+            if contact > before or contact >= asked:
+                return "warm"
+        return "no_answer"
+    except Exception as error:  # noqa: BLE001 — a prewarm must never stop a call
+        logger.warning("Conduit call prewarm failed: %s", error)
+        return "skipped"
+
+
 def deliver(event: dict[str, Any], fallback: dict[str, Any] | None) -> None:
     _say_stale_build()
     if client.load_state() is None:
@@ -1270,6 +1331,14 @@ def deliver(event: dict[str, Any], fallback: dict[str, Any] | None) -> None:
             return
         _ring_computer_only(event)
         return
+    call_id = str((event.get("call") or {}).get("id") or "")
+    if call_id:
+        how = _prewarm_phone(event, call_id)
+        if how == "warm":
+            logger.info("Conduit call prewarm: the phone checked in before ringing")
+        elif how == "no_answer":
+            logger.info("Conduit call prewarm: the phone didn't check in within %gs; ringing anyway",
+                        PREWARM_WAIT_S)
     relay_failed = False
     for delay in DELIVERY_DELAYS_S:
         if delay:

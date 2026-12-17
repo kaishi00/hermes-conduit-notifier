@@ -2790,3 +2790,71 @@ def test_a_ring_past_the_answer_window_is_not_followed(tmp_path, monkeypatch):
     assert store.followed_rings() == [_FOLLOWED_CALL]
     now[0] += 61
     assert store.followed_rings() == []
+def _phone_device(home, *, last_contact=100):
+    """A phone-store device that synced once: prewarm waits on its check-ins."""
+    import sqlite3
+    store = sys.modules["conduit_push.phone_store"].PhoneStore(home)
+    with store._write() as db:
+        db.execute(
+            "INSERT INTO devices(id, name, device_public, host_private, host_public, kid, created_at,"
+            " last_seen, sharing, last_contact) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("dev-1", "iPhone", b"x", b"y", b"z", "kid-1", last_contact, last_contact,
+             json.dumps({"status": True}), last_contact))
+    return store
+
+
+def _check_in(store):
+    import sqlite3
+    db = sqlite3.connect(store.path)
+    db.execute("UPDATE devices SET last_contact=? WHERE id=?", (int(time.time()) + 1, "dev-1"))
+    db.commit()
+    db.close()
+
+
+def test_a_call_wakes_the_phone_and_waits_for_its_check_in_before_ringing(home, fake, monkeypatch, caplog):
+    store = _phone_device(home)
+    monkeypatch.setattr(calls, "_sleep", lambda seconds, wake=None: _check_in(store))
+    watch_id = _watch(home, "rt-1", "st-1")
+    with caplog.at_level("INFO"):
+        calls.turn_ended("st-1", "done", profile="default", fallback=READY)
+    wake, call = fake.sent
+    assert wake["type"] == "phone.changes" and wake["mode"] == "background"
+    assert wake["profile"] == "default"
+    assert call["type"] == "call.requested"
+    assert wake["event_id"] == f"call-prewarm:{call['call']['id']}"
+    assert "phone checked in before ringing" in caplog.text
+
+
+def test_a_call_rings_anyway_when_the_phone_never_checks_in(home, fake, sleeps, caplog):
+    _phone_device(home)
+    with caplog.at_level("INFO"):
+        assert calls.deliver({"event_id": "call:1", "type": "call.requested",
+                              "call": {"id": "call_abcdefgh", "session_ids": ["st-1"]}}, None) is None
+    assert [event["type"] for event in fake.sent] == ["phone.changes", "call.requested"]
+    assert sleeps == [calls.PREWARM_POLL_S] * int(calls.PREWARM_WAIT_S / calls.PREWARM_POLL_S)
+    assert "didn't check in" in caplog.text
+
+
+def test_a_wake_the_relay_refuses_does_not_stop_the_call(home, fake):
+    _phone_device(home)
+    fake.failures = [RuntimeError("relay down")]
+    calls.deliver({"event_id": "call:1", "type": "call.requested",
+                   "call": {"id": "call_abcdefgh", "session_ids": ["st-1"]}}, None)
+    assert [event["type"] for event in fake.sent] == ["phone.changes", "call.requested"]
+
+
+def test_a_wake_the_relay_holds_back_rings_at_once(home, fake, sleeps):
+    _phone_device(home)
+    fake.answers = [{"accepted": True, "delivered": False, "reason": "notifications off"},
+                    {"accepted": True, "delivered": True, "rang": True}]
+    calls.deliver({"event_id": "call:1", "type": "call.requested",
+                   "call": {"id": "call_abcdefgh", "session_ids": ["st-1"]}}, None)
+    assert [event["type"] for event in fake.sent] == ["phone.changes", "call.requested"]
+    assert sleeps == []
+
+
+def test_without_a_shared_phone_the_call_rings_straight_away(home, fake, sleeps):
+    calls.deliver({"event_id": "call:1", "type": "call.requested",
+                   "call": {"id": "call_abcdefgh", "session_ids": ["st-1"]}}, None)
+    assert [event["type"] for event in fake.sent] == ["call.requested"]
+    assert sleeps == []
