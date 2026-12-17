@@ -2790,3 +2790,97 @@ def test_a_ring_past_the_answer_window_is_not_followed(tmp_path, monkeypatch):
     assert store.followed_rings() == [_FOLLOWED_CALL]
     now[0] += 61
     assert store.followed_rings() == []
+
+
+
+def _speech_config(monkeypatch, server):
+    """Make ``hermes_cli.config.load_config`` answer this voice.speech_server block."""
+    root = types.ModuleType("hermes_cli")
+    root.__path__ = []
+    config = types.ModuleType("hermes_cli.config")
+    config.load_config = lambda: {"voice": {"speech_server": server}}
+    root.config = config
+    monkeypatch.setitem(sys.modules, "hermes_cli", root)
+    monkeypatch.setitem(sys.modules, "hermes_cli.config", config)
+
+
+def test_speech_server_prewarm_target_reads_url_key_and_normalises(monkeypatch):
+    _speech_config(monkeypatch, {"url": "https://speech.example", "api_key": "s3cret"})
+    assert calls._speech_server_prewarm_target() == (
+        "wss://speech.example/v1/realtime", {"Authorization": "Bearer s3cret"})
+    _speech_config(monkeypatch, {"url": "speech.local:8765"})
+    assert calls._speech_server_prewarm_target() == ("ws://speech.local:8765/v1/realtime", {})
+    _speech_config(monkeypatch, {})
+    assert calls._speech_server_prewarm_target() is None
+
+
+def test_a_call_starts_warming_the_speech_server_before_ringing(home, fake, monkeypatch):
+    target = ("wss://speech.example/v1/realtime", {"Authorization": "Bearer k"})
+    dialed = []
+    monkeypatch.setattr(calls, "_speech_server_prewarm_target", lambda: target)
+    monkeypatch.setattr(calls, "_prewarm_speech_server",
+                        lambda got: dialed.append((got, list(fake.sent))) or "warm")
+    calls.deliver({"event_id": "call:1", "type": "call.requested",
+                   "call": {"id": "call_abcdefgh", "session_ids": ["st-1"]}}, None)
+    assert dialed == [(target, [])]
+    assert [event["type"] for event in fake.sent] == ["call.requested"]
+
+
+def test_without_a_speech_server_the_call_rings_without_prewarm(home, fake, monkeypatch):
+    dialed = []
+    monkeypatch.setattr(calls, "_speech_server_prewarm_target", lambda: None)
+    monkeypatch.setattr(calls, "_prewarm_speech_server", lambda got: dialed.append(got))
+    calls.deliver({"event_id": "call:1", "type": "call.requested",
+                   "call": {"id": "call_abcdefgh", "session_ids": ["st-1"]}}, None)
+    assert dialed == []
+    assert [event["type"] for event in fake.sent] == ["call.requested"]
+
+
+def _fake_websockets(monkeypatch, connect):
+    root = types.ModuleType("websockets")
+    root.__path__ = []
+    asyncio_mod = types.ModuleType("websockets.asyncio")
+    asyncio_mod.__path__ = []
+    client_mod = types.ModuleType("websockets.asyncio.client")
+    client_mod.connect = connect
+    root.asyncio = asyncio_mod
+    asyncio_mod.client = client_mod
+    monkeypatch.setitem(sys.modules, "websockets", root)
+    monkeypatch.setitem(sys.modules, "websockets.asyncio", asyncio_mod)
+    monkeypatch.setitem(sys.modules, "websockets.asyncio.client", client_mod)
+
+
+def test_prewarm_speech_server_dials_with_the_key_and_closes_on_answer(monkeypatch):
+    seen = []
+
+    class FakeSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            seen.append("closed")
+
+        async def recv(self):
+            return '{"type": "session.created"}'
+
+    def connect(url, **kwargs):
+        seen.append(("dial", url, kwargs))
+        return FakeSocket()
+
+    _fake_websockets(monkeypatch, connect)
+    target = ("wss://speech.example/v1/realtime", {"Authorization": "Bearer k"})
+    assert calls._prewarm_speech_server(target) == "warm"
+    assert seen[0][0] == "dial" and seen[0][1] == target[0]
+    assert seen[0][2]["additional_headers"] == target[1]
+    assert seen[0][2]["open_timeout"] == calls.SPEECH_PREWARM_OPEN_TIMEOUT_S
+    assert seen[-1] == "closed"
+
+
+def test_prewarm_speech_server_failure_is_swallowed(monkeypatch, caplog):
+    def connect(url, **kwargs):
+        raise OSError("refused")
+
+    _fake_websockets(monkeypatch, connect)
+    with caplog.at_level("INFO"):
+        assert calls._prewarm_speech_server(("wss://speech.example/v1/realtime", {})) == "not_ready"
+    assert "speech server didn't answer" in caplog.text

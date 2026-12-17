@@ -29,12 +29,14 @@ dashboard's outcome route), and the next turn of its chat tells Hermes so
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import logging
 import os
 import socket
 import threading
 import time
+import urllib.parse
 import uuid
 from typing import Any, Callable
 
@@ -90,6 +92,12 @@ DELIVERY_WAIT_S = 3.0
 # How long the process's exit waits for call requests still on their way
 # (their retries, or the usual push they fall back to).
 EXIT_WAIT_S = 10.0
+# A call starts this profile's speech server warming when one is set: dialing
+# its realtime socket wakes a sleeping host and starts its model while the
+# call rings, so the live voice opens without a cold start. The dial runs in
+# the background and closes as soon as the server answers.
+SPEECH_PREWARM_OPEN_TIMEOUT_S = 120.0
+SPEECH_PREWARM_FIRST_EVENT_S = 10.0
 # The relay's errors for an event it took but Apple didn't (relay/src/server.mjs).
 APNS_FAILURES = frozenset({"apns_rejected", "apns_unreachable"})
 # Where a turn's message came from (reply_sources.turn_source) when the user
@@ -1262,8 +1270,96 @@ def test_call_summary(result: dict[str, Any]) -> str:
     return "Nothing rang: no iPhone is paired with this profile and no computer running Conduit is asking for rings."
 
 
+def _speech_server_prewarm_target() -> tuple[str, dict[str, str]] | None:
+    """(url, headers) of this profile's speech server, when it can be warmed.
+
+    None when no ``voice.speech_server.url`` is set, or the settings cannot
+    be read. The URL is normalised like the dashboard's speech server: http
+    and https become ws and wss, and a bare host or path gets /v1/realtime.
+    Only the inline key is sent; a key file is the dashboard dialog's, where
+    it is checked before use."""
+    try:
+        from hermes_cli.config import load_config
+        config = load_config()
+        voice = config.get("voice") if isinstance(config, dict) else None
+        server = voice.get("speech_server") if isinstance(voice, dict) else None
+        if not isinstance(server, dict):
+            return None
+        raw = server.get("url")
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        url = raw.strip()
+        if "://" not in url:
+            url = "ws://" + url
+        parts = urllib.parse.urlsplit(url)
+        scheme = {"http": "ws", "https": "wss"}.get(parts.scheme.lower(), parts.scheme.lower())
+        if scheme not in ("ws", "wss") or not parts.hostname or parts.username or parts.password:
+            return None
+        path = parts.path if parts.path not in ("", "/") else "/v1/realtime"
+        target = urllib.parse.urlunsplit((scheme, parts.netloc, path, parts.query, ""))
+        key = str(server.get("api_key") or "").strip()
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
+        return target, headers
+    except Exception:  # noqa: BLE001 — a call rings without a prewarm
+        return None
+
+
+def _prewarm_speech_server(target: tuple[str, dict[str, str]]) -> str:
+    """Dials the speech server once so a sleeping host wakes and its realtime
+    model starts while the call rings. Closes as soon as the server answers
+    (or the timeout passes); never raises into the call. Returns "warm" once
+    it answered, "not_ready" when it didn't, "no_client" when the websockets
+    package is missing."""
+    url, headers = target
+
+    async def dial() -> str:
+        try:
+            from websockets.asyncio.client import connect
+            options = {"additional_headers": headers}
+        except ImportError:  # websockets < 13
+            try:
+                from websockets import connect  # type: ignore[no-redef]
+                options = {"extra_headers": headers}
+            except ImportError:
+                return "no_client"
+        try:
+            async with connect(url, open_timeout=SPEECH_PREWARM_OPEN_TIMEOUT_S, **options) as socket:
+                try:
+                    await asyncio.wait_for(socket.recv(), timeout=SPEECH_PREWARM_FIRST_EVENT_S)
+                except asyncio.TimeoutError:
+                    pass
+            return "warm"
+        except Exception as error:  # noqa: BLE001 — the ring still goes
+            logger.info("Conduit call prewarm: the speech server didn't answer: %s", type(error).__name__)
+            return "not_ready"
+
+    try:
+        return asyncio.run(dial())
+    except Exception as error:  # noqa: BLE001 — a prewarm must never stop a call
+        logger.info("Conduit call prewarm failed: %s", type(error).__name__)
+        return "not_ready"
+
+
+def _start_speech_server_prewarm() -> None:
+    """Starts the background warm-up dial when this profile has a speech
+    server set. Does not block: the call rings at once."""
+    if _stopped.is_set():
+        return
+    target = _speech_server_prewarm_target()
+    if target is None:
+        return
+    try:
+        started = _spawn(lambda: _prewarm_speech_server(target))
+    except Exception as error:  # noqa: BLE001 — a call rings without a prewarm
+        logger.info("Conduit call prewarm could not start: %s", type(error).__name__)
+        return
+    if started is False:
+        logger.debug("Conduit call prewarm skipped: the plugin is unloading")
+
+
 def deliver(event: dict[str, Any], fallback: dict[str, Any] | None) -> None:
     _say_stale_build()
+    _start_speech_server_prewarm()
     if client.load_state() is None:
         if _stopped.is_set():
             logger.info("Conduit call request dropped: the plugin was unloaded")
