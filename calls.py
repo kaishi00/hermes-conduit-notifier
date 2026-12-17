@@ -1407,6 +1407,41 @@ def _speech_server_prewarm_proxy(url: str, connect: Any) -> dict[str, Any] | boo
         return False
 
 
+async def _speech_server_prewarm_off_loop(work: Any, url: str) -> Any:
+    """``work(url)`` (a name lookup, a TCP dial) on a daemon thread of its
+    own, or None when it takes longer than the open timeout. Nothing waits for
+    the thread, the process's exit included, so a resolver that hangs ends the
+    prewarm instead of holding it or a shutdown."""
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+
+    def settle(outcome: Any, error: BaseException | None) -> None:
+        if future.done():
+            return
+        if error is not None:
+            future.set_exception(error)
+        else:
+            future.set_result(outcome)
+
+    def run() -> None:
+        try:
+            outcome, error = work(url), None
+        except BaseException as exc:  # noqa: BLE001 — handed to the waiting prewarm
+            outcome, error = None, exc
+        try:
+            loop.call_soon_threadsafe(settle, outcome, error)
+        except RuntimeError:  # the prewarm's loop already ended
+            if hasattr(outcome, "close"):
+                outcome.close()
+
+    threading.Thread(target=run, name="conduit-prewarm-lookup", daemon=True).start()
+    try:
+        return await asyncio.wait_for(future, timeout=SPEECH_PREWARM_OPEN_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        logger.info("Conduit call prewarm skipped: looking the speech server up took too long")
+        return None
+
+
 def _prewarm_speech_server(target: tuple[str, dict[str, str]]) -> str:
     """Dials the speech server once so a sleeping host wakes and its realtime
     model starts while the call rings. Closes as soon as the server answers
@@ -1435,7 +1470,7 @@ def _prewarm_speech_server(target: tuple[str, dict[str, str]]) -> str:
             return "not_ready"
         sock = None
         if proxied is False:
-            sock = await asyncio.get_running_loop().run_in_executor(None, _speech_server_prewarm_socket, url)
+            sock = await _speech_server_prewarm_off_loop(_speech_server_prewarm_socket, url)
             if sock is None:
                 return "not_ready"
             sock.settimeout(None)
@@ -1447,9 +1482,8 @@ def _prewarm_speech_server(target: tuple[str, dict[str, str]]) -> str:
             except (TypeError, ValueError):
                 pass
         else:
-            refused = await asyncio.get_running_loop().run_in_executor(
-                None, _speech_server_prewarm_proxied_name_refused, url)
-            if refused:
+            refused = await _speech_server_prewarm_off_loop(_speech_server_prewarm_proxied_name_refused, url)
+            if refused is not False:  # refused, or the lookup didn't finish in time
                 return "not_ready"
             options.update(proxied)
         try:

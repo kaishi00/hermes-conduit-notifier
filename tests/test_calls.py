@@ -3143,4 +3143,36 @@ def test_without_a_proxy_the_prewarm_dials_directly(monkeypatch):
     from conduit_push import push_proxy
     monkeypatch.setattr(push_proxy, "websocket_kwargs", lambda url, connect: {})
     _no_env_proxy(monkeypatch)
+    import urllib.request
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {})  # no system proxy either
     assert calls._speech_server_prewarm_proxy("wss://speech.example", object) is False
+
+
+def test_a_hung_lookup_ends_the_proxied_prewarm(monkeypatch, caplog):
+    release = threading.Event()
+    _fake_websockets(monkeypatch, lambda url, **kwargs: pytest.fail("dialed past a hung lookup"))
+    monkeypatch.setattr(calls, "_speech_server_prewarm_proxy", lambda url, connect: {"proxy": "http://proxy:3128"})
+    monkeypatch.setattr(calls, "_speech_server_prewarm_proxied_name_refused", lambda url: release.wait(5))
+    monkeypatch.setattr(calls, "SPEECH_PREWARM_OPEN_TIMEOUT_S", 0.05)
+    started = time.monotonic()
+    try:
+        with caplog.at_level("INFO"):
+            assert calls._prewarm_speech_server(("wss://speech.example/v1/realtime", {})) == "not_ready"
+    finally:
+        release.set()
+    assert time.monotonic() - started < 2
+    assert "took too long" in caplog.text
+
+
+def test_a_hung_lookup_leaves_no_thread_the_exit_waits_for(monkeypatch):
+    release = threading.Event()
+    _fake_websockets(monkeypatch, lambda url, **kwargs: pytest.fail("dialed past a hung lookup"))
+    monkeypatch.setattr(calls, "_speech_server_prewarm_proxy", lambda url, connect: {"proxy": "http://proxy:3128"})
+    monkeypatch.setattr(calls, "_speech_server_prewarm_proxied_name_refused", lambda url: release.wait(5))
+    monkeypatch.setattr(calls, "SPEECH_PREWARM_OPEN_TIMEOUT_S", 0.05)
+    try:
+        assert calls._prewarm_speech_server(("wss://speech.example/v1/realtime", {})) == "not_ready"
+        stuck = [thread for thread in threading.enumerate() if thread.name == "conduit-prewarm-lookup"]
+        assert stuck and all(thread.daemon for thread in stuck)
+    finally:
+        release.set()
