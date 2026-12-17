@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.286.4 (2026-12-17)
+
+### Fixes
+
+- A computer ringing for a call asks the relay how it settled once, and only
+  while the call can still be answered: a relay that refuses or limits the
+  read isn't asked again on every check for rings.
+
 ## 0.286.3 (2026-12-17)
 
 ### Fixes
