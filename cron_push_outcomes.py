@@ -235,8 +235,9 @@ class OutcomeStore:
             now = self.clock()
             record["devices"][device] = {"outcome": outcome, "reason": _clean(reason), "at": now}
             record["updated_at"] = now
-            if outcome == "pending":
-                record.update(outcome="", reason="")  # it went after all
+            # It reached a device after all (a call's fallback, even one refused
+            # before its queue): its devices decide, not what held it.
+            record.update(outcome="", reason="")
 
     def end_pending(self, key: str, event: str, outcome: str, reason: str) -> None:
         with self._locked() as state:
