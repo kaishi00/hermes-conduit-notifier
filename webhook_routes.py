@@ -149,8 +149,14 @@ def listed(profile: Optional[str], root: Optional[Path] = None) -> list[dict[str
     except Exception:  # noqa: BLE001 — an unreadable store lists none; a rule can still be typed
         logger.debug("conduit_push: webhook routes not read", exc_info=True)
         return []
-    return [describe(name, route) for name, route in sorted(found.items())
-            if profile_of(route) == profile and reaches_rules(route)][:MAX_LISTED]
+    eligible = [describe(name, route) for name, route in sorted(found.items())
+                if profile_of(route) == profile and reaches_rules(route)]
+    if len(eligible) > MAX_LISTED:
+        # Past the cap a route is left off the list, not off the rules: a
+        # rule can still name it, so the log says which ones went unlisted.
+        logger.info("conduit_push: %d webhook routes for %s, listing the first %d (from %s on, unlisted)",
+                    len(eligible), profile, MAX_LISTED, eligible[MAX_LISTED]["name"])
+    return eligible[:MAX_LISTED]
 
 
 def mcp_route_event(name: str, root: Optional[Path] = None) -> Optional[dict[str, str]]:
