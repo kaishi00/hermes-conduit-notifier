@@ -377,6 +377,9 @@ def _push_unlanded(job: dict, bot_chat: Optional[str], name: str, report: str, k
     job's run history hold the report."""
     chat = _run_chat(job) or bot_chat
     if not chat:
+        if _job_muted(job):
+            _run_outcome(job, outcome="muted", reason="job_muted")
+            return
         logger.info("conduit_push: job '%s': report not delivered and no chat to open, so no push",
                     job.get("id", "?"))
         _run_outcome(job, outcome="failed", reason="no_chat_to_open")
@@ -607,3 +610,12 @@ def uninstall() -> None:
         if installed is not None:
             module, own, replacement = installed
             on_duty.hand_back(ON_DUTY, module, METHOD, own, replacement)
+
+
+def _job_muted(job: dict) -> bool:
+    """The job's own notification toggle is off (cron_runs.muted)."""
+    try:
+        from .cron_runs import muted
+        return bool(muted(str(job.get("id") or "")))
+    except Exception:  # noqa: BLE001 — unreadable reads as not muted, as the push path does
+        return False

@@ -152,6 +152,16 @@ def test_a_device_with_an_unreadable_time_still_reads(tmp_path):
     assert _runs(tmp_path)[0]["execution_id"] == "7"
 
 
+def test_a_fallback_refused_before_its_queue_after_a_call_is_its_devices_outcome(tmp_path):
+    # The call gave up after its wait; its fallback then found the pairing paused.
+    push = _event()
+    outcomes.watch(tmp_path, push, job="daily", execution="7")
+    outcomes.held(push, "uncertain", "call")
+    outcomes.settled(push, "phone", "failed", "paused_after_refusal")
+    [row] = _runs(tmp_path)
+    assert (row["outcome"], row["reason"], row["devices"]) == ("failed", "paused_after_refusal", {"failed": 1})
+
+
 def test_the_store_keeps_the_newest_runs_and_drops_old_ones(tmp_path, monkeypatch):
     monkeypatch.setattr(outcomes, "MAX_RUNS", 2)
     clock = [1000.0]

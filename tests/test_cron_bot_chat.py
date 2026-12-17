@@ -721,3 +721,23 @@ def test_the_notes_push_is_the_runs_outcome_and_a_muted_job_says_so(hermes, monk
     assert hermes.delivery.deliver({**JOB, "execution_id": "7"}, "Rain at 9.", "") is None
     [row] = outcomes.OutcomeStore(hermes.home).runs(JOB["id"])
     assert (row["outcome"], row["reason"]) == ("muted", "job_muted")
+
+
+def test_a_report_with_no_chat_to_open_failed_unless_the_job_is_muted(hermes, monkeypatch):
+    # Notifier issue 1490: with no Bot Chat and no run chat there is nothing to
+    # open; a muted job's run says it was muted, whether or not a chat exists.
+    cron_runs = importlib.import_module("conduit_push.cron_runs")
+    outcomes = importlib.import_module("conduit_push.cron_push_outcomes")
+    client = importlib.import_module("conduit_push.client")
+    monkeypatch.setattr(client, "enqueue", lambda event: True)
+    monkeypatch.setattr(cron_runs, "get_hermes_home", lambda: hermes.home)
+    _job_reader(monkeypatch)
+    hermes.chat = None
+    assert cron_bot_chat.install()
+    hermes.delivery.deliver({**JOB, "execution_id": "7"}, "Rain at 9.", "")
+    [row] = outcomes.OutcomeStore(hermes.home).runs(JOB["id"])
+    assert (row["outcome"], row["reason"]) == ("failed", "no_chat_to_open")
+    CronStore(hermes.home).set_notify(JOB["id"], False)
+    hermes.delivery.deliver({**JOB, "execution_id": "7"}, "Rain at 9.", "")
+    [row] = outcomes.OutcomeStore(hermes.home).runs(JOB["id"])
+    assert (row["outcome"], row["reason"]) == ("muted", "job_muted")
