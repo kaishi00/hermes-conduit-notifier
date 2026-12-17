@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.286.2 (2026-12-17)
+
+### Fixes
+
+- A computer ringing for a call stops when the call is answered or declined on
+  the phone or the Watch, even if the stop push never arrives (relay 0.34+).
+
 ## 0.286.1 (2026-12-17)
 
 ### Fixes
