@@ -1837,3 +1837,13 @@ def test_the_peers_list_goes_by_each_hermes_first_handle(tmp_path):
     peers = own_peers.listed(home)["peers"]
     assert [peer["peer_id"] for peer in peers] == ["install:zzz", "install:aaa"]
     assert peers[0]["handles"] == ["amy"]
+
+
+def test_peers_with_the_same_first_handle_go_by_peer_id(tmp_path):
+    own_peers = _own_peers_module()
+    home = tmp_path / "hermes"
+    later = {**LAIFU, "handle": "sam", "member_id": "sam-b", "target": {**LAIFU["target"], "peer_id": "install:bbb"}}
+    earlier = {**LAIFU, "handle": "Sam", "member_id": "sam-a", "target": {**LAIFU["target"], "peer_id": "install:aaa"}}
+    _room(home / "state.db", "room-a", [FURINA, later, earlier])
+    peers = own_peers.listed(home)["peers"]
+    assert [peer["peer_id"] for peer in peers] == ["install:aaa", "install:bbb"]
