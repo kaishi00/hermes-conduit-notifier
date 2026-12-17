@@ -313,3 +313,48 @@ def test_a_second_load_in_the_process_knows_an_earlier_one_ran():
         loads = sys.modules.get("conduit_push_dashboard_api_loads")
         if loads is not None:
             loads.finished.pop("conduit_plugin_api_beside.api", None)
+
+
+def _load_as(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "dashboard" / "plugin_api.py")
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        for key in [key for key in sys.modules if key.startswith(f"{name}.api")]:
+            del sys.modules[key]
+        loads = sys.modules.get("conduit_push_dashboard_api_loads")
+        if loads is not None:
+            loads.finished.pop(f"{name}.api", None)
+    return module
+
+
+def _package(build):
+    package = types.ModuleType("conduit_push_dashboard_pkg")
+    package.__path__ = [str(ROOT)]
+    if build is not None:
+        package._conduit_build = build
+    return package
+
+
+@pytest.mark.parametrize("build", [(str(ROOT), "0.0.1"), ("/elsewhere", None), None])
+def test_a_load_of_other_files_starts_the_plugins_own_package_afresh(monkeypatch, build):
+    # notifier#1642: mounted in place after an update, the package's Pulse from before kept answering.
+    old_pulse = types.ModuleType("conduit_push_dashboard_pkg.pulse_asks")
+    old = _package(build)
+    monkeypatch.setitem(sys.modules, "conduit_push_dashboard_pkg", old)
+    monkeypatch.setitem(sys.modules, "conduit_push_dashboard_pkg.pulse_asks", old_pulse)
+    module = _load_as("conduit_plugin_api_fresh_package")
+    assert sys.modules.get("conduit_push_dashboard_pkg") is not old
+    fresh = module.core._plugin_package_module("pulse_asks")
+    assert fresh is not old_pulse and fresh.__file__ == str(ROOT / "pulse_asks.py")
+    assert sys.modules["conduit_push_dashboard_pkg"]._conduit_build == module.core._PACKAGE_BUILD
+
+
+def test_a_load_of_the_same_files_keeps_the_package(monkeypatch):
+    build = _load_as("conduit_plugin_api_same_files").core._PACKAGE_BUILD
+    kept = types.ModuleType("conduit_push_dashboard_pkg.pulse_asks")
+    monkeypatch.setitem(sys.modules, "conduit_push_dashboard_pkg", _package(build))
+    monkeypatch.setitem(sys.modules, "conduit_push_dashboard_pkg.pulse_asks", kept)
+    module = _load_as("conduit_plugin_api_same_files")
+    assert module.core._plugin_package_module("pulse_asks") is kept

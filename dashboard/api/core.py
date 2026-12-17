@@ -539,12 +539,53 @@ def _calls_home() -> Any:
 DASHBOARD_PACKAGE = "conduit_push_dashboard_pkg"
 
 
+def _package_build() -> tuple:
+    """What the package's modules were loaded from: the plugin's folder and the
+    version its plugin.yaml names (None when unreadable)."""
+    root = _plugin_root()
+    version = None
+    try:
+        with open(os.path.join(root, "plugin.yaml"), encoding="utf-8") as handle:
+            for line in handle:
+                key, _, value = line.partition(":")
+                if key.strip() == "version":
+                    version = value.strip().strip("\"'") or None
+                    break
+    except (OSError, UnicodeDecodeError):
+        pass
+    return (root, version)
+
+
+# The package is the process's, while these modules are loaded again when Hermes
+# mounts the plugin anew. After an update mounted in place (Hermes' go-live, with
+# no restart), the package's modules from before would still answer the new
+# routes: Pulse kept its old date rules under the new version (notifier#1642).
+# So a load for another folder or version starts the package afresh, once, here:
+# a module an older load still holds then imports the new files too.
+_PACKAGE_BUILD = _package_build()
+
+
+def _fresh_package() -> None:
+    with _calls_store_lock:
+        package = sys.modules.get(DASHBOARD_PACKAGE)
+        # One with no mark was made by a plugin from before the mark: older files too.
+        if package is None or getattr(package, "_conduit_build", None) == _PACKAGE_BUILD:
+            return
+        for key in [key for key in sys.modules if key == DASHBOARD_PACKAGE or key.startswith(f"{DASHBOARD_PACKAGE}.")]:
+            del sys.modules[key]
+        logger.info("conduit_push: the plugin's files changed since they were loaded; loading them again")
+
+
+_fresh_package()
+
+
 def _plugin_package_module(name: str) -> Any:
     root = _plugin_root()
     with _calls_store_lock:
         if DASHBOARD_PACKAGE not in sys.modules:
             package = types.ModuleType(DASHBOARD_PACKAGE)
             package.__path__ = [root]
+            package._conduit_build = _PACKAGE_BUILD
             sys.modules[DASHBOARD_PACKAGE] = package
     try:
         return importlib.import_module(f"{DASHBOARD_PACKAGE}.{name}")
