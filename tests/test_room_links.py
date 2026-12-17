@@ -2705,3 +2705,30 @@ def test_control_messages_enforce_seen_and_monotonic_at(home, monkeypatch):
                  body={}, at=int(clock.now) - links_module.FRESHNESS_S - 1)
     _run(mona, passes=1)
     assert mona.get(link_id) is not None and mona.get(link_id)["status"] == "linked"
+
+
+def test_routes_mark_a_hermes_peer_as_your_own_on_this_hermes(routes):
+    # notifier#1644: Hermes' own peering, marked on this Hermes alone (Eric 2026-12-17).
+    import sqlite3
+
+    eric = routes("eric")
+    eric.root.mkdir(parents=True)
+    conn = sqlite3.connect(eric.root / "state.db")
+    conn.execute("CREATE TABLE hosted_rooms (room_id TEXT PRIMARY KEY, name TEXT, members_json TEXT NOT NULL)")
+    members = [{"member_id": "furina", "handle": "furina"},
+               {"member_id": "laifu", "handle": "laifu", "target": {"kind": "peer", "peer_id": "install:mona"}}]
+    conn.execute("INSERT INTO hosted_rooms VALUES ('room-a', 'Trip', ?)", (json.dumps(members),))
+    conn.commit()
+    conn.close()
+
+    listed = eric.call("GET", "/rooms/own-peers")
+    assert listed.status_code == 200 and listed.headers["cache-control"] == "no-store"
+    assert listed.json() == {"ok": True, "peers": [{"peer_id": "install:mona", "handles": ["laifu"],
+                                                    "rooms": [{"room_id": "room-a", "name": "Trip"}], "own": False}]}
+    marked = eric.call("PUT", "/rooms/own-peers", json={"peer_id": "install:mona", "own": True})
+    assert marked.json() == {"ok": True, "peer": {"peer_id": "install:mona", "own": True}}
+    assert eric.call("GET", "/rooms/own-peers").json()["peers"][0]["own"] is True
+    refused = eric.call("PUT", "/rooms/own-peers", json={"peer_id": "install:mona", "own": "yes"})
+    assert refused.status_code == 400 and refused.json()["code"] == "bad_own"
+    eric.call("PUT", "/rooms/own-peers", json={"peer_id": "install:mona", "own": False})
+    assert eric.call("GET", "/rooms/own-peers").json()["peers"][0]["own"] is False

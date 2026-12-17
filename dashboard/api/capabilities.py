@@ -383,6 +383,10 @@ ROUTE_CAPABILITIES = (
     # other installations all came over Links both sides marked runs without
     # the owner's room rules (multi-instance plan, Rooms 1).
     "room-own-links",
+    # GET/PUT /rooms/own-peers: a Hermes peer in a room this Hermes hosts
+    # marked as your own on this Hermes; a room of only those (and own Links)
+    # runs without the room rules here (notifier#1644).
+    "room-own-peers",
     # GET /rooms/own-bots and /rooms/drafts' bring: your other Hermes' bots
     # over an own Link, listed in New Group Chat and joining by themselves.
     "room-own-bots",

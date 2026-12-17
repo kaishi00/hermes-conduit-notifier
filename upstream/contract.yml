@@ -1328,6 +1328,8 @@ routes:
   - GET /rooms/looks
   - PUT /rooms/looks
   - GET /rooms/own-bots
+  - GET /rooms/own-peers
+  - PUT /rooms/own-peers
   - GET /rooms/people
   - DELETE /rooms/sessions
   - GET /rooms/setup
