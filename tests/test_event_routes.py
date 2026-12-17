@@ -600,3 +600,17 @@ def test_a_log_read_stops_at_the_first_notice_the_bot_chat_cant_take(tmp_path, b
     bot_chat.state["error"] = "the Bot Chat is busy or its history can't be written now"
     routes.refresh(tmp_path, store)
     assert len(bot_chat.notes) == 1 and len(store.unshown()) == 3
+
+
+def test_a_full_notice_with_long_fences_is_kept_whole(tmp_path):
+    # 4000 tildes make both fences longer than the words: the stored notice
+    # (over 12,000 characters) still ends with its closing fence.
+    store = store_module.EventRoutesStore(tmp_path)
+    rule = store.add({"source": "email", "delivery": "wake", "content": "full"})
+    event = _event(text="[Subject: Tildes]\n\n" + "~" * 4000)
+    fallback = routes._fallback(rule, event)
+    assert len(fallback["text"]) > 12000
+    store.record({**routes._entry(rule, event, "queued"), "receipt": "k", "fallback": fallback})
+    store.settle("k", "failed", "Not woken (failed)")
+    ((key, kept),) = store.unshown()
+    assert kept["text"] == fallback["text"] and kept["text"].rstrip().endswith("~" * 4001)
