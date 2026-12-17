@@ -2055,6 +2055,24 @@ and every bot's own setting too:
   `work_tell` sends another bot's Bot Chat a note that needs no answer (a
   status, a result), as a work update, without opening an ask. A note whose
   wake Hermes refuses is told back to the bot that sent it.
+- A Bot Chat asks and tells a bot on your other Hermes the same way, over a
+  Link both Hermes marked as your own (Settings > Multiplayer > Links): it
+  names the bot with that Hermes' name, as "Nahida on Linux" (a bare name
+  finds it when no bot here and only one there has it). Marking the Link as
+  your own is the go-ahead: any bot may ask any bot there, under the same
+  chain and hourly limits (notifier issue 1617). The ask goes over the Link
+  (`work.ask`), and the other Hermes writes it into that bot's registry and
+  wakes its Bot Chat, which does the work its own way, with its own work
+  setting, approvals and tool limits; nothing else crosses. A receipt marks
+  the ask as delivered (the Work panel shows "Not delivered yet" until it
+  comes), and the answer comes back as one from a bot here does. An ask to a
+  bot there whose workstreams are off, or with no Bot Chat, fails and the
+  asking Bot Chat hears why (`message_agent` doesn't reach another Hermes);
+  so does one that Hermes didn't read within the mailbox's week. Closing an
+  ask on either side tells the other. A Hermes whose plugin doesn't take
+  these asks is never sent one: the bot is told to update the plugin there.
+  Asks between different people's Hermes stay `conduit_ask_linked`, which no
+  agent answers.
 - Every new workstream's brief carries the coordinator's notes (`work_note`,
   kept in `<profile>/conduit/work-notes.md`, labelled as data, never as your
   go-ahead) and the message of yours the Bot Chat is answering, quoted as
