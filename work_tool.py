@@ -6454,6 +6454,35 @@ def peer_turn(turn_id: Any) -> bool:
         return _wait_turns.get(turn_id) == "peer"
 
 
+# Report lines from work done for another bot's open ask (_for_open_ask), by
+# (home, Bot Chat, line): judged when the line is queued, taken when its update goes.
+_peer_reports: "OrderedDict[tuple[str, str, str], int]" = OrderedDict()
+
+
+def _note_peer_report(home: Path, coordinator: str, line: str) -> None:
+    try:
+        peer = _for_open_ask(work_store.Store(home), line)
+    except Exception:  # noqa: BLE001 — pushes as before
+        peer = False
+    if not peer:
+        return
+    key = (str(home), coordinator, line)
+    with _wait_lock:
+        _peer_reports[key] = _peer_reports.pop(key, 0) + 1
+        _bounded(_peer_reports)
+
+
+def _take_peer_report(home: Path, coordinator: str, line: str) -> bool:
+    """Whether ``line`` was queued as a report from work for another bot's
+    open ask (_note_peer_report); taking it uses up one."""
+    key = (str(home), coordinator, line)
+    with _wait_lock:
+        left = _peer_reports.pop(key, 0)
+        if left > 1:
+            _peer_reports[key] = left - 1
+        return left > 0
+
+
 def _for_open_ask(store: work_store.Store, line: str) -> bool:
     """Whether a work update's line reports on a workstream started or sent
     on for another bot's ask that is still open (work_start or work_send
@@ -7995,6 +8024,10 @@ def _report(home: Path, work: work_store.Work, line: str, kind: str = "work", ch
         store, item = None, ""
     target = chat or work.coordinator or _bot_chat_of(home)
     if target:
+        if kind == "work":
+            # Decided now, by the turn that reported: by the update's send a later turn (one an ask's send
+            # queued) may have started, which says nothing of this report (issue 1682, GLM on #1686).
+            _note_peer_report(home, target, line + bot_chat_extra)
         _queue_wake(home, target, line + bot_chat_extra, kind=kind)
         # Settled only once the Bot Chat's line is kept: a restart in between posts it again.
         _settle_room_line(store, item, "refused")
@@ -8204,7 +8237,8 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
     if quiet is None and not answers and not checks:
         # Every line another bot's: that bot tells the user (issue 1682).
         quiet = _note_wait_wake(coordinator, tokens, text,
-                                peer=[token is None and (line in asks or line in tells or _for_open_ask(store, line))
+                                peer=[token is None and (line in asks or line in tells
+                                                         or _take_peer_report(home, coordinator, line))
                                       for line, token in zip(lines, tokens)])
     if checks:
         # The plugin's own word leads, ahead of what the workstreams report.
@@ -8432,6 +8466,7 @@ def stop() -> None:
         _wait_pushed.clear()
         _wait_wakes.clear()
         _wait_turns.clear()
+        _peer_reports.clear()
     with _not_work_lock:
         # A reload starts from the registry again (#964's review).
         _not_work.clear()

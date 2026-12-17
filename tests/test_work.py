@@ -175,6 +175,7 @@ def hermes(home, monkeypatch):
     work._wait_pushed.clear()
     work._wait_wakes.clear()
     work._wait_turns.clear()
+    work._peer_reports.clear()
     work._wake_held.clear()
     work._finished.clear()
     work._unjournaled.clear()
@@ -2331,6 +2332,16 @@ def test_work_sent_on_for_an_ask_reports_to_that_bot(on, hermes, monkeypatch):
     assert not work._for_open_ask(on, line)
     work.turn_started("20261031_work_1")
     assert work._for_open_ask(on, line)
+    # GLM on #1686: judged when queued, so a report of the turn under way at the send stays the user's
+    # even when the ask's turn has started by the time the update goes.
+    on.update("W1", turn_at=0.0)
+    work.turn_ended("20261031_work_1", "Login timed.")
+    work.turn_finished("20261031_work_1", failed=False, interrupted=False)
+    work.turn_started("20261031_work_1")
+    work.flush_wakes()
+    (_, params, _), = hermes.named("prompt.submit")[-1:]
+    assert "Login timed." in params["text"]
+    assert _bot_chat_answer_push(monkeypatch, params["text"], turn_id="t-under-way") is not None
     # A later send that names no ask is the user's own again.
     assert call("work_send", {"ref": "W1", "text": "Also check signup."})["ok"]
     assert "ask" not in on.get("W1").requested_by and not work._for_open_ask(on, line)
