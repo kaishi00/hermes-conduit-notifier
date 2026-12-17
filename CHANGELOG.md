@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.289.0 (2026-12-17)
+
+### New and improved
+
+- An email, a Slack message or a message on any other platform Hermes serves can also show up in a bot's
+  Bot Chat, as a notice or a turn, by rules you set in Conduit's Edit Bot > Events or ask the bot for.
+
 ## 0.288.2 (2026-12-17)
 
 ### Fixes
