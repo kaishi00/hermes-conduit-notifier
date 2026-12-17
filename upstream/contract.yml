@@ -1177,6 +1177,7 @@ routes:
   - GET /context/baseline
   - GET /cron/notifications
   - PUT /cron/notifications
+  - GET /cron/push-outcomes
   - GET /desktop-plugins
   - GET /desktop-plugins/source
   - GET /directory/holds

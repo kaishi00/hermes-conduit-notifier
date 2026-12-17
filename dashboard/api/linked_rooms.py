@@ -226,7 +226,8 @@ def _start_room_handlers(root: Path) -> None:
     envelope it reads finds its handler: the bridge that carries room turns
     (room_bridge.py), rooms over Links (room_invites.py), whose loop also
     starts the rooms whose service runs in this process, and the asks between
-    linked agents (link_asks.py)."""
+    linked agents (link_asks.py), and the asks and notes between bots on your
+    own Hermes (work_links.py)."""
     try:
         core._plugin_package_module("room_bridge").start(root)
     except Exception:  # noqa: BLE001 - the Links go on without it
@@ -242,6 +243,11 @@ def _start_room_handlers(root: Path) -> None:
     except Exception:  # noqa: BLE001 - the Links go on without them
         logger.warning("Conduit plugin: couldn't start the asks between linked agents; a links route tries again",
                        exc_info=True)
+    try:
+        core._plugin_package_module("work_links").start(root)
+    except Exception:  # noqa: BLE001 - the Links go on without them
+        logger.warning("Conduit plugin: couldn't start the asks between bots on your own Hermes; a links route "
+                       "tries again", exc_info=True)
 
 
 def _start_room_links() -> None:

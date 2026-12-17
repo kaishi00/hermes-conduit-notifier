@@ -36,7 +36,7 @@ except ImportError:  # everything but Windows
 
 from hermes_constants import get_hermes_home
 
-from . import e2e, link_status
+from . import cron_push_outcomes, e2e, link_status
 from .events import PLUGIN_VERSION, redact_event
 from . import push_proxy
 from .keep_alive import KeepAliveHTTPSHandler
@@ -547,6 +547,8 @@ def enqueue(event: dict[str, Any]) -> bool:
     instead of polling an answer that can never arrive.
     """
     if _stopped.is_set():
+        if _quietly_watched(event):
+            _outcome(cron_push_outcomes.held, event, "failed", "plugin_stopped")
         return False
     # Every device the profile is paired with gets it (hermes-conduit#2758),
     # each through its own pairing; MAIN_ONLY events only the main one. A
@@ -556,13 +558,19 @@ def enqueue(event: dict[str, Any]) -> bool:
         targets = [(_device.get(), state)] if state else []
     else:
         targets = paired_devices()
+    # A scheduled run's push: each device's end is the run's outcome (cron_push_outcomes).
+    watched = _quietly_watched(event)
     if not targets:
+        if watched:
+            _outcome(cron_push_outcomes.unsent, event, "unpaired")
         return False
     rank = 0 if event.get("type") in _URGENT else 1
     accepted = False
     for device, state in targets:
         if _paused_until(state) > time.monotonic():
             logger.info("Conduit notification dropped for %s: %s", _log_tag(event), _pause_reason(state))
+            if watched:
+                _outcome(cron_push_outcomes.settled, event, _pairing_of(state)[0], "failed", "paused_after_refusal")
             continue
         # Hermes can serve several profiles in one process, each through a
         # context variable for its home that a new thread doesn't inherit.
@@ -570,20 +578,41 @@ def enqueue(event: dict[str, Any]) -> bool:
         # pairing, credential and encryption key, not the launch profile's.
         context = contextvars.copy_context()
         context.run(_device.set, device)
+        if watched:  # before the queue, which may send it at once
+            _outcome(cron_push_outcomes.queued, event, _pairing_of(state)[0])
         # With stop(), so an event is never accepted by a plugin that stopped
         # meanwhile and left queued with no worker.
         with _worker_lock:
             if _stopped.is_set():
+                if watched:
+                    _outcome(cron_push_outcomes.settled, event, _pairing_of(state)[0], "failed", "plugin_stopped")
                 return False
             try:
                 _events.put_nowait((rank, next(_order), context, event, _pairing_of(state), _generation,
                                     time.monotonic()))
             except queue.Full:
                 logger.warning("Conduit notification queue is full; dropping %s", _log_tag(event))
+                if watched:
+                    _outcome(cron_push_outcomes.settled, event, _pairing_of(state)[0], "failed", "queue_full")
                 continue
             _start_worker_locked()
         accepted = True
     return accepted
+
+
+def _quietly_watched(event: dict[str, Any]) -> bool:
+    try:
+        return cron_push_outcomes.watched(event)
+    except Exception:  # noqa: BLE001 — the outcome record never costs the push
+        return False
+
+
+def _outcome(record: Callable[..., None], event: dict[str, Any], *args: Any) -> None:
+    """Records what a scheduled run's push came to; never fails a delivery."""
+    try:
+        record(event, *args)
+    except Exception:  # noqa: BLE001
+        logger.debug("Conduit could not record a scheduled push's outcome", exc_info=True)
 
 
 def _pairing_of(state: dict[str, Any]) -> tuple[str, str, str]:
@@ -1279,17 +1308,24 @@ def stop(timeout: float = 1.0) -> None:
         _keep_alive.close_idle()
         running, _worker, _worker_started = _worker, None, False
         dropped = 0
+        unsent = []
         while True:
             try:
-                _events.get_nowait()
+                item = _events.get_nowait()
             except queue.Empty:
                 break
             _events.task_done()
             dropped += 1
+            if item is not None and len(item) >= 6:
+                unsent.append(item)
         if running is not None:
             _events.put_nowait(_WAKE)  # wakes the worker; the queue was just emptied
     if dropped:
         logger.info("Conduit dropped %d queued notification(s): the plugin was unloaded", dropped)
+    # A scheduled run's copy dropped here never went out.
+    for item in unsent:
+        if _quietly_watched(item[3]):
+            _outcome(cron_push_outcomes.settled, item[3], item[4][0], "failed", "plugin_stopped")
     if running is not None:
         running.join(timeout)
         # The send that was in progress may have handed its connection back.
@@ -1456,8 +1492,13 @@ def _drain_at_exit() -> None:
             left = deadline - time.monotonic()
             if left <= 0:
                 logger.info("Conduit left %d notification(s) unsent at exit", _events.unfinished_tasks)
-                return
+                break
             _events.all_tasks_done.wait(left)
+    # A scheduled run's push still unsent may or may not go out now.
+    try:
+        cron_push_outcomes.unfinished_at_exit()
+    except Exception:  # noqa: BLE001
+        logger.debug("Conduit could not record unfinished scheduled pushes", exc_info=True)
 
 
 atexit.register(_drain_at_exit)
@@ -1491,25 +1532,41 @@ def _deliver(event: dict[str, Any], *, sleep: Callable[[float], None] = _pause,
     generation = _generation if generation is None else generation
     tag = _log_tag(event)
     tries = 0
+    # A scheduled run's push says how each device's copy ended (cron_push_outcomes).
+    # An attempt that timed out may have reached the relay, so a later failure
+    # doesn't make it a sure one.
+    watched = _quietly_watched(event)
+    ambiguous = False
+
+    def end(outcome: str, reason: str) -> None:
+        if watched:
+            if outcome == "failed" and ambiguous:
+                outcome, reason = "uncertain", "timed_out"
+            _outcome(cron_push_outcomes.settled, event, (pairing or ("",))[0], outcome, reason)
+
     for delay in (*RETRY_DELAYS, None):
         # The generation too: start() may have cleared the flag meanwhile.
         if _stopped.is_set() or generation != _generation:
             logger.info("Conduit notification dropped for %s: the plugin was unloaded", tag)
+            end("failed", "plugin_stopped")
             return False
         state = load_state()
         if not state:
             logger.warning("Conduit notification dropped for %s: this profile is no longer paired", tag)
+            end("failed", "unpaired")
             return False
         if pairing is None:
             pairing = _pairing_of(state)  # a direct call: the pairing of its first attempt
         elif _pairing_of(state) != pairing:
             logger.info("Conduit notification dropped for %s: this profile was paired again since it was queued",
                         tag)
+            end("failed", "paired_again")
             return False
         paused_until, now = _paused_until(state), clock()
         if now < paused_until:
             logger.info("Conduit notification dropped for %s: %s for %d more seconds",
                         tag, _pause_reason(state), paused_until - now)
+            end("failed", "paused_after_refusal")
             return False
         try:
             timeout = max(MIN_SEND_TIMEOUT, min(SEND_TIMEOUT, started + RETRY_BUDGET - now))
@@ -1520,9 +1577,11 @@ def _deliver(event: dict[str, Any], *, sleep: Callable[[float], None] = _pause,
             if gate and not relay_takes(state, gate, timeout=timeout, clock=clock):
                 logger.info("Conduit notification for %s not sent: the relay doesn't take it yet",
                             tag)
+                end("failed", "relay_not_ready")
                 return False
             answer = _send(event, state, timeout=timeout)
         except Exception as error:
+            ambiguous = ambiguous or _maybe_arrived(error)
             if delay is not None and _worth_retrying(error) and clock() - started + delay <= RETRY_BUDGET:
                 logger.info("Conduit notification delivery for %s will be retried (try %d): %s", tag, tries, error)
                 sleep(delay)
@@ -1530,12 +1589,19 @@ def _deliver(event: dict[str, Any], *, sleep: Callable[[float], None] = _pause,
             logger.warning("Conduit notification delivery failed for %s after %d tries (%s): %s",
                            tag, tries, _timing(queued, started, clock()), error)
             _note_push(False, error)
+            end("failed", push_outcome_reason(error))
             if isinstance(error, RelayRejected) and error.status in (401, 403):
                 _refused(state, error, clock(), generation)
             return False
         record_relay_accepted(state)
         _note_push(True)
         _log_accepted(tag, answer, tries, _timing(queued, started, clock()))
+        declined = (isinstance(answer, dict) and answer.get("delivered") is False and not answer.get("duplicate"))
+        # A duplicate after a timeout is the timed-out try's: the relay took
+        # it then, but this answer doesn't say whether it pushed or declined.
+        repeat = isinstance(answer, dict) and bool(answer.get("duplicate")) and ambiguous
+        end("muted" if declined else "uncertain" if repeat else "delivered",
+            (_relay_word(answer.get("reason")) or "device_preferences") if declined else "timed_out" if repeat else "")
         return True
     return False  # not reached: the last attempt has no delay
 
@@ -1605,6 +1671,34 @@ def push_failure_reason(error: Exception | None) -> str:
     if isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError, socket.timeout)):
         return "Couldn't reach the relay."
     return "The delivery failed."
+
+
+def push_outcome_reason(error: Exception | None) -> str:
+    """A scheduled push's failure as a word (cron_push_outcomes): never the
+    error's own text."""
+    if isinstance(error, RelayRejected):
+        if error.status == 401 and error.from_relay:
+            return "relay_forgot_host"
+        if error.edge_blocked:
+            return "blocked_before_relay"
+        if error.status == 400 and error.detail == CLOCK_AHEAD:
+            return "clock_ahead"
+        word = _relay_word(error.reason) or _relay_word(error.detail)
+        return f"relay_refused:{error.status}" + (f":{word}" if word and word != "request_rejected" else "")
+    if isinstance(error, urllib.error.URLError) and isinstance(error.reason, ssl.SSLCertVerificationError):
+        return "certificate"
+    if isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError, socket.timeout)):
+        return "unreachable"
+    return "error"
+
+
+def _maybe_arrived(error: Exception) -> bool:
+    """Whether the relay may have taken the request before this failure: it
+    timed out or the connection dropped after it went out. A refusal, or no
+    connection at all, is a sure no."""
+    if isinstance(error, urllib.error.URLError) and not isinstance(error, urllib.error.HTTPError):
+        error = error.reason if isinstance(error.reason, Exception) else error
+    return isinstance(error, (TimeoutError, socket.timeout, ConnectionResetError, ConnectionAbortedError))
 
 
 def _worth_retrying(error: Exception) -> bool:

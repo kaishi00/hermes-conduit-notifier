@@ -176,9 +176,25 @@ def stood_down(job: str, execution: Any) -> bool:
     return (f"cron:{job}:{execution}" if execution else job) in _stood_down
 
 
+# Why a run's push stayed quiet (quiet_reason), as its outcome says it
+# (cron_push_outcomes): off on purpose, nothing to report, or handed to the
+# Bot Chat, whose push or turn is the run's notification.
+JOB_MUTED = "job_muted"
+NOTHING_TO_REPORT = "nothing_to_report"
+BOT_CHAT = "bot_chat"
+BOT_CHAT_TURN = "bot_chat_turn"
+
+
 def quiet(session_id: Any, task_id: Any, response: Any = None, *,
           delivered: bool = False, failure: bool = False) -> bool:
-    """Whether this turn is a cron run whose push should not go out.
+    """Whether this turn is a cron run whose push should not go out
+    (quiet_reason says why)."""
+    return quiet_reason(session_id, task_id, response, delivered=delivered, failure=failure) is not None
+
+
+def quiet_reason(session_id: Any, task_id: Any, response: Any = None, *,
+                 delivered: bool = False, failure: bool = False) -> str | None:
+    """Why this turn is a cron run whose push should not go out, else None.
 
     A run stays quiet when the user turned its job's notifications off
     (cron_store), or its output is Hermes' silence marker by the cron rule
@@ -202,16 +218,18 @@ def quiet(session_id: Any, task_id: Any, response: Any = None, *,
     """
     job = job_id(session_id, task_id)
     if job is None:
-        return False
-    if muted(job) or (response is not None and is_silent(response)):
-        return True
+        return None
+    if muted(job):
+        return JOB_MUTED
+    if response is not None and is_silent(response):
+        return NOTHING_TO_REPORT
     if not delivered or job_id(None, task_id) is None:
-        return False
+        return None
     for key in (str(task_id), job):  # this leg decides anew
         _stood_down.pop(key, None)
     targets = _bot_chat_targets(_job_deliver(job, failure))
     if not targets:
-        return False
+        return None
     try:
         acting = CronStore(get_hermes_home()).lets_act(job)
     except Exception:  # noqa: BLE001 — unreadable: the report just shows, the default
@@ -219,12 +237,12 @@ def quiet(session_id: Any, task_id: Any, response: Any = None, *,
     if acting:
         # The Bot Chat's own turn is the delivery; its reply push opens it.
         _note_stood_down(job, task_id)
-        return True
+        return BOT_CHAT_TURN
     # Just show it: the note's push opens the Bot Chat, from the load that
     # holds its pairing — any listed target this home serves.
     from .cron_bot_chat import _own_target
 
     if any(_own_target(target) for target in targets):
         _note_stood_down(job, task_id)
-        return True
-    return False
+        return BOT_CHAT
+    return None

@@ -700,3 +700,24 @@ def test_a_note_is_supported_by_what_its_path_uses(hermes, monkeypatch):
     assert cron_bot_chat.bot_chat_note_supported() and not cron_bot_chat.supported()
     monkeypatch.delitem(sys.modules, "tools.bot_live_delivery")
     assert not cron_bot_chat.bot_chat_note_supported()
+
+
+def test_the_notes_push_is_the_runs_outcome_and_a_muted_job_says_so(hermes, monkeypatch):
+    # Notifier issue 1490: the run's push outcome follows it to the Bot Chat.
+    cron_runs = importlib.import_module("conduit_push.cron_runs")
+    outcomes = importlib.import_module("conduit_push.cron_push_outcomes")
+    sent = []
+    client = importlib.import_module("conduit_push.client")
+    monkeypatch.setattr(client, "enqueue", lambda event: sent.append(event) or True)
+    monkeypatch.setattr(cron_runs, "get_hermes_home", lambda: hermes.home)
+    _job_reader(monkeypatch)
+    assert cron_bot_chat.install()
+    assert hermes.delivery.deliver({**JOB, "execution_id": "7"}, "Rain at 9.", "") is None
+    (event,) = sent
+    assert outcomes.watched(event)
+    [row] = outcomes.OutcomeStore(hermes.home).runs(JOB["id"])
+    assert (row["execution_id"], row["outcome"]) == ("7", "pending")
+    CronStore(hermes.home).set_notify(JOB["id"], False)
+    assert hermes.delivery.deliver({**JOB, "execution_id": "7"}, "Rain at 9.", "") is None
+    [row] = outcomes.OutcomeStore(hermes.home).runs(JOB["id"])
+    assert (row["outcome"], row["reason"]) == ("muted", "job_muted")

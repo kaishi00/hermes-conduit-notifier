@@ -283,6 +283,9 @@ ROUTE_CAPABILITIES = (
     # "act" on /cron/notifications: a job delivered to a Bot Chat just shows
     # its report there unless it lets the bot act on it (cron_bot_chat).
     "cron-bot-chat-reports",
+    # GET /cron/push-outcomes: what each scheduled run's push came to
+    # (cron_push_outcomes.py, notifier issue 1490).
+    "cron-push-outcomes",
     "reply-sources",
     "chat-on-screen",
     # PUT /notifications/computer-in-use: Conduit for desktop in use, so the
@@ -560,7 +563,9 @@ def _plugin_version() -> Optional[str]:
 # The version this process imported. Hermes imports this file once per
 # dashboard process, so after `hermes plugins update` the version on disk
 # moves ahead of the code that is serving until the dashboard restarts.
-LOADED_VERSION = _plugin_version()
+# A package an older load left (an update mounted in place, notifier#1642) still
+# answers with its own files: its version is the one serving.
+LOADED_VERSION = _plugin_version() if core.STALE_PACKAGE is None else core.STALE_PACKAGE[1]
 # Changes with every dashboard process, so Conduit can tell a restart landed.
 BOOT_ID = os.urandom(8).hex()
 

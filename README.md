@@ -225,6 +225,14 @@ A cron run notifies like any other turn, with two exceptions:
 
 The plugin tells a cron run by its task id (`cron:<job id>:…`) or its classic session id (`cron_<job id>_<date>_<time>`).
 
+Each run's own turn records what became of its notification, kept 30 days (the newest 500 runs) in the profile's `conduit-cron-push.json`, with no message text, credentials or device names. `GET /api/plugins/conduit_push/cron/push-outcomes?job_id=<id>` lists them newest first (capability `cron-push-outcomes`; leave out `job_id` for every job's), and Conduit shows them in the job's Run history. Each row names its run by `execution_id` (the run record's `cron_execution_id`, the `<execution>` in its task id) and `session_id`, and says:
+
+- `outcome`: `delivered` (the relay handed it to Apple for at least one paired device, which doesn't mean it was seen), `muted` (held back on purpose), `failed` (a technical failure on every device), `uncertain` (it may have arrived), or `pending` while a device's retries run. `final` is true once every device's retries have ended. Across devices, delivered wins, then pending, uncertain, muted, and failed last, so `failed` means no device got it or may have.
+- `reason`: one word, or null. Muted: `job_muted`, `nothing_to_report` (the silence marker), `chat_muted`, `on_screen`, `source_off`, `device_preferences`, `warnings_off`. Failed: `unreachable`, `relay_refused:<status>[:<word>]`, `relay_forgot_host`, `blocked_before_relay`, `clock_ahead`, `certificate`, `paused_after_refusal`, `unpaired`, `paired_again`, `no_chat_to_open`. Uncertain: `timed_out` (an attempt timed out after the request went out, even if a later one was refused), `host_stopped` (the process ended before its retries did), `call` (a call rang in its place), `bot_chat` / `bot_chat_turn` (a run delivered to a Bot Chat: the note's push replaces this once it goes; when the bot acts on the report, its own reply is the notification, which the plugin can't tie to the run).
+- `devices`: how many devices came to each outcome.
+
+The newest push of a run is its outcome: a run whose turn failed after its reply was written reports its failure notice's push.
+
 ### Cron jobs delivered to a Bot Chat
 
 Hermes delivers a job set to `deliver: bot-chat` (or `bot-chat:<profile>`) as a turn: the bot reads the report, acts on what needs action and summarizes it, a model call every run. With the plugin, such a job **just shows its report** in that bot's Bot Chat instead: it's written into the chat as a note, the way Hermes writes a cron result into a local chat, with no turn and no model call, and the bot sees it as context on its next turn. Pick **Let the bot act on it** for a job in Conduit's job editor to keep Hermes' turn for it. The choice is kept in the job's profile's `conduit-cron.json` beside the muted jobs: `GET /api/plugins/conduit_push/cron/notifications` lists the jobs that let the bot act under `act`, and `PUT` with `{"job_id": "...", "act": true}` changes one. Capability `cron-bot-chat-reports`; the route's `shows_reports` says whether this Hermes can write the note (Hermes v0.22.5 can't, its canary from late October can), and without it every job keeps Hermes' turn and Conduit offers no choice. A report shows only in a Bot Chat that exists. A run delivered to this profile's Bot Chat notifies once (plugin 0.195.5+): the note's push, titled `Cron job "<name>"`, opens the Bot Chat and takes the place of the run chat's reply or failure push (for a job the bot acts on, the Bot Chat's own reply is the notification). Only the run's own turn stands down: a question you ask in the run's chat afterwards notifies like any reply. A report that couldn't be written into the Bot Chat (none yet, or its owner kept refusing for a minute) still notifies, with a push that opens the run's own chat, or the Bot Chat when the run ended in another process than the one delivering it; with neither chat to open, nothing is sent. A picture or file the report delivers on a line of its own (`MEDIA:/path`) is written as `@image:/path` or `@file:/path`, which Hermes Desktop and Conduit show in a note as the picture or the file, and the Artifacts list shows as the run's deliveries; a tag inside a sentence or in a code block stays as written.
@@ -2059,6 +2067,24 @@ and every bot's own setting too:
   `work_tell` sends another bot's Bot Chat a note that needs no answer (a
   status, a result), as a work update, without opening an ask. A note whose
   wake Hermes refuses is told back to the bot that sent it.
+- A Bot Chat asks and tells a bot on your other Hermes the same way, over a
+  Link both Hermes marked as your own (Settings > Multiplayer > Links): it
+  names the bot with that Hermes' name, as "Nahida on Linux" (a bare name
+  finds it when no bot here and only one there has it). Marking the Link as
+  your own is the go-ahead: any bot may ask any bot there, under the same
+  chain and hourly limits (notifier issue 1617). The ask goes over the Link
+  (`work.ask`), and the other Hermes writes it into that bot's registry and
+  wakes its Bot Chat, which does the work its own way, with its own work
+  setting, approvals and tool limits; nothing else crosses. A receipt marks
+  the ask as delivered (the Work panel shows "Not delivered yet" until it
+  comes), and the answer comes back as one from a bot here does. An ask to a
+  bot there whose workstreams are off, or with no Bot Chat, fails and the
+  asking Bot Chat hears why (`message_agent` doesn't reach another Hermes);
+  so does one that Hermes didn't read within the mailbox's week. Closing an
+  ask on either side tells the other. A Hermes whose plugin doesn't take
+  these asks is never sent one: the bot is told to update the plugin there.
+  Asks between different people's Hermes stay `conduit_ask_linked`, which no
+  agent answers.
 - Every new workstream's brief carries the coordinator's notes (`work_note`,
   kept in `<profile>/conduit/work-notes.md`, labelled as data, never as your
   go-ahead) and the message of yours the Bot Chat is answering, quoted as

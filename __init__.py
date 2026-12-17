@@ -16,7 +16,7 @@ from typing import Any, Iterator
 
 from hermes_constants import get_hermes_home
 
-from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, call_tool, carried_display, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, conduit_here, cron_bot_chat, cron_recovery_scope, cron_runs, goal_continuations,
+from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, call_tool, carried_display, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, conduit_here, cron_bot_chat, cron_push_outcomes, cron_recovery_scope, cron_runs, goal_continuations,
                desktop_selected, event_routes, event_routes_tool, feed_tool, forks, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notify_tool, page_tool, pc_control_tool, pet_say_tool, phone_tool, present_tool, profile_copies, pulse, pulse_tag,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
@@ -868,6 +868,11 @@ def _post_llm_call(**kwargs: Any) -> None:
     send = (ready is not None and not _desktop_watched(session_id, started) and not _conduit_watched(session_id, started)
             and not (not pulse_turn and not _cron_run(session_id, kwargs.get("task_id")) and _computer_in_use())
             and _source_notifies(kwargs.get("platform"), session_id) and not _chat_muted(session_id))
+    # A scheduled run's own turn: what its push comes to is the run's outcome (issue 1490).
+    if cron_runs.job_id(None, kwargs.get("task_id")) is not None:
+        _note_run_push(session_id, kwargs.get("task_id"), ready if send else None,
+                       _run_quiet_reason(session_id, kwargs.get("task_id"), response) if quiet
+                       else "" if send else _run_unsent_reason(session_id, started, kwargs.get("platform")))
     # Hermes also runs this hook for a turn that failed with text (its error
     # explanation): on_session_end, right after, says which it was, so the
     # reply waits for it and a failed turn sends only its failure notice.
@@ -899,6 +904,64 @@ def _post_llm_call(**kwargs: Any) -> None:
         _cancel(old_timer)
         with _in_home(old_home):
             _finish_ready(old_session, old_ready, old_send, old_task_id)
+
+
+def _note_run_push(session_id: str, task_id: Any, event: dict[str, Any] | None, reason: str) -> None:
+    """A scheduled run's own turn (its ``cron:<job>:<execution>`` task id; a
+    later turn in the run's chat is a chat's): the push it sends is the run's
+    outcome from here on (cron_push_outcomes), else ``reason`` says why none
+    goes. Handed to the Bot Chat, the outcome waits for the note's push
+    there; when the bot's own turn notifies, the plugin can't tie that reply
+    to the run, so it may or may not have arrived."""
+    job = cron_runs.job_id(None, task_id)
+    if job is None:
+        return
+    try:
+        home, execution = get_hermes_home(), cron_runs.execution_id(task_id)
+        if event is not None:
+            cron_push_outcomes.watch(home, event, job=job, execution=execution, session_id=session_id)
+        else:
+            handed_on = reason in (cron_runs.BOT_CHAT, cron_runs.BOT_CHAT_TURN)
+            cron_push_outcomes.note(home, "uncertain" if handed_on else "muted", reason or "held_back",
+                                    job=job, execution=execution, session_id=session_id)
+    except Exception:  # noqa: BLE001 — the record never costs the turn
+        logger.debug("conduit_push: couldn't record a scheduled push's outcome", exc_info=True)
+
+
+def _run_push_held(event: dict[str, Any], reason: str, outcome: str = "uncertain") -> None:
+    """A scheduled run's push held before it was queued: a call rang in its
+    place (uncertain), or its chat was muted or on screen (muted)."""
+    try:
+        cron_push_outcomes.held(event, outcome, reason)
+    except Exception:  # noqa: BLE001
+        logger.debug("conduit_push: couldn't record a scheduled push's outcome", exc_info=True)
+
+
+def _run_quiet_reason(session_id: str, task_id: Any, response: Any = None, failure: bool = False) -> str:
+    """Why a scheduled run's quiet turn sends nothing, as its outcome says it."""
+    if cron_runs.job_id(None, task_id) is None:
+        return ""
+    try:
+        reason = cron_runs.quiet_reason(session_id, task_id, response, delivered=True, failure=failure)
+    except Exception:  # noqa: BLE001
+        reason = None
+    if reason:
+        return reason
+    if response is not None and (is_silent_response(response)
+                                 or compaction_skip.notice(response) == compaction_skip.SKIPPED_DETAIL):
+        return cron_runs.NOTHING_TO_REPORT
+    return "chat_muted" if failure and _chat_muted(session_id) else "held_back"
+
+
+def _run_unsent_reason(session_id: str, started: float | None, platform: Any) -> str:
+    """Why a scheduled run's reply, not quiet, still sends no push."""
+    if _desktop_watched(session_id, started) or _conduit_watched(session_id, started):
+        return "on_screen"
+    if _chat_muted(session_id):
+        return "chat_muted"
+    if not _source_notifies(platform, session_id):
+        return "source_off"
+    return "held_back"
 
 
 def _progress_quiet(session_id: str, turn_id: Any) -> bool:
@@ -1087,6 +1150,9 @@ def _finish_ready(session_id: str, ready: dict[str, Any] | None, send: bool, tas
         # A job the user asked to be called about (#449) ends here: the call
         # request takes the place of the ready notification.
         if calls.turn_ended(session_id, "done", profile=_current_profile(), fallback=ready):
+            # A call rang in its place; its fallback push, if it goes, decides again.
+            if ready is not None and send:
+                _run_push_held(ready, "call")
             return
         if ready is not None and send:
             enqueue(ready)
@@ -1150,7 +1216,7 @@ def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_i
                     _continuable_waits.add(timer)
         return
     routed = dict(ready)
-    destination_allowed = True
+    destination_allowed, held_reason = True, ""
     if state is True:
         origin = push_place.origin_session(session_id, task_id=task_id)
         if origin:
@@ -1170,7 +1236,9 @@ def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_i
                 routed.pop("chat", None)
             # The origin chat's mute and screen apply: the run is only where the turn ran.
             # Nobody started this turn, so the chat counts as watched while it's on screen.
-            destination_allowed = not (_origin_on_screen(origin) or _chat_muted(origin))
+            on_screen = _origin_on_screen(origin)
+            destination_allowed = not (on_screen or _chat_muted(origin))
+            held_reason = "on_screen" if on_screen else "chat_muted"
     with _continuable_lock:
         if _continuable_turns.get(session_id) is not turn:
             return
@@ -1184,9 +1252,12 @@ def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_i
         return
     with _in_session_home(session_id):
         if calls.turn_ended(session_id, "done", profile=_current_profile(), fallback=routed):
+            _run_push_held(routed, "call")
             return
         if destination_allowed:
             enqueue(routed)
+        else:
+            _run_push_held(routed, held_reason, outcome="muted")
 
 
 def _continuable_end(session_id: str, answered: bool, *, turn_id: Any = None, interrupted: bool = False) -> bool:
@@ -1553,6 +1624,8 @@ def _on_session_end(**kwargs: Any) -> None:
         return
     if (cron_runs.quiet(session_id, kwargs.get("task_id"), delivered=True, failure=True)
             or _member_room_turn(session_id) or routing or automation or _chat_muted(session_id)):
+        _note_run_push(session_id, kwargs.get("task_id"), None,
+                       _run_quiet_reason(session_id, kwargs.get("task_id"), failure=True))
         # A muted cron job's failed run or a muted chat's, an agent's in a room someone else
         # hosts (where it shows), a room lead's routing pick (the lead
         # then takes the message itself), a script's or Kanban worker's
@@ -1578,11 +1651,15 @@ def _on_session_end(**kwargs: Any) -> None:
         slot=slot,
         place="" if room else push_place.place(session_id, task_id=kwargs.get("task_id"), work=work),
     )
+    # A scheduled run's failure notice is its push now (issue 1490).
+    _note_run_push(session_id, kwargs.get("task_id"), failed, "")
     if calls.turn_ended(session_id, "failed", profile=_current_profile(), fallback=failed):
+        _run_push_held(failed, "call")
         return
     # With alert calls on, a failed turn calls instead.
     if calls.failed_turn(session_id, profile=_current_profile(), fallback=failed, turn_id=kwargs.get("turn_id"),
                          task_id=kwargs.get("task_id")):
+        _run_push_held(failed, "call")
         return
     enqueue(failed)
 

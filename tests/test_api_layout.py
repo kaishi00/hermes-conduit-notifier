@@ -313,3 +313,51 @@ def test_a_second_load_in_the_process_knows_an_earlier_one_ran():
         loads = sys.modules.get("conduit_push_dashboard_api_loads")
         if loads is not None:
             loads.finished.pop("conduit_plugin_api_beside.api", None)
+
+
+def _load_as(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "dashboard" / "plugin_api.py")
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        for key in [key for key in sys.modules if key.startswith(f"{name}.api")]:
+            del sys.modules[key]
+        loads = sys.modules.get("conduit_push_dashboard_api_loads")
+        if loads is not None:
+            loads.finished.pop(f"{name}.api", None)
+    return module
+
+
+def _package(build):
+    package = types.ModuleType("conduit_push_dashboard_pkg")
+    package.__path__ = [str(ROOT)]
+    if build is not None:
+        package._conduit_build = build
+    return package
+
+
+@pytest.mark.parametrize("build,serving", [((str(ROOT), "0.0.1"), "0.0.1"), (("/elsewhere", None), None),
+                                           (None, None)])
+def test_a_load_beside_another_loads_package_says_a_restart_is_needed(monkeypatch, build, serving):
+    # notifier#1642: mounted in place after an update, the package's Pulse from before kept answering
+    # under the new version. Its modules hold live state (open terminals), so they stay, and the
+    # version serving is theirs.
+    old_pulse = types.ModuleType("conduit_push_dashboard_pkg.pulse_asks")
+    monkeypatch.setitem(sys.modules, "conduit_push_dashboard_pkg", _package(build))
+    monkeypatch.setitem(sys.modules, "conduit_push_dashboard_pkg.pulse_asks", old_pulse)
+    module = _load_as("conduit_plugin_api_stale_package")
+    assert module.core._plugin_package_module("pulse_asks") is old_pulse
+    assert module.core.STALE_PACKAGE == (build or (None, None))
+    assert module.capabilities.LOADED_VERSION == serving != module.capabilities._plugin_version()
+
+
+def test_a_load_of_the_same_files_keeps_the_package(monkeypatch):
+    build = _load_as("conduit_plugin_api_same_files").core._PACKAGE_BUILD
+    kept = types.ModuleType("conduit_push_dashboard_pkg.pulse_asks")
+    monkeypatch.setitem(sys.modules, "conduit_push_dashboard_pkg", _package(build))
+    monkeypatch.setitem(sys.modules, "conduit_push_dashboard_pkg.pulse_asks", kept)
+    module = _load_as("conduit_plugin_api_same_files")
+    assert module.core._plugin_package_module("pulse_asks") is kept
+    assert module.core.STALE_PACKAGE is None
+    assert module.capabilities.LOADED_VERSION == module.capabilities._plugin_version()
