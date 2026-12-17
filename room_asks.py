@@ -26,7 +26,7 @@ from typing import Any, Callable, Optional
 
 from hermes_constants import get_hermes_home
 
-from . import client, room_copies, room_identity, room_rules, session_titles
+from . import client, room_identity, room_rules, session_titles
 from .events import push_event
 from .present_store import MAX_TITLE_CHARS, PresentError, PresentStore, first_line
 from .present_store import _line as clean_line
@@ -97,7 +97,7 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool], profile: Callable[[],
     def handler(args: Any, session_id: Any = None, **_: Any) -> str:
         return handle(args, session_id=session_id, is_child=is_child, profile=profile())
 
-    tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler, "check_fn": available}
+    tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler}
     try:
         try:
             ctx.register_tool(**tool, description=SCHEMA["description"], emoji="🙋")
@@ -105,16 +105,6 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool], profile: Callable[[],
             ctx.register_tool(**tool)
     except Exception:  # noqa: BLE001
         logger.warning("conduit_push: could not register %s", TOOL_NAME, exc_info=True)
-
-
-def available() -> bool:
-    """Shown to the model only on an installation that has had a room over a Link: one it hosts or a copy."""
-    try:
-        root = room_identity.root_home(get_hermes_home())
-        return (root / room_identity.DIRECTORY / "rooms.json").exists() or \
-            room_copies.path(root).exists()
-    except Exception:  # noqa: BLE001
-        return False
 
 
 def _room_name(room_id: str) -> str:

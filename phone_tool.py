@@ -332,12 +332,16 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool], profile: Callable[[],
         def photos_handler(args: Any, session_id: Any = None, **_: Any) -> str:
             return handle_photos(args, session_id=session_id, is_child=is_child, profile=profile())
 
-        for schema, handler, check, emoji in ((CALENDAR_SCHEMA, calendar_handler, calendar_available, "📅"),
-                                              (PHONE_SCHEMA, phone_handler, phone_available, "📱"),
-                                              (CONTACTS_SCHEMA, contacts_handler, contacts_available, "👥"),
-                                              (PHOTOS_SCHEMA, photos_handler, photos_available, "🖼️")):
-            tool = {"name": schema["name"], "toolset": TOOLSET, "schema": schema, "handler": handler,
-                    "check_fn": check}
+        # Listed whether or not a device shares anything yet: what a device
+        # shares only decides what they answer, and the answer says how to turn
+        # the sharing on. A gate here would shut in a running chat (Hermes
+        # caches availability for the process), so a user asking for their
+        # calendar would be told the tool doesn't exist.
+        for schema, handler, emoji in ((CALENDAR_SCHEMA, calendar_handler, "📅"),
+                                       (PHONE_SCHEMA, phone_handler, "📱"),
+                                       (CONTACTS_SCHEMA, contacts_handler, "👥"),
+                                       (PHOTOS_SCHEMA, photos_handler, "🖼️")):
+            tool = {"name": schema["name"], "toolset": TOOLSET, "schema": schema, "handler": handler}
             try:
                 try:
                     ctx.register_tool(**tool, description=schema["description"], emoji=emoji)
@@ -365,8 +369,9 @@ def _store() -> PhoneStore:
 
 
 def calendar_available() -> bool:
-    """Shown to the model only once a Conduit has shared its calendar
-    (even write-only) or reminders here."""
+    """Whether a Conduit shares its calendar (even write-only) or reminders
+    here. The tool is listed either way: conduit_first's line reads this, and
+    an unshared calendar's own answer says where to turn the sharing on."""
     try:
         return any(shares(device["sharing"], "calendars") for device in _store().devices())
     except Exception:  # noqa: BLE001
@@ -374,8 +379,9 @@ def calendar_available() -> bool:
 
 
 def phone_available() -> bool:
-    """Shown to the model only once a Conduit shares its status, Focus or
-    alarms."""
+    """Whether a Conduit shares its status, Focus or alarms. The tool is
+    listed either way: conduit_first's line reads this, and an unshared
+    phone's own answer says where to turn the sharing on."""
     try:
         return any(shares(device["sharing"], "phone_tool") for device in _store().devices())
     except Exception:  # noqa: BLE001
@@ -383,7 +389,9 @@ def phone_available() -> bool:
 
 
 def contacts_available() -> bool:
-    """Shown to the model only once a Conduit shares some people."""
+    """Whether a Conduit shares some people. The tool is listed either way:
+    conduit_first's line reads this, and an unshared list's own answer says
+    where to turn the sharing on."""
     try:
         return any(shares(device["sharing"], "contacts") for device in _store().devices())
     except Exception:  # noqa: BLE001
@@ -391,7 +399,9 @@ def contacts_available() -> bool:
 
 
 def photos_available() -> bool:
-    """Shown to the model only once a Conduit shares its photos."""
+    """Whether a Conduit shares its photos. The tool is listed either way:
+    conduit_first's line reads this, and unshared photos' own answer says
+    where to turn the sharing on."""
     try:
         return any(shares(device["sharing"], "photos") for device in _store().devices())
     except Exception:  # noqa: BLE001

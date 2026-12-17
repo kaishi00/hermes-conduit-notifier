@@ -132,7 +132,7 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool], profile: Callable[[],
     def handler(args: Any, session_id: Any = None, **_: Any) -> str:
         return handle(args, session_id=session_id, is_child=is_child, profile=profile())
 
-    tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler, "check_fn": available}
+    tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler}
     try:
         try:
             ctx.register_tool(**tool, description=SCHEMA["description"], emoji="🗺️")
@@ -150,17 +150,6 @@ def _shared_store() -> tuple[LocationStore, str | None]:
     """This profile's store, or the one another profile on this host shares
     with it (and that profile's name)."""
     return location_profiles.store_for(get_hermes_home(), LocationStore)
-
-
-def available() -> bool:
-    """Shown once a Conduit that answers maps lookups shares here, or this
-    host can use Apple Maps itself (paired with the relay, and no phone
-    asked to keep maps on the phone)."""
-    try:
-        store = _store()
-        return store.maps_device() is not None or (maps_host.configured() and store.maps_host_allowed())
-    except Exception:  # noqa: BLE001
-        return False
 
 
 def handle(args: Any, *, session_id: Any = None, is_child: Callable[[Any], bool] = lambda _: False,

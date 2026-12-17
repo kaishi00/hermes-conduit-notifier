@@ -589,7 +589,7 @@ def test_the_tool_refuses_subagents_and_bad_arguments(store):
     assert _call({"action": "dance"}, store)["error"] == "invalid"
 
 
-def test_the_tool_registers_in_the_conduit_toolset_and_shows_once_a_feed_exists(tmp_path, monkeypatch):
+def test_the_tool_registers_in_the_conduit_toolset_before_a_feed_exists(tmp_path, monkeypatch):
     registered = []
     monkeypatch.setattr(tool, "get_hermes_home", lambda: tmp_path)
     tool.register(types.SimpleNamespace(register_tool=lambda **kwargs: registered.append(kwargs)),
@@ -597,9 +597,8 @@ def test_the_tool_registers_in_the_conduit_toolset_and_shows_once_a_feed_exists(
     [entry] = registered
     assert entry["name"] == "conduit_feeds" and entry["toolset"] == "conduit"
     assert "  - conduit_feeds\n" in (ROOT / "plugin.yaml").read_text()
-    assert entry["check_fn"]() is False
-    feeds.FeedStore(tmp_path).create_feed("Backups")
-    assert entry["check_fn"]() is True
+    assert "check_fn" not in entry
+    assert json.loads(entry["handler"]({"action": "list"}))["error"] == "no_feeds"
 
 
 # --- The push ---------------------------------------------------------------------------

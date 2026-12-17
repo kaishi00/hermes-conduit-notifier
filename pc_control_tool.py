@@ -122,7 +122,7 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool], profile: Callable[[],
     def handler(args: Any, session_id: Any = None, **_: Any) -> Any:
         return handle(args, session_id=session_id, is_child=is_child, profile=profile())
 
-    tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler, "check_fn": available}
+    tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler}
     try:
         try:
             ctx.register_tool(**tool, description=SCHEMA["description"], emoji="🖱️")
@@ -134,14 +134,6 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool], profile: Callable[[],
 
 def _store() -> PcControlStore:
     return PcControlStore(get_hermes_home())
-
-
-def available() -> bool:
-    """Listed once a computer offered control here in the last 30 days."""
-    try:
-        return _store().known()
-    except Exception:  # noqa: BLE001
-        return False
 
 
 MAX_NOTE_NAMES = 3

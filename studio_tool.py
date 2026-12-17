@@ -371,7 +371,7 @@ def register(ctx: Any, *, profile: Callable[[], str] = lambda: "default") -> Non
     def handler(args: Any, session_id: Any = None, **_: Any) -> Any:
         return handle(args, session_id=session_id, profile=profile())
 
-    tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler, "check_fn": available}
+    tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler}
     try:
         try:
             ctx.register_tool(**tool, description=SCHEMA["description"], emoji="🎬")
@@ -383,14 +383,6 @@ def register(ctx: Any, *, profile: Callable[[], str] = lambda: "default") -> Non
 
 def _store() -> StudioStore:
     return StudioStore(get_hermes_home())
-
-
-def available() -> bool:
-    """Listed once a computer had Studio on here in the last 30 days."""
-    try:
-        return _store().known()
-    except Exception:  # noqa: BLE001
-        return False
 
 
 def handle(args: Any, *, session_id: Any = None, profile: str = "default", store: StudioStore | None = None,

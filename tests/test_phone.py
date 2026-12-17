@@ -1174,7 +1174,9 @@ def _cal(args, **kw):
     return json.loads(tool.handle_calendar(args, now=lambda: NOW, profile="work", **kw))
 
 
-def test_the_tools_hide_until_something_is_shared(home):
+def test_what_a_device_shares_decides_what_the_tools_say(home):
+    """The tools are listed either way (test_gates); this is the sharing
+    check conduit_first's line reads, and the answer an unshared tool gives."""
     assert tool.calendar_available() is False and tool.phone_available() is False
     assert _cal({"action": "overview"})["error"] == "nothing_shared"
     assert "conduit://settings/phone" in _cal({"action": "overview"})["note"]
