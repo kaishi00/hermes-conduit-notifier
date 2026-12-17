@@ -6483,6 +6483,17 @@ def _take_peer_report(home: Path, coordinator: str, line: str) -> bool:
         return left > 0
 
 
+def _return_peer_reports(home: Path, coordinator: str, lines: list[str], taken: list[bool]) -> None:
+    """An update held for a retry gives back the peer reports it took, for
+    the retry to take with them (GLM on #1686)."""
+    with _wait_lock:
+        for line, was in zip(lines, taken):
+            if was:
+                key = (str(home), coordinator, line)
+                _peer_reports[key] = _peer_reports.pop(key, 0) + 1
+        _bounded(_peer_reports)
+
+
 def _for_open_ask(store: work_store.Store, line: str) -> bool:
     """Whether a work update's line reports on a workstream started or sent
     on for another bot's ask that is still open (work_start or work_send
@@ -8234,12 +8245,13 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
     # its answer should be quiet then too. One Hermes is known not to have
     # taken gives the count back.
     quiet = None if asks or tells or answers or checks else _note_wait_wake(coordinator, tokens, text)
+    # Each report line queued as work for another bot's open ask, taken with this update.
+    reports = [token is None and _take_peer_report(home, coordinator, line) for line, token in zip(lines, tokens)]
     if quiet is None and not answers and not checks:
         # Every line another bot's: that bot tells the user (issue 1682).
         quiet = _note_wait_wake(coordinator, tokens, text,
-                                peer=[token is None and (line in asks or line in tells
-                                                         or _take_peer_report(home, coordinator, line))
-                                      for line, token in zip(lines, tokens)])
+                                peer=[token is None and (line in asks or line in tells or report)
+                                      for line, token, report in zip(lines, tokens, reports)])
     if checks:
         # The plugin's own word leads, ahead of what the workstreams report.
         said = CHECK_HEAD.format(lines="\n".join(line for line in lines if line in checks)) + CHECK_TAIL
@@ -8286,6 +8298,7 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
                 logger.debug("conduit_push: couldn't drop an update row", exc_info=True)
             _forget_wait_wake(quiet)
             _return_wait_tokens(lines, tokens)
+            _return_peer_reports(home, coordinator, lines, reports)
             _hold_wake(home, coordinator, lines, asks, answers, tells, items, held_since or now,
                        WAKE_OWNER_BUSY_RETRY_S, checks)
             return

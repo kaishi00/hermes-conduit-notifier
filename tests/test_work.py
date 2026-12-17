@@ -2447,6 +2447,36 @@ def test_a_wait_sent_with_an_ask_leaves_nothing_for_a_later_update(on, hermes, m
     assert _bot_chat_answer_push(monkeypatch, params["text"], turn_id="t-later") is not None
 
 
+def test_an_owner_busy_retry_keeps_an_ask_works_report_quiet(on, hermes, monkeypatch):
+    # GLM on #1686: the held try gives its peer reports back for the retry.
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    monkeypatch.setattr(work, "_coordinator_busy", lambda home, chat: False)
+    ask = on.add("ask_in", title="Outage summary", status="running", requested_by={"bot": "nahida", "ref": "A1"})
+    assert start(ask=ask.ref)["ok"]
+    real = work.threading
+
+    class OnlyTimersHeld:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        @staticmethod
+        def Timer(delay, fn, args=()):
+            return types.SimpleNamespace(daemon=True, start=lambda: None, cancel=lambda: None)
+
+    monkeypatch.setattr(work, "threading", OnlyTimersHeld())
+    work.turn_ended("20261031_work_1", "The disk filled up.")
+    work.turn_finished("20261031_work_1", failed=False, interrupted=False)
+    hermes.refuse["prompt.submit"] = {"code": 4090, "message": "The gateway is running a turn in this chat.",
+                                      "data": {"reason": "SESSION_OWNER_BUSY"}}
+    work.flush_wakes()
+    assert work._wait_wakes == OrderedDict() and len(work._peer_reports) == 1
+    hermes.refuse.clear()
+    work.flush_wakes()
+    (_, params, _), = hermes.named("prompt.submit")[-1:]
+    assert "The disk filled up." in params["text"]
+    assert _bot_chat_answer_push(monkeypatch, params["text"], turn_id="t-retried") is None
+
+
 def test_an_owner_busy_retry_counts_the_update_it_sends(on, hermes, monkeypatch):
     # Notifier issue 917: the held try gave no count back, and a wait that
     # joined the retry went uncounted (an extra banner) beside a stale count.
