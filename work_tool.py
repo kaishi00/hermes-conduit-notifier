@@ -567,7 +567,7 @@ SCHEMAS: dict[str, dict] = {
     },
     "work_ask": {
         "name": "work_ask",
-        "description": ("Ask another of the user's bots a question or for some work: one on this Hermes, or on "
+        "description": ("Ask another of the user's bots a question or for some work. It can be on this Hermes or on "
                         "the user's other Hermes, named as \"Nahida on Linux\" (over a Link they marked as their own). "
                         "That bot's coordinator does it its own way and answers; the answer comes back to you as a "
                         "work update, or into the workstream named in for. Don't wait for it. The user's message "
@@ -604,8 +604,8 @@ SCHEMAS: dict[str, dict] = {
     },
     "work_tell": {
         "name": "work_tell",
-        "description": ("Tell another of the user's bots something, with no answer owed: one on this Hermes, or on "
-                        "the user's other Hermes, named as \"Nahida on Linux\". "
+        "description": ("Tell another of the user's bots something, with no answer owed. It can be on this Hermes or "
+                        "on the user's other Hermes, named as \"Nahida on Linux\". "
                         "A status, a result or a heads-up reaches that bot's Bot Chat as a work update, without "
                         "opening an ask. Only you can tell; for a question or work, use work_ask. A bot whose workstreams "
                         "are off takes no notes: message it with message_agent."),
