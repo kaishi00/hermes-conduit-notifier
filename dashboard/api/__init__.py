@@ -66,6 +66,7 @@ MODULES = (
     "capabilities",
     "self_update",
     "bot_plugin",
+    "bot_pictures",
     "helper_models",
     "hermes_update",
     "config_unset",

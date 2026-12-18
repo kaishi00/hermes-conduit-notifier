@@ -1335,6 +1335,7 @@ routes:
   - GET /predict
   - POST /predict
   - POST /present/exchange
+  - GET /profiles/avatars
   - GET /profiles/plugin
   - POST /profiles/plugin
   - GET /pulse
