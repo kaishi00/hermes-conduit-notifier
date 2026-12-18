@@ -2478,10 +2478,12 @@ def _far_receipt(links: work_links.WorkLinks, link_id: str, of: str, item_id: st
                 message_id=f"receipt.{of}.{item_id}")
 
 
-def _far_close(links: work_links.WorkLinks, link_id: str, ask_id: str, to: str, by: str, why: str = "") -> None:
+def _far_close(links: work_links.WorkLinks, link_id: str, ask_id: str, to: str, by: str, why: str = "",
+               lost_answer: bool = False) -> None:
     links.queue(link_id, work_links.CLOSE,
                 {"v": work_links.VERSION, "ask_id": ask_id, "to": to, "by": by,
-                 "why": _cut(why, work_links.MAX_WHY_CHARS)}, message_id=work_links.close_id(by, ask_id))
+                 "why": _cut(why, work_links.MAX_WHY_CHARS)}, message_id=work_links.close_id(by, ask_id),
+                lost_answer=lost_answer)
 
 
 def _far_home(links: work_links.WorkLinks, link_id: str, profile: str) -> tuple[Optional[Path], str]:
@@ -2721,7 +2723,8 @@ def _answer_unsent(links: work_links.WorkLinks, link_id: str, body: dict, why: s
         # Over a Link no longer own nothing goes, and there the Link's end fails it (far_sweep).
         if _still_own(links, link_id):
             _far_close(links, link_id, asked.ask_id, str(body.get("to") or ""), "asked",
-                       f"{_bot_name(home)} answered it, but the answer couldn't be sent from that Hermes")
+                       f"{_bot_name(home)} answered it, {work_links.LOST_ANSWER_WHY}",
+                       lost_answer=True)
         chat = _bot_chat_of(home) or asked.coordinator
         if chat:
             who = (asked.requested_by or {}).get("name") or "the bot that asked"
