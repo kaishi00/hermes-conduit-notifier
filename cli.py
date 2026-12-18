@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import math
 import os
 import socket
 import sqlite3
@@ -228,7 +229,28 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
     links.add_argument("--text", help="for answer: your answer, in your words")
     links.add_argument("--share", action="store_true", help="for answer: say what the calendar shows")
     links.add_argument("--decline", action="store_true", help="for answer: don't answer it")
+    # Guest access, stage 1: hidden until stage 2 lets an owner make guests. Added without help=, so argparse
+    # neither lists it nor prints ==SUPPRESS== for it, and kept out of the commands' {...} below.
+    guests = commands.add_parser("guests")
+    guests.add_argument("guests_action", choices=["probe"])
+    guests.add_argument("--profile", default=None, help="the bot's profile to run the turns in (default: default)")
+    guests.add_argument("--message", default=None, help="what the guest sends each turn")
+    guests.add_argument("--interval", type=_positive_seconds, default=0.25, help="seconds between stream batches")
+    guests.add_argument("--turns", type=int, default=3, help="how many turns to time")
+    guests.add_argument("--json", action="store_true", help="print the report as JSON")
+    commands.metavar = "{" + ",".join(name for name in commands.choices if name != "guests") + "}"
     parser.set_defaults(func=dispatch)
+
+
+def _positive_seconds(value: str) -> float:
+    """argparse's type for a number of seconds: finite and more than 0 (float() takes "nan" and "inf")."""
+    try:
+        seconds = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} isn't a number of seconds") from None
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError(f"{value!r} isn't a positive number of seconds")
+    return seconds
 
 
 # What a relay request or a bad saved pairing can raise: printed as one line.
@@ -436,6 +458,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return _rooms(args)
     if action == "links":
         return _links(args)
+    if action == "guests":
+        return _guests(args)
     print("Usage: hermes conduit-push {pair|status|test|test-call|redact|e2e|unpair|pulse|prefs|rooms|links}")
     return 2
 
@@ -1126,6 +1150,34 @@ _LINKS_USAGE = {
     "cancel": "hermes conduit-push links cancel <invite id> (links list shows them)",
     "own": "hermes conduit-push links own <Link id> on|off (links list shows them)",
 }
+
+
+def _guests(args: argparse.Namespace) -> int:
+    """Guest access (stage 1 has only the probe): a throwaway guest's turns
+    through the guest lane and the rooms mailbox, timed."""
+    import io
+
+    from hermes_constants import get_hermes_home
+
+    from . import guest_probe, room_identity
+
+    if getattr(args, "guests_action", None) != "probe":
+        print("Usage: hermes conduit-push guests probe [--profile P] [--message M] [--interval S] [--turns N] "
+              "[--json]")
+        return 2
+    profile = str(getattr(args, "profile", None) or guest_probe.DEFAULT_PROFILE).strip().lower()
+    message = getattr(args, "message", None) or guest_probe.DEFAULT_MESSAGE
+    as_json = bool(getattr(args, "json", False))
+    try:
+        report = guest_probe.probe(room_identity.root_home(get_hermes_home()), profile=profile, message=message,
+                                   interval_s=float(getattr(args, "interval", 0.25)),
+                                   turns=int(getattr(args, "turns", 3)), out=io.StringIO() if as_json else None)
+    except ValueError as error:
+        print(f"Probe not run: {error}")
+        return 2
+    if as_json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    return 1 if report["failed"] else 0
 
 
 def _links(args: argparse.Namespace) -> int:

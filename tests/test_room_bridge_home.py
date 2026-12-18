@@ -24,7 +24,7 @@ import pytest
 import roomlink_client as hermes_client
 from test_room_bridge_member import (DAY, GRANT, NOW, ROOT, SCOPE, Clock, FakeHermes, Inline, _homes, _load, bridge,
                                      dispatch, grant, links_module, member_module)
-from test_room_mailbox import mailbox_url, needs_node  # noqa: F401
+from test_room_mailbox import needs_node  # noqa: F401
 
 home_module = _load("conduit_push.room_bridge_home", ROOT / "room_bridge_home.py")
 

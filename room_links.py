@@ -182,6 +182,11 @@ def handles(kind: str) -> Callable[[Callable[[Received], None]], Callable[[Recei
     return register
 
 
+def configured_mailbox_url() -> str:
+    """The mailbox this installation is set to use, as written (not yet checked)."""
+    return (os.environ.get(ENV_URL) or "").strip() or room_mailbox.DEFAULT_URL
+
+
 def parse_invite(url: Any, now: Optional[int] = None) -> Invite:
     """The invite in a ``conduit://link/`` URL. Raises LinkError("bad_invite")
     for anything else, and, given ``now``, for one that says it lasts longer
@@ -389,7 +394,7 @@ class Links:
         try:
             url = self._mailbox_url(state)
         except LinkError:  # a setting that isn't a mailbox's URL, shown as it is
-            url = self._configured_url()
+            url = configured_mailbox_url()
         return {"links": links, "invites": invites, "mailbox": {"url": url, "reading": reading(self.root)}}
 
     def get(self, link_id: Any) -> Optional[dict[str, Any]]:
@@ -713,15 +718,12 @@ class Links:
         except room_identity.IdentityError as exc:
             raise _link_error(exc) from None
 
-    def _configured_url(self) -> str:
-        return (os.environ.get(ENV_URL) or "").strip() or room_mailbox.DEFAULT_URL
-
     def _mailbox_url(self, state: dict[str, Any]) -> str:
         # Every Link and invite names this installation's mailbox, and the
         # senders still to delete are there, so while any is left the mailbox
         # they were made with stays.
         stored = state["mailbox"].get("url")
-        configured = self._configured_url()
+        configured = configured_mailbox_url()
         if stored and (state["links"] or state["invites"] or state["cleanup"]):
             if configured != stored and (str(self.root), configured) not in _warned_url:
                 _warned_url.add((str(self.root), configured))

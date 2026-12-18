@@ -49,7 +49,7 @@ choices_module = _load("conduit_push.room_choices", ROOT / "room_choices.py")
 bridge = _load("conduit_push.room_bridge", ROOT / "room_bridge.py")
 member_module = _load("conduit_push.room_bridge_member", ROOT / "room_bridge_member.py")
 
-from test_room_mailbox import mailbox_url, needs_node  # noqa: E402,F401
+from test_room_mailbox import needs_node  # noqa: E402,F401
 
 DAY = 86400
 # 26 October 2026, 10:00 UTC.

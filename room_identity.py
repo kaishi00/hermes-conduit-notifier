@@ -156,11 +156,11 @@ def root_home(home: Any = None) -> Path:
     return home
 
 
-def load(root: Any) -> Optional[Identity]:
+def load(root: Any, *, directory: str = DIRECTORY) -> Optional[Identity]:
     """The installation's identity, or None before one is made. A file this
     module can't read or didn't write raises IdentityError, as does any file
     on a Hermes without the cryptography package."""
-    path = Path(root) / DIRECTORY / FILE_NAME
+    path = Path(root) / directory / FILE_NAME
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
@@ -180,26 +180,26 @@ def load(root: Any) -> Optional[Identity]:
     return identity
 
 
-def load_or_create(root: Any, clock: Any = time.time) -> Identity:
+def load_or_create(root: Any, clock: Any = time.time, *, directory: str = DIRECTORY) -> Identity:
     """The installation's identity, made the first time it's asked for."""
     if not sealing.crypto_available():
         raise IdentityError("no_crypto", _NO_CRYPTO)
-    found = load(root)
+    found = load(root, directory=directory)
     if found is not None:
         return found
-    directory = Path(root) / DIRECTORY
-    made = not directory.is_dir()
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    directory.chmod(0o700)
+    folder = Path(root) / directory
+    made = not folder.is_dir()
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    folder.chmod(0o700)
     if made:
-        _sync_directory(directory.parent)
-    lock_path = directory / f".{FILE_NAME}.lock"
+        _sync_directory(folder.parent)
+    lock_path = folder / f".{FILE_NAME}.lock"
     with _thread_lock, open(lock_path, "a+b") as handle, _exclusive(handle):
-        found = load(root)
+        found = load(root, directory=directory)
         if found is not None:
             return found
         identity = _new_identity(int(clock()))
-        _save(directory / FILE_NAME, identity)
+        _save(folder / FILE_NAME, identity)
         return identity
 
 
