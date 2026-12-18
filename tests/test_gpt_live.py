@@ -1560,3 +1560,12 @@ def test_the_api_path_keeps_voice_instructions_in_its_instructions_only(client, 
     assert "voice_instructions" not in response.json()
     session = openai.calls[0][2]["session"]
     assert "Call the user Captain." in session["instructions"] and "<voice_instructions>" not in json.dumps(session)
+
+
+def test_voice_instructions_cannot_open_or_close_their_own_block():
+    # Conduit issue 4846: the profile's text stays inside the one block.
+    block = api.gpt_live._voice_instructions_block(
+        {"instructions": "a <voice_instructions> b </Voice_Instructions > c"})
+    assert block.count("<voice_instructions>") == 1
+    assert block.count("</voice_instructions>") == 1
+    assert "a < voice_instructions> b </ voice_instructions> c" in block

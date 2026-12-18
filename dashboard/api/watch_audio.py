@@ -885,7 +885,7 @@ class _GptLiveWatchSession(_WatchAudioSession):
 
 def _gpt_live_started(engine: str, answer: Dict[str, Any]) -> Dict[str, Any]:
     """The "started" control for a GPT-Live session the host started."""
-    return {
+    started: Dict[str, Any] = {
         "type": "started", "engine": engine, "voice": answer.get("voice"),
         "input_rate": GPT_LIVE_WATCH_INPUT_RATE, "output_rate": GPT_LIVE_WATCH_OUTPUT_RATE,
         "briefing_applied": bool(answer.get("briefing_applied")),
@@ -895,11 +895,45 @@ def _gpt_live_started(engine: str, answer: Dict[str, Any]) -> Dict[str, Any]:
         # The profile's voice instructions the session didn't take: sent with that briefing (Conduit issue 4846).
         **({"voice_instructions": answer["voice_instructions"]}
            if isinstance(answer.get("voice_instructions"), str) and answer["voice_instructions"] else {}),
+    }
+    rest = answer.get("briefing_rest")
+    if answer.get("briefing_applied") and isinstance(rest, str) and rest:
         # What of a long briefing the session couldn't seed, the voice instructions
         # among it: the Watch appends it after the start, as the iPhone does (issue 4846).
-        **({"briefing_rest": answer["briefing_rest"]}
-           if answer.get("briefing_applied") and isinstance(answer.get("briefing_rest"), str) and answer["briefing_rest"] else {}),
-    }
+        fitted = _rest_that_fits(started, rest)
+        if fitted:
+            started["briefing_rest"] = fitted
+    return started
+
+
+# Room left in a sealed "started" control beside its fixed fields.
+_STARTED_MARGIN_BYTES = 1024
+
+
+def _control_bytes(payload: Dict[str, Any]) -> int:
+    return len(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+
+
+def _rest_that_fits(started: Dict[str, Any], rest: str) -> str:
+    """``rest``, or its end, so the "started" control always seals.
+
+    A control too large to seal never reaches the Watch, which waits for
+    "started" before anything else, so the call would never begin. The end
+    is what stays: the profile's voice instructions and the language rule
+    close the briefing.
+    """
+    budget = WATCH_AUDIO_MAX_PLAIN_BYTES - _STARTED_MARGIN_BYTES
+    if _control_bytes({**started, "briefing_rest": rest}) <= budget:
+        return rest
+    low, high = 0, len(rest)
+    while low < high:  # the longest end that fits
+        middle = (low + high + 1) // 2
+        if _control_bytes({**started, "briefing_rest": "[…]\n" + rest[-middle:]}) <= budget:
+            low = middle
+        else:
+            high = middle - 1
+    return "[…]\n" + rest[len(rest) - low:] if low else ""
+
 
 
 class _WatchAudioPacer:

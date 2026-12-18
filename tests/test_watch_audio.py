@@ -1431,6 +1431,17 @@ def test_a_gpt_live_start_hands_the_watch_what_it_must_send_after_the_start():
     assert "briefing_rest" not in api.watch_audio._gpt_live_started("gpt_live", {**seeded, "briefing_rest": ""})
 
 
+def test_a_long_briefing_rest_keeps_the_started_control_small_enough_to_seal():
+    # A control too large to seal never reaches the Watch, and the call never starts.
+    rest = "人" * 40_000 + "\n<voice_instructions>\nX\n</voice_instructions>\nLanguage: en"
+    started = api.watch_audio._gpt_live_started(
+        "gpt_live", {"voice": "cove", "briefing_applied": True, "greeting_applied": False, "briefing_rest": rest})
+    plain = json.dumps(started, separators=(",", ":")).encode("utf-8")
+    assert len(plain) <= api.watch_audio.WATCH_AUDIO_MAX_PLAIN_BYTES
+    assert started["briefing_rest"].startswith("[…]\n")
+    assert started["briefing_rest"].endswith("</voice_instructions>\nLanguage: en")
+
+
 def test_a_gpt_live_session_on_the_ga_endpoint_sends_the_watch_the_ga_marker():
     sent = []
 
