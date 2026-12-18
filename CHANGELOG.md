@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.297.0 (2026-12-18)
+
+### New and improved
+
+- The plugin tells Conduit which Hermes install it runs on, the same for every profile and every address, so a
+  Hermes saved twice in Conduit is known as one from the start.
+
 ## 0.296.1 (2026-12-18)
 
 ### Fixes
