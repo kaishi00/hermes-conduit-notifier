@@ -161,7 +161,7 @@ A failed tool call is worth an entry only when its error says something went wro
 
 Some things stay out as "minor", however true: what only says back what the user asked for or decided (a task they just started, a choice they made), a remembered fact or intention with nothing to do about it now, a watch whose condition hasn't happened ("revisit if a CVE lands"), and Hermes saying what it's about to do next while it works ("I'll start by …").
 
-""" + ledger.UNSET_RULE + " " + ledger.LANGUAGE_RULE + """
+""" + ledger.UNSET_RULE + " " + ledger.WAITS_RULE + " " + ledger.LANGUAGE_RULE + """
 
 A critical feed report is worth an entry only when what it says still needs the user (a backup that failed, an alarm going off), never one a later report in the same feed shows settled (the line under a report gives its feed's newest report since, when there is one; it is context, never a pick); one card per thing that went wrong, however many reports say it, so a newer report about an open card's outage updates that card by its id. Its card offers to open the report, so its "line" says what happened, not that a report came in.
 
