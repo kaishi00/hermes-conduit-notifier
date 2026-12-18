@@ -34,6 +34,7 @@ def test_capabilities_report_the_manifest_version_and_route_features():
     assert response.headers["cache-control"] == "no-store"
     body = response.json()
     body.pop("name", None)  # this machine's name: test_pairing.test_capabilities_name_this_hermes
+    body.pop("hermes_id", None)  # the install's id, when Hermes has one: tested below
     manifest = re.search(r"^version:\s*(\S+)", (ROOT / "plugin.yaml").read_text(), re.M).group(1)
     assert body == {"ok": True, "version": manifest, "loaded_version": manifest, "restart_needed": False,
                     "boot_id": api.capabilities.BOOT_ID, "capabilities": list(api.capabilities.ROUTE_CAPABILITIES)}
@@ -636,3 +637,30 @@ def test_save_missing_secret_prefers_config_backend_lock_and_falls_back_to_web_s
     sys.modules["hermes_cli.config"].save_config = save_checking_legacy
     assert api.capabilities.save_missing_secret() is True
     assert len(saved2) == 1 and legacy_lock.entered == 1
+
+
+def test_capabilities_name_this_hermes_install_the_same_for_every_profile(monkeypatch):
+    identity = types.ModuleType("hermes_cli.install_identity")
+    identity.get_install_id = lambda: "0123456789abcdef0123456789abcdef"
+    monkeypatch.setitem(sys.modules, "hermes_cli.install_identity", identity)
+    if "hermes_cli" not in sys.modules:
+        monkeypatch.setitem(sys.modules, "hermes_cli", types.ModuleType("hermes_cli"))
+    first = _client().get(f"{BASE}/capabilities").json()["hermes_id"]
+    assert re.fullmatch(r"[0-9a-f]{32}", first)
+    assert "0123456789abcdef" not in first, "Hermes' own install id isn't handed out"
+    assert _client().get(f"{BASE}/capabilities?profile=work").json()["hermes_id"] == first
+    identity.get_install_id = lambda: "fedcba9876543210fedcba9876543210"
+    assert _client().get(f"{BASE}/capabilities").json()["hermes_id"] != first
+
+
+def test_capabilities_leave_out_the_hermes_id_on_a_hermes_without_one(monkeypatch):
+    identity = types.ModuleType("hermes_cli.install_identity")
+
+    def missing():
+        raise RuntimeError("no identity")
+
+    identity.get_install_id = missing
+    monkeypatch.setitem(sys.modules, "hermes_cli.install_identity", identity)
+    if "hermes_cli" not in sys.modules:
+        monkeypatch.setitem(sys.modules, "hermes_cli", types.ModuleType("hermes_cli"))
+    assert "hermes_id" not in _client().get(f"{BASE}/capabilities").json()
