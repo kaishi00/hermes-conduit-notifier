@@ -44,10 +44,11 @@ READ_TIMEOUT_S = 60.0
 # Envelopes the guest reads before it acks mid-turn, well under the mailbox's
 # 500 pending a sender.
 ACK_EVERY = 100
-# After the pump gave up, how long the guest may take to see what it did send: no close is coming.
 SEND_RETRIES = 4
+# How long the pump may take to join once its close has arrived.
 CLOSE_GRACE_S = 5.0
 SEND_BACKOFF_S = (0.25, 0.5, 1.0, 2.0)
+# After the pump gave up, how long the guest may take to see what it did send: no close is coming.
 FAILED_GRACE_S = 5.0
 # The sender the lane leaves envelopes in the guest's inbox as.
 LANE_SENDER = "lane"
@@ -64,6 +65,8 @@ _HINTS = {
                       "`hermes conduit-push rooms setup` turns it on",
     "api_key_refused": "the API server refused this profile's key",
     "no_profile": "there's no such profile",
+    "mailbox_clock_off": "this device's clock is far from the mailbox's: turn on network time and run it again",
+    "mailbox_bad_answer": "the mailbox answered something that isn't a rooms mailbox's, or a proxy in front of it did",
 }
 
 
@@ -274,8 +277,8 @@ class _Run:
                 read = self.lane.read_once(wait=wait)
             except room_mailbox.MailboxError as exc:
                 # A busy, unreachable or briefly down mailbox (a proxy's 502-504) passes by waiting; a skewed
-                # clock or an odd answer to a request that went through is named.
-                if not exc.retryable or exc.code == "clock_off" or (exc.code == "bad_answer" and not exc.status):
+                # clock is named, and the lane has already refused an odd answer (GuestLaneError).
+                if not exc.retryable or exc.code == "clock_off":
                     raise
                 time.sleep(min(max(exc.retry_after or 0.5, 0.5), max(0.0, deadline - self.clock())))
                 continue

@@ -43,6 +43,9 @@ VERSION = 1
 KINDS = frozenset({guest_protocol.SEND})
 # Envelopes a read takes; whatever is left comes on the next.
 READ_LIMIT = 50
+# The statuses of an answer worth waiting out: a busy mailbox, or a proxy's gateway errors. A read that
+# meets any other answer it can't read stops, and so does one with no status at all.
+RETRYABLE_STATUSES = frozenset({429, 502, 503, 504, 507})
 
 _thread_lock = threading.Lock()
 
@@ -132,7 +135,13 @@ class GuestLane:
         order. Every envelope read is acked, the ones dropped too."""
         mailbox = self.mailbox()
         identity = self.identity()
-        delivered, _ = mailbox.fetch(after=0, limit=READ_LIMIT, wait=wait)
+        try:
+            delivered, _ = mailbox.fetch(after=0, limit=READ_LIMIT, wait=wait)
+        except room_mailbox.MailboxError as exc:
+            # An answer that isn't a mailbox's, with a status that won't pass by waiting, is named, not waited out.
+            if exc.code == "bad_answer" and exc.status not in RETRYABLE_STATUSES:
+                raise GuestLaneError("mailbox_bad_answer", str(exc)) from None
+            raise
         if not delivered:
             return []
         peers = self._store.read()

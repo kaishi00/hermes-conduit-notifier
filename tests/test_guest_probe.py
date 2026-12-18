@@ -410,6 +410,38 @@ def test_the_lane_read_rides_out_a_busy_mailbox_within_its_deadline(monkeypatch)
     assert clock[0] <= 61 and all(seconds <= 59 for seconds in slept)
 
 
+def test_clock_off_has_a_hint():
+    assert "clock" in probe_module._HINTS["mailbox_clock_off"]
+
+
+def test_the_lane_read_waits_out_a_retryable_bad_answer_but_stops_at_a_permanent_one(tmp_path, monkeypatch):
+    clock = [0.0]
+    lane = lane_module.GuestLane(tmp_path / "owner")
+
+    class Mailbox:
+        url = "http://127.0.0.1:1"
+        answers = [mailbox_module.MailboxError("bad_answer", "down", status=503)]
+
+        def fetch(self, after=0, limit=50, wait=0):
+            clock[0] += 1
+            if self.answers:
+                raise self.answers.pop(0)
+            return [], 0
+
+    lane._mailbox = Mailbox()
+    run = probe_module._Run.__new__(probe_module._Run)
+    run.lane, run.clock, run.guest_id = lane, lambda: clock[0], "guest"
+    monkeypatch.setattr(probe_module, "READ_TIMEOUT_S", 5.0)
+    monkeypatch.setattr(probe_module.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+    assert run._lane_read("turn-0001") is None  # a 503 passed by waiting
+
+    Mailbox.answers = [mailbox_module.MailboxError("bad_answer", "odd", status=500)]
+    with pytest.raises(lane_module.GuestLaneError) as refused:
+        run._lane_read("turn-0001")
+    assert refused.value.code == "mailbox_bad_answer"
+
+
 def test_the_lane_read_names_a_skewed_clock(monkeypatch):
     class Lane:
         def read_once(self, wait):
