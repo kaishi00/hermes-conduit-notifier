@@ -136,6 +136,11 @@ keywords: [websocket, profile, plugin_api, isolation, consent, refused, ticket, 
 # What each integration point feeds in Conduit, for whoever reads an alert.
 # Feature map entries are in hermes-conduit docs/FEATURE_MAP.md.
 notes:
+  hermes install id: >-
+    capabilities.hermes_id hashes hermes_cli.install_identity.get_install_id() into the capabilities answer's
+    hermes_id, which Conduit keeps per saved dashboard to know one Hermes saved at two addresses (issues
+    2741, 2761). It must be one id for every profile of an install and stay the same across restarts; a
+    Hermes without it (or one that raises) leaves the field out, and Conduit falls back to shared chats.
   connector events: >-
     event_routes.py brings an admitted email, Slack or other platform message that matches one of the bot's
     rules to its Bot Chat from post_gateway_admission (gateway/run_inbound_consumer.py: session_key,
