@@ -156,12 +156,24 @@ def test_the_live_socket_gets_the_same_prompt(tmp_path, monkeypatch):
     vocabulary.install()  # once only
     assert streaming.open_streaming_session(None, purpose="conversation") == "session"
     assert seen == [({"provider": "openai", "prompt": "Base. Glossary: Kaishi."}, "conversation")]
+    # Unloading the plugin puts Hermes' own back.
+    vocabulary.uninstall()
+    assert not getattr(streaming.open_streaming_session, "_conduit_vocabulary", False)
+    streaming.open_streaming_session(None, {"prompt": "Raw."})
+    assert seen[-1] == ({"prompt": "Raw."}, "dictation")
+
+
+def test_a_garbled_time_reads_as_none(tmp_path):
+    (tmp_path / vocabulary.FILE_NAME).write_text('{"words": ["Kaishi"], "updated_at": ' + "9" * 400 + "}", encoding="utf-8")
+    state = vocabulary.VocabularyStore(tmp_path).view()
+    assert state["words"] == ["Kaishi"] and state["updated_at"] == 0.0
 
 
 def test_the_plugin_registers_the_hook():
     source = (ROOT / "__init__.py").read_text(encoding="utf-8")
     assert 'register_hook("pre_transcription", dictation_vocabulary.pre_transcription)' in source
     assert "dictation_vocabulary.install()" in source
+    assert "dictation_vocabulary.uninstall()" in source
 
 
 # --- Routes ----------------------------------------------------------------------------
@@ -174,6 +186,7 @@ def route_home(tmp_path, monkeypatch):
     monkeypatch.setattr(api.core, "_calls_home", lambda: profile_home)
     monkeypatch.setattr(api.core, "_profile_scope", lambda profile: contextlib.nullcontext())
     api.dictation._dictation_limiter._mints.clear()
+    api.dictation._dictation_read_limiter._mints.clear()
     return tmp_path
 
 
@@ -200,6 +213,13 @@ def test_the_routes_refuse_bad_requests(route_home):
     assert http.put(f"{BASE}/dictation/vocabulary", json={"words": "Kaishi"}).status_code == 400
     assert http.put(f"{BASE}/dictation/vocabulary", json=[1]).status_code == 400
     assert http.post(f"{BASE}/dictation/corrections", json={"heard": "a", "written": "a"}).status_code == 400
+
+
+def test_a_list_that_cant_be_read_answers_503(route_home):
+    # A directory where the file goes: there, but it can't be read.
+    (route_home / vocabulary.FILE_NAME).mkdir()
+    answer = _http().get(f"{BASE}/dictation/vocabulary")
+    assert answer.status_code == 503
 
 
 def test_dictation_words_are_a_capability():

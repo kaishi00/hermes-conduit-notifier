@@ -1328,6 +1328,7 @@ def _unload() -> None:
     compaction_skip.uninstall()
     resume_trace.uninstall()
     hidden_silence.uninstall()
+    dictation_vocabulary.uninstall()
     carried_display.uninstall()
     helper_holds.uninstall()
     helper_routes.uninstall()

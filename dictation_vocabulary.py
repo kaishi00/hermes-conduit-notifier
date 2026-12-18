@@ -165,7 +165,12 @@ class VocabularyStore:
         except VocabularyError:
             corrections = []
         updated = raw.get("updated_at")
-        updated = float(updated) if isinstance(updated, (int, float)) and not isinstance(updated, bool) else 0.0
+        try:
+            updated = float(updated) if isinstance(updated, (int, float)) and not isinstance(updated, bool) else 0.0
+        except OverflowError:  # an integer too large for a float
+            updated = 0.0
+        if updated != updated or updated in (float("inf"), float("-inf")):
+            updated = 0.0
         return {"words": words, "corrections": corrections, "updated_at": updated}
 
     @contextmanager
@@ -291,6 +296,19 @@ def install() -> None:
 
     open_streaming_session._conduit_vocabulary = True  # type: ignore[attr-defined]
     streaming.open_streaming_session = open_streaming_session
+
+
+def uninstall() -> None:
+    """The plugin unloads: the live transcription socket opens as Hermes' own
+    again, so a reload doesn't wrap the wrapper."""
+    try:
+        from speech.transcription import streaming
+    except Exception:  # noqa: BLE001 - a Hermes without live transcription
+        return
+    current = getattr(streaming, "open_streaming_session", None)
+    original = getattr(current, "__wrapped__", None)
+    if getattr(current, "_conduit_vocabulary", False) and original is not None:
+        streaming.open_streaming_session = original
 
 
 @contextmanager
