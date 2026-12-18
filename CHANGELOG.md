@@ -15,6 +15,19 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.298.0 (2026-12-18)
+
+### Fixes
+
+- An ask to a bot on your other Hermes no longer waits forever when its answer can't come back: if the Link
+  ends or stops being marked as your own, or the answer couldn't be sent in time, the ask fails, the asking
+  Bot Chat hears why, and you can resolve it in Conduit.
+
+### New and improved
+
+- Your dictation words and corrections from Conduit now reach Hermes' own speech to text: every
+  recording and live transcription on this Hermes expects those names and terms.
+
 ## 0.297.1 (2026-12-18)
 
 ### Fixes
