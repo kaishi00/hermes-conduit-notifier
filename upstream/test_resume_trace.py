@@ -54,3 +54,16 @@ def test_the_trace_goes_on_hermes_resume_and_comes_off() -> None:
     assert AuthorityConnection.__dict__["resume"] is own
     assert AuthorityConnection.__dict__["__init__"] is own_init
     assert AuthorityConnection.__dict__["dispatch"] is own_dispatch
+
+
+def test_hermes_reads_history_pages_on_the_transcript_pool_the_trace_samples() -> None:
+    # resume_trace marks the pool's threads by their name; a renamed pool
+    # would leave a slow history page's line without them.
+    sessions = pytest.importorskip("hermes_cli.web_routers.sessions")
+    pool = getattr(sessions, "_TRANSCRIPT_POOL", None)
+    if pool is None:
+        pytest.skip("this Hermes reads history pages on the default pool, which the trace samples")
+    spec = importlib.util.spec_from_file_location("conduit_resume_trace_pool", ROOT / "resume_trace.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert pool._thread_name_prefix.startswith(module.TRANSCRIPT_POOL_PREFIX)

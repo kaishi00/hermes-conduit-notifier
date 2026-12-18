@@ -381,7 +381,8 @@ async def watched(label: str, coroutine: Any) -> Any:
     loop ran and what the pools ran meanwhile. The plugin's history page
     (dashboard/api/history.py) runs through it: every return to a chat reads
     one, and on Eric's host it took 0.8 to 2.3 s for a page with nothing new
-    while the resume beside it took a tenth of that (2026-12-18)."""
+    while the resume beside it took a tenth of that (2026-12-18). Its first
+    ``MAX_SAMPLES`` samples (15 s) are counted, as for a resume."""
     try:
         watch = _Resume(coroutine, threading.get_ident())
         _begin(watch)
