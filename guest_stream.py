@@ -14,7 +14,6 @@ sizes only.
 
 from __future__ import annotations
 
-import json
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -22,28 +21,10 @@ from typing import Any, Callable, Optional
 from . import guest_protocol, room_envelope, room_mailbox
 
 _BACKOFF_S = (0.25, 0.5, 1.0, 2.0)
-_SHORT_ESCAPES = frozenset('"\\\b\f\n\r\t')
 
 
-def _encoded_len(body: dict) -> int:
-    """The bytes ``room_envelope.seal`` makes of a body, before sealing."""
-    return len(json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8", "replace"))
-
-
-def _char_cost(char: str) -> int:
-    """The bytes one character takes inside a JSON string, as seal encodes it."""
-    if char in _SHORT_ESCAPES:
-        return 2
-    code = ord(char)
-    if code < 0x20:
-        return 6
-    if code < 0x80:
-        return 1
-    if code < 0x800:
-        return 2
-    if code < 0x10000:
-        return 3
-    return 4
+_encoded_len = guest_protocol.encoded_len
+_char_cost = guest_protocol.char_cost
 
 
 class StreamPump:

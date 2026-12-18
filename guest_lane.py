@@ -10,8 +10,8 @@ stores one in ``conduit-guests/peers.json`` (owner only, file-locked like
 
 ``read_once`` reads the inbox once and opens only what a guest this lane
 admitted signed. Whatever else is there (an unknown link, a forged sender,
-another kind) is dropped, never read further or answered, and acked with the
-rest so it can't come again. The lane starts no threads: the loop that serves
+a kind a guest may not send) is dropped, never read further or answered, and
+acked with the rest so it can't come again. The lane starts no threads: the loop that serves
 turns is stage 2's, and the probe drives ``read_once`` itself. ``read_once``
 keeps no record of what it handed out, so a mailbox replaying a signed
 ``guest.send`` inside the envelope's freshness window hands it out again: the
@@ -39,8 +39,8 @@ logger = logging.getLogger(__name__)
 DIRECTORY = "conduit-guests"
 PEERS_NAME = "peers.json"
 VERSION = 1
-# What a guest may send the owner; stream, done and failed go the other way.
-KINDS = frozenset({guest_protocol.SEND})
+# What an admitted guest may send the owner; JOIN is the invite sender's alone, and the rest go the other way.
+KINDS = guest_protocol.KINDS_FROM_GUEST - {guest_protocol.JOIN}
 # Envelopes a read takes; whatever is left comes on the next.
 READ_LIMIT = 50
 # The statuses of an answer worth waiting out: a busy mailbox, or a proxy's gateway errors. A read that

@@ -121,3 +121,112 @@ def test_a_sealed_send_opens_to_the_same_body(tmp_path):
     assert opened.header.kind == "guest.send"
     assert protocol.parse_send(opened.body) == protocol.GuestSend(
         "turn-0001", "chat1", "Zoo on the 22nd? \N{GIRAFFE FACE}")
+
+
+# Stage 2: v2 bodies.
+
+def _sealed_size(tmp_path_factory, body, kind):
+    guest = identity_module.load_or_create(tmp_path_factory.mktemp("g"))
+    owner = identity_module.load_or_create(tmp_path_factory.mktemp("o"))
+    return len(envelope.seal(owner, link="guest1", recipient_sign=guest.signing_public,
+                             recipient_seal=guest.sealing_public, message_id=protocol.message_id("turn-0001", body["n"]),
+                             kind=kind, body=body, at=1_761_460_000))
+
+
+def _check_parts(tmp_path_factory, text, usage, first_n=3):
+    parts = protocol.done_parts("turn-0001", first_n, text, usage)
+    assert "".join(p["text"] for p in parts) == text
+    assert [p["n"] for p in parts] == list(range(first_n, first_n + len(parts)))
+    assert [p["part"] for p in parts] == list(range(len(parts)))
+    assert all(p["parts"] == len(parts) for p in parts)
+    assert [("usage" in p) for p in parts] == [False] * (len(parts) - 1) + [True]
+    for part in parts:
+        assert _sealed_size(tmp_path_factory, part, protocol.DONE) <= envelope.MAX_BYTES
+    return parts
+
+
+def test_done_parts_round_trip_a_long_text(tmp_path_factory):
+    parts = _check_parts(tmp_path_factory, "é" * 200_000, {"total_tokens": 9})
+
+    assert len(parts) >= 3
+    assert parts[-1]["usage"] == {"total_tokens": 9}
+
+
+def test_escape_heavy_done_parts_fit(tmp_path_factory):
+    for text in ("\\" * 200_000, '"' * 200_000, "\x01" * 100_000, "\N{GIRAFFE FACE}" * 80_000):
+        _check_parts(tmp_path_factory, text, {"total_tokens": 9})
+
+
+def test_a_short_done_is_one_part():
+    assert protocol.done_parts("turn-0001", 5, "Hi", {"total_tokens": 4}) == [
+        {"turn": "turn-0001", "n": 5, "part": 0, "parts": 1, "text": "Hi", "usage": {"total_tokens": 4}}]
+    empty = protocol.done_parts("turn-0001", 0, "", {})
+    assert len(empty) == 1 and empty[0]["text"] == "" and empty[0]["parts"] == 1
+
+
+GOOD = {
+    protocol.JOIN: {"req": "req-0001", "invite": "inv", "secret": "sec", "device": {"name": "Pixel"},
+                    "inbox": "ib", "sign": "sg", "seal": "sl", "mailbox": "https://m.example", "token": "tk"},
+    protocol.BOTS: {"req": "req-0001"},
+    protocol.CHATS: {"req": "req-0001", "bot": "rei"},
+    protocol.PAGE: {"req": "req-0001", "chat": "sess_1", "before": 20},
+    protocol.SEND: {"req": "req-0001", "turn": "turn-0001", "chat": "new", "bot": "rei", "text": "hi",
+                    "retry_of": "turn-0000"},
+    protocol.STOP: {"req": "req-0001", "turn": "turn-0001"},
+    protocol.ANSWER: {"req": "req-0001", "turn": "turn-0001", "prompt": "p1", "choice": "once"},
+    protocol.SYNC: {"req": "req-0001", "turn": "turn-0001", "after": -1},
+    protocol.LEAVE: {"req": "req-0001"},
+}
+
+
+@pytest.mark.parametrize("kind", sorted(GOOD))
+def test_every_request_kind_parses_and_refuses_junk(kind):
+    body = dict(GOOD[kind])
+    assert protocol.parse_request(kind, body) == body
+    assert protocol.parse_request(kind, {**body, "extra": 1}) == body
+    for bad in ({k: v for k, v in body.items() if k != "req"}, {**body, "req": "x"}, "text", None, [body]):
+        with pytest.raises(envelope.EnvelopeError) as raised:
+            protocol.parse_request(kind, bad)
+        assert raised.value.code == "malformed"
+    if "chat" in body:
+        with pytest.raises(envelope.EnvelopeError):
+            protocol.parse_request(kind, {**body, "chat": "a/b"})
+
+
+def test_request_kinds_are_the_guest_ones():
+    assert protocol.KINDS_FROM_GUEST == frozenset(GOOD)
+
+
+def test_answer_choice_is_at_most_2000_chars():
+    body = dict(GOOD[protocol.ANSWER])
+    assert protocol.parse_request(protocol.ANSWER, {**body, "choice": "x" * 2000})["choice"] == "x" * 2000
+    with pytest.raises(envelope.EnvelopeError):
+        protocol.parse_request(protocol.ANSWER, {**body, "choice": "x" * 2001})
+    assert protocol.parse_request(protocol.ANSWER, {**body, "choice": "once"})["choice"] == "once"
+
+
+def test_reply_ids_fit_the_mailbox():
+    for req in ("req-0001", "A" * 64, "a_b-c" * 4):
+        assert envelope.MESSAGE_ID.match(protocol.reply_id(req))
+        assert protocol.reply_id(req) == f"r.{req}"
+
+
+def test_send_with_new_chat_needs_a_bot():
+    body = {"req": "req-0001", "turn": "turn-0001", "chat": "new", "text": "hi"}
+    with pytest.raises(envelope.EnvelopeError):
+        protocol.parse_request(protocol.SEND, body)
+    assert protocol.parse_request(protocol.SEND, {**body, "chat": "sess_1"})["chat"] == "sess_1"
+
+
+def test_owner_bodies():
+    assert protocol.reply_body("req-0001", {"a": 1}) == {"req": "req-0001", "ok": True, "data": {"a": 1}}
+    assert protocol.reply_body("req-0001", code="not_yours") == {"req": "req-0001", "ok": False, "code": "not_yours"}
+    assert protocol.failed_body("turn-0001", 2, "lost", [{"name": "t", "state": "unknown"}])["tools"] == [
+        {"name": "t", "state": "unknown"}]
+    assert "tools" not in protocol.failed_body("turn-0001", 2, "lost")
+    with pytest.raises(envelope.EnvelopeError):
+        protocol.failed_body("turn-0001", 2, "lost", [{"name": "t", "state": "started"}])
+    assert protocol.revoked_body() == {}
+    assert protocol.bot_body("rei", "Rei") == {"id": "rei", "name": "Rei"}
+    assert protocol.prompt_body("turn-0001", 1, "p1", "approval", "Run it?", ["once", "always", "deny"])["kind"] == "approval"
+    assert protocol.welcome_body("req-0001", "g", "o", "tk", [protocol.bot_body("rei", "Rei")])["token"] == "tk"
