@@ -7223,10 +7223,32 @@ def test_another_chat_sends_the_users_words_to_a_workstream_and_stops_one(on, he
     stopped = call("work_stop", {"ref": ref}, session_id=chat)
     assert stopped["ok"] and on.get(ref).status == "stopped", stopped
     # A turn the user didn't start (a wake in that chat) passes on nothing.
-    monkeypatch.setattr(work.work_coord, "user_wrote", lambda home, session_id: False)
+    monkeypatch.setattr(work.work_coord, "user_asked_here", lambda home, session_id: False)
     refused = call("work_send", {"ref": ref, "text": "Carry on."}, session_id=chat)
     assert refused["error"] == "not_users_turn" and refused["note"] == work.ELSEWHERE_NOT_USERS
     assert call("work_stop", {"ref": ref}, session_id=chat)["error"] == "not_users_turn"
+
+
+def test_a_turn_only_a_background_notice_began_passes_nothing_on(home):
+    # Greptile on #1727: Hermes' own notice rows are nobody's, so a turn they alone began has no ask of the user's.
+    import sqlite3
+
+    home.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(home / "state.db")
+    db.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, "
+               "display_kind TEXT, tool_calls TEXT)")
+    notice = work.work_coord.BACKGROUND_NOTICE_HEAD
+    db.executemany("INSERT INTO messages (session_id, role, content, display_kind, tool_calls) VALUES (?, ?, ?, ?, ?)",
+                   [("chat", "user", "Draft the estimate.", None, None), ("chat", "assistant", "On it.", None, None),
+                    ("chat", "user", notice + " finished.", None, None)])
+    db.commit()
+    db.close()
+    assert not work.work_coord.user_asked_here(home, "chat")
+    db = sqlite3.connect(home / "state.db")
+    db.execute("INSERT INTO messages (session_id, role, content) VALUES ('chat', 'user', 'Stop the estimate.')")
+    db.commit()
+    db.close()
+    assert work.work_coord.user_asked_here(home, "chat")
 
 
 def test_another_chat_changes_only_the_bot_chats_workstreams(on, hermes):
@@ -7240,6 +7262,10 @@ def test_another_chat_changes_only_the_bot_chats_workstreams(on, hermes):
                    status="running")
     assert call("work_send", {"ref": asked.ref, "text": "x"}, session_id="20261218_plain_chat")["error"] == \
         "not_bot_chats"
+    # Work a group room sent reports in that room, so it isn't this chat's to change.
+    roomy = on.add("workstream", title="Room work", session_id="20261218_room_work", coordinator=BOT_CHAT,
+                   reply_to={"to": "room", "room": "r1", "session": "s"}, status="running")
+    assert call("work_stop", {"ref": roomy.ref}, session_id="20261218_plain_chat")["error"] == "not_bot_chats"
     # A workstream still never changes another: it tells its coordinator.
     start()
     other = start(title="Other", instructions="Something else.", new=True)

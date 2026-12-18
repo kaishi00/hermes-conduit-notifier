@@ -264,8 +264,9 @@ NOT_BOT_CHAT_STEER = (" To pass the user's words to one of this bot's workstream
                       "find it with work_list and use work_send or work_stop.")
 ELSEWHERE_NOT_USERS = ("From a chat that isn't the Bot Chat, work_send and work_stop pass on only what the user asks "
                        "in it, and the user didn't start this turn, so nothing was sent or stopped.")
-ELSEWHERE_NOT_HERS = ("{ref} isn't one of the Bot Chat's workstreams, so this chat can't change it. Name one from "
-                      "work_list.")
+ELSEWHERE_NOT_HERS = ("{ref} isn't one of the Bot Chat's workstreams (an ask, a call's job, or work a group room "
+                      "sent, which reports there), so this chat can't change it. Name one from work_list, or tell "
+                      "the user where to say it.")
 ELSEWHERE_SENT = (" It came from this chat, so tell the user in a line that it went through; {ref}'s report goes "
                   "to the Bot Chat, as all its work's does.")
 ELSEWHERE_STOPPED = (" Tell the user in a line. The Bot Chat sees it stopped, and work_send from there or here "
@@ -1201,7 +1202,7 @@ def _elsewhere(home: Path, name: str, args: dict, chat: str) -> dict:
     if name == "work_list":
         _sweep(home, store)
         return _list(store, args)
-    if name in ("work_send", "work_stop") and not work_coord.user_wrote(home, chat):
+    if name in ("work_send", "work_stop") and not work_coord.user_asked_here(home, chat):
         return {"ok": False, "error": "not_users_turn", "note": ELSEWHERE_NOT_USERS}
     broker = work_broker.Broker(home)
     _sweep(home, store, broker)
@@ -1210,8 +1211,9 @@ def _elsewhere(home: Path, name: str, args: dict, chat: str) -> dict:
         return _no_such(args.get("ref"))
     if name == "work_read":
         return _read(home, work, bool(args.get("transcript")))
-    if work.kind != "workstream" or _from_call(work) or work.session_id == chat:
-        # Asks are the Bot Chat's to answer, and a call's job is its call's.
+    if work.kind != "workstream" or _from_call(work) or _in_room(work) or work.session_id == chat:
+        # Asks are the Bot Chat's to answer, a call's job is its call's, and
+        # work a group room sent reports there, out of this chat's sight.
         return {"ok": False, "ref": work.ref, "error": "not_bot_chats", "note": ELSEWHERE_NOT_HERS.format(ref=work.ref)}
     if name == "work_stop":
         stopped = _stop(store, broker, work)

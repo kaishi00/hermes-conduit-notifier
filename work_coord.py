@@ -373,6 +373,16 @@ def user_wrote(home: Path, session_id: Any) -> bool:
     return prompts is None or not prompts or any(_users_own(prompt) for prompt in prompts)
 
 
+def user_asked_here(home: Path, session_id: Any) -> bool:
+    """Whether the turn under way in a chat that isn't the Bot Chat has a
+    message of the user's own: a turn begun only by Hermes' notices (a
+    background process finished) or by the plugin's wake has none, so it
+    passes nothing on to the Bot Chat's work (notifier issue 1717).
+    Unreadable: yes, as ``user_wrote``."""
+    prompts = _turn_prompts(home, session_id)
+    return prompts is None or any(_users_own(prompt) for prompt in prompts)
+
+
 def self_started(home: Path, session_id: Any, store: Optional[work_store.Store] = None) -> bool:
     """Whether the Bot Chat's turn under way was started by the plugin (a
     work update: hidden, or stored without its mark), not by the user. A
