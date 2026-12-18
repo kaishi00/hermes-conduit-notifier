@@ -12,7 +12,10 @@ stores one in ``conduit-guests/peers.json`` (owner only, file-locked like
 admitted signed. Whatever else is there (an unknown link, a forged sender,
 another kind) is dropped, never read further or answered, and acked with the
 rest so it can't come again. The lane starts no threads: the loop that serves
-turns is stage 2's, and the probe drives ``read_once`` itself. Only sizes and
+turns is stage 2's, and the probe drives ``read_once`` itself. ``read_once``
+keeps no record of what it handed out, so a mailbox replaying a signed
+``guest.send`` inside the envelope's freshness window hands it out again: the
+turn loop keeps the turn ids it has served and drops a repeat. Only sizes and
 codes are logged, never a token or a message.
 """
 

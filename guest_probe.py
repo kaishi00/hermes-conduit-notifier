@@ -78,7 +78,8 @@ def probe(root: Any, *, profile: str, message: str, interval_s: float = 0.25, tu
     if type(turns) is not int or turns < 1:
         raise ValueError("turns is 1 or more")
     report: dict[str, Any] = {"profile": profile, "interval_s": interval_s, "turns_asked": turns, "turns": [],
-                              "median": {}, "mailbox_sends_per_min_peak": 0,
+                              "median": {}, "guest_sends_per_min_peak": 0,
+                              "lane_sends_per_min_peak": 0, "mailbox_sends_per_min_peak": 0,
                               "mailbox_sends_per_min_limit": SENDS_PER_MINUTE_LIMIT, "failed": None}
     root = Path(root)
     home = root if profile == DEFAULT_PROFILE else root / "profiles" / profile
@@ -247,7 +248,8 @@ class _Run:
             else:
                 row["failed"] = str(body.get("code") or "turn_failed")
         else:
-            row["failed"] = "send_failed" if stats["failed"] else "guest_read_timeout"
+            # A pump still sending keeps its pump_timeout: that is why nothing closed.
+            row["failed"] = row["failed"] or ("send_failed" if stats["failed"] else "guest_read_timeout")
         if result.failed:
             row["failed"] = result.failed
         return row

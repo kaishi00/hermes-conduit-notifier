@@ -241,6 +241,16 @@ def test_a_pump_still_sending_is_reported_not_counted(hermes_root, api, monkeypa
     assert report["failed"] == "pump_timeout"
 
 
+def test_a_pump_still_sending_keeps_its_reason_when_nothing_closes(hermes_root, api, monkeypatch):
+    _script_turns(api, 1)
+    monkeypatch.setattr(probe_module.guest_stream.StreamPump, "join", lambda self, timeout: False)
+    monkeypatch.setattr(probe_module._GuestReader, "wait_for_close", lambda self, turn_id, timeout: [])
+
+    report = probe_module.probe(hermes_root, profile="laifu", message=MESSAGE, interval_s=0.05, turns=1)
+
+    assert report["turns"][0]["failed"] == "pump_timeout"
+
+
 def test_the_guest_first_token_is_the_first_batch_with_text(hermes_root, api):
     frames = [_frame("run.started", {"run_id": "run_1"}),
               _frame("tool.started", {"message_id": "msg_1", "tool_name": "web_search"}), 0.4,
@@ -305,6 +315,7 @@ def test_probe_of_a_profile_that_isnt_there(hermes_root, api):
     report = probe_module.probe(hermes_root, profile="nobody", message=MESSAGE)
 
     assert report["failed"] == "no_profile"
+    assert report["guest_sends_per_min_peak"] == report["lane_sends_per_min_peak"] == 0
     assert api.requests == []
 
 
