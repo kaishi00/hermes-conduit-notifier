@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.299.4 (2026-12-18)
+
+### Fixes
+
+- A calendar entry's prep, Pulse's look ahead and what it holds for a place no longer ask you to approve a command
+  or answer a question that Hermes asked about in a chat; Conduit shows the ones still waiting.
+
 ## 0.299.3 (2026-12-18)
 
 ### Fixes
