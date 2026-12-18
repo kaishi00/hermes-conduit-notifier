@@ -173,6 +173,12 @@ def test_a_note_previews_as_a_note_and_a_cron_report_by_its_job(tmp_path):
     }
 
 
+def test_the_preview_knows_a_cron_note_by_the_header_the_plugin_writes():
+    from conduit_push import cron_bot_chat
+    found = unread._CRON_NOTE.match(cron_bot_chat.HEADER.format(name="News") + "\n\nRain.")
+    assert found and found.group(1) == "News"
+
+
 def test_an_odd_time_still_previews(tmp_path):
     home = _state(tmp_path, [("odd", "assistant", "A reply.", None, "2026-11-03 15:43:11")])
     assert unread.latest_preview(home, ["odd"]) == {"odd": {"role": "assistant", "text": "A reply.", "at": None}}
