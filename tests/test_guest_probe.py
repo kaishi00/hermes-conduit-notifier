@@ -383,6 +383,20 @@ def test_cli_guests_probe_prints_json(hermes_root, api, monkeypatch, capsys):
     assert probe_module.DEFAULT_MESSAGE == "Count from one to sixty in words, one per line."
 
 
+def test_cli_guests_probe_runs_in_the_active_profile(hermes_root, api, monkeypatch, capsys):
+    # `hermes conduit-push guests probe --profile laifu`: Hermes takes the --profile and makes laifu active.
+    cli = _load("conduit_push.cli", ROOT / "cli.py")
+    monkeypatch.setattr(sys.modules["hermes_constants"], "get_hermes_home", lambda: hermes_root / "profiles" / "laifu")
+    monkeypatch.setattr(cli, "_profile_name", lambda: "laifu")
+    _script_turns(api, 1)
+
+    code = cli.dispatch(argparse.Namespace(conduit_push_action="guests", guests_action="probe", profile=None,
+                                           message=None, interval=0.1, turns=1, json=True))
+
+    report = json.loads(capsys.readouterr().out)
+    assert code == 0 and report["profile"] == "laifu" and report["failed"] is None
+
+
 def test_cli_guests_probe_exits_1_when_it_fails(hermes_root, api, monkeypatch, capsys):
     cli = _load("conduit_push.cli", ROOT / "cli.py")
     monkeypatch.setattr(sys.modules["hermes_constants"], "get_hermes_home", lambda: hermes_root)
