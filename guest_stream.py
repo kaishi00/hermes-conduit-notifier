@@ -213,7 +213,8 @@ class StreamPump:
                 if not error.retryable or attempt >= self._retries:
                     self._mark_failed()
                     return False
-                self._sleep(_BACKOFF_S[min(attempt, len(_BACKOFF_S) - 1)])
+                # The mailbox (or a proxy in front of it) may say how long to wait.
+                self._sleep(max(_BACKOFF_S[min(attempt, len(_BACKOFF_S) - 1)], error.retry_after or 0.0))
                 attempt += 1
                 with self._cond:
                     self._stats["retries"] += 1

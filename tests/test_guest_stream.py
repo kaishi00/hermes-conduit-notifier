@@ -219,6 +219,19 @@ def test_retries_back_off_and_run_out():
     assert pump.stats()["failed"] is True
 
 
+def test_a_retry_waits_as_long_as_the_refusal_asks():
+    fake = FakeTime()
+    fake.hold.set()
+    refusal = mailbox.MailboxError("rate_limited", "busy", status=429, retry_after=2.0)
+    recorder = Recorder(fail=[refusal])
+    pump = make(recorder, fake, interval_s=0.0)
+    pump.feed(delta("hello"))
+    pump.finish("x", {})
+    assert pump.join(10)
+
+    assert 2.0 in fake.slept and pump.stats()["failed"] is False
+
+
 def test_a_lasting_failure_stops_the_pump():
     fake = FakeTime()
     fake.hold.set()

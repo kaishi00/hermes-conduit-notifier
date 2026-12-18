@@ -293,6 +293,26 @@ def test_a_failed_pump_doesnt_wait_for_a_close(hermes_root, api, monkeypatch):
     assert _lane_senders(hermes_root) == []
 
 
+def test_the_guests_message_is_sent_again_with_the_same_id_when_refused(hermes_root, api, monkeypatch):
+    _script_turns(api, 1)
+    send = mailbox_module.send
+    keys = []
+
+    def busy_once(*args, **kwargs):
+        keys.append(kwargs.get("idempotency_key"))
+        if len(keys) == 1:
+            raise mailbox_module.MailboxError("rate_limited", "busy", status=429, retry_after=0.1)
+        return send(*args, **kwargs)
+
+    monkeypatch.setattr(mailbox_module, "send", busy_once)
+
+    report = probe_module.probe(hermes_root, profile="laifu", message=MESSAGE, interval_s=0.1, turns=1)
+
+    assert report["failed"] is None
+    guest_keys = [key for key in keys if key and key.startswith("s.")]
+    assert len(guest_keys) == 2 and guest_keys[0] == guest_keys[1]
+
+
 def test_a_reader_the_mailbox_refuses_says_so(hermes_root, api, monkeypatch):
     _script_turns(api, 1)
     lane_inbox = lane_module.GuestLane(hermes_root).identity().inbox
