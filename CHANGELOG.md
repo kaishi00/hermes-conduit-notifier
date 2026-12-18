@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.299.1 (2026-12-18)
+
+### Fixes
+
+- An answer to another Hermes' ask, sent again after the first one couldn't get through, no longer loses to the note that said the first was lost: that note is taken back, so the ask isn't failed.
+
 ## 0.299.0 (2026-12-18)
 
 ### New and improved
