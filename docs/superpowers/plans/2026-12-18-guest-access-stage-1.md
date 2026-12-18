@@ -23,7 +23,7 @@
 
 ## Review Focus
 
-1. **The API server isn't on, or the profile has no key.** The probe and lane should fail with a `guest.failed` `code: "api_server_off"`, not a traceback. The test goes in Task 4.
+1. **The API server isn't on, or the profile's key is refused.** The probe and lane should fail with a `guest.failed` `code: "api_server_off"` or `"api_key_refused"`, not a traceback. The test goes in Task 4.
 2. **The stream dies mid-turn** (Hermes restart, SSE cut). The guest should get `guest.failed` `code: "stream_lost"` after the text already sent, never silence. The test goes in Task 4.
 3. **A mailbox send fails while the stream runs** (429, a network blip). The pump should retry with the same message id (idempotent) and keep accumulating, so no delta is lost or doubled. The test goes in Task 2.
 4. **One delta larger than an envelope** (a pasted wall of text as a single chunk). The batcher splits it across envelopes in order. The test goes in Task 2.
@@ -71,16 +71,16 @@
 **Interfaces:**
 - Consumes: `guest_protocol.stream_body`, `done_body`, `failed_body`, `message_id`, `STREAM`, `DONE`, `FAILED`.
 - Produces: `class StreamPump`
-  - `__init__(self, turn_id: str, send: Callable[[str, str, dict], None], *, interval_s: float = 0.25, max_item_bytes: int = 200_000, clock=time.monotonic, sleep=time.sleep, retries: int = 4)`. `send(kind, message_id, body)` raises `room_mailbox.MailboxError` on failure.
+  - `__init__(self, turn_id: str, send: Callable[[str, str, dict], None], *, interval_s: float = 0.25, max_item_bytes: int = 180_000, clock=time.monotonic, sleep=time.sleep, retries: int = 4)`. `send(kind, message_id, body)` raises `room_mailbox.MailboxError` on a mailbox failure, or `room_envelope.EnvelopeError` if sealing fails. The pump catches both: an `EnvelopeError` stops it like a lasting failure, never escaping the thread.
   - `feed(self, item: dict) -> None`: thread-safe, never blocks on the network.
   - `finish(self, text: str, usage: dict) -> None` and `fail(self, code: str) -> None`: flush what's pending, then send the closing envelope.
   - `join(self, timeout: float) -> bool`
-  - `stats(self) -> dict` with keys `batches`, `bytes`, `first_send_at`, `last_send_at`, `retries`.
+  - `stats(self) -> dict` with keys `batches`, `bytes`, `first_send_at`, `last_send_at`, `retries`, `failed`.
 - Behavior:
   - One sender thread sends at most one batch per `interval_s`.
   - While a send is in flight, `feed` keeps accumulating, and the next batch carries all of it, so batches coalesce under a slow mailbox.
   - Adjacent delta items merge into one.
-  - A batch's encoded body stays under `max_item_bytes`. A single longer delta splits across consecutive `n`.
+  - A batch's JSON-encoded body (measured after escaping, as `seal` encodes it) stays under `max_item_bytes`; 180,000 leaves room for sealing's base64 growth (4/3) and the ~550-byte header under `MAX_BYTES`. A single longer delta splits across consecutive `n`.
   - A retryable `MailboxError` (`.retryable`) resends the same `message_id` with backoff 0.25, 0.5, 1, 2 s. A non-retryable error, or retries running out, stops the pump and calls nothing further. `stats()["failed"]` is set.
 
 - [ ] **Step 1: Write the failing tests.** They use a fake clock and a recording `send`.
@@ -153,7 +153,7 @@
   - `assistant.completed` sets the final text.
   - `run.failed` and `error` give `failed="turn_failed"`.
   - `done` ends the turn.
-  - Connection refused or 401/403 gives `failed="api_server_off"`.
+  - Connection refused gives `failed="api_server_off"`; 401/403 gives `failed="api_key_refused"`.
   - EOF before `done` gives `failed="stream_lost"`.
   - Approvals (`approval.request`) are out of stage 1. They're logged as seen, and the turn waits (stage 2 routes them).
 - `author` is `{"id": f"guest:{guest_id}", "name": <guest name>, "is_bot": false}`, which labels memory with the speaker (doc: Shared guest facts tagged by name).
@@ -163,7 +163,7 @@
   - `test_completed_text_is_the_result`
   - `test_eof_before_done_is_stream_lost`: the fake server closes after two deltas. `failed == "stream_lost"`, and both items were delivered.
   - `test_no_api_server_is_api_server_off`: a closed port.
-  - `test_a_refused_key_is_api_server_off`: a 401.
+  - `test_a_refused_key_is_api_key_refused`: a 401.
   - `test_the_key_never_reaches_the_log` (caplog)
 - [ ] **Step 2:** Run `python -m pytest --rootdir=tests tests/test_guest_turns.py -q`. Expected: FAIL.
 - [ ] **Step 3:** Implement `guest_turns.py`. Read the SSE stream line by line with `http.client` and a socket timeout of 30 s between frames (the API server sends keepalives).
@@ -174,13 +174,13 @@
 
 **Files:**
 - Create: `guest_probe.py`
-- Modify: `cli.py`, adding the `guests` subcommand with one action, `probe`.
+- Modify: `cli.py`, adding the `guests` subcommand with one action, `probe`. It is hidden from `--help` (`help=argparse.SUPPRESS`) until stage 2 makes guests real, which is why stage 1 needs no `changes/` note.
 - Test: `tests/test_guest_probe.py`, which wires the real Node mailbox to the fake SSE server from Task 4.
 
 **Interfaces:**
 - Consumes: Tasks 1-4.
 - Produces:
-  - `probe(root, *, profile: str, message: str, interval_s: float = 0.25, turns: int = 3, out=sys.stdout) -> dict`
+  - `probe(root, *, profile: str, message: str, interval_s: float = 0.25, turns: int = 3, out: Optional[TextIO] = None) -> dict` (`None` means `sys.stdout`, read at call time so `capsys` sees it)
   - The CLI is `hermes conduit-push guests probe [--profile P] [--message M] [--interval S] [--turns N] [--json]`.
 - Behavior:
   1. Make a throwaway guest identity in a temp dir and register its inbox on the configured mailbox.
@@ -198,7 +198,7 @@
 
 - [ ] **Step 1: Write the failing tests**
   - `test_probe_runs_turns_end_to_end_and_reports_timings`: 2 turns against the fakes. Every key is present, `batches >= 1`, and the guest's joined text equals the fake reply.
-  - `test_probe_cleans_up_on_failure`: the fake API server returns 401. The report has `failed: "api_server_off"`, and afterwards the guest inbox and the lane's sender are gone (the mailbox's `senders()` is empty).
+  - `test_probe_cleans_up_on_failure`: the fake API server returns 401. The report has `failed: "api_key_refused"`, and afterwards the guest inbox and the lane's sender are gone (the mailbox's `senders()` is empty).
   - `test_probe_prints_no_message_text` (capsys)
 - [ ] **Step 2:** Run `python -m pytest --rootdir=tests tests/test_guest_probe.py -q`. Expected: FAIL.
 - [ ] **Step 3:** Implement.
