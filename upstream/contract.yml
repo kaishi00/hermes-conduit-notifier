@@ -966,6 +966,8 @@ imports:
     optional: ["attachable", "gateway_profile_home"]
   hermes_cli.gateway_runtime_start:
     optional: ["start_detached_replacement"]
+  hermes_cli.install_identity:
+    optional: ["get_install_id"]
   hermes_cli.inventory:
     optional: ["load_picker_context"]
   hermes_cli.managed_scope:
@@ -1121,6 +1123,7 @@ module_paths:
   - hermes_cli/gateway_lifecycle_guards
   - hermes_cli/gateway_runtime
   - hermes_cli/gateway_runtime_start
+  - hermes_cli/install_identity
   - hermes_cli/inventory
   - hermes_cli/managed_scope
   - hermes_cli/model_switch

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import secrets
 import sys
@@ -609,6 +610,23 @@ def is_managed() -> bool:
     return managed_by() is not None or _hermes_is_managed()
 
 
+def hermes_id() -> Optional[str]:
+    """This Hermes install's id for Conduit: the same on every profile and at
+    every address it's reached at, so Conduit knows one Hermes saved twice
+    (issues 2741, 2761) rather than guessing from a chat both lists share.
+    Made from Hermes' own install identity (hermes_cli.install_identity, one
+    for every profile of an install), hashed so the id Hermes keeps for
+    itself isn't handed out. None on a Hermes without one."""
+    try:
+        from hermes_cli.install_identity import get_install_id
+        raw = get_install_id()
+    except Exception:  # noqa: BLE001 - an older Hermes has no install identity
+        return None
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    return hashlib.sha256(f"conduit-hermes-id:{raw.strip().lower()}".encode()).hexdigest()[:32]
+
+
 @router.get("/capabilities")
 async def get_capabilities(response: Response) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
@@ -624,6 +642,9 @@ async def get_capabilities(response: Response) -> Dict[str, Any]:
     name = instance_name()
     if name:
         body["name"] = name
+    hermes = hermes_id()
+    if hermes:
+        body["hermes_id"] = hermes
     if _room_chats_kept():
         body["room_chats_kept"] = True
     degraded = _degraded()
