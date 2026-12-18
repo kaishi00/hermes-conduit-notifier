@@ -1049,7 +1049,7 @@ API key. First sign in on the Hermes host with `hermes auth` and choose OpenAI C
 | Method | Path | Returns |
 |--------|------|---------|
 | GET | `/api/plugins/conduit_push/gpt-live/status` | `{ok, auth, available, reason, model, voice, source, api}` |
-| POST | `/api/plugins/conduit_push/gpt-live/session` | `{ok, auth, session: {id}, transport: {type, sdp}, source, voice, briefing_applied, briefing_clipped, greeting_applied}` (plus `briefing_rest` when the session took only part of the briefing, `model` on the API path, and `events: "ga"` for a call on Codex's GA endpoint) |
+| POST | `/api/plugins/conduit_push/gpt-live/session` | `{ok, auth, session: {id}, transport: {type, sdp}, source, voice, briefing_applied, briefing_clipped, greeting_applied}` (plus `briefing_rest` when the session took only part of the briefing, `model` on the API path, and `events: "ga"` for a call on Codex's GA endpoint, and `voice_instructions` when the session didn't take the briefing and the profile sets `voice.gpt_live.instructions`) |
 
 The session route takes `{"sdp": "<WebRTC offer>", "history": [...], "voice": "cove", "briefing": "..."}` (history
 optional, last 40 items kept; voice optional and, when given, used instead of `subscription_voice`; briefing optional, up to 65,536 characters (32,768 before 0.52.1), so the model has Conduit's rules before it speaks: on the API path it's added to the session instructions; on the subscription (0.164.5+) it's the first seeded item, a developer message, because gpt-live-1-codex doesn't read the instructions, and Codex allows the seeded items (briefing and history together) 8,192 estimated tokens, so the history keeps its newest turns within about 2,000 of them and what Hermes remembers is cut first, then the persona (`briefing_clipped` says so), then the history goes; when Conduit's rules and the call's own blocks still don't fit, the session takes as much of them as fits, from the start, with the language rule, and `briefing_rest` holds the rest, for Conduit to send after the start; `briefing_applied` is false when the briefing isn't in the session, and Conduit then sends it whole as context after the start; greeting optional: absent, the model is told to stay silent until the user speaks; `""` or text (up to 200 characters), Conduit opens the call with its own greeting turn; call_opening optional (0.17.1+): `true` for a call Hermes placed, which Conduit opens with its own turn saying why it rang. `greeting_applied` is always false since 0.130.4: the model no longer speaks first from its instructions (it stays silent until the session idles out), so Conduit's speakable turn is every call's opening) and returns the SDP answer plus the `voice` it used. The plugin posts the
@@ -1079,6 +1079,15 @@ voice:
     subscription_voice: cove
     instructions: ""   # extra persona sentences
 ```
+
+`instructions` reaches a call on either billing path. On the API path it joins
+the session's instructions. Neither Codex endpoint reads those on a ChatGPT
+plan, so there the plugin puts it in Conduit's briefing instead, just before
+the language rule and outside the persona's 8,000-character cap (up to 4,000
+characters of its own): in the seeded briefing on the old endpoint, and as
+`voice_instructions` in the session answer on the GA one (or whenever the
+session didn't take the briefing), which Conduit sends with its briefing after
+the start (Conduit issue 4846).
 
 When the host's Hermes ships the same exchange, both routes hand the request to
 Hermes (`source: "hermes"`) and keep serving the same URLs, so Conduit needs no

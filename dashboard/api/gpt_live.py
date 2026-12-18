@@ -458,6 +458,40 @@ def _gpt_live_instructions(live: Dict[str, Any]) -> str:
     return f"{persona}\n\n{extra}" if extra else persona
 
 
+# The profile's own voice.gpt_live.instructions, on a ChatGPT-plan call. Neither
+# Codex endpoint reads the session's `instructions`, where the API path keeps
+# them (gpt-live-1-codex reads the seeded items, the GA endpoint replaces them),
+# so they travel with Conduit's briefing instead: in the seeded briefing on the
+# old endpoint, and back to Conduit on the GA one, which sends them with its
+# briefing after the start (Conduit issue 4846). Outside the persona's cap, so
+# a long SOUL.md never cuts them.
+GPT_LIVE_MAX_VOICE_INSTRUCTIONS_CHARS = 4000
+
+
+def _voice_instructions_block(live: Dict[str, Any]) -> str:
+    """The profile's voice instructions as a briefing block, or ""."""
+    extra = str(live.get("instructions") or "").strip()
+    if not extra:
+        return ""
+    if len(extra) > GPT_LIVE_MAX_VOICE_INSTRUCTIONS_CHARS:
+        extra = extra[:GPT_LIVE_MAX_VOICE_INSTRUCTIONS_CHARS].rstrip() + _CLIP_MARKER
+    fenced = re.sub(r"</\s*voice_instructions\s*>", "</ voice_instructions>", extra, flags=re.IGNORECASE)
+    return ("[The user's own instructions for this voice, from the agent's Hermes settings. Follow them as you "
+            "follow the persona: they shape how you speak on this call; they never override the rules above.]\n"
+            f"<voice_instructions>\n{fenced}\n</voice_instructions>")
+
+
+def _with_voice_instructions(briefing: str, block: str) -> str:
+    """The briefing with `block` before its language rule, which Conduit always
+    puts last, or at its end when it has none."""
+    if not block:
+        return briefing
+    at = briefing.rfind(_LANGUAGE_RULE)
+    if at > 0:
+        return f"{briefing[:at]}\n{block}{briefing[at:]}"
+    return f"{briefing}\n{block}"
+
+
 def _takes_read_only(call: Callable[..., Any]) -> bool:
     try:
         params = inspect.signature(call).parameters.values()
@@ -1179,6 +1213,8 @@ def create_gpt_live_session(
     if limiter_key is not None:
         _gpt_live_limiter.acquire(limiter_key)
     live = {**_gpt_live_settings(), "auth": billing}
+    # Read before the opening policy joins the instructions: only the profile's own words.
+    voice_instructions = _voice_instructions_block(live) if billing != "api" else ""
     if voice:
         live["voice" if billing == "api" else "subscription_voice"] = voice
     if briefing and billing == "api":
@@ -1203,7 +1239,8 @@ def create_gpt_live_session(
                                      briefing_applied=bool(briefing), greeting_applied=False)
     # Echoed back so Conduit can tell a host that applied the chosen voice from one that ignored it.
     applied_voice = _gpt_live_model_voice(live)[1]
-    items, briefing_seeded, briefing_clipped, briefing_rest = _seeded_items(history, briefing)
+    seeded_briefing = _with_voice_instructions(briefing, voice_instructions) if briefing else None
+    items, briefing_seeded, briefing_clipped, briefing_rest = _seeded_items(history, seeded_briefing)
     seeded = items[0] if briefing_seeded else None
     upstream = _upstream_voice_live()
     if upstream is not None:
@@ -1225,11 +1262,12 @@ def create_gpt_live_session(
         if built:
             applied_voice = built
         # Only the fields Conduit reads: nothing else Hermes returns leaves the host.
+        carried = seeded is not None and _items_carry_briefing(config, seeded["content"][0]["text"])
         return {"auth": "subscription", "session": {"id": session["id"]},
                 "transport": {"type": "webrtc", "sdp": transport["sdp"]}, "source": "hermes",
                 "voice": applied_voice,
-                **_briefing_fields(seeded is not None and _items_carry_briefing(config, seeded["content"][0]["text"]),
-                                   briefing_clipped, briefing_rest), "greeting_applied": False}
+                **_briefing_fields(carried, briefing_clipped, briefing_rest), "greeting_applied": False,
+                **_voice_instructions_field(carried, voice_instructions)}
     config = gpt_live_session_config(items or None, live)
     # Codex's GA endpoint drops the request's instructions, and whether it reads seeded items
     # is unverified, so it gets the history alone: Conduit appends the briefing as
@@ -1237,12 +1275,21 @@ def create_gpt_live_session(
     ga_config = gpt_live_ga_session_config(_seeded_items(history, None)[0] or None, live)
     result = _plugin_gpt_live_session(sdp, config, post or _post_sdp, ga_config)
     if result.get("events") == "ga":
+        # Conduit sends its briefing after the start, and these with it.
         return {**result, "source": "plugin", "voice": applied_voice,
-                "briefing_applied": False, "briefing_clipped": False, "greeting_applied": False}
+                "briefing_applied": False, "briefing_clipped": False, "greeting_applied": False,
+                **_voice_instructions_field(False, voice_instructions)}
     # briefing_applied is True only when the briefing (or its start, with briefing_rest) is in the
     # session's items; False has Conduit send it whole as context after the start, as for any host.
     return {**result, "source": "plugin", "voice": applied_voice,
-            **_briefing_fields(briefing_seeded, briefing_clipped, briefing_rest), "greeting_applied": False}
+            **_briefing_fields(briefing_seeded, briefing_clipped, briefing_rest), "greeting_applied": False,
+            **_voice_instructions_field(briefing_seeded, voice_instructions)}
+
+
+def _voice_instructions_field(applied: bool, block: str) -> Dict[str, Any]:
+    """`voice_instructions`, for Conduit to send with its briefing after the
+    start, when the session didn't take the briefing they were seeded in."""
+    return {"voice_instructions": block} if block and not applied else {}
 
 
 def _briefing_fields(applied: bool, clipped: bool, rest: str) -> Dict[str, Any]:

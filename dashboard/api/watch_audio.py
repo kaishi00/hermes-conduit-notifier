@@ -61,7 +61,8 @@ router = core.router
 # greeting_applied: always false now, so the Watch opens a greeting or a call
 # from Hermes with its own turn (notifier #541), and events "ga" for a session
 # on Codex's GA endpoint, whose events the Watch then speaks, appending the
-# briefing itself (Conduit issue 2236); for Local Live session_id, the call's chat, and
+# briefing itself (Conduit issue 2236), and voice_instructions, the profile's
+# own, which the Watch sends with that briefing (Conduit issue 4846); for Local Live session_id, the call's chat, and
 # resumed), "ended" (reason) and
 # "error" (code, message). The Watch waits for "started" before it sends
 # audio or events. It owns the conversation, as the phone does: it speaks each
@@ -891,6 +892,9 @@ def _gpt_live_started(engine: str, answer: Dict[str, Any]) -> Dict[str, Any]:
         "greeting_applied": bool(answer.get("greeting_applied")),
         # Codex's GA endpoint: the Watch speaks the GA events and appends the briefing.
         **({"events": "ga"} if answer.get("events") == "ga" else {}),
+        # The profile's voice instructions the session didn't take: sent with that briefing (Conduit issue 4846).
+        **({"voice_instructions": answer["voice_instructions"]}
+           if isinstance(answer.get("voice_instructions"), str) and answer["voice_instructions"] else {}),
     }
 
 
