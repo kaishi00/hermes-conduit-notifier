@@ -123,6 +123,11 @@ watch_paths:
   # event_routes.on_dispatch: pre_gateway_dispatch's webhook fire site, just before admission (stage 2).
   - gateway/platforms/webhook_ingress.py
   - tui_gateway/contracts/server_requests.py
+  # guest_turns.py runs a guest's turn through the API server's sessions (POST /api/sessions, its chat/stream
+  # SSE, DELETE): the routes, the event names and the body's author (upstream/test_guest_turns_upstream.py).
+  - gateway/platforms/api_server.py
+  - gateway/platforms/api_server_runs.py
+  - agent/turn_author.py
 
 # Words that make a changed hunk worth a closer look.
 keywords: [websocket, profile, plugin_api, isolation, consent, refused, ticket, session_token, x-hermes,
@@ -728,6 +733,15 @@ notes:
     the saved list expanded (desktop issue 1110). Rows come from
     hermes_cli.tools_config._get_effective_configurable_toolsets and _toolset_allowed_for_platform;
     _CONFIG_ONLY_TOOLSETS keep Hermes' answer. upstream/test_bot_toolsets.py holds it.
+  guest lane turns: >-
+    A guest's turn on a shared bot (guest access, stage 1; dormant until stage 2) runs in the bot's
+    profile through this Hermes' API server, with the profile's API_SERVER_KEY: guest_turns.create_chat
+    makes the session (POST /api/sessions, source conduit_guest), run_turn sends the message with its
+    author (POST /api/sessions/{id}/chat/stream) and reads assistant.delta, tool.started|completed|failed,
+    assistant.completed, run.<status>, error and done, and delete_chat removes it (DELETE
+    /api/sessions/{id}). The deltas and tools are what the guest's reply streams as; a renamed event
+    or a stream that ends without done reaches the guest as guest.failed. upstream/test_guest_turns_upstream.py
+    holds it.
   sqlite journal: >-
     sqlite_journal.py hands every Conduit store's journal mode to
     apply_wal_with_fallback (sqlite_support since v0.23.6, hermes_state_wal
