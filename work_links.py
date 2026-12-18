@@ -126,7 +126,9 @@ class WorkLinks:
         return room_links.Links(self.root).get(link_id)
 
     def own(self) -> frozenset:
-        return self._own() if self._own is not None else room_links.own_links(self.root)
+        """The own Links; raises when links.json can't be read, so nothing is dropped or failed for a Link that
+        only looked unmarked."""
+        return self._own() if self._own is not None else room_links.own_links(self.root, strict=True)
 
     def theirs(self) -> dict:
         if self._theirs is not None:
@@ -223,7 +225,7 @@ class WorkLinks:
         """Sends what's still to go, and now and then fails the asks that never got a receipt."""
         from . import work_tool  # noqa: PLC0415
 
-        work_tool.far_sweep(self.root, self.clock())
+        work_tool.far_sweep(self.root, self.clock(), links=self)
         if self.store.path.exists():
             self.flush()
 

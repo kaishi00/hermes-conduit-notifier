@@ -352,12 +352,76 @@ def test_a_note_or_an_answer_that_never_went_is_told_to_its_sender(bots, far, he
     far.sides["far"].flush()
     far.now["t"] += links_mod.LASTS_S + 1
     far.sides["far"].flush()
-    assert far.sides["far"].store.read()["outbox"] == []
+    # Only the close that tells the asking side is left to go.
+    item, = far.sides["far"].store.read()["outbox"]
+    assert item["kind"] == links_mod.CLOSE
     hermes.calls.clear()
     work.flush_wakes()
     told = submitted(hermes, KAZUHA_CHAT)
     assert any(f"{theirs.ref}: your answer to “Deploy” never reached Furina on Windows" in text for text in told)
     assert any("Your note to a bot on Windows («Also built.») never reached it" in text for text in told)
+
+    # The ask there was delivered, so no sweep fails it: the close does, and its Bot Chat hears (issue 1705).
+    far.down = False
+    far.flush()
+    mine, = store_mod.Store(bots["hermes"]).list()
+    assert mine.status == "failed" and "answer couldn't be sent from that Hermes" in mine.error
+    hermes.calls.clear()
+    work.flush_wakes()
+    line, = submitted(hermes, BOT_CHAT)
+    assert f"{mine.ref}: your ask “Deploy” to Kazuha on Linux closed without an answer: Kazuha answered it" in line
+
+
+@pytest.mark.parametrize("gone", ["unmarked", "ended"])
+def test_a_delivered_ask_whose_link_stops_being_own_fails_on_the_asking_side(bots, far, hermes, monkeypatch,
+                                                                              gone):
+    call("work_ask", {"bot": "Kazuha on Linux", "text": "Deploy"})
+    far.flush()
+    theirs, = store_mod.Store(far.kazuha).list()
+    mine, = store_mod.Store(bots["hermes"]).list()
+    assert store_mod.Store(bots["hermes"]).get(mine.ref).executor["delivered"] is True
+    far.down = True
+    as_home(monkeypatch, far.kazuha)
+    assert call("work_reply", {"ref": theirs.ref, "text": "Deployed."}, session_id=KAZUHA_CHAT)["ok"]
+    if gone == "unmarked":  # on either side: both sides' own_links drop it
+        far.own = {LINUX: False, WINDOWS: False}
+    else:  # ended here: not linked here, and the far side's send finds no Link
+        far.own[LINUX] = False
+
+        def ended(*args, **kwargs):
+            raise room_links.LinkError("not_linked", "no such Link", 404)
+
+        monkeypatch.setattr(far.sides["far"], "_send", ended)
+    far.down = False
+    far.flush()
+    assert far.sides["far"].store.read()["outbox"] == [] and far.kinds_sent() == [links_mod.ASK, links_mod.RECEIPT]
+    assert store_mod.Store(bots["hermes"]).get(mine.ref).status == "waiting"
+
+    work._far_swept.clear()
+    far.sides["near"].pass_once()
+    failed = store_mod.Store(bots["hermes"]).get(mine.ref)
+    assert failed.status == "failed" and "no longer marked as your own" in failed.error
+    hermes.calls.clear()
+    work.flush_wakes()
+    line, = submitted(hermes, BOT_CHAT)
+    assert f"{mine.ref}: your ask “Deploy” to Kazuha on Linux can't be answered any more" in line
+    assert "resolve" in work._app_manage(failed)
+
+
+def test_an_unreadable_links_file_fails_no_ask(bots, far, monkeypatch):
+    call("work_ask", {"bot": "Kazuha on Linux", "text": "Deploy"})
+    far.flush()
+    near = links_mod.WorkLinks(far.roots["near"])
+    path = far.roots["near"] / room_links.DIRECTORY / room_links.FILE_NAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("not a links file")
+    with pytest.raises(room_links.LinkError):
+        near.own()
+    assert room_links.own_links(far.roots["near"]) == frozenset()
+    work._far_swept.clear()
+    work.far_sweep(far.roots["near"], far.now["t"], links=near)
+    mine, = store_mod.Store(bots["hermes"]).list()
+    assert mine.status == "waiting"
 
 
 def test_work_list_says_when_an_ask_to_the_other_hermes_hasnt_arrived(bots, far):

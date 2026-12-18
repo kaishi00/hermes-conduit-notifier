@@ -2603,8 +2603,9 @@ def far_close(links: work_links.WorkLinks, link_id: str, body: dict) -> None:
                               error=body["why"] or "closed without an answer")
         chat = _bot_chat_of(home) or asked.coordinator
         if stored is not None and not asked.closed_at and chat:
-            _queue_wake(home, chat, f"- {asked.ref}: your ask “{asked.title}” never reached {_ask_bot(asked)}: "
-                                    f"{body['why']}. Nothing will answer it; ask again later, or do it another way."
+            _queue_wake(home, chat, f"- {asked.ref}: your ask “{asked.title}” to {_ask_bot(asked)} closed without "
+                                    f"an answer: {body['why']}. Nothing will answer it; ask again later, or do it "
+                                    "another way."
                         if failed else f"- {asked.ref}: {_ask_bot(asked)} closed your ask “{asked.title}” without "
                                        "an answer.")
         return
@@ -2690,6 +2691,15 @@ def _answer_unsent(links: work_links.WorkLinks, link_id: str, body: dict, why: s
         asked = _theirs_far(store, body.get("ask_id", ""), "ask_in", link_id)
         if asked is None:
             continue
+        # The asking side's ask was delivered, so no sweep there fails it: a close tells it the answer is lost.
+        # Over a Link no longer own nothing goes, and there the Link's end fails it (far_sweep).
+        try:
+            still_own = link_id in links.own()
+        except Exception:  # noqa: BLE001 — queued anyway: the flush drops it if the Link isn't own
+            still_own = True
+        if still_own:
+            _far_close(links, link_id, asked.ask_id, str(body.get("to") or ""), "asked",
+                       f"{_bot_name(home)} answered it, but the answer couldn't be sent from that Hermes")
         chat = _bot_chat_of(home) or asked.coordinator
         if chat:
             who = (asked.requested_by or {}).get("name") or "the bot that asked"
@@ -2698,9 +2708,14 @@ def _answer_unsent(links: work_links.WorkLinks, link_id: str, body: dict, why: s
         return
 
 
-def far_sweep(root: Path, now: Optional[float] = None) -> None:
-    """Asks to the other Hermes that never got a receipt within the mailbox's hold fail, and their Bot Chats
-    hear it: that Hermes was off all that time, or its plugin dropped them."""
+_LINK_GONE = "the Link to that Hermes ended or is no longer marked as your own, so no answer can come back"
+
+
+def far_sweep(root: Path, now: Optional[float] = None, links: Optional[work_links.WorkLinks] = None) -> None:
+    """Asks to the other Hermes that can't be answered any more fail, and their Bot Chats hear it: ones that
+    never got a receipt within the mailbox's hold (that Hermes was off all that time, or its plugin dropped
+    them), and, delivered or not, ones over a Link that ended or isn't both sides' own any more, since an
+    answer over it is neither sent there nor taken here (notifier issue 1705)."""
     now = time.time() if now is None else now
     key = str(root)
     if now - _far_swept.get(key, 0.0) < FAR_SWEEP_S:
@@ -2708,21 +2723,32 @@ def far_sweep(root: Path, now: Optional[float] = None) -> None:
     _far_swept[key] = now
     from . import location_profiles
 
+    links = links if links is not None else work_links.for_root(root)
+    try:
+        own: Optional[frozenset] = links.own()
+    except Exception:  # noqa: BLE001 — links.json unreadable: no ask fails for its Link this pass
+        logger.debug("conduit_push: couldn't read the own Links for the sweep", exc_info=True)
+        own = None
     homes = [Path(root)] + [path for _, path in location_profiles.profile_homes(Path(root)) if path != Path(root)]
     for home in homes:
         try:
             store = work_store.Store(home)
             for asked in store.asks_since("ask_out", 0):
                 executor = asked.executor or {}
-                if (asked.status != "waiting" or asked.closed_at or executor.get("delivered") is not False
-                        or now - asked.created_at < work_links.UNDELIVERED_S):
+                far = work_links.parse_far(executor.get("bot"))
+                if asked.status != "waiting" or asked.closed_at or far is None:
                     continue
-                stored = store.update(asked.ref, only_if=("waiting",), status="failed",
-                                      error="it never reached that bot: its Hermes didn't read it in a week")
+                if own is not None and far[0] not in own:
+                    error, said = _LINK_GONE, f"to {_ask_bot(asked)} can't be answered any more: {_LINK_GONE}"
+                elif executor.get("delivered") is False and now - asked.created_at >= work_links.UNDELIVERED_S:
+                    error = "it never reached that bot: its Hermes didn't read it in a week"
+                    said = f"never reached {_ask_bot(asked)}: its Hermes didn't read it in a week"
+                else:
+                    continue
+                stored = store.update(asked.ref, only_if=("waiting",), status="failed", error=error)
                 chat = _bot_chat_of(home) or asked.coordinator
                 if stored is not None and chat:
-                    _queue_wake(home, chat, f"- {asked.ref}: your ask “{asked.title}” never reached "
-                                            f"{_ask_bot(asked)}: its Hermes didn't read it in a week. Nothing will "
+                    _queue_wake(home, chat, f"- {asked.ref}: your ask “{asked.title}” {said}. Nothing will "
                                             "answer it; ask again later, or do it another way.")
         except Exception:  # noqa: BLE001 — the next profile is still swept
             logger.debug("conduit_push: couldn't sweep the asks to the other Hermes", exc_info=True)

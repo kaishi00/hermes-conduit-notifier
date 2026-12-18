@@ -1522,12 +1522,16 @@ def _is_own(link: dict[str, Any]) -> bool:
         and _their_own(link)
 
 
-def own_links(root: Any) -> frozenset[str]:
+def own_links(root: Any, *, strict: bool = False) -> frozenset[str]:
     """The Links both sides marked as their owner's own Hermes. A links.json
-    that can't be read has none: the owner's room rules hold rather than lapse."""
+    that can't be read has none: the owner's room rules hold rather than lapse.
+    ``strict`` raises instead, for a caller that would end something on a
+    Link it took to be no longer own (work_links' outbox and sweep)."""
     try:
         state = _Store(Path(root)).read()
     except Exception:  # noqa: BLE001
+        if strict:
+            raise
         logger.debug("conduit_push: couldn't read links.json for own Links", exc_info=True)
         return frozenset()
     return frozenset(link_id for link_id, link in state.get("links", {}).items()
