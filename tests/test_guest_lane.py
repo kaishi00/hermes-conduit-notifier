@@ -79,6 +79,16 @@ def test_the_guest_lane_has_its_own_identity(tmp_path):
     assert (root / "conduit-rooms" / "identity.json").is_file()
 
 
+def test_the_lane_reads_its_identity_once(tmp_path, monkeypatch):
+    lane = lane_module.GuestLane(tmp_path / "owner")
+    first = lane.identity()
+    loads = []
+    monkeypatch.setattr(identity_module, "load_or_create", lambda *args, **kwargs: loads.append(args))
+
+    assert lane.identity() is first
+    assert loads == []
+
+
 def test_an_admitted_guest_sends_and_the_lane_opens_it(lane, guest, mailbox_url):
     token = lane.admit(_peer_for(guest, mailbox_url, lane))
     _leave(mailbox_url, lane, token, _sealed(guest, lane), "m-1")
@@ -129,6 +139,35 @@ def test_an_envelope_signed_by_another_key_is_dropped(lane, guest, mailbox_url, 
 def test_an_envelope_of_another_kind_is_dropped_and_acked(lane, guest, mailbox_url):
     token = lane.admit(_peer_for(guest, mailbox_url, lane))
     _leave(mailbox_url, lane, token, _sealed(guest, lane, kind="link.accept", body={"x": 1}), "m-5")
+
+    assert lane.read_once(wait=1) == []
+    assert lane.mailbox().fetch(after=0, wait=0)[0] == []
+
+
+def test_a_guest_sent_owner_kind_is_dropped_and_acked(lane, guest, mailbox_url):
+    # guest.stream, guest.done and guest.failed go from the lane to a guest, never the other way.
+    token = lane.admit(_peer_for(guest, mailbox_url, lane))
+    for number, (kind, body) in enumerate([(protocol.DONE, protocol.done_body(TURN, 0, "hi", {})),
+                                           (protocol.STREAM, protocol.stream_body(TURN, 0, [{"t": "delta",
+                                                                                             "text": "x"}])),
+                                           (protocol.FAILED, protocol.failed_body(TURN, 0, "turn_failed"))]):
+        _leave(mailbox_url, lane, token, _sealed(guest, lane, kind=kind, body=body, message_id=f"o-{number}"),
+               f"o-{number}")
+
+    assert lane.read_once(wait=1) == []
+    assert lane.mailbox().fetch(after=0, wait=0)[0] == []
+
+
+def test_a_guest_cannot_send_as_another_admitted_guest(lane, guest, mailbox_url, tmp_path):
+    other = identity_module.load_or_create(tmp_path / "guest-b")
+    token_a = lane.admit(_peer_for(guest, mailbox_url, lane))
+    lane.admit(lane_module.GuestPeer(id="guest-2", inbox=other.inbox, sign_public=other.signing_public,
+                                     seal_public=other.sealing_public, mailbox_url=mailbox_url,
+                                     send_token="unused-token-5678"))
+    # Guest A, with its own token, names guest B's link: signed by A, so as B it checks neither sender nor key.
+    _leave(mailbox_url, lane, token_a, _sealed(guest, lane, link="guest-2", message_id="m-x"), "m-x")
+    # And signed by B's key too, still sent with A's token: the mailbox sender is A's, so it's dropped.
+    _leave(mailbox_url, lane, token_a, _sealed(other, lane, link="guest-2", message_id="m-y"), "m-y")
 
     assert lane.read_once(wait=1) == []
     assert lane.mailbox().fetch(after=0, wait=0)[0] == []

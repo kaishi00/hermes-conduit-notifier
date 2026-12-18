@@ -36,7 +36,8 @@ logger = logging.getLogger(__name__)
 DIRECTORY = "conduit-guests"
 PEERS_NAME = "peers.json"
 VERSION = 1
-KINDS = frozenset({guest_protocol.SEND, guest_protocol.STREAM, guest_protocol.DONE, guest_protocol.FAILED})
+# What a guest may send the owner; stream, done and failed go the other way.
+KINDS = frozenset({guest_protocol.SEND})
 # Envelopes a read takes; whatever is left comes on the next.
 READ_LIMIT = 50
 
@@ -69,9 +70,15 @@ class GuestLane:
         self._store = _PeerStore(self.root)
         self._mailbox: Optional[room_mailbox.Mailbox] = None
         self._mailbox_lock = threading.Lock()
+        self._identity: Optional[room_identity.Identity] = None
+        self._identity_lock = threading.Lock()
 
     def identity(self) -> room_identity.Identity:
-        return room_identity.load_or_create(self.root, self.clock, directory=DIRECTORY)
+        """The lane's identity, read (or made) the first time and kept by this object."""
+        with self._identity_lock:
+            if self._identity is None:
+                self._identity = room_identity.load_or_create(self.root, self.clock, directory=DIRECTORY)
+            return self._identity
 
     def mailbox(self) -> room_mailbox.Mailbox:
         """The lane's inbox at the rooms mailbox, made the first time and

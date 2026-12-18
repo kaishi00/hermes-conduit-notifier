@@ -79,7 +79,7 @@ def _item(item: Any) -> dict:
     if item.get("t") == "delta" and isinstance(item.get("text"), str) and item["text"]:
         return {"t": "delta", "text": item["text"]}
     if (item.get("t") == "tool" and isinstance(item.get("name"), str) and item["name"]
-            and item.get("state") in _TOOL_STATES):
+            and isinstance(item.get("state"), str) and item["state"] in _TOOL_STATES):
         return {"t": "tool", "name": item["name"], "state": item["state"]}
     raise _malformed("a stream item is a delta with text, or a tool with a name and a state")
 

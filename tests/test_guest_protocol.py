@@ -90,6 +90,12 @@ def test_a_tool_item_names_its_state():
             protocol.stream_body("turn-0001", 0, [item])
 
 
+def test_a_tool_item_with_an_unhashable_state_is_malformed():
+    for state in (["started"], {"x": 1}, None, 3):
+        with pytest.raises(envelope.EnvelopeError):
+            protocol.item({"t": "tool", "name": "search", "state": state})
+
+
 def test_counters_and_codes_are_checked():
     for n in (-1, True, "0", None):
         with pytest.raises(envelope.EnvelopeError):

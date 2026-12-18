@@ -47,6 +47,14 @@ def _char_cost(char: str) -> int:
 
 
 class StreamPump:
+    """Sends one turn's reply as ``guest.stream`` batches, then its close.
+
+    ``interval_s`` counts from the end of the previous send, not its start:
+    a batch waits until ``interval_s`` has passed since the last send
+    returned, so the period between batches is ``interval_s`` plus the
+    send's round trip (and any retries). A close never waits for it.
+    """
+
     def __init__(self, turn_id: str, send: Callable[[str, str, dict], None], *, interval_s: float = 0.25,
                  max_item_bytes: int = 180_000, clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep, retries: int = 4) -> None:

@@ -288,6 +288,8 @@ def test_a_malformed_tool_item_is_dropped_and_the_turn_still_ends():
     pump.feed(delta("a"))
     pump.feed({"t": "tool", "name": "search", "state": "weird"})
     pump.feed({"t": "tool", "state": "started"})
+    pump.feed({"t": "tool", "name": "search", "state": ["started"]})  # unhashable: dropped, not a TypeError
+    pump.feed({"t": "tool", "name": "search", "state": {"x": 1}})
     pump.feed("nonsense")
     pump.feed(delta("b"))
     finish_and_join(pump, fake, "ab")
