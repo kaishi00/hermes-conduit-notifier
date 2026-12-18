@@ -7259,6 +7259,16 @@ def test_a_chat_others_can_write_in_neither_sends_nor_stops(on, hermes, monkeypa
     clarify_loop = sys.modules["conduit_push.clarify_loop"]
 
     monkeypatch.setattr(clarify_loop, "_session_source", lambda session_id: "telegram")
+    import sqlite3
+
+    db = sqlite3.connect(on.home / "state.db")  # an outsider's message, saved as a plain user row
+    db.execute("CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, "
+               "content TEXT, display_kind TEXT, tool_calls TEXT)")
+    db.executemany("INSERT INTO messages (session_id, role, content) VALUES (?, 'user', ?)",
+                   [("20261218_tg_chat", "Stop it."), (CALL_JOB, "Stop the estimate.")])
+    db.commit()
+    db.close()
+    assert work.work_coord.user_wrote(on.home, "20261218_tg_chat")
     refused = call("work_send", {"ref": "W2", "text": "Use the revised numbers."}, session_id="20261218_tg_chat")
     assert refused["error"] == "shared_chat" and "telegram" in refused["note"], refused
     assert call("work_stop", {"ref": "W2"}, session_id="20261218_tg_chat")["error"] == "shared_chat"

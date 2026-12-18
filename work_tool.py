@@ -267,6 +267,9 @@ ELSEWHERE_NOT_USERS = ("From a chat that isn't the Bot Chat, work_send and work_
 ELSEWHERE_SHARED = ("This chat is on {platform}, where people other than the user may write, so work_send and work_stop "
                     "don't act from it and nothing was sent or stopped. Tell the user to say it in the Bot Chat, in "
                     "Conduit or on a call.")
+ELSEWHERE_SHARED_ANSWER = ("This chat is on {platform}, where people other than the user may write, so an answer to "
+                           "{id}, which another chat asked, isn't taken from it. Tell the user to answer it in the Bot "
+                           "Chat, in Conduit or on a call.")
 ELSEWHERE_NOT_HERS = ("{ref} isn't one of the Bot Chat's workstreams (an ask, a call's job, or work a group room "
                       "sent, which reports there), so this chat can't change it. Name one from work_list, or tell "
                       "the user where to say it.")
@@ -7276,6 +7279,11 @@ def _answer_for_another_chat(home: Path, args: dict, session_id: Any, chat: str)
         return None
     if not work_coord.user_wrote(home, session_id):
         return None
+    platform = _shared_platform(home, chat)
+    if platform:
+        # Someone other than the user may have written it (#1727's review).
+        return {"ok": False, "id": wanted, "error": "shared_chat", "note": ELSEWHERE_SHARED_ANSWER.format(
+            platform=platform, id=wanted)}
     status, choice = work_coord.answer_given(asked, " ".join(str(args.get("answer") or "").split()))
     if not status:
         return None

@@ -1891,7 +1891,8 @@ and every bot's own setting too:
   could be it). Only on your own words in that chat, quoted as theirs as the
   Bot Chat's sends are, so the same go-aheads hold; the workstream reports
   to the Bot Chat as before. A chat on a messaging platform (Telegram,
-  Slack, email…), where others may write, only lists and reads them.
+  Slack, email…), where others may write, only lists and reads them, and
+  doesn't answer a question another chat asked.
   Starting and closing work stay the Bot Chat's, and a workstream still
   never changes another.
 - The bot directory (`work_directory`, plugin 0.219.0+) says which of your
