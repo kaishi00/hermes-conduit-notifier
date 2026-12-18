@@ -951,3 +951,16 @@ def test_preview_uses_only_this_profiles_mcp_name_for_priority(client, store, mo
         })
         assert response.json() == {"ok": True, "outcome": expected}
     assert store.path.read_bytes() == before
+
+
+@pytest.mark.parametrize(("source", "sample"), [
+    ("email", {"route": "tracker", "text": " "}),
+    ("slack", {"event_type": "issue", "action": "opened"}),
+    ("webhook", {"sender": "Alice", "place": "#launch"}),
+])
+def test_preview_refuses_an_empty_event_disguised_by_another_sources_fields(client, source, sample, store):
+    response = client.post(f"{BASE}/event-routes/preview", json={
+        "rule": {"source": source}, "sample": sample,
+    })
+    assert response.status_code == 400
+    assert not store.path.exists()

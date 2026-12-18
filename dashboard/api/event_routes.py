@@ -112,7 +112,11 @@ def preview_rule(body: Any) -> Dict[str, Any]:
             raise module.RuleError("malformed", "Send a rule and a sample event")
         rule = module.preview_fields(body.get("rule"))
         sample = body.get("sample")
-        supplied = {"sender", "place", "headline", "text", "route", "event_type", "action"}
+        platform = rule["source"]
+        # Only fields consumed by this adapter can describe a sample. Otherwise
+        # a route alone, for example, could yield a match on an empty email.
+        supplied = {"headline", "text"}
+        supplied.update({"route", "event_type", "action"} if platform == "webhook" else {"sender", "place"})
         if (not isinstance(sample, dict) or set(sample) - supplied
                 or not any(isinstance(value, str) and value.strip() for value in sample.values())
                 or any(not isinstance(value, str) or len(value) > MAX_SAMPLE_FIELD_CHARS
@@ -123,7 +127,6 @@ def preview_rule(body: Any) -> Dict[str, Any]:
             raise module.RuleError("malformed", "Invalid saved rule id")
 
         event_routes = core._plugin_package_module("event_routes")
-        platform = rule["source"]
         headline = sample.get("headline", "").strip()
         text = sample.get("text", "")
         if platform == "email" and headline:
