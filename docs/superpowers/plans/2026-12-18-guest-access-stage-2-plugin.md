@@ -34,7 +34,7 @@
 
 ## Review Focus
 
-1. **The plugin or Hermes restarts mid-turn.** On start, the ledger marks every `running` or `waiting` turn that no live thread owns as `lost`, and records the tools its transcript shows ran. A later `guest.sync` answers `lost` with those tools, never `unknown`, and never re-runs the turn. Test in Task 4 (`test_restart_marks_orphaned_turns_lost`) and Task 7 (`test_sync_of_a_lost_turn_lists_its_tools`).
+1. **The plugin or Hermes restarts mid-turn.** On start, the ledger marks every `running` or `waiting` turn that no live thread owns as `lost`, and sorts its tools from the ledger's own tool records (made from the stream as each tool starts and ends) checked against the transcript: `done`, `failed`, or `unknown` (started, no result saved). An action can succeed before its result is saved, so a tool with no result is never reported as done or not done (Eric, 2026-12-18). A later `guest.sync` answers `lost` with those tools, and never re-runs the turn. Test in Task 4 (`test_restart_marks_orphaned_turns_lost`) and Task 7 (`test_sync_of_a_lost_turn_lists_its_tools`).
 2. **A mailbox redelivery or double tap of `guest.send` with the same turn id.** The send answers with the existing turn's state and starts nothing. A retried approval answer answers once. Test in Task 6 (`test_a_repeated_send_starts_no_second_turn`) and Task 8 (`test_a_repeated_approval_answer_posts_once`).
 3. **A revoked guest's envelope still in the inbox, or a turn of theirs still running.** Revoke stops the turn (`POST /v1/runs/{id}/stop`), deletes every device's sender, and refuses every envelope after it (`guest.revoked`). Test in Task 9 (`test_revoke_stops_a_running_turn_and_refuses_after`).
 4. **A Private guest names another chat's id** (an owner's chat or another guest's) in page, send or sync. Refused `not_yours` with nothing read. Test in Task 5 (`test_a_private_guest_cannot_read_another_chat`).
@@ -86,7 +86,7 @@ These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-acces
   - **Owner to guest:**
     - `WELCOME = "guest.welcome"`: `{req, guest, owner, token, bots: [bot]}`. `token` is the device's send token from `GuestLane.admit`.
     - `REPLY = "guest.reply"`: `{req, ok: true, data}` or `{req, ok: false, code}`.
-    - `STREAM`, `FAILED` (failed gains optional `tools: [str]`, for a lost turn).
+    - `STREAM`, `FAILED` (failed gains optional `tools: [{name, state}]` for a lost turn, `state` one of `"done"`, `"failed"`, `"unknown"`).
     - `DONE`, now in parts: `{turn, n, part, parts, text, usage?}`. `usage` rides only on the last part.
     - `PROMPT = "guest.prompt"`: `{turn, n, prompt, kind: "approval"|"question", text, choices}`.
     - `REVOKED = "guest.revoked"`: `{}`.
@@ -161,11 +161,11 @@ These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-acces
 **Interfaces:**
 - Produces:
   - `STATES = ("running", "waiting", "done", "failed", "lost")`.
-  - `@dataclass(frozen=True) class Turn: id: str; guest_id: str; chat_id: str; profile: str; run_id: Optional[str]; state: str; last_n: int; text: Optional[str]; failure: Optional[str]; tools: tuple[str, ...]; retry_of: Optional[str]; started_at: int; ended_at: Optional[int]; usage: dict`.
+  - `@dataclass(frozen=True) class Turn: id: str; guest_id: str; chat_id: str; profile: str; run_id: Optional[str]; state: str; last_n: int; text: Optional[str]; failure: Optional[str]; tools: tuple[tuple[str, str], ...]` (name, state: `started`/`done`/`failed`, in run order);` retry_of: Optional[str]; started_at: int; ended_at: Optional[int]; usage: dict`.
   - `@dataclass(frozen=True) class Chat: id: str; profile: str; started_by: str` (a guest id, or `"owner"`), `mode: str` (`"shared"`/`"private"`, fixed at start), `created_at: int`.
   - `class Ledger(root, *, clock=time.time)` over `conduit-guests/turns.db` (SQLite, WAL, `busy_timeout` 5000, 0600), with:
     - `begin(turn_id, guest_id, chat_id, profile, *, retry_of=None) -> tuple[Turn, bool]`. The bool is True only when this call created the turn. A turn id already present returns the existing turn and False: this is the duplicate-send guard.
-    - `set_run(turn_id, run_id)`, `waiting(turn_id)`, `resumed(turn_id)`, `tool(turn_id, name)`.
+    - `set_run(turn_id, run_id)`, `waiting(turn_id)`, `resumed(turn_id)`, `tool(turn_id, name, state)`: written on `tool.started` before the tool runs, then updated on `tool.completed` or `tool.failed`, so a crash in between leaves it `started`.
     - `batch(turn_id, n, kind, body)`: kept for Reconnect while the turn runs.
     - `batches_after(turn_id, n) -> list[tuple[int, str, dict]]`.
     - `end(turn_id, state, *, text=None, failure=None, usage=None, last_n)`. It drops the turn's batches.
@@ -242,7 +242,7 @@ These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-acces
   - `guest_turns.stop_run(api_url, api_key, run_id) -> bool` calls `POST /v1/runs/{run_id}/stop`.
   - `class GuestLoop(root, *, home, clock=time.time)` has `start() -> GuestLoop` (a daemon thread), `stop()`, `poll_once(wait: int) -> int` (the number handled; tests drive it) and `running: bool`.
     - **The lease** is `conduit-guests/loop.lock`, an `fcntl` lock taken non-blocking, the same pattern as `LinkLoop.lease`. Without it the loop doesn't read.
-    - **On start** it ends every `Ledger.orphaned(alive=set())` turn as `lost`, with `tools` read from the session transcript (`read_messages`, tool names after the turn's user message).
+    - **On start** it ends every `Ledger.orphaned(alive=set())` turn as `lost`, with its ledger tool records as the outcome: `done`/`failed` as recorded, `started` reported `unknown`. The transcript (`read_messages`) only upgrades a `started` tool to `done` when it holds that call's result; it never downgrades one.
     - **Dispatch by kind** goes to handlers in `guest_handlers.py` (Task 7 to Task 9). Unknown kinds are dropped.
     - **Every request is checked against the record first:** a revoked or unknown guest gets `guest.revoked` and nothing else, even for a request answered before.
     - **Then it is dedupe-checked:** `Ledger.reply(guest.id, req)` already answered means the loop sends the same `guest.reply` again and does nothing else.
@@ -263,7 +263,7 @@ These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-acces
   - `test_a_cached_reply_is_never_sent_to_another_guest`: guests A and B both send `guest.chats` with `req` "same1"; each gets its own list.
   - `test_a_revoked_guests_repeat_request_gets_revoked`: a request answered, the guest revoked, the same request again → `guest.revoked`, not the cached reply.
   - `test_a_second_process_without_the_lease_reads_nothing`
-  - `test_restart_ends_orphans_as_lost_with_their_tools`
+  - `test_restart_ends_orphans_as_lost_with_their_tools`: a turn whose `book_table` started and never ended comes out `{name: "book_table", state: "unknown"}`; one whose result is in the transcript comes out `done`.
   - `test_turns_past_the_limit_wait_their_turn`: 6 sends; at most 4 streams open at once.
 - [ ] **Step 2:** Run `python -m pytest --rootdir=tests tests/test_guest_loop.py -q`. Expected: FAIL.
 - [ ] **Step 3:** Implement `guest_loop.py` and `guest_handlers.on_send`. Add `/v1/runs/{run_id}/stop` to the contract (notes: "guest lane: Stop").
@@ -286,17 +286,18 @@ These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-acces
     - running or waiting → **Reconnect**. Resend `batches_after(turn, after)` with their own ids (the mailbox dedupes by id), and the live pump carries on. A waiting turn also resends its `guest.prompt`.
     - done → **Recover**. Resend `done_parts` from the ledger's text, starting at `turn.last_n - parts + 1`, so the ids match the first close.
     - failed → resend the `guest.failed`.
-    - lost → `guest.failed` with `code: "lost"` and `tools`.
+    - lost → `guest.failed` with `code: "lost"` and `tools` (each `done`, `failed` or `unknown`).
   - `on_send` with `retry_of`:
     - It is refused `not_ended` unless the old turn is `failed` or `lost`.
     - It is refused `not_yours` unless the old turn is the same guest's, in the same chat.
-    - The new turn's framing adds: `f"[An earlier attempt at this message stopped before it finished. It already ran: {', '.join(tools)}. Don't repeat a step that already succeeded; check first.]"`. When `tools` is empty: `"[An earlier attempt at this message stopped before it finished, before running any tools.]"`.
+    - The new turn's framing adds `"[An earlier attempt at this message stopped before it finished.`, then `" It finished: {done}."`, `" It failed: {failed}."` and `" It started these, and whether they went through is unknown: {unknown}. Check whether each happened before doing it again."` for the groups that have tools, then `"]"`. When no tool ran: `"[An earlier attempt at this message stopped before it finished, before running any tools.]"`.
   - Rule: the owner never re-runs a turn by itself. Only a guest's explicit retry starts a new one.
 
 - [ ] **Step 1: Write the failing tests**
   - `test_sync_of_a_running_turn_resends_what_came_after`: after=2, batches 3..5 resent, then the live stream continues.
   - `test_recover_resends_parts`: a done 300 KB turn; sync after=-1 resends the exact same message ids and texts.
-  - `test_sync_of_a_lost_turn_lists_its_tools`
+  - `test_sync_of_a_lost_turn_lists_its_tools`: `done`, `failed` and `unknown` each come through as recorded.
+  - `test_retry_framing_names_unknown_tools_as_unknown`
   - `test_sync_of_an_unknown_turn_says_unknown`
   - `test_retry_of_a_turn_still_running_is_refused`
   - `test_retry_after_a_lost_turn_tells_the_bot_what_ran`: the fake API server's received message starts with the framing and names `book_table`.
@@ -467,7 +468,8 @@ This task is not code. It runs over Remote Control on Asuka, as stage 1's Task 6
   - Shared: read an owner chat page;
   - kill the guest's reader mid-stream and sync (Reconnect);
   - sync a done turn (Recover);
-  - restart the gateway mid-turn and sync (lost, with tools);
+  - restart the gateway mid-turn and sync (lost, with tools, a started one shown unknown);
+  - four guests streaming long replies at once, each to its own inbox, with no `rate_limited` and each guest's send rate under 600 a minute (the mailbox counts `send:{inbox}:{sender}`, so guests don't share one allowance; this checks it). The Asuka RC is running a first pass of this now with a temporary harness;
   - revoke.
 - [ ] Write the result to `C:\dev\Hermes Conduit\guest-stage-2-2026-12-xx.md` and to the design doc's Risks section.
 - [ ] Clean up: Revoke the test guest with delete_chats.
@@ -496,7 +498,7 @@ These are written as their own plans once Task 2 has merged, so they build on th
   - streaming placed by n, with a gap held open;
   - done parts replace the streamed text;
   - "Checking on this reply…" and Check again;
-  - Retry only for failed or lost, with "Try again anyway?" listing the tools.
+  - Retry only for failed or lost, with "Try again anyway?" listing the tools, unknown ones said as unknown ("We don't know if it went through").
 - The approval card answers Allow once, Always allow or Deny; the owner's Guests list shows each guest's always-allowed actions with Clear.
 - The composer is the text field and Send/Stop.
 - "Eric stopped sharing Furina" returns to the first screen and wipes the owner's data.
