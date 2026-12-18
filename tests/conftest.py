@@ -7,11 +7,17 @@ modules are imported here first, before any test module is collected, so a
 stand-in never shadows one (notifier #321)."""
 
 import atexit
+import json
 import os
+import pathlib
+import re
 import shutil
+import socket
+import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 
 import pytest
 
@@ -126,3 +132,50 @@ def _pulse_loop_stops_with_the_test():
         thread = getattr(pulse, "_thread", None)
         if thread is not None and getattr(thread, "is_alive", lambda: False)() and callable(getattr(pulse, "stop", None)):
             pulse.stop(timeout=2.0)
+
+
+_ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(scope="module")
+def mailbox_url():
+    """A real mailbox on a free local port, for the module; skipped where Node can't run it."""
+    node = shutil.which("node")
+    version = subprocess.run([node, "--version"], capture_output=True, text=True, timeout=10).stdout.strip() \
+        if node else ""
+    found = re.match(r"^v(\d+)\.(\d+)", version)
+    if not found or (int(found.group(1)), int(found.group(2))) < (22, 13):
+        pytest.skip("the mailbox needs Node 22.13 or later")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    data = tempfile.mkdtemp(prefix="conduit-mailbox-test-")
+    url = f"http://127.0.0.1:{port}"
+    # Every test makes inboxes from this one address.
+    env = dict(os.environ, PUBLIC_URL=url, DATA_PATH=os.path.join(data, "mailbox.sqlite"), PORT=str(port),
+               HOST="127.0.0.1", MAILBOX_REGISTRATIONS_PER_HOUR_PER_CLIENT="1000",
+               MAILBOX_REGISTRATIONS_PER_MINUTE="1000")
+    # Its log goes to a file, which can't fill up and stall it as a pipe nobody reads can.
+    log = pathlib.Path(data) / "server.log"
+    with open(log, "wb") as output:
+        server = subprocess.Popen([shutil.which("node"), str(_ROOT / "mailbox" / "src" / "server.mjs")], env=env,
+                                  stdout=output, stderr=subprocess.STDOUT)
+    try:
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                with urllib.request.urlopen(f"{url}/healthz", timeout=1) as answer:
+                    if json.load(answer) == {"ok": True}:
+                        break
+            except OSError:
+                if server.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError("the mailbox didn't start: " + log.read_text(errors="replace")[-2000:])
+                time.sleep(0.1)
+        yield url
+    finally:
+        server.terminate()
+        try:
+            server.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            server.kill()
+        shutil.rmtree(data, ignore_errors=True)

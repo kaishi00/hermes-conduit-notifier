@@ -46,7 +46,7 @@ envelope = _load("conduit_push.room_envelope", ROOT / "room_envelope.py")
 mailbox_module = _load("conduit_push.room_mailbox", ROOT / "room_mailbox.py")
 links_module = _load("conduit_push.room_links", ROOT / "room_links.py")
 
-from test_room_mailbox import _resolving, mailbox_url, needs_node  # noqa: E402,F401
+from test_room_mailbox import _resolving, needs_node  # noqa: E402,F401
 
 _api_spec = importlib.util.spec_from_file_location("conduit_plugin_api_room_links", ROOT / "dashboard" / "plugin_api.py")
 api = importlib.util.module_from_spec(_api_spec)

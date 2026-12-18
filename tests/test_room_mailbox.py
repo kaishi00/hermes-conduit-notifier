@@ -225,41 +225,6 @@ def _free_port():
         return probe.getsockname()[1]
 
 
-@pytest.fixture(scope="module")
-def mailbox_url():
-    data = tempfile.mkdtemp(prefix="conduit-mailbox-test-")
-    port = _free_port()
-    url = f"http://127.0.0.1:{port}"
-    # Every test makes inboxes from this one address.
-    env = dict(os.environ, PUBLIC_URL=url, DATA_PATH=os.path.join(data, "mailbox.sqlite"), PORT=str(port),
-               HOST="127.0.0.1", MAILBOX_REGISTRATIONS_PER_HOUR_PER_CLIENT="1000",
-               MAILBOX_REGISTRATIONS_PER_MINUTE="1000")
-    # Its log goes to a file, which can't fill up and stall it as a pipe nobody reads can.
-    log = pathlib.Path(data) / "server.log"
-    with open(log, "wb") as output:
-        server = subprocess.Popen([shutil.which("node"), str(ROOT / "mailbox" / "src" / "server.mjs")], env=env,
-                                  stdout=output, stderr=subprocess.STDOUT)
-    try:
-        deadline = time.monotonic() + 15
-        while True:
-            try:
-                with urllib.request.urlopen(f"{url}/healthz", timeout=1) as answer:
-                    if json.load(answer) == {"ok": True}:
-                        break
-            except OSError:
-                if server.poll() is not None or time.monotonic() > deadline:
-                    raise RuntimeError("the mailbox didn't start: " + log.read_text(errors="replace")[-2000:])
-                time.sleep(0.1)
-        yield url
-    finally:
-        server.terminate()
-        try:
-            server.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            server.kill()
-        shutil.rmtree(data, ignore_errors=True)
-
-
 @pytest.fixture
 def eric(tmp_path):
     return identity_module.load_or_create(tmp_path / "eric")
