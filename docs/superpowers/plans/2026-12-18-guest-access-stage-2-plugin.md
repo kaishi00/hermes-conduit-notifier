@@ -42,25 +42,29 @@
 
 ---
 
-### Task 1: Carried stage 1 leftovers
+### Task 1: Carried stage 1 leftovers, and mailbox connections reused
 
-These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-access/stage-1-ledger.md`). Stage 2's reads use the same paths, so they are fixed first.
+These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-access/stage-1-ledger.md`), plus a fix the four-guest test on .52 (2026-12-18) showed is needed first. `room_mailbox._request` opens a new connection, with a new DNS lookup, for every mailbox call. Four guests streaming at once made enough lookups that the host's DNS server (behind Tailscale) refused every query for about 2.5 minutes, which also cut off a bot's model and agentmail. With one saved lookup the same test passed.
 
 **Files:**
 - Modify: `guest_lane.py` (read error handling), `guest_probe.py` (comments, `_HINTS`)
 - Test: `tests/test_guest_lane.py`, `tests/test_guest_probe.py`
 
 **Interfaces:**
-- Produces: `guest_lane.RETRYABLE_STATUSES = frozenset({429, 502, 503, 504, 507})`. A lane read waits out only these (and a statusless network error). A `bad_answer` with any other status, or with no status, raises `GuestLaneError`.
+- Produces:
+  - `room_mailbox` keeps one keep-alive `http.client.HTTPSConnection` per (host, port) per thread (`threading.local`), reused across calls. One that fails before an answer is closed and retried once on a fresh connection; a long poll keeps its own. The resolved address is kept `DNS_TTL_S = 300` per host, so the mailbox costs about one lookup per host per 5 minutes however many guests stream. Links and the guest lane both get it, because both use `_request`. TLS still checks the host name.
+  - `guest_lane.RETRYABLE_STATUSES = frozenset({429, 502, 503, 504, 507})`. A lane read waits out only these (and a statusless network error). A `bad_answer` with any other status, or with no status, raises `GuestLaneError`.
 
 - [ ] **Step 1: Write the failing tests**
   - `test_a_statusless_bad_answer_raises` (lane read): a fake mailbox raises `MailboxError("bad_answer", status=None)`, and `read_once` raises `GuestLaneError` with code `mailbox_bad_answer`.
   - `test_a_permanent_bad_answer_raises`, parametrized over 400, 403 and 500: it raises. The same test with 503 waits and retries.
   - `test_clock_off_has_a_hint`: `guest_probe._HINTS["mailbox_clock_off"]` exists and names the device clock.
-- [ ] **Step 2:** Run `python -m pytest --rootdir=tests tests/test_guest_lane.py tests/test_guest_probe.py -q`. Expected: the 3 new tests FAIL.
+  - `test_mailbox_calls_reuse_one_connection` (tests/test_room_mailbox.py, against the real `mailbox/` server, `needs_node`): 50 sends and a fetch make one TCP connection and one name lookup (`socket.getaddrinfo` counted with a wrapper).
+  - `test_a_dropped_kept_connection_is_retried_once`: the server closes the kept connection; the next call succeeds on a new one; a send keeps its Idempotency-Key, so the retry can't deliver twice.
+- [ ] **Step 2:** Run `python -m pytest --rootdir=tests tests/test_guest_lane.py tests/test_guest_probe.py tests/test_room_mailbox.py -q`. Expected: the 5 new tests FAIL.
 - [ ] **Step 3:** Implement. Also move the comment "After the pump gave up…" from above `SEND_RETRIES` to `FAILED_GRACE_S`, and give `CLOSE_GRACE_S` its own one-line comment.
 - [ ] **Step 4:** Run the same command. Expected: PASS.
-- [ ] **Step 5:** Commit: `git commit -m "Guest lane: wait out only retryable mailbox answers; probe hint for clock_off"`
+- [ ] **Step 5:** Commit: `git commit -m "Mailbox calls reuse connections and lookups; guest lane waits out only retryable answers"`. This step needs a `changes/` note (Fixes: "Linked Rooms and Links make far fewer connections and DNS lookups to the rooms mailbox.").
 
 ---
 
@@ -331,6 +335,7 @@ These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-acces
   - Questions: Hermes v1.0.4's session stream emits no clarify event (clarify answers go through `/v1/runs/{id}/clarify` on authority runs only). So stage 2 leaves a question to the model: it asks in its reply text, and the guest answers by sending. The prompt kind `"question"` is reserved in the protocol. This is recorded as a gap in the Guest access map entry.
   - `on_stop` calls `stop_run` for the guest's own running turn, and is idempotent by `req`. The turn closes through its stream as `failed` with code `stopped`.
   - In `__init__.py`, when `guest_turn_for_session(home, session_id)` is a guest turn, `_pre_approval_request` sends no owner push, starts no alert call and doesn't add the item to the owner's Needs you list. It still updates live steps. It returns early after `live_steps`. `_post_approval_response` is unchanged apart from skipping `calls.cancel_alerts` for a guest turn.
+  - A guest's turn sends the owner no "response ready" push: the `quiet` test in `_post_llm_call` adds `_guest_turn(session_id)` (a ledger read), so the desktop's notification (quiet_turns.py) stays quiet too. The four-guest test on .52 showed each guest reply pushing the owner's devices.
 
 - [ ] **Step 1: Write the failing tests**
   - `test_an_approval_reaches_the_guest_not_the_owner`: drive `_pre_approval_request` with a session the ledger holds as a guest turn; `enqueue` and `calls.alert` are not called. The guest gets `guest.prompt`.
@@ -340,6 +345,7 @@ These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-acces
   - `test_another_guest_cannot_answer`: a different guest's answer → `not_yours`.
   - `test_stop_closes_the_turn_as_stopped`
   - `test_the_owners_own_approvals_still_push`: a non-guest session is unchanged (`enqueue` called).
+  - `test_a_guest_reply_sends_the_owner_no_push`: `_post_llm_call` for a guest turn enqueues no `response.ready`; the owner's own turn in the same Shared chat still does.
 - [ ] **Step 2:** Run `python -m pytest --rootdir=tests tests/test_guest_approvals.py -q`. Expected: FAIL.
 - [ ] **Step 3:** Implement. Add `/v1/runs/{run_id}/approval` to the contract notes ("guest lane: approvals").
 - [ ] **Step 4:** Run the same command, then `tests/test_plugin_hooks*.py`. Expected: PASS.
@@ -473,6 +479,7 @@ This task is not code. It runs over Remote Control on Asuka, as stage 1's Task 6
   - revoke.
 - [ ] Write the result to `C:\dev\Hermes Conduit\guest-stage-2-2026-12-xx.md` and to the design doc's Risks section.
 - [ ] Clean up: Revoke the test guest with delete_chats.
+- [ ] Watch the host's DNS during the four-guest run (it must keep answering), now that Task 1 reuses connections.
 
 ---
 
@@ -514,5 +521,6 @@ These are written as their own plans once Task 2 has merged, so they build on th
 - The questions gap: Hermes' session stream has no clarify event on v1.0.4, so a question is asked in the reply text until it does (Task 8).
 - Always allow is the plugin's per-guest, per-bot list, not Hermes' allowlist (Hermes' `always` and `session` would widen the owner's and every guest's turns). Eric asked for always (2026-12-18).
 - `MAX_CONCURRENT_TURNS = 4` across guests, `MAX_GUESTS = 50`, `MAX_INVITES = 10`, ledger kept 30 days, request dedupe kept 7 days.
+- A bot on a local model answers one request at a time, so a guest's first words can take 10-18 s while another guest or the owner is being answered (four-guest test, `rei`). Stage 2 adds no queue status to the protocol: the guest app shows "Rei is answering someone else, you're next" after 4 s with no first words. The Share screen notes this for a bot on a local model.
 - The stage 2 guest refreshes an open Shared chat when it opens, and every 30 s while it stays on screen, to see turns the owner or another guest ran. Live streaming of other people's turns waits for a later stage.
 - Owner-side hiding of Private chats is done by the apps, from `private_sessions`. Hermes' own session list is unchanged (no core change).
