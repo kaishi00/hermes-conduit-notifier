@@ -150,3 +150,29 @@ def test_a_hermes_without_inline_images_still_answers_the_page(monkeypatch):
                       "include_compacted": True, "inline_images": False})
     assert response.status_code == 200
     assert response.json()["messages"] == ROWS
+
+
+def test_a_page_is_read_through_the_trace_and_its_answer_kept(hermes, monkeypatch):
+    # Every page runs through resume_trace.watched, so a slow one says where its time went.
+    seen = []
+
+    class Trace:
+        @staticmethod
+        async def watched(label, coroutine):
+            seen.append(label)
+            return await coroutine
+
+    monkeypatch.setattr(api.core, "_plugin_package_module",
+                        lambda name: Trace if name == "resume_trace" else pytest.fail(name))
+    response = _post({"session_id": "s1", "limit": 120, "offset": 0, "order": "latest"})
+    assert response.status_code == 200 and response.json()["messages"] == ROWS
+    assert seen == ["history page"]
+
+
+def test_a_page_without_the_trace_is_still_read(hermes, monkeypatch):
+    def missing(name):
+        raise api.core.TokenError(501, "missing")
+
+    monkeypatch.setattr(api.core, "_plugin_package_module", missing)
+    response = _post({"session_id": "s1", "limit": 120, "offset": 0, "order": "latest"})
+    assert response.status_code == 200 and response.json()["messages"] == ROWS

@@ -101,6 +101,10 @@ TOP = 4
 CALLERS = 3
 # asyncio's default pool, where ``asyncio.to_thread`` runs a step.
 POOL_PREFIX = "asyncio_"
+# Hermes' transcript pool (hermes_cli/web_routers/sessions.py _TRANSCRIPT_POOL),
+# where a chat's history page is read: its threads are sampled too, their
+# places marked with this name.
+TRANSCRIPT_POOL_PREFIX = "transcript-read"
 _STDLIB = os.path.dirname(os.__file__)
 
 _lock = threading.Lock()
@@ -201,11 +205,13 @@ def _idle(frame: Any) -> bool:
     return frame.f_code.co_name == "_worker" and frame.f_code.co_filename.endswith("thread.py")
 
 
-def _sample(resume: _Resume, frames: dict[int, Any], pool: list[int]) -> None:
+def _sample(resume: _Resume, frames: dict[int, Any], pool: list[int],
+            tags: Optional[dict[int, str]] = None) -> None:
     waiting = _awaited(resume.coroutine) if resume.coroutine is not None else ""
     loop_frame = frames.get(resume.loop_thread)
     loop = _thread_place(loop_frame) if loop_frame is not None else ""
-    working = [_thread_place(frame) for frame in (frames.get(ident) for ident in pool)
+    working = [f"{(tags or {}).get(ident, '')}{_thread_place(frame)}"
+               for ident, frame in ((ident, frames.get(ident)) for ident in pool)
                if frame is not None and not _idle(frame)]
     with resume.lock:
         resume.samples += 1
@@ -236,11 +242,18 @@ def _sample_running() -> bool:
                if now - resume.started >= SAMPLE_AFTER_S and resume.samples < MAX_SAMPLES]
     if due:
         frames = sys._current_frames()
-        pool = [thread.ident for thread in threading.enumerate()
-                if thread.ident is not None and thread.name.startswith(POOL_PREFIX)]
+        pool, tags = [], {}
+        for thread in threading.enumerate():
+            if thread.ident is None:
+                continue
+            if thread.name.startswith(POOL_PREFIX):
+                pool.append(thread.ident)
+            elif thread.name.startswith(TRANSCRIPT_POOL_PREFIX):
+                pool.append(thread.ident)
+                tags[thread.ident] = f"[{TRANSCRIPT_POOL_PREFIX}] "
         for resume in due:
             try:
-                _sample(resume, frames, pool)
+                _sample(resume, frames, pool, tags)
             except Exception:  # noqa: BLE001 - a frame gone mid-read; the next pass reads again
                 logger.debug("conduit_push: a resume sample failed", exc_info=True)
     return True
@@ -283,9 +296,10 @@ def _listed(counts: collections.Counter, threads: Optional[dict[str, int]] = Non
 TOOK, FAILED, CANCELLED = "took", "failed after", "was cancelled after"
 
 
-def report(resume: _Resume, took: float, outcome: str = TOOK) -> str:
-    """The log line for a resume that took *took* seconds."""
-    line = f"conduit_push: session.resume {outcome} {took:.2f} s."
+def report(resume: _Resume, took: float, outcome: str = TOOK, label: str = RESUME_METHOD) -> str:
+    """The log line for a resume (or another watched request, *label*) that
+    took *took* seconds."""
+    line = f"conduit_push: {label} {outcome} {took:.2f} s."
     with resume.lock:
         if not resume.samples:
             return line + " Not sampled."
@@ -322,7 +336,7 @@ def open_report(watch: _Open, took: float, outcome: str = TOOK) -> str:
                 f"Pool (up to {busy} of {size} busy): {_listed(watch.pool, watch.pool_threads)}.")
 
 
-def _end(resume: _Resume, outcome: str) -> None:
+def _end(resume: _Resume, outcome: str, label: str = RESUME_METHOD) -> None:
     """The resume is answered: off the sampler's list, and into the log when
     it was slow. Never raises, so the resume's own answer or error stands."""
     try:
@@ -330,7 +344,7 @@ def _end(resume: _Resume, outcome: str) -> None:
             _running.pop(id(resume), None)
         took = time.monotonic() - resume.started
         if took >= SLOW_S:
-            logger.info("%s", report(resume, took, outcome))
+            logger.info("%s", report(resume, took, outcome, label))
     except Exception:  # noqa: BLE001 - the trace only watches
         logger.debug("conduit_push: a resume's trace wasn't written", exc_info=True)
 
@@ -359,6 +373,31 @@ def _traced(own: Callable[..., Any]) -> Callable[..., Any]:
     functools.update_wrapper(resume, own)
     setattr(resume, _TRACE_FLAG, True)
     return resume
+
+
+async def watched(label: str, coroutine: Any) -> Any:
+    """*coroutine*'s answer, watched as a resume is: one that took ``SLOW_S``
+    or more writes one line under *label* saying where it waited, what the
+    loop ran and what the pools ran meanwhile. The plugin's history page
+    (dashboard/api/history.py) runs through it: every return to a chat reads
+    one, and on Eric's host it took 0.8 to 2.3 s for a page with nothing new
+    while the resume beside it took a tenth of that (2026-12-18)."""
+    try:
+        watch = _Resume(coroutine, threading.get_ident())
+        _begin(watch)
+    except Exception:  # noqa: BLE001 - answered whether or not it is watched
+        logger.debug("conduit_push: %s went unwatched", label, exc_info=True)
+        return await coroutine
+    outcome = FAILED
+    try:
+        result = await coroutine
+        outcome = TOOK
+        return result
+    except asyncio.CancelledError:
+        outcome = CANCELLED
+        raise
+    finally:
+        _end(watch, outcome, label)
 
 
 def _traced_open(own: Callable[..., Any]) -> Callable[..., Any]:
