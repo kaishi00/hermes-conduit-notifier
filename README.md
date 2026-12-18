@@ -2089,8 +2089,10 @@ and every bot's own setting too:
   comes), and the answer comes back as one from a bot here does. An ask to a
   bot there whose workstreams are off, or with no Bot Chat, fails and the
   asking Bot Chat hears why (`message_agent` doesn't reach another Hermes);
-  so does one that Hermes didn't read within the mailbox's week. Closing an
-  ask on either side tells the other. A Hermes whose plugin doesn't take
+  so does one that Hermes didn't read within the mailbox's week, and one whose
+  Link ends or stops being marked as your own before the answer comes back,
+  or whose answer that Hermes couldn't send in time (notifier issue 1705).
+  Closing an ask on either side tells the other. A Hermes whose plugin doesn't take
   these asks is never sent one: the bot is told to update the plugin there.
   Asks between different people's Hermes stay `conduit_ask_linked`, which no
   agent answers.

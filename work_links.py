@@ -62,6 +62,8 @@ MAX_CHAIN = 8
 # fails then: the other Hermes was off all that time.
 LASTS_S = room_links.HOLD_S
 UNDELIVERED_S = LASTS_S + 3600
+# Why an envelope that ran out before the mailbox took it never went (flush).
+RAN_OUT = "it couldn't be sent to that Hermes"
 IDLE_S = 2
 MAX_BACKOFF_S = 300
 _thread_lock = threading.Lock()
@@ -126,7 +128,9 @@ class WorkLinks:
         return room_links.Links(self.root).get(link_id)
 
     def own(self) -> frozenset:
-        return self._own() if self._own is not None else room_links.own_links(self.root)
+        """The own Links; raises when links.json can't be read, so nothing is dropped or failed for a Link that
+        only looked unmarked."""
+        return self._own() if self._own is not None else room_links.own_links(self.root, strict=True)
 
     def theirs(self) -> dict:
         if self._theirs is not None:
@@ -223,7 +227,7 @@ class WorkLinks:
         """Sends what's still to go, and now and then fails the asks that never got a receipt."""
         from . import work_tool  # noqa: PLC0415
 
-        work_tool.far_sweep(self.root, self.clock())
+        work_tool.far_sweep(self.root, self.clock(), links=self)
         if self.store.path.exists():
             self.flush()
 
@@ -244,7 +248,7 @@ class WorkLinks:
                         None)
             if item is None:
                 continue
-            why = ("it couldn't be sent to that Hermes" if item["until"] <= now else
+            why = (RAN_OUT if item["until"] <= now else
                    "the Link to that Hermes is no longer marked as your own" if item["link"] not in own else "")
             if not why and item.get("next_at", 0) > now:
                 continue
