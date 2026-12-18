@@ -943,10 +943,15 @@ def test_preview_uses_only_this_profiles_mcp_name_for_priority(client, store, mo
     (tmp_path / "webhook_subscriptions.json").write_text(json.dumps({
         route: {"profile": "default", "mcp_event": event},
         "mcp-other": {"profile": "other", "mcp_event": event},
+        # This profile's, but no rule ever sees their deliveries.
+        "mcp-off": {"profile": "default", "enabled": False, "mcp_event": event},
+        "mcp-quiet": {"profile": "default", "deliver_only": True, "mcp_event": event},
+        "mcp-cron": {"profile": "default", "cron_job": "nightly", "mcp_event": event},
     }))
     store.add({"source": "webhook", "events": ["ticket.created"]})
     before = store.path.read_bytes()
-    for name, expected in [(route, "shadowed"), ("mcp-other", "match")]:
+    for name, expected in [(route, "shadowed"), ("mcp-other", "match"), ("mcp-off", "match"),
+                           ("mcp-quiet", "match"), ("mcp-cron", "match")]:
         response = client.post(f"{BASE}/event-routes/preview", json={
             "rule": {"source": "webhook", "delivery": "wake"},
             "sample": {"route": name, "event_type": "ignored.by.subscription"},
