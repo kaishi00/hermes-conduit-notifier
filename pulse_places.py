@@ -68,6 +68,7 @@ from . import pulse_followup as followup
 from . import pulse_hermes as hermes
 from . import pulse_hours as hours
 from . import pulse_learning as learning
+from . import pulse_ledger as ledger
 from . import pulse_memory as memory
 from . import pulse_quiet as quiet
 from . import pulse_report as report
@@ -555,7 +556,7 @@ _PICK_NOTE = ("This turn was started by Pulse, the part of Hermes that speaks up
               "two short, friendly sentences, starting with where they are so it makes sense on its own "
               "(\"Leaving work: ...\"). The held words are from the day it was held: count any \"in N days\" from "
               "then. The place is only why it comes up now, never part of what the held thing is about. Only pass on "
-              "what the message says, with no advice of your own")
+              "what the message says, with no advice of your own. " + ledger.WAITS_RULE.rstrip("."))
 # While Pulse looks things up first, pulse_tools.look_note follows PICK_LOOK_NOTE.
 PICK_NOTE, PICK_LOOK_NOTE = _PICK_NOTE + ". Don't use any tools.", _PICK_NOTE + " and what you look up about it."
 

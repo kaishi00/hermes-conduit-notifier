@@ -4518,7 +4518,6 @@ def test_an_app_the_user_never_connected_is_left_out(recording):
         assert ledger.UNSET_RULE in checks  # a check's news can be a card with no turn after it
 
 
-
 def test_no_pulse_prompt_asks_the_user_to_answer_a_wait():
     """Notifier issue 1723: a morning brief told the user to approve a command
     a workstream had asked about the evening before, long answered. An
@@ -4534,6 +4533,10 @@ def test_no_pulse_prompt_asks_the_user_to_answer_a_wait():
     assert "An approval or a question Hermes waits on" in sys.modules["conduit_push.pulse_memory"].INSTRUCTIONS
     for stale in ("FOUND_INSTRUCTIONS", "HELD_INSTRUCTIONS", "RESTED_INSTRUCTIONS"):  # a card already made goes
         assert "answer an approval or a question Hermes waited on in a chat" in getattr(followups, stale)
+    for module in ("pulse_prep", "pulse_ahead"):  # a calendar entry's prep and the look ahead read the same
+        assert ledger.WAITS_RULE in sys.modules[f"conduit_push.{module}"].INSTRUCTIONS
+    assert ledger.WAITS_RULE.rstrip(".") in sys.modules["conduit_push.pulse_places"].PICK_NOTE  # told at a place
+
 
 def test_every_pulse_prompt_the_user_reads_says_to_write_in_their_language():
     """Notifier issue 1455: a Chinese user's cards came out in English. Each
