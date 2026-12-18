@@ -895,6 +895,10 @@ def _gpt_live_started(engine: str, answer: Dict[str, Any]) -> Dict[str, Any]:
         # The profile's voice instructions the session didn't take: sent with that briefing (Conduit issue 4846).
         **({"voice_instructions": answer["voice_instructions"]}
            if isinstance(answer.get("voice_instructions"), str) and answer["voice_instructions"] else {}),
+        # What of a long briefing the session couldn't seed, the voice instructions
+        # among it: the Watch appends it after the start, as the iPhone does (issue 4846).
+        **({"briefing_rest": answer["briefing_rest"]}
+           if answer.get("briefing_applied") and isinstance(answer.get("briefing_rest"), str) and answer["briefing_rest"] else {}),
     }
 
 

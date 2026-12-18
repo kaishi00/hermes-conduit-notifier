@@ -1417,6 +1417,20 @@ def test_a_gpt_live_start_on_the_ga_endpoint_tells_the_watch():
     assert "events" not in api.watch_audio._gpt_live_started("gpt_live", {**answer, "events": "other"})
 
 
+def test_a_gpt_live_start_hands_the_watch_what_it_must_send_after_the_start():
+    # Conduit issue 4846: the profile's voice instructions reach the Watch's call,
+    # unseeded (GA) or in the rest of a briefing too long to seed.
+    answer = {"voice": "cove", "briefing_applied": False, "greeting_applied": False,
+              "voice_instructions": "<voice_instructions>\nX\n</voice_instructions>"}
+    started = api.watch_audio._gpt_live_started("gpt_live", {**answer, "events": "ga"})
+    assert started["voice_instructions"] == answer["voice_instructions"]
+    assert "briefing_rest" not in started
+    seeded = {"voice": "cove", "briefing_applied": True, "greeting_applied": False, "briefing_rest": "[rest]"}
+    assert api.watch_audio._gpt_live_started("gpt_live", seeded)["briefing_rest"] == "[rest]"
+    assert "voice_instructions" not in api.watch_audio._gpt_live_started("gpt_live", seeded)
+    assert "briefing_rest" not in api.watch_audio._gpt_live_started("gpt_live", {**seeded, "briefing_rest": ""})
+
+
 def test_a_gpt_live_session_on_the_ga_endpoint_sends_the_watch_the_ga_marker():
     sent = []
 
