@@ -4532,6 +4532,8 @@ def test_no_pulse_prompt_asks_the_user_to_answer_a_wait():
                    followups.WATCH_INSTRUCTIONS):
         assert ledger.WAITS_RULE in prompt
     assert "An approval or a question Hermes waits on" in sys.modules["conduit_push.pulse_memory"].INSTRUCTIONS
+    for stale in ("FOUND_INSTRUCTIONS", "HELD_INSTRUCTIONS", "RESTED_INSTRUCTIONS"):  # a card already made goes
+        assert "answer an approval or a question Hermes waited on in a chat" in getattr(followups, stale)
 
 def test_every_pulse_prompt_the_user_reads_says_to_write_in_their_language():
     """Notifier issue 1455: a Chinese user's cards came out in English. Each
