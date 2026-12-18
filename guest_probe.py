@@ -249,7 +249,8 @@ class _Run:
                 row["failed"] = str(body.get("code") or "turn_failed")
         else:
             # A pump still sending keeps its pump_timeout: that is why nothing closed.
-            row["failed"] = row["failed"] or ("send_failed" if stats["failed"] else "guest_read_timeout")
+            row["failed"] = row["failed"] or self.reader.error \
+                or ("send_failed" if stats["failed"] else "guest_read_timeout")
         if result.failed:
             row["failed"] = result.failed
         return row
@@ -257,7 +258,9 @@ class _Run:
     def _lane_read(self, turn_id: str) -> Optional[tuple[guest_lane.GuestPeer, guest_protocol.GuestSend]]:
         deadline = self.clock() + READ_TIMEOUT_S
         while self.clock() < deadline:
-            for peer, opened in self.lane.read_once(wait=WAIT_S):
+            # The last wait ends at the deadline, not a whole long poll past it.
+            wait = min(WAIT_S, max(1, math.ceil(deadline - self.clock())))
+            for peer, opened in self.lane.read_once(wait=wait):
                 if peer.id != self.guest_id or opened.header.kind != guest_protocol.SEND:
                     continue
                 try:
@@ -295,6 +298,8 @@ class _GuestReader:
         self._arrivals: dict[str, list[tuple[float, str, dict]]] = {}
         self._multi: dict[str, int] = {}
         self._stopped = threading.Event()
+        # The mailbox's code when it refused the reader for good, so the turn says why.
+        self.error: Optional[str] = None
         self._thread = threading.Thread(target=self._run, name="guest-probe-reader", daemon=True)
         self._thread.start()
 
@@ -339,6 +344,9 @@ class _GuestReader:
                 delivered, following = self.mailbox.fetch(after=after, limit=guest_lane.READ_LIMIT, wait=WAIT_S)
             except room_mailbox.MailboxError as exc:
                 if self._stopped.is_set() or not exc.retryable:
+                    if not self._stopped.is_set():
+                        self.error = f"mailbox_{exc.code}"
+                        logger.info("The guest probe's reader stopped: the mailbox refused it (%s)", exc.code)
                     self.stop()
                     return
                 self._stopped.wait(0.5)

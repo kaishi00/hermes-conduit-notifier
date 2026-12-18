@@ -293,6 +293,41 @@ def test_a_failed_pump_doesnt_wait_for_a_close(hermes_root, api, monkeypatch):
     assert _lane_senders(hermes_root) == []
 
 
+def test_a_reader_the_mailbox_refuses_says_so(hermes_root, api, monkeypatch):
+    _script_turns(api, 1)
+    lane_inbox = lane_module.GuestLane(hermes_root).identity().inbox
+    fetch = mailbox_module.Mailbox.fetch
+
+    def refusing_the_guest(self, *args, **kwargs):
+        if self.identity.inbox != lane_inbox:
+            raise mailbox_module.MailboxError("forbidden", "refused", status=403)
+        return fetch(self, *args, **kwargs)
+
+    monkeypatch.setattr(mailbox_module.Mailbox, "fetch", refusing_the_guest)
+
+    report = probe_module.probe(hermes_root, profile="laifu", message=MESSAGE, interval_s=0.1, turns=1)
+
+    assert report["turns"][0]["failed"] == "mailbox_forbidden"
+
+
+def test_the_lane_read_ends_at_its_deadline(hermes_root, monkeypatch):
+    waits = []
+    clock = [0.0]
+
+    class Lane:
+        def read_once(self, wait):
+            waits.append(wait)
+            clock[0] += wait
+            return []
+
+    run = probe_module._Run.__new__(probe_module._Run)
+    run.lane, run.clock, run.guest_id = Lane(), lambda: clock[0], "guest"
+    monkeypatch.setattr(probe_module, "READ_TIMEOUT_S", 60.0)
+
+    assert run._lane_read("turn-0001") is None
+    assert sum(waits) == 60 and waits[-1] == 10
+
+
 @pytest.mark.parametrize("interval", [float("nan"), float("inf"), float("-inf"), 0, -0.5, True, "0.25", None])
 def test_probe_refuses_an_interval_that_isnt_a_positive_finite_number(tmp_path, interval):
     with pytest.raises(ValueError):
