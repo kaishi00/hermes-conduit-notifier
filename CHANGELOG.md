@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.298.2 (2026-12-18)
+
+### Fixes
+
+- Turning the plugin off for one profile, or reloading it, leaves Hermes' live transcription as the other profiles
+  need it, and a reload never adds your dictation words twice.
+- A dictation word list with a broken timestamp loads again instead of failing every read and save.
+
 ## 0.298.1 (2026-12-18)
 
 ### Fixes
