@@ -4535,7 +4535,9 @@ def test_no_pulse_prompt_asks_the_user_to_answer_a_wait():
         assert "answer an approval or a question Hermes waited on in a chat" in getattr(followups, stale)
     for module in ("pulse_prep", "pulse_ahead"):  # a calendar entry's prep and the look ahead read the same
         assert ledger.WAITS_RULE in sys.modules[f"conduit_push.{module}"].INSTRUCTIONS
-    assert ledger.WAITS_RULE.rstrip(".") in sys.modules["conduit_push.pulse_places"].PICK_NOTE  # told at a place
+    places = sys.modules["conduit_push.pulse_places"]
+    for note in (places.PICK_NOTE, places.PICK_LOOK_NOTE):  # told at a place; the lookup clause ends the note
+        assert ledger.WAITS_RULE + " Only pass on what the message says" in note
 
 
 def test_every_pulse_prompt_the_user_reads_says_to_write_in_their_language():
