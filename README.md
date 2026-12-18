@@ -1882,6 +1882,16 @@ and every bot's own setting too:
   Hermes' Tool Search). They answer in that bot's canonical Bot Chat, and
   name work by ref (W1, W2 for workstreams, A1, A2 for asks), never by session
   id, so a bot only ever reaches its own work.
+- In the bot's other chats, a call's included (a long Bot Chat's call runs
+  in a side chat of its own), `work_list`, `work_read`, `work_send` and
+  `work_stop` reach the Bot Chat's workstreams too, so "use the revised
+  numbers for the estimate" or "stop working on the estimate" said there
+  reaches the workstream without saying it again in the Bot Chat, and the
+  bot tells you whether it went through (asking which one first when two
+  could be it). Only on your own words in that chat, quoted as theirs as the
+  Bot Chat's sends are, so the same go-aheads hold; the workstream reports
+  to the Bot Chat as before. Starting and closing work stay the Bot Chat's,
+  and a workstream still never changes another.
 - The bot directory (`work_directory`, plugin 0.219.0+) says which of your
   bots has, maintains or can get a resource (a document, an account, an
   inventory, knowledge it keeps), so a bot asks the right teammate instead of
