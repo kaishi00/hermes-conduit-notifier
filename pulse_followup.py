@@ -157,8 +157,8 @@ STALE_SCHEMA = {"type": "object", "properties": {"stale": {}, "why": {}}}
 # Every check reads Hermes's scheduled jobs (pulse_report.cron_jobs), each
 # with how it's been running: a failing one covers nothing.
 # A check's "tell" news can become a card with no turn after it, so the
-# checks get the rule the turns get (pulse_ledger.UNSET_RULE).
-UNSET_RULE = "\n\n" + ledger.UNSET_RULE
+# checks get the rules the turns get (pulse_ledger.UNSET_RULE, WAITS_RULE).
+UNSET_RULE = "\n\n" + ledger.UNSET_RULE + " " + ledger.WAITS_RULE
 # Its news and why are the user's to read: in their language (notifier issue 1455).
 LANGUAGE_RULE = "\n\n" + ledger.LANGUAGE_RULE
 JOBS_RULE = "\n\nA scheduled job marked failing covers nothing: decide as if it weren't there."
@@ -245,7 +245,7 @@ _NOTE = ("This turn was started by Pulse, the part of Hermes that keeps what Her
          "promised the user, what the user said they'd do or what they asked to be told, in another chat, and "
          "what Pulse found. Tell the user in one or two short, friendly sentences, "
          "starting with what it's about so it makes sense on its own; if the message says nothing shows it "
-         "happened, ask if they still want it. " + ledger.UNSET_RULE + " " + ledger.LANGUAGE_RULE + " Make clear it's a follow-up on what was said in that chat, and "
+         "happened, ask if they still want it. " + ledger.UNSET_RULE + " " + ledger.WAITS_RULE + " " + ledger.LANGUAGE_RULE + " Make clear it's a follow-up on what was said in that chat, and "
          "only pass on what the message says")
 # While Pulse looks things up first, pulse_tools.look_note follows LOOK_NOTE.
 NOTE, LOOK_NOTE = _NOTE + ". Don't use any tools.", _NOTE + " and what you look up about it."

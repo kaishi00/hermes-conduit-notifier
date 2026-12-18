@@ -79,7 +79,7 @@ _NOTE = ("This turn was started by Pulse, the part of Hermes that speaks up on i
          "Write each line in your own words for the user, never copying an item's \"[interest]\" kind. When a line under a heading is "
          "about one thing under \"What Pulse remembers\", end it with that thing's number after \"#\", like #12, so the "
          "user can mark it done from the brief; never put a number in the first sentence or on any other line. "
-         "When nothing is outstanding, say so in the one sentence and stop. " + ledger.UNSET_RULE + " " + ledger.LANGUAGE_RULE
+         "When nothing is outstanding, say so in the one sentence and stop. " + ledger.UNSET_RULE + " " + ledger.WAITS_RULE + " " + ledger.LANGUAGE_RULE
          + " Never say something hasn't happened or started because nothing here shows it: this message doesn't hold everything the chats said. "
          "Only pass on what the message says")
 # While Pulse looks things up first, pulse_tools.look_note follows LOOK_NOTE.
