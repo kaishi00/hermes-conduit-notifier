@@ -458,6 +458,8 @@ def client(tmp_path, monkeypatch):
 def test_the_routes_add_change_and_remove_a_rule(client):
     empty = client.get(f"{BASE}/event-routes").json()
     assert empty["ok"] and empty["supported"] and empty["rules"] == [] and "email" in empty["sources"]
+    # Conduit for desktop shows Test Rule only when the list says so.
+    assert empty["supports_preview"] is True
     added = client.post(f"{BASE}/event-routes", json={"source": "slack", "chats": ["#launch"]}).json()
     rule_id = added["rule"]["id"]
     assert [rule["id"] for rule in added["rules"]] == [rule_id]
@@ -852,3 +854,115 @@ def test_a_home_that_is_no_path_names_no_profile(tmp_path, monkeypatch):
 
 def test_a_link_scheme_in_capitals_still_shows():
     assert routes.payload_facts({"url": "HTTPS://example.com/x"})["url"] == "HTTPS://example.com/x"
+
+
+def test_preview_matches_without_saving_or_delivering(client, store, monkeypatch):
+    before = store.add({"source": "slack", "chats": ["#ops"]})
+    def denied(*args, **kwargs):
+        pytest.fail("preview must never write, dispatch, or settle deliveries")
+    gateway = api.core._plugin_package_module("event_routes")
+    monkeypatch.setattr(api.event_routes._store_module().EventRoutesStore, "_locked", denied)
+    monkeypatch.setattr(gateway, "_start", denied)
+    monkeypatch.setattr(gateway, "handle", denied)
+    monkeypatch.setattr(gateway, "deliver", denied)
+    monkeypatch.setattr(api.event_routes, "_refresh", denied)
+
+    draft = {"source": "slack", "delivery": "wake", "chats": ["#launch"], "words": ["dispatch"]}
+    sample = {"sender": "Bo", "place": "LAUNCH", "text": "Ready to DISPATCH"}
+    reply = client.post(f"{BASE}/event-routes/preview", json={"rule": draft, "sample": sample})
+    assert reply.status_code == 200 and reply.headers["cache-control"] == "no-store"
+    assert reply.json() == {"ok": True, "outcome": "match"}
+    assert store.rules() == [before]
+    assert store.log() == []
+
+
+@pytest.mark.parametrize(("draft", "sample", "outcome"), [
+    ({"source": "email", "enabled": False}, {"text": "Invoice"}, "off"),
+    ({"source": "email", "senders": ["@example.com"], "chats": ["alice@example.com"]},
+     {"sender": "Alice", "place": "alice@example.com"}, "match"),
+    ({"source": "email", "chats": ["alice@example.com"]},
+     {"sender": "alice@example.com"}, "match"),
+    ({"source": "email", "senders": ["@example.com"], "words": ["invoice"]},
+     {"sender": "Alice@Example.com", "headline": "INVOICE", "text": "Please review"}, "match"),
+    ({"source": "email", "senders": ["@example.com"]},
+     {"sender": "someone@other.example", "text": "Invoice"}, "no_match"),
+    ({"source": "webhook", "routes": ["tracker"], "events": ["Issue.create"], "words": ["fix"]},
+     {"route": "Tracker", "event_type": "Issue", "action": "CREATE", "headline": "Fix the typo"}, "match"),
+    ({"source": "webhook", "routes": ["tracker"], "events": ["Issue.create"]},
+     {"route": "Tracker", "event_type": "Issue", "action": "update", "text": "Changed"}, "no_match"),
+])
+def test_preview_uses_gateway_matcher(client, draft, sample, outcome):
+    response = client.post(f"{BASE}/event-routes/preview", json={"rule": draft, "sample": sample})
+    assert response.json() == {"ok": True, "outcome": outcome}
+
+
+def test_preview_new_rule_checks_priority_and_saved_rule_keeps_its_place(client, store):
+    early = store.add({"source": "slack", "chats": ["#launch"]})
+    later = store.add({"source": "slack"})
+    sample = {"place": "#launch", "text": "Ship the docs"}
+    draft = {"source": "slack", "words": ["docs"]}
+    def preview(rule_id):
+        return client.post(f"{BASE}/event-routes/preview", json={"rule_id": rule_id, "rule": draft, "sample": sample})
+    assert preview(None).json()["outcome"] == "shadowed"
+    assert preview(later["id"]).json()["outcome"] == "shadowed"
+    assert preview(early["id"]).json()["outcome"] == "match"
+    assert preview("not-present").status_code == 404
+
+
+@pytest.mark.parametrize("value", [{}, {"text": ""}, {"text": "x" * 4_001}, {"text": 42}, {"secret": "x"}])
+def test_preview_refuses_invalid_sample(client, value):
+    response = client.post(f"{BASE}/event-routes/preview", json={"rule": {"source": "email"}, "sample": value})
+    assert response.status_code == 400
+
+
+def test_preview_uses_the_selected_profile_store(client, monkeypatch, tmp_path):
+    # Real _route dispatch; only the local test profile-scope provider is mocked.
+    import contextvars
+    scoped = contextvars.ContextVar("event_preview_home", default=tmp_path)
+    @contextlib.contextmanager
+    def scope(profile):
+        token = scoped.set(tmp_path / profile if profile else tmp_path)
+        try:
+            yield
+        finally:
+            scoped.reset(token)
+    monkeypatch.setattr(api.core, "_profile_scope", scope)
+    monkeypatch.setattr(api.core, "_calls_home", scoped.get)
+    store_module.EventRoutesStore(tmp_path).add({"source": "email"})
+    working = tmp_path / "work"
+    working.mkdir()
+    draft = {"rule": {"source": "email"}, "sample": {"text": "Document review"}}
+    assert client.post(f"{BASE}/event-routes/preview", json=draft).json()["outcome"] == "shadowed"
+    assert client.post(f"{BASE}/event-routes/preview?conduit_profile=work", json=draft).json()["outcome"] == "match"
+
+
+def test_preview_uses_only_this_profiles_mcp_name_for_priority(client, store, monkeypatch, tmp_path):
+    monkeypatch.setattr(api.core._plugin_package_module("webhook_routes"), "_root", lambda: tmp_path)
+    route = "mcp-tracker-0123456789ab"
+    event = {"server": "tracker", "name": "ticket.created"}
+    (tmp_path / "webhook_subscriptions.json").write_text(json.dumps({
+        route: {"profile": "default", "mcp_event": event},
+        "mcp-other": {"profile": "other", "mcp_event": event},
+    }))
+    store.add({"source": "webhook", "events": ["ticket.created"]})
+    before = store.path.read_bytes()
+    for name, expected in [(route, "shadowed"), ("mcp-other", "match")]:
+        response = client.post(f"{BASE}/event-routes/preview", json={
+            "rule": {"source": "webhook", "delivery": "wake"},
+            "sample": {"route": name, "event_type": "ignored.by.subscription"},
+        })
+        assert response.json() == {"ok": True, "outcome": expected}
+    assert store.path.read_bytes() == before
+
+
+@pytest.mark.parametrize(("source", "sample"), [
+    ("email", {"route": "tracker", "text": " "}),
+    ("slack", {"event_type": "issue", "action": "opened"}),
+    ("webhook", {"sender": "Alice", "place": "#launch"}),
+])
+def test_preview_refuses_an_empty_event_disguised_by_another_sources_fields(client, source, sample, store):
+    response = client.post(f"{BASE}/event-routes/preview", json={
+        "rule": {"source": source}, "sample": sample,
+    })
+    assert response.status_code == 400
+    assert not store.path.exists()
