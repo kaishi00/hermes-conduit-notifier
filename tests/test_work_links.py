@@ -729,3 +729,22 @@ def test_the_close_for_a_lost_answer_is_taken_back_when_a_fresh_one_replaces_it(
     kept, = side.store.read()["outbox"]
     assert kept["kind"] == links_mod.ANSWER and kept["body"]["text"] == "Deployed, for real."
 
+
+
+def test_an_answer_queued_after_a_lost_one_takes_its_close_back(bots, far, monkeypatch):
+    """A retried work_reply queued after flush gave the answer up as lost: the close queued for that one would go
+    first and fail the ask, and the fresh answer would then be dropped, so queueing it takes the close back."""
+    call("work_ask", {"bot": "Kazuha on Linux", "text": "Deploy"})
+    far.flush()
+    theirs, = store_mod.Store(far.kazuha).list()
+    far.down = True
+    as_home(monkeypatch, far.kazuha)
+    assert call("work_reply", {"ref": theirs.ref, "text": "Deployed."}, session_id=KAZUHA_CHAT)["ok"]
+    side = far.sides["far"]
+    answer, = side.store.read()["outbox"]
+    far.now["t"] += links_mod.LASTS_S + 1
+    side.flush()
+    assert [item["kind"] for item in side.store.read()["outbox"]] == [links_mod.CLOSE], "the lost answer's close"
+    side.queue(answer["link"], links_mod.ANSWER, {**answer["body"], "text": "Deployed, for real."})
+    kept, = side.store.read()["outbox"]
+    assert kept["kind"] == links_mod.ANSWER and kept["body"]["text"] == "Deployed, for real."

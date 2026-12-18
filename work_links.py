@@ -196,6 +196,11 @@ class WorkLinks:
         message_id = message_id or f"{kind}.{uuid.uuid4().hex}"
         now = int(self.clock())
         with self.store.update() as state:
+            if kind == ANSWER:
+                # A fresh answer, queued after the one before was given up as lost: the close that said so
+                # would go first and fail the ask this one is for.
+                stale = close_id("asked", str(body.get("ask_id") or ""))
+                state["outbox"] = [item for item in state["outbox"] if item["id"] != stale]
             if all(item["id"] != message_id for item in state["outbox"]):
                 state["outbox"].append({"id": message_id, "link": link_id, "kind": kind, "body": body,
                                         "until": now + LASTS_S, "tries": 0, "next_at": 0})
