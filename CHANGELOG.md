@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.299.2 (2026-12-18)
+
+### Fixes
+
+- A decline sent to another Hermes' ask no longer goes missing when an answer to that ask was being written at the same moment, so that ask no longer waits forever.
+
 ## 0.299.1 (2026-12-18)
 
 ### Fixes
