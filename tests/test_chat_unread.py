@@ -161,12 +161,15 @@ def test_a_note_previews_as_a_note_and_a_cron_report_by_its_job(tmp_path):
         ("carried", "user", header + "\n\nRain at 10.", None, 3.0),  # a compaction's carry dropped its type
         ("done", "user", "Your research finished.", "internal_notification", 4.0),
         ("bare", "user", header, "internal_notification", 5.0),
+        ("folded", "user", "[CONTEXT SUMMARY]: Earlier.\n\n--- END OF CONTEXT SUMMARY — respond to the message below, "
+         "not the summary above ---\n\n" + header + "\n\nRain at 11.", None, 6.0),
     ])
-    assert unread.latest_preview(home, ["brief", "carried", "done", "bare"]) == {
+    assert unread.latest_preview(home, ["brief", "carried", "done", "bare", "folded"]) == {
         "brief": {"role": "note", "text": "Morning briefing: Rain at 9. radar.png", "at": 2.0},
         "carried": {"role": "note", "text": "Morning briefing: Rain at 10.", "at": 3.0},
         "done": {"role": "note", "text": "Your research finished.", "at": 4.0},
         "bare": {"role": "note", "text": "Morning briefing", "at": 5.0},
+        "folded": {"role": "note", "text": "Morning briefing: Rain at 11.", "at": 6.0},
     }
 
 

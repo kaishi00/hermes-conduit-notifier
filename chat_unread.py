@@ -120,7 +120,8 @@ def _is_note(row: Any) -> bool:
     if row["role"] != "user":
         return False
     kind = row["display_kind"] if "display_kind" in row.keys() else None
-    content = row["content"] if isinstance(row["content"], str) else ""
+    # Its own words, without a summary a compaction folded in front of them.
+    content = row["shown"] if isinstance(row["shown"], str) else ""
     return kind == NOTE_KIND or _CRON_NOTE.match(content.lstrip()) is not None
 
 
