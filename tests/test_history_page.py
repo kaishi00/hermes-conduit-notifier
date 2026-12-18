@@ -176,3 +176,10 @@ def test_a_page_without_the_trace_is_still_read(hermes, monkeypatch):
     monkeypatch.setattr(api.core, "_plugin_package_module", missing)
     response = _post({"session_id": "s1", "limit": 120, "offset": 0, "order": "latest"})
     assert response.status_code == 200 and response.json()["messages"] == ROWS
+
+
+def test_a_page_with_an_older_trace_is_still_read(hermes, monkeypatch):
+    # A copy of resume_trace loaded before the plugin was replaced has no watched().
+    monkeypatch.setattr(api.core, "_plugin_package_module", lambda name: types.SimpleNamespace())
+    response = _post({"session_id": "s1", "limit": 120, "offset": 0, "order": "latest"})
+    assert response.status_code == 200 and response.json()["messages"] == ROWS

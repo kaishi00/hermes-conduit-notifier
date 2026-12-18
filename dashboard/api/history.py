@@ -106,7 +106,11 @@ async def _watched(coroutine: Any) -> Any:
         trace = core._plugin_package_module("resume_trace")
     except Exception:  # noqa: BLE001 - the page is read whether or not it is watched
         return await coroutine
-    return await trace.watched("history page", coroutine)
+    # An older copy loaded before the plugin was replaced has no watched().
+    watched = getattr(trace, "watched", None)
+    if watched is None:
+        return await coroutine
+    return await watched("history page", coroutine)
 
 
 async def _history_page(request: Request, profile: Optional[str]) -> Dict[str, Any]:

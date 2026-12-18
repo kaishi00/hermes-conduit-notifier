@@ -641,7 +641,10 @@ notes:
     upstream/test_resume_trace.py checks resume is there, a coroutine function taking (self, ref,
     params), that dispatch is a coroutine function taking (self, request), that __init__ takes
     (self, authority, transport) and tui_gateway.ws still names its transport WSTransport (only a
-    socket's connection is watched), and that every trace goes on and comes off.
+    socket's connection is watched), and that every trace goes on and comes off. The plugin's
+    history page (POST /sessions/history-page) runs through resume_trace.watched too, which also
+    samples Hermes' transcript pool (hermes_cli.web_routers.sessions._TRANSCRIPT_POOL, thread
+    names transcript-read_N), where Hermes reads a page; the same test checks that name.
   hidden turns ending silent: >-
     A bot's work update and the predictive nudge are hidden turns that tell the model to answer
     exactly [SILENT] when the user has nothing to hear (feature map "Bot workstreams"). The gateway
