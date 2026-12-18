@@ -236,9 +236,13 @@ def test_a_turn_a_restart_cut_off_holds_the_chat_until_discarded(gateway):
             "session_id": sid, "admission_id": lost[0]["admission_id"],
             "execution_generation": lost[0]["execution_generation"]})
         assert (discarded["status"], discarded["outcome"]) == ("terminal", "interrupted"), discarded
-        # Never resent: the ones behind it run, in order.
+        # Never resent: the ones behind it run, in order. From Hermes v1.0.7 one sender's waiting
+        # sends reach the model as one turn, their texts joined in FIFO order
+        # (gateway/session_queue_batch.py); the lost turn never rides along.
         users = await _until(lambda: _ran(sock, sid, "after the restart"), "the held sends running")
-        assert users.count("cut off") <= 1 and users.index("waiting") < users.index("after the restart"), users
+        joined = "\n\n".join(u or "" for u in users)
+        assert joined.count("cut off") <= 1 and joined.index("waiting") < joined.index("after the restart"), users
+        assert not any("cut off" in (u or "") and "waiting" in (u or "") for u in users), users
 
     gateway.run(after)
 
@@ -247,7 +251,7 @@ async def _ran(sock: ConduitSocket, sid: str, text: str) -> Optional[List[str]]:
     if not await _quiet(sock, sid):
         return None
     users = await _user_rows(sock, sid)
-    return users if text in users else None
+    return users if any(text in (u or "") for u in users) else None
 
 
 def test_the_plugins_own_lost_turn_is_discarded_by_its_next_send(gateway):
