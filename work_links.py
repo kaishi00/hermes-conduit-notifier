@@ -191,19 +191,25 @@ class WorkLinks:
 
     # --- What's still to go ----------------------------------------------------------------------------
 
-    def queue(self, link_id: str, kind: str, body: dict, message_id: str = "") -> str:
-        """Keeps an envelope to go over ``link_id``; the loop sends it. Its message id."""
+    def queue(self, link_id: str, kind: str, body: dict, message_id: str = "", lost_answer: bool = False) -> str:
+        """Keeps an envelope to go over ``link_id``; the loop sends it. Its message id. ``lost_answer`` marks a
+        close that says an answer was lost, which a fresh answer for that ask takes back."""
         message_id = message_id or f"{kind}.{uuid.uuid4().hex}"
         now = int(self.clock())
         with self.store.update() as state:
             if kind == ANSWER:
                 # A fresh answer, queued after the one before was given up as lost: the close that said so
-                # would go first and fail the ask this one is for.
+                # would go first and fail the ask this one is for. Only that close: one a decline or an unreached
+                # Bot Chat queued still goes.
                 stale = close_id("asked", str(body.get("ask_id") or ""))
-                state["outbox"] = [item for item in state["outbox"] if item["id"] != stale]
+                state["outbox"] = [item for item in state["outbox"]
+                                   if not (item["id"] == stale and item.get("lost_answer"))]
             if all(item["id"] != message_id for item in state["outbox"]):
-                state["outbox"].append({"id": message_id, "link": link_id, "kind": kind, "body": body,
-                                        "until": now + LASTS_S, "tries": 0, "next_at": 0})
+                item = {"id": message_id, "link": link_id, "kind": kind, "body": body,
+                        "until": now + LASTS_S, "tries": 0, "next_at": 0}
+                if lost_answer:
+                    item["lost_answer"] = True
+                state["outbox"].append(item)
         return message_id
 
     def rewrite(self, message_id: str, body: dict) -> bool:
@@ -336,7 +342,7 @@ def _take_back_stale_close(state: dict, item: dict) -> None:
         return
     if any(other["id"] == item["id"] and not _same_item(other, item) for other in state["outbox"]):
         stale = close_id("asked", str(item["body"].get("ask_id") or ""))
-        state["outbox"] = [other for other in state["outbox"] if other["id"] != stale]
+        state["outbox"] = [other for other in state["outbox"] if not (other["id"] == stale and other.get("lost_answer"))]
 
 
 def _same_item(other: dict, item: dict) -> bool:

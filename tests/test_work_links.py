@@ -748,3 +748,14 @@ def test_an_answer_queued_after_a_lost_one_takes_its_close_back(bots, far, monke
     side.queue(answer["link"], links_mod.ANSWER, {**answer["body"], "text": "Deployed, for real."})
     kept, = side.store.read()["outbox"]
     assert kept["kind"] == links_mod.ANSWER and kept["body"]["text"] == "Deployed, for real."
+
+
+def test_an_answer_queued_leaves_a_decline_close_to_go(bots, far, monkeypatch):
+    """Only the close that says an answer was lost is taken back by a fresh answer: one a decline (or an unreached
+    Bot Chat) queued for the same ask still goes, or the far ask would wait forever once the answer is unqueued."""
+    side = far.sides["far"]
+    link = next(iter(side.store.read().get("links") or {"far": None}))
+    closing = side.queue(link, links_mod.CLOSE, {"v": links_mod.VERSION, "ask_id": "a1", "to": "kazuha", "by": "asked",
+                                                 "why": ""}, message_id=links_mod.close_id("asked", "a1"))
+    side.queue(link, links_mod.ANSWER, {"v": links_mod.VERSION, "ask_id": "a1", "to": "kazuha", "text": "Done."})
+    assert [item["id"] for item in side.store.read()["outbox"]][0] == closing
