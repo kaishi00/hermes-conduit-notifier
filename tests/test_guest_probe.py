@@ -108,8 +108,10 @@ def test_probe_runs_turns_end_to_end_and_reports_timings(hermes_root, api, guest
     assert set(report["median"]) == set(probe_module.TIMINGS)
     assert report["median"]["batches"] >= 1
     # Each turn: the guest's send, the lane's batches and its done.
-    sends = sum(row["batches"] + 2 for row in report["turns"])
-    assert report["mailbox_sends_per_min_peak"] == sends
+    # The mailbox limits each sender on its own: the lane's batches and done, the guest's sends.
+    assert report["lane_sends_per_min_peak"] == sum(row["batches"] + 1 for row in report["turns"])
+    assert report["guest_sends_per_min_peak"] == len(report["turns"])
+    assert report["mailbox_sends_per_min_peak"] == report["lane_sends_per_min_peak"]
     assert report["mailbox_sends_per_min_limit"] == 600
     assert guest_texts == [REPLY, REPLY]
 
@@ -199,6 +201,44 @@ def test_the_guest_acks_once_a_turn_and_reads_on_from_the_cursor(hermes_root, ap
     assert report["failed"] is None
     assert len(guest_acks) == 2 and guest_acks[0] < guest_acks[1]
     assert guest_reads == sorted(guest_reads) and guest_reads[-1] > 0
+
+
+def test_a_long_turn_acks_before_its_close(hermes_root, api, monkeypatch):
+    # A turn past the mailbox's 500 pending a sender must not wait for its close to ack.
+    monkeypatch.setattr(probe_module, "ACK_EVERY", 2)
+    _script_turns(api, 1)
+    lane_inbox = lane_module.GuestLane(hermes_root).identity().inbox
+    guest_acks = []
+    ack = mailbox_module.Mailbox.ack
+
+    def noting_ack(self, *args, **kwargs):
+        if self.identity.inbox != lane_inbox:
+            guest_acks.append(kwargs.get("through"))
+        return ack(self, *args, **kwargs)
+
+    monkeypatch.setattr(mailbox_module.Mailbox, "ack", noting_ack)
+
+    report = probe_module.probe(hermes_root, profile="laifu", message=MESSAGE, interval_s=0.05, turns=1)
+
+    [row] = report["turns"]
+    assert report["failed"] is None and row["batches"] >= 2
+    assert len(guest_acks) >= 2 and guest_acks == sorted(guest_acks)
+
+
+def test_a_pump_still_sending_is_reported_not_counted(hermes_root, api, monkeypatch):
+    _script_turns(api, 1)
+    joins = []
+
+    def never_joins(self, timeout):
+        joins.append(timeout)
+        return False
+
+    monkeypatch.setattr(probe_module.guest_stream.StreamPump, "join", never_joins)
+
+    report = probe_module.probe(hermes_root, profile="laifu", message=MESSAGE, interval_s=0.05, turns=1)
+
+    assert joins and report["turns"][0]["failed"] == "pump_timeout"
+    assert report["failed"] == "pump_timeout"
 
 
 def test_the_guest_first_token_is_the_first_batch_with_text(hermes_root, api):

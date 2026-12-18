@@ -41,6 +41,9 @@ DEFAULT_PROFILE = "default"
 WAIT_S = 25
 # How long the lane may take to see the guest's send, and the guest the turn's last envelope.
 READ_TIMEOUT_S = 60.0
+# Envelopes the guest reads before it acks mid-turn, well under the mailbox's
+# 500 pending a sender.
+ACK_EVERY = 100
 # After the pump gave up, how long the guest may take to see what it did send: no close is coming.
 FAILED_GRACE_S = 5.0
 # The sender the lane leaves envelopes in the guest's inbox as.
@@ -83,7 +86,7 @@ def probe(root: Any, *, profile: str, message: str, interval_s: float = 0.25, tu
         report["failed"] = "no_profile"
         _print_summary(report, out)
         return report
-    sends: list[float] = []
+    sends: dict[str, list[float]] = {"guest": [], "lane": []}
     with tempfile.TemporaryDirectory(prefix="conduit-guest-probe-") as folder:
         run = _Run(root, home, profile, Path(folder), sends, interval_s)
         try:
@@ -108,7 +111,10 @@ def probe(root: Any, *, profile: str, message: str, interval_s: float = 0.25, tu
         finally:
             run.clean_up()
     report["median"] = _medians(report["turns"])
-    report["mailbox_sends_per_min_peak"] = peak_per_minute(sends)
+    # The mailbox counts each sender on its own, so each side is measured on its own.
+    report["guest_sends_per_min_peak"] = peak_per_minute(sends["guest"])
+    report["lane_sends_per_min_peak"] = peak_per_minute(sends["lane"])
+    report["mailbox_sends_per_min_peak"] = max(report["guest_sends_per_min_peak"], report["lane_sends_per_min_peak"])
     _print_summary(report, out)
     return report
 
@@ -116,7 +122,7 @@ def probe(root: Any, *, profile: str, message: str, interval_s: float = 0.25, tu
 class _Run:
     """One probe's guest, lane and chat."""
 
-    def __init__(self, root: Path, home: Path, profile: str, folder: Path, sends: list[float],
+    def __init__(self, root: Path, home: Path, profile: str, folder: Path, sends: dict[str, list[float]],
                  interval_s: float) -> None:
         self.home = home
         self.profile = profile
@@ -169,7 +175,7 @@ class _Run:
                                   kind=guest_protocol.SEND,
                                   body=guest_protocol.send_body(turn_id, self.session, message))
         sent_at = self.clock()
-        self.sends.append(sent_at)
+        self.sends["guest"].append(sent_at)
         room_mailbox.send(self.lane.mailbox().url, lane_identity.inbox, self.token, data, idempotency_key=send_id,
                           own=self.guest_box.url if self.guest_box else None)
 
@@ -185,7 +191,7 @@ class _Run:
 
         def counted_send(kind: str, message_id: str, body: dict) -> None:
             at = self.clock()
-            self.sends.append(at)
+            self.sends["lane"].append(at)
             sent_by_n.setdefault(body["n"], at)  # a retry keeps the first attempt's time
             self.lane.send(peer, kind, message_id, body)
 
@@ -203,7 +209,9 @@ class _Run:
             pump.fail(result.failed)
         else:
             pump.finish(result.text, result.usage)
-        pump.join(READ_TIMEOUT_S)
+        if not pump.join(READ_TIMEOUT_S):
+            # Still sending: its counters aren't final, so the turn says so.
+            row["failed"] = "pump_timeout"
         stats = pump.stats()
         row["batches"], row["bytes"], row["retries"] = stats["batches"], stats["bytes"], stats["retries"]
         if result.first_delta_at is not None:
@@ -323,6 +331,7 @@ class _GuestReader:
 
     def _run(self) -> None:
         after = 0
+        unacked = 0
         while not self._stopped.is_set():
             try:
                 delivered, following = self.mailbox.fetch(after=after, limit=guest_lane.READ_LIMIT, wait=WAIT_S)
@@ -342,9 +351,13 @@ class _GuestReader:
                 for turn_id in set(turns):
                     if turns.count(turn_id) > 1:
                         self._multi[turn_id] = self._multi.get(turn_id, 0) + 1
-            if any(found is not None and found[1] for found in taken):
+            unacked += len(delivered)
+            # The mailbox holds a sender to 500 pending, fetched or not: a long
+            # turn acks as it goes, not only at its close.
+            if unacked >= ACK_EVERY or any(found is not None and found[1] for found in taken):
                 try:
                     self.mailbox.ack(through=delivered[-1].seq)
+                    unacked = 0
                 except room_mailbox.MailboxError:
                     pass  # acked with the next close; the cursor and the n keep them apart
 
