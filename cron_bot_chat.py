@@ -222,6 +222,7 @@ def _note_from_elsewhere(home: Path, chat: str, text: str, key: str, for_failure
         try:
             db = hermes_store.open_store(home)
             db.append_completion_note(chat, key, text, "internal_notification", metadata)
+            _mark_active(db, chat)
             return None
         except Exception as exc:  # noqa: BLE001 - a running turn refuses it, a locked database too; anything else once the wait is up
             if clock() + NOTE_RETRY_S > deadline:
@@ -440,6 +441,8 @@ def write_note(home: Path, chat: str, text: str, key: str, *, for_failure: bool 
             error = _note_from_here(home, chat, text, for_failure)
         except Exception as exc:  # noqa: BLE001 — Hermes' own write can raise (its store): the history is next
             error = f"local chat {chat}: {exc!r}"
+        if error is None:
+            _mark_active_in(home, chat)
     if error is not None:
         # The owner here doesn't hold the chat as a local one (a Bot
         # Chat Hermes' own door hasn't adopted yet refuses), or it runs
@@ -448,6 +451,39 @@ def write_note(home: Path, chat: str, text: str, key: str, *, for_failure: bool 
             logger.info("conduit_push: the chat's owner refused the note (%s); writing it into the history", error)
         error = _note_from_elsewhere(home, chat, text, key, for_failure, marks=marks, wait_s=wait_s)
     return error
+
+
+def _mark_active(db: Any, chat: str) -> None:
+    """The chat's activity moved to now, in the open store *db*, once a note
+    landed in it. Hermes' Bots roster dates a Bot Chat by its activity clock
+    alone, where its chat listing takes the newest message too, and a note
+    between turns doesn't move that clock: a bot whose only news was its
+    daily reports read days stale in Conduit's Bots list, phone and desktop,
+    and its line was never read again (issue 4809). A Hermes without the
+    write keeps the old date."""
+    if not callable(getattr(db, "touch_activity", None)):
+        return
+    try:
+        db.touch_activity(chat)
+    except Exception:  # noqa: BLE001 - the note landed; a date that stays behind is no failure
+        logger.info("conduit_push: Bot Chat %s's activity not moved after its note", chat, exc_info=True)
+
+
+def _mark_active_in(home: Path, chat: str) -> None:
+    """_mark_active for a note the chat's owner here wrote."""
+    from . import hermes_store
+
+    if not hermes_store.can("touch_activity"):
+        return
+    db = None
+    try:
+        db = hermes_store.open_store(home)
+        _mark_active(db, chat)
+    except Exception:  # noqa: BLE001 - as _mark_active
+        logger.info("conduit_push: Bot Chat %s's store didn't open to move its activity", chat, exc_info=True)
+    finally:
+        if db is not None:
+            db.close()
 
 
 # A note asked for over HTTP waits less for a running turn: its caller tries

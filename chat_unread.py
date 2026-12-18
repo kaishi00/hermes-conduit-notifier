@@ -68,7 +68,15 @@ def preview_text(role: str, content: Any) -> str:
     folded, cut at PREVIEW_CHARS. Empty when nothing a person typed or read
     is left."""
     text = content if isinstance(content, str) else ""
-    if role == "user":
+    if role == "note":
+        # A picture or file the run delivered reads by its name, never its path on the host.
+        text = _NOTE_REFERENCE.sub(lambda found: re.split(r"[/\\]", found.group(1).strip("`\"' ").rstrip("/\\"))[-1],
+                                   text.strip())
+        report = _CRON_NOTE.match(text)
+        if report:
+            rest = text[report.end():].strip()
+            text = f"{report.group(1)}: {rest}" if rest else report.group(1)
+    elif role == "user":
         text = hermes.typed(text)
         footer = _CONTEXT_FOOTER.search(text)
         if footer:
@@ -80,17 +88,41 @@ def preview_text(role: str, content: Any) -> str:
 
 def latest_preview(home: Path, ids: Iterable[Any]) -> dict[str, Optional[dict[str, Any]]]:
     """Per chat id, its newest message the chat shows, for the chat list's
-    preview line (hermes-conduit#3717): ``{"role": "user"|"assistant",
+    preview line (hermes-conduit#3717): ``{"role": "user"|"assistant"|"note",
     "text": ..., "at": seconds or None}``, or None when the chat has none.
     Rows ``last_visible`` passes over are passed over here too, and so is a
-    prompt that was only pictures (its text is empty). A chat this can't tell
-    for is left out, as ``last_visible`` leaves it out. Raises
+    prompt that was only pictures (its text is empty). A note Hermes wrote
+    between turns (a cron report the plugin just shows) is stored as a user
+    row, but nobody typed it: it reads as a "note", a cron report as its job's
+    name and the report (issue 4809), never as "You: …". A chat this can't
+    tell for is left out, as ``last_visible`` leaves it out. Raises
     pulse_hermes.HermesUnreadable when state.db can't be read."""
     found: dict[str, Optional[dict[str, Any]]] = {}
     for chat_id, row in _newest_shown(home, ids, text_only=True).items():
-        found[chat_id] = None if row is None else {
-            "role": row["role"], "text": preview_text(row["role"], row["shown"]), "at": _seconds(row["timestamp"])}
+        if row is None:
+            found[chat_id] = None
+            continue
+        role = "note" if _is_note(row) else row["role"]
+        found[chat_id] = {"role": role, "text": preview_text(role, row["shown"]), "at": _seconds(row["timestamp"])}
     return found
+
+
+# A cron report's first line as the plugin writes it (cron_bot_chat.HEADER).
+_CRON_NOTE = re.compile(r'\A\[Cron job "(.+?)" report: shown in the chat, no reply asked for\][ \t]*(?:\r?\n|\Z)')
+NOTE_KIND = "internal_notification"
+# A report's line that is only a picture or file reference (cron_bot_chat.reference_tags).
+_NOTE_REFERENCE = re.compile(r"(?m)^[ \t]*@(?:image|file):(.+?)[ \t]*$")
+
+
+def _is_note(row: Any) -> bool:
+    """A user row Hermes wrote as a note: typed so, or a cron report whose
+    type a compaction's carry dropped (its first line still says what it is)."""
+    if row["role"] != "user":
+        return False
+    kind = row["display_kind"] if "display_kind" in row.keys() else None
+    # Its own words, without a summary a compaction folded in front of them.
+    content = row["shown"] if isinstance(row["shown"], str) else ""
+    return kind == NOTE_KIND or _CRON_NOTE.match(content.lstrip()) is not None
 
 
 def _newest_shown(home: Path, ids: Iterable[Any], *, text_only: bool) -> dict[str, Any]:
@@ -107,7 +139,7 @@ def _newest_shown(home: Path, ids: Iterable[Any], *, text_only: bool) -> dict[st
     try:
         # ``shown``: the row's own words, without a summary a compaction
         # folded into it (pulse_hermes._shown), which the preview reads.
-        query = (f"SELECT role, content, {hermes._shown()} AS shown, timestamp FROM messages "
+        query = (f"SELECT role, content, {hermes._shown()} AS shown, display_kind, timestamp FROM messages "
                  f"WHERE session_id = ? AND {_visible_rows()} ORDER BY id DESC LIMIT ?")
         for chat_id in wanted:
             rows = 0

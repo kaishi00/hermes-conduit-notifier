@@ -292,6 +292,11 @@ class _Store:
                                metadata: dict) -> Any:
         return self._handle.messages.append_completion_note(session_id, admission_id, content, display_kind, metadata)
 
+    def touch_activity(self, session_id: str, at: Optional[float] = None) -> None:
+        """Moves the chat's activity clock to *at* (now when not given),
+        never backwards, with no activity label."""
+        self._handle.sessions.touch_activity(session_id, at)
+
     def has_platform_message_id(self, session_id: str, platform_message_id: str) -> bool:
         return self._handle.messages.has_platform_message_id(session_id, platform_message_id)
 

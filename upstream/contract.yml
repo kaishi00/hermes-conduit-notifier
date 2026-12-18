@@ -505,7 +505,9 @@ notes:
     result into a local chat: a note, no turn. Where the owner refuses (a desktop-made Bot Chat its
     door hasn't adopted) or runs in another process, the session store's append_completion_note
     (hermes_store.py: the storage interface's messages repository, or SessionDB on a release
-    before it) writes it, once per run. gateway.session_cron is newer than v0.22.5, so it's reached by name
+    before it) writes it, once per run. Once a note lands either way, the store's sessions.touch_activity
+    moves the Bot Chat's activity clock, which Hermes' Bots roster dates the chat by and a note doesn't
+    move (issue 4809); a Hermes without it keeps the old date. gateway.session_cron is newer than v0.22.5, so it's reached by name
     and checked first, and without it every job keeps Hermes' turn (the route's shows_reports is
     false). cron.jobs' get_job tells the quiet rule (cron_runs.quiet) which jobs deliver to a Bot
     Chat, so the run chat's push stands down behind the Bot Chat's side (issue 1047); on a Hermes

@@ -43,7 +43,7 @@ def hermes(monkeypatch, tmp_path):
         package = types.ModuleType(name)
         package.__path__ = []
         monkeypatch.setitem(sys.modules, name, package)
-    calls = types.SimpleNamespace(turns=[], notes=[], written=[], owned=True, warnings=True, refusals=0,
+    calls = types.SimpleNamespace(turns=[], notes=[], written=[], touched=[], touch_fails=False, owned=True, warnings=True, refusals=0,
                                   local_refuses=False, chat="bot-chat-tip")
 
     def _deliver_to_bot_chat(job, content, profile, *, for_failure=False):
@@ -83,6 +83,11 @@ def hermes(monkeypatch, tmp_path):
                 raise RuntimeError("active_turn")
             calls.written.append((session_id, admission_id, content, display_kind, metadata))
             return 1
+
+        def touch_activity(self, session_id, at=None):
+            if calls.touch_fails:
+                raise RuntimeError("database is locked")
+            calls.touched.append(session_id)
 
         def close(self):
             pass
@@ -457,6 +462,28 @@ def test_another_profiles_bot_chat_gets_the_note_in_its_history_once_its_turn_en
     assert (chat, key, kind) == ("bot-chat-tip", f"conduit-cron:{JOB['id']}:run-7", "internal_notification")
     assert text.startswith(HEADER) and metadata["notification_category"] == "diagnostic"
     assert hermes.turns == []
+
+
+def test_a_landed_note_moves_its_bot_chats_activity(hermes):
+    # Issue 4809: Hermes' Bots roster dates a Bot Chat by its activity clock,
+    # which a note between turns doesn't move, so a bot whose news was its
+    # reports read days stale. Both ways a note lands move it.
+    assert cron_bot_chat.install()
+    assert hermes.delivery.deliver(dict(JOB), "Rain at 9.", "") is None
+    hermes.local_refuses = True
+    assert hermes.delivery.deliver(dict(JOB), "Rain at 10.", "") is None
+    assert hermes.touched == ["bot-chat-tip", "bot-chat-tip"]
+
+
+def test_a_note_that_didnt_land_moves_nothing_and_a_failed_move_keeps_the_note(hermes, monkeypatch):
+    hermes.owned, hermes.refusals = False, 99
+    monkeypatch.setattr(cron_bot_chat, "NOTE_WAIT_S", 0.0)
+    assert cron_bot_chat.install()
+    assert "not written" in hermes.delivery.deliver(dict(JOB), "Rain at 9.", "")
+    assert hermes.touched == []
+    hermes.refusals, hermes.touch_fails = 0, True
+    assert hermes.delivery.deliver(dict(JOB), "Rain at 9.", "") is None
+    assert len(hermes.written) == 1
 
 
 def test_a_bot_chat_its_owner_refuses_gets_the_note_in_its_history(hermes):
