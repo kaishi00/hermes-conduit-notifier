@@ -225,7 +225,8 @@ def test_a_long_turn_acks_before_its_close(hermes_root, api, monkeypatch):
     assert len(guest_acks) >= 2 and guest_acks == sorted(guest_acks)
 
 
-def test_a_pump_still_sending_is_reported_not_counted(hermes_root, api, monkeypatch):
+def test_a_pump_still_sending_after_its_close_arrived_stays_a_timeout(hermes_root, api, monkeypatch):
+    # The close is in, but the pump never finishes: its counters aren't final, so the turn says so.
     _script_turns(api, 1)
     joins = []
 
@@ -237,8 +238,28 @@ def test_a_pump_still_sending_is_reported_not_counted(hermes_root, api, monkeypa
 
     report = probe_module.probe(hermes_root, profile="laifu", message=MESSAGE, interval_s=0.05, turns=1)
 
-    assert joins and report["turns"][0]["failed"] == "pump_timeout"
-    assert report["failed"] == "pump_timeout"
+    assert probe_module.CLOSE_GRACE_S in joins
+    assert report["turns"][0]["failed"] == "pump_timeout" and report["failed"] == "pump_timeout"
+
+
+def test_the_lane_read_waits_out_a_proxys_bad_gateway(monkeypatch):
+    clock = [0.0]
+    answers = [mailbox_module.MailboxError("bad_answer", "down", status=502), []]
+
+    class Lane:
+        def read_once(self, wait):
+            clock[0] += 1
+            answer = answers.pop(0) if answers else []
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    run = probe_module._Run.__new__(probe_module._Run)
+    run.lane, run.clock, run.guest_id = Lane(), lambda: clock[0], "guest"
+    monkeypatch.setattr(probe_module, "READ_TIMEOUT_S", 5.0)
+    monkeypatch.setattr(probe_module.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+    assert run._lane_read("turn-0001") is None  # waited it out to the deadline, didn't raise
 
 
 def test_a_pump_that_finishes_while_the_guest_reads_isnt_a_timeout(hermes_root, api, monkeypatch):
@@ -363,6 +384,43 @@ def test_the_lane_read_ends_at_its_deadline(hermes_root, monkeypatch):
 
     assert run._lane_read("turn-0001") is None
     assert sum(waits) == 60 and waits[-1] == 10
+
+
+def test_the_lane_read_rides_out_a_busy_mailbox_within_its_deadline(monkeypatch):
+    clock = [0.0]
+    slept = []
+    calls = []
+
+    class Lane:
+        def read_once(self, wait):
+            calls.append(wait)
+            clock[0] += 1
+            raise mailbox_module.MailboxError("rate_limited", "busy", status=429, retry_after=30.0)
+
+    def sleep(seconds):
+        slept.append(seconds)
+        clock[0] += seconds
+
+    run = probe_module._Run.__new__(probe_module._Run)
+    run.lane, run.clock, run.guest_id = Lane(), lambda: clock[0], "guest"
+    monkeypatch.setattr(probe_module, "READ_TIMEOUT_S", 60.0)
+    monkeypatch.setattr(probe_module.time, "sleep", sleep)
+
+    assert run._lane_read("turn-0001") is None
+    assert clock[0] <= 61 and all(seconds <= 59 for seconds in slept)
+
+
+def test_the_lane_read_names_a_skewed_clock(monkeypatch):
+    class Lane:
+        def read_once(self, wait):
+            raise mailbox_module.MailboxError("clock_off", "skewed", status=401)
+
+    run = probe_module._Run.__new__(probe_module._Run)
+    run.lane, run.clock, run.guest_id = Lane(), lambda: 0.0, "guest"
+
+    with pytest.raises(mailbox_module.MailboxError) as refused:
+        run._lane_read("turn-0001")
+    assert refused.value.code == "clock_off"
 
 
 @pytest.mark.parametrize("interval", [float("nan"), float("inf"), float("-inf"), 0, -0.5, True, "0.25", None])

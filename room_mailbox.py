@@ -444,8 +444,12 @@ def _retry_after_of(headers: Any) -> Optional[float]:
         return None
     value = str(value).strip()
     try:
-        seconds = float(value) if value.isdigit() else \
-            email.utils.parsedate_to_datetime(value).timestamp() - time.time()
+        if value.isdigit():
+            seconds = float(value)
+        else:
+            # A date is by the answer's clock: measured from its Date where it has one, so a skewed host waits right.
+            now = _date_of(headers)
+            seconds = email.utils.parsedate_to_datetime(value).timestamp() - (now if now is not None else time.time())
     except (TypeError, ValueError, IndexError, OverflowError):
         return None
     if not math.isfinite(seconds):

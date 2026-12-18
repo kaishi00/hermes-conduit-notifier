@@ -46,6 +46,7 @@ READ_TIMEOUT_S = 60.0
 ACK_EVERY = 100
 # After the pump gave up, how long the guest may take to see what it did send: no close is coming.
 SEND_RETRIES = 4
+CLOSE_GRACE_S = 5.0
 SEND_BACKOFF_S = (0.25, 0.5, 1.0, 2.0)
 FAILED_GRACE_S = 5.0
 # The sender the lane leaves envelopes in the guest's inbox as.
@@ -224,7 +225,10 @@ class _Run:
             arrivals = self.reader.wait_for(turn_id, set(sent_by_n), FAILED_GRACE_S)
         else:
             arrivals = self.reader.wait_for_close(turn_id, READ_TIMEOUT_S)
-        if row["failed"] == "pump_timeout" and pump.join(0):
+        closed = any(kind in (guest_protocol.DONE, guest_protocol.FAILED) for _, kind, _ in arrivals)
+        # The guest having the close doesn't make the counters final: the close's own send may still be
+        # waiting on its answer. Give it a moment once the close is in, then judge by the pump alone.
+        if row["failed"] == "pump_timeout" and pump.join(CLOSE_GRACE_S if closed else 0):
             # It finished while the guest read (long Retry-After waits): its counters are final now.
             row["failed"] = None
             stats = pump.stats()
@@ -269,7 +273,9 @@ class _Run:
             try:
                 read = self.lane.read_once(wait=wait)
             except room_mailbox.MailboxError as exc:
-                if not exc.retryable:
+                # A busy, unreachable or briefly down mailbox (a proxy's 502-504) passes by waiting; a skewed
+                # clock or an odd answer to a request that went through is named.
+                if not exc.retryable or exc.code == "clock_off" or (exc.code == "bad_answer" and not exc.status):
                     raise
                 time.sleep(min(max(exc.retry_after or 0.5, 0.5), max(0.0, deadline - self.clock())))
                 continue
