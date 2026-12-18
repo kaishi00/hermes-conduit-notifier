@@ -62,6 +62,8 @@ MAX_CHAIN = 8
 # fails then: the other Hermes was off all that time.
 LASTS_S = room_links.HOLD_S
 UNDELIVERED_S = LASTS_S + 3600
+# Why an envelope that ran out before the mailbox took it never went (flush).
+RAN_OUT = "it couldn't be sent to that Hermes"
 IDLE_S = 2
 MAX_BACKOFF_S = 300
 _thread_lock = threading.Lock()
@@ -246,7 +248,7 @@ class WorkLinks:
                         None)
             if item is None:
                 continue
-            why = ("it couldn't be sent to that Hermes" if item["until"] <= now else
+            why = (RAN_OUT if item["until"] <= now else
                    "the Link to that Hermes is no longer marked as your own" if item["link"] not in own else "")
             if not why and item.get("next_at", 0) > now:
                 continue

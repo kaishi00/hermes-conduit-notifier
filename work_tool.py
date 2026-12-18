@@ -2677,8 +2677,23 @@ def far_unsent(links: work_links.WorkLinks, link_id: str, kind: str, body: dict,
                                      "ref": "", "text": _cut(body.get("text", ""), 120)})
     elif kind == work_links.ANSWER:
         _answer_unsent(links, link_id, body, why)
+    elif kind == work_links.CLOSE and body.get("by") == "asked" and why == work_links.RAN_OUT \
+            and _still_own(links, link_id):
+        # The asking side's ask was delivered, so this close is the only thing that can end it there: it goes
+        # again, with a fresh hold, for as long as the Link is own. Once it isn't, that side's sweep fails it.
+        logger.info("conduit_push: a work.close over Link %s didn't go in time (%s); it goes again", link_id, why)
+        links.queue(link_id, kind, body, message_id=f"close.asked.{body.get('ask_id', '')}")
     else:
         logger.info("conduit_push: a %s over Link %s never went: %s", kind, link_id, why)
+
+
+def _still_own(links: work_links.WorkLinks, link_id: str) -> bool:
+    """Whether ``link_id`` is still both sides' own; True when links.json can't be read, so what's queued on
+    that guess is dropped by the flush if it isn't."""
+    try:
+        return link_id in links.own()
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def _answer_unsent(links: work_links.WorkLinks, link_id: str, body: dict, why: str) -> None:
@@ -2693,11 +2708,7 @@ def _answer_unsent(links: work_links.WorkLinks, link_id: str, body: dict, why: s
             continue
         # The asking side's ask was delivered, so no sweep there fails it: a close tells it the answer is lost.
         # Over a Link no longer own nothing goes, and there the Link's end fails it (far_sweep).
-        try:
-            still_own = link_id in links.own()
-        except Exception:  # noqa: BLE001 — queued anyway: the flush drops it if the Link isn't own
-            still_own = True
-        if still_own:
+        if _still_own(links, link_id):
             _far_close(links, link_id, asked.ask_id, str(body.get("to") or ""), "asked",
                        f"{_bot_name(home)} answered it, but the answer couldn't be sent from that Hermes")
         chat = _bot_chat_of(home) or asked.coordinator

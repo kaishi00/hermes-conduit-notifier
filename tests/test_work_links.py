@@ -362,6 +362,11 @@ def test_a_note_or_an_answer_that_never_went_is_told_to_its_sender(bots, far, he
     assert any("Your note to a bot on Windows («Also built.») never reached it" in text for text in told)
 
     # The ask there was delivered, so no sweep fails it: the close does, and its Bot Chat hears (issue 1705).
+    # A close that runs out too, the mailbox down another week, goes again rather than being dropped.
+    far.now["t"] += links_mod.LASTS_S + 1
+    far.sides["far"].flush()
+    item, = far.sides["far"].store.read()["outbox"]
+    assert item["kind"] == links_mod.CLOSE and item["until"] > far.now["t"]
     far.down = False
     far.flush()
     mine, = store_mod.Store(bots["hermes"]).list()
