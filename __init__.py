@@ -17,7 +17,7 @@ from typing import Any, Iterator
 from hermes_constants import get_hermes_home
 
 from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, call_tool, carried_display, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, conduit_here, cron_bot_chat, cron_push_outcomes, cron_recovery_scope, cron_runs, goal_continuations,
-               desktop_selected, event_routes, event_routes_tool, feed_tool, forks, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
+               desktop_selected, dictation_vocabulary, event_routes, event_routes_tool, feed_tool, forks, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notify_tool, page_tool, pc_control_tool, pet_say_tool, phone_tool, present_tool, profile_copies, pulse, pulse_tag,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
@@ -188,6 +188,15 @@ def register(ctx: Any) -> None:
     # which made each dashboard plugins hub build take seconds, minutes on a
     # phone (memory_scan, hermes-conduit#1931).
     memory_scan.install()
+    # The user's dictation words reach Hermes' own speech to text, every
+    # recording and the live transcription socket alike (dictation_vocabulary,
+    # hermes-conduit issue 4858). A Hermes without the hook only misses them.
+    dictation_vocabulary.install()
+    try:
+        ctx.register_hook("pre_transcription", dictation_vocabulary.pre_transcription)
+    except Exception:  # noqa: BLE001
+        logger.warning("conduit_push: pre_transcription hook unavailable; Hermes' speech to text doesn't get the "
+                       "user's dictation words", exc_info=True)
     ctx.register_hook("pre_tool_call", _pre_tool_call)
     ctx.register_hook("post_llm_call", _post_llm_call)
     ctx.register_hook("on_session_end", _on_session_end)

@@ -79,6 +79,7 @@ MODULES = (
     "studio_move",
     "feeds",
     "event_routes",
+    "dictation",
 )
 
 
