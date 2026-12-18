@@ -47,12 +47,12 @@
 These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-access/stage-1-ledger.md`), plus a fix the four-guest test on .52 (2026-12-18) showed is needed first. `room_mailbox._request` opens a new connection, with a new DNS lookup, for every mailbox call. Four guests streaming at once made enough lookups that the host's DNS server (behind Tailscale) refused every query for about 2.5 minutes, which also cut off a bot's model and agentmail. With one saved lookup the same test passed.
 
 **Files:**
-- Modify: `guest_lane.py` (read error handling), `guest_probe.py` (comments, `_HINTS`)
-- Test: `tests/test_guest_lane.py`, `tests/test_guest_probe.py`
+- Modify: `room_mailbox.py` (connection and lookup reuse), `guest_lane.py` (read error handling), `guest_probe.py` (comments, `_HINTS`)
+- Test: `tests/test_room_mailbox.py`, `tests/test_guest_lane.py`, `tests/test_guest_probe.py`
 
 **Interfaces:**
 - Produces:
-  - `room_mailbox` keeps one keep-alive `http.client.HTTPSConnection` per (host, port) per thread (`threading.local`), reused across calls. One that fails before an answer is closed and retried once on a fresh connection; a long poll keeps its own. The resolved address is kept `DNS_TTL_S = 300` per host, so the mailbox costs about one lookup per host per 5 minutes however many guests stream. Links and the guest lane both get it, because both use `_request`. TLS still checks the host name.
+  - `room_mailbox` keeps one keep-alive `http.client.HTTPSConnection` per (host, port) per thread (`threading.local`), reused across calls. One that fails before an answer is closed and retried once on a fresh connection; a long poll keeps its own. The resolved address is kept `DNS_TTL_S = 300` per host, so the mailbox costs about one lookup per host per 5 minutes however many guests stream. Links and the guest lane both get it, because both use `_request`. TLS still checks the host name. Proxies don't change: a call that goes through `CONDUIT_PUSH_PROXY` (`push_proxy.opener`) or the environment's proxy keeps going through it, on a kept connection to the proxy (CONNECT tunnel per mailbox host, pool keyed by proxy and host) with no lookup of its own, and `_check_public` keeps skipping its lookup when proxied.
   - `guest_lane.RETRYABLE_STATUSES = frozenset({429, 502, 503, 504, 507})`. A lane read waits out only these (and a statusless network error). A `bad_answer` with any other status, or with no status, raises `GuestLaneError`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -60,8 +60,9 @@ These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-acces
   - `test_a_permanent_bad_answer_raises`, parametrized over 400, 403 and 500: it raises. The same test with 503 waits and retries.
   - `test_clock_off_has_a_hint`: `guest_probe._HINTS["mailbox_clock_off"]` exists and names the device clock.
   - `test_mailbox_calls_reuse_one_connection` (tests/test_room_mailbox.py, against the real `mailbox/` server, `needs_node`): 50 sends and a fetch make one TCP connection and one name lookup (`socket.getaddrinfo` counted with a wrapper).
+  - `test_a_proxied_call_still_goes_through_the_proxy`: with `CONDUIT_PUSH_PROXY` set to a local CONNECT proxy, calls reach the mailbox through it, reuse the tunnel, and make no direct lookup of the mailbox host.
   - `test_a_dropped_kept_connection_is_retried_once`: the server closes the kept connection; the next call succeeds on a new one; a send keeps its Idempotency-Key, so the retry can't deliver twice.
-- [ ] **Step 2:** Run `python -m pytest --rootdir=tests tests/test_guest_lane.py tests/test_guest_probe.py tests/test_room_mailbox.py -q`. Expected: the 5 new tests FAIL.
+- [ ] **Step 2:** Run `python -m pytest --rootdir=tests tests/test_guest_lane.py tests/test_guest_probe.py tests/test_room_mailbox.py -q`. Expected: the 6 new tests FAIL.
 - [ ] **Step 3:** Implement. Also move the comment "After the pump gave up…" from above `SEND_RETRIES` to `FAILED_GRACE_S`, and give `CLOSE_GRACE_S` its own one-line comment.
 - [ ] **Step 4:** Run the same command. Expected: PASS.
 - [ ] **Step 5:** Commit: `git commit -m "Mailbox calls reuse connections and lookups; guest lane waits out only retryable answers"`. This step needs a `changes/` note (Fixes: "Linked Rooms and Links make far fewer connections and DNS lookups to the rooms mailbox.").
@@ -165,11 +166,11 @@ These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-acces
 **Interfaces:**
 - Produces:
   - `STATES = ("running", "waiting", "done", "failed", "lost")`.
-  - `@dataclass(frozen=True) class Turn: id: str; guest_id: str; chat_id: str; profile: str; run_id: Optional[str]; state: str; last_n: int; text: Optional[str]; failure: Optional[str]; tools: tuple[tuple[str, str], ...]` (name, state: `started`/`done`/`failed`, in run order);` retry_of: Optional[str]; started_at: int; ended_at: Optional[int]; usage: dict`.
+  - `@dataclass(frozen=True) class Turn: id: str; guest_id: str; chat_id: str; profile: str; run_id: Optional[str]; state: str; last_n: int; text: Optional[str]; failure: Optional[str]; tools: tuple[tuple[str, str, str], ...]` (call id, name, state: `started`/`done`/`failed`, in run order); `retry_of: Optional[str]; started_at: int; ended_at: Optional[int]; usage: dict`.
   - `@dataclass(frozen=True) class Chat: id: str; profile: str; started_by: str` (a guest id, or `"owner"`), `mode: str` (`"shared"`/`"private"`, fixed at start), `created_at: int`.
   - `class Ledger(root, *, clock=time.time)` over `conduit-guests/turns.db` (SQLite, WAL, `busy_timeout` 5000, 0600), with:
     - `begin(turn_id, guest_id, chat_id, profile, *, retry_of=None) -> tuple[Turn, bool]`. The bool is True only when this call created the turn. A turn id already present returns the existing turn and False: this is the duplicate-send guard.
-    - `set_run(turn_id, run_id)`, `waiting(turn_id)`, `resumed(turn_id)`, `tool(turn_id, name, state)`: written on `tool.started` before the tool runs, then updated on `tool.completed` or `tool.failed`, so a crash in between leaves it `started`.
+    - `set_run(turn_id, run_id)`, `waiting(turn_id)`, `resumed(turn_id)`, `tool(turn_id, call_id, name, state)`: one record per call, keyed by the stream event's `tool_call_id`, or by the call's index in the turn when the event has none (an ended event then matches the oldest started call of that name). Written on `tool.started` before the tool runs, then updated on `tool.completed` or `tool.failed`, so a crash in between leaves that call `started`. The lost report works call by call, so a tool run twice with only the first result saved reports one `done` and one `unknown`.
     - `batch(turn_id, n, kind, body)`: kept for Reconnect while the turn runs.
     - `batches_after(turn_id, n) -> list[tuple[int, str, dict]]`.
     - `end(turn_id, state, *, text=None, failure=None, usage=None, last_n)`. It drops the turn's batches.
@@ -267,6 +268,7 @@ These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-acces
   - `test_a_cached_reply_is_never_sent_to_another_guest`: guests A and B both send `guest.chats` with `req` "same1"; each gets its own list.
   - `test_a_revoked_guests_repeat_request_gets_revoked`: a request answered, the guest revoked, the same request again → `guest.revoked`, not the cached reply.
   - `test_a_second_process_without_the_lease_reads_nothing`
+  - `test_a_tool_run_twice_reports_each_call`: started, completed, started, then a restart → one `done` and one `unknown`.
   - `test_restart_ends_orphans_as_lost_with_their_tools`: a turn whose `book_table` started and never ended comes out `{name: "book_table", state: "unknown"}`; one whose result is in the transcript comes out `done`.
   - `test_turns_past_the_limit_wait_their_turn`: 6 sends; at most 4 streams open at once.
 - [ ] **Step 2:** Run `python -m pytest --rootdir=tests tests/test_guest_loop.py -q`. Expected: FAIL.
