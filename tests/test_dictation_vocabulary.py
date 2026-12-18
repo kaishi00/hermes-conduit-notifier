@@ -53,6 +53,21 @@ def test_words_keep_their_spelling_and_drop_repeats_and_blanks(store):
     assert store.view()["updated_at"] == 1_000.0
 
 
+def test_a_write_answers_with_the_time_it_saved(store):
+    assert store.replace({"words": ["Conduit"]})["updated_at"] == 1_000.0
+    later = vocabulary.VocabularyStore(store.path.parent, clock=lambda: 2_000.0)
+    assert later.learn({"heard": "milan", "written": "Milim"})["updated_at"] == 2_000.0
+    assert later.view()["updated_at"] == 2_000.0
+
+
+def test_a_strict_read_refuses_a_file_it_cant_read(store, monkeypatch):
+    store.replace({"words": ["Conduit"]})
+    monkeypatch.setattr(type(store.path), "read_text", lambda *_a, **_k: (_ for _ in ()).throw(PermissionError("denied")))
+    assert store.view()["words"] == []
+    with pytest.raises(OSError):
+        store.view(strict=True)
+
+
 def test_corrections_drop_no_ops_and_a_later_pair_for_the_same_words_wins(store):
     saved = store.replace({"corrections": [
         {"heard": "zt-111-3a", "written": "ZD-111-3A"},

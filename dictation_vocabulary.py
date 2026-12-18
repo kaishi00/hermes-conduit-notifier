@@ -60,7 +60,8 @@ def clean(value: Any) -> str:
     ends trimmed, capitals left alone (they are how it should be written)."""
     if not isinstance(value, str):
         return ""
-    text = "".join(char for char in value if unicodedata.category(char)[0] != "C" or char == " ")
+    # Spaces are category Zs, so they stay; tabs and newlines go with the other controls.
+    text = "".join(char for char in value if unicodedata.category(char)[0] != "C")
     return " ".join(text.split())[:MAX_CHARS]
 
 
@@ -199,8 +200,10 @@ class VocabularyStore:
                 pass
             raise
 
-    def view(self) -> dict[str, Any]:
-        return self._load()
+    def view(self, strict: bool = False) -> dict[str, Any]:
+        """The lists; `strict` raises for a file that's there but can't be read,
+        so a reader isn't shown an empty list for one that's still there."""
+        return self._load(for_write=strict)
 
     def replace(self, body: Any) -> dict[str, Any]:
         """Settings' whole lists. A list left out stays as it was."""
@@ -213,8 +216,8 @@ class VocabularyStore:
                 state["words"] = words
             if corrections is not None:
                 state["corrections"] = corrections
-            result = dict(state)
-        return result
+        # After the lock, which stamps updated_at once the change is saved.
+        return dict(state)
 
     def learn(self, body: Any) -> dict[str, Any]:
         """One correction the user confirmed, added to the end (the newest), or
@@ -227,8 +230,7 @@ class VocabularyStore:
             raise VocabularyError("heard and written are two different phrases")
         with self._locked() as state:
             state["corrections"] = clean_corrections([*state["corrections"], pair])
-            result = dict(state)
-        return result
+        return dict(state)
 
 
 def root_home(home: Any = None) -> Path:
