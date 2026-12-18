@@ -272,6 +272,10 @@ class WorkLinks:
             if why:
                 stale = True
                 again = _undelivered(self, item["link"], item["kind"], item["body"], why)
+                if item["kind"] == ANSWER and self._rewritten(item):
+                    # A retried work_reply's fresh answer goes instead: the close queued to say the old one was
+                    # lost is taken back, or it could go first and fail the ask the fresh answer is for.
+                    self.unqueue(close_id("asked", str(item["body"].get("ask_id") or "")))
                 if again is None:  # its sender wasn't told: kept, and told on a later pass
                     self._later(item, now)
                     continue
@@ -282,6 +286,11 @@ class WorkLinks:
             # to go as it now is (notifier issue 1713).
             with self.store.update() as state:
                 state["outbox"] = [other for other in state["outbox"] if not _same_item(other, item)]
+
+    def _rewritten(self, item: dict) -> bool:
+        """Whether ``item`` is still to go with another body or hold: rewritten since it was read."""
+        return any(other["id"] == item["id"] and not _same_item(other, item)
+                   for other in self.store.read()["outbox"])
 
     def _later(self, item: dict, now: int) -> None:
         """Backs ``item`` off, unless it was rewritten meanwhile: a fresh body goes on its own early try."""
@@ -312,6 +321,11 @@ class WorkLinks:
         handler = {ASK: work_tool.far_ask_in, RECEIPT: work_tool.far_receipt, ANSWER: work_tool.far_answer,
                    CLOSE: work_tool.far_close, TELL: work_tool.far_tell}[received.kind]
         handler(self, received.link_id, body)
+
+
+def close_id(by: str, ask_id: str) -> str:
+    """The message id of the work.close ``by`` one side for ``ask_id``: one per ask and side."""
+    return f"close.{by}.{ask_id}"
 
 
 def _same_item(other: dict, item: dict) -> bool:

@@ -691,7 +691,7 @@ def test_an_answer_rewritten_while_its_sender_is_told_goes_as_it_now_is(bots, fa
     side.flush()
     kept, = side.store.read()["outbox"]
     assert kept["body"] == fresh
-    assert kept["next_at"] == 0 and kept["tries"] == 0, "the fresh answer wasn't backed off"
+    assert kept["next_at"] == 0 and kept["tries"] == 0, "the fresh answer was backed off"
 
     def told_meanwhile(*args, **kwargs):
         side.rewrite(answer["id"], {**fresh, "text": "Deployed, third time."})
@@ -702,4 +702,30 @@ def test_an_answer_rewritten_while_its_sender_is_told_goes_as_it_now_is(bots, fa
     side.flush()
     kept, = side.store.read()["outbox"]
     assert kept["body"]["text"] == "Deployed, third time."
+
+
+def test_the_close_for_a_lost_answer_is_taken_back_when_a_fresh_one_replaces_it(bots, far, monkeypatch):
+    """Issue 1713: the close the real unsent path queues for an answer that ran out is taken back once a retried
+    work_reply rewrote that answer meanwhile, so it can't go first and fail the ask the fresh answer is for."""
+    call("work_ask", {"bot": "Kazuha on Linux", "text": "Deploy"})
+    far.flush()
+    theirs, = store_mod.Store(far.kazuha).list()
+    far.down = True
+    as_home(monkeypatch, far.kazuha)
+    assert call("work_reply", {"ref": theirs.ref, "text": "Deployed."}, session_id=KAZUHA_CHAT)["ok"]
+    side = far.sides["far"]
+    answer, = side.store.read()["outbox"]
+    real = links_mod._undelivered
+
+    def told_then_rewritten(*args, **kwargs):
+        told = real(*args, **kwargs)
+        assert any(item["kind"] == links_mod.CLOSE for item in side.store.read()["outbox"]), "a close was queued"
+        side.rewrite(answer["id"], {**answer["body"], "text": "Deployed, for real."})
+        return told
+
+    monkeypatch.setattr(links_mod, "_undelivered", told_then_rewritten)
+    far.now["t"] += links_mod.LASTS_S + 1
+    side.flush()
+    kept, = side.store.read()["outbox"]
+    assert kept["kind"] == links_mod.ANSWER and kept["body"]["text"] == "Deployed, for real."
 
