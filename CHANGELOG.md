@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.299.0 (2026-12-18)
+
+### New and improved
+
+- Conduit can check a sample against an unsaved event rule without sending an event, saving the rule, or starting a turn.
+
 ## 0.298.3 (2026-12-18)
 
 ### Fixes
