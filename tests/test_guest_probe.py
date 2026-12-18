@@ -351,6 +351,7 @@ def test_probe_of_a_profile_that_isnt_there(hermes_root, api):
 
     assert report["failed"] == "no_profile"
     assert report["guest_sends_per_min_peak"] == report["lane_sends_per_min_peak"] == 0
+    assert set(report["median"]) == set(probe_module.TIMINGS)
     assert api.requests == []
 
 
