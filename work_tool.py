@@ -2737,11 +2737,11 @@ def far_sweep(root: Path, now: Optional[float] = None, links: Optional[work_link
 
     links = links if links is not None else work_links.for_root(root)
     try:
-        own: Optional[frozenset] = links.own()
-        _far_swept[key] = now
-    except Exception:  # noqa: BLE001 — links.json unreadable: no ask fails for its Link, and the next pass sweeps
+        own = links.own()
+    except Exception:  # noqa: BLE001 — links.json unreadable: nothing swept, and the next pass tries again
         logger.debug("conduit_push: couldn't read the own Links for the sweep", exc_info=True)
-        own = None
+        return
+    _far_swept[key] = now
     homes = [Path(root)] + [path for _, path in location_profiles.profile_homes(Path(root)) if path != Path(root)]
     for home in homes:
         try:
@@ -2751,7 +2751,7 @@ def far_sweep(root: Path, now: Optional[float] = None, links: Optional[work_link
                 far = work_links.parse_far(executor.get("bot"))
                 if asked.status != "waiting" or asked.closed_at or far is None:
                     continue
-                if own is not None and far[0] not in own:
+                if far[0] not in own:
                     error, said = _LINK_GONE, f"to {_ask_bot(asked)} can't be answered any more: {_LINK_GONE}"
                 elif executor.get("delivered") is False and now - asked.created_at >= work_links.UNDELIVERED_S:
                     error = "it never reached that bot: its Hermes didn't read it in a week"

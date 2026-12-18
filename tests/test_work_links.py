@@ -460,6 +460,32 @@ def test_a_lost_answers_sender_hears_before_it_leaves_the_outbox(bots, far, monk
     assert [item["kind"] for item in outbox.read()["outbox"]] == [links_mod.CLOSE]
 
 
+def test_an_envelope_whose_sender_couldnt_be_told_stays_to_tell_later(bots, far, monkeypatch):
+    call("work_ask", {"bot": "Kazuha on Linux", "text": "Deploy"})
+    far.flush()
+    theirs, = store_mod.Store(far.kazuha).list()
+    far.down = True
+    as_home(monkeypatch, far.kazuha)
+    assert call("work_reply", {"ref": theirs.ref, "text": "Deployed."}, session_id=KAZUHA_CHAT)["ok"]
+    told = work._answer_unsent
+
+    def broken(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(work, "_answer_unsent", broken)
+    far.now["t"] += links_mod.LASTS_S + 1
+    far.sides["far"].flush()
+    item, = far.sides["far"].store.read()["outbox"]
+    assert item["kind"] == links_mod.ANSWER and item["until"] < far.now["t"] and item["next_at"] > far.now["t"]
+    far.sides["far"].flush()  # not before its next try
+    monkeypatch.setattr(work, "_answer_unsent", told)
+    far.sides["far"].flush()
+    assert far.sides["far"].store.read()["outbox"][0]["kind"] == links_mod.ANSWER
+    far.now["t"] = item["next_at"] + 1
+    far.sides["far"].flush()
+    assert [item["kind"] for item in far.sides["far"].store.read()["outbox"]] == [links_mod.CLOSE]
+
+
 def test_work_list_says_when_an_ask_to_the_other_hermes_hasnt_arrived(bots, far):
     call("work_ask", {"bot": "Kazuha on Linux", "text": "Deploy the site."})
 
