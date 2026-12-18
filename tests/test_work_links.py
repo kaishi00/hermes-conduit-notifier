@@ -436,9 +436,11 @@ def test_an_unreadable_links_file_fails_no_ask(bots, far, monkeypatch):
     near.queue(LINUX, links_mod.TELL, {"v": 1})
     near.flush()
     assert sent == [] and len(near.store.read()["outbox"]) == 1
-    with pytest.raises(room_links.LinkError):
+    # A well-formed answer waits for the file without spending its handler tries (issue 1713).
+    answer = {"v": links_mod.VERSION, "ask_id": "a1", "to": "hermes", "text": "Deployed."}
+    with pytest.raises(room_links.HandlerWaits):
         near.handle(room_links.Received(link_id=LINUX, kind=links_mod.ANSWER, message_id="m", at=0,
-                                        body={"v": 1}, root=far.roots["near"]))
+                                        body=answer, root=far.roots["near"]))
 
 
 def test_a_lost_answers_sender_hears_before_it_leaves_the_outbox(bots, far, monkeypatch):
@@ -451,8 +453,12 @@ def test_a_lost_answers_sender_hears_before_it_leaves_the_outbox(bots, far, monk
     outbox = far.sides["far"].store
     seen = []
     told = work._answer_unsent
-    monkeypatch.setattr(work, "_answer_unsent",
-                        lambda *args: (seen.append([item["kind"] for item in outbox.read()["outbox"]]), told(*args)))
+
+    def telling(*args):
+        seen.append([item["kind"] for item in outbox.read()["outbox"]])
+        return told(*args)
+
+    monkeypatch.setattr(work, "_answer_unsent", telling)
     far.now["t"] += links_mod.LASTS_S + 1
     far.sides["far"].flush()
     # A stop right after it was told leaves the answer to go again, never the outbox without the close.
@@ -661,3 +667,39 @@ def test_a_close_that_stops_midway_leaves_the_ask_open_and_the_answer_taken_back
         work.far_close(far.sides["far"], WINDOWS, {"v": links_mod.VERSION, "ask_id": theirs.ask_id,
                                                    "to": "kazuha", "by": "asker", "why": ""})
     assert store_mod.Store(far.kazuha).get(theirs.ref).status == "stopped"
+
+
+def test_an_answer_rewritten_while_its_sender_is_told_goes_as_it_now_is(bots, far, monkeypatch):
+    """Issue 1713: a retried work_reply rewrites an answer while flush tells the sender the old one never went;
+    the fresh answer stays to go, neither removed nor backed off with the old one."""
+    call("work_ask", {"bot": "Kazuha on Linux", "text": "Deploy"})
+    far.flush()
+    theirs, = store_mod.Store(far.kazuha).list()
+    far.down = True
+    as_home(monkeypatch, far.kazuha)
+    assert call("work_reply", {"ref": theirs.ref, "text": "Deployed."}, session_id=KAZUHA_CHAT)["ok"]
+    side = far.sides["far"]
+    answer, = side.store.read()["outbox"]
+    fresh = {**answer["body"], "text": "Deployed, for real."}
+
+    def rewritten_meanwhile(*args, **kwargs):
+        side.rewrite(answer["id"], fresh)
+        return None  # the sender couldn't be told: the old one would be backed off
+
+    monkeypatch.setattr(links_mod, "_undelivered", rewritten_meanwhile)
+    far.now["t"] += links_mod.LASTS_S + 1
+    side.flush()
+    kept, = side.store.read()["outbox"]
+    assert kept["body"] == fresh
+    assert kept["next_at"] == 0 and kept["tries"] == 0, "the fresh answer wasn't backed off"
+
+    def told_meanwhile(*args, **kwargs):
+        side.rewrite(answer["id"], {**fresh, "text": "Deployed, third time."})
+        return False  # told: the old one would be removed
+
+    monkeypatch.setattr(links_mod, "_undelivered", told_meanwhile)
+    far.now["t"] += links_mod.LASTS_S + 1
+    side.flush()
+    kept, = side.store.read()["outbox"]
+    assert kept["body"]["text"] == "Deployed, third time."
+
