@@ -179,7 +179,6 @@ class _Run:
                                   kind=guest_protocol.SEND,
                                   body=guest_protocol.send_body(turn_id, self.session, message))
         sent_at = self.clock()
-        self.sends["guest"].append(sent_at)
         self._send_to_lane(lane_identity.inbox, data, send_id)
 
         found = self._lane_read(turn_id)
@@ -225,6 +224,11 @@ class _Run:
             arrivals = self.reader.wait_for(turn_id, set(sent_by_n), FAILED_GRACE_S)
         else:
             arrivals = self.reader.wait_for_close(turn_id, READ_TIMEOUT_S)
+        if row["failed"] == "pump_timeout" and pump.join(0):
+            # It finished while the guest read (long Retry-After waits): its counters are final now.
+            row["failed"] = None
+            stats = pump.stats()
+            row["batches"], row["bytes"], row["retries"] = stats["batches"], stats["bytes"], stats["retries"]
         row["multi_envelope_fetches"] = self.reader.multi_envelope_fetches(turn_id)
         streams = [at for at, kind, _ in arrivals if kind == guest_protocol.STREAM]
         with_delta = [at for at, kind, body in arrivals if kind == guest_protocol.STREAM and _has_delta(body)]
@@ -285,6 +289,8 @@ class _Run:
         so the lane never sees it twice (the mailbox keeps one copy per id)."""
         assert self.guest_box is not None
         for attempt in range(SEND_RETRIES + 1):
+            # Every attempt counts toward the mailbox's rate, a duplicate one included.
+            self.sends["guest"].append(self.clock())
             try:
                 room_mailbox.send(self.lane.mailbox().url, inbox, self.token, data, idempotency_key=send_id,
                                   own=self.guest_box.url)

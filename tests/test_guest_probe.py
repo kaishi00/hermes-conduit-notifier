@@ -241,6 +241,22 @@ def test_a_pump_still_sending_is_reported_not_counted(hermes_root, api, monkeypa
     assert report["failed"] == "pump_timeout"
 
 
+def test_a_pump_that_finishes_while_the_guest_reads_isnt_a_timeout(hermes_root, api, monkeypatch):
+    _script_turns(api, 1)
+    join = probe_module.guest_stream.StreamPump.join
+    calls = []
+
+    def late_join(self, timeout):
+        calls.append(timeout)
+        return False if len(calls) == 1 else join(self, 10)
+
+    monkeypatch.setattr(probe_module.guest_stream.StreamPump, "join", late_join)
+
+    report = probe_module.probe(hermes_root, profile="laifu", message=MESSAGE, interval_s=0.05, turns=1)
+
+    assert report["failed"] is None and report["turns"][0]["stream_matches_done"] is True
+
+
 def test_a_pump_still_sending_keeps_its_reason_when_nothing_closes(hermes_root, api, monkeypatch):
     _script_turns(api, 1)
     monkeypatch.setattr(probe_module.guest_stream.StreamPump, "join", lambda self, timeout: False)
@@ -311,6 +327,7 @@ def test_the_guests_message_is_sent_again_with_the_same_id_when_refused(hermes_r
     assert report["failed"] is None
     guest_keys = [key for key in keys if key and key.startswith("s.")]
     assert len(guest_keys) == 2 and guest_keys[0] == guest_keys[1]
+    assert report["guest_sends_per_min_peak"] == 2  # both attempts count toward the mailbox's rate
 
 
 def test_a_reader_the_mailbox_refuses_says_so(hermes_root, api, monkeypatch):
