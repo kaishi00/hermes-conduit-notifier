@@ -225,8 +225,8 @@ def test_a_long_turn_acks_before_its_close(hermes_root, api, monkeypatch):
     assert len(guest_acks) >= 2 and guest_acks == sorted(guest_acks)
 
 
-def test_a_close_the_guest_saw_ends_a_pump_timeout(hermes_root, api, monkeypatch):
-    # The close is the pump's last send, so once the guest has it the turn's counters are final.
+def test_a_pump_still_sending_after_its_close_arrived_stays_a_timeout(hermes_root, api, monkeypatch):
+    # The close is in, but the pump never finishes: its counters aren't final, so the turn says so.
     _script_turns(api, 1)
     joins = []
 
@@ -238,7 +238,28 @@ def test_a_close_the_guest_saw_ends_a_pump_timeout(hermes_root, api, monkeypatch
 
     report = probe_module.probe(hermes_root, profile="laifu", message=MESSAGE, interval_s=0.05, turns=1)
 
-    assert joins and report["turns"][0]["failed"] is None and report["failed"] is None
+    assert probe_module.CLOSE_GRACE_S in joins
+    assert report["turns"][0]["failed"] == "pump_timeout" and report["failed"] == "pump_timeout"
+
+
+def test_the_lane_read_waits_out_a_proxys_bad_gateway(monkeypatch):
+    clock = [0.0]
+    answers = [mailbox_module.MailboxError("bad_answer", "down", status=502), []]
+
+    class Lane:
+        def read_once(self, wait):
+            clock[0] += 1
+            answer = answers.pop(0) if answers else []
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    run = probe_module._Run.__new__(probe_module._Run)
+    run.lane, run.clock, run.guest_id = Lane(), lambda: clock[0], "guest"
+    monkeypatch.setattr(probe_module, "READ_TIMEOUT_S", 5.0)
+    monkeypatch.setattr(probe_module.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+    assert run._lane_read("turn-0001") is None  # waited it out to the deadline, didn't raise
 
 
 def test_a_pump_that_finishes_while_the_guest_reads_isnt_a_timeout(hermes_root, api, monkeypatch):
