@@ -11,7 +11,8 @@ corrections to the words that come back, and tells its live calls both.
 
 The list belongs to the person, not to a bot, so it lives in the root Hermes
 home, ``conduit-dictation-vocabulary.json``, for every profile. The dashboard
-loads this module by path, so it imports nothing from the plugin package.
+loads this module by path, so it imports nothing from the plugin package
+but ``on_duty``, by path when it must.
 """
 
 from __future__ import annotations
@@ -27,6 +28,15 @@ import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
+
+try:
+    from . import on_duty
+except ImportError:  # this file loaded on its own, by path (the dashboard, tests, the upstream contract)
+    import importlib.util as _util
+
+    _spec = _util.spec_from_file_location("conduit_push_on_duty", Path(__file__).with_name("on_duty.py"))
+    on_duty = _util.module_from_spec(_spec)
+    _spec.loader.exec_module(on_duty)
 
 try:
     import fcntl
@@ -269,18 +279,13 @@ def pre_transcription(prompt: Optional[str] = None, **_: Any) -> Optional[dict[s
     return {"prompt": hinted} if hinted and hinted != prompt else None
 
 
-def install() -> None:
-    """The live transcription socket (``/api/audio/transcribe-stream``) reads
-    stt.prompt itself, not the hook: its sessions get the same prompt."""
-    try:
-        from speech.transcription import streaming
-    except Exception:  # noqa: BLE001 - a Hermes without live transcription
-        return
-    original = getattr(streaming, "open_streaming_session", None)
-    if original is None or getattr(original, "_conduit_vocabulary", False):
-        return
+ON_DUTY = "conduit_push_dictation_streaming"
+# This load's wrapper on the live transcription socket: (module, Hermes' own, wrapper).
+_installed: Optional[tuple] = None
 
-    @functools.wraps(original)
+
+def _wrap(own: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(own)
     def open_streaming_session(on_partial=None, stt_config=None, *args: Any, **kwargs: Any):
         try:
             from speech.transcription import transcriber
@@ -292,23 +297,43 @@ def install() -> None:
             stt_config = config
         except Exception:  # noqa: BLE001 - opens as Hermes would have
             logger.debug("conduit_push: live transcription opened without the dictation words", exc_info=True)
-        return original(on_partial, stt_config, *args, **kwargs)
+        return own(on_partial, stt_config, *args, **kwargs)
 
     open_streaming_session._conduit_vocabulary = True  # type: ignore[attr-defined]
-    streaming.open_streaming_session = open_streaming_session
+    return open_streaming_session
 
 
-def uninstall() -> None:
-    """The plugin unloads: the live transcription socket opens as Hermes' own
-    again, so a reload doesn't wrap the wrapper."""
+def install() -> None:
+    """The live transcription socket (``/api/audio/transcribe-stream``) reads
+    stt.prompt itself, not the hook: its sessions get the same prompt. Each
+    load of the plugin (one per profile a gateway serves) puts its wrapper
+    on duty through ``on_duty``, so one unloading leaves another's on."""
+    global _installed
+    if _installed is not None:
+        return
     try:
         from speech.transcription import streaming
     except Exception:  # noqa: BLE001 - a Hermes without live transcription
         return
-    current = getattr(streaming, "open_streaming_session", None)
-    original = getattr(current, "__wrapped__", None)
-    if getattr(current, "_conduit_vocabulary", False) and original is not None:
-        streaming.open_streaming_session = original
+    own = getattr(streaming, "open_streaming_session", None)
+    # A wrapper an earlier load put on wraps Hermes' own.
+    while callable(own) and getattr(own, "_conduit_vocabulary", False):
+        own = getattr(own, "__wrapped__", None)
+    if not callable(own):
+        return
+    wrapper = _wrap(own)
+    on_duty.put_on(ON_DUTY, streaming, "open_streaming_session", wrapper)
+    _installed = (streaming, own, wrapper)
+
+
+def uninstall() -> None:
+    """The plugin unloads: this load's wrapper comes off duty. Another load's
+    takes its place, else Hermes' own goes back (on_duty)."""
+    global _installed
+    installed, _installed = _installed, None
+    if installed is not None:
+        streaming, own, wrapper = installed
+        on_duty.hand_back(ON_DUTY, streaming, "open_streaming_session", own, wrapper)
 
 
 @contextmanager

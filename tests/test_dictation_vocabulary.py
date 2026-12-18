@@ -138,8 +138,7 @@ def test_the_hook_never_fails_a_transcription(monkeypatch):
     assert vocabulary.pre_transcription(prompt="Base.") is None
 
 
-def test_the_live_socket_gets_the_same_prompt(tmp_path, monkeypatch):
-    seen = []
+def _live_socket(tmp_path, monkeypatch, seen):
     streaming = types.ModuleType("speech.transcription.streaming")
     streaming.open_streaming_session = lambda on_partial=None, stt_config=None, purpose="dictation": seen.append((stt_config, purpose)) or "session"
     transcriber = types.ModuleType("speech.transcription.transcriber")
@@ -152,6 +151,12 @@ def test_the_live_socket_gets_the_same_prompt(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "speech.transcription.transcriber", transcriber)
     monkeypatch.setattr(sys.modules["hermes_constants"], "get_hermes_home", lambda: tmp_path)
     vocabulary.VocabularyStore(tmp_path).replace({"words": ["Kaishi"]})
+    return streaming
+
+
+def test_the_live_socket_gets_the_same_prompt(tmp_path, monkeypatch):
+    seen = []
+    streaming = _live_socket(tmp_path, monkeypatch, seen)
     vocabulary.install()
     vocabulary.install()  # once only
     assert streaming.open_streaming_session(None, purpose="conversation") == "session"
@@ -161,6 +166,21 @@ def test_the_live_socket_gets_the_same_prompt(tmp_path, monkeypatch):
     assert not getattr(streaming.open_streaming_session, "_conduit_vocabulary", False)
     streaming.open_streaming_session(None, {"prompt": "Raw."})
     assert seen[-1] == ({"prompt": "Raw."}, "dictation")
+
+
+def test_one_profiles_unload_leaves_another_loads_wrapper_on(tmp_path, monkeypatch):
+    seen = []
+    streaming = _live_socket(tmp_path, monkeypatch, seen)
+    other = _load("conduit_push__home_other.dictation_vocabulary", ROOT / "dictation_vocabulary.py")
+    try:
+        vocabulary.install()
+        other.install()
+        vocabulary.uninstall()
+        streaming.open_streaming_session(None, {"prompt": "Base."})
+        assert seen[-1] == ({"prompt": "Base. Glossary: Kaishi."}, "dictation"), "the other profile's load keeps it on"
+    finally:
+        other.uninstall()
+    assert not getattr(streaming.open_streaming_session, "_conduit_vocabulary", False)
 
 
 def test_a_garbled_time_reads_as_none(tmp_path):
