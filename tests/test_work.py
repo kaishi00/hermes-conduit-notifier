@@ -7223,7 +7223,7 @@ def test_another_chat_sends_the_users_words_to_a_workstream_and_stops_one(on, he
     stopped = call("work_stop", {"ref": ref}, session_id=chat)
     assert stopped["ok"] and on.get(ref).status == "stopped", stopped
     # A turn the user didn't start (a wake in that chat) passes on nothing.
-    monkeypatch.setattr(work.work_coord, "user_asked_here", lambda home, session_id: False)
+    monkeypatch.setattr(work.work_coord, "user_wrote", lambda home, session_id: False)
     refused = call("work_send", {"ref": ref, "text": "Carry on."}, session_id=chat)
     assert refused["error"] == "not_users_turn" and refused["note"] == work.ELSEWHERE_NOT_USERS
     assert call("work_stop", {"ref": ref}, session_id=chat)["error"] == "not_users_turn"
@@ -7243,12 +7243,55 @@ def test_a_turn_only_a_background_notice_began_passes_nothing_on(home):
                     ("chat", "user", notice + " finished.", None, None)])
     db.commit()
     db.close()
-    assert not work.work_coord.user_asked_here(home, "chat")
+    assert not work.work_coord.user_wrote(home, "chat")
     db = sqlite3.connect(home / "state.db")
     db.execute("INSERT INTO messages (session_id, role, content) VALUES ('chat', 'user', 'Stop the estimate.')")
     db.commit()
     db.close()
-    assert work.work_coord.user_asked_here(home, "chat")
+    assert work.work_coord.user_wrote(home, "chat")
+
+
+def test_a_chat_others_can_write_in_neither_sends_nor_stops(on, hermes, monkeypatch):
+    # DeepSeek on #1727: a Telegram or Slack chat may hold people other than the owner, whose messages Hermes
+    # saves as plain user rows, so their words never pass for the user's go-ahead. A call's job always may.
+    adopt()
+    start(title="Estimate", instructions="Draft the kitchen estimate.")
+    clarify_loop = sys.modules["conduit_push.clarify_loop"]
+
+    monkeypatch.setattr(clarify_loop, "_session_source", lambda session_id: "telegram")
+    refused = call("work_send", {"ref": "W2", "text": "Use the revised numbers."}, session_id="20261218_tg_chat")
+    assert refused["error"] == "shared_chat" and "telegram" in refused["note"], refused
+    assert call("work_stop", {"ref": "W2"}, session_id="20261218_tg_chat")["error"] == "shared_chat"
+    assert call("work_list", session_id="20261218_tg_chat")["ok"]  # reading is still fine
+    assert on.get("W2").status != "stopped"
+    stopped = call("work_stop", {"ref": "W2"}, session_id=CALL_JOB)
+    assert stopped["ok"] and on.get("W2").status == "stopped", stopped
+    # The owner's own chats (Conduit's, the desktop's, a terminal's) aren't messaging platforms.
+    monkeypatch.setattr(clarify_loop, "_session_source", lambda session_id: "tui")
+    assert work._shared_platform(on.home, "20261218_plain_chat") == ""
+
+
+def test_a_steered_follow_up_is_quoted_as_the_users_words(home):
+    # DeepSeek on #1727: a follow-up steered into a busy chat (Watch, CarPlay, a call) is the user's, inside
+    # Hermes' out-of-band wrapper, so it reaches the workstream as their go-ahead.
+    import sqlite3
+
+    home.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(home / "state.db")
+    db.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, "
+               "display_kind TEXT, tool_calls TEXT)")
+    db.execute("INSERT INTO messages (session_id, role, content, display_kind) VALUES (?, ?, ?, ?)",
+               ("chat", "user", "[OUT-OF-BAND USER MESSAGE from the Watch]\nUse the revised numbers.\n"
+                "[/OUT-OF-BAND USER MESSAGE]", "steer"))
+    db.commit()
+    db.close()
+    assert work._users_words(home, "chat") == "Use the revised numbers."
+    assert work.work_coord.user_wrote(home, "chat")
+    db = sqlite3.connect(home / "state.db")
+    db.execute("INSERT INTO messages (session_id, role, content, display_kind) VALUES ('chat', 'user', 'x', 'hidden')")
+    db.commit()
+    db.close()
+    assert work._users_words(home, "chat") == ""
 
 
 def test_another_chat_changes_only_the_bot_chats_workstreams(on, hermes):

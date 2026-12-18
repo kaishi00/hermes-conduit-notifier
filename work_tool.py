@@ -264,6 +264,9 @@ NOT_BOT_CHAT_STEER = (" To pass the user's words to one of this bot's workstream
                       "find it with work_list and use work_send or work_stop.")
 ELSEWHERE_NOT_USERS = ("From a chat that isn't the Bot Chat, work_send and work_stop pass on only what the user asks "
                        "in it, and the user didn't start this turn, so nothing was sent or stopped.")
+ELSEWHERE_SHARED = ("This chat is on {platform}, where people other than the user may write, so work_send and work_stop "
+                    "don't act from it and nothing was sent or stopped. Tell the user to say it in the Bot Chat, in "
+                    "Conduit or on a call.")
 ELSEWHERE_NOT_HERS = ("{ref} isn't one of the Bot Chat's workstreams (an ask, a call's job, or work a group room "
                       "sent, which reports there), so this chat can't change it. Name one from work_list, or tell "
                       "the user where to say it.")
@@ -547,8 +550,8 @@ SCHEMAS: dict[str, dict] = {
                         "(default: a new turn when it's idle, redirects it when it's working), add (adds to the turn "
                         "it's working on without changing direction) or after (queued until it's done). Its next report "
                         "goes where you send from: sent from a group room, it's posted in that room; from your Bot "
-                        "Chat, it comes back there. A workstream waiting on the user's answer to its question takes "
-                        "what you send, from a turn the user's own message started, as that answer: pass on what "
+                        "Chat or another of this bot's chats, it comes back to the Bot Chat. A workstream waiting on "
+                        "the user's answer to its question takes what you send, from a turn the user's own message started, as that answer: pass on what "
                         "they said. An approval it waits on isn't answered this way. In another of this bot's chats or a "
                         "call, send the user's own words there to the Bot Chat's workstream they mean, so they "
                         "needn't say it again in the Bot Chat: if more than one could be it, ask them which first."),
@@ -1053,7 +1056,8 @@ def _handle(name: str, args: dict, session_id: Any) -> dict:
     room = None
     if not is_bot_chat(session_id, home):
         inside = _workstream(session_id, home)[1]
-        if inside is not None and name in WORKER_READS:
+        if inside is not None and name in WORKER_READS and not (_from_call(inside) and name in ELSEWHERE_TOOLS):
+            # A call's job reads the Bot Chat's work as any other chat does: it may send to it too.
             return _worker_read(home, inside, name, args)
         if inside is not None and not _from_call(inside):
             return {"ok": False, "error": "not_bot_chat", "note": IN_WORKSTREAM}
@@ -1202,8 +1206,12 @@ def _elsewhere(home: Path, name: str, args: dict, chat: str) -> dict:
     if name == "work_list":
         _sweep(home, store)
         return _list(store, args)
-    if name in ("work_send", "work_stop") and not work_coord.user_asked_here(home, chat):
-        return {"ok": False, "error": "not_users_turn", "note": ELSEWHERE_NOT_USERS}
+    if name in ("work_send", "work_stop"):
+        if not work_coord.user_wrote(home, chat):
+            return {"ok": False, "error": "not_users_turn", "note": ELSEWHERE_NOT_USERS}
+        platform = _shared_platform(home, chat)
+        if platform:
+            return {"ok": False, "error": "shared_chat", "note": ELSEWHERE_SHARED.format(platform=platform)}
     broker = work_broker.Broker(home)
     _sweep(home, store, broker)
     work = store.get(args.get("ref"))
@@ -1225,6 +1233,24 @@ def _elsewhere(home: Path, name: str, args: dict, chat: str) -> dict:
     if sent.get("ok"):
         sent["note"] = sent.get("note", "") + ELSEWHERE_SENT.format(ref=work.ref)
     return sent
+
+
+def _shared_platform(home: Path, chat: str) -> str:
+    """The messaging platform this chat is on (Telegram, Slack, email…),
+    where people other than the owner may write and Hermes saves their
+    messages as plain user rows, or '' for the owner's own chats: Conduit's,
+    the desktop's, a terminal's and a call's job. Unreadable: the owner's,
+    as the rest of the plugin reads a chat it can't place."""
+    _, inside = _workstream(chat, home)
+    if inside is not None and _from_call(inside):
+        return ""
+    try:
+        from . import clarify_loop, reply_sources
+
+        source = clarify_loop._session_source(chat)
+        return source if source and reply_sources.is_messaging(source) else ""
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _stop(store: work_store.Store, broker: work_broker.Broker, work: work_store.Work) -> dict:
@@ -2089,8 +2115,12 @@ def _users_words(home: Path, coordinator: str) -> str:
         return ""
     finally:
         db.close()
-    if not row or row[1] is not None or not isinstance(row[0], str):
+    if not row or row[1] not in (None, "steer") or not isinstance(row[0], str):
         return ""  # a hidden turn, or another kind of row: not the user's words
+    if row[1] == "steer":
+        # A follow-up steered into a busy chat (the Watch, CarPlay, a call):
+        # the user's, whatever it starts with, inside Hermes' wrapper.
+        return work_coord.unwrap_steer(row[0])
     if row[0].startswith("Work update from ") or work_coord.hermes_own(row[0]):
         return ""  # a work update stored without its hidden mark, or a row Hermes wrote
     return row[0].strip()
