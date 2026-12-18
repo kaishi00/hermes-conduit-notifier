@@ -1243,6 +1243,7 @@ routes:
   - POST /e2e/rotate
   - GET /event-routes
   - POST /event-routes
+  - POST /event-routes/preview
   - DELETE /event-routes/{rule_id}
   - PATCH /event-routes/{rule_id}
   - GET /feeds

@@ -20,6 +20,7 @@ router = core.router
 
 NO_STORE = {"Cache-Control": "no-store"}
 MAX_BODY_BYTES = 16 * 1024
+MAX_SAMPLE_FIELD_CHARS = 4_000
 _limiter = core._MintLimiter(120, 60.0, message="Too many event rule requests; try again shortly")
 # Platforms Conduit offers first in its picker; any other a gateway serves can be typed.
 # "webhook" is a webhook route's deliveries, MCP event subscriptions' included.
@@ -72,7 +73,7 @@ def _webhook_routes() -> list:
 def _state(store: Any) -> Dict[str, Any]:
     _refresh(store)
     return {"supported": supported(), "rules": store.rules(), "log": store.log(), "sources": list(SOURCES),
-            "webhook_routes": _webhook_routes(),
+            "webhook_routes": _webhook_routes(), "supports_preview": True,
             "limits": {"rules": _store_module().MAX_RULES, "per_hour": _store_module().RATE_LIMIT}}
 
 
@@ -98,6 +99,61 @@ def remove_rule(rule_id: str) -> Dict[str, Any]:
     def act(store: Any) -> Dict[str, Any]:
         store.remove(rule_id)
         return _state(store)
+    return _run(act)
+
+
+def preview_rule(body: Any) -> Dict[str, Any]:
+    """Dry-run one form against a typed sample. No admission, store writes,
+    pending-receipt refresh, notification, or Bot Chat call is reachable."""
+    module = _store_module()
+
+    def act(store: Any) -> Dict[str, Any]:
+        if not isinstance(body, dict) or set(body) - {"rule", "rule_id", "sample"}:
+            raise module.RuleError("malformed", "Send a rule and a sample event")
+        rule = module.preview_fields(body.get("rule"))
+        sample = body.get("sample")
+        supplied = {"sender", "place", "headline", "text", "route", "event_type", "action"}
+        if (not isinstance(sample, dict) or set(sample) - supplied
+                or not any(isinstance(value, str) and value.strip() for value in sample.values())
+                or any(not isinstance(value, str) or len(value) > MAX_SAMPLE_FIELD_CHARS
+                       for value in sample.values())):
+            raise module.RuleError("malformed", "Send a sample event with text fields")
+        rule_id = body.get("rule_id")
+        if rule_id is not None and (not isinstance(rule_id, str) or not rule_id):
+            raise module.RuleError("malformed", "Invalid saved rule id")
+
+        event_routes = core._plugin_package_module("event_routes")
+        platform = rule["source"]
+        headline = sample.get("headline", "").strip()
+        text = sample.get("text", "")
+        if platform == "email" and headline:
+            subject = " ".join(headline.split())
+            text = f"[Subject: {subject}]\n\n{text}"
+        if platform == "webhook":
+            origin = {"user_name": sample.get("route", "")}
+            facts = {"title": headline, "type": sample.get("event_type", "").strip(),
+                     "action": sample.get("action", "").strip()}
+        else:
+            origin = {"user_name": sample.get("sender", ""), "chat_name": sample.get("place", "")}
+            facts = None
+            if platform != "email" and headline:
+                text = f"{headline}\n{text}"
+        event = event_routes.Event(platform, origin, None, text, facts=facts)
+
+        earlier = store.rules()
+        if rule_id is not None:
+            index = next((i for i, saved in enumerate(earlier) if saved["id"] == rule_id), None)
+            if index is None:
+                raise module.RuleError("not_found", "No rule by that id", 404)
+            earlier = earlier[:index]
+        if not rule["enabled"]:
+            return {"outcome": "off"}
+        if not event_routes.matches(rule, event):
+            return {"outcome": "no_match"}
+        if event_routes.first_match(earlier, event) is not None:
+            return {"outcome": "shadowed"}
+        return {"outcome": "match"}
+
     return _run(act)
 
 
@@ -133,6 +189,12 @@ async def get_event_routes(request: Request, response: Response, profile: Option
 async def post_event_route(request: Request, response: Response, profile: Optional[str] = None) -> Any:
     body = await core._read_json_body(request, MAX_BODY_BYTES)
     return await _route(request, response, profile, lambda: add_rule(body))
+
+
+@router.post("/event-routes/preview")
+async def post_event_route_preview(request: Request, response: Response, profile: Optional[str] = None) -> Any:
+    body = await core._read_json_body(request, MAX_BODY_BYTES)
+    return await _route(request, response, profile, lambda: preview_rule(body))
 
 
 @router.patch("/event-routes/{rule_id}")

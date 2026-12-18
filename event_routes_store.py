@@ -274,6 +274,14 @@ def valid_source(value: Any) -> bool:
     return isinstance(value, str) and bool(_SOURCE.match(value)) and value not in NOT_SOURCES
 
 
+def preview_fields(fields: Any) -> dict[str, Any]:
+    """Validate a complete unsaved form with the same defaults as add()."""
+    if not isinstance(fields, dict):
+        raise RuleError("malformed", "A rule is a JSON object")
+    return _clean({"enabled": True, "delivery": "notice", "content": "excerpt",
+                   "bot_chat_only": False}, fields, require_source=True)
+
+
 def _clean(rule: dict[str, Any], fields: dict[str, Any], *, require_source: bool) -> dict[str, Any]:
     """``rule`` with ``fields`` applied, every field checked; refuses
     unknown fields so a typo never reads as a rule that matches all."""

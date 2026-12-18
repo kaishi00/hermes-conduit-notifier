@@ -852,3 +852,76 @@ def test_a_home_that_is_no_path_names_no_profile(tmp_path, monkeypatch):
 
 def test_a_link_scheme_in_capitals_still_shows():
     assert routes.payload_facts({"url": "HTTPS://example.com/x"})["url"] == "HTTPS://example.com/x"
+
+
+def test_preview_matches_without_saving_or_delivering(client, store, monkeypatch):
+    before = store.add({"source": "slack", "chats": ["#ops"]})
+    def denied(*args, **kwargs):
+        pytest.fail("preview must never write, dispatch, or settle deliveries")
+    monkeypatch.setattr(store_module.EventRoutesStore, "_locked", denied)
+    monkeypatch.setattr(routes, "deliver", denied)
+    monkeypatch.setattr(api.event_routes, "_refresh", denied)
+
+    draft = {"source": "slack", "delivery": "wake", "chats": ["#launch"], "words": ["dispatch"]}
+    sample = {"sender": "Bo", "place": "LAUNCH", "text": "Ready to DISPATCH"}
+    reply = client.post(f"{BASE}/event-routes/preview", json={"rule": draft, "sample": sample})
+    assert reply.status_code == 200 and reply.headers["cache-control"] == "no-store"
+    assert reply.json() == {"ok": True, "outcome": "match"}
+    assert store.rules() == [before]
+    assert store.log() == []
+
+
+@pytest.mark.parametrize(("draft", "sample", "outcome"), [
+    ({"source": "email", "enabled": False}, {"text": "Invoice"}, "off"),
+    ({"source": "email", "senders": ["@example.com"], "words": ["invoice"]},
+     {"sender": "Alice@Example.com", "headline": "INVOICE", "text": "Please review"}, "match"),
+    ({"source": "email", "senders": ["@example.com"]},
+     {"sender": "someone@other.example", "text": "Invoice"}, "no_match"),
+    ({"source": "webhook", "routes": ["tracker"], "events": ["Issue.create"], "words": ["fix"]},
+     {"route": "Tracker", "event_type": "Issue", "action": "CREATE", "headline": "Fix the typo"}, "match"),
+    ({"source": "webhook", "routes": ["tracker"], "events": ["Issue.create"]},
+     {"route": "Tracker", "event_type": "Issue", "action": "update", "text": "Changed"}, "no_match"),
+])
+def test_preview_uses_gateway_matcher(client, draft, sample, outcome):
+    response = client.post(f"{BASE}/event-routes/preview", json={"rule": draft, "sample": sample})
+    assert response.json() == {"ok": True, "outcome": outcome}
+
+
+def test_preview_new_rule_checks_priority_and_saved_rule_keeps_its_place(client, store):
+    early = store.add({"source": "slack", "chats": ["#launch"]})
+    later = store.add({"source": "slack"})
+    sample = {"place": "#launch", "text": "Ship the docs"}
+    draft = {"source": "slack", "words": ["docs"]}
+    def preview(rule_id):
+        return client.post(f"{BASE}/event-routes/preview", json={"rule_id": rule_id, "rule": draft, "sample": sample})
+    assert preview(None).json()["outcome"] == "shadowed"
+    assert preview(later["id"]).json()["outcome"] == "shadowed"
+    assert preview(early["id"]).json()["outcome"] == "match"
+    assert preview("not-present").status_code == 404
+
+
+@pytest.mark.parametrize("value", [{}, {"text": ""}, {"text": "x" * 4_001}, {"text": 42}, {"secret": "x"}])
+def test_preview_refuses_invalid_sample(client, value):
+    response = client.post(f"{BASE}/event-routes/preview", json={"rule": {"source": "email"}, "sample": value})
+    assert response.status_code == 400
+
+
+def test_preview_uses_the_selected_profile_store(client, monkeypatch, tmp_path):
+    # Real _route dispatch; only the local test profile-scope provider is mocked.
+    import contextvars
+    scoped = contextvars.ContextVar("event_preview_home", default=tmp_path)
+    @contextlib.contextmanager
+    def scope(profile):
+        token = scoped.set(tmp_path / profile if profile else tmp_path)
+        try:
+            yield
+        finally:
+            scoped.reset(token)
+    monkeypatch.setattr(api.core, "_profile_scope", scope)
+    monkeypatch.setattr(api.core, "_calls_home", scoped.get)
+    store_module.EventRoutesStore(tmp_path).add({"source": "email"})
+    working = tmp_path / "work"
+    working.mkdir()
+    draft = {"rule": {"source": "email"}, "sample": {"text": "Document review"}}
+    assert client.post(f"{BASE}/event-routes/preview", json=draft).json()["outcome"] == "shadowed"
+    assert client.post(f"{BASE}/event-routes/preview?conduit_profile=work", json=draft).json()["outcome"] == "match"
