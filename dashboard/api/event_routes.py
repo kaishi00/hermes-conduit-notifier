@@ -129,16 +129,32 @@ def preview_rule(body: Any) -> Dict[str, Any]:
         if platform == "email" and headline:
             subject = " ".join(headline.split())
             text = f"[Subject: {subject}]\n\n{text}"
+        mcp = None
         if platform == "webhook":
-            origin = {"user_name": sample.get("route", "")}
+            route = sample.get("route", "").strip()
+            origin = {"user_name": route}
+            if route.startswith("mcp-"):
+                # Admission uses the subscription name ahead of the payload type.
+                # A dashboard sample may only consult this profile's routes.
+                hooks = core._plugin_package_module("webhook_routes")
+                profile = hooks.profile_for(core._calls_home())
+                if profile:
+                    mcp = hooks.mcp_route_event(route, profile=profile)
             facts = {"title": headline, "type": sample.get("event_type", "").strip(),
                      "action": sample.get("action", "").strip()}
         else:
             origin = {"user_name": sample.get("sender", ""), "chat_name": sample.get("place", "")}
             facts = None
+            if platform == "email":
+                # The email adapter supplies the address as the chat id, even
+                # when the sender name is just a display name.
+                address = origin["chat_name"].strip()
+                if not address and "@" in origin["user_name"]:
+                    address = origin["user_name"]
+                origin["chat_id"] = address
             if platform != "email" and headline:
                 text = f"{headline}\n{text}"
-        event = event_routes.Event(platform, origin, None, text, facts=facts)
+        event = event_routes.Event(platform, origin, None, text, facts=facts, mcp=mcp)
 
         earlier = store.rules()
         if rule_id is not None:

@@ -858,8 +858,11 @@ def test_preview_matches_without_saving_or_delivering(client, store, monkeypatch
     before = store.add({"source": "slack", "chats": ["#ops"]})
     def denied(*args, **kwargs):
         pytest.fail("preview must never write, dispatch, or settle deliveries")
-    monkeypatch.setattr(store_module.EventRoutesStore, "_locked", denied)
-    monkeypatch.setattr(routes, "deliver", denied)
+    gateway = api.core._plugin_package_module("event_routes")
+    monkeypatch.setattr(api.event_routes._store_module().EventRoutesStore, "_locked", denied)
+    monkeypatch.setattr(gateway, "_start", denied)
+    monkeypatch.setattr(gateway, "handle", denied)
+    monkeypatch.setattr(gateway, "deliver", denied)
     monkeypatch.setattr(api.event_routes, "_refresh", denied)
 
     draft = {"source": "slack", "delivery": "wake", "chats": ["#launch"], "words": ["dispatch"]}
@@ -873,6 +876,10 @@ def test_preview_matches_without_saving_or_delivering(client, store, monkeypatch
 
 @pytest.mark.parametrize(("draft", "sample", "outcome"), [
     ({"source": "email", "enabled": False}, {"text": "Invoice"}, "off"),
+    ({"source": "email", "senders": ["@example.com"], "chats": ["alice@example.com"]},
+     {"sender": "Alice", "place": "alice@example.com"}, "match"),
+    ({"source": "email", "chats": ["alice@example.com"]},
+     {"sender": "alice@example.com"}, "match"),
     ({"source": "email", "senders": ["@example.com"], "words": ["invoice"]},
      {"sender": "Alice@Example.com", "headline": "INVOICE", "text": "Please review"}, "match"),
     ({"source": "email", "senders": ["@example.com"]},
@@ -925,3 +932,22 @@ def test_preview_uses_the_selected_profile_store(client, monkeypatch, tmp_path):
     draft = {"rule": {"source": "email"}, "sample": {"text": "Document review"}}
     assert client.post(f"{BASE}/event-routes/preview", json=draft).json()["outcome"] == "shadowed"
     assert client.post(f"{BASE}/event-routes/preview?conduit_profile=work", json=draft).json()["outcome"] == "match"
+
+
+def test_preview_uses_only_this_profiles_mcp_name_for_priority(client, store, monkeypatch, tmp_path):
+    monkeypatch.setattr(api.core._plugin_package_module("webhook_routes"), "_root", lambda: tmp_path)
+    route = "mcp-tracker-0123456789ab"
+    event = {"server": "tracker", "name": "ticket.created"}
+    (tmp_path / "webhook_subscriptions.json").write_text(json.dumps({
+        route: {"profile": "default", "mcp_event": event},
+        "mcp-other": {"profile": "other", "mcp_event": event},
+    }))
+    store.add({"source": "webhook", "events": ["ticket.created"]})
+    before = store.path.read_bytes()
+    for name, expected in [(route, "shadowed"), ("mcp-other", "match")]:
+        response = client.post(f"{BASE}/event-routes/preview", json={
+            "rule": {"source": "webhook", "delivery": "wake"},
+            "sample": {"route": name, "event_type": "ignored.by.subscription"},
+        })
+        assert response.json() == {"ok": True, "outcome": expected}
+    assert store.path.read_bytes() == before

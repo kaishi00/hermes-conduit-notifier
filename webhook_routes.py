@@ -159,7 +159,8 @@ def listed(profile: Optional[str], root: Optional[Path] = None) -> list[dict[str
     return eligible[:MAX_LISTED]
 
 
-def mcp_route_event(name: str, root: Optional[Path] = None) -> Optional[dict[str, str]]:
+def mcp_route_event(name: str, root: Optional[Path] = None, *,
+                    profile: Optional[str] = None) -> Optional[dict[str, str]]:
     """The MCP event an MCP Events route subscribes to (server and event
     name), or None. Only an ``mcp-`` name can be one (the admission hook
     asks, on the gateway's loop, so other routes read nothing); a static
@@ -170,4 +171,8 @@ def mcp_route_event(name: str, root: Optional[Path] = None) -> Optional[dict[str
         found = routes(root).get(name)
     except Exception:  # noqa: BLE001
         return None
-    return mcp_event(found) if isinstance(found, dict) else None
+    if not isinstance(found, dict):
+        return None
+    if profile is not None and (profile_of(found) != profile or not reaches_rules(found)):
+        return None
+    return mcp_event(found)
