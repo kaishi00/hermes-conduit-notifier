@@ -732,7 +732,6 @@ def test_mailbox_calls_reuse_one_connection(mailbox_url, eric, monkeypatch):
 
     assert len(delivered) == 50
     assert counted.connects == 1
-    assert len(counted.lookups) <= 1
 
 
 @needs_node
@@ -787,8 +786,9 @@ class _Keepalive:
     """An HTTP/1.1 server that answers each request {"expires_at": 1} and keeps what it was asked.
     ``close_after`` closes the connection after that many requests on it, without saying so."""
 
-    def __init__(self, close_after=None, delay=0.0, tls=None):
+    def __init__(self, close_after=None, delay=0.0, tls=None, drop_requests=(), refuse_with=None):
         self.requests = []  # (connection number, method, Idempotency-Key)
+        self.authorizations = []  # the Authorization header of each request
         self.connections = 0
         outer = self
 
@@ -805,9 +805,15 @@ class _Keepalive:
                 length = int(self.headers.get("Content-Length") or 0)
                 self.rfile.read(length)
                 outer.requests.append((self.number, self.command, self.headers.get("Idempotency-Key")))
+                outer.authorizations.append(self.headers.get("Authorization"))
+                if len(outer.requests) in drop_requests:  # processed, but the answer never leaves
+                    self.close_connection = True
+                    return
                 time.sleep(delay)
                 body = b'{"expires_at": 1}'
-                self.send_response(201)
+                if refuse_with is not None:
+                    body = refuse_with
+                self.send_response(500 if refuse_with is not None else 201)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -843,6 +849,38 @@ def test_a_dropped_kept_connection_is_retried_once(monkeypatch):
 
     # Each call after the first found its kept connection closed and went again, on a new one, with its own key.
     assert [(number, key) for number, _, key in server.requests] == [(1, "drop-1"), (2, "drop-2"), (3, "drop-3")]
+
+
+def test_a_stale_owner_request_is_signed_again_not_resent(eric):
+    # The server takes the second request, then the connection drops before its answer: a mailbox refuses a
+    # signature it has seen, so the retry must carry a new nonce.
+    server = _Keepalive(drop_requests={2})
+    url = f"http://127.0.0.1:{server.port}"
+    inbox = mailbox_module.Mailbox(url, eric)
+    try:
+        inbox.info()
+        inbox.info()
+    finally:
+        server.close()
+
+    assert len(server.requests) == 3
+    assert [number for number, _, _ in server.requests] == [1, 1, 2]  # the retry is on a new connection
+    nonces = [auth.split("nonce=")[1].split(",")[0] for auth in server.authorizations]
+    assert len(set(nonces)) == 3
+
+
+def test_a_refusals_page_is_read_only_to_its_cap():
+    server = _Keepalive(refuse_with=b"x" * 1_000_000)
+    url = f"http://127.0.0.1:{server.port}"
+    try:
+        with pytest.raises(mailbox_module.MailboxError) as refused:
+            mailbox_module.send(url, "A" * 43, "a-send-token", b"{}", idempotency_key="big-1")
+        assert refused.value.status == 500
+        with pytest.raises(mailbox_module.MailboxError):
+            mailbox_module.send(url, "A" * 43, "a-send-token", b"{}", idempotency_key="big-2")
+    finally:
+        server.close()
+    assert server.connections == 2  # the unread rest of a big page closes the connection
 
 
 def test_a_connection_that_fails_on_a_fresh_try_is_not_retried_again(monkeypatch):

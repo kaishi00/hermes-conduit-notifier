@@ -277,19 +277,23 @@ class Mailbox:
                headers: Optional[dict[str, str]] = None, timeout: Optional[float] = None,
                slot: str = "") -> tuple[int, dict, Optional[float]]:
         body = b"" if payload is None else json.dumps(payload, separators=(",", ":")).encode("utf-8")
-        ts = int(self.clock())
-        request_headers = {"Authorization": owner_authorization(self.identity, method, self.host, target, body,
-                                                                ts=ts)}
-        if payload is not None:
-            request_headers["Content-Type"] = "application/json"
-        request_headers.update(headers or {})
-        try:
-            return _request(self.url + target, method, body if payload is not None else None, request_headers,
-                            self.timeout if timeout is None else timeout, self.host, slot)
-        except MailboxError as exc:
-            if exc.status == 401 and exc.server_time is not None and abs(exc.server_time - ts) > CLOCK_SLACK_S:
-                raise MailboxError("clock_off", _clock_off(exc.server_time - ts), 401, exc.server_time) from None
-            raise
+        for attempt in range(2):
+            ts = int(self.clock())
+            request_headers = {"Authorization": owner_authorization(self.identity, method, self.host, target, body,
+                                                                    ts=ts)}
+            if payload is not None:
+                request_headers["Content-Type"] = "application/json"
+            request_headers.update(headers or {})
+            try:
+                return _request(self.url + target, method, body if payload is not None else None, request_headers,
+                                self.timeout if timeout is None else timeout, self.host, slot, resign=attempt == 0)
+            except _StaleConnection:
+                continue  # signed again, with a new time and nonce, on a fresh connection
+            except MailboxError as exc:
+                if exc.status == 401 and exc.server_time is not None and abs(exc.server_time - ts) > CLOCK_SLACK_S:
+                    raise MailboxError("clock_off", _clock_off(exc.server_time - ts), 401, exc.server_time) from None
+                raise
+        raise AssertionError("unreachable")  # the second attempt never raises _StaleConnection
 
 
 def send(url: str, inbox: str, token: str, body: bytes, idempotency_key: Optional[str] = None, *,
@@ -416,6 +420,11 @@ def _forget_connections() -> None:
         _resolved.clear()
 
 
+class _StaleConnection(Exception):
+    """A kept connection closed before it answered a request the mailbox won't take twice (an owner-signed one):
+    the caller signs it again rather than resending it."""
+
+
 class _KeptConnections:
     """Opens a request on a connection this thread kept from its last call to the same host (through the same
     proxy), as urllib does not: it makes a connection, with a lookup, for every call. The answer is read whole,
@@ -459,16 +468,20 @@ class _KeptConnections:
                 except OSError as error:
                     raise urllib.error.URLError(error) from None
                 answer = connection.getresponse()
-                body = answer.read(MAX_ANSWER_BYTES + 1)
+                # Only a refusal's first bytes are read, so an error page can't cost a whole answer.
+                body = answer.read((MAX_REFUSAL_BYTES if answer.status >= 400 else MAX_ANSWER_BYTES) + 1)
             except BaseException as error:
                 connection.close()
                 cause = error.reason if isinstance(error, urllib.error.URLError) else error
                 if reused and isinstance(cause, _CLOSED):
+                    if getattr(req, "conduit_resign", False):
+                        raise _StaleConnection() from None
                     connection, reused = None, False
                     continue
                 raise
             break
-        if answer.will_close or len(body) > MAX_ANSWER_BYTES:
+        limit = MAX_REFUSAL_BYTES if answer.status >= 400 else MAX_ANSWER_BYTES
+        if answer.will_close or len(body) > limit:
             connection.close()
         else:
             _kept.connections[key] = (connection, time.monotonic())
@@ -552,11 +565,14 @@ def _global(address: str) -> bool:
 
 
 def _request(url: str, method: str, data: Optional[bytes], headers: dict[str, str], timeout: float,
-             host: str, slot: str = "") -> tuple[int, dict, Optional[float]]:
+             host: str, slot: str = "", resign: bool = False) -> tuple[int, dict, Optional[float]]:
     """The answer's status and JSON object, and its Date (None without one). Calls on one thread to one
-    mailbox share a connection; a ``slot`` names a connection of its own (a long poll's)."""
+    mailbox share a connection; a ``slot`` names a connection of its own (a long poll's). With ``resign``
+    (an owner-signed request, which the mailbox refuses a second time) a kept connection found closed
+    raises _StaleConnection instead of resending."""
     request = urllib.request.Request(url, data=data, method=method, headers=headers)
     request.conduit_slot = slot
+    request.conduit_resign = resign
     try:
         opener = _https_opener() if url.startswith("https:") else _opener
         with opener.open(request, timeout=timeout) as answer:
