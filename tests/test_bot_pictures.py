@@ -95,3 +95,8 @@ def test_a_desktop_ticket_reads_its_own_profile_only(root, monkeypatch):
 
 def test_a_long_list_is_cut_short():
     assert len(api.bot_pictures._names(",".join(f"bot{i}" for i in range(500)))) == api.bot_pictures.MAX_NAMES
+
+
+def test_an_empty_file_counts_as_a_picture_as_has_avatar_does(root):
+    _picture(root / "profiles" / "nahida", "png", b"")
+    assert _revisions("nahida")["nahida"].startswith("png:")

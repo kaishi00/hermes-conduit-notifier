@@ -38,12 +38,15 @@ MAX_NAMES = 200
 def picture_revision(home: Path) -> Optional[str]:
     """``<ext>:<mtime ns>:<size>`` of the profile's picture, None without one."""
     for ext in _ASSET_EXTS:
+        path = home / "assets" / f"avatar.{ext}"
+        # As Hermes' has_avatar counts one: any file, empty included, so the
+        # roster and the revisions agree on which bots have a picture.
         try:
-            stat = (home / "assets" / f"avatar.{ext}").stat()
+            if path.is_file():
+                stat = path.stat()
+                return f"{ext}:{stat.st_mtime_ns}:{stat.st_size}"
         except OSError:
             continue
-        if stat.st_size > 0:
-            return f"{ext}:{stat.st_mtime_ns}:{stat.st_size}"
     return None
 
 
