@@ -262,10 +262,14 @@ class WorkLinks:
                         self._later(item, now)
                         continue
                     why = "the Link to that Hermes ended"
+            # Its sender hears before it leaves the outbox, so a stop between the two tells it again rather than
+            # losing what it queued in its place (the close for a lost answer). One that has to go again (a close
+            # that is all the other side will hear) stays, with a fresh hold.
+            if why and _undelivered(self, item["link"], item["kind"], item["body"], why):
+                self.rewrite(item["id"], item["body"])
+                continue
             with self.store.update() as state:
                 state["outbox"] = [other for other in state["outbox"] if other["id"] != item["id"]]
-            if why:
-                _undelivered(self, item["link"], item["kind"], item["body"], why)
 
     def _later(self, item: dict, now: int) -> None:
         with self.store.update() as state:
@@ -293,14 +297,16 @@ class WorkLinks:
         handler(self, received.link_id, body)
 
 
-def _undelivered(links: WorkLinks, link_id: str, kind: str, body: dict, why: str) -> None:
-    """An envelope that never went: its sender here hears it, as a failed receipt would tell it."""
+def _undelivered(links: WorkLinks, link_id: str, kind: str, body: dict, why: str) -> bool:
+    """An envelope that never went: its sender here hears it, as a failed receipt would tell it. Whether it
+    goes again instead."""
     from . import work_tool  # noqa: PLC0415
 
     try:
-        work_tool.far_unsent(links, link_id, kind, body, why)
+        return work_tool.far_unsent(links, link_id, kind, body, why)
     except Exception:  # noqa: BLE001 — the rest of the outbox still goes
         logger.warning("conduit_push: couldn't tell a bot its %s never went", kind, exc_info=True)
+        return False
 
 
 # --- The envelopes' bodies --------------------------------------------------------------------------------
