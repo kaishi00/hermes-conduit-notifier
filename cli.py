@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import math
 import os
 import socket
 import sqlite3
@@ -234,11 +235,22 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
     guests.add_argument("guests_action", choices=["probe"])
     guests.add_argument("--profile", default=None, help="the bot's profile to run the turns in (default: default)")
     guests.add_argument("--message", default=None, help="what the guest sends each turn")
-    guests.add_argument("--interval", type=float, default=0.25, help="seconds between stream batches")
+    guests.add_argument("--interval", type=_positive_seconds, default=0.25, help="seconds between stream batches")
     guests.add_argument("--turns", type=int, default=3, help="how many turns to time")
     guests.add_argument("--json", action="store_true", help="print the report as JSON")
     commands.metavar = "{" + ",".join(name for name in commands.choices if name != "guests") + "}"
     parser.set_defaults(func=dispatch)
+
+
+def _positive_seconds(value: str) -> float:
+    """argparse's type for a number of seconds: finite and more than 0 (float() takes "nan" and "inf")."""
+    try:
+        seconds = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} isn't a number of seconds") from None
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError(f"{value!r} isn't a positive number of seconds")
+    return seconds
 
 
 # What a relay request or a bad saved pairing can raise: printed as one line.

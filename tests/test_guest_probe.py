@@ -4,6 +4,7 @@ import json
 import pathlib
 import secrets
 import sys
+import time
 
 import pytest
 
@@ -97,6 +98,11 @@ def test_probe_runs_turns_end_to_end_and_reports_timings(hermes_root, api, guest
         for key in ("send_to_lane_s", "first_token_host_s", "first_token_guest_s", "total_s"):
             assert row[key] is not None and row[key] >= 0
         assert row["batches"] >= 1 and row["bytes"] > 0 and row["retries"] == 0
+        # Each envelope's mailbox leg, timed by its n: no longer than the whole turn.
+        assert 0 <= row["deliver_p50_s"] <= row["deliver_p95_s"] <= row["total_s"]
+        assert type(row["multi_envelope_fetches"]) is int and row["multi_envelope_fetches"] >= 0
+        # The guest saw the first token after the host made it.
+        assert row["first_token_guest_s"] >= row["send_to_lane_s"] + row["first_token_host_s"]
         assert row["chars"] == len(REPLY) and row["stream_matches_done"] is True
         assert row["failed"] is None
     assert set(report["median"]) == set(probe_module.TIMINGS)
@@ -169,6 +175,92 @@ def test_probe_reports_a_turn_that_fails_mid_stream(hermes_root, api, guest_text
     assert _lane_senders(hermes_root) == []
 
 
+def test_the_guest_acks_once_a_turn_and_reads_on_from_the_cursor(hermes_root, api, monkeypatch):
+    _script_turns(api, 2)
+    lane_inbox = lane_module.GuestLane(hermes_root).identity().inbox
+    guest_acks, guest_reads = [], []
+    ack, fetch = mailbox_module.Mailbox.ack, mailbox_module.Mailbox.fetch
+
+    def noting_ack(self, *args, **kwargs):
+        if self.identity.inbox != lane_inbox:
+            guest_acks.append(kwargs.get("through"))
+        return ack(self, *args, **kwargs)
+
+    def noting_fetch(self, after=0, limit=50, wait=0):
+        if self.identity.inbox != lane_inbox:
+            guest_reads.append(after)
+        return fetch(self, after=after, limit=limit, wait=wait)
+
+    monkeypatch.setattr(mailbox_module.Mailbox, "ack", noting_ack)
+    monkeypatch.setattr(mailbox_module.Mailbox, "fetch", noting_fetch)
+
+    report = probe_module.probe(hermes_root, profile="laifu", message=MESSAGE, interval_s=0.1, turns=2)
+
+    assert report["failed"] is None
+    assert len(guest_acks) == 2 and guest_acks[0] < guest_acks[1]
+    assert guest_reads == sorted(guest_reads) and guest_reads[-1] > 0
+
+
+def test_the_guest_first_token_is_the_first_batch_with_text(hermes_root, api):
+    frames = [_frame("run.started", {"run_id": "run_1"}),
+              _frame("tool.started", {"message_id": "msg_1", "tool_name": "web_search"}), 0.4,
+              _frame("tool.completed", {"message_id": "msg_1", "tool_name": "web_search"}), 0.4]
+    for part in REPLY_PARTS:
+        frames += [_frame("assistant.delta", {"message_id": "msg_1", "delta": part}), 0.05]
+    frames += [_frame("assistant.completed", {"message_id": "msg_1", "content": REPLY}),
+               _frame("run.completed", {"usage": {}}), _frame("done", {})]
+    api.answers += [{"status": 201, "json": {"session": {"id": "api_probe_1"}}}, frames, {"json": {"ok": True}}]
+
+    report = probe_module.probe(hermes_root, profile="laifu", message=MESSAGE, interval_s=0.1, turns=1)
+
+    [row] = report["turns"]
+    assert row["failed"] is None and row["batches"] >= 3
+    # Not the tool batches' arrival, which came 0.8 s before any text.
+    assert row["first_token_guest_s"] >= row["send_to_lane_s"] + row["first_token_host_s"]
+    assert row["first_token_host_s"] >= 0.8
+
+
+def test_a_failed_pump_doesnt_wait_for_a_close(hermes_root, api, monkeypatch):
+    _script_turns(api, 1)
+    send = lane_module.GuestLane.send
+
+    def refusing_the_close(self, peer, kind, message_id, body):
+        if kind != protocol.STREAM:
+            raise mailbox_module.MailboxError("forbidden", "refused", status=403)
+        return send(self, peer, kind, message_id, body)
+
+    monkeypatch.setattr(lane_module.GuestLane, "send", refusing_the_close)
+    monkeypatch.setattr(probe_module, "READ_TIMEOUT_S", 30.0)
+    started = time.monotonic()
+
+    report = probe_module.probe(hermes_root, profile="laifu", message=MESSAGE, interval_s=0.1, turns=1)
+
+    assert time.monotonic() - started < 15
+    [row] = report["turns"]
+    assert row["failed"] == "send_failed" and report["failed"] == "send_failed"
+    # The batches it did send arrived and were timed.
+    assert row["batches"] >= 1 and row["deliver_p50_s"] is not None and row["chars"] == len(REPLY)
+    assert _lane_senders(hermes_root) == []
+
+
+@pytest.mark.parametrize("interval", [float("nan"), float("inf"), float("-inf"), 0, -0.5, True, "0.25", None])
+def test_probe_refuses_an_interval_that_isnt_a_positive_finite_number(tmp_path, interval):
+    with pytest.raises(ValueError):
+        probe_module.probe(tmp_path, profile="laifu", message=MESSAGE, interval_s=interval, turns=1)
+
+
+@pytest.mark.parametrize("interval", ["nan", "inf", "-inf", "0", "-1", "soon"])
+def test_cli_refuses_an_interval_that_isnt_a_positive_finite_number(interval, capsys):
+    cli = _load("conduit_push.cli", ROOT / "cli.py")
+    parser = argparse.ArgumentParser(prog="hermes conduit-push")
+    cli.register_cli(parser)
+
+    with pytest.raises(SystemExit):
+        parser.parse_args(["guests", "probe", "--interval", interval])
+    assert "--interval" in capsys.readouterr().err
+    assert parser.parse_args(["guests", "probe", "--interval", "0.1"]).interval == 0.1
+
+
 def test_probe_of_a_profile_that_isnt_there(hermes_root, api):
     report = probe_module.probe(hermes_root, profile="nobody", message=MESSAGE)
 
@@ -202,6 +294,7 @@ def test_cli_guests_probe_prints_json(hermes_root, api, monkeypatch, capsys):
     report = json.loads(printed)
     assert report["failed"] is None and len(report["turns"]) == 1
     assert api.requests[1]["body"]["message"] == probe_module.DEFAULT_MESSAGE
+    assert probe_module.DEFAULT_MESSAGE == "Count from one to sixty in words, one per line."
 
 
 def test_cli_guests_probe_exits_1_when_it_fails(hermes_root, api, monkeypatch, capsys):

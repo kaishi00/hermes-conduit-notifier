@@ -185,13 +185,15 @@
 - Behavior:
   1. Make a throwaway guest identity in a temp dir and register its inbox on the configured mailbox.
   2. `GuestLane.admit` a `GuestPeer` for it, and `create_chat` in the profile.
-  3. For each turn: the guest sends `guest.send`; the probe's lane `read_once(wait=25)`; `run_turn` feeds a `StreamPump` that sends to the guest inbox; a guest reader thread long-polls its inbox (`wait=25`), opens and acks each envelope, and timestamps it.
+  3. For each turn: the guest sends `guest.send`; the probe's lane `read_once(wait=25)`; `run_turn` feeds a `StreamPump` that sends to the guest inbox; a guest reader thread long-polls its inbox (`wait=25`) from the mailbox's cursor, opens and timestamps each envelope, and acks once a fetch brings the turn's close (no ack between a turn's reads).
   4. Always clean up, including on errors: `forget`, delete the guest inbox, and delete the session (`DELETE /api/sessions/{id}`).
 - Report, per turn and as a median:
   - `send_to_lane_s`: guest send until the lane read it.
   - `first_token_host_s`: lane read until the first SSE delta.
-  - `first_token_guest_s`: guest send until the first STREAM opened on the guest.
-  - `gap_p50_s` and `gap_p95_s`: between STREAM arrivals on the guest.
+  - `first_token_guest_s`: guest send until the first STREAM with a text delta opened on the guest.
+  - `gap_p50_s` and `gap_p95_s`: between STREAM arrivals on the guest (host pauses, a model stall or a tool, included).
+  - `deliver_p50_s` and `deliver_p95_s`: per envelope, its arrival at the guest minus when the lane started sending it (matched by `n`): the mailbox leg alone.
+  - `multi_envelope_fetches`: guest reads that brought more than one of the turn's envelopes.
   - `batches`, `bytes`, `retries`, `total_s`.
   - `mailbox_sends_per_min_peak`: the peak over any 60 s window, compared against 600.
 - Prints one line per turn and a summary, or the dict with `--json`. No message text is printed.

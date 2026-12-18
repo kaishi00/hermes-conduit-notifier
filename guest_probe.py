@@ -34,19 +34,25 @@ from . import (guest_lane, guest_protocol, guest_stream, guest_turns, room_envel
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MESSAGE = "Reply with three short sentences about the weather."
+# Many short lines and nothing to look up, so the reply streams in many batches with no tool pauses.
+DEFAULT_MESSAGE = "Count from one to sixty in words, one per line."
 DEFAULT_PROFILE = "default"
 # The mailbox's longest wait (mailbox/src/limits.mjs maxWaitSeconds).
 WAIT_S = 25
 # How long the lane may take to see the guest's send, and the guest the turn's last envelope.
 READ_TIMEOUT_S = 60.0
+# After the pump gave up, how long the guest may take to see what it did send: no close is coming.
+FAILED_GRACE_S = 5.0
 # The sender the lane leaves envelopes in the guest's inbox as.
 LANE_SENDER = "lane"
 # mailbox/src/limits.mjs sendsPerMinutePerSender.
 SENDS_PER_MINUTE_LIMIT = 600
 GUEST_NAME = "Conduit probe"
-TIMINGS = ("send_to_lane_s", "first_token_host_s", "first_token_guest_s", "gap_p50_s", "gap_p95_s", "batches",
-           "bytes", "retries", "total_s")
+# gap_*: between stream arrivals at the guest, host pauses (a model stall, a tool) included. deliver_*: each
+# envelope's arrival at the guest minus when the lane started sending it, so the mailbox leg alone.
+# multi_envelope_fetches: guest reads that brought more than one of the turn's envelopes at once.
+TIMINGS = ("send_to_lane_s", "first_token_host_s", "first_token_guest_s", "gap_p50_s", "gap_p95_s",
+           "deliver_p50_s", "deliver_p95_s", "batches", "bytes", "retries", "multi_envelope_fetches", "total_s")
 _HINTS = {
     "api_server_off": "nothing answers at this profile's API server, or the profile has no API server key: "
                       "`hermes conduit-push rooms setup` turns it on",
@@ -63,8 +69,9 @@ def probe(root: Any, *, profile: str, message: str, interval_s: float = 0.25, tu
     out = sys.stdout if out is None else out
     if not isinstance(message, str) or not 1 <= len(message) <= guest_protocol.MAX_TEXT:
         raise ValueError(f"message is 1 to {guest_protocol.MAX_TEXT} characters")
-    if not interval_s or interval_s <= 0:
-        raise ValueError("interval_s is positive")
+    if isinstance(interval_s, bool) or not isinstance(interval_s, (int, float)) or not math.isfinite(interval_s) \
+            or interval_s <= 0:
+        raise ValueError("interval_s is a positive number of seconds")
     if type(turns) is not int or turns < 1:
         raise ValueError("turns is 1 or more")
     report: dict[str, Any] = {"profile": profile, "interval_s": interval_s, "turns_asked": turns, "turns": [],
@@ -174,8 +181,12 @@ class _Run:
         read_at = self.clock()
         row["send_to_lane_s"] = read_at - sent_at
 
+        sent_by_n: dict[int, float] = {}
+
         def counted_send(kind: str, message_id: str, body: dict) -> None:
-            self.sends.append(self.clock())
+            at = self.clock()
+            self.sends.append(at)
+            sent_by_n.setdefault(body["n"], at)  # a retry keeps the first attempt's time
             self.lane.send(peer, kind, message_id, body)
 
         pump = guest_stream.StreamPump(turn_id, counted_send, interval_s=self.interval_s)
@@ -198,14 +209,24 @@ class _Run:
         if result.first_delta_at is not None:
             row["first_token_host_s"] = result.first_delta_at - read_at
 
-        arrivals = self.reader.wait_for_close(turn_id, READ_TIMEOUT_S)
+        if stats["failed"]:
+            # Nothing closes this turn: wait only for what the pump did send.
+            arrivals = self.reader.wait_for(turn_id, set(sent_by_n), FAILED_GRACE_S)
+        else:
+            arrivals = self.reader.wait_for_close(turn_id, READ_TIMEOUT_S)
+        row["multi_envelope_fetches"] = self.reader.multi_envelope_fetches(turn_id)
         streams = [at for at, kind, _ in arrivals if kind == guest_protocol.STREAM]
-        if streams:
-            row["first_token_guest_s"] = streams[0] - sent_at
-            gaps = [later - earlier for earlier, later in zip(streams, streams[1:])]
-            if gaps:
-                row["gap_p50_s"] = statistics.median(gaps)
-                row["gap_p95_s"] = _percentile(gaps, 0.95)
+        with_delta = [at for at, kind, body in arrivals if kind == guest_protocol.STREAM and _has_delta(body)]
+        if with_delta:
+            row["first_token_guest_s"] = with_delta[0] - sent_at
+        gaps = [later - earlier for earlier, later in zip(streams, streams[1:])]
+        if gaps:
+            row["gap_p50_s"] = statistics.median(gaps)
+            row["gap_p95_s"] = _percentile(gaps, 0.95)
+        delivered = [at - sent_by_n[body["n"]] for at, _, body in arrivals if body.get("n") in sent_by_n]
+        if delivered:
+            row["deliver_p50_s"] = statistics.median(delivered)
+            row["deliver_p95_s"] = _percentile(delivered, 0.95)
         closing = [(at, kind, body) for at, kind, body in arrivals
                    if kind in (guest_protocol.DONE, guest_protocol.FAILED)]
         text = _stream_text(arrivals)
@@ -250,7 +271,9 @@ class _Run:
 
 class _GuestReader:
     """The guest's side: long-polls its inbox, opens what the lane sent and
-    notes when each envelope arrived, by turn."""
+    notes when each envelope arrived, by turn. It reads on from the cursor
+    the mailbox gives and acks only once a fetch brings a turn's close, so no
+    ack's round trip sits between a turn's reads."""
 
     def __init__(self, mailbox: room_mailbox.Mailbox, identity: room_identity.Identity, lane_sign: bytes,
                  clock: Callable[[], float]) -> None:
@@ -260,6 +283,7 @@ class _GuestReader:
         self.clock = clock
         self._cond = threading.Condition()
         self._arrivals: dict[str, list[tuple[float, str, dict]]] = {}
+        self._multi: dict[str, int] = {}
         self._stopped = threading.Event()
         self._thread = threading.Thread(target=self._run, name="guest-probe-reader", daemon=True)
         self._thread.start()
@@ -272,6 +296,22 @@ class _GuestReader:
             arrived = list(self._arrivals.get(turn_id, []))
         return sorted(arrived, key=lambda row: row[2].get("n", 0))
 
+    def wait_for(self, turn_id: str, ns: set, timeout: float) -> list[tuple[float, str, dict]]:
+        """What arrived for ``turn_id``, ordered by ``n``, once every ``n`` in
+        ``ns`` has, or the turn closed, or the timeout passes."""
+        def arrived_all() -> bool:
+            seen = {row[2].get("n") for row in self._arrivals.get(turn_id, [])}
+            return ns <= seen or self._closed(turn_id) or self._stopped.is_set()
+
+        with self._cond:
+            self._cond.wait_for(arrived_all, timeout=timeout)
+            arrived = list(self._arrivals.get(turn_id, []))
+        return sorted(arrived, key=lambda row: row[2].get("n", 0))
+
+    def multi_envelope_fetches(self, turn_id: str) -> int:
+        with self._cond:
+            return self._multi.get(turn_id, 0)
+
     def stop(self) -> None:
         self._stopped.set()
         with self._cond:
@@ -282,41 +322,54 @@ class _GuestReader:
                    for _, kind, _ in self._arrivals.get(turn_id, []))
 
     def _run(self) -> None:
+        after = 0
         while not self._stopped.is_set():
             try:
-                delivered, _ = self.mailbox.fetch(after=0, limit=guest_lane.READ_LIMIT, wait=WAIT_S)
+                delivered, following = self.mailbox.fetch(after=after, limit=guest_lane.READ_LIMIT, wait=WAIT_S)
             except room_mailbox.MailboxError as exc:
                 if self._stopped.is_set() or not exc.retryable:
                     self.stop()
                     return
                 self._stopped.wait(0.5)
                 continue
+            after = max(after, following)
             if not delivered:
                 continue
             now = self.clock()
-            for item in delivered:
-                self._take(now, item)
-            try:
-                self.mailbox.ack(through=delivered[-1].seq)
-            except room_mailbox.MailboxError:
-                pass  # read again next time; the n keeps them apart
+            taken = [self._take(now, item) for item in delivered]
+            turns = [found[0] for found in taken if found is not None]
+            with self._cond:
+                for turn_id in set(turns):
+                    if turns.count(turn_id) > 1:
+                        self._multi[turn_id] = self._multi.get(turn_id, 0) + 1
+            if any(found is not None and found[1] for found in taken):
+                try:
+                    self.mailbox.ack(through=delivered[-1].seq)
+                except room_mailbox.MailboxError:
+                    pass  # acked with the next close; the cursor and the n keep them apart
 
-    def _take(self, at: float, item: room_mailbox.Delivered) -> None:
+    def _take(self, at: float, item: room_mailbox.Delivered) -> Optional[tuple[str, bool]]:
+        """Notes one envelope; its turn and whether it closes it, or None when it isn't the lane's."""
         if item.sender != LANE_SENDER:
-            return
+            return None
         try:
             opened = room_envelope.open_envelope(self.identity, item.body, self.lane_sign)
         except room_envelope.EnvelopeError:
-            return
+            return None
         body = opened.body
         turn_id = body.get("turn") if isinstance(body, dict) else None
         if not isinstance(turn_id, str):
-            return
+            return None
         with self._cond:
             rows = self._arrivals.setdefault(turn_id, [])
             if all(row[2].get("n") != body.get("n") for row in rows):
                 rows.append((at, opened.header.kind, body))
             self._cond.notify_all()
+        return turn_id, opened.header.kind in (guest_protocol.DONE, guest_protocol.FAILED)
+
+
+def _has_delta(body: dict) -> bool:
+    return any(isinstance(item, dict) and item.get("t") == "delta" for item in body.get("items", []))
 
 
 def _stream_text(arrivals: list[tuple[float, str, dict]]) -> str:
@@ -366,9 +419,11 @@ def _seconds(value: Optional[float]) -> str:
 def _line(values: dict) -> str:
     return (f"lane read {_seconds(values['send_to_lane_s'])}, first token {_seconds(values['first_token_host_s'])} "
             f"on the host and {_seconds(values['first_token_guest_s'])} at the guest, gaps "
-            f"{_seconds(values['gap_p50_s'])} (p50) {_seconds(values['gap_p95_s'])} (p95), "
+            f"{_seconds(values['gap_p50_s'])} (p50) {_seconds(values['gap_p95_s'])} (p95), delivery "
+            f"{_seconds(values['deliver_p50_s'])} (p50) {_seconds(values['deliver_p95_s'])} (p95), "
             f"{_count(values['batches'])} batches, {_count(values['bytes'])} bytes, "
-            f"{_count(values['retries'])} retries, {_seconds(values['total_s'])} in all")
+            f"{_count(values['retries'])} retries, {_count(values['multi_envelope_fetches'])} reads with more than "
+            f"one envelope, {_seconds(values['total_s'])} in all")
 
 
 def _count(value: Any) -> str:
