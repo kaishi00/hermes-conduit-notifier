@@ -8192,7 +8192,7 @@ def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", ite
         lines, timer = _wakes.get(key, ([], None))
         lines.append(line)
         if timer is None:
-            timer = threading.Timer(WAKE_BATCH_S, _send_wake, args=(home, coordinator))
+            timer = threading.Timer(WAKE_BATCH_S, _timed_wake, args=(home, coordinator))
             timer.daemon = True
             _wakes[key] = (lines, timer)
             timer.start()
@@ -8225,6 +8225,25 @@ def _release_call_lines(home: Path, coordinator: str) -> None:
         timer.cancel()
     for line, item in held:
         _queue_wake(home, coordinator, line, item=item)
+
+
+# Batch timers sending a wake right now, so flush_wakes can wait for one that
+# took its lines just before the flush did (tests).
+_timed_sends = threading.Condition()
+_timed_sending = 0
+
+
+def _timed_wake(home: Path, coordinator: str) -> None:
+    """A batch timer's send (_send_wake), counted while it runs."""
+    global _timed_sending
+    with _timed_sends:
+        _timed_sending += 1
+    try:
+        _send_wake(home, coordinator)
+    finally:
+        with _timed_sends:
+            _timed_sending -= 1
+            _timed_sends.notify_all()
 
 
 def _send_wake(home: Path, coordinator: str) -> None:
@@ -8390,7 +8409,7 @@ def _hold_wake(home: Path, coordinator: str, lines: list[str], asks: set[str], a
         more, timer = _wakes.pop(key, ([], None))
         if timer is not None:
             timer.cancel()
-        retry = threading.Timer(delay, _send_wake, args=(home, coordinator))
+        retry = threading.Timer(delay, _timed_wake, args=(home, coordinator))
         retry.daemon = True
         _wakes[key] = (lines + more, retry)
         if asks:
@@ -8628,6 +8647,10 @@ def flush_wakes() -> None:
         if timer is not None:
             timer.cancel()
         _send_wake(Path(home), coordinator)
+    # A timer that fired just before this took its lines and may still be
+    # sending them: wait for it, so every wake is out once this returns.
+    with _timed_sends:
+        _timed_sends.wait_for(lambda: _timed_sending == 0, timeout=10)
 
 
 # Helpers

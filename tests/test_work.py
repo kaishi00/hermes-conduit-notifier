@@ -9798,3 +9798,43 @@ def test_the_reply_check_is_scoped_to_the_bots_own_profile(on, hermes, home, mon
     monkeypatch.setattr(work.work_watch, "_profile_scope", lambda where: Scope(where))
     assert work.work_claims.claims_start(home, "ask", "reply", ["- W1"]) is False
     assert seen == [home]
+
+
+def test_flush_wakes_waits_for_a_batch_timer_already_sending(monkeypatch):
+    # The timer took its lines just before the flush looked: the flush finds
+    # nothing to send and must still return only once that send is out.
+    monkeypatch.setattr(work, "_wakes", {})
+    took, release, sent = threading.Event(), threading.Event(), []
+
+    def slow_send(home, coordinator):
+        took.set()
+        release.wait(5)
+        sent.append(coordinator)
+
+    monkeypatch.setattr(work, "_send_wake", slow_send)
+    timer = threading.Thread(target=work._timed_wake, args=(Path("/h"), BOT_CHAT))
+    timer.start()
+    assert took.wait(5)
+    flushed = threading.Event()
+    flush = threading.Thread(target=lambda: (work.flush_wakes(), flushed.set()))
+    flush.start()
+    assert not flushed.wait(0.3)
+    release.set()
+    assert flushed.wait(5) and sent == [BOT_CHAT]
+    timer.join(5)
+    flush.join(5)
+
+
+def test_a_batch_timers_failed_send_lets_flush_wakes_go(monkeypatch):
+    monkeypatch.setattr(work, "_wakes", {})
+
+    def failing_send(home, coordinator):
+        raise RuntimeError("send failed")
+
+    monkeypatch.setattr(work, "_send_wake", failing_send)
+    with pytest.raises(RuntimeError):
+        work._timed_wake(Path("/h"), BOT_CHAT)
+    assert work._timed_sending == 0
+    started = time.monotonic()
+    work.flush_wakes()
+    assert time.monotonic() - started < 1

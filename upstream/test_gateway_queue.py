@@ -240,9 +240,11 @@ def test_a_turn_a_restart_cut_off_holds_the_chat_until_discarded(gateway):
         # sends reach the model as one turn, their texts joined in FIFO order
         # (gateway/session_queue_batch.py); the lost turn never rides along.
         users = await _until(lambda: _ran(sock, sid, "after the restart"), "the held sends running")
+        # The lost turn's own words never reached the transcript (v1.0.6 and v1.0.7 alike), so
+        # any "cut off" here would be a resend, on its own or riding along with a follower.
         joined = "\n\n".join(u or "" for u in users)
-        assert joined.count("cut off") <= 1 and joined.index("waiting") < joined.index("after the restart"), users
-        assert not any("cut off" in (u or "") and "waiting" in (u or "") for u in users), users
+        assert "cut off" not in joined and "waiting" in joined, users
+        assert joined.index("waiting") < joined.index("after the restart"), users
 
     gateway.run(after)
 
