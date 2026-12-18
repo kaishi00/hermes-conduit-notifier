@@ -7173,6 +7173,30 @@ def test_a_calls_job_may_use_memory_and_other_bots(on, hermes):
     assert work.tool_block("20261031_work_1", "memory", {})["action"] == "block"
 
 
+def test_a_calls_job_with_no_coordinator_is_answered_as_any_chat(on, hermes):
+    # Notifier issue 1701: a long Bot Chat's call runs in a side chat kept as
+    # a call's job, with no coordinator to take a report, so its work tools
+    # never tell it one will ask for it.
+    adopt()
+    asked = call("work_ask", {"bot": "Nahida", "text": "Fix the login bug."}, session_id=CALL_JOB)
+    assert asked["error"] == "not_bot_chat" and asked["note"] == work.NOT_BOT_CHAT + work.NOT_BOT_CHAT_ASK
+    assert "your coordinator" not in asked["note"] and "message_agent" in asked["note"]
+    told = call("work_tell", {"bot": "Nahida", "text": "Done."}, session_id=CALL_JOB)
+    assert told["note"] == work.NOT_BOT_CHAT + work.NOT_BOT_CHAT_ASK
+    started = call("work_start", {"title": "x", "instructions": "y"}, session_id=CALL_JOB)
+    assert started["error"] == "not_bot_chat" and started["note"] == work.NOT_BOT_CHAT
+    assert work.tool_block(CALL_JOB, "message_agent", {}) is None  # the way the note names
+    # It still reads the bot's work, as before.
+    assert call("work_list", session_id=CALL_JOB)["ok"]
+    # It may ask the user, as any of the bot's chats may; the answer comes back to it.
+    proposed = call("work_propose", {"text": "Restart the server?"}, session_id=CALL_JOB)
+    assert proposed.get("ok"), proposed
+    # A coordinator's workstream is still told to report to it.
+    start()
+    refused = call("work_ask", {"bot": "Nahida", "text": "x"}, session_id="20261031_work_1")
+    assert refused["note"] == work.IN_WORKSTREAM
+
+
 def test_the_bot_chat_hears_of_a_calls_job_but_isnt_woken(on, hermes):
     adopt(via="watch")
     note = work.digest(BOT_CHAT)
