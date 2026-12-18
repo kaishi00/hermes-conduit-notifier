@@ -90,13 +90,23 @@ def history_page(page: Dict[str, Any], known: set) -> Dict[str, Any]:
 async def post_history_page(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     try:
-        return await _history_page(request, profile)
+        return await _watched(_history_page(request, profile))
     except core.TokenError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc), headers=NO_STORE)
     except HTTPException as exc:
         # Hermes' own 400s and 404s too, kept out of caches like the page.
         exc.headers = {**(exc.headers or {}), **NO_STORE}
         raise
+
+
+async def _watched(coroutine: Any) -> Any:
+    """The page, watched by resume_trace: a slow one says in the log where its
+    time went (every return to a chat reads one)."""
+    try:
+        trace = core._plugin_package_module("resume_trace")
+    except Exception:  # noqa: BLE001 - the page is read whether or not it is watched
+        return await coroutine
+    return await trace.watched("history page", coroutine)
 
 
 async def _history_page(request: Request, profile: Optional[str]) -> Dict[str, Any]:

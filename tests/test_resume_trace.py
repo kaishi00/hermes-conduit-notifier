@@ -483,3 +483,42 @@ def test_a_connection_that_cannot_be_weakly_held_is_still_made(trace):
     made(connection, "home", WSTransport(), {})
     assert connection.authority == "home"
     assert len(trace._opens) == 0
+
+
+def test_a_slow_watched_request_names_its_label_and_hermes_transcript_pool(trace, caplog):
+    # The history page runs through watched(): its line says "history page",
+    # and Hermes' transcript pool's threads are sampled beside asyncio's.
+    from concurrent.futures import ThreadPoolExecutor
+
+    caplog.set_level(logging.INFO)
+    transcript_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=trace.TRANSCRIPT_POOL_PREFIX)
+
+    async def page():
+        return await asyncio.get_running_loop().run_in_executor(transcript_pool, a_request_handler)
+
+    try:
+        assert asyncio.run(trace.watched("history page", page())) == "probed"
+    finally:
+        transcript_pool.shutdown(wait=True)
+    (line,) = [record.getMessage() for record in caplog.records if "history page" in record.getMessage()]
+    assert line.startswith("conduit_push: history page took 0.")
+    assert "[transcript-read] " in line.split(" Pool (")[1] and "slow_probe" in line.split(" Pool (")[1]
+    assert _resumes(trace) == []
+
+
+def test_a_quick_watched_request_writes_nothing_and_a_failed_one_keeps_its_error(trace, caplog):
+    caplog.set_level(logging.INFO)
+
+    async def quick():
+        return "page"
+
+    async def fails():
+        await asyncio.sleep(0.3)
+        raise LookupError("no such chat")
+
+    assert asyncio.run(trace.watched("history page", quick())) == "page"
+    assert not [record for record in caplog.records if "history page" in record.getMessage()]
+    with pytest.raises(LookupError, match="no such chat"):
+        asyncio.run(trace.watched("history page", fails()))
+    (line,) = [record.getMessage() for record in caplog.records if "history page" in record.getMessage()]
+    assert line.startswith("conduit_push: history page failed after 0.")
