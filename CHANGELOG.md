@@ -15,6 +15,15 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.296.1 (2026-12-18)
+
+### Fixes
+
+- A bot whose Bot Chat gets cron reports that just show no longer looks days
+  stale in the Bots list: each report moves the chat's date, and the line under
+  the bot's name shows the report, by its job's name, rather than an old reply
+  or "You: …".
+
 ## 0.296.0 (2026-12-17)
 
 ### New and improved
