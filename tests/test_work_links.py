@@ -759,3 +759,15 @@ def test_an_answer_queued_leaves_a_decline_close_to_go(bots, far, monkeypatch):
                                                  "why": ""}, message_id=links_mod.close_id("asked", "a1"))
     side.queue(link, links_mod.ANSWER, {"v": links_mod.VERSION, "ask_id": "a1", "to": "kazuha", "text": "Done."})
     assert [item["id"] for item in side.store.read()["outbox"]][0] == closing
+
+
+def test_a_lost_answers_close_queued_before_the_mark_is_still_taken_back(bots, far, monkeypatch):
+    """A lost answer's close kept from before closes were marked is known by its why, so a fresh answer still takes
+    it back after the update."""
+    side = far.sides["far"]
+    link = next(iter(side.store.read().get("links") or {"far": None}))
+    side.queue(link, links_mod.CLOSE, {"v": links_mod.VERSION, "ask_id": "a1", "to": "kazuha", "by": "asked",
+                                       "why": f"Raiden answered it, {links_mod.LOST_ANSWER_WHY}"},
+               message_id=links_mod.close_id("asked", "a1"))
+    side.queue(link, links_mod.ANSWER, {"v": links_mod.VERSION, "ask_id": "a1", "to": "kazuha", "text": "Done."})
+    assert [item["kind"] for item in side.store.read()["outbox"]] == [links_mod.ANSWER]

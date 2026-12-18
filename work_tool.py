@@ -2723,7 +2723,7 @@ def _answer_unsent(links: work_links.WorkLinks, link_id: str, body: dict, why: s
         # Over a Link no longer own nothing goes, and there the Link's end fails it (far_sweep).
         if _still_own(links, link_id):
             _far_close(links, link_id, asked.ask_id, str(body.get("to") or ""), "asked",
-                       f"{_bot_name(home)} answered it, but the answer couldn't be sent from that Hermes",
+                       f"{_bot_name(home)} answered it, {work_links.LOST_ANSWER_WHY}",
                        lost_answer=True)
         chat = _bot_chat_of(home) or asked.coordinator
         if chat:

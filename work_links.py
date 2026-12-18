@@ -203,7 +203,7 @@ class WorkLinks:
                 # Bot Chat queued still goes.
                 stale = close_id("asked", str(body.get("ask_id") or ""))
                 state["outbox"] = [item for item in state["outbox"]
-                                   if not (item["id"] == stale and item.get("lost_answer"))]
+                                   if not (item["id"] == stale and _is_lost_answer_close(item))]
             if all(item["id"] != message_id for item in state["outbox"]):
                 item = {"id": message_id, "link": link_id, "kind": kind, "body": body,
                         "until": now + LASTS_S, "tries": 0, "next_at": 0}
@@ -334,6 +334,16 @@ def close_id(by: str, ask_id: str) -> str:
     return f"close.{by}.{ask_id}"
 
 
+# The end of the why a lost answer's close carries (work_tool._answer_unsent).
+LOST_ANSWER_WHY = "but the answer couldn't be sent from that Hermes"
+
+
+def _is_lost_answer_close(item: dict) -> bool:
+    """A queued close that says an answer was lost: marked so, or one queued before the mark, known by its why."""
+    return bool(item.get("lost_answer")) or (
+        item.get("kind") == CLOSE and str((item.get("body") or {}).get("why") or "").endswith(LOST_ANSWER_WHY))
+
+
 def _take_back_stale_close(state: dict, item: dict) -> None:
     """In the same locked update as ``item``'s removal or backoff: an answer a retried work_reply rewrote
     meanwhile goes instead of the one read, so the close queued to say that one was lost is taken back, or it
@@ -342,7 +352,7 @@ def _take_back_stale_close(state: dict, item: dict) -> None:
         return
     if any(other["id"] == item["id"] and not _same_item(other, item) for other in state["outbox"]):
         stale = close_id("asked", str(item["body"].get("ask_id") or ""))
-        state["outbox"] = [other for other in state["outbox"] if not (other["id"] == stale and other.get("lost_answer"))]
+        state["outbox"] = [other for other in state["outbox"] if not (other["id"] == stale and _is_lost_answer_close(other))]
 
 
 def _same_item(other: dict, item: dict) -> bool:
