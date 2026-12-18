@@ -22,7 +22,7 @@
 - A guest reaches only their bots. Every request is checked against the guest record (active, bot theirs, chat theirs under Private or the bot's under Shared). Anything else is refused with nothing read.
 - Shared or Private is fixed per chat when the chat starts. A guest's mode applies to their new chats only.
 - The guest can't change model, effort or provider. The lane refuses text starting with `/` (Hermes slash commands) with code `slash_refused`.
-- Approvals and questions in a guest's turn go to that guest, not to the owner's push or calls. A guest's approval choices are `once` and `deny` only.
+- Approvals and questions in a guest's turn go to that guest, not to the owner's push or calls. A guest's approval choices are Allow once, Always allow and Deny. Always allow is kept by the plugin for that guest and bot, never written to Hermes' own allowlist, so it never widens the owner's or another guest's turns (Eric, 2026-12-18: the guest app should feel like a consumer chat app).
 - Conduit's own tools run in a guest turn only if they are on `GUEST_CONDUIT_TOOLS` (an allowlist; a new Conduit tool is out until named). Hermes' own tools follow the bot's permissions.
 - Private guest turns don't write the bot's memory or skills (`room_rules.LEARNING_BLOCK`). Past-chat search in a Private turn sees only that guest's chats, and the bot's other chats never see a Private guest's.
 - Usage counts turns always and tokens where Hermes reports them. The daily turn cap is optional (None means no cap).
@@ -80,7 +80,7 @@ These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-acces
     - `PAGE = "guest.page"`: `{req, chat, before?: int}`.
     - `SEND` gains optional `bot` (needed only when `chat` is `"new"`) and optional `retry_of` (a turn id).
     - `STOP = "guest.stop"`: `{req, turn}`.
-    - `ANSWER = "guest.answer"`: `{req, turn, prompt, choice}`. `choice` is `"once"` or `"deny"` for an approval, or the answer text (at most 2,000 chars) for a question.
+    - `ANSWER = "guest.answer"`: `{req, turn, prompt, choice}`. `choice` is `"once"`, `"always"` or `"deny"` for an approval, or the answer text (at most 2,000 chars) for a question.
     - `SYNC = "guest.sync"`: `{req, turn, after: int}`. `after` is the last n the guest placed, or -1 for none.
     - `LEAVE = "guest.leave"`: `{req}`.
   - **Owner to guest:**
@@ -102,7 +102,7 @@ These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-acces
   - `test_escape_heavy_done_parts_fit`: `"\\" * 200_000` and `'"' * 200_000` and `"\x01" * 100_000` each split so every sealed part stays `<= room_envelope.MAX_BYTES` and the joined text is exact.
   - `test_a_short_done_is_one_part`
   - `test_every_request_kind_parses_and_refuses_junk`: parametrized over the eight guest kinds, a good body round-trips; a missing `req`, a bad `chat` or a non-dict raises.
-  - `test_answer_choice_is_at_most_2000_chars`: `"x" * 2001` raises and `"once"` parses. `parse_request` doesn't know the prompt's kind, so the once/deny check is Task 8's.
+  - `test_answer_choice_is_at_most_2000_chars`: `"x" * 2001` raises and `"once"` parses. `parse_request` doesn't know the prompt's kind, so the approval-choice check is Task 8's.
   - `test_reply_ids_fit_the_mailbox`
   - `test_send_with_new_chat_needs_a_bot`: `chat: "new"` without `bot` raises.
 - [ ] **Step 2:** Run `python -m pytest --rootdir=tests tests/test_guest_protocol.py -q`. Expected: the new tests FAIL.
@@ -320,18 +320,21 @@ These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-acces
 - Produces:
   - When the stream says `approval.request`, the loop:
     - sets the ledger to `waiting`;
-    - sends `guest.prompt {turn, n, prompt: request_id, kind:"approval", text: description, choices: ["once","deny"]}`, which takes the next n so the order holds;
+    - sends `guest.prompt {turn, n, prompt: request_id, kind:"approval", text: description, choices: ["once","always","deny"]}`, which takes the next n so the order holds;
     - records the batch so Reconnect resends it.
   - `on_answer`:
     - It checks that the guest owns the turn and that the prompt is the turn's open one (`prompt_closed` otherwise).
-    - For an approval, `choice` must be `once` or `deny` (`bad_choice` otherwise). It posts `POST /v1/runs/{run_id}/approval {choice, request_id}` once; the ledger's request dedupe makes a repeat answer with the first reply. Then the ledger goes back to `resumed`.
+    - For an approval, `choice` must be `once`, `always` or `deny` (`bad_choice` otherwise). It posts `POST /v1/runs/{run_id}/approval {choice, request_id}` once, with `always` sent to Hermes as `once`; the ledger's request dedupe makes a repeat answer with the first reply. Then the ledger goes back to `resumed`.
+    - `always` also adds the request's `pattern_key` (or, without one, its redacted command) via `Ledger.allow(guest_id, profile, pattern)`. A later `approval.request` in that guest's turn on that bot whose pattern is allowed is answered `once` by the loop at once, with no `guest.prompt`, and a `{"t":"tool","name":"approval","state":"completed"}` stream item says so.
+    - `Ledger.allowed(guest_id, profile) -> list[dict]` and `Ledger.disallow(guest_id, profile, pattern)` back the owner's Guests list; revoke and Leave drop them.
   - Questions: Hermes v1.0.4's session stream emits no clarify event (clarify answers go through `/v1/runs/{id}/clarify` on authority runs only). So stage 2 leaves a question to the model: it asks in its reply text, and the guest answers by sending. The prompt kind `"question"` is reserved in the protocol. This is recorded as a gap in the Guest access map entry.
   - `on_stop` calls `stop_run` for the guest's own running turn, and is idempotent by `req`. The turn closes through its stream as `failed` with code `stopped`.
   - In `__init__.py`, when `guest_turn_for_session(home, session_id)` is a guest turn, `_pre_approval_request` sends no owner push, starts no alert call and doesn't add the item to the owner's Needs you list. It still updates live steps. It returns early after `live_steps`. `_post_approval_response` is unchanged apart from skipping `calls.cancel_alerts` for a guest turn.
 
 - [ ] **Step 1: Write the failing tests**
   - `test_an_approval_reaches_the_guest_not_the_owner`: drive `_pre_approval_request` with a session the ledger holds as a guest turn; `enqueue` and `calls.alert` are not called. The guest gets `guest.prompt`.
-  - `test_a_guest_cannot_answer_always`: `choice: "always"` → `bad_choice`, no POST.
+  - `test_always_is_kept_for_that_guest_only`: guest A answers `always`; Hermes got `once`; A's next turn with the same pattern is answered without a prompt; guest B's turn with the same pattern still prompts; the owner's own turn is untouched (no Hermes config write).
+  - `test_an_unknown_choice_is_refused`: `choice: "session"` → `bad_choice`, no POST.
   - `test_a_repeated_approval_answer_posts_once`
   - `test_another_guest_cannot_answer`: a different guest's answer → `not_yours`.
   - `test_stop_closes_the_turn_as_stopped`
@@ -432,7 +435,7 @@ These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-acces
 - Consumes: Task 3 and Task 10.
 - Produces (every route on `core.router`, behind `core._note_conduit_request`):
   - `POST /guests/invites {name, mode, bots, guest_id?}` returns `invite_link`'s answer. Bots it names that are not profiles answer `400 unknown_bot`.
-  - `GET /guests` returns `{guests: [{id, name, mode, bots, cap_per_day, devices:[{id,name,last_seen}], usage:{today, month}, revoked}], private_sessions: [id]}`. The owner's apps hide `private_sessions` from their chat lists.
+  - `GET /guests` returns `{guests: [{id, name, mode, bots, cap_per_day, devices:[{id,name,last_seen}], usage:{today, month}, allowed:[{bot, pattern, at}], revoked}], private_sessions: [id]}`. `DELETE /guests/{id}/allowed?bot=&pattern=` clears one. The owner's apps hide `private_sessions` from their chat lists.
   - `PATCH /guests/{id} {name?, mode?, bots?, cap_per_day?}`.
   - `DELETE /guests/{id}?delete_chats=0|1` calls `revoke`. `DELETE /guests/{id}/devices/{device}` calls `remove_device`.
   - `GET /guests/chat-authors?ids=a,b` returns `{id: {guest, name}}` for Shared chats a guest started, so the owner's app can mark "started by Mei".
@@ -494,7 +497,7 @@ These are written as their own plans once Task 2 has merged, so they build on th
   - done parts replace the streamed text;
   - "Checking on this reply…" and Check again;
   - Retry only for failed or lost, with "Try again anyway?" listing the tools.
-- The approval card answers Once or Deny.
+- The approval card answers Allow once, Always allow or Deny; the owner's Guests list shows each guest's always-allowed actions with Clear.
 - The composer is the text field and Send/Stop.
 - "Eric stopped sharing Furina" returns to the first screen and wipes the owner's data.
 - Keychain identity; more than one owner, each in its own group.
@@ -507,7 +510,7 @@ These are written as their own plans once Task 2 has merged, so they build on th
 ## Builder's calls made in this plan (change any)
 
 - The questions gap: Hermes' session stream has no clarify event on v1.0.4, so a question is asked in the reply text until it does (Task 8).
-- A guest's approval choices are `once` and `deny` only. `session` and `always` would widen the owner's permissions for everyone.
+- Always allow is the plugin's per-guest, per-bot list, not Hermes' allowlist (Hermes' `always` and `session` would widen the owner's and every guest's turns). Eric asked for always (2026-12-18).
 - `MAX_CONCURRENT_TURNS = 4` across guests, `MAX_GUESTS = 50`, `MAX_INVITES = 10`, ledger kept 30 days, request dedupe kept 7 days.
 - The stage 2 guest refreshes an open Shared chat when it opens, and every 30 s while it stays on screen, to see turns the owner or another guest ran. Live streaming of other people's turns waits for a later stage.
 - Owner-side hiding of Private chats is done by the apps, from `private_sessions`. Hermes' own session list is unchanged (no core change).
