@@ -251,6 +251,9 @@ _REPORTED = ("ready", "done", "failed", "interrupted", "stopped")
 NOT_BOT_CHAT = ("Work tools only work in this bot's Bot Chat, which coordinates its work. This conversation isn't "
                 "it, so nothing was started or changed. It isn't a coordinator either: do the task here yourself "
                 "with your own tools.")
+# An ask or a note to another bot from one of the bot's other chats (a
+# call's job too): message_agent reaches it from there (notifier issue 1701).
+NOT_BOT_CHAT_ASK = (" To ask or tell another bot from here, message it with message_agent, if this chat has it.")
 IN_WORKSTREAM = ("Only the Bot Chat coordinating this work can start work or ask other bots, so nothing was sent. If "
                  "you need another bot's help, say in your report which bot and what you need, and end your turn: "
                  "your coordinator asks it for you, and the answer comes back here.")
@@ -1030,8 +1033,13 @@ def _handle(name: str, args: dict, session_id: Any) -> dict:
         inside = _workstream(session_id, home)[1]
         if inside is not None and name in WORKER_READS:
             return _worker_read(home, inside, name, args)
-        if inside is not None:
+        if inside is not None and not _from_call(inside):
             return {"ok": False, "error": "not_bot_chat", "note": IN_WORKSTREAM}
+        # A call's job has no coordinator to report to (a long Bot Chat's
+        # call runs in a side chat of its own, notifier issue 1701): it's
+        # answered as any of the bot's chats is (M5), so it does the work
+        # itself, asks the user with work_propose and reaches other bots with
+        # message_agent, as the tool hooks let it.
         try:
             room = room_work.room_of(session_id, home, work_broker.profile_of(home))
         except room_work.ElsewhereOwn:
@@ -1051,7 +1059,8 @@ def _handle(name: str, args: dict, session_id: Any) -> dict:
             return (_answer_for_another_chat(home, args, session_id, chat)
                     or work_coord.propose(home, work_store.Store(home), args, session_id, chat=chat))
         if room is None:
-            return {"ok": False, "error": "not_bot_chat", "note": NOT_BOT_CHAT}
+            return {"ok": False, "error": "not_bot_chat",
+                    "note": NOT_BOT_CHAT + (NOT_BOT_CHAT_ASK if name in ("work_ask", "work_tell") else "")}
         if name not in room_work.TOOLS:
             return {"ok": False, "error": "bot_chat_only", "note": room_work.BOT_CHAT_ONLY}
     if name == "work_note":
