@@ -132,6 +132,9 @@ they run:
     event_routes          Connector event rules: which incoming messages (an
                           email, a Slack message) also reach the bot's Bot
                           Chat, as a notice or a turn, and what matched
+    dictation             Dictation words: the names, terms and corrections
+                          speech to text and Conduit's calls expect, one list
+                          per Hermes
 
 A module takes what it uses from another by module (``core.TokenError``), never
 by name, so a test that replaces ``plugin_api.core._calls_home`` replaces it

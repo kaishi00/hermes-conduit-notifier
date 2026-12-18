@@ -100,6 +100,7 @@ def test_every_capability_names_a_served_route_family():
         "studio-move": "/studio/moves",
         "conduit-settings": "/conduit-settings",
         "conduit-prefs": "/conduit-prefs",
+        "dictation-vocabulary": "/dictation/vocabulary",
         "pulse": "/pulse",
         "pulse_feed": "/pulse/feed",
         "pulse_model": "/pulse",

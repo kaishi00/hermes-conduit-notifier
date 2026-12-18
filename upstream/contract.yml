@@ -136,6 +136,13 @@ keywords: [websocket, profile, plugin_api, isolation, consent, refused, ticket, 
 # What each integration point feeds in Conduit, for whoever reads an alert.
 # Feature map entries are in hermes-conduit docs/FEATURE_MAP.md.
 notes:
+  dictation words: >-
+    dictation_vocabulary registers the pre_transcription hook (file_path, provider, model, language, prompt,
+    source; a returned prompt replaces stt.prompt) to add the user's dictation words and corrections to every
+    recording's prompt, and wraps speech.transcription.streaming.open_streaming_session (on_partial,
+    stt_config, purpose; stt_config None loads speech.transcription.transcriber._load_stt_config()) so the
+    live transcribe-stream socket gets the same prompt (hermes-conduit issue 4858). Missing, Hermes'
+    speech to text only misses the words.
   hermes install id: >-
     capabilities.hermes_id hashes hermes_cli.install_identity.get_install_id() into the capabilities answer's
     hermes_id, which Conduit keeps per saved dashboard to know one Hermes saved at two addresses (issues
@@ -1020,6 +1027,8 @@ imports:
     optional: ["*"]
   plugins.memory:
     required: ["load_memory_provider"]
+  speech.transcription:
+    optional: ["streaming", "transcriber"]
   speech.voice:
     optional: ["live"]
   speech.voice.live:
@@ -1151,6 +1160,7 @@ module_paths:
   - hermes_time
   - hermes_yaml
   - plugins/memory
+  - speech/transcription
   - speech/voice
   - speech/voice/live
   - speech/voice/live_policy
@@ -1220,6 +1230,9 @@ routes:
   - GET /cron/push-outcomes
   - GET /desktop-plugins
   - GET /desktop-plugins/source
+  - POST /dictation/corrections
+  - GET /dictation/vocabulary
+  - PUT /dictation/vocabulary
   - GET /directory/holds
   - POST /directory/holds/remove
   - POST /directory/holds/visibility
