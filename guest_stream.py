@@ -71,17 +71,15 @@ class StreamPump:
         with self._cond:
             if self._closing is not None or self._stats["failed"]:
                 return
-            if item.get("t") == "delta":
-                text = item.get("text")
-                if not isinstance(text, str) or not text:
-                    return
-                if self._pending and self._pending[-1].get("t") == "delta":
-                    self._pending[-1] = {"t": "delta", "text": self._pending[-1]["text"] + text}
+            try:
+                item = guest_protocol.item(item)
+            except room_envelope.EnvelopeError:
+                return  # stream_body would refuse it and end the turn silent
+            if item["t"] == "delta":
+                if self._pending and self._pending[-1]["t"] == "delta":
+                    self._pending[-1] = {"t": "delta", "text": self._pending[-1]["text"] + item["text"]}
                     self._cond.notify_all()
                     return
-                item = {"t": "delta", "text": text}
-            else:
-                item = dict(item)
             self._pending.append(item)
             self._cond.notify_all()
 
@@ -111,12 +109,11 @@ class StreamPump:
                 with self._cond:
                     while not self._pending and self._closing is None:
                         self._cond.wait()
-                    closing = self._closing is not None
-                if self._pending and not closing:
-                    wait = self._interval - (self._clock() - self._last_send)
-                    if wait > 0:
-                        self._sleep(wait)
-                with self._cond:
+                    if self._pending and self._closing is None:
+                        wait = self._interval - (self._clock() - self._last_send)
+                        if wait > 0:
+                            # Ends early when finish/fail arrives, so a close is never held back.
+                            self._cond.wait_for(lambda: self._closing is not None, timeout=wait)
                     batch = self._take_batch()
                     closing = self._closing
                     if batch is None and closing is None:

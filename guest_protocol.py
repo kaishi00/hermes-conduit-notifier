@@ -84,6 +84,11 @@ def _item(item: Any) -> dict:
     raise _malformed("a stream item is a delta with text, or a tool with a name and a state")
 
 
+def item(value: Any) -> dict:
+    """A clean copy of one stream item, or EnvelopeError when stream_body would refuse it."""
+    return _item(value)
+
+
 def message_id(turn_id: str, n: int) -> str:
     """The envelope id, and the mailbox's Idempotency-Key, for envelope ``n`` of a turn."""
     return f"g.{_turn_id(turn_id)}.{_counter(n)}"

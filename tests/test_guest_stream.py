@@ -280,3 +280,41 @@ def test_stats_report_batches_bytes_and_times():
     assert stats["batches"] == 1 and stats["bytes"] > 0
     assert stats["first_send_at"] is not None and stats["last_send_at"] >= stats["first_send_at"]
     assert stats["retries"] == 0 and stats["failed"] is False
+
+
+def test_a_malformed_tool_item_is_dropped_and_the_turn_still_ends():
+    fake, recorder = FakeTime(), Recorder()
+    pump = make(recorder, fake)
+    pump.feed(delta("a"))
+    pump.feed({"t": "tool", "name": "search", "state": "weird"})
+    pump.feed({"t": "tool", "state": "started"})
+    pump.feed("nonsense")
+    pump.feed(delta("b"))
+    finish_and_join(pump, fake, "ab")
+
+    assert [c[0] for c in recorder.sent()] == [protocol.STREAM, protocol.DONE]
+    assert recorder.sent(protocol.STREAM)[0][2]["items"] == [delta("ab")]
+    assert pump.stats()["failed"] is False
+
+
+def test_finish_during_the_pacing_wait_sends_done_at_once():
+    waiting = threading.Event()
+    calls = []
+
+    def clock():
+        calls.append(1)
+        if len(calls) > 1:  # the pump is computing its pacing wait
+            waiting.set()
+        return 0.0
+
+    def no_sleep(seconds):
+        raise AssertionError("pacing must wait on the condition, not sleep")
+
+    recorder = Recorder()
+    pump = stream.StreamPump(TURN, recorder, interval_s=10_000.0, clock=clock, sleep=no_sleep)
+    pump.feed(delta("partial"))
+    assert waiting.wait(10)
+    pump.finish("partial", {})
+    assert pump.join(10), "finish waited out the interval"
+
+    assert [c[0] for c in recorder.sent()] == [protocol.STREAM, protocol.DONE]
