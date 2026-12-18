@@ -458,6 +458,8 @@ def client(tmp_path, monkeypatch):
 def test_the_routes_add_change_and_remove_a_rule(client):
     empty = client.get(f"{BASE}/event-routes").json()
     assert empty["ok"] and empty["supported"] and empty["rules"] == [] and "email" in empty["sources"]
+    # Conduit for desktop shows Test Rule only when the list says so.
+    assert empty["supports_preview"] is True
     added = client.post(f"{BASE}/event-routes", json={"source": "slack", "chats": ["#launch"]}).json()
     rule_id = added["rule"]["id"]
     assert [rule["id"] for rule in added["rules"]] == [rule_id]
