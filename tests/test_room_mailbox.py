@@ -217,6 +217,23 @@ def test_a_retry_after_date_is_seconds_from_now(eric, monkeypatch):
     assert 3 <= refused.value.retry_after <= 5
 
 
+def test_a_retry_after_date_is_read_by_the_answers_clock(eric, monkeypatch):
+    # The host's clock is an hour fast; the answer's Date says what "now" is.
+    headers = email.message.Message()
+    headers["Date"] = email.utils.formatdate(time.time() - 3600, usegmt=True)
+    headers["Retry-After"] = email.utils.formatdate(time.time() - 3600 + 4, usegmt=True)
+
+    class Refusing:
+        def open(self, request, timeout):
+            raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", headers, io.BytesIO(b""))
+
+    monkeypatch.setattr(mailbox_module, "_opener", Refusing())
+    with pytest.raises(mailbox_module.MailboxError) as refused:
+        mailbox_module.Mailbox("https://rooms.milim.dev", eric).info()
+
+    assert 3 <= refused.value.retry_after <= 5
+
+
 @pytest.mark.parametrize("header, wait", [("2", 2.0), ("0", 0.0), ("3600", 30.0), ("soon", None), (None, None)])
 def test_a_proxys_plain_429_is_rate_limited_with_its_retry_after(eric, monkeypatch, header, wait):
     # A proxy in front of the mailbox answers in plain text, not the mailbox's JSON.

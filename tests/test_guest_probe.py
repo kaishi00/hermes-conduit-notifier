@@ -225,7 +225,8 @@ def test_a_long_turn_acks_before_its_close(hermes_root, api, monkeypatch):
     assert len(guest_acks) >= 2 and guest_acks == sorted(guest_acks)
 
 
-def test_a_pump_still_sending_is_reported_not_counted(hermes_root, api, monkeypatch):
+def test_a_close_the_guest_saw_ends_a_pump_timeout(hermes_root, api, monkeypatch):
+    # The close is the pump's last send, so once the guest has it the turn's counters are final.
     _script_turns(api, 1)
     joins = []
 
@@ -237,8 +238,7 @@ def test_a_pump_still_sending_is_reported_not_counted(hermes_root, api, monkeypa
 
     report = probe_module.probe(hermes_root, profile="laifu", message=MESSAGE, interval_s=0.05, turns=1)
 
-    assert joins and report["turns"][0]["failed"] == "pump_timeout"
-    assert report["failed"] == "pump_timeout"
+    assert joins and report["turns"][0]["failed"] is None and report["failed"] is None
 
 
 def test_a_pump_that_finishes_while_the_guest_reads_isnt_a_timeout(hermes_root, api, monkeypatch):

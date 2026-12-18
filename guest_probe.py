@@ -224,7 +224,8 @@ class _Run:
             arrivals = self.reader.wait_for(turn_id, set(sent_by_n), FAILED_GRACE_S)
         else:
             arrivals = self.reader.wait_for_close(turn_id, READ_TIMEOUT_S)
-        if row["failed"] == "pump_timeout" and pump.join(0):
+        closed = any(kind in (guest_protocol.DONE, guest_protocol.FAILED) for _, kind, _ in arrivals)
+        if row["failed"] == "pump_timeout" and (closed or pump.join(0)):
             # It finished while the guest read (long Retry-After waits): its counters are final now.
             row["failed"] = None
             stats = pump.stats()
