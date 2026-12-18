@@ -1,0 +1,225 @@
+"""Batches a guest turn's reply into ordered, retried envelopes (guest access, stage 1).
+
+The lane feeds each text delta and tool event as the Hermes stream produces
+it. One sender thread turns what has piled up into a ``guest.stream`` body at
+most every ``interval_s``, then closes the turn with ``guest.done`` or
+``guest.failed``. ``n`` counts every envelope sent, from 0, with no gaps.
+
+A send that fails for a reason that may pass (429, a network blip) is
+repeated with the same message id, which the mailbox takes as its
+Idempotency-Key, so nothing is lost or doubled. Anything else stops the pump
+and sends nothing further. Nothing here logs text; ``stats`` has timings and
+sizes only.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from typing import Any, Callable, Optional
+
+from . import guest_protocol, room_envelope, room_mailbox
+
+_BACKOFF_S = (0.25, 0.5, 1.0, 2.0)
+_SHORT_ESCAPES = frozenset('"\\\b\f\n\r\t')
+
+
+def _encoded_len(body: dict) -> int:
+    """The bytes ``room_envelope.seal`` makes of a body, before sealing."""
+    return len(json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8", "replace"))
+
+
+def _char_cost(char: str) -> int:
+    """The bytes one character takes inside a JSON string, as seal encodes it."""
+    if char in _SHORT_ESCAPES:
+        return 2
+    code = ord(char)
+    if code < 0x20:
+        return 6
+    if code < 0x80:
+        return 1
+    if code < 0x800:
+        return 2
+    if code < 0x10000:
+        return 3
+    return 4
+
+
+class StreamPump:
+    def __init__(self, turn_id: str, send: Callable[[str, str, dict], None], *, interval_s: float = 0.25,
+                 max_item_bytes: int = 180_000, clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep, retries: int = 4) -> None:
+        self._turn = turn_id
+        self._send = send
+        self._interval = interval_s
+        self._max = max_item_bytes
+        self._clock = clock
+        self._sleep = sleep
+        self._retries = retries
+        self._cond = threading.Condition()
+        self._pending: list[dict] = []
+        self._closing: Optional[tuple[str, tuple]] = None
+        self._n = 0
+        self._last_send = clock()
+        self._stats: dict[str, Any] = {"batches": 0, "bytes": 0, "first_send_at": None, "last_send_at": None,
+                                       "retries": 0, "failed": False}
+        self._thread = threading.Thread(target=self._run, name=f"guest-stream-{turn_id}", daemon=True)
+        self._thread.start()
+
+    def feed(self, item: dict) -> None:
+        with self._cond:
+            if self._closing is not None or self._stats["failed"]:
+                return
+            if item.get("t") == "delta":
+                text = item.get("text")
+                if not isinstance(text, str) or not text:
+                    return
+                if self._pending and self._pending[-1].get("t") == "delta":
+                    self._pending[-1] = {"t": "delta", "text": self._pending[-1]["text"] + text}
+                    self._cond.notify_all()
+                    return
+                item = {"t": "delta", "text": text}
+            else:
+                item = dict(item)
+            self._pending.append(item)
+            self._cond.notify_all()
+
+    def finish(self, text: str, usage: dict) -> None:
+        self._close(guest_protocol.DONE, (text, usage))
+
+    def fail(self, code: str) -> None:
+        self._close(guest_protocol.FAILED, (code,))
+
+    def join(self, timeout: float) -> bool:
+        self._thread.join(timeout)
+        return not self._thread.is_alive()
+
+    def stats(self) -> dict:
+        with self._cond:
+            return dict(self._stats)
+
+    def _close(self, kind: str, args: tuple) -> None:
+        with self._cond:
+            if self._closing is None:
+                self._closing = (kind, args)
+            self._cond.notify_all()
+
+    def _run(self) -> None:
+        try:
+            while True:
+                with self._cond:
+                    while not self._pending and self._closing is None:
+                        self._cond.wait()
+                    closing = self._closing is not None
+                if self._pending and not closing:
+                    wait = self._interval - (self._clock() - self._last_send)
+                    if wait > 0:
+                        self._sleep(wait)
+                with self._cond:
+                    batch = self._take_batch()
+                    closing = self._closing
+                    if batch is None and closing is None:
+                        continue
+                if batch is not None:
+                    n, body = batch
+                    if not self._deliver(guest_protocol.STREAM, n, body):
+                        return
+                    with self._cond:
+                        self._stats["batches"] += 1
+                    continue
+                kind, args = closing
+                self._deliver_closing(kind, args)
+                return
+        except Exception:
+            # Sends are caught in _deliver; this keeps any other slip (a body the
+            # protocol refuses) from leaving the thread silent.
+            self._mark_failed()
+
+    def _mark_failed(self) -> None:
+        with self._cond:
+            self._stats["failed"] = True
+            self._pending.clear()
+
+    def _take_batch(self) -> Optional[tuple[int, dict]]:
+        """Called with the lock held: the next stream body and its ``n``, or None."""
+        if not self._pending:
+            return None
+        n = self._n
+        base = _encoded_len({"turn": self._turn, "n": n, "items": []})
+        budget = self._max - base
+        items: list[dict] = []
+        while self._pending:
+            item = self._pending[0]
+            if item["t"] == "delta":
+                fixed = _encoded_len({"t": "delta", "text": ""}) + (1 if items else 0)
+                room = budget - fixed
+                text = item["text"]
+                taken, used = 0, 0
+                for char in text:
+                    cost = _char_cost(char)
+                    if used + cost > room:
+                        break
+                    used += cost
+                    taken += 1
+                if taken == 0:
+                    if items:
+                        break
+                    taken, used = 1, _char_cost(text[0])
+                items.append({"t": "delta", "text": text[:taken]})
+                budget -= fixed + used
+                if taken < len(text):
+                    self._pending[0] = {"t": "delta", "text": text[taken:]}
+                    break
+                self._pending.pop(0)
+            else:
+                cost = _encoded_len(item) + (1 if items else 0)
+                if items and cost > budget:
+                    break
+                items.append(item)
+                budget -= cost
+                self._pending.pop(0)
+        self._n += 1
+        return n, guest_protocol.stream_body(self._turn, n, items)
+
+    def _deliver_closing(self, kind: str, args: tuple) -> None:
+        with self._cond:
+            n = self._n
+            self._n += 1
+        if kind == guest_protocol.DONE:
+            text, usage = args
+            body = guest_protocol.done_body(self._turn, n, text, usage)
+            if _encoded_len(body) > self._max:
+                body = guest_protocol.done_body(self._turn, n, "", usage)
+        else:
+            body = guest_protocol.failed_body(self._turn, n, args[0])
+        self._deliver(kind, n, body)
+
+    def _deliver(self, kind: str, n: int, body: dict) -> bool:
+        """Send one envelope, repeating it with the same id while the failure may pass."""
+        message_id = guest_protocol.message_id(self._turn, n)
+        size = _encoded_len(body)
+        attempt = 0
+        while True:
+            try:
+                self._send(kind, message_id, body)
+                break
+            except room_mailbox.MailboxError as error:
+                if not error.retryable or attempt >= self._retries:
+                    self._mark_failed()
+                    return False
+                self._sleep(_BACKOFF_S[min(attempt, len(_BACKOFF_S) - 1)])
+                attempt += 1
+                with self._cond:
+                    self._stats["retries"] += 1
+            except room_envelope.EnvelopeError:
+                self._mark_failed()
+                return False
+        now = self._clock()
+        with self._cond:
+            self._last_send = now
+            self._stats["bytes"] += size
+            if self._stats["first_send_at"] is None:
+                self._stats["first_send_at"] = now
+            self._stats["last_send_at"] = now
+        return True
