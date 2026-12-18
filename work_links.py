@@ -272,10 +272,8 @@ class WorkLinks:
             if why:
                 stale = True
                 again = _undelivered(self, item["link"], item["kind"], item["body"], why)
-                if item["kind"] == ANSWER and self._rewritten(item):
-                    # A retried work_reply's fresh answer goes instead: the close queued to say the old one was
-                    # lost is taken back, or it could go first and fail the ask the fresh answer is for.
-                    self.unqueue(close_id("asked", str(item["body"].get("ask_id") or "")))
+                with self.store.update() as state:
+                    _take_back_stale_close(state, item)
                 if again is None:  # its sender wasn't told: kept, and told on a later pass
                     self._later(item, now)
                     continue
@@ -286,15 +284,12 @@ class WorkLinks:
             # to go as it now is (notifier issue 1713).
             with self.store.update() as state:
                 state["outbox"] = [other for other in state["outbox"] if not _same_item(other, item)]
-
-    def _rewritten(self, item: dict) -> bool:
-        """Whether ``item`` is still to go with another body or hold: rewritten since it was read."""
-        return any(other["id"] == item["id"] and not _same_item(other, item)
-                   for other in self.store.read()["outbox"])
+                _take_back_stale_close(state, item)
 
     def _later(self, item: dict, now: int) -> None:
         """Backs ``item`` off, unless it was rewritten meanwhile: a fresh body goes on its own early try."""
         with self.store.update() as state:
+            _take_back_stale_close(state, item)
             for other in state["outbox"]:
                 if _same_item(other, item):
                     tries = int(other.get("tries", 0))
@@ -326,6 +321,17 @@ class WorkLinks:
 def close_id(by: str, ask_id: str) -> str:
     """The message id of the work.close ``by`` one side for ``ask_id``: one per ask and side."""
     return f"close.{by}.{ask_id}"
+
+
+def _take_back_stale_close(state: dict, item: dict) -> None:
+    """In the same locked update as ``item``'s removal or backoff: an answer a retried work_reply rewrote
+    meanwhile goes instead of the one read, so the close queued to say that one was lost is taken back, or it
+    could go first and fail the ask the fresh answer is for."""
+    if item["kind"] != ANSWER:
+        return
+    if any(other["id"] == item["id"] and not _same_item(other, item) for other in state["outbox"]):
+        stale = close_id("asked", str(item["body"].get("ask_id") or ""))
+        state["outbox"] = [other for other in state["outbox"] if other["id"] != stale]
 
 
 def _same_item(other: dict, item: dict) -> bool:
