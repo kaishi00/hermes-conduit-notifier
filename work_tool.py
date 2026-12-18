@@ -265,11 +265,11 @@ NOT_BOT_CHAT_STEER = (" To pass the user's words to one of this bot's workstream
 ELSEWHERE_NOT_USERS = ("From a chat that isn't the Bot Chat, work_send and work_stop pass on only what the user asks "
                        "in it, and the user didn't start this turn, so nothing was sent or stopped.")
 ELSEWHERE_SHARED = ("This chat is on {platform}, where people other than the user may write, so work_send and work_stop "
-                    "don't act from it and nothing was sent or stopped. Tell the user to say it in the Bot Chat, in "
-                    "Conduit or on a call.")
+                    "don't act from it and nothing was sent or stopped. Tell the user to say it in the Bot Chat or "
+                    "on a call.")
 ELSEWHERE_SHARED_ANSWER = ("This chat is on {platform}, where people other than the user may write, so an answer to "
                            "{id}, which another chat asked, isn't taken from it. Tell the user to answer it in the Bot "
-                           "Chat, in Conduit or on a call.")
+                           "Chat or on a call.")
 ELSEWHERE_NOT_HERS = ("{ref} isn't one of the Bot Chat's workstreams (an ask, a call's job, or work a group room "
                       "sent, which reports there), so this chat can't change it. Name one from work_list, or tell "
                       "the user where to say it.")
@@ -1248,12 +1248,33 @@ def _shared_platform(home: Path, chat: str) -> str:
     if inside is not None and _from_call(inside):
         return ""
     try:
-        from . import clarify_loop, reply_sources
+        from . import reply_sources
 
-        source = clarify_loop._session_source(chat)
+        source = _session_source(home, chat)
         return source if source and reply_sources.is_messaging(source) else ""
     except Exception:  # noqa: BLE001
         return ""
+
+
+def _session_source(home: Path, chat: str) -> str:
+    """The chat's ``source`` in this bot's own state.db (``home``'s, never
+    the launch profile's on a host serving several), or ''."""
+    import sqlite3
+
+    path = Path(home) / "state.db"
+    if not chat or not path.exists():
+        return ""
+    try:
+        db = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=1.0)
+    except sqlite3.Error:
+        return ""
+    try:
+        row = db.execute("SELECT source FROM sessions WHERE id = ?", (chat,)).fetchone()
+    except sqlite3.Error:
+        return ""
+    finally:
+        db.close()
+    return str(row[0] or "").strip().lower() if row else ""
 
 
 def _stop(store: work_store.Store, broker: work_broker.Broker, work: work_store.Work) -> dict:
@@ -2123,7 +2144,9 @@ def _users_words(home: Path, coordinator: str) -> str:
     if row[1] == "steer":
         # A follow-up steered into a busy chat (the Watch, CarPlay, a call):
         # the user's, whatever it starts with, inside Hermes' wrapper.
-        return work_coord.unwrap_steer(row[0])
+        from . import studio_plan_note
+
+        return studio_plan_note.steered_words(row[0])  # never a Studio note steered with them
     if row[0].startswith("Work update from ") or work_coord.hermes_own(row[0]):
         return ""  # a work update stored without its hidden mark, or a row Hermes wrote
     return row[0].strip()

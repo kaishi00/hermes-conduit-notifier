@@ -154,6 +154,18 @@ _QUOTING_NOTE = re.compile(
 )
 
 
+def steered_words(text: str) -> str:
+    """The user's own words in a steered row: Hermes' out-of-band wrapper
+    and any Studio note steered with them taken out, or '' when the row
+    holds only Studio's note (work_tool quotes them, notifier #1727's
+    review)."""
+    said = work_coord.unwrap_steer(text)
+    # Studio quotes the person in its note ("…"), line breaks and all: those lines are its note's
+    said = _QUOTING_NOTE.sub(STUDIO_SAYS[1], said)
+    lines = [line.strip() for line in said.splitlines() if line.strip()]
+    return "\n".join(line for line in lines if not line.startswith(STUDIO_SAYS))
+
+
 def _not_theirs(message: dict[str, Any]) -> bool:
     """A row the user didn't write: a hidden turn (Studio's handoff, a poke),
     Studio's note steered into a running turn (Hermes wraps a steer in its
@@ -163,12 +175,8 @@ def _not_theirs(message: dict[str, Any]) -> bool:
     count, also when Hermes saved them in one row with Studio's note."""
     shown, text = message.get("display_kind"), _text(message.get("content"))
     if shown == "steer":
-        said = work_coord._STEER_OPEN.sub("", text).replace(work_coord._STEER_CLOSE, "")
-        # Studio quotes the person in its note ("…"), line breaks and all: those lines are its note's
-        said = _QUOTING_NOTE.sub(STUDIO_SAYS[1], said)
-        lines = [line.strip() for line in said.splitlines() if line.strip()]
         # an empty steer holds nothing the user said either
-        return all(line.startswith(STUDIO_SAYS) for line in lines)
+        return not steered_words(text)
     # as work_coord reads the user's words: only rows with no kind, and not Hermes' own
     return shown is not None or work_coord.hermes_own(text)
 

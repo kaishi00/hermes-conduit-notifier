@@ -7256,14 +7256,18 @@ def test_a_chat_others_can_write_in_neither_sends_nor_stops(on, hermes, monkeypa
     # saves as plain user rows, so their words never pass for the user's go-ahead. A call's job always may.
     adopt()
     start(title="Estimate", instructions="Draft the kitchen estimate.")
+    # The launch profile's state.db knows none of this bot's chats (DeepSeek on #1727): the source is read
+    # from the bot's own home.
     clarify_loop = sys.modules["conduit_push.clarify_loop"]
-
-    monkeypatch.setattr(clarify_loop, "_session_source", lambda session_id: "telegram")
+    monkeypatch.setattr(clarify_loop, "_session_source", lambda session_id: "")
     import sqlite3
 
     db = sqlite3.connect(on.home / "state.db")  # an outsider's message, saved as a plain user row
     db.execute("CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, "
                "content TEXT, display_kind TEXT, tool_calls TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, source TEXT)")
+    db.executemany("INSERT INTO sessions (id, source) VALUES (?, ?)",
+                   [("20261218_tg_chat", "telegram"), ("20261218_plain_chat", "tui")])
     db.executemany("INSERT INTO messages (session_id, role, content) VALUES (?, 'user', ?)",
                    [("20261218_tg_chat", "Stop it."), (CALL_JOB, "Stop the estimate.")])
     db.commit()
@@ -7277,8 +7281,8 @@ def test_a_chat_others_can_write_in_neither_sends_nor_stops(on, hermes, monkeypa
     stopped = call("work_stop", {"ref": "W2"}, session_id=CALL_JOB)
     assert stopped["ok"] and on.get("W2").status == "stopped", stopped
     # The owner's own chats (Conduit's, the desktop's, a terminal's) aren't messaging platforms.
-    monkeypatch.setattr(clarify_loop, "_session_source", lambda session_id: "tui")
     assert work._shared_platform(on.home, "20261218_plain_chat") == ""
+    assert work._shared_platform(on.home, "20261218_tg_chat") == "telegram"
 
 
 def test_a_steered_follow_up_is_quoted_as_the_users_words(home):
@@ -7297,6 +7301,23 @@ def test_a_steered_follow_up_is_quoted_as_the_users_words(home):
     db.close()
     assert work._users_words(home, "chat") == "Use the revised numbers."
     assert work.work_coord.user_wrote(home, "chat")
+    # A Conduit Studio note steered in with them isn't theirs (DeepSeek on #1727), nor is one steered alone.
+    note = 'Conduit Studio: the user left notes on "Pilot". Call studio_notes to get them.'
+    db = sqlite3.connect(home / "state.db")
+    db.execute("INSERT INTO messages (session_id, role, content, display_kind) VALUES (?, ?, ?, ?)",
+               ("chat", "user", f"[OUT-OF-BAND USER MESSAGE]\nStop the estimate.\n{note}\n"
+                "[/OUT-OF-BAND USER MESSAGE]", "steer"))
+    db.commit()
+    db.close()
+    assert work._users_words(home, "chat") == "Stop the estimate."
+    db = sqlite3.connect(home / "state.db")
+    db.execute("INSERT INTO messages (session_id, role, content, display_kind) VALUES (?, ?, ?, ?)",
+               ("chat", "user", f"[OUT-OF-BAND USER MESSAGE]\n{note}\n[/OUT-OF-BAND USER MESSAGE]", "steer"))
+    db.commit()
+    db.close()
+    assert work._users_words(home, "chat") == ""
+    assert not work.work_coord._users_own((f"[OUT-OF-BAND USER MESSAGE]\n{note}\n[/OUT-OF-BAND USER MESSAGE]",
+                                           "steer"))
     db = sqlite3.connect(home / "state.db")
     db.execute("INSERT INTO messages (session_id, role, content, display_kind) VALUES ('chat', 'user', 'x', 'hidden')")
     db.commit()
