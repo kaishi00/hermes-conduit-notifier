@@ -136,6 +136,13 @@ class LinkError(Exception):
         self.status = status
 
 
+class HandlerWaits(Exception):
+    """Raised by a handler that can't take its envelope yet (a file it needs
+    can't be read just now): the envelope stays in the mailbox for the next
+    pass, and the wait isn't one of its ``HANDLER_TRIES``, so a short outage
+    never drops it (notifier issue 1713)."""
+
+
 class AcceptKept(LinkError):
     """An accept the mailbox didn't take yet: its Link waits, and the loop
     tries it again while the invite lasts."""
@@ -1153,6 +1160,9 @@ class LinkLoop:
         try:
             handler(Received(link_id=link_id, kind=kind, message_id=header.id, at=header.at, body=opened.body,
                              age=delivered.age, root=self.root))
+        except HandlerWaits:
+            logger.info("Linked Rooms' handler for %s can't take it yet; it's tried again on the next pass", kind)
+            return False
         except Exception:  # noqa: BLE001 - one handler's failure doesn't stop the inbox
             tries = self._failures.get(key, 0) + 1
             if tries < HANDLER_TRIES:

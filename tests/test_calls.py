@@ -3164,6 +3164,48 @@ def test_a_hung_lookup_ends_the_proxied_prewarm(monkeypatch, caplog):
     assert "took too long" in caplog.text
 
 
+def test_a_hung_direct_dial_ends_the_prewarm(monkeypatch, caplog):
+    release = threading.Event()
+    _fake_websockets(monkeypatch, lambda url, **kwargs: pytest.fail("dialed past a hung connection"))
+    monkeypatch.setattr(calls, "_speech_server_prewarm_proxy", lambda url, connect: False)
+    monkeypatch.setattr(calls, "_speech_server_prewarm_socket", lambda url: release.wait(5))
+    monkeypatch.setattr(calls, "SPEECH_PREWARM_OPEN_TIMEOUT_S", 0.05)
+    started = time.monotonic()
+    try:
+        with caplog.at_level("INFO"):
+            assert calls._prewarm_speech_server(("wss://speech.example/v1/realtime", {})) == "not_ready"
+    finally:
+        release.set()
+    assert time.monotonic() - started < 2
+    # The dial used the time, not a lookup.
+    assert "didn't answer in time" in caplog.text
+    assert "looking the speech server up" not in caplog.text
+
+
+def test_a_socket_that_lands_after_the_timeout_is_closed(monkeypatch):
+    release = threading.Event()
+    closed = threading.Event()
+
+    class LateSocket:
+        def close(self):
+            closed.set()
+
+    def dial(url):
+        release.wait(5)
+        return LateSocket()
+
+    async def run():
+        result = await calls._speech_server_prewarm_off_loop(dial, "wss://speech.example/v1/realtime")
+        release.set()
+        # The thread hands its socket back while the loop still runs.
+        await asyncio.get_running_loop().run_in_executor(None, closed.wait, 2)
+        return result
+
+    monkeypatch.setattr(calls, "SPEECH_PREWARM_OPEN_TIMEOUT_S", 0.05)
+    assert asyncio.run(run()) is None
+    assert closed.is_set()
+
+
 def test_a_hung_lookup_leaves_no_thread_the_exit_waits_for(monkeypatch):
     release = threading.Event()
     _fake_websockets(monkeypatch, lambda url, **kwargs: pytest.fail("dialed past a hung lookup"))

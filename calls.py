@@ -1407,16 +1407,20 @@ def _speech_server_prewarm_proxy(url: str, connect: Any) -> dict[str, Any] | boo
         return False
 
 
-async def _speech_server_prewarm_off_loop(work: Any, url: str) -> Any:
+async def _speech_server_prewarm_off_loop(work: Any, url: str, slow: str = "looking the speech server up took too long") -> Any:
     """``work(url)`` (a name lookup, a TCP dial) on a daemon thread of its
     own, or None when it takes longer than the open timeout. Nothing waits for
     the thread, the process's exit included, so a resolver that hangs ends the
-    prewarm instead of holding it or a shutdown."""
+    prewarm instead of holding it or a shutdown. ``slow`` says what took too
+    long, in the log. A socket that lands after the timeout is closed."""
     loop = asyncio.get_running_loop()
     future = loop.create_future()
 
     def settle(outcome: Any, error: BaseException | None) -> None:
         if future.done():
+            # Too late: nobody takes it, so a socket closes here.
+            if hasattr(outcome, "close"):
+                outcome.close()
             return
         if error is not None:
             future.set_exception(error)
@@ -1438,7 +1442,7 @@ async def _speech_server_prewarm_off_loop(work: Any, url: str) -> Any:
     try:
         return await asyncio.wait_for(future, timeout=SPEECH_PREWARM_OPEN_TIMEOUT_S)
     except asyncio.TimeoutError:
-        logger.info("Conduit call prewarm skipped: looking the speech server up took too long")
+        logger.info("Conduit call prewarm skipped: %s", slow)
         return None
 
 
@@ -1470,7 +1474,9 @@ def _prewarm_speech_server(target: tuple[str, dict[str, str]]) -> str:
             return "not_ready"
         sock = None
         if proxied is False:
-            sock = await _speech_server_prewarm_off_loop(_speech_server_prewarm_socket, url)
+            sock = await _speech_server_prewarm_off_loop(
+                _speech_server_prewarm_socket, url, slow="the speech server didn't answer in time"
+            )
             if sock is None:
                 return "not_ready"
             sock.settimeout(None)

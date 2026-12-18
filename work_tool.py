@@ -2481,7 +2481,7 @@ def _far_receipt(links: work_links.WorkLinks, link_id: str, of: str, item_id: st
 def _far_close(links: work_links.WorkLinks, link_id: str, ask_id: str, to: str, by: str, why: str = "") -> None:
     links.queue(link_id, work_links.CLOSE,
                 {"v": work_links.VERSION, "ask_id": ask_id, "to": to, "by": by,
-                 "why": _cut(why, work_links.MAX_WHY_CHARS)}, message_id=f"close.{by}.{ask_id}")
+                 "why": _cut(why, work_links.MAX_WHY_CHARS)}, message_id=work_links.close_id(by, ask_id))
 
 
 def _far_home(links: work_links.WorkLinks, link_id: str, profile: str) -> tuple[Optional[Path], str]:

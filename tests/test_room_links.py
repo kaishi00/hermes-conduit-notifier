@@ -650,6 +650,26 @@ def test_a_handler_that_keeps_failing_gives_the_envelope_up(home, monkeypatch):
     assert mona.mailbox().info()["pending"] == 0
 
 
+@needs_node
+def test_a_handler_that_waits_keeps_the_envelope_without_spending_tries(home, monkeypatch):
+    """Notifier issue 1713: a handler that can't take it yet (links.json unreadable) waits for as many
+    passes as it takes, then gets it."""
+    eric, mona, link_id = _linked(home)
+    calls = []
+
+    def waiting(item):
+        calls.append(item.message_id)
+        if len(calls) <= links_module.HANDLER_TRIES + 1:
+            raise links_module.HandlerWaits("links.json can't be read just now")
+
+    monkeypatch.setitem(links_module.HANDLERS, "test.echo", waiting)
+    eric.send(link_id, "test.echo", {"text": "hello"}, message_id="m1")
+    _one_loop(mona, passes=links_module.HANDLER_TRIES + 3)
+
+    assert calls == ["m1"] * (links_module.HANDLER_TRIES + 2)
+    assert mona.mailbox().info()["pending"] == 0
+
+
 def _forged_accept(eric_url, acceptor, *, invite_token=None, link_id="forged1", mailbox=None):
     """A link.accept as the acceptor's Hermes would seal it, with its fields as given."""
     invite = links_module.parse_invite(eric_url)

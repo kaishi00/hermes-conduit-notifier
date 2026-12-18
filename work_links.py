@@ -241,11 +241,14 @@ class WorkLinks:
         except Exception:  # noqa: BLE001 — tried again next pass
             logger.debug("conduit_push: couldn't read the own Links", exc_info=True)
             return
-        for listed in self.store.read()["outbox"]:
-            # Read again just before it goes: one taken back (a withdrawn ask, a declined ask's answer) or
-            # rewritten while an earlier item was sending is skipped, or goes as it now is.
-            item = next((now_item for now_item in self.store.read()["outbox"] if now_item["id"] == listed["id"]),
-                        None)
+        outbox = self.store.read()["outbox"]
+        stale = False
+        for listed in list(outbox):
+            # Read again just before it goes, once a send or a tell took time: one taken back (a withdrawn ask, a
+            # declined ask's answer) or rewritten meanwhile is skipped, or goes as it now is.
+            if stale:
+                outbox, stale = self.store.read()["outbox"], False
+            item = next((now_item for now_item in outbox if now_item["id"] == listed["id"]), None)
             if item is None:
                 continue
             why = (RAN_OUT if item["until"] <= now else
@@ -253,6 +256,7 @@ class WorkLinks:
             if item.get("next_at", 0) > now:  # tried again later, less and less often, whatever it's waiting on
                 continue
             if not why:
+                stale = True
                 try:
                     self.send(item["link"], item["kind"], item["body"], message_id=item["id"])
                 except room_links.LinkError as exc:
@@ -266,20 +270,33 @@ class WorkLinks:
             # losing what it queued in its place (the close for a lost answer). One that has to go again (a close
             # that is all the other side will hear) stays, with a fresh hold.
             if why:
+                stale = True
                 again = _undelivered(self, item["link"], item["kind"], item["body"], why)
+                if item["kind"] == ANSWER and self._rewritten(item):
+                    # A retried work_reply's fresh answer goes instead: the close queued to say the old one was
+                    # lost is taken back, or it could go first and fail the ask the fresh answer is for.
+                    self.unqueue(close_id("asked", str(item["body"].get("ask_id") or "")))
                 if again is None:  # its sender wasn't told: kept, and told on a later pass
                     self._later(item, now)
                     continue
                 if again:
                     self.rewrite(item["id"], item["body"])
                     continue
+            # Only as it was sent or told: one rewritten meanwhile (a retried work_reply's fresh answer) stays
+            # to go as it now is (notifier issue 1713).
             with self.store.update() as state:
-                state["outbox"] = [other for other in state["outbox"] if other["id"] != item["id"]]
+                state["outbox"] = [other for other in state["outbox"] if not _same_item(other, item)]
+
+    def _rewritten(self, item: dict) -> bool:
+        """Whether ``item`` is still to go with another body or hold: rewritten since it was read."""
+        return any(other["id"] == item["id"] and not _same_item(other, item)
+                   for other in self.store.read()["outbox"])
 
     def _later(self, item: dict, now: int) -> None:
+        """Backs ``item`` off, unless it was rewritten meanwhile: a fresh body goes on its own early try."""
         with self.store.update() as state:
             for other in state["outbox"]:
-                if other["id"] == item["id"]:
+                if _same_item(other, item):
                     tries = int(other.get("tries", 0))
                     other.update(tries=tries + 1, next_at=now + min(MAX_BACKOFF_S, IDLE_S * 2 ** tries))
 
@@ -287,7 +304,11 @@ class WorkLinks:
 
     def handle(self, received: room_links.Received) -> None:
         """An envelope from a Link: only an own Link's is taken, as room.bots is."""
-        if received.link_id not in self.own():
+        try:
+            own = self.own()
+        except Exception as exc:  # noqa: BLE001 — links.json unreadable just now: an answer or close isn't lost
+            raise room_links.HandlerWaits(str(exc)) from exc
+        if received.link_id not in own:
             logger.info("conduit_push: dropped a %s from Link %s, which isn't your own Hermes", received.kind,
                         received.link_id)
             return
@@ -300,6 +321,17 @@ class WorkLinks:
         handler = {ASK: work_tool.far_ask_in, RECEIPT: work_tool.far_receipt, ANSWER: work_tool.far_answer,
                    CLOSE: work_tool.far_close, TELL: work_tool.far_tell}[received.kind]
         handler(self, received.link_id, body)
+
+
+def close_id(by: str, ask_id: str) -> str:
+    """The message id of the work.close ``by`` one side for ``ask_id``: one per ask and side."""
+    return f"close.{by}.{ask_id}"
+
+
+def _same_item(other: dict, item: dict) -> bool:
+    """``other`` is ``item`` as it was read: the same id, hold and body."""
+    return (other["id"] == item["id"] and other.get("until") == item.get("until")
+            and other.get("body") == item.get("body"))
 
 
 def _undelivered(links: WorkLinks, link_id: str, kind: str, body: dict, why: str) -> Optional[bool]:
