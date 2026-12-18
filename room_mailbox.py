@@ -25,6 +25,7 @@ import http.client
 import ipaddress
 import json
 import logging
+import math
 import re
 import secrets
 import socket
@@ -81,12 +82,15 @@ _RETRYABLE_STATUSES = frozenset({429, 502, 503, 504, 507})
 
 
 class MailboxError(Exception):
-    def __init__(self, code: str, message: str, status: int = 0, server_time: Optional[float] = None) -> None:
+    def __init__(self, code: str, message: str, status: int = 0, server_time: Optional[float] = None,
+                 retry_after: Optional[float] = None) -> None:
         super().__init__(message)
         self.code = code
         self.status = status
         # The answer's Date, for telling a skewed clock from a refusal.
         self.server_time = server_time
+        # Seconds the answer asked to wait before trying again (Retry-After), capped; None without one.
+        self.retry_after = retry_after
 
     @property
     def retryable(self) -> bool:
@@ -425,7 +429,28 @@ def _refusal(error: urllib.error.HTTPError, host: str) -> MailboxError:
     if not isinstance(code, str) or not _CODE.match(code):
         code = {401: "unauthorized", 404: "not_found", 429: "rate_limited"}.get(error.code, "bad_answer")
     message = _MESSAGES.get(code) or f"The mailbox at {host} refused the request ({error.code} {code})"
-    return MailboxError(code, message, error.code, _date_of(error.headers))
+    return MailboxError(code, message, error.code, _date_of(error.headers), _retry_after_of(error.headers))
+
+
+# A Retry-After past this is a refusal to plan around, not a wait.
+MAX_RETRY_AFTER_S = 30.0
+
+
+def _retry_after_of(headers: Any) -> Optional[float]:
+    """An answer's Retry-After in seconds (a number or an HTTP date), at most
+    MAX_RETRY_AFTER_S, or None."""
+    value = headers.get("Retry-After") if headers is not None else None
+    if not value:
+        return None
+    value = str(value).strip()
+    try:
+        seconds = float(value) if value.isdigit() else \
+            email.utils.parsedate_to_datetime(value).timestamp() - time.time()
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    if not math.isfinite(seconds):
+        return None
+    return min(max(seconds, 0.0), MAX_RETRY_AFTER_S)
 
 
 def _clock_off(skew: float) -> str:

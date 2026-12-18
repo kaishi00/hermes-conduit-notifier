@@ -45,6 +45,8 @@ READ_TIMEOUT_S = 60.0
 # 500 pending a sender.
 ACK_EVERY = 100
 # After the pump gave up, how long the guest may take to see what it did send: no close is coming.
+SEND_RETRIES = 4
+SEND_BACKOFF_S = (0.25, 0.5, 1.0, 2.0)
 FAILED_GRACE_S = 5.0
 # The sender the lane leaves envelopes in the guest's inbox as.
 LANE_SENDER = "lane"
@@ -85,6 +87,7 @@ def probe(root: Any, *, profile: str, message: str, interval_s: float = 0.25, tu
     home = root if profile == DEFAULT_PROFILE else root / "profiles" / profile
     if not home.is_dir():
         report["failed"] = "no_profile"
+        report["median"] = _medians([])
         _print_summary(report, out)
         return report
     sends: dict[str, list[float]] = {"guest": [], "lane": []}
@@ -176,9 +179,7 @@ class _Run:
                                   kind=guest_protocol.SEND,
                                   body=guest_protocol.send_body(turn_id, self.session, message))
         sent_at = self.clock()
-        self.sends["guest"].append(sent_at)
-        room_mailbox.send(self.lane.mailbox().url, lane_identity.inbox, self.token, data, idempotency_key=send_id,
-                          own=self.guest_box.url if self.guest_box else None)
+        self._send_to_lane(lane_identity.inbox, data, send_id)
 
         found = self._lane_read(turn_id)
         if found is None:
@@ -223,6 +224,11 @@ class _Run:
             arrivals = self.reader.wait_for(turn_id, set(sent_by_n), FAILED_GRACE_S)
         else:
             arrivals = self.reader.wait_for_close(turn_id, READ_TIMEOUT_S)
+        if row["failed"] == "pump_timeout" and pump.join(0):
+            # It finished while the guest read (long Retry-After waits): its counters are final now.
+            row["failed"] = None
+            stats = pump.stats()
+            row["batches"], row["bytes"], row["retries"] = stats["batches"], stats["bytes"], stats["retries"]
         row["multi_envelope_fetches"] = self.reader.multi_envelope_fetches(turn_id)
         streams = [at for at, kind, _ in arrivals if kind == guest_protocol.STREAM]
         with_delta = [at for at, kind, body in arrivals if kind == guest_protocol.STREAM and _has_delta(body)]
@@ -258,9 +264,16 @@ class _Run:
     def _lane_read(self, turn_id: str) -> Optional[tuple[guest_lane.GuestPeer, guest_protocol.GuestSend]]:
         deadline = self.clock() + READ_TIMEOUT_S
         while self.clock() < deadline:
-            # The last wait ends at the deadline, not a whole long poll past it.
+            # The last wait ends within a second of the deadline, not a whole long poll past it.
             wait = min(WAIT_S, max(1, math.ceil(deadline - self.clock())))
-            for peer, opened in self.lane.read_once(wait=wait):
+            try:
+                read = self.lane.read_once(wait=wait)
+            except room_mailbox.MailboxError as exc:
+                if not exc.retryable:
+                    raise
+                time.sleep(min(max(exc.retry_after or 0.5, 0.5), max(0.0, deadline - self.clock())))
+                continue
+            for peer, opened in read:
                 if peer.id != self.guest_id or opened.header.kind != guest_protocol.SEND:
                     continue
                 try:
@@ -270,6 +283,22 @@ class _Run:
                 if asked.turn_id == turn_id:
                     return peer, asked
         return None
+
+    def _send_to_lane(self, inbox: str, data: bytes, send_id: str) -> None:
+        """The guest's message, sent again with the same id while the refusal may pass,
+        so the lane never sees it twice (the mailbox keeps one copy per id)."""
+        assert self.guest_box is not None
+        for attempt in range(SEND_RETRIES + 1):
+            # Every attempt counts toward the mailbox's rate, a duplicate one included.
+            self.sends["guest"].append(self.clock())
+            try:
+                room_mailbox.send(self.lane.mailbox().url, inbox, self.token, data, idempotency_key=send_id,
+                                  own=self.guest_box.url)
+                return
+            except room_mailbox.MailboxError as exc:
+                if not exc.retryable or attempt >= SEND_RETRIES:
+                    raise
+                time.sleep(max(SEND_BACKOFF_S[min(attempt, len(SEND_BACKOFF_S) - 1)], exc.retry_after or 0.0))
 
     def clean_up(self) -> None:
         if self.reader is not None:

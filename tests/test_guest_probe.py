@@ -241,6 +241,22 @@ def test_a_pump_still_sending_is_reported_not_counted(hermes_root, api, monkeypa
     assert report["failed"] == "pump_timeout"
 
 
+def test_a_pump_that_finishes_while_the_guest_reads_isnt_a_timeout(hermes_root, api, monkeypatch):
+    _script_turns(api, 1)
+    join = probe_module.guest_stream.StreamPump.join
+    calls = []
+
+    def late_join(self, timeout):
+        calls.append(timeout)
+        return False if len(calls) == 1 else join(self, 10)
+
+    monkeypatch.setattr(probe_module.guest_stream.StreamPump, "join", late_join)
+
+    report = probe_module.probe(hermes_root, profile="laifu", message=MESSAGE, interval_s=0.05, turns=1)
+
+    assert report["failed"] is None and report["turns"][0]["stream_matches_done"] is True
+
+
 def test_a_pump_still_sending_keeps_its_reason_when_nothing_closes(hermes_root, api, monkeypatch):
     _script_turns(api, 1)
     monkeypatch.setattr(probe_module.guest_stream.StreamPump, "join", lambda self, timeout: False)
@@ -291,6 +307,27 @@ def test_a_failed_pump_doesnt_wait_for_a_close(hermes_root, api, monkeypatch):
     # The batches it did send arrived and were timed.
     assert row["batches"] >= 1 and row["deliver_p50_s"] is not None and row["chars"] == len(REPLY)
     assert _lane_senders(hermes_root) == []
+
+
+def test_the_guests_message_is_sent_again_with_the_same_id_when_refused(hermes_root, api, monkeypatch):
+    _script_turns(api, 1)
+    send = mailbox_module.send
+    keys = []
+
+    def busy_once(*args, **kwargs):
+        keys.append(kwargs.get("idempotency_key"))
+        if len(keys) == 1:
+            raise mailbox_module.MailboxError("rate_limited", "busy", status=429, retry_after=0.1)
+        return send(*args, **kwargs)
+
+    monkeypatch.setattr(mailbox_module, "send", busy_once)
+
+    report = probe_module.probe(hermes_root, profile="laifu", message=MESSAGE, interval_s=0.1, turns=1)
+
+    assert report["failed"] is None
+    guest_keys = [key for key in keys if key and key.startswith("s.")]
+    assert len(guest_keys) == 2 and guest_keys[0] == guest_keys[1]
+    assert report["guest_sends_per_min_peak"] == 2  # both attempts count toward the mailbox's rate
 
 
 def test_a_reader_the_mailbox_refuses_says_so(hermes_root, api, monkeypatch):
@@ -351,6 +388,7 @@ def test_probe_of_a_profile_that_isnt_there(hermes_root, api):
 
     assert report["failed"] == "no_profile"
     assert report["guest_sends_per_min_peak"] == report["lane_sends_per_min_peak"] == 0
+    assert set(report["median"]) == set(probe_module.TIMINGS)
     assert api.requests == []
 
 
@@ -381,6 +419,20 @@ def test_cli_guests_probe_prints_json(hermes_root, api, monkeypatch, capsys):
     assert report["failed"] is None and len(report["turns"]) == 1
     assert api.requests[1]["body"]["message"] == probe_module.DEFAULT_MESSAGE
     assert probe_module.DEFAULT_MESSAGE == "Count from one to sixty in words, one per line."
+
+
+def test_cli_guests_probe_runs_in_the_active_profile(hermes_root, api, monkeypatch, capsys):
+    # `hermes conduit-push guests probe --profile laifu`: Hermes takes the --profile and makes laifu active.
+    cli = _load("conduit_push.cli", ROOT / "cli.py")
+    monkeypatch.setattr(sys.modules["hermes_constants"], "get_hermes_home", lambda: hermes_root / "profiles" / "laifu")
+    monkeypatch.setattr(cli, "_profile_name", lambda: "laifu")
+    _script_turns(api, 1)
+
+    code = cli.dispatch(argparse.Namespace(conduit_push_action="guests", guests_action="probe", profile=None,
+                                           message=None, interval=0.1, turns=1, json=True))
+
+    report = json.loads(capsys.readouterr().out)
+    assert code == 0 and report["profile"] == "laifu" and report["failed"] is None
 
 
 def test_cli_guests_probe_exits_1_when_it_fails(hermes_root, api, monkeypatch, capsys):

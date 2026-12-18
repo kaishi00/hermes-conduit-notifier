@@ -201,6 +201,26 @@ def test_a_refused_answer_is_closed(eric, monkeypatch):
     assert answer.closed
 
 
+@pytest.mark.parametrize("header, wait", [("2", 2.0), ("0", 0.0), ("3600", 30.0), ("soon", None), (None, None)])
+def test_a_proxys_plain_429_is_rate_limited_with_its_retry_after(eric, monkeypatch, header, wait):
+    # A proxy in front of the mailbox answers in plain text, not the mailbox's JSON.
+    headers = email.message.Message()
+    if header is not None:
+        headers["Retry-After"] = header
+
+    class Refusing:
+        def open(self, request, timeout):
+            raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", headers,
+                                         io.BytesIO(b"Too Many Requests"))
+
+    monkeypatch.setattr(mailbox_module, "_opener", Refusing())
+    with pytest.raises(mailbox_module.MailboxError) as refused:
+        mailbox_module.Mailbox("https://rooms.milim.dev", eric).info()
+
+    assert refused.value.code == "rate_limited" and refused.value.retryable
+    assert refused.value.retry_after == wait
+
+
 # --- Against the mailbox itself --------------------------------------------------
 
 

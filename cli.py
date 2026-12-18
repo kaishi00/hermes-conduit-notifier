@@ -233,7 +233,10 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
     # neither lists it nor prints ==SUPPRESS== for it, and kept out of the commands' {...} below.
     guests = commands.add_parser("guests")
     guests.add_argument("guests_action", choices=["probe"])
-    guests.add_argument("--profile", default=None, help="the bot's profile to run the turns in (default: default)")
+    # Hermes takes a --profile before the plugin sees it and makes that profile
+    # the active one, so the probe runs in the active profile unless told again.
+    guests.add_argument("--profile", default=None,
+                        help="the bot's profile to run the turns in (default: the active profile)")
     guests.add_argument("--message", default=None, help="what the guest sends each turn")
     guests.add_argument("--interval", type=_positive_seconds, default=0.25, help="seconds between stream batches")
     guests.add_argument("--turns", type=int, default=3, help="how many turns to time")
@@ -1165,7 +1168,7 @@ def _guests(args: argparse.Namespace) -> int:
         print("Usage: hermes conduit-push guests probe [--profile P] [--message M] [--interval S] [--turns N] "
               "[--json]")
         return 2
-    profile = str(getattr(args, "profile", None) or guest_probe.DEFAULT_PROFILE).strip().lower()
+    profile = str(getattr(args, "profile", None) or _profile_name() or guest_probe.DEFAULT_PROFILE).strip().lower()
     message = getattr(args, "message", None) or guest_probe.DEFAULT_MESSAGE
     as_json = bool(getattr(args, "json", False))
     try:
