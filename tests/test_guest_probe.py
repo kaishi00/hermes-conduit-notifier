@@ -365,6 +365,43 @@ def test_the_lane_read_ends_at_its_deadline(hermes_root, monkeypatch):
     assert sum(waits) == 60 and waits[-1] == 10
 
 
+def test_the_lane_read_rides_out_a_busy_mailbox_within_its_deadline(monkeypatch):
+    clock = [0.0]
+    slept = []
+    calls = []
+
+    class Lane:
+        def read_once(self, wait):
+            calls.append(wait)
+            clock[0] += 1
+            raise mailbox_module.MailboxError("rate_limited", "busy", status=429, retry_after=30.0)
+
+    def sleep(seconds):
+        slept.append(seconds)
+        clock[0] += seconds
+
+    run = probe_module._Run.__new__(probe_module._Run)
+    run.lane, run.clock, run.guest_id = Lane(), lambda: clock[0], "guest"
+    monkeypatch.setattr(probe_module, "READ_TIMEOUT_S", 60.0)
+    monkeypatch.setattr(probe_module.time, "sleep", sleep)
+
+    assert run._lane_read("turn-0001") is None
+    assert clock[0] <= 61 and all(seconds <= 59 for seconds in slept)
+
+
+def test_the_lane_read_names_a_skewed_clock(monkeypatch):
+    class Lane:
+        def read_once(self, wait):
+            raise mailbox_module.MailboxError("clock_off", "skewed", status=401)
+
+    run = probe_module._Run.__new__(probe_module._Run)
+    run.lane, run.clock, run.guest_id = Lane(), lambda: 0.0, "guest"
+
+    with pytest.raises(mailbox_module.MailboxError) as refused:
+        run._lane_read("turn-0001")
+    assert refused.value.code == "clock_off"
+
+
 @pytest.mark.parametrize("interval", [float("nan"), float("inf"), float("-inf"), 0, -0.5, True, "0.25", None])
 def test_probe_refuses_an_interval_that_isnt_a_positive_finite_number(tmp_path, interval):
     with pytest.raises(ValueError):

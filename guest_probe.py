@@ -269,7 +269,8 @@ class _Run:
             try:
                 read = self.lane.read_once(wait=wait)
             except room_mailbox.MailboxError as exc:
-                if not exc.retryable:
+                # Only a busy or unreachable mailbox passes by waiting; a skewed clock or an odd answer is named.
+                if not exc.retryable or exc.code in ("clock_off", "bad_answer"):
                     raise
                 time.sleep(min(max(exc.retry_after or 0.5, 0.5), max(0.0, deadline - self.clock())))
                 continue

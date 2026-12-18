@@ -1,6 +1,7 @@
 """The rooms mailbox's client (designs/cross-owner-agents, mailbox protocol v1)."""
 import base64
 import email.message
+import email.utils
 import http.server
 import importlib.util
 import io
@@ -199,6 +200,21 @@ def test_a_refused_answer_is_closed(eric, monkeypatch):
 
     assert refused.value.code == "unauthorized"
     assert answer.closed
+
+
+def test_a_retry_after_date_is_seconds_from_now(eric, monkeypatch):
+    headers = email.message.Message()
+    headers["Retry-After"] = email.utils.formatdate(time.time() + 5, usegmt=True)
+
+    class Refusing:
+        def open(self, request, timeout):
+            raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", headers, io.BytesIO(b""))
+
+    monkeypatch.setattr(mailbox_module, "_opener", Refusing())
+    with pytest.raises(mailbox_module.MailboxError) as refused:
+        mailbox_module.Mailbox("https://rooms.milim.dev", eric).info()
+
+    assert 3 <= refused.value.retry_after <= 5
 
 
 @pytest.mark.parametrize("header, wait", [("2", 2.0), ("0", 0.0), ("3600", 30.0), ("soon", None), (None, None)])
