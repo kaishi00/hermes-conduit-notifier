@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.297.1 (2026-12-18)
+
+### Fixes
+
+- On a GPT-Live call on a ChatGPT plan, the voice now follows the instructions
+  set in the profile's `voice.gpt_live.instructions`; before, they were dropped.
+
 ## 0.297.0 (2026-12-18)
 
 ### New and improved
