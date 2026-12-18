@@ -427,6 +427,63 @@ def test_an_unreadable_links_file_fails_no_ask(bots, far, monkeypatch):
     work.far_sweep(far.roots["near"], far.now["t"], links=near)
     mine, = store_mod.Store(bots["hermes"]).list()
     assert mine.status == "waiting"
+    # A pass that couldn't read the Links doesn't count as a sweep: the next one sweeps.
+    assert str(far.roots["near"]) not in work._far_swept
+
+    # Nothing still to go is dropped as "no longer own", and an envelope that comes in is tried again later.
+    sent = []
+    near = links_mod.WorkLinks(far.roots["near"], send=lambda *args, **kwargs: sent.append(args))
+    near.queue(LINUX, links_mod.TELL, {"v": 1})
+    near.flush()
+    assert sent == [] and len(near.store.read()["outbox"]) == 1
+    with pytest.raises(room_links.LinkError):
+        near.handle(room_links.Received(link_id=LINUX, kind=links_mod.ANSWER, message_id="m", at=0,
+                                        body={"v": 1}, root=far.roots["near"]))
+
+
+def test_a_lost_answers_sender_hears_before_it_leaves_the_outbox(bots, far, monkeypatch):
+    call("work_ask", {"bot": "Kazuha on Linux", "text": "Deploy"})
+    far.flush()
+    theirs, = store_mod.Store(far.kazuha).list()
+    far.down = True
+    as_home(monkeypatch, far.kazuha)
+    assert call("work_reply", {"ref": theirs.ref, "text": "Deployed."}, session_id=KAZUHA_CHAT)["ok"]
+    outbox = far.sides["far"].store
+    seen = []
+    told = work._answer_unsent
+    monkeypatch.setattr(work, "_answer_unsent",
+                        lambda *args: (seen.append([item["kind"] for item in outbox.read()["outbox"]]), told(*args)))
+    far.now["t"] += links_mod.LASTS_S + 1
+    far.sides["far"].flush()
+    # A stop right after it was told leaves the answer to go again, never the outbox without the close.
+    assert seen == [[links_mod.ANSWER]]
+    assert [item["kind"] for item in outbox.read()["outbox"]] == [links_mod.CLOSE]
+
+
+def test_an_envelope_whose_sender_couldnt_be_told_stays_to_tell_later(bots, far, monkeypatch):
+    call("work_ask", {"bot": "Kazuha on Linux", "text": "Deploy"})
+    far.flush()
+    theirs, = store_mod.Store(far.kazuha).list()
+    far.down = True
+    as_home(monkeypatch, far.kazuha)
+    assert call("work_reply", {"ref": theirs.ref, "text": "Deployed."}, session_id=KAZUHA_CHAT)["ok"]
+    told = work._answer_unsent
+
+    def broken(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(work, "_answer_unsent", broken)
+    far.now["t"] += links_mod.LASTS_S + 1
+    far.sides["far"].flush()
+    item, = far.sides["far"].store.read()["outbox"]
+    assert item["kind"] == links_mod.ANSWER and item["until"] < far.now["t"] and item["next_at"] > far.now["t"]
+    far.sides["far"].flush()  # not before its next try
+    monkeypatch.setattr(work, "_answer_unsent", told)
+    far.sides["far"].flush()
+    assert far.sides["far"].store.read()["outbox"][0]["kind"] == links_mod.ANSWER
+    far.now["t"] = item["next_at"] + 1
+    far.sides["far"].flush()
+    assert [item["kind"] for item in far.sides["far"].store.read()["outbox"]] == [links_mod.CLOSE]
 
 
 def test_work_list_says_when_an_ask_to_the_other_hermes_hasnt_arrived(bots, far):

@@ -250,7 +250,7 @@ class WorkLinks:
                 continue
             why = (RAN_OUT if item["until"] <= now else
                    "the Link to that Hermes is no longer marked as your own" if item["link"] not in own else "")
-            if not why and item.get("next_at", 0) > now:
+            if item.get("next_at", 0) > now:  # tried again later, less and less often, whatever it's waiting on
                 continue
             if not why:
                 try:
@@ -262,10 +262,19 @@ class WorkLinks:
                         self._later(item, now)
                         continue
                     why = "the Link to that Hermes ended"
+            # Its sender hears before it leaves the outbox, so a stop between the two tells it again rather than
+            # losing what it queued in its place (the close for a lost answer). One that has to go again (a close
+            # that is all the other side will hear) stays, with a fresh hold.
+            if why:
+                again = _undelivered(self, item["link"], item["kind"], item["body"], why)
+                if again is None:  # its sender wasn't told: kept, and told on a later pass
+                    self._later(item, now)
+                    continue
+                if again:
+                    self.rewrite(item["id"], item["body"])
+                    continue
             with self.store.update() as state:
                 state["outbox"] = [other for other in state["outbox"] if other["id"] != item["id"]]
-            if why:
-                _undelivered(self, item["link"], item["kind"], item["body"], why)
 
     def _later(self, item: dict, now: int) -> None:
         with self.store.update() as state:
@@ -293,14 +302,16 @@ class WorkLinks:
         handler(self, received.link_id, body)
 
 
-def _undelivered(links: WorkLinks, link_id: str, kind: str, body: dict, why: str) -> None:
-    """An envelope that never went: its sender here hears it, as a failed receipt would tell it."""
+def _undelivered(links: WorkLinks, link_id: str, kind: str, body: dict, why: str) -> Optional[bool]:
+    """An envelope that never went: its sender here hears it, as a failed receipt would tell it. Whether it
+    goes again instead; None when the sender couldn't be told, so it stays until it can."""
     from . import work_tool  # noqa: PLC0415
 
     try:
-        work_tool.far_unsent(links, link_id, kind, body, why)
+        return work_tool.far_unsent(links, link_id, kind, body, why)
     except Exception:  # noqa: BLE001 — the rest of the outbox still goes
-        logger.warning("conduit_push: couldn't tell a bot its %s never went", kind, exc_info=True)
+        logger.warning("conduit_push: couldn't tell a bot its %s never went; it's told later", kind, exc_info=True)
+        return None
 
 
 # --- The envelopes' bodies --------------------------------------------------------------------------------

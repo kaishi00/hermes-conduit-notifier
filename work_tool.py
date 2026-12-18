@@ -2672,10 +2672,11 @@ FAR_SWEEP_S = 600
 _far_swept: dict[str, float] = {}
 
 
-def far_unsent(links: work_links.WorkLinks, link_id: str, kind: str, body: dict, why: str) -> None:
+def far_unsent(links: work_links.WorkLinks, link_id: str, kind: str, body: dict, why: str) -> bool:
     """An envelope this side queued that never went (it ran out, or its Link ended or isn't own any more):
-    the bot that sent it hears, as a failed receipt would tell it. A close or a receipt is only logged: the
-    other Hermes hears nothing for a week either way."""
+    the bot that sent it hears, as a failed receipt would tell it. A receipt, and a close the asking side
+    doesn't wait on, are only logged: the other Hermes hears nothing for a week either way. True for a close
+    that goes again."""
     if kind == work_links.ASK:
         far_receipt(links, link_id, {"v": work_links.VERSION, "of": "ask", "id": body.get("ask_id", ""),
                                      "to": body.get("from", ""), "ok": False, "code": "unsent", "why": why,
@@ -2691,9 +2692,10 @@ def far_unsent(links: work_links.WorkLinks, link_id: str, kind: str, body: dict,
         # The asking side's ask was delivered, so this close is the only thing that can end it there: it goes
         # again, with a fresh hold, for as long as the Link is own. Once it isn't, that side's sweep fails it.
         logger.info("conduit_push: a work.close over Link %s didn't go in time (%s); it goes again", link_id, why)
-        links.queue(link_id, kind, body, message_id=f"close.asked.{body.get('ask_id', '')}")
+        return True
     else:
         logger.info("conduit_push: a %s over Link %s never went: %s", kind, link_id, why)
+    return False
 
 
 def _still_own(links: work_links.WorkLinks, link_id: str) -> bool:
@@ -2740,15 +2742,15 @@ def far_sweep(root: Path, now: Optional[float] = None, links: Optional[work_link
     key = str(root)
     if now - _far_swept.get(key, 0.0) < FAR_SWEEP_S:
         return
-    _far_swept[key] = now
     from . import location_profiles
 
     links = links if links is not None else work_links.for_root(root)
     try:
-        own: Optional[frozenset] = links.own()
-    except Exception:  # noqa: BLE001 — links.json unreadable: no ask fails for its Link this pass
+        own = links.own()
+    except Exception:  # noqa: BLE001 — links.json unreadable: nothing swept, and the next pass tries again
         logger.debug("conduit_push: couldn't read the own Links for the sweep", exc_info=True)
-        own = None
+        return
+    _far_swept[key] = now
     homes = [Path(root)] + [path for _, path in location_profiles.profile_homes(Path(root)) if path != Path(root)]
     for home in homes:
         try:
@@ -2758,7 +2760,7 @@ def far_sweep(root: Path, now: Optional[float] = None, links: Optional[work_link
                 far = work_links.parse_far(executor.get("bot"))
                 if asked.status != "waiting" or asked.closed_at or far is None:
                     continue
-                if own is not None and far[0] not in own:
+                if far[0] not in own:
                     error, said = _LINK_GONE, f"to {_ask_bot(asked)} can't be answered any more: {_LINK_GONE}"
                 elif executor.get("delivered") is False and now - asked.created_at >= work_links.UNDELIVERED_S:
                     error = "it never reached that bot: its Hermes didn't read it in a week"
