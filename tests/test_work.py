@@ -9941,6 +9941,8 @@ def test_flush_wakes_waits_for_a_batch_timer_already_sending(monkeypatch):
     took, release, sent = threading.Event(), threading.Event(), []
 
     def slow_send(home, coordinator):
+        if coordinator != BOT_CHAT:
+            return  # a batch timer an earlier test on this worker left running (another bot's Bot Chat)
         took.set()
         release.wait(5)
         sent.append(coordinator)
