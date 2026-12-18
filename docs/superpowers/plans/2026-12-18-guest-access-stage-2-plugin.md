@@ -91,14 +91,15 @@ These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-acces
     - `PROMPT = "guest.prompt"`: `{turn, n, prompt, kind: "approval"|"question", text, choices}`.
     - `REVOKED = "guest.revoked"`: `{}`.
   - A `bot` on the wire is `{id, name, avatar?}`, where `id` is the profile name.
-  - `DONE_PART_BYTES = 150_000`: the UTF-8 bytes of one part's text, leaving room for the seal and base64.
-  - `done_parts(turn_id: str, first_n: int, text: str, usage: dict) -> list[dict]`. It splits on code-point boundaries. Each part takes the next n. An empty text is one part.
+  - `DONE_PART_BYTES = 150_000`: the budget of one part's JSON-encoded body (`guest_stream._encoded_len`, which counts escapes, the same way `StreamPump` budgets a batch), leaving room for the seal and base64.
+  - `done_parts(turn_id: str, first_n: int, text: str, usage: dict) -> list[dict]`. It splits on code-point boundaries so each part's encoded body stays within `DONE_PART_BYTES`. Each part takes the next n. An empty text is one part.
   - `parse_request(kind: str, body: Any) -> dict` returns a clean copy for every guest-to-owner kind and raises `EnvelopeError("malformed")` otherwise.
   - `reply_id(req: str) -> str` returns `f"r.{req}"`. It must match `room_envelope.MESSAGE_ID`.
   - `KINDS_FROM_GUEST: frozenset[str]` is every guest-to-owner kind. `guest_lane.KINDS` becomes it, minus `JOIN`, which only the invite sender may send.
 
 - [ ] **Step 1: Write the failing tests**
   - `test_done_parts_round_trip_a_long_text`: `"é" * 200_000` splits into at least 3 parts; `"".join(p["text"] for p in parts)` equals the text; n runs first_n.. with no gaps; usage only on the last part; each part sealed stays `<= room_envelope.MAX_BYTES`.
+  - `test_escape_heavy_done_parts_fit`: `"\\" * 200_000` and `'"' * 200_000` and `"\x01" * 100_000` each split so every sealed part stays `<= room_envelope.MAX_BYTES` and the joined text is exact.
   - `test_a_short_done_is_one_part`
   - `test_every_request_kind_parses_and_refuses_junk`: parametrized over the eight guest kinds, a good body round-trips; a missing `req`, a bad `chat` or a non-dict raises.
   - `test_answer_choice_is_at_most_2000_chars`: `"x" * 2001` raises and `"once"` parses. `parse_request` doesn't know the prompt's kind, so the once/deny check is Task 8's.
@@ -171,7 +172,7 @@ These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-acces
     - `get(turn_id) -> Optional[Turn]`.
     - `active_guest_turn(session_id) -> Optional[Turn]`: the running or waiting turn in that Hermes session. Read by the hooks.
     - `add_chat(chat: Chat)`, `chat(chat_id) -> Optional[Chat]`, `chats_of(guest_id) -> list[Chat]`, `private_chat_ids() -> frozenset[str]`.
-    - `reply(req) -> Optional[dict]` and `remember_reply(req, guest_id, body)`: the request dedupe, kept 7 days.
+    - `reply(guest_id, req) -> Optional[dict]` and `remember_reply(guest_id, req, body)`: the request dedupe, keyed by both (guests choose `req`, so two guests may pick the same one), kept 7 days.
     - `usage_today(guest_id) -> dict`, `usage_month(guest_id) -> dict` (turns, input_tokens, output_tokens).
     - `orphaned(alive: set[str]) -> list[Turn]`: running or waiting turns not in `alive`.
     - `forget_guest(guest_id, *, chats: bool)`.
@@ -184,7 +185,7 @@ These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-acces
   - `test_restart_marks_orphaned_turns_lost`: begin two turns, a fresh `Ledger` on the same file, `orphaned(set())` lists both. The caller then ends them `lost` (Task 6 does).
   - `test_the_hook_read_sees_a_running_guest_turn_and_not_an_ended_one`
   - `test_the_hook_read_never_creates_the_database`: a call on an empty home leaves no file.
-  - `test_replies_are_remembered_by_request_id`
+  - `test_replies_are_remembered_per_guest`: guest A's reply for `req` "r1" is not returned for guest B's "r1".
   - `test_usage_counts_turns_and_tokens_by_day`
 - [ ] **Step 2:** Run `python -m pytest --rootdir=tests tests/test_guest_ledger.py -q`. Expected: FAIL.
 - [ ] **Step 3:** Implement. Use the existing `sqlite_journal.py` helpers if they fit the WAL setup; otherwise use plain `sqlite3` with the pragmas above.
@@ -243,8 +244,8 @@ These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-acces
     - **The lease** is `conduit-guests/loop.lock`, an `fcntl` lock taken non-blocking, the same pattern as `LinkLoop.lease`. Without it the loop doesn't read.
     - **On start** it ends every `Ledger.orphaned(alive=set())` turn as `lost`, with `tools` read from the session transcript (`read_messages`, tool names after the turn's user message).
     - **Dispatch by kind** goes to handlers in `guest_handlers.py` (Task 7 to Task 9). Unknown kinds are dropped.
-    - **Every request is dedupe-checked first.** `Ledger.reply(req)` already answered means the loop sends the same `guest.reply` again and does nothing else.
-    - **Every request is checked against the record:** a revoked or unknown guest gets `guest.revoked` and nothing else.
+    - **Every request is checked against the record first:** a revoked or unknown guest gets `guest.revoked` and nothing else, even for a request answered before.
+    - **Then it is dedupe-checked:** `Ledger.reply(guest.id, req)` already answered means the loop sends the same `guest.reply` again and does nothing else.
   - `guest_loop.start(root, home) -> GuestLoop` is a per-process singleton, like `room_links.start`.
   - The send handler (in this task, `guest_handlers.on_send`) works like this:
     - It refuses `slash_refused` (text starts with `/`), `cap_reached` (`usage_today.turns >= cap_per_day`), `not_yours`, and `busy` (a turn of this guest is already running in that chat).
@@ -259,6 +260,8 @@ These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-acces
   - `test_a_repeated_send_starts_no_second_turn`: the same `guest.send` delivered twice; the fake API server saw one `chat/stream`; the guest got one close.
   - `test_slash_text_is_refused_without_a_turn`
   - `test_the_daily_cap_refuses_the_next_send`
+  - `test_a_cached_reply_is_never_sent_to_another_guest`: guests A and B both send `guest.chats` with `req` "same1"; each gets its own list.
+  - `test_a_revoked_guests_repeat_request_gets_revoked`: a request answered, the guest revoked, the same request again → `guest.revoked`, not the cached reply.
   - `test_a_second_process_without_the_lease_reads_nothing`
   - `test_restart_ends_orphans_as_lost_with_their_tools`
   - `test_turns_past_the_limit_wait_their_turn`: 6 sends; at most 4 streams open at once.
@@ -384,8 +387,8 @@ These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-acces
 - Consumes: `GuestRecords.invite/take_invite/add_device/revoke/forget`, `GuestLane.admit/forget`, `Ledger.forget_guest`, `stop_run`.
 - Produces:
   - `invite_link(root, name, mode, bots, *, guest_id=None) -> dict` returns `{url, invite: {id, name, bots, mode, expires_at}}`.
-    - The URL is `conduit://guest#` plus base64url JSON `{v:1, owner, mailbox, inbox, sign, seal, invite, secret, exp, bots:[{id,name}]}`. `owner` is the dashboard's owner name, the same field `Links.invite` uses.
-    - It puts a one-time sender `gi.{invite_id}` with a fresh token on the lane's inbox, so the guest can leave the join envelope.
+    - The URL is `conduit://guest#` plus base64url JSON `{v:1, owner, mailbox, inbox, sign, seal, invite, token, secret, exp, bots:[{id,name}]}`. `owner` is the dashboard's owner name, the same field `Links.invite` uses.
+    - It puts a one-time sender `gi.{invite_id}` with a fresh `token` (`room_mailbox.new_token()`) on the lane's inbox, so the guest can leave the join envelope; the invite carries that token, as `Links.invite` does. `secret` is separate: it rides sealed inside the join and is checked by `take_invite`.
   - `on_join`:
     - It is accepted only from sender `gi.{invite}`.
     - It runs `take_invite`, builds the `GuestPeer` from the envelope, then `admit` and `add_device`.
@@ -403,7 +406,7 @@ These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-acces
   - `remove_device(root, guest_id, device_id)` sends that device `guest.revoked` and forgets it only.
 
 - [ ] **Step 1: Write the failing tests**
-  - `test_a_guest_joins_and_lists_their_bots`
+  - `test_a_guest_joins_and_lists_their_bots`: the guest sends the join with the invite's `token` against the mailbox's real sender check (the `mailbox/` server, as `tests/test_room_links.py`'s mailbox tests run it), not a fake handler.
   - `test_an_invite_cannot_join_twice`: the second join gets `REPLY ok:false code:"invite_used"`.
   - `test_a_join_from_another_sender_is_dropped`
   - `test_revoke_stops_a_running_turn_and_refuses_after`: a turn running; `revoke`; the fake API server saw `/stop`; a later `guest.send` from that device was refused at the mailbox (sender gone), and an envelope read before the delete gets `guest.revoked`.
