@@ -254,6 +254,29 @@ NOT_BOT_CHAT = ("Work tools only work in this bot's Bot Chat, which coordinates 
 # An ask or a note to another bot from one of the bot's other chats (a
 # call's job too): message_agent reaches it from there (notifier issue 1701).
 NOT_BOT_CHAT_ASK = (" To ask or tell another bot from here, message it with message_agent, if this chat has it.")
+# Another of the bot's chats, a call's job or a long Bot Chat's call's side
+# chat among them, passes the user's own words to the Bot Chat's workstreams
+# or stops one, as the Bot Chat would (notifier issue 1717): the user needn't
+# say it again there. Never from a turn the user didn't start, and never a
+# workstream to another: those report to their coordinator.
+ELSEWHERE_TOOLS = ("work_list", "work_read", "work_send", "work_stop")
+NOT_BOT_CHAT_STEER = (" To pass the user's words to one of this bot's workstreams, or stop one, as they ask here, "
+                      "find it with work_list and use work_send or work_stop.")
+ELSEWHERE_NOT_USERS = ("From a chat that isn't the Bot Chat, work_send and work_stop pass on only what the user asks "
+                       "in it, and the user didn't start this turn, so nothing was sent or stopped.")
+ELSEWHERE_SHARED = ("This chat is on {platform}, where people other than the user may write, so work_send and work_stop "
+                    "don't act from it and nothing was sent or stopped. Tell the user to say it in the Bot Chat, in "
+                    "Conduit or on a call.")
+ELSEWHERE_SHARED_ANSWER = ("This chat is on {platform}, where people other than the user may write, so an answer to "
+                           "{id}, which another chat asked, isn't taken from it. Tell the user to answer it in the Bot "
+                           "Chat, in Conduit or on a call.")
+ELSEWHERE_NOT_HERS = ("{ref} isn't one of the Bot Chat's workstreams (an ask, a call's job, or work a group room "
+                      "sent, which reports there), so this chat can't change it. Name one from work_list, or tell "
+                      "the user where to say it.")
+ELSEWHERE_SENT = (" It came from this chat, so tell the user in a line that it went through; {ref}'s report goes "
+                  "to the Bot Chat, as all its work's does.")
+ELSEWHERE_STOPPED = (" Tell the user in a line. The Bot Chat sees it stopped, and work_send from there or here "
+                     "continues it.")
 IN_WORKSTREAM = ("Only the Bot Chat coordinating this work can start work or ask other bots, so nothing was sent. If "
                  "you need another bot's help, say in your report which bot and what you need, and end your turn: "
                  "your coordinator asks it for you, and the answer comes back here.")
@@ -476,7 +499,8 @@ SCHEMAS: dict[str, dict] = {
         "name": "work_list",
         "description": ("List the work you coordinate as this bot, with status and latest results. "
                         "That's your workstreams (W1, W2...) and asks between bots (A1...). Use it before starting something, to find "
-                        "work that's already on it. In a workstream: this bot's other workstreams, to read only. "
+                        "work that's already on it. In a workstream: this bot's other workstreams, to read only. In another "
+                        "of this bot's chats or a call: the Bot Chat's work, to find the workstream the user means. "
                         + LINK_RULE),
         "parameters": {"type": "object", "properties": {
             "filter": {"type": "string", "enum": ["active", "recent", "all"],
@@ -529,9 +553,11 @@ SCHEMAS: dict[str, dict] = {
                         "(default: a new turn when it's idle, redirects it when it's working), add (adds to the turn "
                         "it's working on without changing direction) or after (queued until it's done). Its next report "
                         "goes where you send from: sent from a group room, it's posted in that room; from your Bot "
-                        "Chat, it comes back there. A workstream waiting on the user's answer to its question takes "
-                        "what you send, from a turn the user's own message started, as that answer: pass on what "
-                        "they said. An approval it waits on isn't answered this way."),
+                        "Chat or another of this bot's chats, it comes back to the Bot Chat. A workstream waiting on "
+                        "the user's answer to its question takes what you send, from a turn the user's own message started, as that answer: pass on what "
+                        "they said. An approval it waits on isn't answered this way. In another of this bot's chats or a "
+                        "call, send the user's own words there to the Bot Chat's workstream they mean, so they "
+                        "needn't say it again in the Bot Chat: if more than one could be it, ask them which first."),
         "parameters": {"type": "object", "properties": {
             "ref": _REF_SCHEMA,
             "text": {"type": "string", "description": "What to tell it."},
@@ -547,7 +573,9 @@ SCHEMAS: dict[str, dict] = {
     "work_stop": {
         "name": "work_stop",
         "description": ("Stop the turn a workstream is working on, and the background agents it started. It stays "
-                        "open: work_send continues it."),
+                        "open: work_send continues it. In another of this bot's chats or a call, stop the Bot "
+                        "Chat's workstream the user asks there to stop: if more than one could be it, ask them "
+                        "which first."),
         "parameters": {"type": "object", "properties": {"ref": _REF_SCHEMA}, "required": ["ref"]},
     },
     "work_read": {
@@ -1031,7 +1059,8 @@ def _handle(name: str, args: dict, session_id: Any) -> dict:
     room = None
     if not is_bot_chat(session_id, home):
         inside = _workstream(session_id, home)[1]
-        if inside is not None and name in WORKER_READS:
+        if inside is not None and name in WORKER_READS and not (_from_call(inside) and name in ELSEWHERE_TOOLS):
+            # A call's job reads the Bot Chat's work as any other chat does: it may send to it too.
             return _worker_read(home, inside, name, args)
         if inside is not None and not _from_call(inside):
             return {"ok": False, "error": "not_bot_chat", "note": IN_WORKSTREAM}
@@ -1058,9 +1087,12 @@ def _handle(name: str, args: dict, session_id: Any) -> dict:
             # (Eric, 2026-11-21): its answer comes back to that chat.
             return (_answer_for_another_chat(home, args, session_id, chat)
                     or work_coord.propose(home, work_store.Store(home), args, session_id, chat=chat))
+        if room is None and name in ELSEWHERE_TOOLS and chat and not _is_child(chat) and not _from_a_peer(chat):
+            return _elsewhere(home, name, args, chat)
         if room is None:
             return {"ok": False, "error": "not_bot_chat",
-                    "note": NOT_BOT_CHAT + (NOT_BOT_CHAT_ASK if name in ("work_ask", "work_tell") else "")}
+                    "note": NOT_BOT_CHAT + (NOT_BOT_CHAT_ASK if name in ("work_ask", "work_tell")
+                                            else NOT_BOT_CHAT_STEER if name in ("work_start", "work_close") else "")}
         if name not in room_work.TOOLS:
             return {"ok": False, "error": "bot_chat_only", "note": room_work.BOT_CHAT_ONLY}
     if name == "work_note":
@@ -1162,6 +1194,66 @@ def _handle(name: str, args: dict, session_id: Any) -> dict:
         if moved and not sent.get("ok"):
             store.update(work.ref, reply_to=before)
     return sent
+
+
+def _elsewhere(home: Path, name: str, args: dict, chat: str) -> dict:
+    """work_list, work_read, work_send and work_stop from another of the
+    bot's chats (a call's job, a long Bot Chat's call's side chat, any chat
+    the user talks to the bot in): the Bot Chat's own workstreams, read, sent
+    the user's words or stopped as the Bot Chat would, and the answer says
+    whether it went through (notifier issue 1717). Only from a turn the user
+    started: a wake there carries no ask of theirs. The send quotes the user's
+    words from this chat, so a go-ahead given here reaches the workstream as
+    one given in the Bot Chat does, and its report goes to the Bot Chat."""
+    store = work_store.Store(home)
+    if name == "work_list":
+        _sweep(home, store)
+        return _list(store, args)
+    if name in ("work_send", "work_stop"):
+        if not work_coord.user_wrote(home, chat):
+            return {"ok": False, "error": "not_users_turn", "note": ELSEWHERE_NOT_USERS}
+        platform = _shared_platform(home, chat)
+        if platform:
+            return {"ok": False, "error": "shared_chat", "note": ELSEWHERE_SHARED.format(platform=platform)}
+    broker = work_broker.Broker(home)
+    _sweep(home, store, broker)
+    work = store.get(args.get("ref"))
+    if work is None:
+        return _no_such(args.get("ref"))
+    if name == "work_read":
+        return _read(home, work, bool(args.get("transcript")))
+    if work.kind != "workstream" or _from_call(work) or _in_room(work) or work.session_id == chat:
+        # Asks are the Bot Chat's to answer, a call's job is its call's, and
+        # work a group room sent reports there, out of this chat's sight.
+        return {"ok": False, "ref": work.ref, "error": "not_bot_chats", "note": ELSEWHERE_NOT_HERS.format(ref=work.ref)}
+    if name == "work_stop":
+        stopped = _stop(store, broker, work)
+        if stopped.get("ok"):
+            stopped["note"] = stopped.get("note", "") + ELSEWHERE_STOPPED
+        return stopped
+    # The user's own words, read from this chat: never another bot's ask's.
+    sent = _send(home, store, broker, work, {key: value for key, value in args.items() if key != "ask"}, chat)
+    if sent.get("ok"):
+        sent["note"] = sent.get("note", "") + ELSEWHERE_SENT.format(ref=work.ref)
+    return sent
+
+
+def _shared_platform(home: Path, chat: str) -> str:
+    """The messaging platform this chat is on (Telegram, Slack, email…),
+    where people other than the owner may write and Hermes saves their
+    messages as plain user rows, or '' for the owner's own chats: Conduit's,
+    the desktop's, a terminal's and a call's job. Unreadable: the owner's,
+    as the rest of the plugin reads a chat it can't place."""
+    _, inside = _workstream(chat, home)
+    if inside is not None and _from_call(inside):
+        return ""
+    try:
+        from . import clarify_loop, reply_sources
+
+        source = clarify_loop._session_source(chat)
+        return source if source and reply_sources.is_messaging(source) else ""
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _stop(store: work_store.Store, broker: work_broker.Broker, work: work_store.Work) -> dict:
@@ -2026,8 +2118,12 @@ def _users_words(home: Path, coordinator: str) -> str:
         return ""
     finally:
         db.close()
-    if not row or row[1] is not None or not isinstance(row[0], str):
+    if not row or row[1] not in (None, "steer") or not isinstance(row[0], str):
         return ""  # a hidden turn, or another kind of row: not the user's words
+    if row[1] == "steer":
+        # A follow-up steered into a busy chat (the Watch, CarPlay, a call):
+        # the user's, whatever it starts with, inside Hermes' wrapper.
+        return work_coord.unwrap_steer(row[0])
     if row[0].startswith("Work update from ") or work_coord.hermes_own(row[0]):
         return ""  # a work update stored without its hidden mark, or a row Hermes wrote
     return row[0].strip()
@@ -7186,6 +7282,11 @@ def _answer_for_another_chat(home: Path, args: dict, session_id: Any, chat: str)
         return None
     if not work_coord.user_wrote(home, session_id):
         return None
+    platform = _shared_platform(home, chat)
+    if platform:
+        # Someone other than the user may have written it (#1727's review).
+        return {"ok": False, "id": wanted, "error": "shared_chat", "note": ELSEWHERE_SHARED_ANSWER.format(
+            platform=platform, id=wanted)}
     status, choice = work_coord.answer_given(asked, " ".join(str(args.get("answer") or "").split()))
     if not status:
         return None

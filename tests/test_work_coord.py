@@ -1293,6 +1293,12 @@ def test_a_chats_turns_list_its_own_questions_and_an_answer_said_elsewhere_reach
     assert heard.startswith(coord.ASKED_SPOKEN_HEAD) and coord.ASKED_SPOKEN_RULE in heard
     assert f"{item}, asked " in heard and "in the chat «Release»" in heard
     assert work.asked_note(BOT_CHAT, spoken=True) == heard
+    # Not from a Telegram or Slack chat, where someone else may have written it (#1727's review).
+    clarify_loop = sys.modules["conduit_push.clarify_loop"]
+    _chat_db(home, [("tg-chat", "user", "Use main.", None)])
+    monkeypatch.setattr(clarify_loop, "_session_source", lambda session_id: "telegram" if session_id == "tg-chat" else "")
+    shared = call("work_propose", {"id": item, "answer": "main"}, session_id="tg-chat")
+    assert shared["error"] == "shared_chat" and on.proposal(item)["status"] == "open", shared
     # Said on a call, whose turn runs in a chat of its own.
     call_chat = "voice-call-chat"
     _chat_db(home, [(call_chat, "user", "Tell the release chat to use main.", None)])

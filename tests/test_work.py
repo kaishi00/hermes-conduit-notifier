@@ -6940,7 +6940,9 @@ def test_a_workstream_sees_no_asks_between_bots(on, hermes):
     listed = call("work_list", {"filter": "all"}, session_id=WORKER_1)
     assert [row["ref"] for row in listed["work"]] == ["W1"]
     assert call("work_read", {"ref": "A1"}, session_id=WORKER_1)["error"] == "ask"
-    assert call("work_read", {"ref": "W1"}, session_id=OTHER_CHAT)["error"] == "not_bot_chat"
+    # Another of the bot's chats reads the Bot Chat's work (notifier issue 1717), but starts none.
+    assert call("work_read", {"ref": "W1"}, session_id=OTHER_CHAT)["ok"]
+    assert call("work_start", {"title": "x", "instructions": "y"}, session_id=OTHER_CHAT)["error"] == "not_bot_chat"
 
 
 class _FakeWorktrees:
@@ -7184,7 +7186,7 @@ def test_a_calls_job_with_no_coordinator_is_answered_as_any_chat(on, hermes):
     told = call("work_tell", {"bot": "Nahida", "text": "Done."}, session_id=CALL_JOB)
     assert told["note"] == work.NOT_BOT_CHAT + work.NOT_BOT_CHAT_ASK
     started = call("work_start", {"title": "x", "instructions": "y"}, session_id=CALL_JOB)
-    assert started["error"] == "not_bot_chat" and started["note"] == work.NOT_BOT_CHAT
+    assert started["error"] == "not_bot_chat" and started["note"] == work.NOT_BOT_CHAT + work.NOT_BOT_CHAT_STEER
     assert work.tool_block(CALL_JOB, "message_agent", {}) is None  # the way the note names
     # It still reads the bot's work, as before.
     assert call("work_list", session_id=CALL_JOB)["ok"]
@@ -7195,6 +7197,138 @@ def test_a_calls_job_with_no_coordinator_is_answered_as_any_chat(on, hermes):
     start()
     refused = call("work_ask", {"bot": "Nahida", "text": "x"}, session_id="20261031_work_1")
     assert refused["note"] == work.IN_WORKSTREAM
+
+
+@pytest.mark.parametrize("chat", [CALL_JOB, "20261218_plain_chat"])
+def test_another_chat_sends_the_users_words_to_a_workstream_and_stops_one(on, hermes, monkeypatch, chat):
+    # Notifier issue 1717: "Use the revised numbers for the estimate", said on a call (a long Bot Chat's
+    # side chat is a call's job) or in another of the bot's chats, reaches the Bot Chat's workstream as the
+    # Bot Chat's own send would, with the user's words quoted, and the answer says it went through.
+    if chat == CALL_JOB:
+        adopt()
+    start(title="Estimate", instructions="Draft the kitchen estimate.")
+    ref = "W2" if chat == CALL_JOB else "W1"
+    session = on.get(ref).session_id
+    monkeypatch.setattr(work, "_users_words", lambda home, coordinator: (
+        "Use the revised numbers for the estimate" if coordinator == chat else ""))
+    listed = call("work_list", session_id=chat)
+    assert listed["ok"] and any(row["ref"] == ref for row in listed["work"]), listed
+    hermes.calls.clear()
+    sent = call("work_send", {"ref": ref, "text": "Use the revised numbers."}, session_id=chat)
+    assert sent["ok"] and "went through" in sent["note"], sent
+    submitted = [entry[1] for entry in hermes.calls if entry[0] in ("prompt.submit", "session.steer",
+                                                                     "session.redirect")]
+    assert submitted and "Use the revised numbers for the estimate" in submitted[-1]["text"]
+    assert on.get(ref).session_id == session and on.get(ref).coordinator == BOT_CHAT  # it reports to the Bot Chat
+    stopped = call("work_stop", {"ref": ref}, session_id=chat)
+    assert stopped["ok"] and on.get(ref).status == "stopped", stopped
+    # A turn the user didn't start (a wake in that chat) passes on nothing.
+    monkeypatch.setattr(work.work_coord, "user_wrote", lambda home, session_id: False)
+    refused = call("work_send", {"ref": ref, "text": "Carry on."}, session_id=chat)
+    assert refused["error"] == "not_users_turn" and refused["note"] == work.ELSEWHERE_NOT_USERS
+    assert call("work_stop", {"ref": ref}, session_id=chat)["error"] == "not_users_turn"
+
+
+def test_a_turn_only_a_background_notice_began_passes_nothing_on(home):
+    # Greptile on #1727: Hermes' own notice rows are nobody's, so a turn they alone began has no ask of the user's.
+    import sqlite3
+
+    home.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(home / "state.db")
+    db.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, "
+               "display_kind TEXT, tool_calls TEXT)")
+    notice = work.work_coord.BACKGROUND_NOTICE_HEAD
+    db.executemany("INSERT INTO messages (session_id, role, content, display_kind, tool_calls) VALUES (?, ?, ?, ?, ?)",
+                   [("chat", "user", "Draft the estimate.", None, None), ("chat", "assistant", "On it.", None, None),
+                    ("chat", "user", notice + " finished.", None, None)])
+    db.commit()
+    db.close()
+    assert not work.work_coord.user_wrote(home, "chat")
+    db = sqlite3.connect(home / "state.db")
+    db.execute("INSERT INTO messages (session_id, role, content) VALUES ('chat', 'user', 'Stop the estimate.')")
+    db.commit()
+    db.close()
+    assert work.work_coord.user_wrote(home, "chat")
+
+
+def test_a_chat_others_can_write_in_neither_sends_nor_stops(on, hermes, monkeypatch):
+    # DeepSeek on #1727: a Telegram or Slack chat may hold people other than the owner, whose messages Hermes
+    # saves as plain user rows, so their words never pass for the user's go-ahead. A call's job always may.
+    adopt()
+    start(title="Estimate", instructions="Draft the kitchen estimate.")
+    clarify_loop = sys.modules["conduit_push.clarify_loop"]
+
+    monkeypatch.setattr(clarify_loop, "_session_source", lambda session_id: "telegram")
+    import sqlite3
+
+    db = sqlite3.connect(on.home / "state.db")  # an outsider's message, saved as a plain user row
+    db.execute("CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, "
+               "content TEXT, display_kind TEXT, tool_calls TEXT)")
+    db.executemany("INSERT INTO messages (session_id, role, content) VALUES (?, 'user', ?)",
+                   [("20261218_tg_chat", "Stop it."), (CALL_JOB, "Stop the estimate.")])
+    db.commit()
+    db.close()
+    assert work.work_coord.user_wrote(on.home, "20261218_tg_chat")
+    refused = call("work_send", {"ref": "W2", "text": "Use the revised numbers."}, session_id="20261218_tg_chat")
+    assert refused["error"] == "shared_chat" and "telegram" in refused["note"], refused
+    assert call("work_stop", {"ref": "W2"}, session_id="20261218_tg_chat")["error"] == "shared_chat"
+    assert call("work_list", session_id="20261218_tg_chat")["ok"]  # reading is still fine
+    assert on.get("W2").status != "stopped"
+    stopped = call("work_stop", {"ref": "W2"}, session_id=CALL_JOB)
+    assert stopped["ok"] and on.get("W2").status == "stopped", stopped
+    # The owner's own chats (Conduit's, the desktop's, a terminal's) aren't messaging platforms.
+    monkeypatch.setattr(clarify_loop, "_session_source", lambda session_id: "tui")
+    assert work._shared_platform(on.home, "20261218_plain_chat") == ""
+
+
+def test_a_steered_follow_up_is_quoted_as_the_users_words(home):
+    # DeepSeek on #1727: a follow-up steered into a busy chat (Watch, CarPlay, a call) is the user's, inside
+    # Hermes' out-of-band wrapper, so it reaches the workstream as their go-ahead.
+    import sqlite3
+
+    home.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(home / "state.db")
+    db.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, "
+               "display_kind TEXT, tool_calls TEXT)")
+    db.execute("INSERT INTO messages (session_id, role, content, display_kind) VALUES (?, ?, ?, ?)",
+               ("chat", "user", "[OUT-OF-BAND USER MESSAGE from the Watch]\nUse the revised numbers.\n"
+                "[/OUT-OF-BAND USER MESSAGE]", "steer"))
+    db.commit()
+    db.close()
+    assert work._users_words(home, "chat") == "Use the revised numbers."
+    assert work.work_coord.user_wrote(home, "chat")
+    db = sqlite3.connect(home / "state.db")
+    db.execute("INSERT INTO messages (session_id, role, content, display_kind) VALUES ('chat', 'user', 'x', 'hidden')")
+    db.commit()
+    db.close()
+    assert work._users_words(home, "chat") == ""
+
+
+def test_another_chat_changes_only_the_bot_chats_workstreams(on, hermes):
+    adopt()
+    adopt(session_id="20261102_voice_job_2")
+    # Another call's job is its call's, and the chat's own row isn't the Bot Chat's to change.
+    for ref in ("W1", "W2"):
+        refused = call("work_stop", {"ref": ref}, session_id=CALL_JOB)
+        assert refused["error"] == "not_bot_chats", refused
+    asked = on.add("ask_in", title="Research", requested_by={"bot": "raiden"}, reply_to={"bot": "raiden"},
+                   status="running")
+    assert call("work_send", {"ref": asked.ref, "text": "x"}, session_id="20261218_plain_chat")["error"] == \
+        "not_bot_chats"
+    # Work a group room sent reports in that room, so it isn't this chat's to change.
+    roomy = on.add("workstream", title="Room work", session_id="20261218_room_work", coordinator=BOT_CHAT,
+                   reply_to={"to": "room", "room": "r1", "session": "s"}, status="running")
+    assert call("work_stop", {"ref": roomy.ref}, session_id="20261218_plain_chat")["error"] == "not_bot_chats"
+    # A workstream still never changes another: it tells its coordinator.
+    start()
+    other = start(title="Other", instructions="Something else.", new=True)
+    refused = call("work_stop", {"ref": other["ref"]}, session_id=on.get("W3").session_id)
+    assert refused["note"] == work.IN_WORKSTREAM
+    # Starting and closing stay the Bot Chat's, and the refusal names the way that's open.
+    started = call("work_start", {"title": "x", "instructions": "y"}, session_id="20261218_plain_chat")
+    assert started["note"] == work.NOT_BOT_CHAT + work.NOT_BOT_CHAT_STEER
+    for name in ("work_list", "work_send", "work_stop"):
+        assert "another of this bot's chats or a call" in work.SCHEMAS[name]["description"]
 
 
 def test_the_bot_chat_hears_of_a_calls_job_but_isnt_woken(on, hermes):
@@ -9807,6 +9941,8 @@ def test_flush_wakes_waits_for_a_batch_timer_already_sending(monkeypatch):
     took, release, sent = threading.Event(), threading.Event(), []
 
     def slow_send(home, coordinator):
+        if coordinator != BOT_CHAT:
+            return  # a batch timer an earlier test on this worker left running (another bot's Bot Chat)
         took.set()
         release.wait(5)
         sent.append(coordinator)
