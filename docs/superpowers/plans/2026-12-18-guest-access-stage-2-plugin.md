@@ -388,11 +388,11 @@ These are the minors parked in stage 1's ledger (`/mnt/project-files/guest-acces
 - Produces:
   - `invite_link(root, name, mode, bots, *, guest_id=None) -> dict` returns `{url, invite: {id, name, bots, mode, expires_at}}`.
     - The URL is `conduit://guest#` plus base64url JSON `{v:1, owner, mailbox, inbox, sign, seal, invite, token, secret, exp, bots:[{id,name}]}`. `owner` is the dashboard's owner name, the same field `Links.invite` uses.
-    - It puts a one-time sender `gi.{invite_id}` with a fresh `token` (`room_mailbox.new_token()`) on the lane's inbox, so the guest can leave the join envelope; the invite carries that token, as `Links.invite` does. `secret` is separate: it rides sealed inside the join and is checked by `take_invite`.
+    - It puts a one-time sender `gi-{invite_id}` with a fresh `token` (`room_mailbox.new_token()`) on the lane's inbox, so the guest can leave the join envelope; the invite carries that token, as `Links.invite` does. The URL carries `secret` to the guest's device; the join repeats it sealed, and `take_invite` checks it against the stored hash. Ids use dashes (`room_mailbox.SENDER_ID`, `room_envelope.LINK_ID` refuse dots), and the invite id is base64url short enough for the 48-character link id.
   - `on_join`:
-    - It is accepted only from sender `gi.{invite}`.
+    - It is accepted only from sender `gi-{invite}`.
     - It runs `take_invite`, builds the `GuestPeer` from the envelope, then `admit` and `add_device`.
-    - It deletes the `gi.` sender and sends `guest.welcome`.
+    - It deletes the `gi-` sender and sends `guest.welcome`.
     - A repeat join with the same `req` answers the same welcome (ledger dedupe).
   - `on_leave`: the same cleanup as `revoke`, started by the guest.
   - `revoke(root, guest_id, *, delete_chats: bool = False) -> None`:
