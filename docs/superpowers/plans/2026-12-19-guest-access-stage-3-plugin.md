@@ -47,7 +47,7 @@ Stage 2's plugin plan is `docs/superpowers/plans/2026-12-18-guest-access-stage-2
 ## Review Focus
 
 1. **An offered file changes or vanishes before the guest fetches it** (the bot overwrote `chart.png`, or Hermes cleaned its cache). The fetch answers `gone`. It never streams a different file under an old offer's digest. Test in Task 3 (`test_a_changed_offer_answers_gone`).
-2. **A reply names a file outside what a guest should see**: `MEDIA:/home/eric/.ssh/id_ed25519`, a path into `conduit-guests/`, or another Private guest's upload. No offer is made: the page shows the file's name as text and no id. Test in Task 3 (`test_unsafe_references_get_no_offer`).
+2. **A reply names a file outside what a guest should see**: a key file in the owner's home folder, a path into `conduit-guests/`, or another Private guest's upload. No offer is made: the page shows the file's name as text and no id. Test in Task 3 (`test_unsafe_references_get_no_offer`).
 3. **An upload interrupted halfway, then sent again after the guest app relaunched.** The chunks already held count. `guest.attach` answers `missing` with the chunk numbers still owed, and a repeated chunk is a no-op. A send naming an unfinished upload is refused `upload_incomplete` and runs no turn. Test in Task 2 (`test_a_resumed_upload_completes_without_resending_held_chunks`) and Task 4 (`test_a_send_naming_an_unfinished_upload_runs_nothing`).
 4. **A guest pairing on the relay is gone** (the guest reinstalled, or the relay forgot the device): `/v1/events` answers 401. The device's `push` is forgotten and the turn's close still goes over the lane. A push failure never fails a turn. Test in Task 6 (`test_a_refused_guest_push_forgets_the_pairing`).
 5. **A Private guest's Shared-chat offer leaks to another guest**: guest B asks for guest A's offer id. Refused `not_yours`, since offers are per guest. Test in Task 3 (`test_offers_are_per_guest`).
@@ -158,7 +158,7 @@ Stage 2's plugin plan is `docs/superpowers/plans/2026-12-18-guest-access-stage-2
 - [ ] **Step 1: Write the failing tests.**
   - `test_a_safe_reply_file_gets_an_offer_and_reads_back`: a 300,000-byte png in tmp under a profile's `cache/images`. The window from 0 holds 4 chunks whose bytes join to the file and whose sha256 matches.
   - `test_a_changed_offer_answers_gone`: rewrite the file and the window raises `gone`.
-  - `test_unsafe_references_get_no_offer`: three cases, the ledger root, `/etc/passwd` (refused by a patched `validate_media_delivery_path`) and a path over 16 MB.
+  - `test_unsafe_references_get_no_offer`: three cases, the ledger root, a host file outside every allowed folder (refused by a patched `validate_media_delivery_path`) and a path over 16 MB.
   - `test_offers_are_per_guest`.
   - `test_another_private_guests_upload_gets_no_offer`.
   - `test_a_shared_chats_upload_is_offered_to_its_shared_guests`.
