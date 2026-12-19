@@ -796,7 +796,7 @@ class GuestLoop:
     # --- Turns ---------------------------------------------------------------------
 
     def start_turn(self, guest: guest_records.Guest, peer: guest_lane.GuestPeer, turn: guest_ledger.Turn,
-                   endpoint: tuple[str, str], text: str) -> None:
+                   endpoint: tuple[str, str], text: Any) -> None:
         """Queues a turn the ledger has just begun, with the message it sends
         (``guest_handlers.framed_message``). Without the lease it starts
         nothing: the turn stays running in the ledger, and the next holder's
@@ -812,7 +812,7 @@ class GuestLoop:
         self._pool.submit(turn.id, lambda: self._serve_turn(guest, peer, turn, endpoint, text, audience, stop))
 
     def _serve_turn(self, guest: guest_records.Guest, peer: guest_lane.GuestPeer, turn: guest_ledger.Turn,
-                    endpoint: tuple[str, str], message: str, audience: Optional[_Audience] = None,
+                    endpoint: tuple[str, str], message: Any, audience: Optional[_Audience] = None,
                     stop: Optional[_Stop] = None) -> None:
         audience = audience or _Audience(peer)
         stop = stop or _Stop()
@@ -826,7 +826,7 @@ class GuestLoop:
                     del self._stops[turn.id]
 
     def _serve(self, guest: guest_records.Guest, turn: guest_ledger.Turn, endpoint: tuple[str, str],
-               message: str, audience: _Audience, stop: Optional[_Stop] = None) -> None:
+               message: Any, audience: _Audience, stop: Optional[_Stop] = None) -> None:
         stop = stop or _Stop()
         api_url, api_key = endpoint
         ledger = self.ledger

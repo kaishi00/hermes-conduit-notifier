@@ -168,7 +168,9 @@ def with_media(page: dict, guest: guest_records.Guest, chat: Optional[guest_ledg
                chat_id: str, profile: Optional[str] = None) -> dict:
     """Each message as a guest reads it (``guest_files.shown_text``), with an offer
     for each file it names or picture it sent that the guest may fetch
-    (``files``, a GuestFiles; none without it) and its conduit_show cards."""
+    (``files``, a GuestFiles; none without it) and its conduit_show cards. A
+    picture it sent that can't be offered is counted in ``missing_pictures``,
+    so a picture-only message still shows."""
     from . import guest_files  # guest_files' offers check chats with this module
 
     messages = []
@@ -177,13 +179,16 @@ def with_media(page: dict, guest: guest_records.Guest, chat: Optional[guest_ledg
         out = {key: value for key, value in message.items() if key not in ("show", "pictures")}
         out["text"] = guest_files.shown_text(raw)
         offered: list[dict] = []
+        pictures = list(message.get("pictures") or ())
+        missing = len(pictures)
         if files is not None:
             paths = guest_files.references_in(raw)
             if message.get("role") == "user":
                 # A user's message offers only the uploads it sent: a path a guest typed is no file of theirs.
                 kept_root = os.path.realpath(guest_files.files_root(files.root))
                 paths = [p for p in paths if os.path.realpath(p).startswith(kept_root + os.sep)]
-            for digest in message.get("pictures") or ():
+            picture_paths = []
+            for digest in pictures:
                 upload = ledger_upload = None
                 try:
                     ledger_upload = files.ledger.upload_in_chat(chat_id, digest)
@@ -191,18 +196,26 @@ def with_media(page: dict, guest: guest_records.Guest, chat: Optional[guest_ledg
                     logger.info("A guest picture's upload unreadable (%s)", type(exc).__name__)
                 if ledger_upload is not None:
                     upload = str(guest_files.files_root(files.root) / ledger_upload["folder"] / ledger_upload["name"])
-                if upload is not None and upload not in paths:
-                    paths.append(upload)
+                if upload is not None:
+                    picture_paths.append(upload)
+                    if upload not in paths:
+                        paths.append(upload)
+            offered_paths = set()
             for path in paths:
                 entry = files.offer(guest, path, chat=chat, chat_id=chat_id, bot=profile)
-                if entry is not None and all(entry["file"] != seen["file"] for seen in offered):
-                    offered.append(entry)
+                if entry is not None:
+                    offered_paths.add(path)
+                    if all(entry["file"] != seen["file"] for seen in offered):
+                        offered.append(entry)
+            missing = len(pictures) - sum(1 for path in picture_paths if path in offered_paths)
         if offered:
             out["files"] = offered
+        if missing:
+            out["missing_pictures"] = missing  # pictures sent that can't be fetched: drawn as a placeholder
         cards = guest_files.cards_of(message.get("show"))
         if cards is not None:
             out["cards"] = cards
-        if out["text"] or offered or cards is not None or out.get("tools"):
+        if out["text"] or offered or missing or cards is not None or out.get("tools"):
             messages.append(out)
     return {**page, "messages": messages}
 

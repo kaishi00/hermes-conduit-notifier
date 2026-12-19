@@ -232,3 +232,26 @@ def test_a_close_with_many_boards_still_arrives(loop, lane, api, records):
     done = [s[3] for s in lane.to("dev-a", protocol.DONE)]
     assert done and done[-1]["text"] == "Six boards." and loop.ledger.get("turn-0001").state == "done"
     assert all(protocol.encoded_len(body) <= protocol.DONE_PART_BYTES for body in done)
+
+
+def test_a_redelivered_file_request_gets_its_chunks_again(loop, lane, api, records, root):
+    guest = add_guest(records, "dev-a")
+    chat = _guest_chat(loop, guest)
+    path = _chart(root, size=protocol.CHUNK_BYTES * 2 + 1)
+    api.messages[chat] = [{"id": 2, "role": "assistant", "content": f"MEDIA:{path}", "timestamp": 2}]
+    offer = _page(loop, lane, chat)["data"]["messages"][-1]["files"][0]["file"]
+    for _ in range(2):  # the same request twice, as a device asks again after a lost window
+        lane.deliver(peer("dev-a"), protocol.FILE, {"req": "file-0001", "file": offer, "from": 0})
+        assert loop.poll_once(wait=0) == 1
+    chunks = [s for s in lane.to("dev-a", protocol.CHUNK)]
+    assert len(chunks) == 6 and [s[3]["i"] for s in chunks] == [0, 1, 2, 0, 1, 2]
+
+
+def test_a_picture_that_cant_be_offered_keeps_its_message(loop, lane, api, records):
+    guest = add_guest(records, "dev-a")
+    chat = _guest_chat(loop, guest)
+    png = b"\x89PNG" + os.urandom(50)
+    api.messages[chat] = [{"id": 1, "role": "user", "timestamp": 1, "content": [
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png).decode()}}]}]
+    message = _page(loop, lane, chat)["data"]["messages"][0]
+    assert message["text"] == "" and "files" not in message and message["missing_pictures"] == 1
