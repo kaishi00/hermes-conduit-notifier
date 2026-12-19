@@ -276,6 +276,10 @@ class Pinboard:
         if self._git_exclude and not exclude_from_git(self.folder):
             raise PinError(500, "Couldn't keep the project's pinned folder out of git (.git/info/exclude "
                                 "can't be written); nothing was pinned")
+        # The key before the lock and before any write: a key that can't be
+        # read refuses the change with nothing written, and a key another
+        # process is still writing is waited for without holding the board.
+        _key()
         with _thread_lock, open(os.path.join(self.dir, ".lock"), "a+b") as handle, _exclusive(handle):
             state = read_index(self.index)
             if not state["board"]:
@@ -344,24 +348,25 @@ def _key() -> bytes:
         return _keys[path]
     key = _read_key(path)
     if key is None:
+        made = secrets.token_bytes(32)
         try:
             os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
             descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(descriptor, "wb") as handle:
-                handle.write(secrets.token_bytes(32))
+                handle.write(made)
+            key = made
         except FileExistsError:
-            pass  # another process is making it
+            # Another process is making it: its key reads short for a moment.
+            for _ in range(20):
+                key = _read_key(path)
+                if key is not None:
+                    break
+                time.sleep(0.05)
+            else:
+                raise PinError(500, f"The pinboard's key ({path}) can't be read. Removing it makes a new one, "
+                                    "and the boards it sealed then read as empty, to pin again")
         except OSError as exc:
-            raise PinError(500, f"Couldn't keep the pinboard's key in your home folder: {exc.strerror or exc}")
-        # A key another process is still writing reads short for a moment.
-        for _ in range(20):
-            key = _read_key(path)
-            if key is not None:
-                break
-            time.sleep(0.05)
-        else:
-            raise PinError(500, "The pinboard's key (~/.conduit/pinboard.key) can't be read. Removing it makes "
-                                "a new one, and the boards it sealed then read as empty, to pin again")
+            raise PinError(500, f"Couldn't keep the pinboard's key ({path}): {exc.strerror or exc}")
     _keys[path] = key
     return key
 
@@ -374,7 +379,7 @@ def _read_key(path: str) -> Optional[bytes]:
     except FileNotFoundError:
         return None
     except OSError as exc:
-        raise PinError(500, f"The pinboard's key (~/.conduit/pinboard.key) can't be read: {exc.strerror or exc}")
+        raise PinError(500, f"The pinboard's key ({path}) can't be read: {exc.strerror or exc}")
     return key if len(key) >= 32 else None
 
 
@@ -385,10 +390,9 @@ def _seal(board: str) -> str:
 def _sealed(board: str, seal: Any) -> bool:
     if not isinstance(seal, str) or not re.fullmatch(r"[0-9a-f]{64}", seal):
         return False
-    try:
-        return hmac.compare_digest(_seal(board), seal)
-    except PinError:
-        return False
+    # A key that can't be read raises: the board isn't empty, the key is
+    # what's wrong, and every route says so.
+    return hmac.compare_digest(_seal(board), seal)
 
 
 def _changed(state: dict[str, Any], what: str) -> None:

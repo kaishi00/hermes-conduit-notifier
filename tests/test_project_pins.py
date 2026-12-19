@@ -551,7 +551,57 @@ def test_an_unreadable_key_is_the_keys_error(tmp_path, monkeypatch):
     board, _ = _board(tmp_path)
     with pytest.raises(pins.PinError) as caught:
         board.add({"kind": "note", "text": "x"})
-    assert caught.value.status == 500 and "pinboard.key" in str(caught.value)
+    assert caught.value.status == 500 and str(key) in str(caught.value)
+
+
+def _sealed_board_then_unreadable_key(tmp_path, monkeypatch):
+    board, folder = _board(tmp_path)
+    note = board.add({"kind": "note", "text": "# Plan\nkeep it"})["item"]
+    board.add({"kind": "file", "name": "a.txt"}, b"a")
+    key = tmp_path / "keydir"
+    key.mkdir()
+    monkeypatch.setenv("CONDUIT_PINBOARD_KEY", str(key))
+    return board, folder, note
+
+
+@pytest.mark.parametrize("route", ["view", "edit", "remove", "add note", "add file"])
+def test_a_sealed_board_with_an_unreadable_key_says_its_the_key_on_every_route(tmp_path, monkeypatch, route):
+    board, folder, note = _sealed_board_then_unreadable_key(tmp_path, monkeypatch)
+    pinned = folder / ".conduit" / "pinned"
+    before = sorted(str(path.relative_to(pinned)) for path in pinned.rglob("*") if path.is_file())
+    calls = {
+        "view": lambda: board.view(),
+        "edit": lambda: board.edit({"id": note["id"], "text": "changed"}),
+        "remove": lambda: board.remove({"id": note["id"]}),
+        "add note": lambda: board.add({"kind": "note", "text": "new"}),
+        "add file": lambda: board.add({"kind": "file", "name": "a.txt"}, b"b"),
+    }
+    with pytest.raises(pins.PinError) as caught:
+        calls[route]()
+    assert caught.value.status == 500
+    assert str(tmp_path / "keydir") in str(caught.value)  # the key in use, not the default path
+    # Nothing written: a failed add leaves no file to make the next pin "a 2.txt".
+    assert sorted(str(path.relative_to(pinned)) for path in pinned.rglob("*") if path.is_file()) == before
+
+
+def test_a_failed_add_on_a_new_board_leaves_no_file(tmp_path, monkeypatch):
+    key = tmp_path / "keydir"
+    key.mkdir()
+    monkeypatch.setenv("CONDUIT_PINBOARD_KEY", str(key))
+    board, folder = _board(tmp_path)
+    with pytest.raises(pins.PinError):
+        board.add({"kind": "file", "name": "a.txt"}, b"a")
+    assert not list((folder / ".conduit" / "pinned").rglob("a*.txt"))
+
+
+def test_a_key_this_process_made_is_used_without_reading_it_back(tmp_path, monkeypatch):
+    path = tmp_path / "new" / "pinboard.key"
+    monkeypatch.setenv("CONDUIT_PINBOARD_KEY", str(path))
+    pins._keys.clear()
+    monkeypatch.setattr(pins.time, "sleep", lambda _: pytest.fail("waited for a key it made itself"))
+    monkeypatch.setattr(pins, "_read_key", lambda _: None)
+    key = pins._key()
+    assert len(key) == 32 and path.read_bytes() == key
 
 
 def test_a_key_still_being_written_is_read_again(tmp_path, monkeypatch):
