@@ -7474,7 +7474,9 @@ def _answer_for_another_chat(home: Path, args: dict, session_id: Any, chat: str)
     own = " ".join(str(args.get("words") or "").split())
     given = " ".join(str(args.get("answer") or "").split())
     if own:
-        given = ""  # their words stand, also beside an answer that names one it offered
+        # Their words stand, also beside an answer that names one it
+        # offered; words that are one of its choices are that pick.
+        given, own = (own, "") if work_coord.answer_given(asked, own)[0] else ("", own)
     status, choice = work_coord.answer_given(asked, given or own)
     words = " ".join(str(args.get("note") or "").split())
     if own and not given and not work_coord.free_answer(asked):

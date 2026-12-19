@@ -1057,6 +1057,10 @@ def test_a_question_is_answered_in_the_users_own_words_past_its_choices(on, herm
     out = call("work_propose", {"id": fifth, "answer": "Online", "words": "Whichever has no fee"},
                session_id=OTHER_CHAT)
     assert out["ok"] and "own words" in out["note"] and on.proposal(fifth)["answer"] == "Whichever has no fee"
+    # Words that are one of its choices are that pick.
+    pick = call("work_propose", {"text": "Which branch?", "choices": ["Local", "Online"]}, session_id=OTHER_CHAT)["id"]
+    out = call("work_propose", {"id": pick, "answer": "Online", "words": "local"}, session_id=OTHER_CHAT)
+    assert out["ok"] and "picked «Local»" in out["note"] and on.proposal(pick)["answer"] == "Local", out
     # The words and a note are kept whole together, so held to WORDS_CHARS together (issue 4994).
     sixth = call("work_propose", {"text": "Which payee?", "choices": ["Me", "Us"]}, session_id=OTHER_CHAT)["id"]
     refused = call("work_propose", {"id": sixth, "words": "z" * coord.WORDS_CHARS, "note": "and soon"},
@@ -1413,6 +1417,12 @@ def test_a_chats_turns_list_its_own_questions_and_an_answer_said_elsewhere_reach
     line, = batched()
     assert "picked none of your choices: «No tag until QA signs off»" in line, line
     assert line.endswith("They added: «ask them today»."), line
+    work._wakes.clear()
+    echoed = call("work_propose", {"text": "Which remote?", "choices": ["origin", "upstream"]},
+                  session_id=OTHER_CHAT)["id"]
+    assert call("work_propose", {"id": echoed, "answer": "origin", "words": "upstream"}, session_id=call_chat)["ok"]
+    line, = batched()
+    assert "picked «upstream»" in line and "none of your choices" not in line, "words that are a choice are that pick"
     # One the chat asked itself is still answered by work_propose's own path.
     mine = call("work_propose", {"text": "Tag it now?"}, session_id=OTHER_CHAT)["id"]
     _chat_db(home, [(OTHER_CHAT, "user", "Yes, tag it.", None)])

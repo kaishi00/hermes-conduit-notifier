@@ -48,7 +48,7 @@ PROPOSAL_CHARS = 300
 WORDS_CHARS = 2000
 # A note kept with the answer counts towards it: the stored answer is held to WORDS_CHARS too.
 WORDS_WITH_NOTE_LONG = (f"The answer and note are at most {WORDS_CHARS} characters together: give their answer's "
-                        "gist, with every condition, and keep note short.")
+                        "gist, with every condition, and keep the note short.")
 PROPOSALS_SHOWN = 12  # open ones first; work_propose is told they stay
 PROPOSAL_CLOSED_AGE_S = 24 * 3600.0
 SAME_QUESTION_SHARE = 0.7  # of the two questions' words, for one about no workstream
@@ -1125,7 +1125,9 @@ def propose(home: Path, store: work_store.Store, args: dict, session_id: Any, ch
             return {"ok": False, "id": wanted, "error": "no_such_proposal",
                     "note": f"There's no open {wanted}. Your note lists the open ones."}
         if own:
-            given = ""  # their words stand, also beside an answer that names one it offered
+            # Their words stand, also beside an answer that names one it
+            # offered; words that are one of its choices are that pick.
+            given, own = (own, "") if answer_given(asked, own)[0] else ("", own)
         if own and free_answer(asked):
             given, own = own, ""  # its answer is in words anyway
         if free_answer(asked) and len(given) > WORDS_CHARS:
