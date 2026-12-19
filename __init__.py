@@ -2220,6 +2220,8 @@ def _note_guest_child(child: str, parent: str) -> None:
         if inherited is None:
             return
     with _children_lock:
+        # Marked running in the same hold as its turn is kept, so another start's cleanup can't drop it.
+        _child_sessions.add(child)
         if len(_child_guest_turns) >= _CHILD_PARENTS_MAX:
             # Only entries whose child isn't running (a stop the hook missed) go: a running child keeps
             # its turn however many there are, and stopping drops it.

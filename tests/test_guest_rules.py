@@ -267,8 +267,12 @@ def test_a_full_child_map_drops_only_children_that_stopped(ledger, home, monkeyp
         ledger.end("turn-0917", "done", text="ok", last_n=1)
         # The stops the hook missed went; the running child kept its turn.
         assert set(plugin._child_guest_turns) == {"run_1", "run_2"}
+        # A child whose turn was just kept counts as running before its start finishes.
+        plugin._note_guest_child("run_3", "run_1")
+        assert "run_3" in plugin._child_sessions and "run_3" in plugin._child_guest_turns
         assert _blocked(_tool("run_1", "terminal", {"command": "ls"}, task_id="run_1"))
     finally:
+        plugin._subagent_stop(child_session_id="run_3", parent_session_id="run_1")
         plugin._subagent_stop(child_session_id="run_2", parent_session_id="api_priv_a")
         plugin._subagent_stop(child_session_id="run_1", parent_session_id="api_priv_a")
 
