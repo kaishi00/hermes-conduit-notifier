@@ -778,6 +778,24 @@ def record(session: dict, report: Report, clock: Callable[[], float] = time.mono
     session[BROWSER_KEY] = pages
 
 
+def peek(session: Any, message: Any, clock: Callable[[], float] = time.monotonic,
+         fresh_s: float = FRESH_S) -> Optional[Tuple[str, Optional[str], bool]]:
+    """The report for ``message`` without removing it or its browser page. A host integration
+    that only needs to know whether the reply is spoken or read aloud can observe the report
+    this way and leave it for the plugin's own pre_llm_call line."""
+    if not isinstance(session, dict):
+        return None
+    kept = session.get(KEY)
+    text = _message_text(message)
+    if not isinstance(kept, dict) or text is None:
+        return None
+    value = kept.get(text_sha256(text))
+    if value is None or not _fresh(value, clock(), fresh_s):
+        return None
+    surface, entry, _at, heard = value
+    return surface, entry if entry in INPUTS else None, heard is True
+
+
 def take(session: Any, message: Any, clock: Callable[[], float] = time.monotonic,
          fresh_s: float = FRESH_S, browser: Optional[list] = None) -> Optional[Tuple[str, Optional[str], bool]]:
     """Removes the report for ``message`` kept on ``session`` and returns its

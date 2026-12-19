@@ -189,6 +189,31 @@ def test_a_report_keeps_whether_its_reply_is_heard():
     assert surfaces.take(session, "hi", clock=lambda: 2.0) == ("iphone", "typed", False)
 
 
+def test_peek_reads_the_report_without_consuming_it_or_its_page():
+    session = {}
+    page = {"url": "https://example.com/page", "title": "Example", "selection": "Read this"}
+    surfaces.record(
+        session,
+        surfaces.parse({**_report("iphone", entry="spoken"), "heard": True, "browser": page}),
+        clock=lambda: 1.0,
+    )
+    digest = surfaces.text_sha256("hi")
+    assert digest in session[surfaces.BROWSER_KEY]
+    assert surfaces.peek(session, "hi", clock=lambda: 2.0) == ("iphone", "spoken", True)
+    assert surfaces.peek(session, "hi", clock=lambda: 2.0) == ("iphone", "spoken", True)
+    # Repeated peeks leave both the report and its browser page for the plugin's own hook.
+    assert digest in session[surfaces.KEY] and digest in session[surfaces.BROWSER_KEY]
+    seen_pages: list = []
+    assert surfaces.take(session, "hi", clock=lambda: 2.0, browser=seen_pages) == ("iphone", "spoken", True)
+    assert seen_pages == [surfaces.parse_browser(page)]
+    assert digest not in session[surfaces.KEY] and digest not in session[surfaces.BROWSER_KEY]
+    assert surfaces.take(session, "hi", clock=lambda: 2.0) is None
+    assert surfaces.peek(session, "hi", clock=lambda: 2.0) is None
+    # A stale report is not visible to peek either.
+    surfaces.record(session, surfaces.parse(_report("iphone", entry="typed")), clock=lambda: 1.0)
+    assert surfaces.peek(session, "hi", clock=lambda: 1.0 + surfaces.FRESH_S + 1) is None
+
+
 def test_the_turn_of_a_message_read_aloud_says_so(gateway, client):
     response = client.post(f"{BASE}/turn-surface", json={**_report("iphone", "Plan my day", "typed"), "heard": True})
     assert response.status_code == 200
