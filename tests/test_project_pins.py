@@ -594,6 +594,23 @@ def test_a_failed_add_on_a_new_board_leaves_no_file(tmp_path, monkeypatch):
     assert not list((folder / ".conduit" / "pinned").rglob("a*.txt"))
 
 
+@pytest.mark.parametrize("kind", ["note", "file"])
+def test_an_add_whose_index_save_fails_leaves_no_file(tmp_path, monkeypatch, kind):
+    board, folder = _board(tmp_path)
+    real = pins._write_file
+
+    def write(path, data):
+        if path.endswith("index.json"):
+            raise pins.PinError(500, "Couldn't save")
+        real(path, data)
+
+    monkeypatch.setattr(pins, "_write_file", write)
+    with pytest.raises(pins.PinError):
+        board.add({"kind": kind, "text": "x", "name": "a.txt"}, b"a" if kind == "file" else None)
+    pinned = folder / ".conduit" / "pinned"
+    assert not [path for path in pinned.rglob("*") if path.is_file() and path.name != ".lock"]
+
+
 def test_a_key_this_process_made_is_used_without_reading_it_back(tmp_path, monkeypatch):
     path = tmp_path / "new" / "pinboard.key"
     monkeypatch.setenv("CONDUIT_PINBOARD_KEY", str(path))

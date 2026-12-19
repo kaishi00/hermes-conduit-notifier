@@ -158,34 +158,43 @@ class Pinboard:
             raise PinError(400, "kind must be note, file or link")
         by = _clean_line(body.get("by"), MAX_BY)
         line = _clean_line(body.get("line"), MAX_LINE)
-        with self._locked() as state:
-            if len(state["items"]) >= MAX_ITEMS:
-                raise PinError(409, f"A project keeps up to {MAX_ITEMS} pinned items; remove one first")
-            now = self._clock()
-            item: dict[str, Any] = {"id": secrets.token_hex(6), "kind": kind, "pinned_at": now, "updated_at": now}
-            if by:
-                item["by"] = by
-            if line:
-                item["line"] = line
-            if kind == "note":
-                text = _note_text(body.get("text"))
-                item["title"] = _clean_line(body.get("title"), MAX_TITLE) or _first_line(text)
-                item["path"] = f"{NOTES}/{item['id']}.md"
-                _write_file(os.path.join(self.dir, item["path"]), text.encode("utf-8"))
-            elif kind == "link":
-                item["url"] = _url(body.get("url"))
-                item["title"] = _clean_line(body.get("title"), MAX_TITLE) or (urlparse(item["url"]).hostname or item["url"])
-            else:
-                if data is None:
-                    raise PinError(400, "data is required")
-                if len(data) > MAX_FILE_BYTES:
-                    raise PinError(413, f"A pinned file can be up to {MAX_FILE_BYTES // (1024 * 1024)} MB")
-                name = _free_name(os.path.join(self.dir, FILES), _file_name(body.get("name")))
-                item["path"] = f"{FILES}/{name}"
-                item["title"] = _clean_line(body.get("title"), MAX_TITLE) or name
-                _write_file(os.path.join(self.dir, item["path"]), data)
-            state["items"].insert(0, item)
-            _changed(state, f"pinned {kind} “{item['title']}”")
+        written = ""
+        try:
+            with self._locked() as state:
+                if len(state["items"]) >= MAX_ITEMS:
+                    raise PinError(409, f"A project keeps up to {MAX_ITEMS} pinned items; remove one first")
+                now = self._clock()
+                item: dict[str, Any] = {"id": secrets.token_hex(6), "kind": kind, "pinned_at": now, "updated_at": now}
+                if by:
+                    item["by"] = by
+                if line:
+                    item["line"] = line
+                if kind == "note":
+                    text = _note_text(body.get("text"))
+                    item["title"] = _clean_line(body.get("title"), MAX_TITLE) or _first_line(text)
+                    item["path"] = f"{NOTES}/{item['id']}.md"
+                    _write_file(os.path.join(self.dir, item["path"]), text.encode("utf-8"))
+                    written = item["path"]
+                elif kind == "link":
+                    item["url"] = _url(body.get("url"))
+                    item["title"] = _clean_line(body.get("title"), MAX_TITLE) or (urlparse(item["url"]).hostname or item["url"])
+                else:
+                    if data is None:
+                        raise PinError(400, "data is required")
+                    if len(data) > MAX_FILE_BYTES:
+                        raise PinError(413, f"A pinned file can be up to {MAX_FILE_BYTES // (1024 * 1024)} MB")
+                    name = _free_name(os.path.join(self.dir, FILES), _file_name(body.get("name")))
+                    item["path"] = f"{FILES}/{name}"
+                    item["title"] = _clean_line(body.get("title"), MAX_TITLE) or name
+                    _write_file(os.path.join(self.dir, item["path"]), data)
+                    written = item["path"]
+                state["items"].insert(0, item)
+                _changed(state, f"pinned {kind} “{item['title']}”")
+        except BaseException:
+            # A save that failed leaves no unlisted file to make the next pin "name 2".
+            if written:
+                self._discard(written)
+            raise
         return {"item": self._shown(item), "rev": state["rev"]}
 
     def edit(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -363,7 +372,7 @@ def _key() -> bytes:
                     break
                 time.sleep(0.05)
             else:
-                raise PinError(500, f"The pinboard's key ({path}) can't be read. Removing it makes a new one, "
+                raise PinError(500, f"The pinboard's key ({path}) can't be read whole. Removing it makes a new one, "
                                     "and the boards it sealed then read as empty, to pin again")
         except OSError as exc:
             raise PinError(500, f"Couldn't keep the pinboard's key ({path}): {exc.strerror or exc}")
