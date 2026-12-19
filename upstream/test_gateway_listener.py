@@ -555,11 +555,22 @@ def test_a_turn_in_conduits_authority_shapes(listener):
 
 def test_dashboard_shapes_are_refused_before_anything_runs(listener):
     """Conduit resends a request built before the ready in the authority's shape;
-    that is only safe while the authority refuses the dashboard's shape outright."""
+    that is only safe while the authority refuses the dashboard's shape before
+    anything runs, or takes it as the authority's shape would (a create)."""
 
     async def script(sock: ConduitSocket) -> None:
+        # The create is the one dashboard shape the authority may take: from the
+        # 2026-12-19 canary it types `cols` and reads `desktop` as an alias of
+        # `gui` (hermes-agent 6147d02961), so the frame makes the same gui chat
+        # the authority's shape does and nothing is sent again. Either answer
+        # is safe; what isn't is a chat made and then refused.
         dashboard_create = await sock.call("session.create", {"cols": 96, "source": "desktop"})
-        assert _refusal(dashboard_create) == "invalid_params", dashboard_create
+        if "result" in dashboard_create:
+            made = dashboard_create["result"]["session_id"]
+            fresh = await sock.result("session.resume", _resume(made, omit_messages=True))
+            assert fresh["message_count"] == 0 and fresh["running"] is False, fresh
+        else:
+            assert _refusal(dashboard_create) == "invalid_params", dashboard_create
 
         sid = (await sock.result("session.create", _create()))["session_id"]
         no_id = await sock.call("prompt.submit", {"session_id": sid, "text": "hello"})
