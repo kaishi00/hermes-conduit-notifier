@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.301.0 (2026-12-19)
+
+### New and improved
+
+- A bot's picture changed on the Hermes host (by a script, say) now shows in Conduit within seconds, without
+  a restart.
+
 ## 0.300.0 (2026-12-18)
 
 ### New and improved
