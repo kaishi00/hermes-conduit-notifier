@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.307.0 (2026-12-19)
+
+### New and improved
+
+- Hermes can build interactive cards: a card keeps its own values and runs a little code on your device, so
+  a recipe scaler, unit converter or planner answers as you move its sliders, with no wait for a reply. They
+  draw in a Conduit update; until then the card shows its starting values.
+
 ## 0.306.1 (2026-12-19)
 
 ### Fixes
