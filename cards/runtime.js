@@ -264,8 +264,10 @@
             text = clean(text).slice(0, LIMITS[bind.to]).trim();
             if (!text) {
               fail(at, bind.to + " can't be empty");
-            } else if (bind.to === "target" && element.action === "send" && !plain(text)) {
-              fail(at, "a send button's message can't start with / or !, mention anyone or hold a backtick");
+            } else if (((bind.to === "target" && element.action === "send") ||
+                        (bind.to === "label" && element.action === "tap")) && !plain(text)) {
+              // A tap sends its label as the user's message, as a send button sends its target.
+              fail(at, "a message can't start with / or !, mention anyone or hold a backtick");
             } else {
               out[bind.to] = text;
             }

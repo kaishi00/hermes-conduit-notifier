@@ -249,3 +249,14 @@ test("a bound value is cleaned as the host cleans it, and an empty one keeps its
   assert.deepEqual(out.card.actions.map((action) => action.target), ["Hi", "Kept"]);
   assert.equal(out.errors.length, 2);
 });
+
+test("a tap's bound label is a message too, so one that isn't plain keeps its start", () => {
+  const card = runtime().createCard({
+    type: "composed",
+    state: [{ name: "a", text: "/new" }],
+    sections: [{ items: [{ kind: "button", label: "Book it", action: "tap", id: "book", bind: [{ to: "label", expr: "a" }] }] }],
+  });
+  const out = card.render();
+  assert.equal(out.card.sections[0].items[0].label, "Book it");
+  assert.equal(out.errors.length, 1);
+});
