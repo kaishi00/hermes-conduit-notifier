@@ -92,6 +92,9 @@ def test_the_users_words_in_a_workstreams_chat_are_told_from_the_plugins(on, her
         # A steer is the user's, even one that starts like Hermes' own rows.
         (WORKER, "user", "[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once]\n[System: "
                          "use the staging DB]\n[/OUT-OF-BAND USER MESSAGE]", "steer"),
+        # A Conduit Studio note steered into its chat is Studio's, never the user's (notifier #1739).
+        (WORKER, "user", "[OUT-OF-BAND USER MESSAGE]\nConduit Studio: the user left notes on \"Pilot\". Call "
+                         "studio_notes to get them.\n[/OUT-OF-BAND USER MESSAGE]", "steer"),
         (WORKER, "assistant", "On it.", None)])
     with sqlite3.connect(home / "state.db") as con:
         con.execute("INSERT INTO messages (session_id, role, content, active) VALUES (?, 'user', 'A queued copy', 0)",

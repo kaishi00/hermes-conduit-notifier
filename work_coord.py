@@ -60,7 +60,9 @@ _OURS = ("start", "send", "answer", "continue", "screen")
 _APP_TAPPED = "The user tapped "
 _WORDS_AT = "words_at:"
 _STEER_OPEN = re.compile(r"\[OUT-OF-BAND USER MESSAGE[^\]\n]*\]")
-_STEER_CLOSE = "[/OUT-OF-BAND USER MESSAGE]"
+_STEER_CLOSE = STEER_CLOSE = "[/OUT-OF-BAND USER MESSAGE]"
+# The opening marker with the blanks after it on its own line, the words' own indent left alone.
+STEER_OPEN_INLINE = re.compile(_STEER_OPEN.pattern + r"[ \t]*(?=[^\s])|" + _STEER_OPEN.pattern)
 # User rows Hermes writes itself, nobody's message: its summary of the chat
 # so far, the request for a final answer when a turn runs out of
 # iterations, its continue and recovery nudges ("[System: Your previous ..."), and its
@@ -491,7 +493,11 @@ def read_user_words(home: Path, store: work_store.Store, work: work_store.Work) 
             continue  # a steer is the user's, whatever it starts with
         text = content
         if display_kind == "steer":
-            text = unwrap_steer(text)
+            # Never a Conduit Studio note steered with them (notifier #1739): the board would quote it
+            # as the user's.
+            from . import studio_plan_note
+
+            text = studio_plan_note.steered_words(text)
         for own in ours:
             text = text.replace(own, "\n")
         words = " ".join(text.split())
