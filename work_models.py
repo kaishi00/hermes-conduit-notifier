@@ -220,6 +220,40 @@ def bot_chat(home: Path, profile: str, chat_id: str) -> dict:
     return {"model": model, "provider": provider}
 
 
+def profile_model(home: Path) -> dict:
+    """The bot's own model as its config.yaml names it (``model.default`` and
+    ``provider``): {"model", "provider"?}, or {} when unreadable. What a
+    workstream on "Same as bot chat" runs while the Bot Chat follows its
+    profile, named so a reused workstream can be put back on it."""
+    from . import session_titles
+
+    try:
+        data = session_titles._yaml_load((Path(home) / "config.yaml").read_text(encoding="utf-8-sig"))
+    except Exception:  # noqa: BLE001 — no config: nothing to name
+        return {}
+    section = data.get("model") if isinstance(data, dict) else None
+    if isinstance(section, str):
+        section = {"default": section}
+    if not isinstance(section, dict):
+        return {}
+    model = str(section.get("default") or section.get("model") or "").strip()
+    provider = str(section.get("provider") or "").strip()
+    if provider.lower() == "auto":
+        provider = ""
+    return {"model": model, **({"provider": provider} if provider else {})} if model else {}
+
+
+def same(on: dict, wanted: dict) -> bool:
+    """Whether a session ``on`` a model runs what ``wanted`` names: the same
+    model, on the same provider when both name one, and at the same level
+    when ``wanted`` names one."""
+    if str(on.get("model") or "") != str(wanted.get("model") or ""):
+        return False
+    if on.get("provider") and wanted.get("provider") and on["provider"] != wanted["provider"]:
+        return False
+    return not wanted.get("reasoning_effort") or on.get("reasoning_effort") == wanted["reasoning_effort"]
+
+
 def label(picked: Optional[dict]) -> str:
     """``model`` with its reasoning, as the note and the card name it."""
     if not picked or not picked.get("model"):

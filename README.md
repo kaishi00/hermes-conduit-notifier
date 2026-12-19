@@ -1928,6 +1928,9 @@ and every bot's own setting too:
   Bot Chat is the model the Bot Chat is on now: switch the chat to another
   model and the workstreams started after that run on it too, on the Webapp
   as well from plugin 0.247.2 (there they stayed on the bot's own model).
+  New work sent to an older workstream switches it to the Workstream Model
+  as it's set now before its turn starts, unless you changed that
+  workstream's model in its own chat; a running turn keeps its model.
   When your own words name another model for a task (what you
   said, the bot's SOUL.md, its notes), `work_start` takes `model` (as
   Hermes' `/model` takes it: `claude-opus-5-5`, `anthropic:claude-opus-5-5`)

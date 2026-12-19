@@ -135,7 +135,8 @@ async def get_workstreams_settings(request: Request, response: Response, profile
 async def post_workstreams_settings(request: Request, response: Response, profile: Optional[str] = None) -> Any:
     """The user's change from Edit Bot > Work: any of ``policy``,
     ``quick_steps``, ``coordination``, ``max_running``, ``after_restart``, ``workstream_approvals`` and
-    ``workstream_model`` (null for the bot's own; new workstreams only). The
+    ``workstream_model`` (null for the bot's own; new workstreams, and new
+    work sent to one whose model the user didn't change in its chat). The
     answer is the settings as they are now; a value out of range is a 400
     (``invalid``) and changes nothing."""
     response.headers["Cache-Control"] = "no-store"

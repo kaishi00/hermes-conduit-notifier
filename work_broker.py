@@ -126,6 +126,23 @@ def _gateway_runs_here() -> bool:
     return getattr(sys.modules.get("gateway.run_api"), "_ACTIVE_RUNNER", None) is not None
 
 
+def _session_model(opened: Any) -> dict:
+    """The model a reopened session is on, from the authority's snapshot or
+    a resume's ``info``, or a live TUI session's agent: {"model",
+    "provider", "reasoning_effort"}, each "" when unknown."""
+    opened = opened if isinstance(opened, dict) else {}
+    info = opened.get("info") if isinstance(opened.get("info"), dict) else {}
+    agent = opened.get("agent")
+    model = info.get("model") or getattr(agent, "model", "")
+    provider = info.get("provider") or getattr(agent, "provider", "")
+    effort = info.get("reasoning_effort")
+    if effort is None:
+        reasoning = getattr(agent, "reasoning_config", None)
+        effort = ("none" if reasoning.get("enabled") is False else reasoning.get("effort", "")) \
+            if isinstance(reasoning, dict) else ""
+    return {"model": str(model or ""), "provider": str(provider or ""), "reasoning_effort": str(effort or "")}
+
+
 def on_authority(api: Any) -> bool:
     return getattr(api, "serves_authority", False) is True
 
@@ -430,11 +447,13 @@ class Broker:
             except Exception:  # noqa: BLE001 — the start's own failure is what gets reported
                 pass
 
-    def _open(self, session_id: str) -> tuple[str, str, bool, Optional[bool]]:
+    def _open(self, session_id: str) -> tuple[str, str, bool, Optional[bool], dict]:
         """(runtime id, stored id at the lineage tip, whether another client
-        holds it, whether its turn runs) for a session on this profile,
-        reopening it if needed. Whether it runs is None when the reopen
-        didn't say; send reads it then."""
+        holds it, whether its turn runs, what the reopen answered: the
+        authority's snapshot, the resume's answer, or the live session's own
+        record) for a session on this profile, reopening it if needed.
+        Whether it runs is None when the reopen didn't say; send reads it
+        then."""
         if on_authority(self.api):
             # Opened on the broker's own connection: nobody else's stream moves.
             # Its snapshot says whether it runs, so send takes no second one
@@ -445,11 +464,11 @@ class Broker:
                 raise BrokerError("couldn't reopen the session")
             tip = snapshot.get("stored_session_id")
             return (runtime_id, tip if isinstance(tip, str) and tip else runtime_id, False,
-                    snapshot.get("running") is True)
+                    snapshot.get("running") is True, snapshot)
         found = self.live(session_id)
         if found is not None:
             runtime_id, record = found
-            return runtime_id, session_id, record.get("transport") not in (None, _transport), None
+            return runtime_id, session_id, record.get("transport") not in (None, _transport), None, record
         resumed = self._dispatch("session.resume", {"session_id": session_id, "source": "desktop",
                                                     **self._profile_params()})
         runtime_id = resumed.get("session_id")
@@ -460,22 +479,95 @@ class Broker:
             self._end(runtime_id)
             raise BrokerError(f"the session reopened on {landed[:64]}, not {self.profile}")
         tip = resumed.get("stored_session_id")
-        return runtime_id, tip if isinstance(tip, str) and tip else session_id, False, None
+        return runtime_id, tip if isinstance(tip, str) and tip else session_id, False, None, resumed
+
+    def _follow_model(self, call: Callable[..., dict], runtime_id: str, opened: dict,
+                      model_for: Callable[[dict], Optional[dict]],
+                      model_set: Optional[Callable[[dict], None]]) -> None:
+        """``send``'s model switch: what the session is on, read off its
+        reopen, goes to ``model_for``; the model it names is put on the
+        session as its own pick, as a user's switch in the chat would
+        (``session.mutate`` on the authority, ``config.set model … --session``
+        on the TUI gateway), with its level after it."""
+        from . import pulse_host
+
+        on = _session_model(opened)
+        try:
+            wanted = model_for(on)
+        except Exception:  # noqa: BLE001 — the words still go, on the session's own model
+            logger.warning("conduit_push: couldn't tell which model a workstream should run on", exc_info=True)
+            return
+        if not wanted or not wanted.get("model"):
+            return
+        name, provider = str(wanted["model"]), str(wanted.get("provider") or "")
+        effort = str(wanted.get("reasoning_effort") or "")
+        if not pulse_host.plain_flag_value(name) or (provider and not pulse_host.plain_flag_value(provider)):
+            return
+        try:
+            if name != on["model"] or (provider and on["provider"] and provider != on["provider"]):
+                if on_authority(self.api):
+                    self._pick_on_authority(call, runtime_id, opened, name, provider)
+                else:
+                    value = f"{name} --provider {provider} --session" if provider else f"{name} --session"
+                    # The user picked it in Edit Bot > Work, so a price guard doesn't hold it back.
+                    call("config.set", {"session_id": runtime_id, "key": "model", "value": value,
+                                        "confirm_expensive_model": True, **self._profile_params()})
+            if effort and effort != on["reasoning_effort"]:
+                call("config.set", {"session_id": runtime_id, "key": "reasoning", "value": effort,
+                                    **self._profile_params()})
+        except Exception:  # noqa: BLE001 — the words still go, on the session's own model
+            logger.warning("conduit_push: couldn't put a workstream on %s; it stays on its own model", name,
+                           exc_info=True)
+            return
+        if model_set is not None:
+            model_set(dict(wanted))
+
+    def _pick_on_authority(self, call: Callable[..., dict], runtime_id: str, snapshot: dict, name: str,
+                           provider: str) -> None:
+        """A model pick on the authority: its ``model`` mutation, fenced by the
+        chat's revision and generation, answered with the confirm token when
+        Hermes asks first. Raises when it isn't taken."""
+        payload: dict[str, Any] = {"model": name, **({"provider": provider} if provider else {})}
+        for _ in range(2):
+            answer = call("session.mutate", {"session_id": runtime_id, "request_id": uuid.uuid4().hex,
+                                             "operation": "model", "payload": payload,
+                                             "expected_revision": snapshot.get("revision"),
+                                             "expected_generation": snapshot.get("execution_generation")})
+            if answer.get("status") != "confirmation_required" or not answer.get("confirm"):
+                if answer.get("status") not in (None, "applied", "noop", "ok"):
+                    raise BrokerError(f"Hermes didn't take the model: {str(answer.get('status'))[:80]}")
+                return
+            payload = {**payload, "confirm": answer["confirm"]}
+            # The confirmation moved the chat on: fenced by its revision now.
+            snapshot = {**snapshot, **{key: answer[key] for key in ("revision", "execution_generation")
+                                        if key in answer}}
+        raise BrokerError(f"{name} wasn't confirmed")
 
     def send(self, session_id: str, text: str, how: str = "auto",
-             yolo: Optional[bool] = None) -> tuple[str, str]:
+             yolo: Optional[bool] = None,
+             model_for: Optional[Callable[[dict], Optional[dict]]] = None,
+             model_set: Optional[Callable[[dict], None]] = None) -> tuple[str, str]:
         """Words into a session: ``auto`` (running: redirect, idle: a new
         turn), ``add`` (steered into the running turn) or ``after`` (queued
         behind it). Returns (what Hermes did, the stored id at the tip):
         "started", "redirected", "steered" or "queued". ``yolo``: the
-        session's own approval bypass, set before the words go in."""
-        runtime_id, tip, held, running = self._open(session_id)
+        session's own approval bypass, set before the words go in.
+        ``model_for``: when the words start a turn (none is running), hears
+        the model the session is on ({"model", "provider",
+        "reasoning_effort"}, each "" when Hermes didn't say) and names the
+        one to put it on first, or None to leave it; ``model_set``
+        hears that model once Hermes took it. A switch Hermes refuses leaves
+        the session's own model: the words still go."""
+        runtime_id, tip, held, running, opened = self._open(session_id)
         call = self._unbound if held else self._dispatch
         if yolo is not None:
             self._set_yolo(runtime_id, yolo, call)
         if running is None:
             found = self.live(tip) or self.live(session_id)
             running = bool(found and found[1].get("running"))
+        if model_for is not None and not running:
+            # Only for words that start a turn: a running one keeps the model it runs on.
+            self._follow_model(call, runtime_id, opened, model_for, model_set)
         try:
             return self._send_words(call, runtime_id, tip, text, how, running)
         except BrokerError as error:
@@ -517,7 +609,7 @@ class Broker:
         user turned approvals back on for workstreams), reopening it if it
         isn't live, so a turn started in it later asks again. Raises when
         Hermes didn't take it."""
-        runtime_id, _, held, _ = self._open(session_id)
+        runtime_id, _, held, _, _ = self._open(session_id)
         self._set_yolo(runtime_id, False, self._unbound if held else self._dispatch)
 
     def _set_yolo(self, runtime_id: str, on: bool, call: Callable[[str, dict], dict]) -> None:
