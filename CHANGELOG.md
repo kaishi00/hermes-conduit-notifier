@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.308.0 (2026-12-19)
+
+### New and improved
+
+- Interactive cards keep what the user leaves on them: Conduit saves a card's state on the host once they stop changing it, so every one of their devices draws it the same, and Hermes hears the new values at the chat's next turn (`/boards/card-state`, capability `card-state`).
+
 ## 0.307.1 (2026-12-19)
 
 ### Security
