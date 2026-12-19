@@ -45,7 +45,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 import yaml
 
-from conftest import COPY_IGNORE, PLUGIN, READY_TIMEOUT_S, ROOT, FakeSpeechServer, _free_port, _hermes_bin
+from conftest import COPY_IGNORE, PLUGIN, PROFILE_CREATE_TIMEOUT_S, READY_TIMEOUT_S, ROOT, FakeSpeechServer, _free_port, _hermes_bin
 
 WORDS = 10
 WORD_DELAY_S = 0.4
@@ -393,7 +393,7 @@ def listener(tmp_path_factory: pytest.TempPathFactory):
         # A second profile, so the gateway serves both (multiplex_profiles) and a
         # request finds the sibling's chats only by the profile it names.
         subprocess.run([hermes, "profile", "create", SIBLING], env=env, check=True, capture_output=True,
-                       timeout=180)
+                       timeout=PROFILE_CREATE_TIMEOUT_S)
         sibling = home / "profiles" / SIBLING
         sibling_config = yaml.safe_load((sibling / "config.yaml").read_text()) if (sibling / "config.yaml").exists() else {}
         launch_config = yaml.safe_load((home / "config.yaml").read_text())
