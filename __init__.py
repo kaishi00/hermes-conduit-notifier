@@ -17,7 +17,7 @@ from typing import Any, Iterator
 
 from hermes_constants import get_hermes_home
 
-from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, call_tool, carried_display, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, conduit_here, cron_bot_chat, cron_push_outcomes, cron_recovery_scope, cron_runs, goal_continuations,
+from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, device_asks, call_tool, carried_display, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, conduit_here, cron_bot_chat, cron_push_outcomes, cron_recovery_scope, cron_runs, goal_continuations,
                desktop_selected, dictation_vocabulary, event_routes, event_routes_tool, feed_tool, forks, guest_rules, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notify_tool, page_tool, pc_control_tool, pet_say_tool, phone_tool, present_tool, profile_copies, project_pins, pulse, pulse_tag,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
@@ -188,6 +188,10 @@ def register(ctx: Any) -> None:
     # desktop chat, so it has the desktop's tools like every chat Conduit
     # makes: the shared browser works in it (bot_chat_desktop).
     bot_chat_desktop.install()
+    # A bot's ask to act on the user's computer (Hermes' device.authorize,
+    # answered only by the app there) that waits on a person tells the
+    # phone where to answer it (device_asks, notifier issue 1748).
+    device_asks.install()
     # Hermes' memory provider discovery never parses this plugin's code,
     # which made each dashboard plugins hub build take seconds, minutes on a
     # phone (memory_scan, hermes-conduit#1931).
@@ -1467,6 +1471,7 @@ def _unload() -> None:
     review_notices.uninstall()
     forks.uninstall()
     bot_chat_desktop.uninstall()
+    device_asks.uninstall()
     browser_look.uninstall()
     memory_scan.uninstall()
     deadline = time.monotonic() + 1.0
