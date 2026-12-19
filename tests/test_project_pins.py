@@ -196,7 +196,7 @@ def test_an_open_chat_gets_one_line_naming_what_changed(tmp_path):
     line = pins.note(str(folder), [told])
     assert "\n" not in line
     assert line.startswith("Project pinboard changed [pinboard ")
-    assert "rev 5]" in line
+    assert "rev 5 changed]" in line
     assert "pinned link “Bug”" in line and "changed note “This week”" in line
     # Then that line is what the chat holds.
     assert pins.note(str(folder), [line, told]) is None
@@ -311,3 +311,81 @@ def test_routes_refuse_home_a_secret_file_an_ssh_profile_and_a_folder_past_a_loc
 
 def test_capabilities_list_project_pins():
     assert "project-pins" in api.capabilities.ROUTE_CAPABILITIES
+
+
+# --- Review round 1 ---------------------------------------------------------------
+
+
+def test_a_compaction_that_kept_only_a_change_line_gets_the_whole_board(tmp_path):
+    board, folder = _filled(tmp_path)
+    told = pins.note(str(folder), [])
+    board.add({"kind": "link", "url": "https://example.com/b", "title": "Bug"})
+    line = pins.note(str(folder), [told])
+    assert " changed]" in line
+    # The whole board was compacted away; only the change line is replayed.
+    again = pins.note(str(folder), [line])
+    assert again.startswith("Project pinboard [pinboard ") and "We're reviewing shadows." in again
+
+
+def test_a_docker_chat_is_told_paths_it_can_open(tmp_path):
+    board, folder = _filled(tmp_path)
+    told = pins.note(str(folder), [], shown="/workspace/game")
+    assert "/workspace/game/.conduit/pinned" in told and str(folder) not in told
+    assert "We're reviewing shadows." in told
+
+
+def test_a_link_inside_the_board_never_reads_or_writes_outside(tmp_path):
+    board, folder = _board(tmp_path)
+    item = board.add({"kind": "note", "text": "kept"})["item"]
+    secret = tmp_path / "secret.txt"
+    secret.write_text("TOKEN=abc")
+    note = pathlib.Path(item["path"])
+    note.unlink()
+    note.symlink_to(secret)
+    view = board.view()["items"][0]
+    assert "text" not in view and view["exists"] is False
+    assert "TOKEN" not in pins.note(str(folder), [])
+    with pytest.raises(pins.PinError) as caught:
+        board.edit({"id": item["id"], "text": "overwrite"})
+    assert caught.value.status == 403
+    assert secret.read_text() == "TOKEN=abc"
+
+
+def test_a_linked_files_folder_is_refused(tmp_path):
+    board, folder = _board(tmp_path)
+    board.add({"kind": "note", "text": "first"})
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (folder / ".conduit" / "pinned" / "files").symlink_to(outside)
+    with pytest.raises(pins.PinError) as caught:
+        board.add({"kind": "file", "name": "a.txt"}, b"a")
+    assert caught.value.status == 403
+    assert list(outside.iterdir()) == []
+
+
+def test_a_bracketed_folder_is_excluded_by_its_own_name(tmp_path):
+    repo = tmp_path / "repo"
+    game = repo / "apps" / "game[1]"
+    game.mkdir(parents=True)
+    _git("init", "-q", cwd=repo)
+    pins.Pinboard(str(game)).add({"kind": "note", "text": "hi"})
+    status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=repo,
+                            capture_output=True, text=True, check=True).stdout
+    assert ".conduit" not in status
+
+
+def test_a_long_file_name_still_pins_and_numbers(tmp_path):
+    board, _ = _board(tmp_path)
+    name = "a" * 250 + ".png"
+    first = board.add({"kind": "file", "name": name}, b"1")["item"]
+    second = board.add({"kind": "file", "name": name}, b"2")["item"]
+    assert os.path.basename(first["path"]) == name
+    assert len(os.path.basename(second["path"]).encode()) <= 255 and second["path"].endswith(" 2.png")
+
+
+def test_a_pin_that_cant_be_kept_out_of_git_is_refused(tmp_path, monkeypatch):
+    board, _ = _board(tmp_path)
+    monkeypatch.setattr(pins, "exclude_from_git", lambda folder: False)
+    with pytest.raises(pins.PinError) as caught:
+        board.add({"kind": "note", "text": "hi"})
+    assert caught.value.status == 500

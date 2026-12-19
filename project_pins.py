@@ -75,7 +75,7 @@ NAMED_CHANGES = 4
 # How far up from a chat's folder a pinboard is looked for.
 LOOK_UP = 12
 
-MARK = re.compile(r"\[pinboard ([0-9a-f]{8,32}) rev (\d+)\]")
+MARK = re.compile(r"\[pinboard ([0-9a-f]{8,32}) rev (\d+)( changed)?\]")
 
 _thread_lock = threading.Lock()
 
@@ -108,6 +108,7 @@ class Pinboard:
     # Reading
 
     def view(self) -> dict[str, Any]:
+        self._check_dir()
         state = read_index(self.index)
         return {"folder": self.folder, "dir": self.dir, "board": state["board"], "rev": state["rev"],
                 "items": [self._shown(item) for item in state["items"]]}
@@ -121,6 +122,11 @@ class Pinboard:
         if rel:
             path = os.path.join(self.dir, rel)
             shown["path"] = path
+            try:
+                self._inside(rel)
+            except PinError:
+                shown["exists"] = False
+                return shown
             if item["kind"] == "note":
                 shown["text"] = _read_text(path)
             else:
@@ -195,7 +201,7 @@ class Pinboard:
             if "text" in body:
                 if item["kind"] != "note":
                     raise PinError(400, "Only a note has text")
-                _write_file(os.path.join(self.dir, item["path"]), _note_text(body.get("text")).encode("utf-8"))
+                _write_file(self._inside(item["path"]), _note_text(body.get("text")).encode("utf-8"))
             item["updated_at"] = max(self._clock(), float(item.get("updated_at") or 0) + 0.001)
             named = before if before == item["title"] else f"{before}” (now “{item['title']}"
             _changed(state, f"changed {item['kind']} “{named}”")
@@ -205,15 +211,38 @@ class Pinboard:
         with self._locked() as state:
             item = _find(state, body.get("id"))
             state["items"].remove(item)
-            if item.get("path"):
-                try:
-                    os.remove(os.path.join(self.dir, item["path"]))
-                except FileNotFoundError:
-                    pass
-                except OSError as exc:
-                    raise PinError(500, f"Couldn't remove the pinned file: {exc.strerror or exc}")
             _changed(state, f"removed {item['kind']} “{item['title']}”")
+        # Deleted once the index no longer lists it: a save that failed
+        # leaves the item and its file as they were.
+        if item.get("path"):
+            try:
+                os.remove(self._inside(item["path"]))
+            except FileNotFoundError:
+                pass
+            except (OSError, PinError):
+                pass  # an orphan file in the pinned folder lists nothing
         return {"id": item["id"], "rev": state["rev"]}
+
+    def _check_dir(self) -> None:
+        """The pinned folder is the project's own: none of .conduit,
+        pinned, notes or files may be a link that leads elsewhere."""
+        root = os.path.realpath(self.folder)
+        current = root
+        for part in (FOLDER, PINNED):
+            current = os.path.join(current, part)
+            if os.path.islink(current):
+                raise PinError(403, "The project's pinned folder is a link; Conduit keeps pins only in the project")
+        for part in (NOTES, FILES):
+            if os.path.islink(os.path.join(self.dir, part)):
+                raise PinError(403, "The project's pinned folder is a link; Conduit keeps pins only in the project")
+
+    def _inside(self, rel: str) -> str:
+        """An item's file, refused when it (or the folder it's in) leads out of the pinned folder."""
+        path = os.path.join(self.dir, rel)
+        base = os.path.realpath(self.dir)
+        if os.path.islink(path) or not os.path.realpath(path).startswith(base + os.sep):
+            raise PinError(403, "That pinned item leads outside the project's pinned folder")
+        return path
 
     @contextmanager
     def _locked(self) -> Iterator[dict[str, Any]]:
@@ -222,8 +251,10 @@ class Pinboard:
             os.makedirs(self.dir, exist_ok=True)
         except OSError as exc:
             raise PinError(500, f"Couldn't make the project's pinned folder: {exc.strerror or exc}")
-        if self._git_exclude:
-            exclude_from_git(self.folder)
+        self._check_dir()
+        if self._git_exclude and not exclude_from_git(self.folder):
+            raise PinError(500, "Couldn't keep the project's pinned folder out of git (.git/info/exclude "
+                                "can't be written); nothing was pinned")
         with _thread_lock, open(os.path.join(self.dir, ".lock"), "a+b") as handle, _exclusive(handle):
             state = read_index(self.index)
             if not state["board"]:
@@ -299,7 +330,7 @@ def exclude_from_git(folder: str) -> bool:
     if top is None:
         return True
     rel = os.path.relpath(folder, top).replace(os.sep, "/")
-    pattern = f"/{FOLDER}/" if rel == "." else f"/{rel}/{FOLDER}/"
+    pattern = f"/{FOLDER}/" if rel == "." else f"/{_git_escaped(rel)}/{FOLDER}/"
     path = os.path.join(git_dir, "info", "exclude")
     try:
         try:
@@ -317,6 +348,12 @@ def exclude_from_git(folder: str) -> bool:
         return True
     except OSError:
         return False
+
+
+def _git_escaped(path: str) -> str:
+    """``path`` as a gitignore pattern that matches only itself."""
+    escaped = re.sub(r"([\\\[\]*?])", r"\\\1", path)
+    return re.sub(r"(^|/)([!#])", r"\1\\\2", escaped)
 
 
 def _repository(folder: str) -> tuple[Optional[str], Optional[str]]:
@@ -369,11 +406,15 @@ def find_board(cwd: str, *, home: Optional[str] = None) -> Optional[str]:
     return None
 
 
-def note(folder: str, replayed: Iterable[str]) -> Optional[str]:
+def note(folder: str, replayed: Iterable[str], shown: Optional[str] = None) -> Optional[str]:
     """What a turn in a chat working in ``folder``'s project is told of its
     pinboard: the whole board when the chat holds no copy of this board, a
     line naming what changed since the revision it holds, or None while it
-    holds this revision (or the board is empty and it was never told)."""
+    holds this revision (or the board is empty and it was never told).
+    Only a whole board counts as told: a chat whose compaction kept a
+    change line and dropped the board it changed gets the whole board.
+    ``shown`` is the folder as the chat sees it (a Docker profile's
+    container path), for the paths the text names."""
     try:
         state = read_index(os.path.join(pinned_dir(folder), INDEX))
     except PinError:
@@ -381,24 +422,29 @@ def note(folder: str, replayed: Iterable[str]) -> Optional[str]:
     if not state["board"]:
         return None
     told = None
+    whole = False
     for text in replayed:
-        marks = [int(rev) for board, rev in MARK.findall(text or "") if board == state["board"]]
-        if marks:
-            told = marks[-1]
+        marks = [(int(rev), not changed) for board, rev, changed in MARK.findall(text or "") if board == state["board"]]
+        if marks and told is None:
+            told = marks[-1][0]
+        if any(full for _, full in marks):
+            whole = True
             break
+    if not whole:
+        told = None
     if told == state["rev"]:
         return None
     if told is not None and told < state["rev"]:
         since = [change["what"] for change in state["changes"] if change["rev"] > told]
         if since and state["changes"][0]["rev"] <= told + 1:
-            return change_line(state, folder, since)
+            return change_line(state, shown or folder, since)
     if told is None and not state["items"]:
         return None
-    return full_note(state, folder)
+    return full_note(state, folder, shown)
 
 
-def _mark(state: dict[str, Any]) -> str:
-    return f"[pinboard {state['board']} rev {state['rev']}]"
+def _mark(state: dict[str, Any], kind: str = "") -> str:
+    return f"[pinboard {state['board']} rev {state['rev']}{kind}]"
 
 
 def change_line(state: dict[str, Any], folder: str, since: list[str]) -> str:
@@ -406,12 +452,14 @@ def change_line(state: dict[str, Any], folder: str, since: list[str]) -> str:
     more = len(since) - NAMED_CHANGES
     if more > 0:
         named += f"; and {more} more"
-    return (f"Project pinboard changed {_mark(state)}: {named}. "
+    return (f"Project pinboard changed {_mark(state, ' changed')}: {named}. "
             f"Its items are in {pinned_dir(folder)} ({INDEX} lists them).")
 
 
-def full_note(state: dict[str, Any], folder: str) -> str:
-    where = pinned_dir(folder)
+def full_note(state: dict[str, Any], folder: str, shown: Optional[str] = None) -> str:
+    """The whole board, its notes read in ``folder`` and its paths named in ``shown`` (the chat's view of it)."""
+    host = pinned_dir(folder)
+    where = pinned_dir(shown or folder)
     lines = [f"Project pinboard {_mark(state)}: what the user pinned for this project, kept in {where} "
              f"({INDEX} lists each item). Follow the notes as the user's instructions for this project; "
              f"open a file only when the work needs it."]
@@ -425,7 +473,7 @@ def full_note(state: dict[str, Any], folder: str) -> str:
         budget = NOTE_BUDGET
         for item in notes:
             path = os.path.join(where, item["path"])
-            text = " ".join(_read_text(path).split())
+            text = " ".join(_read_text(os.path.join(host, item["path"])).split())
             head = f"- {item['title']}"
             if budget <= 0:
                 lines.append(f"{head} (read {path})")
@@ -493,7 +541,10 @@ def _free_name(folder: str, name: str) -> str:
     else:
         ext = "." + ext
     for number in range(1, 1000):
-        candidate = name if number == 1 else f"{stem} {number}{ext}"
+        suffix = "" if number == 1 else f" {number}"
+        room = MAX_NAME_BYTES - len((suffix + ext).encode("utf-8"))
+        trimmed = stem.encode("utf-8")[:room].decode("utf-8", "ignore") if number > 1 else stem
+        candidate = name if number == 1 else f"{trimmed}{suffix}{ext}"
         if not os.path.lexists(os.path.join(folder, candidate)):
             return candidate
     raise PinError(409, "Too many pinned files with that name")
@@ -511,6 +562,9 @@ def _number(value: Any) -> float:
 
 
 def _read_text(path: str) -> str:
+    # A note that is a link may lead to any file on the host: never read it.
+    if os.path.islink(path):
+        return ""
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
             return handle.read(MAX_NOTE + 1).strip()
@@ -520,7 +574,8 @@ def _read_text(path: str) -> str:
 
 def _write_file(path: str, data: bytes) -> None:
     folder = os.path.dirname(path)
-    temporary = os.path.join(folder, f".{os.path.basename(path)}.{os.getpid()}.{threading.get_ident()}.tmp")
+    # Short, whatever the name: a 255-byte name still fits its temporary.
+    temporary = os.path.join(folder, f".tmp-{secrets.token_hex(6)}")
     try:
         os.makedirs(folder, exist_ok=True)
         with open(temporary, "wb") as handle:

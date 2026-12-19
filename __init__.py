@@ -2198,6 +2198,7 @@ def _project_pins_note(session_id: str, history: Any) -> str | None:
         cwd = str(push_place._session_row(home, session_id).get("cwd") or "").strip()
         if not cwd:
             return None
+        seen = cwd
         try:
             from hermes_cli.web_server_files import _agent_fs_path
 
@@ -2205,7 +2206,14 @@ def _project_pins_note(session_id: str, history: Any) -> str | None:
         except Exception:  # noqa: BLE001 — an older Hermes: the chat's paths are this host's
             pass
         folder = project_pins.find_board(cwd)
-        return project_pins.note(folder, standing_notes.replayed(history)) if folder else None
+        if not folder:
+            return None
+        # Read on this host, named as the chat sees it (a Docker profile's
+        # container path), so the paths it's told open in its terminal.
+        shown = None
+        if seen != cwd:
+            shown = os.path.normpath(os.path.join(seen, os.path.relpath(folder, os.path.realpath(cwd))))
+        return project_pins.note(folder, standing_notes.replayed(history), shown=shown)
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         logger.debug("conduit_push: project pinboard note failed", exc_info=True)
         return None
