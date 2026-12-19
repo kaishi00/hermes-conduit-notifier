@@ -1487,6 +1487,21 @@ def test_new_work_sent_to_an_older_workstream_runs_on_the_workstream_model_set_n
     hermes.calls.clear()
     assert call("work_send", {"ref": "W2", "text": "And May."})["ok"]
     assert [p["value"] for _, p, _ in hermes.named("config.set")] == ["gpt-6.3-astra --provider openai-codex --session"]
+    # One from before that's already on the setting is kept as it is, so a pick in its chat after stands.
+    on.set_meta("model_on:W2", "")
+    hermes._sessions[runtime]["agent"] = types.SimpleNamespace(model="gpt-6.3-astra", provider="openai-codex")
+    hermes._sessions[runtime]["running"] = False
+    on.update("W2", status="done")
+    hermes.calls.clear()
+    assert call("work_send", {"ref": "W2", "text": "And June."})["ok"]
+    assert hermes.named("config.set") == []
+    assert json.loads(on.get_meta("model_on:W2")) == {"model": "gpt-6.3-astra", "provider": "openai-codex"}
+    hermes._sessions[runtime]["agent"] = types.SimpleNamespace(model="claude-fable-5-2", provider="anthropic")
+    hermes._sessions[runtime]["running"] = False
+    on.update("W2", status="done")
+    hermes.calls.clear()
+    assert call("work_send", {"ref": "W2", "text": "And July."})["ok"]
+    assert hermes.named("config.set") == []
 
 
 def test_a_workstream_on_a_model_named_for_it_alone_keeps_it_for_new_work(on, home, hermes, monkeypatch):

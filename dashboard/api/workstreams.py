@@ -121,7 +121,8 @@ async def get_workstreams_settings(request: Request, response: Response, profile
     ``quick_steps_choices``, ``coordination`` and ``coordinations``, ``max_running`` and ``max_running_limit``,
     ``after_restart`` (continue or ask), ``workstream_approvals`` (chats,
     ask or off), ``chat_approvals`` (the bot's approval mode in Hermes),
-    ``workstream_model`` (the model new workstreams start on, {"model",
+    ``workstream_model`` (the model new workstreams start on, and new
+    work sent to one whose model the user didn't change in its chat, {"model",
     "provider"?, "reasoning_effort"?}, {"reasoning_effort"} for the Bot
     Chat's model at that level, or null for the bot's own) and
     ``unavailable`` (why workstreams can't run on this Hermes, or '')."""

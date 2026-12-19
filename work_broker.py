@@ -503,8 +503,9 @@ class Broker:
         effort = str(wanted.get("reasoning_effort") or "")
         if not pulse_host.plain_flag_value(name) or (provider and not pulse_host.plain_flag_value(provider)):
             return
+        switch = name != on["model"] or bool(provider and on["provider"] and provider != on["provider"])
         try:
-            if name != on["model"] or (provider and on["provider"] and provider != on["provider"]):
+            if switch:
                 if on_authority(self.api):
                     self._pick_on_authority(call, runtime_id, opened, name, provider)
                 else:
@@ -518,7 +519,9 @@ class Broker:
             return
         # Kept once the model is on, before the level: a level that fails is tried again by a later send,
         # and the model it now runs is never taken for the user's own switch.
-        put = {key: value for key, value in wanted.items() if key != "reasoning_effort"}
+        # With no switch, only what the session itself is on: never a provider no switch put there.
+        put = ({key: value for key, value in wanted.items() if key != "reasoning_effort"} if switch
+               else {key: on[key] for key in ("model", "provider") if on.get(key)})
         if effort and effort != on["reasoning_effort"]:
             try:
                 call("config.set", {"session_id": runtime_id, "key": "reasoning", "value": effort,

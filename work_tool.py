@@ -7817,11 +7817,13 @@ def _model_follow(store: work_store.Store, work: work_store.Work) -> dict:
             put = json.loads(kept) if kept else {}
         except ValueError:
             put = {}
-        if not isinstance(put, dict) or not put.get("model"):
-            # Started before the plugin kept it: taken as what it runs, so only a later switch counts as the user's.
-            put = on
         if not on.get("model"):
             return None  # Hermes didn't say: nothing to tell the user's own switch from
+        if not isinstance(put, dict) or not put.get("model"):
+            # Started before the plugin kept it: taken as what it runs, and kept now even when no switch
+            # follows, so only a later switch in its chat counts as the user's.
+            put = {key: on[key] for key in ("model", "provider") if on.get(key)}
+            model_set(put)
         if not work_models.same(on, {key: put[key] for key in ("model", "provider") if put.get(key)}):
             return None  # the user picked another model in its chat: theirs stands
         wanted = _setting_model(home, store, work.coordinator)
