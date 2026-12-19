@@ -682,6 +682,9 @@ relay (relay 0.15+), and the end of the turn ends it.
   activity owns it (relay 0.28.1+); another host paired with the same phone
   is answered as if nobody watched and never reaches that card, even if it
   names the same session id (#156).
+- With several cards on the Lock Screen, the newest turn's is on top: Conduit
+  and the relay give each card its turn's start as its relevance score
+  (relay 0.34.1+; iOS otherwise keeps the first card started on top).
 - The relay keeps registrations in memory only (at most 8 hours, the longest
   iOS runs an activity). A relay restart stops updates; the activity then
   shows as out of date on the phone and Conduit ends it when you open it.
