@@ -6918,14 +6918,25 @@ def _model_pick_ok(picked: Any) -> bool:
     return work_store.model_pick_ok(picked)
 
 
-def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = None) -> dict:
+def sessions_revision(session_ids: list[str]) -> str:
+    """What a list of workstream chats is, in a few characters: the same ids,
+    in any order, give the same revision, so a client that holds a list with
+    this revision holds this list, whichever Hermes it read it from."""
+    return hashlib.sha256("\n".join(sorted(session_ids)).encode()).hexdigest()[:16]
+
+
+def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = None,
+             sessions_rev: Optional[str] = None) -> dict:
     """The bot's work for the Work panel: every open (unresolved) row,
     active work first, then the rest by when it last changed, each with
     what the user can do with it, and the counts the Work strip shows.
     ``resolved``: the Resolved list instead, last resolved first, a page at
     a time (``before``: resolved before that time). The open list also has
     ``coordination``: its ``mode`` and, when it's on, ``items``, what the Bot
-    Chat did to keep the work in step over the last day (work_coord.app_items)."""
+    Chat did to keep the work in step over the last day (work_coord.app_items).
+    ``sessions_rev``: the ``workstream_sessions_rev`` of the list the client
+    holds; when it's still the list, ``workstream_sessions`` is left out, since
+    it names every workstream ever started and clients read often (issue 1732)."""
     home = Path(home)
     mode = policy(home)
     out = {"policy": mode, "bot": _bot_name(home), "bot_chat": _bot_chat_of(home),
@@ -6959,7 +6970,12 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
     out["resolved_count"] = store.count(closed=True)
     # Every workstream's chat, listed or not, so Conduit keeps a resolved
     # one out of its chat lists as Hermes does.
-    out["workstream_sessions"] = store.session_ids()
+    sessions = store.session_ids()
+    out["workstream_sessions_rev"] = sessions_revision(sessions)
+    if sessions_rev == out["workstream_sessions_rev"]:
+        del out["workstream_sessions"]
+    else:
+        out["workstream_sessions"] = sessions
     screen = out["screen"]
     # Open work stays listed however old: it leaves when the user or the
     # bot resolves it (nothing resolves itself, Eric 2026-11-01).
