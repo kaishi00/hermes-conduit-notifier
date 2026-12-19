@@ -984,6 +984,7 @@ class GuestLoop:
             ledger.open_prompt(turn.id, request_id, "approval", patterns, choices)
             ledger.waiting(turn.id)
             pump.prompt(request_id, "approval", _approval_text(data), choices)
+            guest_handlers.push_close(self, guest.id, turn, "approval.needed", "")
             logger.info("Guest turn waits on its guest's answer to an approval")
 
         def on_event(name: str, data: dict) -> None:
@@ -1072,6 +1073,12 @@ class GuestLoop:
                                                             outcome["extras"].get("files", ()),
                                                             outcome["extras"].get("cards"))) - 1
                 end(next_n)
+            if not gone.is_set() and refusal["code"] is None:
+                # After the close went over the lane, from a worker of its own: a push never holds a close.
+                if outcome.get("state") == "done":
+                    guest_handlers.push_close(self, guest.id, turn, "response.ready", outcome.get("text") or "")
+                elif outcome.get("failure") not in ("stopped", "lost", None):
+                    guest_handlers.push_close(self, guest.id, turn, "turn.failed", "")
         finally:
             self.live.pop(turn.id, None)
 

@@ -23,7 +23,7 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Literal, Optional
 
@@ -53,6 +53,9 @@ class Device:
     name: str
     joined_at: int
     last_seen: int
+    # The device's push pairing with the owner's relay (guest_push.claim): installation id, gateway
+    # id, credential, relay URL and the device's end-to-end key. None until the device asks for pushes.
+    push: Optional[dict] = field(default=None, hash=False)
 
 
 @dataclass(frozen=True)
@@ -107,8 +110,8 @@ def _new_id() -> str:
 def _encode_guest(guest: Guest) -> dict[str, Any]:
     return {"name": guest.name, "mode": guest.mode, "bots": list(guest.bots), "cap": guest.cap_per_day,
             "commands": guest.commands, "created": guest.created_at, "revoked": guest.revoked_at,
-            "devices": [{"id": d.id, "name": d.name, "joined": d.joined_at, "seen": d.last_seen}
-                        for d in guest.devices]}
+            "devices": [{"id": d.id, "name": d.name, "joined": d.joined_at, "seen": d.last_seen,
+                         **({"push": d.push} if d.push else {})} for d in guest.devices]}
 
 
 def _decode_guest(guest_id: str, row: dict[str, Any]) -> Guest:
@@ -116,7 +119,8 @@ def _decode_guest(guest_id: str, row: dict[str, Any]) -> Guest:
         raise ValueError("mode")
     return Guest(id=guest_id, name=row["name"], mode=row["mode"], bots=tuple(row["bots"]), cap_per_day=row["cap"],
                  created_at=row["created"], revoked_at=row["revoked"],
-                 devices=tuple(Device(id=d["id"], name=d["name"], joined_at=d["joined"], last_seen=d["seen"])
+                 devices=tuple(Device(id=d["id"], name=d["name"], joined_at=d["joined"], last_seen=d["seen"],
+                                      push=d["push"] if isinstance(d.get("push"), dict) else None)
                                for d in row["devices"]),
                  commands=row.get("commands") is True)
 
@@ -413,6 +417,20 @@ class GuestRecords:
             devices = tuple(replace(d, last_seen=now) if d.id == device_id and now - d.last_seen >= SEEN_EVERY_S else d
                             for d in current.devices)
             state.guests[guest.id] = replace(current, devices=devices)
+
+    def set_push(self, guest_id: str, device_id: str, push: Optional[dict]) -> Optional[Device]:
+        """Keeps (or, with None, drops) a device's push pairing. Returns the
+        device as it was, None for one this guest doesn't have."""
+        with self._update() as state:
+            current = state.guests.get(guest_id)
+            if current is None:
+                return None
+            before = next((d for d in current.devices if d.id == device_id), None)
+            if before is None:
+                return None
+            state.guests[guest_id] = replace(current, devices=tuple(
+                replace(d, push=dict(push) if push else None) if d.id == device_id else d for d in current.devices))
+            return before
 
     def revoke(self, guest_id: str) -> Guest:
         with self._update() as state:

@@ -63,7 +63,7 @@ from typing import TYPE_CHECKING, Any, Optional
 import json
 from pathlib import Path
 
-from . import (guest_chats, guest_files, guest_lane, guest_voice, guest_ledger, guest_protocol, guest_records, guest_turns, room_mailbox,
+from . import (guest_chats, guest_files, guest_lane, guest_push, guest_voice, guest_ledger, guest_protocol, guest_records, guest_turns, room_mailbox,
                sealing, session_titles)
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -821,6 +821,7 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
     loop = _loop_for(root, loop)
     guest = loop.records.revoke(guest_id)
     loop.end_guest_turns(guest_id)
+    _forget_pushes(guest)  # the record goes below, and every pairing with it
     for device in guest.devices:
         _tell_revoked(loop, device.id)
     failed: Optional[Exception] = None
@@ -878,6 +879,7 @@ def remove_device(root: Any, guest_id: str, device_id: str, *, loop: Optional["G
             return
         raise guest_records.GuestRecordError("unknown_device", "That device isn't this guest's")
     loop.records.remove_device(guest_id, device_id)
+    _forget_pushes(guest, device_id)
     loop.end_guest_turns(guest_id)
     _tell_revoked(loop, device_id)
     loop.lane.forget(device_id)
@@ -966,6 +968,49 @@ def on_file(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
     return None
 
 
+def on_push(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    """The device's notifications: its pairing code claimed at its relay and
+    kept on the device's record (``{"push": true}``). A pairing it had before
+    is deleted at the relay once the new one is kept."""
+    try:
+        push = guest_push.claim(request, owner="")
+    except guest_push.GuestPushError as exc:
+        return refused(request, exc.code)
+    before = loop.records.set_push(guest.id, peer.id, push)
+    if before is None:
+        guest_push.forget(guest_records.Device(peer.id, "", 0, 0, push=push))  # the device went meanwhile
+        return refused(request, "revoked")
+    if before.push and before.push.get("credential") != push["credential"]:
+        guest_push.forget(before)
+    return guest_protocol.reply_body(request["req"], {"push": True})
+
+
+def push_close(loop: "GuestLoop", guest_id: str, turn: guest_ledger.Turn, kind: str, text: str) -> None:
+    """A guest's notification for their turn's close (``response.ready`` with
+    the reply's first words, ``turn.failed``) or prompt (``approval.needed``),
+    to each of their devices that asked for them. Never raises."""
+    try:
+        guest = loop.records.get(guest_id)
+        if guest is None or not guest.active:
+            return
+        profile_home = guest_chats._profile_home(loop.home, turn.profile)
+        bot_name = session_titles._bot_name(profile_home)
+        titles = {"response.ready": bot_name, "turn.failed": f"{bot_name} couldn't finish",
+                  "approval.needed": f"{bot_name} needs your OK"}
+        event = guest_push.event_for(kind, turn_id=turn.id, chat_id=turn.chat_id, bot=turn.profile,
+                                     bot_name=bot_name, title=titles.get(kind, bot_name), body=text,
+                                     inbox=loop.lane.identity().inbox)
+        guest_push.send(loop, guest, event)
+    except Exception as exc:  # noqa: BLE001 - a notification never fails a turn
+        logger.info("A guest's notification didn't go (%s)", type(exc).__name__)
+
+
+def _forget_pushes(guest: Optional[guest_records.Guest], device_id: Optional[str] = None) -> None:
+    for device in guest.devices if guest is not None else ():
+        if device_id is None or device.id == device_id:
+            guest_push.forget(device)
+
+
 HANDLERS: dict[str, Any] = {
     guest_protocol.BOTS: on_bots,
     guest_protocol.LEAVE: on_leave,
@@ -978,4 +1023,5 @@ HANDLERS: dict[str, Any] = {
     guest_protocol.UPLOAD: on_upload,
     guest_protocol.ATTACH: on_attach,
     guest_protocol.FILE: on_file,
+    guest_protocol.PUSH: on_push,
 }
