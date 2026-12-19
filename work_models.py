@@ -160,7 +160,7 @@ def _vendor_slug(head: str, model: str, ctx: Any, hermes_providers: Any) -> bool
         return False
 
 
-def bot_chat(home: Path, profile: str, chat_id: str) -> dict:
+def bot_chat(home: Path, profile: str, chat_id: str, *, strict: bool = False) -> Optional[dict]:
     """The model a Workstream Model of "Same as bot chat" means: the one the
     Bot Chat ``chat_id`` runs on now, when that's a pick of its own (Hermes
     Desktop's model picker, ``/model``) rather than the profile's model.
@@ -174,7 +174,12 @@ def bot_chat(home: Path, profile: str, chat_id: str) -> dict:
     can't tell (outside the one hosting the chat, a Hermes without the
     reader): the workstream then starts on the profile's model, as before.
     Unset, ``session.create`` alone ran every workstream on the profile's
-    ``model.default`` while the Bot Chat was on its own pick."""
+    ``model.default`` while the Bot Chat was on its own pick.
+
+    ``strict`` gives None instead when this process can't tell, so a
+    workstream already running keeps its model rather than going onto the
+    profile's for a chat whose pick it couldn't read."""
+    unknown = None if strict else {}
     if not chat_id:
         return {}
     # Where a gateway's session authority hosts the chat (the Webapp), the pick is in the session's
@@ -185,7 +190,7 @@ def bot_chat(home: Path, profile: str, chat_id: str) -> dict:
     except Exception:  # noqa: BLE001 — the workstream starts on the profile's model, as before
         logger.warning("conduit_push: couldn't read the Bot Chat's model from the gateway's session authority; "
                        "the workstream starts on the profile's model", exc_info=True)
-        return {}
+        return unknown
     if hosted is not None:
         if not hosted["own"]:
             return {}
@@ -197,7 +202,7 @@ def bot_chat(home: Path, profile: str, chat_id: str) -> dict:
         logger.info("conduit_push: this process can't read the Bot Chat's model (no session authority here has the "
                     "chat open, and no dashboard session host is loaded); the workstream starts on the profile's "
                     "model")
-        return {}
+        return unknown
     from . import pulse_hermes, room_setup
 
     try:
@@ -210,7 +215,7 @@ def bot_chat(home: Path, profile: str, chat_id: str) -> dict:
     except Exception:  # noqa: BLE001 — the workstream starts on the profile's model, as before
         logger.warning("conduit_push: couldn't read the Bot Chat's model; the workstream starts on the "
                        "profile's model", exc_info=True)
-        return {}
+        return unknown
     picked = overrides.get("model_override") if isinstance(overrides, dict) else None
     if not isinstance(picked, dict):
         return {}

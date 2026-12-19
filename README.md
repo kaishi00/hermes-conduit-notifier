@@ -1863,7 +1863,7 @@ question or a small task doesn't start a workstream. Change it in Conduit
     hermes -p <bot> conduit-push work on --after-restart ask  # after a restart, ask before continuing
     hermes -p <bot> conduit-push work on --approvals ask    # workstreams ask before what can't be undone
     hermes -p <bot> conduit-push work on --coordination auto   # she keeps her workstreams in step on her own
-    hermes -p <bot> conduit-push work on --model anthropic:claude-sonnet-5-5   # new workstreams' model (bot: her own)
+    hermes -p <bot> conduit-push work on --model anthropic:claude-sonnet-5-5   # workstreams' model, new work to older ones too (bot: her own)
     hermes -p <bot> conduit-push work status
 
 For every bot at once, this host has a default of its own (plugin 0.249.0+,

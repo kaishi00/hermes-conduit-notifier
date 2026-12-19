@@ -631,7 +631,8 @@ class Store:
         self.set_meta("coordination", value)
 
     def workstream_model(self) -> dict:
-        """The model new workstreams start on (``model``, and ``provider``
+        """The model new workstreams start on, and new work sent to one whose
+        model the user didn't change in its chat (``model``, and ``provider``
         and ``reasoning_effort`` when picked), ``reasoning_effort`` alone for
         the Bot Chat's model at that level, or {} for the bot's own, the one
         its Bot Chat uses."""

@@ -1401,6 +1401,13 @@ def test_same_as_bot_chat_starts_workstreams_on_the_bot_chats_own_pick(on, home,
     with caplog.at_level(logging.INFO):
         assert work.work_models.bot_chat(home, "default", BOT_CHAT) == {}
     assert "can't read the Bot Chat's model" in caplog.text
+    # New work sent to W1 (on the Bot Chat's pick) while this process can't read the pick: it keeps its
+    # model, never going onto the profile's for a chat still on its own.
+    assert work.work_models.bot_chat(home, "default", BOT_CHAT, strict=True) is None
+    (home / "config.yaml").write_text("model:\n  default: gpt-6.1-sol\n  provider: openai-codex\n")
+    model_for = work._model_follow(on, on.get("W1"))["model_for"]
+    assert model_for({"model": "claude-opus-5-5[1m]", "provider": "claude-subscription",
+                      "reasoning_effort": ""}) is None
 
 
 def test_same_as_bot_chat_reads_the_pick_from_the_gateways_session_authority(on, home, hermes, monkeypatch, caplog):
@@ -1502,6 +1509,20 @@ def test_new_work_sent_to_an_older_workstream_runs_on_the_workstream_model_set_n
     hermes.calls.clear()
     assert call("work_send", {"ref": "W2", "text": "And July."})["ok"]
     assert hermes.named("config.set") == []
+    # A switch whose answer was lost left it on the setting with the old model kept: taken as the plugin's,
+    # so it follows the next change to the setting rather than standing as the user's pick.
+    on.set_meta("model_on:W2", json.dumps({"model": "glm-5.4", "provider": "zai"}))
+    hermes._sessions[runtime]["agent"] = types.SimpleNamespace(model="gpt-6.3-astra", provider="openai-codex")
+    for text in ("And August.", "And September."):
+        if text == "And September.":
+            work.app_set_settings(home, {"workstream_model": {"model": "deepseek-v4.1-flash",
+                                                              "provider": "opencode-go"}})
+        hermes._sessions[runtime]["running"] = False
+        on.update("W2", status="done")
+        hermes.calls.clear()
+        assert call("work_send", {"ref": "W2", "text": text})["ok"]
+    assert [p["value"] for _, p, _ in hermes.named("config.set")] == [
+        "deepseek-v4.1-flash --provider opencode-go --session"]
 
 
 def test_a_workstream_on_a_model_named_for_it_alone_keeps_it_for_new_work(on, home, hermes, monkeypatch):

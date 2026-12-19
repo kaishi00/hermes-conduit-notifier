@@ -6792,7 +6792,8 @@ def app_settings(home: Path) -> dict:
     ``coordinations``), ``max_running`` (with ``max_running_limit``),
     ``after_restart`` (continue or ask), ``workstream_approvals`` (chats,
     ask or off), the bot's own approval mode in Hermes (``chat_approvals``),
-    ``workstream_model``, the model new workstreams start on (None: the
+    ``workstream_model``, the model new workstreams start on and new work
+    sent to one whose model the user didn't change in its chat (None: the
     bot's own; only ``reasoning_effort``: the bot's model at that level),
     and ``unavailable``, why workstreams can't run on this
     Hermes, or ''."""
@@ -7794,9 +7795,13 @@ def _named_model(home: Path, model: dict) -> dict:
 
 def _setting_model(home: Path, store: work_store.Store, coordinator: str) -> dict:
     """The model a workstream starts on now, by the user's Workstream Model
-    (or the Bot Chat's, for "Same as bot chat"), named."""
+    (or the Bot Chat's, for "Same as bot chat"), named; {} when this
+    process can't read the Bot Chat's pick."""
     default = store.workstream_model()
-    chat = {} if default.get("model") else work_models.bot_chat(home, work_broker.profile_of(home), coordinator)
+    chat = {} if default.get("model") else work_models.bot_chat(home, work_broker.profile_of(home), coordinator,
+                                                                strict=True)
+    if chat is None:
+        return {}  # couldn't read the Bot Chat's pick here: the workstream keeps the model it's on
     return _named_model(home, {**chat, **default})
 
 
@@ -7824,9 +7829,13 @@ def _model_follow(store: work_store.Store, work: work_store.Work) -> dict:
             # follows, so only a later switch in its chat counts as the user's.
             put = {key: on[key] for key in ("model", "provider") if on.get(key)}
             model_set(put)
-        if not work_models.same(on, {key: put[key] for key in ("model", "provider") if put.get(key)}):
-            return None  # the user picked another model in its chat: theirs stands
         wanted = _setting_model(home, store, work.coordinator)
+        if not work_models.same(on, {key: put[key] for key in ("model", "provider") if put.get(key)}):
+            if wanted.get("model") and work_models.same(on, {key: wanted[key] for key in ("model", "provider")
+                                                             if wanted.get(key)}):
+                # On the setting's model after all (a switch whose answer was lost): kept as the plugin's.
+                model_set({key: on[key] for key in ("model", "provider") if on.get(key)})
+            return None  # else the user picked another model in its chat: theirs stands
         if not wanted.get("model") or work_models.same(on, wanted):
             return None
         return wanted

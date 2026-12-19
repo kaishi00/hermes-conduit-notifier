@@ -79,7 +79,7 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
     scope.add_argument("--all", dest="every_bot", action="store_true",
                        help="this host's default, and every bot's own setting too")
     work.add_argument("--model", default=None, metavar="[PROVIDER:]MODEL",
-                      help="for on: the model new workstreams start on, like anthropic:claude-sonnet-5-5; the "
+                      help="for on: the model new workstreams start on (and new work sent to an older one), like anthropic:claude-sonnet-5-5; the "
                            "first colon ends the provider, so a model with one of its own is ollama:qwen3:8b "
                            "(\"bot\": the model its Bot Chat is on, the default)")
     pulse = commands.add_parser("pulse", help="Pulse, the proactivity experiment: on, off, status, probe, report, home, outcomes, memory, followups, "
