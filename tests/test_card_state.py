@@ -89,6 +89,19 @@ def test_hermes_hears_a_change_once(store):
     assert "servings 3" in store.note("s1")
 
 
+def test_a_note_line_past_its_cap_is_cut_to_it(store):
+    _save(store, [{"name": f"v{index}", "text": "x" * 500} for index in range(card_state_store.MAX_STATE)])
+    note = store.note("s1")
+    assert len(note) == card_state_store.MAX_NOTE_CHARS and note.endswith(" …]")
+
+
+def test_an_unreadable_file_answers_try_again(route_home, monkeypatch):
+    module = api.core._plugin_package_module("card_state_store")  # the copy the dashboard loads
+    monkeypatch.setattr(module.CardStateStore, "_load", lambda self: (_ for _ in ()).throw(PermissionError("denied")))
+    read = _http().get(f"{BASE}/boards/card-state", params={"session": "s1"})
+    assert read.status_code == 503 and "can't be read" in read.json()["detail"]
+
+
 def test_a_long_value_is_cut_in_what_hermes_hears(store):
     _save(store, [{"name": "words", "texts": ["x" * 200] * 50}])
     note = store.note("s1")
