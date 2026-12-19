@@ -354,6 +354,7 @@ def test_a_search_that_cant_be_checked_keeps_nothing(home, ledger, monkeypatch, 
 
     with monkeypatch.context() as patch, caplog.at_level(logging.DEBUG):
         patch.setattr(ledger_module, "guest_turn_for_session", broken)
+        patch.setattr(ledger_module, "live_for_hooks", broken)  # the first read, which says whether to look
         assert json.loads(_search("owner_chat", sent)) == FAILED
     assert "otter" not in " ".join(r.getMessage() for r in caplog.records)
     # The private chats themselves unreadable: the same.
@@ -567,3 +568,74 @@ def test_with_no_guest_ever_the_memory_check_reads_nothing(home, monkeypatch):
     monkeypatch.setattr(ledger_module, "private_sessions_for_hooks", lambda *a, **k: looked.append(a))
     assert not plugin._private_guest_memory(home, "owner_chat")
     assert looked == []
+
+
+# --- Final fix wave: the owner isn't held by a transient error, and a host with no live guest turn walks nothing ---
+
+
+@pytest.fixture
+def no_pause(monkeypatch):
+    monkeypatch.setattr(plugin.room_memory, "READ_RETRY_PAUSE", 0)
+
+
+def _flaky_once(monkeypatch, module, name, error):
+    real = getattr(module, name)
+    failed = []
+
+    def flaky(*args, **kwargs):
+        if not failed:
+            failed.append(1)
+            raise error
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, flaky)
+    return failed
+
+
+def test_a_transient_ledger_error_doesnt_hold_the_owner(ledger, home, monkeypatch, no_pause):
+    ledger.begin("turn-0940", "g-a", "api_priv_a", "laifu")  # a guest turn elsewhere: the full lookup runs
+    for call in (lambda: _tool("owner_chat", plugin.call_tool.TOOL_NAME),
+                 lambda: _tool("owner_chat", "memory", {"action": "add"})):
+        failed = _flaky_once(monkeypatch, ledger_module, "_open_readonly",
+                             ledger_module.LedgerReadError("OperationalError"))
+        assert not _blocked(call())
+        assert failed == [1]
+    failed = _flaky_once(monkeypatch, ledger_module, "_open_readonly",
+                         ledger_module.LedgerReadError("OperationalError"))
+    assert not plugin._private_guest_memory(home, "owner_chat")
+    assert failed == [1]
+
+
+def test_a_transient_session_store_error_doesnt_hold_the_owner(ledger, home, monkeypatch, no_pause):
+    ledger.begin("turn-0941", "g-a", "api_priv_a", "laifu")
+    failed = _flaky_once(monkeypatch, plugin, "_compaction_ancestors", sqlite3.OperationalError("database is locked"))
+    assert not _blocked(_tool("owner_chat", plugin.call_tool.TOOL_NAME))
+    assert failed == [1]
+    failed = _flaky_once(monkeypatch, plugin, "_compaction_ancestors", sqlite3.OperationalError("database is locked"))
+    assert not plugin._private_guest_memory(home, "owner_chat")
+    assert failed == [1]
+
+
+def test_with_no_live_guest_turn_the_session_store_isnt_read(ledger, home, monkeypatch):
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("the session store was walked")
+
+    monkeypatch.setattr(plugin, "_room_tool_block", lambda kwargs: None)  # room rules read state.db too
+    monkeypatch.setattr(plugin, "_compaction_ancestors", forbidden)
+    monkeypatch.setattr(ledger_module, "guest_turn_for_session", forbidden)
+    assert not _blocked(_tool("owner_chat", plugin.call_tool.TOOL_NAME))
+    # A memory write only looks further while a Private chat exists; with none, nothing either.
+    ledger.forget_chat("api_priv_a")
+    ledger.forget_chat("api_priv_b")
+    assert not _blocked(_tool("owner_chat", "memory", {"action": "add"}))
+    assert not plugin._private_guest_memory(home, "owner_chat")
+
+
+def test_a_call_that_cant_be_told_apart_isnt_called_a_guests(home, no_pause):
+    _corrupt_ledger(home)
+    result = _tool("owner_chat", plugin.call_tool.TOOL_NAME)
+    assert result["message"] == guest_rules.UNKNOWN_BLOCK.format(tool=plugin.call_tool.TOOL_NAME)
+    assert "guest" not in result["message"].lower() and "try again" in result["message"].lower()
+    memory = _tool("owner_chat", "memory", {"action": "add"})
+    assert _blocked(memory) and memory["message"] == guest_rules.UNKNOWN_LEARNING_BLOCK
+    assert "guest" not in memory["message"].lower()

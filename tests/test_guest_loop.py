@@ -911,3 +911,69 @@ def test_a_kind_the_protocol_doesnt_know_is_not_logged_verbatim(loop, lane, reco
 
     assert "forged" not in caplog.text and "wave" not in caplog.text
     assert "other" in caplog.text
+
+
+# --- Final fix wave: one huge message never stops a chat's history paging ------------------
+
+
+def test_a_huge_message_is_cut_so_the_history_keeps_paging():
+    protocol = sys.modules["conduit_push.guest_protocol"]
+    history = [{"id": 1, "role": "user", "text": "first", "at": 1},
+               {"id": 2, "role": "assistant", "text": "é" * 300_000, "at": 2},
+               {"id": 3, "role": "user", "text": "third", "at": 3},
+               {"id": 4, "role": "assistant", "text": "fourth", "at": 4}]
+
+    def page(before):
+        older = [m for m in history if before is None or m["id"] < before]
+        return {"messages": [dict(m) for m in older[-40:]], "more": len(older) > 40}
+
+    seen, before = [], None
+    for _ in range(10):
+        body = handlers._fitted("req-page-0001", page(before))
+        assert body["ok"] is True, body
+        assert protocol.encoded_len(body) <= protocol.DONE_PART_BYTES
+        messages = body["data"]["messages"]
+        assert messages
+        seen = messages + seen
+        if not body["data"]["more"]:
+            break
+        before = messages[0]["id"]
+    assert [m["id"] for m in seen] == [1, 2, 3, 4]
+    cut = seen[1]
+    assert cut["truncated"] is True and cut["role"] == "assistant" and cut["at"] == 2
+    assert cut["text"] and history[1]["text"].startswith(cut["text"])
+    assert all("truncated" not in m for m in seen if m["id"] != 2)
+    assert [m["text"] for m in seen if m["id"] != 2] == ["first", "third", "fourth"]
+
+
+# --- Final fix wave: a host with no guests gets no files and no watcher ------------------------
+
+
+def test_a_host_with_no_guests_gets_no_files_or_watcher(root, lane, records, monkeypatch):
+    monkeypatch.setattr(loop_module, "IDLE_S", 0.01)
+    root.mkdir(parents=True)
+    made = make_loop(root, lane)
+    passes = threading.Semaphore(0)
+    real = made._has_work
+
+    def has_work():
+        found = real()
+        passes.release()
+        return found
+
+    watched = threading.Event()
+    made._has_work = has_work
+    made._watch = lambda stop: watched.set()
+    try:
+        assert made.poll_once(wait=0) == 0
+        made.start()
+        for _ in range(3):  # the reader's own passes
+            assert passes.acquire(timeout=5)
+        assert not (root / "conduit-guests").exists()
+        assert not watched.is_set() and lane.reads == 0
+        # A guest arrives: the reader takes the lease and the watcher starts.
+        add_guest(records, "dev-a")
+        assert watched.wait(5)
+        assert (root / "conduit-guests" / loop_module.LEASE_NAME).exists()
+    finally:
+        made.stop()

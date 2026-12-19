@@ -153,7 +153,9 @@ def done_body(turn_id: str, n: int, text: str, usage: dict) -> dict:
 
 
 def failed_body(turn_id: str, n: int, code: str, tools: Any = None) -> dict:
-    """``tools`` (a lost turn's, each ``{name, state}`` with state done, failed or unknown) is optional."""
+    """``tools`` (each ``{name, state}`` with state done, failed or unknown) is
+    optional: a lost turn's, or a failed one's whose ledger still holds a
+    call that started and never ended."""
     body = {"turn": _turn_id(turn_id), "n": _counter(n), "code": _code(code)}
     if tools is not None:
         if not isinstance(tools, list):

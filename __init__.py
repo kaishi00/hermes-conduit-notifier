@@ -546,15 +546,21 @@ def _guest_sandbox(kwargs: dict[str, Any], *, private_chat: bool = False, home: 
     """What guest_rules holds this call to: None (the owner's, or no guest
     ledger: one stat), a guest_rules.GuestTurn, guest_rules.PRIVATE_CHAT (a
     Private guest's chat with no turn of theirs running, with
-    ``private_chat``), or guest_rules.UNKNOWN when any read fails or a guest
-    turn's chat has no ledger row and its guest isn't an active Shared guest
-    (only one reaches the owner's chats, which have none). The turn is found
-    as the push hooks find it (_find_guest_turn), fresh every call, and a
-    delegated child's as its parent's: a guest's turn that ended never holds
-    the owner's next one. ``home`` is this profile's when None."""
+    ``private_chat``), or guest_rules.UNKNOWN when a read still fails after
+    its retries or a guest turn's chat has no ledger row and its guest isn't
+    an active Shared guest (only one reaches the owner's chats, which have
+    none). One ledger read first: with no guest turn running or waiting (and
+    no Private chat, with ``private_chat``) it is the owner's, and no session
+    store is walked. Otherwise the turn is found as the push hooks find it
+    (_find_guest_turn), fresh every call, and a delegated child's as its
+    parent's: a guest's turn that ended never holds the owner's next one. A
+    locked or busy read is tried again (room_memory's READ_RETRIES), so the
+    owner's tools and memory aren't held by a moment's contention.
+    ``home`` is this profile's when None."""
+    import sqlite3
+
     from . import guest_ledger
 
-    session_id = _text(kwargs.get("session_id"))
     ids = _guest_ids(kwargs)
     if not ids:
         return None
@@ -563,35 +569,55 @@ def _guest_sandbox(kwargs: dict[str, Any], *, private_chat: bool = False, home: 
             home = get_hermes_home()
         except Exception:  # noqa: BLE001 — no home, no ledger to read
             return None
-    try:
-        if not _guest_ledger_exists(home):
-            return None
-        turn, lineage = _guest_lookup(home, ids, session_id, _text(kwargs.get("session_key")), strict=True)
-        if turn is not None:
-            chat = guest_ledger.chat_for_hooks(home, turn.chat_id)
-            if chat is None:
-                # No row: the owner's chat, which only an active Shared guest of this bot reaches.
-                guest = guest_rules.guest_record(home, turn.guest_id)
-                if guest is None or not guest.active or guest.mode != "shared" or turn.profile not in guest.bots:
-                    return guest_rules.UNKNOWN
-                return guest_rules.GuestTurn(turn, private=False)
-            return guest_rules.GuestTurn(turn, private=chat.mode == "private")
-        if private_chat:
-            hidden = guest_ledger.private_sessions_for_hooks(home)
-            if hidden and any(value in hidden for value in ids):
-                return guest_rules.PRIVATE_CHAT
-            if hidden and session_id:
-                if lineage is None:  # the lookup stopped at a run id before walking it
-                    lineage = _compaction_ancestors(session_id, home=home, strict=True, delegated=True)
-                if any(value in hidden for value in lineage):
-                    return guest_rules.PRIVATE_CHAT
-        return None
-    except Exception as exc:  # noqa: BLE001 — can't tell: held as strictly as a guest's turn
+    for attempt in range(room_memory.READ_RETRIES + 1):
+        try:
+            if not _guest_ledger_exists(home):
+                return None
+            return _guest_decide(home, ids, kwargs, private_chat)
+        except (guest_ledger.LedgerReadError, sqlite3.OperationalError) as exc:
+            if attempt < room_memory.READ_RETRIES:
+                time.sleep(room_memory.READ_RETRY_PAUSE)
+                continue
+            failure: Exception = exc
+        except Exception as exc:  # noqa: BLE001 — can't tell: held as strictly as a guest's turn
+            failure = exc
         # A LedgerReadError's text is its sqlite error's code; nothing else of an error is logged.
-        code = str(exc) if isinstance(exc, guest_ledger.LedgerReadError) else type(exc).__name__
+        code = str(failure) if isinstance(failure, guest_ledger.LedgerReadError) else type(failure).__name__
         room_rules.warn_often("guest turn", "conduit_push: couldn't tell whether a call is in a guest's turn "
                               "(%s); it's held to the guest rules", code[:64], exc_info=False)
         return guest_rules.UNKNOWN
+    return guest_rules.UNKNOWN
+
+
+def _guest_decide(home: Any, ids: list[str], kwargs: dict[str, Any], private_chat: bool) -> Any:
+    """_guest_sandbox's answer from one try at the reads; raises what they raise."""
+    from . import guest_ledger
+
+    live, private = guest_ledger.live_for_hooks(home)
+    if not live and not (private_chat and private):
+        return None
+    session_id = _text(kwargs.get("session_id"))
+    turn, lineage = (_guest_lookup(home, ids, session_id, _text(kwargs.get("session_key")), strict=True)
+                     if live else (None, None))
+    if turn is not None:
+        chat = guest_ledger.chat_for_hooks(home, turn.chat_id)
+        if chat is None:
+            # No row: the owner's chat, which only an active Shared guest of this bot reaches.
+            guest = guest_rules.guest_record(home, turn.guest_id)
+            if guest is None or not guest.active or guest.mode != "shared" or turn.profile not in guest.bots:
+                return guest_rules.UNKNOWN
+            return guest_rules.GuestTurn(turn, private=False)
+        return guest_rules.GuestTurn(turn, private=chat.mode == "private")
+    if private_chat and private:
+        hidden = guest_ledger.private_sessions_for_hooks(home)
+        if hidden and any(value in hidden for value in ids):
+            return guest_rules.PRIVATE_CHAT
+        if hidden and session_id:
+            if lineage is None:  # the lookup stopped at a run id before walking it, or never ran
+                lineage = _compaction_ancestors(session_id, home=home, strict=True, delegated=True)
+            if any(value in hidden for value in lineage):
+                return guest_rules.PRIVATE_CHAT
+    return None
 
 
 def _private_guest_memory(home: Any, session_id: Any) -> bool:
@@ -1569,8 +1595,8 @@ def _guest_turn(session_id: str, session_key: str = "") -> bool:
     An approval hook's session key that is a session-stream run's id decides
     alone: the run is the guest's or it isn't, so the owner's own run in a
     guest's Shared chat (same session) keeps its push and alert. The ledger
-    is read fresh, never from the tool block's cache, so the owner's turn
-    just after a guest's in that chat isn't taken for the guest's."""
+    is read fresh, so the owner's turn just after a guest's in that chat
+    isn't taken for the guest's."""
     ids = [value for value in dict.fromkeys((session_id, session_key)) if value]
     if not ids:
         return False
@@ -1618,9 +1644,9 @@ def _guest_lookup(home: Any, ids: list[str], session_id: str, session_key: str =
     from . import guest_ledger
 
     if _RUN_ID.fullmatch(session_key or ""):
-        return guest_ledger.guest_turn_for_session(home, session_key, cache=False, by_run=True), None
+        return guest_ledger.guest_turn_for_session(home, session_key, by_run=True), None
     for value in ids:
-        turn = guest_ledger.guest_turn_for_session(home, value, cache=False)
+        turn = guest_ledger.guest_turn_for_session(home, value)
         if turn is not None:
             return turn, None
     if not session_id:
@@ -1628,7 +1654,7 @@ def _guest_lookup(home: Any, ids: list[str], session_id: str, session_key: str =
     ancestors = (_compaction_ancestors(session_id, home=home, strict=True, delegated=True) if strict
                  else _compaction_ancestors(session_id))
     for value in ancestors:
-        turn = guest_ledger.guest_turn_for_session(home, value, cache=False)
+        turn = guest_ledger.guest_turn_for_session(home, value)
         if turn is not None:
             return turn, ancestors
     return None, ancestors

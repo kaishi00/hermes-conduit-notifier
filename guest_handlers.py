@@ -146,10 +146,20 @@ def lost_tools(turn: guest_ledger.Turn) -> list[dict]:
     return [{"name": name, "state": _LOST_STATE.get(state, "unknown")} for _, name, state in turn.tools]
 
 
+def failed_tools(turn: guest_ledger.Turn) -> Optional[list[dict]]:
+    """A failed turn's tools for its ``guest.failed`` (as ``lost_tools``), or
+    None when no call was left started: then every outcome is known and the
+    close names none. The live close (GuestLoop's) and Recover's both use it."""
+    if any(state == "started" for _, _, state in turn.tools):
+        return lost_tools(turn)
+    return None
+
+
 def close_bodies(turn: guest_ledger.Turn) -> list[tuple[str, dict]]:
     """The envelopes that closed an ended turn, with the ids they first went
     with (none for a turn still running). A done turn's parts end at
-    ``last_n``; a failed or lost turn's ``guest.failed`` is ``last_n``."""
+    ``last_n``; a failed or lost turn's ``guest.failed`` is ``last_n``, a
+    failed one's with its tools when one was left started (``failed_tools``)."""
     if turn.state == "done":
         text, usage = turn.text or "", turn.usage or {}
         count = len(guest_protocol.done_parts(turn.id, 0, text, usage))
@@ -157,7 +167,8 @@ def close_bodies(turn: guest_ledger.Turn) -> list[tuple[str, dict]]:
         return [(guest_protocol.DONE, body) for body in guest_protocol.done_parts(turn.id, first_n, text, usage)]
     if turn.state == "failed":
         return [(guest_protocol.FAILED, guest_protocol.failed_body(turn.id, turn.last_n,
-                                                                    turn.failure or "turn_failed"))]
+                                                                    turn.failure or "turn_failed",
+                                                                    tools=failed_tools(turn)))]
     if turn.state == "lost":
         return [(guest_protocol.FAILED, guest_protocol.failed_body(turn.id, turn.last_n, "lost",
                                                                     tools=lost_tools(turn)))]
@@ -450,16 +461,42 @@ def on_page(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
 
 def _fitted(req: str, page: dict) -> dict:
     """A page reply that fits one envelope: the oldest messages go first, and
-    ``more`` then says they're there."""
+    ``more`` then says they're there. A message too big for an envelope on
+    its own goes alone with its text cut to fit (``truncated: true``; its id,
+    role and time kept), so the guest can still page past it."""
     messages = list(page.get("messages") or [])
     more = bool(page.get("more"))
     while True:
         body = guest_protocol.reply_body(req, {**page, "messages": messages, "more": more})
         if guest_protocol.encoded_len(body) <= guest_protocol.DONE_PART_BYTES:
             return body
-        if len(messages) <= 1:
-            return guest_protocol.reply_body(req, code="too_large")
-        messages, more = messages[1:], True
+        if len(messages) > 1:
+            messages, more = messages[1:], True
+            continue
+        cut = _cut_to_fit(req, page, messages[0], more) if messages else None
+        return cut if cut is not None else guest_protocol.reply_body(req, code="too_large")
+
+
+def _cut_to_fit(req: str, page: dict, message: dict, more: bool) -> Optional[dict]:
+    """The page with ``message`` alone, its text cut to the longest start that
+    fits; None when not even an empty text does."""
+    text = str(message.get("text") or "")
+
+    def body_of(length: int) -> dict:
+        kept = {**message, "text": text[:length], "truncated": True}
+        return guest_protocol.reply_body(req, {**page, "messages": [kept], "more": more})
+
+    if guest_protocol.encoded_len(body_of(0)) > guest_protocol.DONE_PART_BYTES:
+        return None
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if guest_protocol.encoded_len(body_of(middle)) <= guest_protocol.DONE_PART_BYTES:
+            low = middle
+        else:
+            high = middle - 1
+    logger.info("Guest page message cut to fit an envelope (%d of %d chars)", low, len(text))
+    return body_of(low)
 
 
 # --- Join, Leave, Revoke ---------------------------------------------------------

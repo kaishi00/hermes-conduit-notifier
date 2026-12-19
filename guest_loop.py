@@ -5,6 +5,9 @@ One loop per installation reads the guest inbox: whichever process holds
 ``room_links.LinkLoop.lease`` takes the Links'). Without it the loop reads
 nothing. ``start`` runs it in a daemon thread; tests call ``poll_once``.
 
+With no guest and no invite (``GuestRecords.has_any``) the loop takes no
+lease, makes no file and starts no watcher: it only looks again now and then.
+
 ``stop`` ends the reading: an inbox read already out when it comes is let go
 unhandled, nothing new starts, and ``start`` afterwards reads on a fresh thread.
 A turn is its worker's only while this loop holds the lease and the ledger
@@ -134,6 +137,8 @@ INVITE_SWEEP_S = 3600.0
 _GUEST_ID = guest_records.ID
 _TOOL_STATES = {"tool.started": "started", "tool.completed": "done", "tool.failed": "failed"}
 _LEDGER_ERRORS = (sqlite3.Error, guest_ledger.LedgerReadError)
+# Failures of this side's stream (guest_turns), not the run's: the run is stopped so nothing more of it runs.
+_CLIENT_FAILURES = frozenset({"stream_lost", "turn_timeout"})
 
 
 class _TurnPool:
@@ -264,6 +269,8 @@ class GuestLoop:
         # still out on a read when stop() came never reads on after it.
         self._stopped = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        # The reader stop whose watcher thread runs (``_start_watcher``), if one does.
+        self._watching: Optional[threading.Event] = None
         self._local = threading.local()
 
     # --- The lease and the thread ------------------------------------------------
@@ -308,9 +315,16 @@ class GuestLoop:
             self._thread = threading.Thread(target=self._run, args=(self._stopped,), name="conduit-guest-loop",
                                             daemon=True)
             self._thread.start()
-            threading.Thread(target=self._watch, args=(self._stopped,), name="conduit-guest-requests",
-                             daemon=True).start()
         return self
+
+    def _start_watcher(self, stop: threading.Event) -> None:
+        """Starts this reader's watcher (``_watch``) once, when it first holds
+        the lease: a host with no guests never gets one."""
+        with self._lock:
+            if self._watching is stop or stop.is_set():
+                return
+            self._watching = stop
+        threading.Thread(target=self._watch, args=(stop,), name="conduit-guest-requests", daemon=True).start()
 
     def stop(self) -> None:
         """Stops reading and lets the lease go. A turn still running is let
@@ -353,9 +367,11 @@ class GuestLoop:
         backoff = 0
         while not stop.is_set():
             try:
-                if not self.lease(stop):
+                if not self._has_work() or not self.lease(stop):
+                    # No guest and no invite (no lease, no file, no watcher yet), or another loop reads.
                     stop.wait(IDLE_S)
                     continue
+                self._start_watcher(stop)
                 self._poll(room_mailbox.MAX_WAIT_S, stop)
                 backoff = 0
             except Exception as exc:  # noqa: BLE001 - the loop outlives any one pass
@@ -373,16 +389,16 @@ class GuestLoop:
         return self._poll(wait, self._stopped)
 
     def _poll(self, wait: int, stop: threading.Event) -> int:
+        if not self._has_work():
+            # No guest and no invite: no lease is taken (no file made), and the mailbox is never asked.
+            if wait:
+                stop.wait(IDLE_S)
+            return 0
         if not self.lease(stop):
             return 0
         self._local.stop = stop
         if not self._recovered:
             self._recover()
-        if not self._has_work():
-            # No guest and no invite: nothing to read, and the mailbox is never asked.
-            if wait:
-                stop.wait(IDLE_S)
-            return 0
         if self._swept_at is None or time.monotonic() - self._swept_at >= INVITE_SWEEP_S:
             self._swept_at = time.monotonic()
             self.sweep_invite_senders()
@@ -804,12 +820,31 @@ class GuestLoop:
                 return None
 
         def on_close(kind: str, bodies: list) -> bool:
+            before = _read_tools() if kind == guest_protocol.FAILED else None
             with audience.lock:  # a Reconnect sees the turn running and joins, or sees it ended
                 ended_here = end(bodies[-1]["n"])
             if ended_here is False:
                 logger.info("Guest turn had already ended elsewhere: its close isn't sent")
                 return False
+            if kind == guest_protocol.FAILED:
+                # A call left started is unknown, named as Recover names it: the ended turn's
+                # tools (frozen at its end), else as read just before.
+                after = _read_tools()
+                tools = after if after is not None else before
+                if tools:
+                    bodies[-1].update(guest_protocol.failed_body(turn.id, bodies[-1]["n"], bodies[-1]["code"],
+                                                                 tools=tools))
             return True
+
+        def _read_tools() -> Optional[list]:
+            """The turn's tools for a failed close (guest_handlers.failed_tools); [] when none was
+            left started, None when the ledger can't say."""
+            try:
+                current = ledger.get(turn.id)
+            except Exception as exc:  # noqa: BLE001 - the close still goes
+                logger.info("Guest turn's tools unread for its close (%s)", type(exc).__name__)
+                return None
+            return (guest_handlers.failed_tools(current) or []) if current is not None else None
 
         sessions: set[str] = {turn.chat_id}
 
@@ -958,6 +993,8 @@ class GuestLoop:
                     result = guest_turns.TurnResult(text="", failed="turn_failed")
             if result.failed and stop.asked.is_set() and refusal["code"] is None:
                 result.failed = "stopped"  # the guest's Stop: Hermes cancelled the run
+            if result.failed in _CLIENT_FAILURES:
+                stop_the_run()  # this side stopped listening: the run may still be going on Hermes'
             if result.failed:
                 outcome.update(state="failed", failure=result.failed)
                 pump.fail(result.failed)

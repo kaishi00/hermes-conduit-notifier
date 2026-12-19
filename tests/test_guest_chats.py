@@ -278,7 +278,8 @@ def test_an_unreadable_ledger_refuses_with_nothing_read(api, ledger, home, monke
     monkeypatch.setattr(ledger, "chat", broken)
     with pytest.raises(chats.GuestRefused) as refused:
         chats.page_for(guest(), "c1", None, ledger, home)
-    assert refused.value.code == "not_yours"
+    # A moment's lock isn't the guest's chat being someone else's: transient, so it isn't kept as the answer.
+    assert refused.value.code == "unavailable"
     assert api.requests == []
 
 

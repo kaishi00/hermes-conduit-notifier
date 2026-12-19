@@ -58,13 +58,6 @@ def ledger(tmp_path, clock):
     return Ledger(tmp_path, clock=clock)
 
 
-@pytest.fixture(autouse=True)
-def _fresh_hook_cache():
-    ledger_module._hook_cache.clear()
-    yield
-    ledger_module._hook_cache.clear()
-
-
 def test_begin_twice_returns_the_same_turn(ledger):
     first, created = ledger.begin("t1", "g1", "chat1", "rei")
     ledger.waiting("t1")
@@ -129,36 +122,34 @@ def test_a_tool_without_an_id_is_keyed_by_index_and_ended_oldest_first(ledger):
 def test_the_hook_read_sees_a_running_guest_turn_and_not_an_ended_one(tmp_path, clock):
     ledger = Ledger(tmp_path, clock=clock)
     ledger.begin("t1", "g1", "sess1", "rei")
-    seen = ledger_module.guest_turn_for_session(tmp_path, "sess1", clock=clock)
+    seen = ledger_module.guest_turn_for_session(tmp_path, "sess1")
     assert seen is not None and seen.id == "t1" and seen.guest_id == "g1"
-    assert ledger_module.guest_turn_for_session(tmp_path, "other", clock=clock) is None
+    assert ledger_module.guest_turn_for_session(tmp_path, "other") is None
     ledger.end("t1", "done", text="x", last_n=1)
     clock.now += 2.5
-    assert ledger_module.guest_turn_for_session(tmp_path, "sess1", clock=clock) is None
+    assert ledger_module.guest_turn_for_session(tmp_path, "sess1") is None
 
 
-def test_the_hook_read_caches_only_a_positive_result_for_half_a_second(tmp_path, clock):
-    assert 0 < ledger_module.HOOK_CACHE_S <= 0.5
+def test_the_hook_read_is_never_cached(tmp_path, clock):
+    # Every caller reads fresh: a guest's turn that just ended never holds the owner's next one.
     ledger = Ledger(tmp_path, clock=clock)
     ledger.begin("t1", "g1", "sess1", "rei")
-    assert ledger_module.guest_turn_for_session(tmp_path, "sess1", clock=clock).id == "t1"
+    assert ledger_module.guest_turn_for_session(tmp_path, "sess1").id == "t1"
     ledger.end("t1", "done", text="x", last_n=1)
-    clock.now += ledger_module.HOOK_CACHE_S - 0.05
-    assert ledger_module.guest_turn_for_session(tmp_path, "sess1", clock=clock).id == "t1"  # cached
-    clock.now += 0.1
-    assert ledger_module.guest_turn_for_session(tmp_path, "sess1", clock=clock) is None
+    assert ledger_module.guest_turn_for_session(tmp_path, "sess1") is None
+    assert not hasattr(ledger_module, "_hook_cache") and not hasattr(ledger_module, "HOOK_CACHE_S")
 
 
 def test_a_none_read_is_never_cached(tmp_path, clock):
     ledger = Ledger(tmp_path, clock=clock)
-    assert ledger_module.guest_turn_for_session(tmp_path, "sess1", clock=clock) is None
+    assert ledger_module.guest_turn_for_session(tmp_path, "sess1") is None
     ledger.begin("t1", "g1", "sess1", "rei")  # no clock advance
-    seen = ledger_module.guest_turn_for_session(tmp_path, "sess1", clock=clock)
+    seen = ledger_module.guest_turn_for_session(tmp_path, "sess1")
     assert seen is not None and seen.id == "t1"
 
 
 def test_a_missing_file_reads_as_no_guest_turn(tmp_path, clock):
-    assert ledger_module.guest_turn_for_session(tmp_path, "sess1", clock=clock) is None
+    assert ledger_module.guest_turn_for_session(tmp_path, "sess1") is None
 
 
 def test_the_hook_read_of_a_corrupt_database_raises(tmp_path, clock):
@@ -166,9 +157,9 @@ def test_the_hook_read_of_a_corrupt_database_raises(tmp_path, clock):
     path.parent.mkdir(parents=True)
     path.write_bytes(b"this is not a sqlite database" * 100)
     with pytest.raises(ledger_module.LedgerReadError):
-        ledger_module.guest_turn_for_session(tmp_path, "sess1", clock=clock)
+        ledger_module.guest_turn_for_session(tmp_path, "sess1")
     with pytest.raises(ledger_module.LedgerReadError):  # an error is not cached
-        ledger_module.guest_turn_for_session(tmp_path, "sess1", clock=clock)
+        ledger_module.guest_turn_for_session(tmp_path, "sess1")
 
 
 def test_the_hook_read_of_a_locked_database_raises_within_a_couple_of_seconds(tmp_path, clock):
@@ -183,7 +174,7 @@ def test_the_hook_read_of_a_locked_database_raises_within_a_couple_of_seconds(tm
     try:
         started = time.monotonic()
         with pytest.raises(ledger_module.LedgerReadError):
-            ledger_module.guest_turn_for_session(tmp_path, "sess1", clock=clock)
+            ledger_module.guest_turn_for_session(tmp_path, "sess1")
         assert time.monotonic() - started < 3
     finally:
         holder.execute("ROLLBACK")
@@ -266,7 +257,7 @@ def test_a_call_started_without_an_id_and_ended_with_one_closes_that_record(ledg
 
 
 def test_the_hook_read_never_creates_the_database(tmp_path, clock):
-    assert ledger_module.guest_turn_for_session(tmp_path, "sess1", clock=clock) is None
+    assert ledger_module.guest_turn_for_session(tmp_path, "sess1") is None
     assert not (tmp_path / lane.DIRECTORY).exists()
 
 
@@ -274,7 +265,7 @@ def test_the_hook_read_of_a_profile_home_reads_the_root_ledger(tmp_path, clock):
     Ledger(tmp_path, clock=clock).begin("t1", "g1", "sess1", "rei")
     home = tmp_path / "profiles" / "rei"
     home.mkdir(parents=True)
-    assert ledger_module.guest_turn_for_session(home, "sess1", clock=clock).id == "t1"
+    assert ledger_module.guest_turn_for_session(home, "sess1").id == "t1"
 
 
 def test_chats(ledger):
@@ -467,10 +458,10 @@ def test_a_turn_is_found_by_every_session_it_ran_under(tmp_path, clock):
     ledger.add_session("t1", "sess1-child")  # once
     for session in ("sess1", "sess1-child", "run_1"):
         assert ledger.active_guest_turn(session).id == "t1"
-        assert ledger_module.guest_turn_for_session(tmp_path, session, clock=clock).id == "t1"
+        assert ledger_module.guest_turn_for_session(tmp_path, session).id == "t1"
     ledger.end("t1", "done", text="x", last_n=1)
     clock.now += 2.5
-    assert ledger_module.guest_turn_for_session(tmp_path, "sess1-child", clock=clock) is None
+    assert ledger_module.guest_turn_for_session(tmp_path, "sess1-child") is None
     assert ledger.active_guest_turn("sess1-child") is None
 
 
@@ -487,13 +478,50 @@ def test_a_version_2_ledger_is_read_fail_closed_until_migrated(tmp_path, clock):
                            "VALUES ('old', 'g1', 'c1', 'rei', 'running', 1)")
         connection.execute("PRAGMA user_version=2")
     with pytest.raises(ledger_module.LedgerReadError):  # never "no guest turn"
-        ledger_module.guest_turn_for_session(tmp_path, "c1", clock=clock)
+        ledger_module.guest_turn_for_session(tmp_path, "c1")
     ledger = Ledger(tmp_path, clock=clock)  # the dashboard's open migrates it
-    assert ledger_module.guest_turn_for_session(tmp_path, "c1", clock=clock).id == "old"
+    assert ledger_module.guest_turn_for_session(tmp_path, "c1").id == "old"
     ledger.allow("g1", "rei", "x")
     assert len(ledger.allowed("g1", "rei")) == 1
     with sqlite3.connect(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == ledger_module.SCHEMA_VERSION == 3
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == ledger_module.SCHEMA_VERSION == 4
+
+
+def _indexes(path):
+    import sqlite3
+    with sqlite3.connect(path) as connection:
+        return {row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='turns'")}
+
+
+def test_a_version_3_ledger_gains_the_retry_index(tmp_path, clock):
+    import sqlite3
+    path = tmp_path / lane.DIRECTORY / ledger_module.FILE_NAME
+    path.parent.mkdir(parents=True)
+    with sqlite3.connect(path) as connection:
+        for statement in (ledger_module._SCHEMA_V1 + ";" + ledger_module._SCHEMA_V3).split(";"):
+            if statement.strip():
+                connection.execute(statement)
+        connection.execute("ALTER TABLE turns ADD COLUMN prompt_sha TEXT")
+        connection.execute("INSERT INTO turns (id, guest_id, chat_id, profile, state, started_at) "
+                           "VALUES ('old', 'g1', 'c1', 'rei', 'failed', 1)")
+        connection.execute("PRAGMA user_version=3")
+    assert "turns_retry" not in _indexes(path)
+    ledger = Ledger(tmp_path, clock=clock)
+    ledger.begin("t2", "g1", "c1", "rei", retry_of="old")  # the next write migrates it
+    assert "turns_retry" in _indexes(path)
+    with pytest.raises(ledger_module.AlreadyRetried):
+        ledger.begin("t3", "g1", "c1", "rei", retry_of="old")
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        plan = " ".join(str(row) for row in connection.execute(
+            "EXPLAIN QUERY PLAN SELECT 1 FROM turns WHERE retry_of=? LIMIT 1", ("old",)))
+    assert "turns_retry" in plan
+
+
+def test_a_new_ledger_has_the_retry_index(ledger):
+    ledger.begin("t1", "g1", "c1", "rei")
+    assert "turns_retry" in _indexes(ledger.path)
 
 
 def test_a_ledger_on_an_empty_root_creates_no_file(tmp_path, clock):

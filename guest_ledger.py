@@ -11,7 +11,7 @@ protection and the hooks' "is this a guest turn" check all read it.
 
 The dashboard process writes. The gateway's tool hooks only read, through
 ``guest_turn_for_session``: a read-only connection that never creates the file,
-cached 0.5 s per session when it finds a turn (a miss is never cached).
+read fresh every call.
 
 The journal mode goes through ``sqlite_journal`` like Conduit's other stores
 (WAL crashes the gateway with SIGBUS across VM file systems). ``user_version``
@@ -52,10 +52,9 @@ STATES = ("running", "waiting", "done", "failed", "lost")
 TOOL_STATES = ("started", "done", "failed")
 KEEP_DAYS = 30
 REPLY_KEEP_DAYS = 7
-HOOK_CACHE_S = 0.5
 HOOK_BUSY_MS = 1000
 FILE_NAME = "turns.db"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 _DAY = 86400
 
 
@@ -157,6 +156,10 @@ def _migrate(connection: sqlite3.Connection) -> None:
             if statement.strip():
                 connection.execute(statement)
         connection.execute("PRAGMA user_version=3")
+    if version < 4:
+        # v4: a Retry's "already retried" check finds the earlier turn's retry by index.
+        connection.execute("CREATE INDEX IF NOT EXISTS turns_retry ON turns (retry_of)")
+        connection.execute("PRAGMA user_version=4")
 
 
 def _turn(connection: sqlite3.Connection, row: tuple) -> Turn:
@@ -330,10 +333,14 @@ class Ledger:
 
     def tool(self, turn_id: str, call_id: Optional[str], name: str, state: str) -> None:
         """One record per call. A call with no id is keyed by its index in the
-        turn, and its ended event matches the oldest started call of that name."""
+        turn, and its ended event matches the oldest started call of that name.
+        Nothing changes once the turn has ended (a stopped run's late events)."""
         if state not in TOOL_STATES:
             raise ValueError("a tool is started, done or failed")
         with self._write() as connection:
+            if connection.execute("SELECT 1 FROM turns WHERE id=? AND state IN ('running','waiting')",
+                                  (turn_id,)).fetchone() is None:
+                return  # ended: its tools are what its close named, and Recover names the same
             if call_id is not None:
                 row = connection.execute(
                     "SELECT seq FROM tools WHERE turn_id=? AND call_id=?", (turn_id, call_id)).fetchone()
@@ -610,10 +617,6 @@ def _active(connection: Optional[sqlite3.Connection], session_id: str) -> Option
     return _turn(connection, row) if row else None
 
 
-_hook_cache: dict[tuple[str, str, bool], tuple[float, Optional[Turn]]] = {}
-_hook_lock = threading.Lock()
-
-
 def _active_run(connection: Optional[sqlite3.Connection], run_id: str) -> Optional[Turn]:
     """The running or waiting turn whose Hermes run is ``run_id``."""
     if connection is None:
@@ -637,53 +640,22 @@ def ledger_root(home: Path) -> Path:
     return home.parent.parent if home.parent.name == "profiles" else home
 
 
-def guest_turn_for_session(home: Path, session_id: str, *, clock: Callable[[], float] = time.time,
-                           cache: bool = True, by_run: bool = False) -> Optional[Turn]:
+def guest_turn_for_session(home: Path, session_id: str, *, by_run: bool = False) -> Optional[Turn]:
     """The running or waiting guest turn in a Hermes session (its chat, a
-    session it moved to, or its run id), for the gateway's hooks. Read-only
-    and never creates the file.
+    session it moved to, or its run id), for the gateway's hooks. Read-only,
+    read fresh every call (so the owner's turn right after a guest's in a
+    Shared chat is never read as the guest's), and never creates the file.
 
     None means there is no guest turn: no file yet, or no schema yet. Any other
     failure to read raises ``LedgerReadError``; callers (the owner-tool block)
     treat that as "unknown" and block owner tools, never as "no guest turn".
-    A found turn is cached 0.5 s per session; a None and an error never are, so
-    a turn that begins is seen at once. ``cache=False`` neither reads nor
-    fills the cache: the owner's push hooks use it, so the owner's turn right
-    after a guest's in a Shared chat is never read as the guest's.
 
     ``by_run`` matches ``session_id`` as a run id only (never a chat or a
     noted session): an approval hook's session key in a session-stream run
     names the run, so an owner's run in a guest's Shared chat stays the owner's.
     """
-    path = ledger_root(home) / guest_lane.DIRECTORY / FILE_NAME
-    key = (str(path), session_id, by_run)
-    now = clock()
-    if cache:
-        with _hook_lock:
-            hit = _hook_cache.get(key)
-            if hit is not None and 0 <= now - hit[0] < HOOK_CACHE_S:
-                return hit[1]
-    try:
-        exists = path.exists()
-    except OSError as exc:
-        raise LedgerReadError(type(exc).__name__) from exc
-    if not exists:
-        return None
-    connection = _open_readonly(path, HOOK_BUSY_MS)
-    if connection is None:
-        return None
-    try:
-        turn = _active_run(connection, session_id) if by_run else _active(connection, session_id)
-    except sqlite3.Error as exc:
-        raise LedgerReadError(type(exc).__name__) from exc
-    finally:
-        connection.close()
-    if turn is not None and cache:
-        with _hook_lock:
-            if len(_hook_cache) > 1024:
-                _hook_cache.clear()
-            _hook_cache[key] = (now, turn)
-    return turn
+    return _hook_read(home, lambda connection: (_active_run(connection, session_id) if by_run
+                                                else _active(connection, session_id)), None)
 
 
 def _hook_read(home: Path, read: Callable[[sqlite3.Connection], Any], empty: Any) -> Any:
@@ -706,6 +678,19 @@ def _hook_read(home: Path, read: Callable[[sqlite3.Connection], Any], empty: Any
         raise LedgerReadError(type(exc).__name__) from exc
     finally:
         connection.close()
+
+
+def live_for_hooks(home: Path) -> tuple[bool, bool]:
+    """Whether any guest turn is running or waiting, and whether any chat is
+    Private: one read, so a hook with neither to find decides at once and
+    walks no session store. (False, False) with no file or no schema yet."""
+    def read(connection: sqlite3.Connection) -> tuple[bool, bool]:
+        live = connection.execute(
+            "SELECT EXISTS (SELECT 1 FROM turns WHERE state IN ('running','waiting'))").fetchone()[0]
+        private = connection.execute("SELECT EXISTS (SELECT 1 FROM chats WHERE mode='private')").fetchone()[0]
+        return bool(live), bool(private)
+
+    return _hook_read(home, read, (False, False))
 
 
 def chat_for_hooks(home: Path, chat_id: str) -> Optional[Chat]:

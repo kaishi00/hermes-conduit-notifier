@@ -135,16 +135,19 @@ def page_for(guest: guest_records.Guest, chat_id: str, before: Optional[int], le
     """One page of the chat's messages (``guest_turns.read_messages``), older than
     message ``before``. Raises GuestRefused ``not_yours``, before any Hermes read
     when the ledger's view alone refuses it. A chat the ledger doesn't know is
-    the owner's: its metadata is read first, on each of the guest's bots."""
+    the owner's: its metadata is read first, on each of the guest's bots.
+    ``unavailable`` (transient, as ``list_for``) when the ledger can't be
+    read, with nothing read from Hermes."""
     if not isinstance(chat_id, str) or not chat_id:
         raise GuestRefused("not_yours")
     try:
         chat = ledger.chat(chat_id)
-    except guest_ledger.LedgerReadError:
-        raise GuestRefused("not_yours") from None
-    if chat is not None:
-        if not can_see(guest, chat, None, ledger):
+        if chat is not None and not can_see(guest, chat, None, ledger):
             raise GuestRefused("not_yours")
+    except guest_ledger.LedgerReadError:
+        logger.info("Guest chat page unreadable (LedgerReadError): refused")
+        raise GuestRefused("unavailable") from None
+    if chat is not None:
         profile = chat.profile
         endpoint = guest_turns.api_endpoint(_profile_home(home, profile), profile)
     elif guest.mode == "private" or not guest.active:

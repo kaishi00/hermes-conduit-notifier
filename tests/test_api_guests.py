@@ -331,6 +331,24 @@ def test_removing_a_device_keeps_the_guest(host):
     assert unknown.status_code == 404 and unknown.json()["code"] == "unknown_device"
 
 
+def test_a_device_id_is_checked_as_a_link_id(host):
+    # A device's id is its envelope link id (room_envelope.LINK_ID, up to 48), longer than a guest id.
+    device_id = "d" * 48
+    guest = add_guest(host.records, device_id)
+    host.lane.peers[device_id] = peer(device_id)
+    client = _client()
+    response = client.delete(f"{BASE}/guests/{guest.id}/devices/{device_id}")
+    assert response.status_code == 200, response.text
+    assert host.records.get(guest.id).devices == ()
+    assert host.lane.forgotten == [device_id]
+    for bad in ("d" * 49, "bad.id"):
+        refused = client.delete(f"{BASE}/guests/{guest.id}/devices/{bad}")
+        assert refused.status_code == 400 and refused.json()["code"] == "invalid", bad
+    # A guest id is still held to the guest id pattern.
+    refused = client.delete(f"{BASE}/guests/{'g' * 48}/devices/dev-a")
+    assert refused.status_code == 400 and refused.json()["code"] == "invalid"
+
+
 @pytest.mark.parametrize("path", ["/guests/bad.id", "/guests/" + "x" * 80])
 def test_a_malformed_guest_id_is_refused(host, path):
     response = _client().delete(BASE + path)

@@ -160,7 +160,9 @@ def _bots(value: Any) -> tuple:
 
 
 def _id(value: str, field: str = "guest") -> str:
-    if not _module("guest_records").ID.fullmatch(value):
+    # A device's id is its envelope link id (room_envelope.LINK_ID), longer than a guest's.
+    pattern = _module("room_envelope").LINK_ID if field == "device" else _module("guest_records").ID
+    if not pattern.fullmatch(value):
         raise _Refused("invalid", f"That isn't a {field} id")
     return value
 

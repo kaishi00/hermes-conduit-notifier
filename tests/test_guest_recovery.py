@@ -655,3 +655,71 @@ def test_a_retry_of_a_retry_names_every_attempts_tools(loop, lane, api, records,
         " It started these, and whether they went through is unknown: book_table."
         " Check whether each happened before doing it again.]\n"
         "Book it")
+
+
+# --- Final fix wave: a failed turn with a tool still started says so, live and on Recover alike ---
+
+
+def _closes(lane, device, turn_id):
+    return [(s[2], s[3]) for s in lane.to(device, protocol.FAILED) if s[3]["turn"] == turn_id]
+
+
+def test_a_turn_stopped_mid_tool_lists_the_tool_unknown_live_and_on_recover(loop, lane, api, records, root, fast):
+    add_guest(records, "dev-a")
+    device = peer("dev-a")
+    api.stream = lambda session_id, body: Waits(api, [
+        _frame("run.started", {"run_id": "run_1"}) + _frame("tool.started", {"tool_name": "web_search",
+                                                                             "tool_call_id": "c1"})
+        + _frame("tool.completed", {"tool_name": "web_search", "tool_call_id": "c1"})
+        + _frame("tool.started", {"tool_name": "book_table", "tool_call_id": "c2"}), WAIT,
+        _frame("run.cancelled", {}), _frame("done", {})])
+    lane.deliver(device, protocol.SEND, send("turn-0160"))
+    loop.poll_once(wait=0)
+    ledger = ledger_module.Ledger(root)
+    assert _until(lambda: len(ledger.get("turn-0160").tools) == 2)
+
+    lane.deliver(device, protocol.STOP, {"req": "stop-0160", "turn": "turn-0160"})
+    loop.poll_once(wait=0)
+    settle(loop)
+
+    (message_id, body), = _closes(lane, device, "turn-0160")
+    assert body["code"] == "stopped"
+    assert body["tools"] == [{"name": "web_search", "state": "done"}, {"name": "book_table", "state": "unknown"}]
+    lane.deliver(device, protocol.SYNC, sync("turn-0160"))
+    loop.poll_once(wait=0)
+    assert _closes(lane, device, "turn-0160") == [(message_id, body)] * 2
+
+
+def test_a_lost_stream_stops_the_run_and_names_its_unknown_tool(loop, lane, api, records, root, fast):
+    add_guest(records, "dev-a")
+    device = peer("dev-a")
+    # The stream ends with no done: the run may still be going on Hermes' side.
+    api.stream = lambda session_id, body: [
+        _frame("run.started", {"run_id": "run_1"}) + _frame("tool.started", {"tool_name": "book_table"})]
+    lane.deliver(device, protocol.SEND, send("turn-0161"))
+    loop.poll_once(wait=0)
+    settle(loop)
+
+    assert [r["path"] for r in api.requests if "/v1/runs/" in r["path"]] == ["/v1/runs/run_1/stop"]
+    (message_id, body), = _closes(lane, device, "turn-0161")
+    assert body["code"] == "stream_lost" and body["tools"] == [{"name": "book_table", "state": "unknown"}]
+    lane.deliver(device, protocol.SYNC, sync("turn-0161"))
+    loop.poll_once(wait=0)
+    assert _closes(lane, device, "turn-0161") == [(message_id, body)] * 2
+
+
+def test_a_failed_turn_with_no_tool_left_started_lists_none(loop, lane, api, records, root, fast):
+    add_guest(records, "dev-a")
+    device = peer("dev-a")
+    api.stream = lambda session_id, body: [
+        _frame("run.started", {"run_id": "run_1"}) + _frame("tool.started", {"tool_name": "web_search"})
+        + _frame("tool.completed", {"tool_name": "web_search"}) + _frame("run.failed", {"error": "boom"}),
+        _frame("done", {})]
+    lane.deliver(device, protocol.SEND, send("turn-0162"))
+    loop.poll_once(wait=0)
+    settle(loop)
+    (message_id, body), = _closes(lane, device, "turn-0162")
+    assert "tools" not in body
+    lane.deliver(device, protocol.SYNC, sync("turn-0162"))
+    loop.poll_once(wait=0)
+    assert _closes(lane, device, "turn-0162") == [(message_id, body)] * 2

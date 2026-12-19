@@ -675,9 +675,6 @@ def test_an_owners_run_in_a_shared_chat_keeps_its_approval_push(pushed, tmp_path
 def test_the_owner_hooks_read_the_ledger_fresh(tmp_path):
     ledger = ledger_module.Ledger(tmp_path)
     ledger.begin("turn-0839", "g1", "api_chat", "laifu")
-    assert ledger_module.guest_turn_for_session(tmp_path, "api_chat", cache=False).id == "turn-0839"
-    at = lambda: 1000.0  # noqa: E731
-    assert ledger_module.guest_turn_for_session(tmp_path, "api_chat", clock=at).id == "turn-0839"  # cached
+    assert ledger_module.guest_turn_for_session(tmp_path, "api_chat").id == "turn-0839"
     ledger.end("turn-0839", "done", text="ok", last_n=1)
-    assert ledger_module.guest_turn_for_session(tmp_path, "api_chat", cache=False, clock=at) is None
-    assert ledger_module.guest_turn_for_session(tmp_path, "api_chat", clock=at) is not None  # the tool block's cache
+    assert ledger_module.guest_turn_for_session(tmp_path, "api_chat") is None

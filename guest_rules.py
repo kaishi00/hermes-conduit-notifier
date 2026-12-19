@@ -39,6 +39,10 @@ GUEST_CONDUIT_TOOLS: frozenset[str] = frozenset({show_tool.TOOL_NAME, chat_done_
 CONDUIT_PREFIX = "conduit_"
 
 TOOL_BLOCK = "{tool} isn't available to guests."
+# A call that couldn't be told apart (UNKNOWN) is most likely the owner's: these don't call them a guest.
+UNKNOWN_BLOCK = "{tool} is paused for a moment while Conduit checks who's asking. Try again."
+UNKNOWN_LEARNING_BLOCK = ("Saving to memory or skills is paused for a moment while Conduit checks who's asking. "
+                          "Try again.")
 LEARNING_TOOLS = room_rules._LEARNING_TOOLS
 LEARNING_BLOCK = ("Blocked: nothing from a Private guest's chat is saved to memory or skills. "
                   "What's said here still counts within this chat.")
@@ -156,26 +160,28 @@ def may_learn(tool_name: Any, args: Any = None) -> bool:
 
 
 def tool_block(tool_name: Any, turn: Any, args: Any = None) -> Optional[str]:
-    """``TOOL_BLOCK`` for a Conduit tool off the list in a guest's turn (or
-    one that can't be told apart from one), else None."""
+    """``TOOL_BLOCK`` for a Conduit tool off the list in a guest's turn
+    (``UNKNOWN_BLOCK`` in one that can't be told apart from one), else None."""
     if not (isinstance(turn, GuestTurn) or turn is UNKNOWN):
         return None
+    message = UNKNOWN_BLOCK if turn is UNKNOWN else TOOL_BLOCK
     names = _named(tool_name, args)
     if not names:
-        return TOOL_BLOCK.format(tool=str(tool_name))  # a tool_call whose tools can't be read
+        return message.format(tool=str(tool_name))  # a tool_call whose tools can't be read
     for name in names:
         if is_conduit_tool(name) and name not in GUEST_CONDUIT_TOOLS:
-            return TOOL_BLOCK.format(tool=name)
+            return message.format(tool=name)
     return None
 
 
 def learning_block(tool_name: Any, turn: Any, args: Any = None) -> Optional[str]:
     """``LEARNING_BLOCK`` for a memory or skill write in a Private guest's
-    turn or chat (or one that can't be told apart), else None."""
+    turn or chat (``UNKNOWN_LEARNING_BLOCK`` in one that can't be told
+    apart), else None."""
     if not ((isinstance(turn, GuestTurn) and turn.private) or turn is UNKNOWN or turn is PRIVATE_CHAT):
         return None
     if any(name in LEARNING_TOOLS for name in _named(tool_name, args)):
-        return LEARNING_BLOCK
+        return UNKNOWN_LEARNING_BLOCK if turn is UNKNOWN else LEARNING_BLOCK
     return None
 
 
