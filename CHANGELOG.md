@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.302.0 (2026-12-19)
+
+### New and improved
+
+- Projects have a pinboard: notes, files and links pinned on a project's page in Conduit are kept in a hidden
+  folder inside the project (out of git), and every new chat there starts with the notes and a list of the rest.
+  A chat already open hears in one line when something is pinned or changed.
+
 ## 0.301.6 (2026-12-19)
 
 ### Fixes
