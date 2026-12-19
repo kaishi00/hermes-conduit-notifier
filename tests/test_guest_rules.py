@@ -256,25 +256,19 @@ def test_a_grandchild_of_a_compacted_background_child_keeps_the_guests_rules(led
     assert not plugin._child_guest_turns
 
 
-def test_a_full_child_map_drops_only_children_that_stopped(ledger, home, monkeypatch):
-    monkeypatch.setattr(plugin, "_CHILD_PARENTS_MAX", 3)
+def test_a_child_is_running_once_its_guest_turn_is_kept(ledger, home):
     ledger.begin("turn-0917", "g-a", "api_priv_a", "laifu")
     plugin._subagent_start(parent_session_id="api_priv_a", child_session_id="run_1", child_goal="g")
-    monkeypatch.setitem(plugin._child_guest_turns, "missed_1", guest_rules.UNKNOWN)
-    monkeypatch.setitem(plugin._child_guest_turns, "missed_2", guest_rules.UNKNOWN)
     try:
-        plugin._subagent_start(parent_session_id="api_priv_a", child_session_id="run_2", child_goal="g")
         ledger.end("turn-0917", "done", text="ok", last_n=1)
-        # The stops the hook missed went; the running child kept its turn.
-        assert set(plugin._child_guest_turns) == {"run_1", "run_2"}
-        # A child whose turn was just kept counts as running before its start finishes.
+        # Before its start finishes, a child whose turn was kept already counts as running.
         plugin._note_guest_child("run_3", "run_1")
         assert "run_3" in plugin._child_sessions and "run_3" in plugin._child_guest_turns
-        assert _blocked(_tool("run_1", "terminal", {"command": "ls"}, task_id="run_1"))
+        assert _blocked(_tool("run_3", "terminal", {"command": "ls"}, task_id="run_3"))
     finally:
         plugin._subagent_stop(child_session_id="run_3", parent_session_id="run_1")
-        plugin._subagent_stop(child_session_id="run_2", parent_session_id="api_priv_a")
         plugin._subagent_stop(child_session_id="run_1", parent_session_id="api_priv_a")
+    assert not plugin._child_guest_turns
 
 
 def test_a_child_whose_turn_cant_be_read_runs_no_commands(ledger, home, monkeypatch):

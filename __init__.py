@@ -2220,14 +2220,10 @@ def _note_guest_child(child: str, parent: str) -> None:
         if inherited is None:
             return
     with _children_lock:
-        # Marked running in the same hold as its turn is kept, so another start's cleanup can't drop it.
+        # Marked running in the same hold its turn is kept in. No cap: an entry lives exactly as long as
+        # its child's id in _child_sessions and goes with it at subagent_stop, so a running child never
+        # loses the guest's rules however many there are.
         _child_sessions.add(child)
-        if len(_child_guest_turns) >= _CHILD_PARENTS_MAX:
-            # Only entries whose child isn't running (a stop the hook missed) go: a running child keeps
-            # its turn however many there are, and stopping drops it.
-            running = _child_sessions | set(_compacted_children)
-            for stale in [key for key in _child_guest_turns if key not in running]:
-                del _child_guest_turns[stale]
         _child_guest_turns[child] = inherited
 
 
