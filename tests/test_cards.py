@@ -34,7 +34,7 @@ def test_the_schema_uses_only_what_both_sides_implement():
         assert set(schema) <= allowed, f"{path} uses {set(schema) - allowed}"
         assert schema["type"] in ("object", "array", "string", "number", "integer", "boolean"), path
         if schema.get("format") is not None:
-            assert schema["format"] in ("uri", "media-uri", "line"), path
+            assert schema["format"] in ("uri", "media-uri", "line", "code"), path
         for key, inner in schema.get("properties", {}).items():
             walk(inner, f"{path}.{key}")
         if "items" in schema:
@@ -314,3 +314,17 @@ def test_local_media_markdown_and_helpers():
         {"type": "media", "source": {"name": "Browser"}, "media": "/opt/data/screenshots/only.png"},
     ])[0]
     assert card_schema.without_local_media(only_local) is None
+
+
+def test_without_local_media_keeps_a_parent_while_a_child_holds_something():
+    [card] = card_schema.normalize_cards([{"type": "composed", "sections": [
+        {"id": "tabs", "layout": "tabs", "items": []},
+        {"in": "tabs", "label": "Shot", "items": [{"kind": "image", "url": "MEDIA:/opt/data/screenshots/a.png"}]},
+        {"in": "tabs", "label": "Notes", "items": [{"kind": "text", "text": "Still here"}]},
+    ]}])
+    assert card_schema.without_local_media(card)["sections"] == [
+        {"id": "tabs", "layout": "tabs", "items": []},
+        {"in": "tabs", "label": "Notes", "items": [{"kind": "text", "text": "Still here"}]},
+    ]
+    only_shot = {**card, "sections": card["sections"][:2]}
+    assert card_schema.without_local_media(only_shot) is None

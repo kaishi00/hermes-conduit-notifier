@@ -4234,7 +4234,8 @@ to 8, each a `column` or a `row` of up to six elements, a section marked
 body, caption or mono), `metric`, `badge`, `icon` (an SF Symbol name),
 `image` (https), `progress` (0 to 1), `divider`, `field` and `button`, each
 with a `tone` where it has one (neutral, accent, good, warning, bad).
-Conduit owns the fonts, colors and spacing. There is no HTML or script.
+Conduit owns the fonts, colors and spacing. There is no HTML; script runs
+only in an interactive card, below.
 
 - **Buttons.** A `button` element, or any card's `actions` (up to three at
   its foot): `open` a link (https, or `maps:`, `tel:`, `sms:`, `mailto:`,
@@ -4281,6 +4282,25 @@ Conduit owns the fonts, colors and spacing. There is no HTML or script.
   draws them. Until every Conduit that draws cards does, composed cards are
   left out and buttons and fields are taken off other cards, and Hermes is
   told to offer them in its reply.
+- **Interactive cards.** A composed card can carry `state` (up to 24 named
+  values: a number, text, on, numbers or texts) and `code` (JavaScript, up to
+  8,000 characters) that Conduit runs on the device in a sandbox with no
+  network, one Web Worker per card, stopped if it runs too long. `bind` on an
+  element makes its text, value, label, tone, progress or a send or copy
+  target follow an expression over the state and what the code's
+  `derive(state)` returns (an image's url and an open button's link never
+  do). Fields add `slider` and `stepper` (`min`, `max`, `step`) and
+  `segmented`; a field's value can bind to one state value, and its `on`
+  names a function called as it changes; a `run` button calls one on the
+  device, with no message to the agent. Sections nest (`id`, then `in`, three
+  levels) as rows, columns, `grid`s (2 to 4 `columns`) and `tabs` (each
+  inside section's `label`), up to 16 sections. The runtime is
+  `cards/runtime.js`, copied byte for byte into both apps. Every element
+  keeps its written value as the starting value, so the Markdown and a
+  Conduit without `card-code` in its exchange show the card at its start:
+  for those, `conduit_show` drops the state, code, binds and run buttons,
+  draws sliders and steppers as number fields and segmented as a choice,
+  puts every section at the top and keeps the first 8, and tells Hermes.
 
 ### Review cards (plugin 0.147+)
 

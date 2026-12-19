@@ -1,6 +1,6 @@
 ---
 name: drawing-boards
-description: Recipes for boards in Conduit (conduit_show cards) - a trip plan, comparing options, a dashboard from the user's own data, a tracker, showing changes as a diff, options to look at and pick from (a quick pick or a design review in rounds), and composed cards with buttons and fields (an email ready to send, a day's agenda, watches, an idea to act on) saved as templates - with which cards to use, in what order, and what to leave to the reply.
+description: Recipes for boards in Conduit (conduit_show cards) - a trip plan, comparing options, a dashboard from the user's own data, a tracker, showing changes as a diff, options to look at and pick from (a quick pick or a design review in rounds), and composed cards with buttons and fields (an email ready to send, a day's agenda, watches, an idea to act on) and with state and code that answer on the device (calculators, scalers, planners), saved as templates - with which cards to use, in what order, and what to leave to the reply.
 ---
 
 # Drawing boards in Conduit
@@ -215,6 +215,41 @@ last check, a `badge` with its state, a `progress` for a delivery; actions
 
 `text` heading ("Book the vet"), `body` with why now, `caption` with the
 source; actions `Do it` (tap, primary), `Done` (tap), `Dismiss` (tap).
+
+### Interactive cards: state and code
+
+When the answer is something the user will play with (scale a recipe,
+convert units, compare loan terms, find a meeting time across time zones,
+see a pace at different speeds), give the composed card `state` and `code`
+so it answers on the device as they move it, with no message to you:
+
+- `state`: the values the user changes, each a `name` and one starting
+  value (`number`, `text`, `on`, `numbers` or `texts`), like
+  `{"name": "servings", "number": 4}`.
+- `code`: JavaScript defining `derive(state)`, which returns what to show,
+  and the functions your fields and buttons name. Each takes `(state,
+  value)` and returns only the state values to change: `function reset() {
+  return { servings: 4 }; }`. No timers, network or storage: the card runs
+  in a sandbox.
+- `bind` on an element makes a value follow: `{"to": "value", "expr":
+  "flour"}` or `` {"to": "label", "expr": "`Servings: ${servings}`"} ``. A
+  field's value binds to one state name, which it reads and writes. Write
+  every element's starting value too (`"value": "500 g"`): it shows before
+  the code runs and wherever it can't.
+- Inputs: `slider` and `stepper` (`min`, `max`, `step`) and `segmented`
+  (`options`) besides the usual fields. A `run` button calls a function
+  (`on`) on the device; a `send` button's target can bind to state, so
+  "Scale to 6 servings" goes as the user's message when they want you to
+  carry on.
+- Nest sections: give one an `id` and later ones `in` it, with `layout`
+  `grid` (`columns` 2 to 4) or `tabs` (each section inside it gets a
+  `label`), three levels deep at most.
+
+A recipe scaler: state `servings` 4; code `function derive(s) { return {
+flour: `${125 * s.servings} g`, water: `${80 * s.servings} ml` }; }`; a
+`slider` field bound to `servings` (1 to 24); `metric`s Flour and Water
+bound to `flour` and `water`; an action Send bound to `` `Scale the method
+for ${servings}` ``. Never compute in your reply what the card computes.
 
 ### Saving it as a template
 
