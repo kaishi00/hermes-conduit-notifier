@@ -540,6 +540,7 @@ def test_a_version_4_ledger_gains_the_uploads_table(tmp_path, clock):
     path = tmp_path / lane.DIRECTORY / ledger_module.FILE_NAME
     with sqlite3.connect(path) as connection:
         connection.execute("DROP TABLE uploads")
+        connection.execute("DROP TABLE offers")
         connection.execute("PRAGMA user_version=4")
     again = Ledger(tmp_path, clock=clock)
     again.add_upload("20261219-" + "a" * 32, "g1", "cat.jpg", 3, "b" * 64)  # the next write migrates it

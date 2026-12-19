@@ -9,6 +9,15 @@ names it by folder and name (``stored_path``). The folder is a date and 32
 random hex the guest's app makes, as room files' are, so no one finds it by
 guessing.
 
+A file a guest is shown (a reply's picture, an upload in a Shared chat, a
+bot's picture) is an offer: an id the ledger's ``offers`` keeps for that guest
+and that path, while its size and mtime hold (``offer``). ``read_window`` reads
+an offer back in chunks, and answers ``gone`` once the file changed. An offer
+never names a file under the guest lane's folder, another guest's upload
+outside a Shared chat it was sent in, or a path Hermes wouldn't deliver as
+media (``validate_media_delivery_path``); without Hermes, only a profile's
+``cache`` folder and guest-files.
+
 Limits per guest: GUEST_INCOMING_BYTES of unfinished uploads and
 GUEST_DAY_BYTES uploaded in a day. Unfinished uploads go after INCOMING_TTL_S.
 Kept files stay until the guest's chats are deleted.
@@ -21,7 +30,9 @@ import contextlib
 import hashlib
 import json
 import logging
+import mimetypes
 import os
+import stat
 import shutil
 import tempfile
 import threading
@@ -29,7 +40,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from . import guest_lane, guest_ledger, guest_protocol, room_files_link
+from . import guest_lane, guest_ledger, guest_protocol, room_envelope, room_files_link
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +52,13 @@ INCOMING_TTL_S = 24 * 3600
 # Leave this much of the disk free, as room files do.
 FREE_FLOOR_BYTES = room_files_link.FREE_FLOOR_BYTES
 _META = "meta.json"
+_KINDS = {
+    "image": frozenset({"jpg", "jpeg", "png", "webp", "gif", "heic"}),
+    "audio": frozenset({"m4a", "mp3", "wav", "ogg", "opus", "aac"}),
+    "video": frozenset({"mp4", "mov", "m4v", "webm"}),
+}
+_MIMES = {"heic": "image/heic", "webp": "image/webp", "m4a": "audio/mp4", "opus": "audio/ogg",
+          "aac": "audio/aac", "m4v": "video/x-m4v", "webm": "video/webm"}
 _DAY = 86_400
 
 
@@ -55,6 +73,37 @@ class GuestFileError(Exception):
 def files_root(root: Any) -> Path:
     """Where guests' files are kept: the Hermes root's ``conduit/guest-files``."""
     return Path(root).joinpath(*GUEST_FILES)
+
+
+def kind_of(name: str) -> str:
+    """What a file is, by its extension: image, audio, video or file."""
+    extension = os.path.splitext(name)[1][1:].lower()
+    for kind, extensions in _KINDS.items():
+        if extension in extensions:
+            return kind
+    return "file"
+
+
+def mime_of(name: str) -> str:
+    extension = os.path.splitext(name)[1][1:].lower()
+    return _MIMES.get(extension) or mimetypes.guess_type(name)[0] or "application/octet-stream"
+
+
+def _validator() -> Optional[Callable[[str], Optional[str]]]:
+    """Hermes' check of a path it would deliver as media, None without Hermes."""
+    try:
+        from gateway.platforms.base import validate_media_delivery_path
+    except Exception:  # noqa: BLE001 — no Hermes here, or one without it
+        return None
+    return validate_media_delivery_path
+
+
+def _within(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _profile_home(root: Path, profile: str) -> Path:
+    return root if profile == "default" else root / "profiles" / profile
 
 
 class GuestFiles:
@@ -160,6 +209,100 @@ class GuestFiles:
         if not path.is_file():
             raise GuestFileError("not_yours")
         return path
+
+    # --- offers ---------------------------------------------------------------------
+
+    def offer(self, guest: Any, path: Any, *, chat: Optional[guest_ledger.Chat] = None) -> Optional[dict]:
+        """The ``file_entry`` ``guest`` fetches ``path`` by, in ``chat`` (where
+        it's shown, None for a bot's picture), or None for a file they may not
+        have. Judged where the path really leads."""
+        try:
+            real = os.path.realpath(os.fspath(path))
+            info = os.stat(real)
+        except (OSError, TypeError, ValueError):
+            return None
+        if not stat.S_ISREG(info.st_mode) or info.st_size > guest_protocol.MAX_FILE_BYTES:
+            return None
+        if _within(real, os.path.realpath(self.root / guest_lane.DIRECTORY)):
+            return None
+        uploads = os.path.realpath(files_root(self.root))
+        if _within(real, uploads):
+            if not self._upload_offerable(guest, os.path.relpath(real, uploads), chat):
+                return None
+        elif not self._deliverable(guest, real, chat):
+            return None
+        name = os.path.basename(real)
+        try:
+            offer = self.ledger.put_offer(guest.id, real, info.st_size, info.st_mtime_ns, name, mime_of(name))
+            return guest_protocol.file_entry(offer, name, info.st_size, mime_of(name), kind_of(name))
+        except room_envelope.EnvelopeError:  # a name no guest message could carry
+            return None
+
+    def _upload_offerable(self, guest: Any, relative: str, chat: Optional[guest_ledger.Chat]) -> bool:
+        """A guest's upload: theirs, or one sent in a Shared chat this guest can see."""
+        parts = relative.split(os.sep)
+        if len(parts) != 2:
+            return False
+        stored = self.ledger.upload(parts[0])
+        if stored is None or stored["name"] != parts[1]:
+            return False
+        if stored["guest"] == guest.id:
+            return True
+        if chat is None or chat.mode != "shared" or stored["chat"] != chat.id:
+            return False
+        from . import guest_chats  # here: guest_chats reads Hermes' API server
+
+        return guest_chats.can_see(guest, chat, None, self.ledger)
+
+    def _deliverable(self, guest: Any, real: str, chat: Optional[guest_ledger.Chat]) -> bool:
+        validate = _validator()
+        if validate is not None:
+            try:
+                return bool(validate(real))
+            except Exception as exc:  # noqa: BLE001 — what can't be checked isn't offered
+                logger.info("Media path check failed (%s): no offer", type(exc).__name__)
+                return False
+        profiles = (chat.profile,) if chat is not None else tuple(getattr(guest, "bots", ()))
+        return any(_within(real, os.path.realpath(_profile_home(self.root, profile) / "cache"))
+                   for profile in profiles)
+
+    def read_window(self, guest_id: str, offer_id: str, start: int) -> tuple[dict, list[bytes]]:
+        """Up to FILE_WINDOW chunks of an offer from chunk ``start``, and its
+        ``{file, name, size, mime, sha256, of, from}``. Raises GuestFileError
+        ``not_yours`` (not this guest's offer) or ``gone`` (changed or removed
+        since it was offered): nothing of a different file is ever read out."""
+        row = self.ledger.offer(guest_id, offer_id)
+        if row is None:
+            raise GuestFileError("not_yours")
+        try:
+            fd = os.open(row["path"], os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        except OSError:
+            raise GuestFileError("gone") from None
+        with os.fdopen(fd, "rb") as handle:
+            def unchanged() -> bool:
+                info = os.fstat(handle.fileno())
+                return info.st_size == row["size"] and info.st_mtime_ns == row["mtime_ns"]
+
+            if not unchanged():
+                raise GuestFileError("gone")
+            size = int(row["size"])
+            of = max(1, -(-size // guest_protocol.CHUNK_BYTES))
+            digest = row["sha256"]
+            if digest is None:
+                hasher = hashlib.sha256()
+                for block in iter(lambda: handle.read(1 << 20), b""):
+                    hasher.update(block)
+                digest = hasher.hexdigest()
+            chunks = []
+            for i in range(start, min(of, start + guest_protocol.FILE_WINDOW)):
+                handle.seek(i * guest_protocol.CHUNK_BYTES)
+                chunks.append(handle.read(guest_protocol.CHUNK_BYTES))
+            if not unchanged():
+                raise GuestFileError("gone")
+        if row["sha256"] is None:
+            self.ledger.set_offer_sha(offer_id, digest)
+        return ({"file": offer_id, "name": row["name"], "size": size, "mime": row["mime"], "sha256": digest,
+                 "of": of, "from": start}, chunks)
 
     # --- housekeeping ---------------------------------------------------------------
 

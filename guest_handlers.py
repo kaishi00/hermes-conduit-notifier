@@ -868,6 +868,22 @@ def on_attach(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", 
         return refused(request, exc.code)
 
 
+def on_file(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    """A window of an offer: the reply with the file's size and sha256, then its
+    chunks as ``guest.chunk`` envelopes. Neither is kept as the request's reply,
+    so the guest asking again gets the chunks again, under the same ids."""
+    try:
+        head, chunks = loop.files.read_window(guest.id, request["file"], request["from"])
+    except guest_files.GuestFileError as exc:
+        return refused(request, exc.code)
+    req = request["req"]
+    loop.lane.send(peer, guest_protocol.REPLY, guest_protocol.reply_id(req), guest_protocol.reply_body(req, head))
+    for i, data in enumerate(chunks, start=head["from"]):
+        loop.lane.send(peer, guest_protocol.CHUNK, guest_protocol.chunk_id(req, i),
+                       guest_protocol.chunk_body(req, i, data))
+    return None
+
+
 HANDLERS: dict[str, Any] = {
     guest_protocol.BOTS: on_bots,
     guest_protocol.LEAVE: on_leave,
@@ -879,4 +895,5 @@ HANDLERS: dict[str, Any] = {
     guest_protocol.STOP: on_stop,
     guest_protocol.UPLOAD: on_upload,
     guest_protocol.ATTACH: on_attach,
+    guest_protocol.FILE: on_file,
 }

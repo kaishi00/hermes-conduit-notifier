@@ -26,6 +26,7 @@ import contextlib
 import json
 import logging
 import os
+import secrets
 import sqlite3
 import threading
 import time
@@ -140,6 +141,11 @@ CREATE TABLE uploads (
 );
 CREATE INDEX uploads_by ON uploads (guest, at);
 CREATE INDEX uploads_chat ON uploads (chat);
+CREATE TABLE offers (
+    id TEXT PRIMARY KEY, guest TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL,
+    mtime_ns INTEGER NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, at INTEGER NOT NULL, sha256 TEXT
+);
+CREATE INDEX offers_path ON offers (guest, path, size, mtime_ns);
 """
 
 _TURN_COLUMNS = ("id, guest_id, chat_id, profile, run_id, state, last_n, text, failure, "
@@ -618,6 +624,37 @@ class Ledger:
                                      (guest_id, int(since))).fetchone()
         return int(row[0] or 0)
 
+    # Offers ---------------------------------------------------------------------------
+
+    def put_offer(self, guest_id: str, path: str, size: int, mtime_ns: int, name: str, mime: str) -> str:
+        """The offer id ``guest_id`` fetches ``path`` by: the one it was given
+        while the file's size and mtime hold, a new one once they change."""
+        with self._write() as connection:
+            # An earlier offer of the file as it was stays, so fetching it answers "gone".
+            row = connection.execute("SELECT id FROM offers WHERE guest=? AND path=? AND size=? AND mtime_ns=?",
+                                     (guest_id, path, int(size), int(mtime_ns))).fetchone()
+            if row is not None:
+                return row[0]
+            offer = "f." + secrets.token_hex(16)
+            connection.execute(
+                "INSERT INTO offers (id, guest, path, size, mtime_ns, name, mime, at) VALUES (?,?,?,?,?,?,?,?)",
+                (offer, guest_id, path, int(size), int(mtime_ns), name, mime, self._now()))
+            return offer
+
+    def offer(self, guest_id: str, offer_id: str) -> Optional[dict]:
+        """``guest_id``'s offer ``offer_id``; None for one that isn't theirs."""
+        with self._read() as connection:
+            row = connection.execute(
+                "SELECT id, path, size, mtime_ns, name, mime, sha256 FROM offers WHERE id=? AND guest=?",
+                (offer_id, guest_id)).fetchone() if connection is not None else None
+        if row is None:
+            return None
+        return dict(zip(("id", "path", "size", "mtime_ns", "name", "mime", "sha256"), row))
+
+    def set_offer_sha(self, offer_id: str, sha256: str) -> None:
+        with self._write() as connection:
+            connection.execute("UPDATE offers SET sha256=? WHERE id=?", (sha256, offer_id))
+
     def forget_guest(self, guest_id: str, *, chats: bool) -> None:
         """Drops a guest's turns, replies and (with ``chats``) the chats they started."""
         with self._write() as connection:
@@ -628,6 +665,7 @@ class Ledger:
             connection.execute("DELETE FROM turns WHERE guest_id=?", (guest_id,))
             connection.execute("DELETE FROM replies WHERE guest_id=?", (guest_id,))
             connection.execute("DELETE FROM allows WHERE guest_id=?", (guest_id,))
+            connection.execute("DELETE FROM offers WHERE guest=?", (guest_id,))
             if chats:
                 connection.execute("DELETE FROM chats WHERE started_by=?", (guest_id,))
 
