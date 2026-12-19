@@ -233,6 +233,8 @@ class GuestRecords:
     def _check_name(name: Any) -> str:
         if not isinstance(name, str) or not name.strip() or len(name.strip()) > MAX_NAME:
             raise GuestRecordError("invalid", f"A guest's name is 1 to {MAX_NAME} characters")
+        if "[" in name or "]" in name or len(name.strip().splitlines()) != 1:
+            raise GuestRecordError("invalid", "A guest's name must be one line without square brackets")
         return name.strip()
 
     @staticmethod

@@ -91,6 +91,8 @@ def refused(request: dict, code: str) -> dict:
 def framed_message(name: str, text: str, note: Optional[str] = None) -> str:
     """What a guest's turn sends Hermes: the framing line, a retry's note
     (``retry_note``) when there is one, then their text."""
+    name = guest_records.GuestRecords._check_name(name)
+    text = guest_chats.quote_guest_markers(text)
     if note:
         return f"[{name} is writing.]\n{note}\n{text}"
     return f"[{name} is writing.]\n{text}"
@@ -285,6 +287,10 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
             return refused(request, "not_ended")
         note = retry_note(earlier, ledger)
     try:
+        message = framed_message(guest.name, request["text"], note)
+    except guest_records.GuestRecordError:  # Pre-validation records need an owner rename.
+        return refused(request, "unavailable")
+    try:
         if chat_id == "new":
             profile = request["bot"]
             if profile not in guest.bots:
@@ -318,7 +324,6 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         return refused(request, exc.code)
     except guest_turns.GuestTurnError as exc:
         return refused(request, exc.code)
-    message = framed_message(guest.name, request["text"], note)
     try:
         turn, made = ledger.begin(turn_id, guest.id, chat_id, profile, retry_of=request.get("retry_of"),
                                   prompt_sha=guest_turns.prompt_digest(message))
