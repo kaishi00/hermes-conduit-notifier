@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.303.5 (2026-12-19)
+
+### Fixes
+
+- When nobody answered the allow ask before a bot's first click it was told to confirm, the bot was told it
+  wasn't known whether the click ran, and captured to check, which asked again. It's now told to have you
+  allow it, as for any first action, and an allow ask turned down on the phone is a no, not another ask.
+
 ## 0.303.4 (2026-12-19)
 
 ### Fixes
