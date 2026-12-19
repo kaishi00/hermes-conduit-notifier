@@ -79,7 +79,7 @@ def test_a_picture_goes_as_an_image_part(loop, lane, api, records):
     assert message[0] == {"type": "text", "text": "[Ayaka is writing.]\nLook"}
     assert message[1] == {"type": "image_url",
                           "image_url": {"url": "data:image/png;base64," + base64.b64encode(PNG).decode()}}
-    assert loop.ledger.upload(folder)["chat"] == loop.ledger.get("turn-0001").chat_id
+    assert loop.ledger.upload(folder)["chats"] == [loop.ledger.get("turn-0001").chat_id]
 
 
 def test_a_pdf_goes_as_a_file_reference_line(loop, lane, api, records):

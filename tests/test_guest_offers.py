@@ -276,3 +276,15 @@ def test_a_bots_picture_offer_stops_once_the_bot_is_taken_away(root, store):
     entry = store.offer_picture(mei, "rei", root / "profiles" / "rei")
     assert _fetch(store, mei, entry["file"]) == "ok"
     assert _fetch(store, _guest("g_mei", bots=("ami",)), entry["file"]) == "not_yours"
+
+
+def test_an_upload_sent_in_two_chats_belongs_to_both(root, store):
+    path = _upload(root, store, "g_mei", chat="c1")
+    store.ledger.set_upload_chat(FOLDER, "c2")  # the same upload named again in another chat
+    kai = _guest("g_kai", mode="shared")
+    assert store.offer(kai, str(path), chat=_chat("c2", "g_mei", "shared")) is not None
+    assert store.ledger.upload_in_chat("c2", hashlib.sha256(b"meow" * 100).hexdigest())["folder"] == FOLDER
+    store.drop_uploads("g_mei", keep_chats=frozenset({"c2"}))  # c1 deleted, c2 stays
+    assert path.exists() and store.ledger.upload(FOLDER) is not None
+    store.drop_uploads("g_mei")
+    assert not path.exists() and store.ledger.upload(FOLDER) is None

@@ -216,7 +216,7 @@ def _reads_a_file_sent_here(name: str, args: Any, home: Any, turn: Any) -> bool:
     except Exception:  # noqa: BLE001 - what can't be checked stays blocked
         return False
     return (upload is not None and upload["name"] == target.name
-            and (upload["chat"] == turn.turn.chat_id or upload["guest"] == turn.guest_id))
+            and (turn.turn.chat_id in upload["chats"] or upload["guest"] == turn.guest_id))
 
 
 _PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.M)

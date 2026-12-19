@@ -139,10 +139,13 @@ CREATE TABLE allows (
 _SCHEMA_V5 = """
 CREATE TABLE IF NOT EXISTS uploads (
     folder TEXT PRIMARY KEY, guest TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL,
-    sha256 TEXT NOT NULL, at INTEGER NOT NULL, chat TEXT
+    sha256 TEXT NOT NULL, at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS uploads_by ON uploads (guest, at);
-CREATE INDEX IF NOT EXISTS uploads_chat ON uploads (chat);
+CREATE TABLE IF NOT EXISTS upload_chats (
+    folder TEXT NOT NULL, chat TEXT NOT NULL, PRIMARY KEY (folder, chat)
+);
+CREATE INDEX IF NOT EXISTS upload_chats_chat ON upload_chats (chat);
 CREATE TABLE IF NOT EXISTS offers (
     id TEXT PRIMARY KEY, guest TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL,
     mtime_ns INTEGER NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, at INTEGER NOT NULL, sha256 TEXT,
@@ -622,39 +625,52 @@ class Ledger:
                 (folder, guest_id, name, int(size), sha256, self._now()))
 
     def upload(self, folder: str) -> Optional[dict]:
+        """The upload kept in ``folder``, with ``chats``: every chat a send named it in."""
         with self._read() as connection:
+            if connection is None:
+                return None
             row = connection.execute(
-                "SELECT folder, guest, name, size, sha256, at, chat FROM uploads WHERE folder=?",
-                (folder,)).fetchone() if connection is not None else None
+                "SELECT folder, guest, name, size, sha256, at FROM uploads WHERE folder=?", (folder,)).fetchone()
+            chats = [r[0] for r in connection.execute(
+                "SELECT chat FROM upload_chats WHERE folder=?", (folder,)).fetchall()] if row else []
         if row is None:
             return None
-        return dict(zip(("folder", "guest", "name", "size", "sha256", "at", "chat"), row))
+        return {**dict(zip(("folder", "guest", "name", "size", "sha256", "at"), row)), "chats": chats}
 
     def upload_in_chat(self, chat_id: str, sha256: str) -> Optional[dict]:
         """The upload a message in ``chat_id`` sent as a picture, found by its digest (the newest such)."""
         with self._read() as connection:
             row = connection.execute(
-                "SELECT folder, guest, name, size, sha256, at, chat FROM uploads WHERE chat=? AND sha256=? "
-                "ORDER BY at DESC LIMIT 1", (chat_id, sha256)).fetchone() if connection is not None else None
+                "SELECT u.folder, u.guest, u.name, u.size, u.sha256, u.at FROM uploads u "
+                "JOIN upload_chats c ON c.folder = u.folder WHERE c.chat=? AND u.sha256=? "
+                "ORDER BY u.at DESC LIMIT 1", (chat_id, sha256)).fetchone() if connection is not None else None
         if row is None:
             return None
-        return dict(zip(("folder", "guest", "name", "size", "sha256", "at", "chat"), row))
+        return dict(zip(("folder", "guest", "name", "size", "sha256", "at"), row))
 
     def uploads_of(self, guest_id: str) -> list[dict]:
         with self._read() as connection:
-            rows = connection.execute("SELECT folder, chat FROM uploads WHERE guest=?",
-                                      (guest_id,)).fetchall() if connection is not None else []
-        return [{"folder": r[0], "chat": r[1]} for r in rows]
+            if connection is None:
+                return []
+            folders = [r[0] for r in connection.execute("SELECT folder FROM uploads WHERE guest=?",
+                                                        (guest_id,)).fetchall()]
+            chats: dict[str, list[str]] = {folder: [] for folder in folders}
+            for folder, chat in connection.execute(
+                    "SELECT c.folder, c.chat FROM upload_chats c JOIN uploads u ON u.folder = c.folder "
+                    "WHERE u.guest=?", (guest_id,)).fetchall():
+                chats[folder].append(chat)
+        return [{"folder": folder, "chats": chats[folder]} for folder in folders]
 
     def forget_upload(self, folder: str) -> None:
         with self._write() as connection:
             connection.execute("DELETE FROM uploads WHERE folder=?", (folder,))
+            connection.execute("DELETE FROM upload_chats WHERE folder=?", (folder,))
             connection.execute("DELETE FROM offers WHERE path LIKE ?", (f"%{os.sep}{folder}{os.sep}%",))
 
     def set_upload_chat(self, folder: str, chat_id: str) -> None:
-        """The chat a send named the upload in, kept from its first send only."""
+        """A chat a send named the upload in (each one is kept: one upload can be sent in several chats)."""
         with self._write() as connection:
-            connection.execute("UPDATE uploads SET chat=? WHERE folder=? AND chat IS NULL", (chat_id, folder))
+            connection.execute("INSERT OR IGNORE INTO upload_chats (folder, chat) VALUES (?,?)", (folder, chat_id))
 
     def uploaded_since(self, guest_id: str, since: int) -> int:
         """The bytes ``guest_id`` uploaded at or after ``since``."""

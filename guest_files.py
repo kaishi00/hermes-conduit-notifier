@@ -445,7 +445,7 @@ class GuestFiles:
             return False
         if stored["guest"] == guest.id:
             return True
-        if chat is None or chat.mode != "shared" or stored["chat"] != chat.id:
+        if chat is None or chat.mode != "shared" or chat.id not in stored["chats"]:
             return False
         from . import guest_chats  # here: guest_chats reads Hermes' API server
 
@@ -510,10 +510,10 @@ class GuestFiles:
                  "of": of, "from": start}, chunks)
 
     def drop_uploads(self, guest_id: str, *, keep_chats: frozenset = frozenset()) -> None:
-        """Deletes the files ``guest_id`` sent, and their rows, except those sent in ``keep_chats``
-        (chats that stay). A file that can't be deleted keeps its row, so a later revoke tries again."""
+        """Deletes the files ``guest_id`` sent, and their rows, except those sent in any of
+        ``keep_chats`` (chats that stay). A file that can't be deleted keeps its row, so a later revoke tries again."""
         for upload in self.ledger.uploads_of(guest_id):
-            if upload["chat"] in keep_chats:
+            if any(chat in keep_chats for chat in upload["chats"]):
                 continue
             folder = files_root(self.root) / upload["folder"]
             shutil.rmtree(folder, ignore_errors=True)
