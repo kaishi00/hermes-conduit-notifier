@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.303.2 (2026-12-19)
+
+### Fixes
+
+- A bot's first click it was told to confirm on your computer now waits for both of your answers (allow
+  the chat, then Click), instead of giving up partway.
+
 ## 0.303.1 (2026-12-19)
 
 ### Fixes
