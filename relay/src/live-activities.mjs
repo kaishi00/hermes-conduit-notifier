@@ -137,6 +137,10 @@ export class LiveActivities {
       installationId,
       sessionIds: [...new Set(sessionIds)].slice(0, MAX_SESSION_IDS),
       registeredAt: this.now(),
+      // Its relevance score: the turn's start in seconds since 1970, as
+      // Conduit gives it (the registration stands in for an older Conduit's
+      // unknown start), so the newest turn's card sits on top.
+      relevanceScore: Math.floor((this.now() - (typeof startedAgoS === 'number' ? startedAgoS * 1000 : 0)) / 1000),
       lastSentAt: 0,
       pending: null,
       timer: null,
@@ -361,7 +365,7 @@ export class LiveActivities {
     activity.lastSentAt = this.now();
     activity.sending = true;
     if (end) activity.ending = true;
-    const push = liveActivityPush(state, end, { nowSeconds: Math.floor(this.now() / 1000) });
+    const push = liveActivityPush(state, end, { nowSeconds: Math.floor(this.now() / 1000), relevanceScore: activity.relevanceScore });
     let delivered = false;
     let gone = false;
     Promise.resolve()
@@ -458,7 +462,10 @@ function ownedBy(owned, gatewayId) {
 
 // The APNs request for one update or end. `content-state` must decode as
 // Conduit's HermesTurnAttributes.ContentState: keep the keys in step.
-export function liveActivityPush(state, end, { topic = undefined, nowSeconds = Math.floor(Date.now() / 1000) } = {}) {
+// `relevanceScore` is the card's place on the Lock Screen, highest on top:
+// iOS puts the first card started on top when scores are equal, so every
+// push carries the turn's start (seconds since 1970), as Conduit does.
+export function liveActivityPush(state, end, { topic = undefined, nowSeconds = Math.floor(Date.now() / 1000), relevanceScore = undefined } = {}) {
   const contentState = {
     phase: end ?? state.phase,
     tools: state.tools ?? 0,
@@ -469,6 +476,7 @@ export function liveActivityPush(state, end, { topic = undefined, nowSeconds = M
   const aps = end
     ? { timestamp: nowSeconds, event: 'end', 'content-state': contentState, 'dismissal-date': nowSeconds + DISMISS_AFTER_END_S }
     : { timestamp: nowSeconds, event: 'update', 'content-state': contentState, 'stale-date': nowSeconds + STALE_AFTER_S };
+  if (Number.isFinite(relevanceScore)) aps['relevance-score'] = relevanceScore;
   // Waiting on the user and the end are worth showing right away; the rest
   // rides APNs' low priority, which doesn't count against the app's budget.
   const urgent = Boolean(end) || state.phase === 'approval' || state.phase === 'input';
@@ -509,6 +517,8 @@ export function liveActivityStartPush(state, { sessionId, sealed, startedAtSecon
       event: 'start',
       'content-state': contentState,
       'stale-date': nowSeconds + STALE_AFTER_S,
+      // The newest turn's card on top, as liveActivityPush's.
+      'relevance-score': startedAtSeconds,
       'attributes-type': ATTRIBUTES_TYPE,
       attributes,
       'input-push-token': 1,

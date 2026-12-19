@@ -131,6 +131,23 @@ test('the update push is stale after a while; waiting on the user is urgent', ()
   assert.deepEqual(ended.payload.aps['content-state'], { phase: 'failed', tools: 1, endedAt: 100 });
 });
 
+test('every push puts the newest turn on top: the turn start is its relevance score', async () => {
+  // iOS puts the first card started on top when scores are equal, so a
+  // newer turn sat under older, finished ones (Cao Junyao 2026-12-19).
+  const { activities, sent } = harness();
+  activities.register('install-1', TOKEN_A, ['session-1'], { startedAgoS: 4 });
+  activities.register('install-1', TOKEN_B, ['session-2']);
+  activities.report('install-1', 'session-1', { phase: 'thinking', tools: 0 });
+  activities.report('install-1', 'session-2', { phase: 'thinking', tools: 0 }, 'done');
+  await settle();
+  assert.equal(sent[0].push.payload.aps['relevance-score'], 1_000 - 4, 'the start Conduit gave, in seconds');
+  assert.equal(sent[1].push.payload.aps['relevance-score'], 1_000, 'an older Conduit: the registration stands in');
+  assert.equal(sent[1].push.payload.aps.event, 'end');
+  const start = liveActivityStartPush({ phase: 'thinking', tools: 0 }, { sessionId: 's', startedAtSeconds: 10 }, { nowSeconds: 20 });
+  assert.equal(start.payload.aps['relevance-score'], 10);
+  assert.equal(liveActivityPush({ phase: 'thinking', tools: 0 }, undefined, { nowSeconds: 1 }).payload.aps['relevance-score'], undefined);
+});
+
 test('reports carry only known phases, categories and bounded numbers', () => {
   assert.deepEqual(validateReport({ session_id: 's-1', state: { phase: 'tool', tool: 'browser', tools: 4, context: 99 } }),
     { sessionId: 's-1', state: { phase: 'tool', tool: 'browser', tools: 4, context: 99 }, end: undefined });
