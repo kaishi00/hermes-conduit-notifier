@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.307.1 (2026-12-19)
+
+### Security
+
+- A guest's background helpers keep the guest's limits however many are running at once.
+
 ## 0.307.0 (2026-12-19)
 
 ### New and improved
