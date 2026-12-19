@@ -188,6 +188,12 @@ GOOD = {
     protocol.ANSWER: {"req": "req-0001", "turn": "turn-0001", "prompt": "p1", "choice": "once"},
     protocol.SYNC: {"req": "req-0001", "turn": "turn-0001", "after": -1},
     protocol.LEAVE: {"req": "req-0001"},
+    protocol.UPLOAD: {"req": "req-0012", "upload": "20261219-" + "a" * 32, "name": "p.jpg", "size": 3,
+                      "sha256": "b" * 64, "i": 0, "of": 1, "data": "YWJj"},
+    protocol.ATTACH: {"req": "req-0013", "upload": "20261219-" + "a" * 32},
+    protocol.FILE: {"req": "req-0014", "file": "f." + "0" * 32, "from": 0},
+    protocol.PUSH: {"req": "req-0015", "relay_url": "https://push.milim.dev", "code": "ABCDE",
+                    "installation_id": "inst", "e2e": {"kid": "0" * 32, "secret": "A" * 43}},
 }
 
 
@@ -275,3 +281,123 @@ def test_sync_needs_an_after_and_a_retry_names_another_turn():
     with pytest.raises(envelope.EnvelopeError):
         protocol.parse_request(protocol.SEND, {**retry, "retry_of": retry["turn"]})
     assert "retry_of" not in protocol.parse_request(protocol.SEND, {**retry, "retry_of": None})
+
+
+# --- Stage 3: files, cards and notifications --------------------------------
+
+_UPLOAD = "20261219-" + "a" * 32
+
+
+def _chunk(i=0, of=2, size=100_000, data=b"x" * 10):
+    import base64
+    return {"req": "req_00000101", "upload": _UPLOAD, "name": "photo.jpg", "size": size,
+            "sha256": "b" * 64, "i": i, "of": of, "data": base64.b64encode(data).decode()}
+
+
+def test_upload_chunk_round_trips():
+    body = _chunk()
+    assert protocol.parse_request(protocol.UPLOAD, body) == body
+
+
+def test_upload_refuses_a_chunk_past_of():
+    with pytest.raises(protocol.room_envelope.EnvelopeError):
+        protocol.parse_request(protocol.UPLOAD, _chunk(i=2))
+    with pytest.raises(protocol.room_envelope.EnvelopeError):
+        protocol.parse_request(protocol.UPLOAD, _chunk(of=3))  # of is ceil(size / CHUNK_BYTES)
+
+
+def test_upload_refuses_a_chunk_over_chunk_bytes():
+    with pytest.raises(protocol.room_envelope.EnvelopeError):
+        protocol.parse_request(protocol.UPLOAD, _chunk(data=b"x" * (protocol.CHUNK_BYTES + 1)))
+
+
+def test_attach_names_an_upload():
+    body = {"req": "req_00000102", "upload": _UPLOAD}
+    assert protocol.parse_request(protocol.ATTACH, body) == body
+    with pytest.raises(protocol.room_envelope.EnvelopeError):
+        protocol.parse_request(protocol.ATTACH, {"req": "req_00000102", "upload": "../x"})
+
+
+def test_send_with_files_and_no_text():
+    body = {"req": "req_00000103", "turn": "turn_00000101", "chat": "c1", "text": "",
+            "files": [{"upload": _UPLOAD, "name": "photo.jpg"}]}
+    assert protocol.parse_request(protocol.SEND, body)["files"] == body["files"]
+    sent = protocol.parse_send(protocol.send_body("turn_00000101", "c1", "", files=[(_UPLOAD, "photo.jpg")]))
+    assert sent.files == ((_UPLOAD, "photo.jpg"),) and sent.text == ""
+
+
+def test_send_with_a_voice_message():
+    voice = {"upload": _UPLOAD, "name": "voice.m4a", "words": "see you at seven"}
+    body = {"req": "req_00000104", "turn": "turn_00000102", "chat": "c1", "text": "", "voice": voice}
+    assert protocol.parse_request(protocol.SEND, body)["voice"] == voice
+    sent = protocol.parse_send(protocol.send_body("turn_00000102", "c1", "", voice=(_UPLOAD, "voice.m4a", None)))
+    assert sent.voice == (_UPLOAD, "voice.m4a", None)
+
+
+def test_send_refuses_eleven_files():
+    files = [{"upload": _UPLOAD, "name": f"p{i}.jpg"} for i in range(11)]
+    with pytest.raises(protocol.room_envelope.EnvelopeError):
+        protocol.parse_request(protocol.SEND, {"req": "req_00000105", "turn": "turn_00000103", "chat": "c1",
+                                               "text": "hi", "files": files})
+
+
+def test_send_refuses_empty_text_without_files():
+    with pytest.raises(protocol.room_envelope.EnvelopeError):
+        protocol.parse_request(protocol.SEND, {"req": "req_00000106", "turn": "turn_00000104", "chat": "c1",
+                                               "text": ""})
+    with pytest.raises(protocol.room_envelope.EnvelopeError):
+        protocol.send_body("turn_00000104", "c1", "")
+
+
+def test_file_request_needs_an_offer_id():
+    good = {"req": "req_00000107", "file": "f." + "0" * 32, "from": 0}
+    assert protocol.parse_request(protocol.FILE, good) == good
+    with pytest.raises(protocol.room_envelope.EnvelopeError):
+        protocol.parse_request(protocol.FILE, {**good, "file": "f.abc"})
+    with pytest.raises(protocol.room_envelope.EnvelopeError):
+        protocol.parse_request(protocol.FILE, {**good, "from": -1})
+
+
+def _push(**over):
+    body = {"req": "req_00000108", "relay_url": "https://push.milim.dev", "code": "ABCDE-FGHIJ",
+            "installation_id": "inst_1", "e2e": {"kid": "0" * 32, "secret": "A" * 43}}
+    body.update(over)
+    return body
+
+
+def test_push_request_checks_the_key():
+    assert protocol.parse_request(protocol.PUSH, _push()) == _push()
+    with pytest.raises(protocol.room_envelope.EnvelopeError):
+        protocol.parse_request(protocol.PUSH, _push(e2e={"kid": "0" * 31, "secret": "A" * 43}))
+    with pytest.raises(protocol.room_envelope.EnvelopeError):
+        protocol.parse_request(protocol.PUSH, _push(e2e={"kid": "0" * 32, "secret": "A" * 42}))
+
+
+def test_done_carries_files_and_cards_on_its_last_part_only():
+    files = [protocol.file_entry("f." + "1" * 32, "chart.png", 1234, "image/png", "image")]
+    cards = {"cards": [{"kind": "stat", "title": "Steps", "value": "9,000"}], "markdown": "Steps: 9,000"}
+    parts = protocol.done_parts("turn_00000105", 0, "x" * 400_000, {"turns": 1}, files=files, cards=cards)
+    assert len(parts) == 3
+    assert [("files" in p, "cards" in p) for p in parts] == [(False, False), (False, False), (True, True)]
+    assert parts[-1]["files"] == files and parts[-1]["cards"]["markdown"] == "Steps: 9,000"
+    assert all(protocol.encoded_len(p) <= protocol.DONE_PART_BYTES for p in parts)
+    one = protocol.done_body("turn_00000105", 0, "ok", {}, files=files, cards=cards)
+    assert one["files"] == files and one["cards"] == cards
+
+
+def test_file_entry_checks_its_kind():
+    with pytest.raises(protocol.room_envelope.EnvelopeError):
+        protocol.file_entry("f." + "1" * 32, "a.bin", 1, "application/octet-stream", "blob")
+
+
+def test_chunk_id_is_c_dot_req_dot_i():
+    assert protocol.chunk_id("req_00000109", 3) == "c.req_00000109.3"
+    body = protocol.chunk_body("req_00000109", 3, b"abc")
+    assert body == {"req": "req_00000109", "i": 3, "data": "YWJj"}
+
+
+def test_bot_avatar_is_an_offer_and_revision():
+    avatar = {"file": "f." + "2" * 32, "revision": "png:1:2"}
+    assert protocol.bot_body("furina", "Furina", avatar)["avatar"] == avatar
+    with pytest.raises(protocol.room_envelope.EnvelopeError):
+        protocol.bot_body("furina", "Furina", "png:1:2")
