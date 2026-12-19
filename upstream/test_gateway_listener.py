@@ -571,8 +571,15 @@ def test_dashboard_shapes_are_refused_before_anything_runs(listener):
             assert fresh["message_count"] == 0 and fresh["running"] is False, fresh
         else:
             assert _refusal(dashboard_create) == "invalid_params", dashboard_create
+            made = None
 
         sid = (await sock.result("session.create", _create()))["session_id"]
+        if made is not None:
+            # The same kind of chat as the authority's shape makes: its surface
+            # decides its tools, so `desktop` must have landed as `gui`.
+            ours = await sock.result("session.info", {"session_id": sid})
+            theirs = await sock.result("session.info", {"session_id": made})
+            assert ours.get("tools") and theirs.get("tools") == ours["tools"], (ours.get("tools"), theirs.get("tools"))
         no_id = await sock.call("prompt.submit", {"session_id": sid, "text": "hello"})
         assert _refusal(no_id) == "invalid_params", no_id
         with_images = await sock.call("session.resume", {**_resume(sid, omit_messages=False), "inline_images": False})
