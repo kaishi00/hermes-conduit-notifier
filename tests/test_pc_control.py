@@ -426,7 +426,8 @@ def test_a_first_confirmed_click_waits_for_both_asks(store, monkeypatch):
     monkeypatch.setattr(store, "take_result", lambda request_id: None)
     result = tool.handle({"action": "click", "element": 1, "confirm": True}, session_id=SESSION, store=store,
                          sleep=lambda s: waits.append(s))
-    assert sum(waits) >= 2 * tool.ASK_WAIT_S - 1
+    # Allowing at the last moment still leaves the Click card its whole wait.
+    assert sum(waits) >= tool.PC_ASK_TTL_MINUTES * 60 + tool.ASK_WAIT_S - 1
     assert "isn't known whether" in json.loads(result)["note"]
 
 
@@ -462,6 +463,9 @@ def test_an_older_conduit_gets_no_point_and_no_confirmed_click(store):
     ({"action": "point"}, "point needs element"),
     ({"action": "point", "element": True}, "point needs element"),
     ({"action": "point", "coordinate": [True, False]}, "point needs element"),
+    ({"action": "drag", "from_element": True, "to_element": 2}, "drag needs"),
+    ({"action": "drag", "from_coordinate": [True, 0], "to_coordinate": [1, 2]}, "drag needs"),
+    ({"action": "set_value", "element": True, "value": "x"}, "set_value needs element"),
     ({"action": "point", "element": 1, "label": "x" * 81}, "label is text of at most 80"),
     ({"action": "click", "element": 1, "label": "Send"}, "label is for point"),
     ({"action": "type", "text": "hi", "confirm": True}, "confirm is for click"),

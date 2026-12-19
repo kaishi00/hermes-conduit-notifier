@@ -35,7 +35,7 @@ from hermes_constants import get_hermes_home
 from . import client, session_titles
 from .events import push_event
 from .pc_control_store import PcControlStore
-from .present_store import PresentError, PresentStore
+from .present_store import PC_ASK_TTL_MINUTES, PresentError, PresentStore
 
 logger = logging.getLogger("hermes.plugins.conduit_push")
 
@@ -237,8 +237,13 @@ def _wait_for(store: PcControlStore, request: dict[str, Any], computer: str, inf
               action: str, args: dict[str, Any], sleep: Callable[[float], None]) -> Any:
     asks = request["needs_ok"]
     confirm = args.get("confirm") is True
-    # A chat's first action that is a confirmed click waits for both asks.
-    wait = (ASK_WAIT_S * (2 if asks and confirm else 1) if asks or confirm else ACTION_WAIT_S) \
+    # A chat's first confirmed click waits for both asks: the allow ask for as long as it stays answerable, then
+    # the Click card.
+    if asks and confirm:
+        base = PC_ASK_TTL_MINUTES * 60 + ASK_WAIT_S
+    else:
+        base = ASK_WAIT_S if asks or confirm else ACTION_WAIT_S
+    wait = base \
         + (0.0 if action == "point" else min(30.0, float(args.get("seconds") or 0)))
     waited = 0.0
     result = None
