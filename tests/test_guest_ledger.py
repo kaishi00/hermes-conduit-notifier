@@ -136,15 +136,121 @@ def test_the_hook_read_sees_a_running_guest_turn_and_not_an_ended_one(tmp_path, 
     assert ledger_module.guest_turn_for_session(tmp_path, "sess1", clock=clock) is None
 
 
-def test_the_hook_read_is_cached_for_two_seconds(tmp_path, clock):
+def test_the_hook_read_caches_only_a_positive_result_for_half_a_second(tmp_path, clock):
+    assert 0 < ledger_module.HOOK_CACHE_S <= 0.5
     ledger = Ledger(tmp_path, clock=clock)
     ledger.begin("t1", "g1", "sess1", "rei")
     assert ledger_module.guest_turn_for_session(tmp_path, "sess1", clock=clock).id == "t1"
     ledger.end("t1", "done", text="x", last_n=1)
-    clock.now += 1.9
+    clock.now += ledger_module.HOOK_CACHE_S - 0.05
     assert ledger_module.guest_turn_for_session(tmp_path, "sess1", clock=clock).id == "t1"  # cached
-    clock.now += 0.2
+    clock.now += 0.1
     assert ledger_module.guest_turn_for_session(tmp_path, "sess1", clock=clock) is None
+
+
+def test_a_none_read_is_never_cached(tmp_path, clock):
+    ledger = Ledger(tmp_path, clock=clock)
+    assert ledger_module.guest_turn_for_session(tmp_path, "sess1", clock=clock) is None
+    ledger.begin("t1", "g1", "sess1", "rei")  # no clock advance
+    seen = ledger_module.guest_turn_for_session(tmp_path, "sess1", clock=clock)
+    assert seen is not None and seen.id == "t1"
+
+
+def test_a_missing_file_reads_as_no_guest_turn(tmp_path, clock):
+    assert ledger_module.guest_turn_for_session(tmp_path, "sess1", clock=clock) is None
+
+
+def test_the_hook_read_of_a_corrupt_database_raises(tmp_path, clock):
+    path = tmp_path / lane.DIRECTORY / "turns.db"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"this is not a sqlite database" * 100)
+    with pytest.raises(ledger_module.LedgerReadError):
+        ledger_module.guest_turn_for_session(tmp_path, "sess1", clock=clock)
+    with pytest.raises(ledger_module.LedgerReadError):  # an error is not cached
+        ledger_module.guest_turn_for_session(tmp_path, "sess1", clock=clock)
+
+
+def test_the_hook_read_of_a_locked_database_raises_within_a_couple_of_seconds(tmp_path, clock):
+    import sqlite3
+    import time
+
+    ledger = Ledger(tmp_path, clock=clock)
+    ledger.begin("t1", "g1", "sess1", "rei")
+    holder = sqlite3.connect(ledger.path, isolation_level=None)
+    holder.execute("PRAGMA journal_mode=DELETE")  # in WAL an exclusive writer doesn't block readers
+    holder.execute("BEGIN EXCLUSIVE")
+    try:
+        started = time.monotonic()
+        with pytest.raises(ledger_module.LedgerReadError):
+            ledger_module.guest_turn_for_session(tmp_path, "sess1", clock=clock)
+        assert time.monotonic() - started < 3
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+
+
+def test_ledger_reads_of_a_corrupt_database_raise(tmp_path, clock):
+    ledger = Ledger(tmp_path, clock=clock)
+    ledger.path.write_bytes(b"this is not a sqlite database" * 100)
+    with pytest.raises(ledger_module.LedgerReadError):
+        ledger.get("t1")
+    with pytest.raises(ledger_module.LedgerReadError):
+        ledger.reply("g1", "r1")
+    with pytest.raises(ledger_module.LedgerReadError):
+        ledger.batches_after("t1", 0)
+
+
+def test_ledger_reads_of_a_missing_file_are_empty(tmp_path, clock):
+    ledger = Ledger(tmp_path, clock=clock)
+    ledger.path.unlink()
+    assert ledger.get("t1") is None
+    assert ledger.reply("g1", "r1") is None
+
+
+def test_ledger_root_uses_hermes_answer_when_it_has_one(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake(home=None):
+        seen["home"] = home
+        return tmp_path / "the-root"
+
+    monkeypatch.setattr(sys.modules["hermes_constants"], "get_default_hermes_root", fake, raising=False)
+    home = tmp_path / "somewhere" / "rei"
+    assert ledger_module.ledger_root(home) == tmp_path / "the-root"
+    assert seen["home"] == home
+
+
+def test_ledger_root_falls_back_to_the_profiles_suffix(tmp_path, monkeypatch):
+    monkeypatch.delattr(sys.modules["hermes_constants"], "get_default_hermes_root", raising=False)
+    assert ledger_module.ledger_root(tmp_path / "profiles" / "rei") == tmp_path
+    assert ledger_module.ledger_root(tmp_path) == tmp_path
+
+    def old(): return tmp_path  # an older Hermes: no home keyword
+    monkeypatch.setattr(sys.modules["hermes_constants"], "get_default_hermes_root", old, raising=False)
+    assert ledger_module.ledger_root(tmp_path / "profiles" / "rei") == tmp_path
+
+
+def test_a_run_twice_tool_survives_a_restart_as_done_then_started(tmp_path, clock):
+    first = Ledger(tmp_path, clock=clock)
+    first.begin("t1", "g1", "c1", "rei")
+    first.tool("t1", "a", "web", "started")
+    first.tool("t1", "a", "web", "done")
+    first.tool("t1", "b", "web", "started")
+    first.begin("t2", "g1", "c2", "rei")
+    first.tool("t2", None, "web", "started")
+    first.tool("t2", None, "web", "done")
+    first.tool("t2", None, "web", "started")
+    fresh = Ledger(tmp_path, clock=clock)
+    tools = {t.id: t.tools for t in fresh.orphaned(set())}
+    assert [s for _, _, s in tools["t1"]] == ["done", "started"]
+    assert [s for _, _, s in tools["t2"]] == ["done", "started"]
+
+
+def test_a_call_started_without_an_id_and_ended_with_one_closes_that_record(ledger):
+    ledger.begin("t1", "g1", "c1", "rei")
+    ledger.tool("t1", None, "web", "started")
+    ledger.tool("t1", "x1", "web", "done")
+    assert ledger.get("t1").tools == (("0", "web", "done"),)
 
 
 def test_the_hook_read_never_creates_the_database(tmp_path, clock):

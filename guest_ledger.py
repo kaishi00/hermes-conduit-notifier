@@ -7,7 +7,7 @@ protection and the hooks' "is this a guest turn" check all read it.
 
 The dashboard process writes. The gateway's tool hooks only read, through
 ``guest_turn_for_session``: a read-only connection that never creates the file,
-cached 2 s per session so a tool call pays at most one query in 2 s.
+cached 0.5 s per session when it finds a turn (a miss is never cached).
 
 The journal mode goes through ``sqlite_journal`` like Conduit's other stores
 (WAL crashes the gateway with SIGBUS across VM file systems). ``user_version``
@@ -34,11 +34,17 @@ from . import guest_lane, sqlite_journal
 
 logger = logging.getLogger(__name__)
 
+
+class LedgerReadError(Exception):
+    """The ledger exists but can't be read (corrupt, locked, unreadable). It is
+    not "no turns": a caller that guards on it treats it as unknown."""
+
 STATES = ("running", "waiting", "done", "failed", "lost")
 TOOL_STATES = ("started", "done", "failed")
 KEEP_DAYS = 30
 REPLY_KEEP_DAYS = 7
-HOOK_CACHE_S = 2.0
+HOOK_CACHE_S = 0.5
+HOOK_BUSY_MS = 1000
 FILE_NAME = "turns.db"
 SCHEMA_VERSION = 1
 _DAY = 86400
@@ -185,6 +191,8 @@ class Ledger:
         connection = _open_readonly(self.path)
         try:
             yield connection
+        except sqlite3.Error as exc:
+            raise LedgerReadError(type(exc).__name__) from exc
         finally:
             if connection is not None:
                 connection.close()
@@ -261,7 +269,7 @@ class Ledger:
                     connection.execute("UPDATE tools SET state=? WHERE turn_id=? AND seq=?",
                                        (state, turn_id, row[0]))
                     return
-            elif state != "started":
+            if call_id is None or state != "started":
                 row = connection.execute(
                     "SELECT seq FROM tools WHERE turn_id=? AND name=? AND state='started' "
                     "ORDER BY seq LIMIT 1", (turn_id, name)).fetchone()
@@ -393,30 +401,32 @@ class Ledger:
                 connection.execute("DELETE FROM chats WHERE started_by=?", (guest_id,))
 
 
-def _open_readonly(path: Path) -> Optional[sqlite3.Connection]:
+def _open_readonly(path: Path, busy_ms: int = 5000) -> Optional[sqlite3.Connection]:
+    """A read-only connection, or None for a file this version doesn't know (no
+    schema yet). Any other failure raises ``LedgerReadError``."""
+    connection = None
     try:
-        connection = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=5)
-        connection.execute("PRAGMA busy_timeout=5000")
+        connection = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=busy_ms / 1000)
+        connection.execute(f"PRAGMA busy_timeout={int(busy_ms)}")
         connection.execute("PRAGMA query_only=ON")
-        # A file this version doesn't know (or a half-made one) reads as nothing.
         if connection.execute("PRAGMA user_version").fetchone()[0] < 1:
             connection.close()
             return None
         return connection
-    except sqlite3.Error:
-        return None
+    except (sqlite3.Error, OSError) as exc:
+        if connection is not None:
+            with contextlib.suppress(sqlite3.Error):
+                connection.close()
+        raise LedgerReadError(type(exc).__name__) from exc
 
 
 def _active(connection: Optional[sqlite3.Connection], session_id: str) -> Optional[Turn]:
     if connection is None:
         return None
-    try:
-        row = connection.execute(
-            f"SELECT {_TURN_COLUMNS} FROM turns WHERE chat_id=? AND state IN ('running','waiting') "
-            "ORDER BY started_at DESC LIMIT 1", (session_id,)).fetchone()
-        return _turn(connection, row) if row else None
-    except sqlite3.Error:
-        return None
+    row = connection.execute(
+        f"SELECT {_TURN_COLUMNS} FROM turns WHERE chat_id=? AND state IN ('running','waiting') "
+        "ORDER BY started_at DESC LIMIT 1", (session_id,)).fetchone()
+    return _turn(connection, row) if row else None
 
 
 _hook_cache: dict[tuple[str, str], tuple[float, Optional[Turn]]] = {}
@@ -424,18 +434,29 @@ _hook_lock = threading.Lock()
 
 
 def ledger_root(home: Path) -> Path:
-    """The Hermes root the guest lane lives under. The hook's ``home`` is the
-    root for the default profile and ``<root>/profiles/<name>`` for another."""
+    """The Hermes root the guest lane lives under: Hermes' own answer where it
+    has one, else ``home`` with ``profiles/<name>`` taken off."""
     home = Path(home)
-    if home.parent.name == "profiles":
-        return home.parent.parent
-    return home
+    try:
+        from hermes_constants import get_default_hermes_root
+
+        return Path(get_default_hermes_root(home=home))
+    except Exception:  # noqa: BLE001 — an older Hermes, or one that answers oddly: the plain rule
+        pass
+    return home.parent.parent if home.parent.name == "profiles" else home
 
 
 def guest_turn_for_session(home: Path, session_id: str, *,
                            clock: Callable[[], float] = time.time) -> Optional[Turn]:
     """The running or waiting guest turn in a Hermes session, for the gateway's
-    tool hooks. Read-only and never creates the file; cached 2 s per session."""
+    tool hooks. Read-only and never creates the file.
+
+    None means there is no guest turn: no file yet, or no schema yet. Any other
+    failure to read raises ``LedgerReadError``; callers (the owner-tool block)
+    treat that as "unknown" and block owner tools, never as "no guest turn".
+    A found turn is cached 0.5 s per session; a None and an error never are, so
+    a turn that begins is seen at once.
+    """
     path = ledger_root(home) / guest_lane.DIRECTORY / FILE_NAME
     key = (str(path), session_id)
     now = clock()
@@ -443,16 +464,24 @@ def guest_turn_for_session(home: Path, session_id: str, *,
         hit = _hook_cache.get(key)
         if hit is not None and 0 <= now - hit[0] < HOOK_CACHE_S:
             return hit[1]
-    turn: Optional[Turn] = None
-    if path.exists():
-        connection = _open_readonly(path)
-        if connection is not None:
-            try:
-                turn = _active(connection, session_id)
-            finally:
-                connection.close()
-    with _hook_lock:
-        if len(_hook_cache) > 1024:
-            _hook_cache.clear()
-        _hook_cache[key] = (now, turn)
+    try:
+        exists = path.exists()
+    except OSError as exc:
+        raise LedgerReadError(type(exc).__name__) from exc
+    if not exists:
+        return None
+    connection = _open_readonly(path, HOOK_BUSY_MS)
+    if connection is None:
+        return None
+    try:
+        turn = _active(connection, session_id)
+    except sqlite3.Error as exc:
+        raise LedgerReadError(type(exc).__name__) from exc
+    finally:
+        connection.close()
+    if turn is not None:
+        with _hook_lock:
+            if len(_hook_cache) > 1024:
+                _hook_cache.clear()
+            _hook_cache[key] = (now, turn)
     return turn
