@@ -6350,6 +6350,12 @@ def test_the_work_routes_answer_for_the_named_bot(on, hermes, monkeypatch):
     assert full["workstream_sessions"] == [WORKER_1]
     lean = client.get("/api/plugins/conduit_push/workstreams", params={"sessions_rev": full["workstream_sessions_rev"]}).json()
     assert "workstream_sessions" not in lean and lean["workstream_sessions_rev"] == full["workstream_sessions_rev"]
+    # A copy loaded before an in-place update, without sessions_rev, still answers whole.
+    old_list = work.app_list
+    monkeypatch.setattr(work, "app_list", lambda home, *, resolved=False, before=None: old_list(home, resolved=resolved, before=before))
+    stale = client.get("/api/plugins/conduit_push/workstreams", params={"sessions_rev": full["workstream_sessions_rev"]})
+    assert stale.status_code == 200 and stale.json()["workstream_sessions"] == [WORKER_1]
+    monkeypatch.setattr(work, "app_list", old_list)
     settings = client.get("/api/plugins/conduit_push/workstreams/settings")
     assert settings.status_code == 200 and settings.headers["cache-control"] == "no-store"
     assert settings.json()["policy"] == "strict"

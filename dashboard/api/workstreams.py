@@ -12,6 +12,7 @@ copy of work_tool Hermes loaded for that bot, whose hooks see its turns.
 
 from __future__ import annotations
 
+import inspect
 from typing import Any, Dict, Optional
 
 from fastapi import HTTPException, Request, Response
@@ -47,9 +48,22 @@ def _work_tool() -> Any:
 
 def workstreams_list(resolved: bool = False, before: Optional[float] = None,
                      sessions_rev: Optional[str] = None) -> Dict[str, Any]:
+    tool = _work_tool()
+    extra: Dict[str, Any] = {}
+    # The copy Hermes loaded before an in-place update has no sessions_rev
+    # until it restarts: it answers with the whole list, as it did.
+    if sessions_rev and _takes_sessions_rev(tool.app_list):
+        extra["sessions_rev"] = sessions_rev
     if not resolved:
-        return _work_tool().app_list(core._calls_home(), sessions_rev=sessions_rev)
-    return _work_tool().app_list(core._calls_home(), resolved=True, before=before, sessions_rev=sessions_rev)
+        return tool.app_list(core._calls_home(), **extra)
+    return tool.app_list(core._calls_home(), resolved=True, before=before, **extra)
+
+
+def _takes_sessions_rev(app_list: Any) -> bool:
+    try:
+        return "sessions_rev" in inspect.signature(app_list).parameters
+    except (TypeError, ValueError):
+        return False
 
 
 def workstreams_act(ref: str, action: str, body: Optional[dict]) -> Dict[str, Any]:
