@@ -118,7 +118,7 @@ def test_a_push_request_claims_and_keeps_the_pairing_on_the_device(loop, lane, r
     guest = add_guest(records, "dev-a")
     lane.deliver(peer("dev-a"), protocol.PUSH, _push_request())
     assert loop.poll_once(wait=0) == 1
-    assert replies(lane, "dev-a")[-1] == protocol.reply_body("push-0001", {"push": True})
+    assert replies(lane, "dev-a")[-1] == protocol.reply_body("push-0001", {"push": True, "gateway_id": "gw-1"})
     device, = records.get(guest.id).devices
     assert device.push["credential"] == "cred-ABC123" and device.push["e2e"]["kid"]
     claim, = relay.calls
