@@ -6460,6 +6460,17 @@ def test_the_work_routes_answer_for_the_named_bot(on, hermes, monkeypatch):
     before = client.get("/api/plugins/conduit_push/workstreams",
                         params={"resolved": 1, "before": resolved["work"][0]["closed_at"]}).json()
     assert before["work"] == [] and client.get("/api/plugins/conduit_push/workstreams").json()["work"] == []
+    # The workstream chats list only when it changed since the revision the client holds (issue 1732).
+    full = client.get("/api/plugins/conduit_push/workstreams").json()
+    assert full["workstream_sessions"] == [WORKER_1]
+    lean = client.get("/api/plugins/conduit_push/workstreams", params={"sessions_rev": full["workstream_sessions_rev"]}).json()
+    assert "workstream_sessions" not in lean and lean["workstream_sessions_rev"] == full["workstream_sessions_rev"]
+    # A copy loaded before an in-place update, without sessions_rev, still answers whole.
+    old_list = work.app_list
+    monkeypatch.setattr(work, "app_list", lambda home, *, resolved=False, before=None: old_list(home, resolved=resolved, before=before))
+    stale = client.get("/api/plugins/conduit_push/workstreams", params={"sessions_rev": full["workstream_sessions_rev"]})
+    assert stale.status_code == 200 and stale.json()["workstream_sessions"] == [WORKER_1]
+    monkeypatch.setattr(work, "app_list", old_list)
     settings = client.get("/api/plugins/conduit_push/workstreams/settings")
     assert settings.status_code == 200 and settings.headers["cache-control"] == "no-store"
     assert settings.json()["policy"] == "strict"
@@ -7255,6 +7266,32 @@ def test_a_calls_job_never_counts_against_the_limit_nor_leaves_the_chat_lists(on
     listed = work.app_list(on.home)
     assert listed["workstream_sessions"] == ["20261031_work_1"]
     assert {row["ref"]: row["from_call"] for row in listed["work"]} == {"W1": "phone", "W2": "watch", "W3": ""}
+
+
+def test_the_workstream_chats_list_is_left_out_while_the_client_holds_it(on, hermes):
+    """Issue 1732: the list names every workstream ever started, so a read
+    that echoes the revision it holds gets the list only once it changed."""
+    start()
+    first = work.app_list(on.home)
+    rev = first["workstream_sessions_rev"]
+    assert first["workstream_sessions"] == [WORKER_1] and rev == work.sessions_revision([WORKER_1])
+    held = work.app_list(on.home, sessions_rev=rev)
+    assert "workstream_sessions" not in held and held["workstream_sessions_rev"] == rev
+    assert held["work"] == first["work"] and held["counts"] == first["counts"]
+    # An unknown or stale revision gets the whole list.
+    assert work.app_list(on.home, sessions_rev="0" * 16)["workstream_sessions"] == [WORKER_1]
+    assert work.app_list(on.home, sessions_rev="")["workstream_sessions"] == [WORKER_1]
+    # Resolving keeps the chat on the list (Conduit still leaves it out of its chats), so the revision holds.
+    on.update("W1", status="done")
+    assert work.app_act(on.home, "W1", "resolve")["work"]["closed"]
+    assert work.app_list(on.home)["workstream_sessions_rev"] == rev
+    # A new workstream changes it, and the list comes again.
+    assert start(title="Another thing")["ok"]
+    again = work.app_list(on.home, sessions_rev=rev)
+    assert len(again["workstream_sessions"]) == 2 and again["workstream_sessions_rev"] != rev
+    assert again["workstream_sessions_rev"] == work.sessions_revision(list(reversed(again["workstream_sessions"])))
+    # The Resolved list is answered the same way.
+    assert "workstream_sessions" not in work.app_list(on.home, resolved=True, sessions_rev=again["workstream_sessions_rev"])
 
 
 def test_a_calls_job_settles_with_its_turn_without_waking_the_bot_chat(on, hermes):

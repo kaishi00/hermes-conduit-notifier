@@ -2346,7 +2346,7 @@ its next digest. A secondary bot is named with `?conduit_profile=`.
 
 | Method | Route | Returns |
 | --- | --- | --- |
-| GET | `/api/plugins/conduit_push/workstreams` | `{ok, policy, bot, bot_chat, bot_chat_agents, coordination, counts, resolved_count, workstream_sessions, screen, work}` |
+| GET | `/api/plugins/conduit_push/workstreams` | `{ok, policy, bot, bot_chat, bot_chat_agents, coordination, counts, resolved_count, workstream_sessions, workstream_sessions_rev, screen, work}` |
 | GET | `/api/plugins/conduit_push/workstreams?resolved=1&before=<closed_at>` | `{ok, ..., work, more}` |
 | POST | `/api/plugins/conduit_push/workstreams/<ref>/send` with `{text, how?}` | `{ok, outcome, work}` |
 | POST | `/api/plugins/conduit_push/workstreams/<ref>/stop`, `/continue` or `/check` | `{ok, work}` |
@@ -2392,7 +2392,10 @@ its next digest. A secondary bot is named with `?conduit_profile=`.
   close work you pinned, or a workstream you reopened until it runs again. Resolving unpins it.
 - `workstream_sessions` names every workstream's chat, resolved ones too, so
   Conduit keeps them out of its chat lists (not a call's jobs, which stay
-  under Voice Jobs). `counts` has `working`, `needs_you` (approvals, questions and work a
+  under Voice Jobs). `workstream_sessions_rev` names that list; a read with
+  `?sessions_rev=` set to the one the client holds leaves the list out while
+  it's still the same (issue 1732), since it grows with every
+  workstream ever started and clients read the route often. `counts` has `working`, `needs_you` (approvals, questions and work a
   restart left for you, and screen asks), `ready`, `waiting` (asks to other bots) and `background`: the
   background processes the Bot Chat and its open workstreams' chats started
   that still run (plugin 0.248.0+), on the Resolved list too (plugin 0.248.1+).

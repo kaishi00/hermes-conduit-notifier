@@ -12,6 +12,7 @@ copy of work_tool Hermes loaded for that bot, whose hooks see its turns.
 
 from __future__ import annotations
 
+import inspect
 from typing import Any, Dict, Optional
 
 from fastapi import HTTPException, Request, Response
@@ -45,10 +46,24 @@ def _work_tool() -> Any:
     return tool.copy_for(core._calls_home()) or tool
 
 
-def workstreams_list(resolved: bool = False, before: Optional[float] = None) -> Dict[str, Any]:
+def workstreams_list(resolved: bool = False, before: Optional[float] = None,
+                     sessions_rev: Optional[str] = None) -> Dict[str, Any]:
+    tool = _work_tool()
+    extra: Dict[str, Any] = {}
+    # The copy Hermes loaded before an in-place update has no sessions_rev
+    # until it restarts: it answers with the whole list, as it did.
+    if sessions_rev and _takes_sessions_rev(tool.app_list):
+        extra["sessions_rev"] = sessions_rev
     if not resolved:
-        return _work_tool().app_list(core._calls_home())
-    return _work_tool().app_list(core._calls_home(), resolved=True, before=before)
+        return tool.app_list(core._calls_home(), **extra)
+    return tool.app_list(core._calls_home(), resolved=True, before=before, **extra)
+
+
+def _takes_sessions_rev(app_list: Any) -> bool:
+    try:
+        return "sessions_rev" in inspect.signature(app_list).parameters
+    except (TypeError, ValueError):
+        return False
 
 
 def workstreams_act(ref: str, action: str, body: Optional[dict]) -> Dict[str, Any]:
@@ -92,7 +107,8 @@ async def _workstreams_route(route: str, profile: Optional[str], fn: Any, limite
 @router.get("/workstreams")
 @core.follows_chats
 async def get_workstreams(request: Request, response: Response, profile: Optional[str] = None,
-                          resolved: bool = False, before: Optional[float] = None) -> Any:
+                          resolved: bool = False, before: Optional[float] = None,
+                          sessions_rev: Optional[str] = None) -> Any:
     """The bot's work: ``work``, every open row, active first then by when
     it last changed (workstreams, and asks to and from other bots), each
     with its status, checklist, last result, the ``actions`` the user can
@@ -105,10 +121,13 @@ async def get_workstreams(request: Request, response: Response, profile: Optiona
     and asked the user over the last day, each with the lines behind it).
     ``resolved=1``: the Resolved
     list instead, last resolved first, a page at a time (``before``: the
-    last row's ``closed_at``; ``more`` says there's another page)."""
+    last row's ``closed_at``; ``more`` says there's another page).
+    ``sessions_rev``: the ``workstream_sessions_rev`` the client last read;
+    while the list is the same, ``workstream_sessions`` is left out of the
+    answer (issue 1732)."""
     response.headers["Cache-Control"] = "no-store"
     profile = await core._conduit_route_profile_no_store(request, profile)
-    return await _workstreams_route("workstreams", profile, lambda: workstreams_list(resolved, before))
+    return await _workstreams_route("workstreams", profile, lambda: workstreams_list(resolved, before, sessions_rev))
 
 
 @router.get("/workstreams/settings")
