@@ -5,13 +5,23 @@ One loop per installation reads the guest inbox: whichever process holds
 ``room_links.LinkLoop.lease`` takes the Links'). Without it the loop reads
 nothing. ``start`` runs it in a daemon thread; tests call ``poll_once``.
 
+``stop`` ends the reading: an inbox read already out when it comes is let go
+unhandled, nothing new starts, and ``start`` afterwards reads on a fresh thread.
+Turns already running finish, but a turn another lease holder has since ended
+``lost`` keeps that end (``Ledger.end`` only ends a running or waiting turn)
+and its worker sends no close.
+
 When it first holds the lease it ends every turn the ledger says is running or
 waiting and no thread here owns (a process or Hermes that went away mid-turn)
 as ``lost``. A lost turn's tools are what the ledger recorded as they started
 and ended: ``done`` and ``failed`` stand, and a call that started and never
 ended is reported ``unknown``, since its action may have happened before its
 result was saved. The transcript only upgrades such a call to ``done`` when it
-holds that call's result; it never downgrades one. Nothing re-runs a turn.
+provably holds that call's result: by its call id, or, with no id, as the k-th
+call of that name after the turn's own user row (``prompt_sha``) in a chat a
+guest started, where no other turn can overlap. It never downgrades one.
+Recovery is done only when every orphan was ended; otherwise the next pass
+tries again. Nothing re-runs a turn.
 
 Each envelope is handled in this order:
 
@@ -21,17 +31,19 @@ Each envelope is handled in this order:
    and nothing else, even for a request answered before.
 3. The reply cache (``Ledger.reply``, per guest and ``req``): a request
    answered before gets the same ``guest.reply`` again, and nothing else runs.
-4. The handler. A record or ledger that can't be read refuses the request
-   ``unavailable`` with nothing read from Hermes.
+4. The handler. A record or ledger that can't be read, or any other slip,
+   refuses the request ``unavailable`` (not kept, so it can be asked again).
 
 A send's turn runs on a worker thread, at most ``MAX_CONCURRENT_TURNS`` at once
 across all guests; the rest wait in order. The ledger records the run and each
 tool before the tool's item goes to the guest. When a tool can't be recorded
 the run is stopped and the turn fails ``ledger_unavailable``: an action with no
-record would leave an outcome nobody could report. The turn is ended in the
+record would leave an outcome nobody could report. A stream batch that can't be
+kept does the same, and isn't sent, so a restart never gives a sent n again. The turn is ended in the
 ledger before its close goes out, so Recover has what the guest gets.
 
-Only codes, sizes and timings are logged.
+Only codes, sizes and timings are logged; a kind the protocol doesn't know is
+logged as ``other``.
 """
 
 from __future__ import annotations
@@ -55,6 +67,8 @@ BATCH_INTERVAL_S = 0.25
 # How long a finished turn waits for its pump to send the close before the ledger is ended without it.
 CLOSE_GRACE_S = 300.0
 IDLE_S = 2
+# How long ``stop`` waits for the reader to let go (a long-poll read may hold it longer).
+STOP_JOIN_S = 1.0
 MAX_BACKOFF_S = 300
 _TOOL_STATES = {"tool.started": "started", "tool.completed": "done", "tool.failed": "failed"}
 _LEDGER_ERRORS = (sqlite3.Error, guest_ledger.LedgerReadError)
@@ -104,6 +118,11 @@ class _TurnPool:
                 self._cond.notify_all()
 
 
+def _kind_for_log(kind: Any) -> str:
+    """A guest chooses its envelopes' kind: only the protocol's own go in a log line."""
+    return kind if kind in guest_protocol.KINDS_FROM_GUEST else "other"
+
+
 def _profile_names(root: Path) -> set[str]:
     names = {"default"}
     try:
@@ -132,15 +151,20 @@ class GuestLoop:
         self._lock = threading.Lock()
         self._lease: Any = None
         self._recovered = False
+        # The reader thread's stop; each start() gets a fresh one, so a reader
+        # still out on a read when stop() came never reads on after it.
         self._stopped = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        self._local = threading.local()
 
     # --- The lease and the thread ------------------------------------------------
 
-    def lease(self) -> bool:
+    def lease(self, stop: Optional[threading.Event] = None) -> bool:
         """Takes the lane's lease, or keeps it: False while another loop, in
-        this process or another, has it."""
+        this process or another, has it, and after ``stop``."""
         with self._lock:
+            if (stop or self._stopped).is_set():
+                return False
             if self._lease is not None:
                 return True
             directory = self.root / guest_lane.DIRECTORY
@@ -153,80 +177,106 @@ class GuestLoop:
             self._recovered = False
             return True
 
+    def holding(self) -> bool:
+        """This loop holds the lease and hasn't been stopped: what anything
+        that starts work (a turn) checks first."""
+        stop = getattr(self._local, "stop", None) or self._stopped
+        with self._lock:
+            return self._lease is not None and not stop.is_set()
+
     @property
     def running(self) -> bool:
-        return self._thread is not None and self._thread.is_alive() and not self._stopped.is_set()
+        with self._lock:
+            return self._thread is not None and self._thread.is_alive() and not self._stopped.is_set()
 
     def start(self) -> "GuestLoop":
         with self._lock:
-            if self._thread is None or not self._thread.is_alive():
-                self._stopped.clear()
-                self._thread = threading.Thread(target=self._run, name="conduit-guest-loop", daemon=True)
-                self._thread.start()
+            if self._thread is not None and self._thread.is_alive() and not self._stopped.is_set():
+                return self
+            # A reader stop() left on a read keeps its own (set) stop and ends when the read returns.
+            self._stopped = threading.Event()
+            self._thread = threading.Thread(target=self._run, args=(self._stopped,), name="conduit-guest-loop",
+                                            daemon=True)
+            self._thread.start()
         return self
 
     def stop(self) -> None:
-        """Stops reading and lets the lease go. Turns already running finish."""
-        self._stopped.set()
+        """Stops reading and lets the lease go. Turns already running finish;
+        an envelope a read brings back after this is let go unhandled."""
         with self._lock:
+            self._stopped.set()
+            thread = self._thread
             if self._lease is not None:
                 room_links._unlock(self._lease)
                 self._lease.close()
                 self._lease = None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(STOP_JOIN_S)
 
     def wait_idle(self, timeout: float) -> bool:
         """Waits for every turn this loop runs to end and its close to go. For tests."""
         return self._pool.wait_idle(timeout)
 
-    def _run(self) -> None:
+    def _run(self, stop: threading.Event) -> None:
         backoff = 0
-        while not self._stopped.is_set():
+        while not stop.is_set():
             try:
-                if not self.lease():
-                    self._stopped.wait(IDLE_S)
+                if not self.lease(stop):
+                    stop.wait(IDLE_S)
                     continue
-                self.poll_once(wait=room_mailbox.MAX_WAIT_S)
+                self._poll(room_mailbox.MAX_WAIT_S, stop)
                 backoff = 0
             except Exception as exc:  # noqa: BLE001 - the loop outlives any one pass
                 backoff = min(MAX_BACKOFF_S, max(5, backoff * 2))
                 logger.warning("The guest lane couldn't finish reading its inbox (%s); trying again in %d s",
                                getattr(exc, "code", type(exc).__name__), backoff)
-                self._stopped.wait(backoff)
+                stop.wait(backoff)
 
     # --- One pass ----------------------------------------------------------------
 
     def poll_once(self, wait: int = 0) -> int:
         """One read of the inbox, each envelope handled in order. Returns how
-        many were handled (dropped ones aren't counted); 0 without the lease."""
-        if not self.lease():
+        many were handled (dropped ones aren't counted); 0 without the lease
+        or after ``stop``."""
+        return self._poll(wait, self._stopped)
+
+    def _poll(self, wait: int, stop: threading.Event) -> int:
+        if not self.lease(stop):
             return 0
+        self._local.stop = stop
         if not self._recovered:
             self._recover()
         handled = 0
-        for peer, opened in self.lane.read_once(wait):
+        read = self.lane.read_once(wait)
+        for index, (peer, opened) in enumerate(read):
+            if not self.holding():
+                # stop() came, or the lease went, while the read was out: nothing more starts here.
+                logger.info("The guest lane let %d envelopes go unhandled: it stopped reading", len(read) - index)
+                break
             try:
                 if self._handle(peer, opened):
                     handled += 1
             except Exception as exc:  # noqa: BLE001 - one envelope never stops the rest
-                logger.warning("The guest lane couldn't answer a %s (%s)", opened.header.kind,
+                logger.warning("The guest lane couldn't answer a %s (%s)", _kind_for_log(opened.header.kind),
                                getattr(exc, "code", type(exc).__name__))
         return handled
 
     def _handle(self, peer: guest_lane.GuestPeer, opened: room_envelope.Opened) -> bool:
-        kind = opened.header.kind
-        handler = guest_handlers.HANDLERS.get(kind)
+        kind = _kind_for_log(opened.header.kind)
+        handler = guest_handlers.HANDLERS.get(opened.header.kind)
         if handler is None:
             logger.info("The guest lane dropped a %s: nothing here answers it", kind)
             return False
         try:
-            request = guest_protocol.parse_request(kind, opened.body)
+            request = guest_protocol.parse_request(opened.header.kind, opened.body)
         except room_envelope.EnvelopeError as exc:
             logger.info("The guest lane dropped a %s that didn't parse (%s)", kind, exc.code)
             return False
         try:
             guest = self.records.by_device(peer.id)
-        except guest_records.GuestRecordError as exc:
-            logger.warning("Guest records unreadable (%s): a %s refused", exc.code, kind)
+        except Exception as exc:  # noqa: BLE001 - a record that can't be read is never "no guest"
+            logger.warning("Guest records unreadable (%s): a %s refused",
+                           getattr(exc, "code", type(exc).__name__), kind)
             self._send_reply(None, peer, guest_handlers.refused(request, "unavailable"))
             return True
         if guest is None or not guest.active:
@@ -235,8 +285,8 @@ class GuestLoop:
         self._seen(peer.id)
         try:
             cached = self.ledger.reply(guest.id, request["req"])
-        except guest_ledger.LedgerReadError as exc:
-            logger.warning("Guest ledger unreadable (%s): a %s refused", exc, kind)
+        except Exception as exc:  # noqa: BLE001 - an unreadable cache is never "not answered before"
+            logger.warning("Guest ledger unreadable (%s): a %s refused", type(exc).__name__, kind)
             self._send_reply(None, peer, guest_handlers.refused(request, "unavailable"))
             return True
         if cached is not None:
@@ -247,6 +297,9 @@ class GuestLoop:
         except (*_LEDGER_ERRORS, guest_records.GuestRecordError) as exc:
             logger.warning("Guest ledger or records unavailable (%s): a %s refused",
                            getattr(exc, "code", type(exc).__name__), kind)
+            reply = guest_handlers.refused(request, "unavailable")
+        except Exception as exc:  # noqa: BLE001 - the guest hears something, never silence
+            logger.warning("A guest %s slipped (%s): refused unavailable", kind, type(exc).__name__)
             reply = guest_handlers.refused(request, "unavailable")
         if reply is not None:
             self._send_reply(guest, peer, reply)
@@ -279,25 +332,32 @@ class GuestLoop:
         except guest_ledger.LedgerReadError as exc:
             logger.warning("Guest ledger unreadable (%s): orphaned turns wait for the next pass", exc)
             return
+        complete = True
         for turn in orphans:
             try:
                 self._end_lost(turn)
             except Exception as exc:  # noqa: BLE001 - the next orphan still gets its end
-                logger.warning("Guest turn not ended as lost (%s)", type(exc).__name__)
-        self._recovered = True
+                complete = False
+                logger.warning("Guest turn not ended as lost (%s): tried again on the next pass", type(exc).__name__)
+        self._recovered = complete
         if orphans:
             logger.info("Guest lane ended %d turns a restart left running as lost", len(orphans))
 
     def _end_lost(self, turn: guest_ledger.Turn) -> None:
-        calls: list[tuple[str, str, bool]] = []
+        every: list[tuple[str, str, bool]] = []
+        own: list[tuple[str, str, bool]] = []
         if any(state == "started" for _, _, state in turn.tools):
+            chat = self.ledger.chat(turn.chat_id)
             try:
                 endpoint = guest_turns.api_endpoint(self.profile_home(turn.profile), turn.profile)
-                calls = guest_turns.tool_calls_since(*endpoint, turn.chat_id, since=turn.started_at)
+                every, own = guest_turns.turn_tool_calls(*endpoint, turn.chat_id, since=turn.started_at,
+                                                         prompt_sha=turn.prompt_sha)
             except (guest_turns.GuestTurnError, ValueError, OSError) as exc:
                 logger.info("Guest turn's transcript unread (%s): its started tools stay unknown",
                             getattr(exc, "code", type(exc).__name__))
-        for call_id, name in _saved_results(turn.tools, calls):
+            if chat is None or chat.started_by == "owner":
+                own = []  # an owner's chat can hold an owner turn overlapping this one: by name proves nothing
+        for call_id, name in _saved_results(turn.tools, every, own):
             self.ledger.tool(turn.id, call_id, name, "done")
         batches = self.ledger.batches_after(turn.id, -1)
         # A lost turn's last_n is the n its guest.failed takes, after every batch kept.
@@ -308,37 +368,75 @@ class GuestLoop:
 
     def start_turn(self, guest: guest_records.Guest, peer: guest_lane.GuestPeer, turn: guest_ledger.Turn,
                    endpoint: tuple[str, str], text: str) -> None:
-        """Queues a turn the ledger has just begun."""
+        """Queues a turn the ledger has just begun, with the message it sends
+        (``guest_handlers.framed_message``). Without the lease it starts
+        nothing: the turn stays running in the ledger, and the next holder's
+        recovery ends it lost with no tools."""
+        if not self.holding():
+            logger.info("Guest turn not started: the lane stopped reading")
+            return
         self._pool.submit(turn.id, lambda: self._serve_turn(guest, peer, turn, endpoint, text))
 
     def _serve_turn(self, guest: guest_records.Guest, peer: guest_lane.GuestPeer, turn: guest_ledger.Turn,
-                    endpoint: tuple[str, str], text: str) -> None:
+                    endpoint: tuple[str, str], message: str) -> None:
         api_url, api_key = endpoint
         ledger = self.ledger
         outcome: dict = {}
+        refusal: dict = {"code": None}
         ended = threading.Event()
         end_lock = threading.Lock()
+        run: dict = {"id": None}
 
-        def end(last_n: int) -> None:
+        def end(last_n: int) -> Optional[bool]:
+            """Ends the ledger's turn: False when it had already ended (another
+            holder's recovery), None when the ledger couldn't say."""
             with end_lock:
                 if ended.is_set():
-                    return
+                    return None
                 ended.set()
+            if refusal["code"] is not None:
+                state, fields = "failed", {"failure": refusal["code"]}
+            else:
+                state = outcome["state"]
+                fields = {"text": outcome.get("text"), "failure": outcome.get("failure"), "usage": outcome.get("usage")}
             try:
-                ledger.end(turn.id, outcome["state"], text=outcome.get("text"), failure=outcome.get("failure"),
-                           usage=outcome.get("usage"), last_n=last_n)
+                return ledger.end(turn.id, state, last_n=last_n, **fields)
             except _LEDGER_ERRORS as exc:
                 logger.warning("Guest turn's end not recorded (%s)", type(exc).__name__)
+                return None
+
+        def on_close(kind: str, bodies: list) -> bool:
+            if end(bodies[-1]["n"]) is False:
+                logger.info("Guest turn had already ended elsewhere: its close isn't sent")
+                return False
+            return True
+
+        def stop_the_run() -> None:
+            if run["id"] is not None:
+                try:
+                    guest_turns.stop_run(api_url, api_key, run["id"])
+                except Exception as exc:  # noqa: BLE001 - the turn fails either way
+                    logger.warning("Guest run's stop failed (%s)", type(exc).__name__)
+
+        def on_batch(turn_id: str, n: int, kind: str, body: dict) -> None:
+            try:
+                ledger.batch(turn_id, n, kind, body)
+            except Exception as exc:  # noqa: BLE001 - a batch that isn't kept never goes
+                logger.warning("Guest turn's batch not kept (%s): its run is stopped", type(exc).__name__)
+                refusal["code"] = "ledger_unavailable"
+                stop_the_run()
+                raise guest_stream.HookRefused("ledger_unavailable") from None
 
         def send(kind: str, message_id: str, body: dict) -> None:
             self.lane.send(peer, kind, message_id, body)
 
-        pump = guest_stream.StreamPump(turn.id, send, interval_s=BATCH_INTERVAL_S, on_batch=ledger.batch,
-                                       on_close=lambda kind, bodies: end(bodies[-1]["n"]))
+        pump = guest_stream.StreamPump(turn.id, send, interval_s=BATCH_INTERVAL_S, on_batch=on_batch,
+                                       on_close=on_close)
         self.live[turn.id] = pump
-        run: dict = {"id": None}
 
         def on_event(name: str, data: dict) -> None:
+            if refusal["code"] is not None:
+                raise guest_turns.GuestTurnError(refusal["code"])
             try:
                 if name == "run.started":
                     run_id = data.get("run_id")
@@ -355,14 +453,13 @@ class GuestLoop:
                     logger.info("Guest turn asked for an approval; it waits (approvals are routed in a later stage)")
             except _LEDGER_ERRORS as exc:
                 logger.warning("Guest turn's ledger write failed (%s): its run is stopped", type(exc).__name__)
-                if run["id"] is not None:
-                    guest_turns.stop_run(api_url, api_key, run["id"])
+                stop_the_run()
                 raise guest_turns.GuestTurnError("ledger_unavailable") from None
 
         author = {"id": guest.id, "name": guest.name, "kind": "guest"}
         try:
             try:
-                result = guest_turns.run_turn(api_url, api_key, turn.chat_id, f"[{guest.name} is writing.]\n{text}",
+                result = guest_turns.run_turn(api_url, api_key, turn.chat_id, message,
                                               author=author, on_item=pump.feed, on_event=on_event)
             except Exception as exc:  # noqa: BLE001 - the guest still hears the turn end
                 logger.warning("Guest turn's run raised (%s)", type(exc).__name__)
@@ -385,26 +482,29 @@ class GuestLoop:
             self.live.pop(turn.id, None)
 
 
-def _saved_results(tools: tuple[tuple[str, str, str], ...],
-                   calls: list[tuple[str, str, bool]]) -> list[tuple[str, str]]:
-    """The ledger's started calls whose result the transcript holds: matched by
-    call id when Hermes sent one, else as the k-th call of that tool's name in
-    the turn (the stream gives v1.0.4's tool events no id)."""
-    by_id = {call_id: saved for call_id, _, saved in calls}
+def _saved_results(tools: tuple[tuple[str, str, str], ...], every: list[tuple[str, str, bool]],
+                   own: list[tuple[str, str, bool]]) -> list[tuple[str, str]]:
+    """The ledger's started calls whose result the transcript provably holds.
+    A call Hermes gave an id is matched by that id in ``every`` (the
+    transcript since the turn began) and nothing else. A call with none (the
+    stream gives v1.0.4's tool events no id; the ledger keys it by its index)
+    is the k-th call of that tool's name in ``own``, the turn's own calls,
+    which the caller leaves empty where they can't be told apart."""
+    by_id = {call_id: saved for call_id, _, saved in every}
     by_name: dict[str, list[bool]] = collections.defaultdict(list)
-    for _, name, saved in calls:
+    for _, name, saved in own:
         by_name[name].append(saved)
     counted: dict[str, int] = collections.defaultdict(int)
     upgraded = []
-    for call_id, name, state in tools:
-        index = counted[name]
+    for index, (call_id, name, state) in enumerate(tools):
+        k = counted[name]
         counted[name] += 1
         if state != "started":
             continue
-        if call_id in by_id:
-            saved = by_id[call_id]
+        if call_id is not None and call_id != str(index):
+            saved = by_id.get(call_id, False)
         else:
-            saved = index < len(by_name[name]) and by_name[name][index]
+            saved = k < len(by_name[name]) and by_name[name][k]
         if saved:
             upgraded.append((call_id, name))
     return upgraded

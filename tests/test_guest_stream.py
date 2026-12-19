@@ -5,6 +5,7 @@ import os
 import pathlib
 import sys
 import threading
+import time
 import types
 
 import pytest
@@ -398,3 +399,41 @@ def test_on_close_hears_a_failed_close():
 
     assert closes == [(protocol.FAILED, [recorder.sent()[0][2]])]
     assert pump.next_n == 1
+
+
+def test_a_refused_batch_is_not_sent_and_the_turn_fails_at_its_n():
+    fake, recorder = FakeTime(), Recorder()
+    fake.hold.set()
+    closes = []
+    calls = []
+
+    def on_batch(turn_id, n, kind, body):
+        calls.append(n)
+        if n == 1:
+            raise stream.HookRefused("ledger_unavailable")
+
+    pump = make(recorder, fake, interval_s=0.0, on_batch=on_batch,
+                on_close=lambda kind, bodies: closes.append((kind, bodies)))
+    pump.feed(delta("one"))
+    deadline = time.monotonic() + 5
+    while not recorder.sent(protocol.STREAM) and time.monotonic() < deadline:
+        time.sleep(0.005)
+    pump.feed(delta("two"))
+    assert pump.join(10)
+    pump.finish("one two", {})  # the run ends later: nothing more goes
+
+    sent = recorder.sent()
+    assert [(c[0], c[2]["n"]) for c in sent] == [(protocol.STREAM, 0), (protocol.FAILED, 1)]
+    assert sent[1][2]["code"] == "ledger_unavailable"
+    assert closes == [(protocol.FAILED, [sent[1][2]])]
+    assert pump.next_n == 2
+
+
+def test_an_on_close_that_declines_sends_no_close():
+    fake, recorder = FakeTime(), Recorder()
+    fake.hold.set()
+    pump = make(recorder, fake, on_close=lambda kind, bodies: False)
+    pump.finish("hi", {})
+    assert pump.join(10)
+
+    assert recorder.sent() == []

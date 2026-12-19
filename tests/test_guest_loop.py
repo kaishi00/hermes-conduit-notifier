@@ -534,11 +534,13 @@ def test_a_second_process_without_the_lease_reads_nothing(loop, root, records):
         other.stop()
 
 
-def _crash(root, guest_id, turn_id, chat_id, tools):
+def _crash(root, guest_id, turn_id, chat_id, tools, prompt=None, guest_chat=True):
     """What a process that died mid-turn leaves in the ledger."""
     ledger = ledger_module.Ledger(root)
-    ledger.add_chat(ledger_module.Chat(chat_id, "laifu", guest_id, "shared", 1))
-    ledger.begin(turn_id, guest_id, chat_id, "laifu")
+    if guest_chat:
+        ledger.add_chat(ledger_module.Chat(chat_id, "laifu", guest_id, "shared", 1))
+    ledger.begin(turn_id, guest_id, chat_id, "laifu",
+                 prompt_sha=turns.prompt_digest(prompt) if prompt is not None else None)
     for call_id, name, state in tools:
         ledger.tool(turn_id, call_id, name, state)
     return ledger
@@ -547,7 +549,8 @@ def _crash(root, guest_id, turn_id, chat_id, tools):
 def test_restart_ends_orphans_as_lost_with_their_tools(root, lane, api, records):
     guest = add_guest(records, "dev-a")
     ledger = _crash(root, guest.id, "turn-0016", "api_16_chat", [(None, "book_table", "started")])
-    _crash(root, guest.id, "turn-0017", "api_17_chat", [(None, "book_table", "started")])
+    _crash(root, guest.id, "turn-0017", "api_17_chat", [(None, "book_table", "started")],
+           prompt="[Ayaka is writing.]\nBook it")
     started = ledger.get("turn-0017").started_at
     api.messages["api_17_chat"] = [
         {"id": 1, "role": "user", "content": "[Ayaka is writing.]\nBook it", "timestamp": started},
@@ -611,6 +614,12 @@ def test_a_tool_run_twice_reports_each_call(root, lane, api, records):
                                              {"name": "book_table", "state": "unknown"}]
     finally:
         restarted.stop()
+        api.gate.set()  # the first process's worker, still streaming, now ends
+        settle(first)
+
+    # Its end found the turn already lost: the ledger keeps lost and no second close goes.
+    assert ledger.get("turn-0019").state == "lost"
+    assert lane.to(peer("dev-a"), protocol.DONE) == [] and lane.to(peer("dev-a"), protocol.FAILED) == []
 
 
 def test_a_repeated_send_of_an_ended_turn_resends_its_close(loop, lane, api, records, root):
@@ -628,7 +637,7 @@ def test_a_repeated_send_of_an_ended_turn_resends_its_close(loop, lane, api, rec
 
 
 def test_start_is_one_loop_per_root(root, monkeypatch):
-    monkeypatch.setattr(loop_module.GuestLoop, "_run", lambda self: self._stopped.wait())
+    monkeypatch.setattr(loop_module.GuestLoop, "_run", lambda self, stop: stop.wait())
     first = loop_module.start(root, root)
     try:
         assert loop_module.start(root, root) is first
@@ -636,3 +645,223 @@ def test_start_is_one_loop_per_root(root, monkeypatch):
     finally:
         first.stop()
         loop_module._loops.pop(str(pathlib.Path(root)), None)
+
+
+def _until(condition, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.005)
+    return True
+
+
+def test_a_read_that_returns_after_stop_handles_nothing(root, api, records):
+    add_guest(records, "dev-a")
+
+    class StoppingLane(FakeLane):
+        def read_once(self, wait):
+            items = super().read_once(wait)
+            stopping.stop()  # stop() came while the read was out
+            return items
+
+    lane = StoppingLane()
+    stopping = make_loop(root, lane)
+    lane.deliver(peer("dev-a"), protocol.SEND, send("turn-0030"))
+    try:
+        assert stopping.poll_once(wait=0) == 0
+        assert stopping.poll_once(wait=0) == 0 and lane.reads == 1  # stopped: no more reads
+    finally:
+        stopping.stop()
+    assert lane.sent == [] and api.requests == []
+    assert ledger_module.Ledger(root).get("turn-0030") is None
+
+
+def test_stop_then_start_runs_a_fresh_reader(root, api, records, monkeypatch):
+    monkeypatch.setattr(loop_module, "STOP_JOIN_S", 0.05)
+    add_guest(records, "dev-a")
+
+    class SlowLane(FakeLane):
+        """Its first read is a long poll the test lets go; the rest come back at once."""
+
+        def __init__(self):
+            super().__init__()
+            self.reading = threading.Event()
+            self.release = threading.Event()
+            self.in_flight = []
+
+        def read_once(self, wait):
+            if self.reads == 0:
+                self.reads += 1
+                self.reading.set()
+                assert self.release.wait(5)
+                return self.in_flight
+            time.sleep(0.005)
+            return super().read_once(wait)
+
+    lane = SlowLane()
+    lane.in_flight = [(peer("dev-a"), envelope.Opened(
+        header=envelope.Header(link="dev-a", sender="inbox-dev-a", recipient="owner", id="m1",
+                               kind=protocol.CHATS, at=0),
+        body={"req": "late0001", "bot": "laifu"}, sender_sign=b""))]
+    restartable = make_loop(root, lane)
+    try:
+        restartable.start()
+        assert lane.reading.wait(5)
+        old = restartable._thread
+        restartable.stop()
+        assert not restartable.running
+        restartable.start()
+        assert restartable.running and restartable._thread is not old
+        lane.release.set()  # the old reader's read comes back after its stop
+        old.join(5)
+        assert not old.is_alive()
+        lane.deliver(peer("dev-a"), protocol.CHATS, {"req": "next0001", "bot": "laifu"})
+        assert _until(lambda: replies(lane, "dev-a"))
+    finally:
+        restartable.stop()
+    assert [r["req"] for r in replies(lane, "dev-a")] == ["next0001"]
+
+
+def test_an_owner_chat_overlap_stays_unknown_without_a_call_id(root, lane, api, records):
+    guest = add_guest(records, "dev-a")
+    prompt = "[Ayaka is writing.]\nBook it"
+    ledger = _crash(root, guest.id, "turn-0031", "api_owner_chat",
+                    [(None, "book_table", "started"), ("c9", "web_search", "started")],
+                    prompt=prompt, guest_chat=False)
+    started = ledger.get("turn-0031").started_at
+    api.messages["api_owner_chat"] = [
+        {"id": 1, "role": "user", "content": prompt, "timestamp": started},
+        # The owner's own turn, overlapping in their chat: its book_table isn't the guest's.
+        {"id": 2, "role": "assistant", "content": "", "timestamp": started,
+         "tool_calls": [{"id": "c1", "function": {"name": "book_table"}},
+                        {"id": "c9", "function": {"name": "web_search"}}]},
+        {"id": 3, "role": "tool", "tool_call_id": "c1", "content": "booked", "timestamp": started},
+        {"id": 4, "role": "tool", "tool_call_id": "c9", "content": "found", "timestamp": started}]
+
+    restarted = make_loop(root, lane)
+    try:
+        restarted.poll_once(wait=0)
+    finally:
+        restarted.stop()
+
+    assert handlers.lost_tools(ledger.get("turn-0031")) == [{"name": "book_table", "state": "unknown"},
+                                                            {"name": "web_search", "state": "done"}]
+
+
+def test_a_row_before_the_turns_own_message_is_not_counted(root, lane, api, records):
+    guest = add_guest(records, "dev-a")
+    prompt = "[Ayaka is writing.]\nBook it again"
+    ledger = _crash(root, guest.id, "turn-0032", "api_32_chat", [(None, "book_table", "started")],
+                    prompt=prompt)
+    started = ledger.get("turn-0032").started_at
+    api.messages["api_32_chat"] = [
+        {"id": 1, "role": "user", "content": "[Ayaka is writing.]\nBook it", "timestamp": started + 0.1},
+        {"id": 2, "role": "assistant", "content": "", "timestamp": started + 0.2,
+         "tool_calls": [{"id": "c1", "function": {"name": "book_table"}}]},
+        {"id": 3, "role": "tool", "tool_call_id": "c1", "content": "booked", "timestamp": started + 0.3},
+        {"id": 4, "role": "user", "content": prompt, "timestamp": started + 0.6}]
+
+    restarted = make_loop(root, lane)
+    try:
+        restarted.poll_once(wait=0)
+    finally:
+        restarted.stop()
+
+    assert handlers.lost_tools(ledger.get("turn-0032")) == [{"name": "book_table", "state": "unknown"}]
+
+
+def test_a_capped_send_is_answered_again_after_the_cap_resets(root, lane, api, records):
+    now = [time.time()]
+    capped = make_loop(root, lane, clock=lambda: now[0])
+    add_guest(records, "dev-a", cap=1)
+    try:
+        lane.deliver(peer("dev-a"), protocol.SEND, send("turn-0033"))
+        capped.poll_once(wait=0)
+        settle(capped)
+        lane.deliver(peer("dev-a"), protocol.SEND, send("turn-0034"))
+        capped.poll_once(wait=0)
+        assert replies(lane, "dev-a") == [protocol.reply_body("q-turn-0034", code="cap_reached")]
+
+        now[0] += 86400  # tomorrow: the same send, asked again, runs
+        lane.deliver(peer("dev-a"), protocol.SEND, send("turn-0034"))
+        capped.poll_once(wait=0)
+        settle(capped)
+    finally:
+        capped.stop()
+    assert len(api.streams()) == 2
+    assert {s[3]["turn"] for s in lane.to(peer("dev-a"), protocol.DONE)} == {"turn-0033", "turn-0034"}
+
+
+def test_a_failed_batch_record_stops_the_run_and_fails_the_turn(loop, lane, api, records, root, monkeypatch):
+    add_guest(records, "dev-a")
+
+    def broken(self, *args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(ledger_module.Ledger, "batch", broken)
+    lane.deliver(peer("dev-a"), protocol.SEND, send("turn-0035"))
+
+    loop.poll_once(wait=0)
+    settle(loop)
+
+    assert [r["path"] for r in api.requests if "/v1/runs/" in r["path"]] == ["/v1/runs/run_1/stop"]
+    (_, kind, message_id, body), = lane.to(peer("dev-a"))
+    assert kind == protocol.FAILED and body["code"] == "ledger_unavailable" and body["n"] == 0
+    assert message_id == protocol.message_id("turn-0035", 0)
+    turn = ledger_module.Ledger(root).get("turn-0035")
+    assert (turn.state, turn.failure, turn.last_n) == ("failed", "ledger_unavailable", 0)
+
+
+def test_an_orphan_that_could_not_be_ended_is_tried_again(root, lane, api, records, monkeypatch):
+    guest = add_guest(records, "dev-a")
+    ledger = _crash(root, guest.id, "turn-0036", "api_36_chat", [])
+    real = loop_module.GuestLoop._end_lost
+    calls = []
+
+    def flaky(self, turn):
+        calls.append(turn.id)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real(self, turn)
+
+    monkeypatch.setattr(loop_module.GuestLoop, "_end_lost", flaky)
+    restarted = make_loop(root, lane)
+    try:
+        restarted.poll_once(wait=0)
+        assert ledger.get("turn-0036").state == "running"
+        restarted.poll_once(wait=0)
+    finally:
+        restarted.stop()
+    assert calls == ["turn-0036", "turn-0036"]
+    assert ledger.get("turn-0036").state == "lost"
+
+
+def test_an_unexpected_handler_error_answers_unavailable_and_is_not_kept(loop, lane, api, records, monkeypatch):
+    add_guest(records, "dev-a")
+
+    def broken(home, profile):
+        raise OSError("config unreadable")
+
+    monkeypatch.setattr(turns, "api_endpoint", broken)
+    lane.deliver(peer("dev-a"), protocol.SEND, send("turn-0037"))
+    assert loop.poll_once(wait=0) == 1
+    assert replies(lane, "dev-a") == [protocol.reply_body("q-turn-0037", code="unavailable")]
+
+    monkeypatch.setattr(turns, "api_endpoint", lambda home, profile: (api.url, KEY))
+    lane.deliver(peer("dev-a"), protocol.SEND, send("turn-0037"))
+    loop.poll_once(wait=0)
+    settle(loop)
+    assert len(api.streams()) == 1
+    assert lane.to(peer("dev-a"), protocol.DONE)
+
+
+def test_a_kind_the_protocol_doesnt_know_is_not_logged_verbatim(loop, lane, records, caplog):
+    add_guest(records, "dev-a")
+    lane.deliver(peer("dev-a"), "guest.wave\nforged log line", {"req": "wave0002"})
+
+    with caplog.at_level("INFO", logger="conduit_push.guest_loop"):
+        assert loop.poll_once(wait=0) == 0
+
+    assert "forged" not in caplog.text and "wave" not in caplog.text
+    assert "other" in caplog.text

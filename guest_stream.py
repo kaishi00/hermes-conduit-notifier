@@ -13,9 +13,11 @@ sizes only.
 
 Stage 2's loop gives it two hooks: ``on_batch(turn_id, n, kind, body)`` hears
 each ``guest.stream`` body before it goes (the ledger keeps it for Reconnect;
-a hook that raises is logged and the stream goes on), and ``on_close(kind,
-bodies)`` hears the close before its first envelope goes (the ledger ends the
-turn there, so Recover has it before the guest does). ``finish(..., parts=True)``
+a hook that raises is logged and the stream goes on, except ``HookRefused``:
+that batch isn't sent, and the turn closes failed with the refusal's code at
+the batch's n), and ``on_close(kind, bodies)`` hears the close before its first
+envelope goes (the ledger ends the turn there, so Recover has it before the
+guest does; an ``on_close`` that returns False sends no close). ``finish(..., parts=True)``
 closes with ``guest_protocol.done_parts`` instead of one done that has to fit.
 """
 
@@ -35,6 +37,15 @@ _BACKOFF_S = (0.25, 0.5, 1.0, 2.0)
 
 _encoded_len = guest_protocol.encoded_len
 _char_cost = guest_protocol.char_cost
+
+
+class HookRefused(Exception):
+    """Raised by ``on_batch`` when a batch must not go (it couldn't be kept):
+    the pump sends a ``guest.failed`` with ``code`` at that batch's n instead."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
 
 
 class StreamPump:
@@ -131,7 +142,15 @@ class StreamPump:
                         continue
                 if batch is not None:
                     n, body = batch
-                    self._hook(self._on_batch, self._turn, n, guest_protocol.STREAM, body)
+                    try:
+                        self._hook(self._on_batch, self._turn, n, guest_protocol.STREAM, body)
+                    except HookRefused as refusal:
+                        with self._cond:
+                            self._n = n  # the batch never went: the close takes its n
+                            self._pending.clear()
+                            self._closing = (guest_protocol.FAILED, (refusal.code,))
+                        self._deliver_closing(guest_protocol.FAILED, (refusal.code,))
+                        return
                     if not self._deliver(guest_protocol.STREAM, n, body):
                         return
                     with self._cond:
@@ -206,19 +225,23 @@ class StreamPump:
             else:
                 bodies = [guest_protocol.failed_body(self._turn, n, args[0])]
             self._n += len(bodies)
-        self._hook(self._on_close, kind, bodies)
+        if self._hook(self._on_close, kind, bodies) is False:
+            return  # the turn is no longer this pump's to close
         for body in bodies:
             if not self._deliver(kind, body["n"], body):
                 return
 
     @staticmethod
-    def _hook(hook: Optional[Callable[..., None]], *args: Any) -> None:
+    def _hook(hook: Optional[Callable[..., Any]], *args: Any) -> Any:
         if hook is None:
-            return
+            return None
         try:
-            hook(*args)
+            return hook(*args)
+        except HookRefused:
+            raise
         except Exception as exc:  # noqa: BLE001 - the guest's stream outlives a hook that slipped
             logger.warning("Guest stream hook failed (%s)", type(exc).__name__)
+            return None
 
     def _deliver(self, kind: str, n: int, body: dict) -> bool:
         """Send one envelope, repeating it with the same id while the failure may pass."""

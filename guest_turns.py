@@ -23,8 +23,10 @@ event (``tool_name``, and ``tool_call_id`` where Hermes sends one: v1.0.4
 doesn't) before its item goes to ``on_item``, and ``approval.request``. An
 ``on_event`` that raises GuestTurnError ends the stream with its code: the
 turn loop does that when it can't record a tool. ``stop_run`` stops a run
-(``POST /v1/runs/{run_id}/stop``), and ``tool_calls_since`` reads which of a
-turn's tool calls have a result saved in the transcript.
+(``POST /v1/runs/{run_id}/stop``), and ``tool_calls_since`` and
+``turn_tool_calls`` read which of a turn's tool calls have a result saved in
+the transcript (the second also finds the turn's own user row by
+``prompt_digest``, so only that turn's calls are counted by name).
 
 An approval the turn asks for (``approval.request``) is logged and the turn
 waits for it. Only timings, sizes and codes are logged, never the key or a
@@ -33,6 +35,7 @@ message.
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import logging
@@ -304,11 +307,50 @@ def stop_run(api_url: str, api_key: str, run_id: str) -> bool:
     return True
 
 
+def prompt_digest(message: str) -> str:
+    """The sha-256 of the message a turn sent, as the ledger keeps it: how a
+    restart finds the turn's own user row without keeping its text."""
+    return hashlib.sha256(message.encode("utf-8")).hexdigest()
+
+
 def tool_calls_since(api_url: str, api_key: str, session_id: str, *, since: float) -> list[tuple[str, str, bool]]:
     """The tool calls the transcript holds from ``since`` (a turn's start, epoch
     seconds) on, oldest first: ``(call_id, name, has_result)``, where
     ``has_result`` says a ``tool`` row with that call's id was saved. Raises
     GuestTurnError like ``read_messages``."""
+    return _calls(_rows_since(api_url, api_key, session_id, since=since))
+
+
+def turn_tool_calls(api_url: str, api_key: str, session_id: str, *, since: float,
+                    prompt_sha: Optional[str]) -> tuple[list[tuple[str, str, bool]], list[tuple[str, str, bool]]]:
+    """Two lists of ``(call_id, name, has_result)`` from one read of the
+    transcript from ``since`` on: every call, and the turn's own, which are the
+    calls after the last user row whose text has the digest ``prompt_sha`` and
+    before the next user row. With no such row (or no digest) the second list
+    is empty: nothing there is provably the turn's. A result row counts
+    wherever it is. Raises GuestTurnError like ``read_messages``."""
+    rows = _rows_since(api_url, api_key, session_id, since=since)
+    every = _calls(rows)
+    own_at = None
+    if prompt_sha:
+        for index, row in enumerate(rows):
+            if row.get("role") == "user" and prompt_digest(_content_text(row.get("content"))) == prompt_sha:
+                own_at = index
+    if own_at is None:
+        return every, []
+    own_rows: list[dict] = []
+    for row in rows[own_at + 1:]:
+        if row.get("role") == "user":
+            break
+        own_rows.append(row)
+    results = {row["tool_call_id"] for row in rows
+               if row.get("role") == "tool" and isinstance(row.get("tool_call_id"), str)}
+    own = [(call_id, name, call_id in results) for call_id, name, _ in _calls(own_rows)]
+    return every, own
+
+
+def _rows_since(api_url: str, api_key: str, session_id: str, *, since: float) -> list[dict]:
+    """The transcript's rows from ``since`` on, in id order."""
     _check_target(api_url, api_key)
     rows: dict[int, dict] = {}
     offset = 0
@@ -334,9 +376,13 @@ def tool_calls_since(api_url: str, api_key: str, session_id: str, *, since: floa
         pagination = body.get("pagination") if isinstance(body.get("pagination"), dict) else {}
         if older or not page or not pagination.get("has_more"):
             break
+    return [row for _, row in sorted(rows.items())]
+
+
+def _calls(rows: list[dict]) -> list[tuple[str, str, bool]]:
     calls: list[tuple[str, str]] = []
     results: set[str] = set()
-    for _, row in sorted(rows.items()):
+    for row in rows:
         if row.get("role") == "tool" and isinstance(row.get("tool_call_id"), str):
             results.add(row["tool_call_id"])
         elif row.get("role") == "assistant" and isinstance(row.get("tool_calls"), list):

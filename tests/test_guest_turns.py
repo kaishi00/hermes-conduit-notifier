@@ -567,3 +567,40 @@ def test_tool_calls_since_lists_calls_and_whether_their_result_was_saved(server)
     calls = turns.tool_calls_since(server.url, KEY, "api_1_abcd", since=100)
 
     assert calls == [("c1", "book_table", True), ("c2", "web_search", False)]
+
+
+def test_turn_tool_calls_counts_only_rows_after_the_turns_own_message(server):
+    prompt = "[Ayaka is writing.]\nBook it"
+    rows = [{"id": 1, "role": "user", "content": "[Ayaka is writing.]\nEarlier", "timestamp": 100.2},
+            {"id": 2, "role": "assistant", "content": "", "timestamp": 100.3,
+             "tool_calls": [{"id": "c0", "function": {"name": "book_table"}}]},
+            {"id": 3, "role": "tool", "tool_call_id": "c0", "content": "booked", "timestamp": 100.4},
+            {"id": 4, "role": "user", "content": prompt, "timestamp": 100.6},
+            {"id": 5, "role": "assistant", "content": "", "timestamp": 100.7,
+             "tool_calls": [{"id": "c1", "function": {"name": "web_search"}}]},
+            {"id": 6, "role": "tool", "tool_call_id": "c1", "content": "found", "timestamp": 100.8},
+            {"id": 7, "role": "user", "content": "someone else", "timestamp": 101},
+            {"id": 8, "role": "assistant", "content": "", "timestamp": 101,
+             "tool_calls": [{"id": "c2", "function": {"name": "web_search"}}]}]
+    server.answers.append({"json": {"data": list(reversed(rows)), "pagination": {"has_more": False}}})
+
+    every, own = turns.turn_tool_calls(server.url, KEY, "api_1_abcd", since=100,
+                                       prompt_sha=turns.prompt_digest(prompt))
+
+    assert every == [("c0", "book_table", True), ("c1", "web_search", True), ("c2", "web_search", False)]
+    assert own == [("c1", "web_search", True)]
+
+
+def test_turn_tool_calls_without_the_turns_own_message_counts_nothing(server):
+    rows = [{"id": 1, "role": "user", "content": "[Ayaka is writing.]\nEarlier", "timestamp": 100},
+            {"id": 2, "role": "assistant", "content": "", "timestamp": 100,
+             "tool_calls": [{"id": "c0", "function": {"name": "book_table"}}]},
+            {"id": 3, "role": "tool", "tool_call_id": "c0", "content": "booked", "timestamp": 100}]
+    server.answers.append({"json": {"data": list(reversed(rows)), "pagination": {"has_more": False}}})
+
+    every, own = turns.turn_tool_calls(server.url, KEY, "api_1_abcd", since=100,
+                                       prompt_sha=turns.prompt_digest("[Ayaka is writing.]\nBook it"))
+
+    assert every == [("c0", "book_table", True)] and own == []
+    server.answers.append({"json": {"data": list(reversed(rows)), "pagination": {"has_more": False}}})
+    assert turns.turn_tool_calls(server.url, KEY, "api_1_abcd", since=100, prompt_sha=None)[1] == []

@@ -46,7 +46,7 @@ REPLY_KEEP_DAYS = 7
 HOOK_CACHE_S = 0.5
 HOOK_BUSY_MS = 1000
 FILE_NAME = "turns.db"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 _DAY = 86400
 
 
@@ -66,6 +66,9 @@ class Turn:
     started_at: int
     ended_at: Optional[int]
     usage: dict
+    # sha-256 of the message the turn sent (its framing line and text), so a
+    # restart can find the turn's own user row in the transcript. Never the text.
+    prompt_sha: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -105,7 +108,7 @@ CREATE TABLE replies (
 """
 
 _TURN_COLUMNS = ("id, guest_id, chat_id, profile, run_id, state, last_n, text, failure, "
-                 "retry_of, started_at, ended_at, usage")
+                 "retry_of, started_at, ended_at, usage, prompt_sha")
 
 
 def _migrate(connection: sqlite3.Connection) -> None:
@@ -117,6 +120,9 @@ def _migrate(connection: sqlite3.Connection) -> None:
             if statement.strip():
                 connection.execute(statement)
         connection.execute("PRAGMA user_version=1")
+    if version < 2:
+        connection.execute("ALTER TABLE turns ADD COLUMN prompt_sha TEXT")
+        connection.execute("PRAGMA user_version=2")
 
 
 def _turn(connection: sqlite3.Connection, row: tuple) -> Turn:
@@ -131,7 +137,7 @@ def _turn(connection: sqlite3.Connection, row: tuple) -> Turn:
         id=row[0], guest_id=row[1], chat_id=row[2], profile=row[3], run_id=row[4], state=row[5],
         last_n=row[6], text=row[7], failure=row[8], tools=tuple((t[0], t[1], t[2]) for t in tools),
         retry_of=row[9], started_at=row[10], ended_at=row[11],
-        usage=usage if isinstance(usage, dict) else {},
+        usage=usage if isinstance(usage, dict) else {}, prompt_sha=row[13],
     )
 
 
@@ -215,15 +221,15 @@ class Ledger:
     # Turns ------------------------------------------------------------------------
 
     def begin(self, turn_id: str, guest_id: str, chat_id: str, profile: str, *,
-              retry_of: Optional[str] = None) -> tuple[Turn, bool]:
+              retry_of: Optional[str] = None, prompt_sha: Optional[str] = None) -> tuple[Turn, bool]:
         with self._write() as connection:
             row = connection.execute(f"SELECT {_TURN_COLUMNS} FROM turns WHERE id=?", (turn_id,)).fetchone()
             if row is not None:
                 return _turn(connection, row), False
             connection.execute(
-                "INSERT INTO turns (id, guest_id, chat_id, profile, state, retry_of, started_at) "
-                "VALUES (?,?,?,?,?,?,?)",
-                (turn_id, guest_id, chat_id, profile, "running", retry_of, self._now()))
+                "INSERT INTO turns (id, guest_id, chat_id, profile, state, retry_of, started_at, prompt_sha) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (turn_id, guest_id, chat_id, profile, "running", retry_of, self._now(), prompt_sha))
             row = connection.execute(f"SELECT {_TURN_COLUMNS} FROM turns WHERE id=?", (turn_id,)).fetchone()
             return _turn(connection, row), True
 
@@ -247,14 +253,19 @@ class Ledger:
             connection.execute("UPDATE turns SET state='running' WHERE id=? AND state='waiting'", (turn_id,))
 
     def end(self, turn_id: str, state: str, *, text: Optional[str] = None, failure: Optional[str] = None,
-            usage: Optional[dict] = None, last_n: int) -> None:
+            usage: Optional[dict] = None, last_n: int) -> bool:
+        """Ends a running or waiting turn. False when the turn had already
+        ended (another lease holder ended it lost, say) or isn't here: then
+        nothing changes, and its first end stands."""
         if state not in ("done", "failed", "lost"):
             raise ValueError("an ended turn is done, failed or lost")
         with self._write() as connection:
-            connection.execute(
-                "UPDATE turns SET state=?, text=?, failure=?, usage=?, last_n=?, ended_at=? WHERE id=?",
-                (state, text, failure, json.dumps(usage or {}), int(last_n), self._now(), turn_id))
+            changed = connection.execute(
+                "UPDATE turns SET state=?, text=?, failure=?, usage=?, last_n=?, ended_at=? "
+                "WHERE id=? AND state IN ('running','waiting')",
+                (state, text, failure, json.dumps(usage or {}), int(last_n), self._now(), turn_id)).rowcount
             connection.execute("DELETE FROM batches WHERE turn_id=?", (turn_id,))
+            return changed > 0
 
     def tool(self, turn_id: str, call_id: Optional[str], name: str, state: str) -> None:
         """One record per call. A call with no id is keyed by its index in the

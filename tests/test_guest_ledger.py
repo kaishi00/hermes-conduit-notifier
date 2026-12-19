@@ -343,3 +343,37 @@ def test_user_version_is_set(ledger):
     import sqlite3
     with sqlite3.connect(ledger.path) as connection:
         assert connection.execute("PRAGMA user_version").fetchone()[0] == ledger_module.SCHEMA_VERSION
+
+
+def test_end_only_ends_a_running_or_waiting_turn(ledger):
+    ledger.begin("t1", "g1", "c1", "rei")
+    ledger.batch("t1", 0, "guest.stream", {"n": 0})
+    assert ledger.end("t1", "lost", last_n=1) is True
+    ledger.batch("t1", 1, "guest.stream", {"n": 1})  # a worker that didn't know yet
+    assert ledger.end("t1", "done", text="late", last_n=4) is False
+    turn = ledger.get("t1")
+    assert (turn.state, turn.text, turn.last_n) == ("lost", None, 1)
+    assert ledger.end("missing", "done", last_n=0) is False
+
+
+def test_begin_keeps_the_prompt_digest(ledger):
+    turn, _ = ledger.begin("t1", "g1", "c1", "rei", prompt_sha="ab" * 32)
+    assert turn.prompt_sha == "ab" * 32
+    assert ledger.get("t1").prompt_sha == "ab" * 32
+    assert ledger.begin("t2", "g1", "c2", "rei")[0].prompt_sha is None
+
+
+def test_a_version_1_ledger_gains_the_prompt_digest(tmp_path, clock):
+    import sqlite3
+    path = tmp_path / lane.DIRECTORY / ledger_module.FILE_NAME
+    path.parent.mkdir(parents=True)
+    with sqlite3.connect(path) as connection:
+        for statement in ledger_module._SCHEMA_V1.split(";"):
+            if statement.strip():
+                connection.execute(statement)
+        connection.execute("INSERT INTO turns (id, guest_id, chat_id, profile, state, started_at) "
+                           "VALUES ('old', 'g1', 'c1', 'rei', 'running', 1)")
+        connection.execute("PRAGMA user_version=1")
+    ledger = Ledger(tmp_path, clock=clock)
+    assert ledger.get("old").prompt_sha is None
+    assert ledger.begin("t1", "g1", "c2", "rei", prompt_sha="cd" * 32)[0].prompt_sha == "cd" * 32

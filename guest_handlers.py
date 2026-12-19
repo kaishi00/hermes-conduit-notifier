@@ -31,13 +31,19 @@ if TYPE_CHECKING:  # pragma: no cover
 logger = logging.getLogger(__name__)
 
 # Refusals worth asking again about: they aren't kept for the request's redeliveries.
-TRANSIENT_CODES = frozenset({"unavailable", "busy", "api_server_off", "api_key_refused", "create_failed",
-                             "list_failed", "read_failed", "get_failed", "too_large"})
+# cap_reached passes at midnight: a send refused then and asked again tomorrow runs.
+TRANSIENT_CODES = frozenset({"unavailable", "busy", "cap_reached", "api_server_off", "api_key_refused",
+                             "create_failed", "list_failed", "read_failed", "get_failed", "too_large"})
 _LOST_STATE = {"done": "done", "failed": "failed", "started": "unknown"}
 
 
 def refused(request: dict, code: str) -> dict:
     return guest_protocol.reply_body(request["req"], code=code)
+
+
+def framed_message(name: str, text: str) -> str:
+    """What a guest's turn sends Hermes: the framing line, then their text."""
+    return f"[{name} is writing.]\n{text}"
 
 
 def names(loop: "GuestLoop") -> dict[str, str]:
@@ -117,6 +123,8 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
                     return refused(request, "not_yours")
             if ledger.active_guest_turn(chat_id) is not None:
                 return refused(request, "busy")
+        if not loop.holding():
+            return refused(request, "unavailable")  # the lease went while this was checked: nothing starts
         if chat_id == "new":
             chat_id = guest_turns.create_chat(*endpoint, guest_id=guest.id)
             try:
@@ -128,13 +136,15 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         return refused(request, exc.code)
     except guest_turns.GuestTurnError as exc:
         return refused(request, exc.code)
-    turn, made = ledger.begin(turn_id, guest.id, chat_id, profile, retry_of=request.get("retry_of"))
+    message = framed_message(guest.name, request["text"])
+    turn, made = ledger.begin(turn_id, guest.id, chat_id, profile, retry_of=request.get("retry_of"),
+                              prompt_sha=guest_turns.prompt_digest(message))
     if not made:
         if turn.guest_id != guest.id:
             return refused(request, "not_yours")
         answer_existing(loop, peer, turn)
         return None
-    loop.start_turn(guest, peer, turn, endpoint, request["text"])
+    loop.start_turn(guest, peer, turn, endpoint, message)
     return None
 
 
