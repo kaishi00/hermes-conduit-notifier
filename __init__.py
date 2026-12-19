@@ -2212,8 +2212,9 @@ def _note_guest_child(child: str, parent: str) -> None:
         if inherited is None:
             return
     with _children_lock:
-        if len(_child_guest_turns) >= _CHILD_PARENTS_MAX:
-            _child_guest_turns.clear()
+        while len(_child_guest_turns) >= _CHILD_PARENTS_MAX:
+            # The oldest first (a stop the hook missed): a running child keeps its turn.
+            del _child_guest_turns[next(iter(_child_guest_turns))]
         _child_guest_turns[child] = inherited
 
 

@@ -86,6 +86,11 @@ def test_cli_list_and_revoke_by_name(root, records, revokes, capsys):
     lines = capsys.readouterr().out.splitlines()
     mei_line = lines[[i for i, line in enumerate(lines) if mei.id in line][0] + 1]
     assert mei_line.endswith("; can run commands") and sum("can run commands" in line for line in lines) == 1
+    # A guest being revoked can't use it any more, so it isn't shown.
+    records.revoke(mei.id)
+    assert cli.dispatch(_args("list")) == 0
+    assert "can run commands" not in capsys.readouterr().out
+    records.update(mei.id, commands=False)  # back as it was for the revoke below
 
     assert cli.dispatch(_args("list", json=True)) == 0
     listed = json.loads(capsys.readouterr().out)
