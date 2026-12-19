@@ -753,7 +753,7 @@ def test_a_question_is_answered_with_a_tap_and_a_yes_is_the_users_turn(on, herme
     listed = work.app_list(on.home)
     assert listed["counts"]["questions"] == 1 and listed["counts"]["needs_you"] == 0
     shown = next(item for item in listed["coordination"]["items"] if item["id"] == first)
-    assert shown["actions"] == ["approve", "decline", "dismiss"]
+    assert shown["actions"] == ["approve", "decline", "words", "dismiss"]
     assert work.app_act(on.home, first, "stop")["error"] == "unknown_action"
     assert work.app_act(on.home, "P9", "approve")["error"] == "no_such_work"
     done = work.app_act(on.home, "p1", "approve")
@@ -985,7 +985,7 @@ def test_another_chat_asks_with_choices_and_the_tapped_answer_goes_back_there(on
                                   "choices": ["Roll back", "Keep diagnosing"]}, session_id=OTHER_CHAT)
     assert again["error"] == "already_asked"
     card = coord.question_card(row)
-    assert card["chat"] == OTHER_CHAT and card["actions"] == ["answer", "dismiss"]
+    assert card["chat"] == OTHER_CHAT and card["actions"] == ["answer", "words", "dismiss"]
     assert card["choices"] == ["Roll back", "Keep diagnosing"] and card["recommended"] == "Roll back"
     shown = next(entry for entry in work.app_list(on.home)["coordination"]["items"] if entry["id"] == item)
     assert shown["chat"] == OTHER_CHAT
@@ -1001,6 +1001,68 @@ def test_another_chat_asks_with_choices_and_the_tapped_answer_goes_back_there(on
     kept, = on.outbox_rows("", "line_answer")
     assert kept["target"] == OTHER_CHAT
     assert on.proposal(item)["status"] == "answered" and on.proposal(item)["answer"] == "Keep diagnosing"
+
+
+def test_a_question_is_answered_in_the_users_own_words_past_its_choices(on, hermes, home, monkeypatch):
+    """Issue 4965: any open question takes the user's own words, past its
+    choices or its yes or no, like the "Other" of Hermes' clarify. It's
+    answered, the chat is told they picked none of what it offered, and
+    one the bot went ahead on is told to undo what doesn't fit."""
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 3600.0)
+    monkeypatch.setattr(coord, "mode", lambda store: "auto")
+    out = call("work_propose", {"text": "File the bank transfer as?", "choices": ["Other income", "Health refund"],
+                                "recommended": "Other income", "going_ahead": True}, session_id=OTHER_CHAT)
+    item = out["id"]
+    assert coord.question_card(on.proposal(item))["actions"] == ["answer", "words", "dismiss"]
+    assert work.app_act(on.home, item, "words", {"text": "  "})["error"] == "missing"
+    assert work.app_act(on.home, item, "words", {"text": "x" * (coord.WORDS_CHARS + 1)})["error"] == "too_long"
+    assert on.proposal(item)["status"] == "open"
+    done = work.app_act(on.home, item, "words", {"text": "Health refund,  but under a different payee"})
+    assert done == {"ok": True, "id": item, "status": "answered",
+                    "answer": "Health refund, but under a different payee"}
+    line, = batched()
+    assert line == (f"- {item}: the user answered in their own words just now and picked none of your choices: "
+                    "«Health refund, but under a different payee». You asked: «File the bank transfer as?». "
+                    "You went ahead with «Other income»: undo what doesn't fit their answer, then act on it")
+    kept, = on.outbox_rows("", "line_answer")
+    assert kept["target"] == OTHER_CHAT
+    row = on.proposal(item)
+    assert (row["status"], row["answer"]) == ("answered", "Health refund, but under a different payee")
+    assert work.app_act(on.home, item, "words", {"text": "Again"})["error"] == "not_now"
+    work._wakes.clear()
+    # A yes or no takes words too.
+    yes_no = call("work_propose", {"text": "Archive last year's receipts?"}, session_id=OTHER_CHAT)["id"]
+    assert coord.question_card(on.proposal(yes_no))["actions"] == ["approve", "decline", "words", "dismiss"]
+    assert work.app_act(on.home, yes_no, "words", {"text": "Only the paper ones"})["ok"]
+    line, = batched()
+    assert "gave no plain yes or no: «Only the paper ones»" in line and "went ahead" not in line
+    # Said in the chat that asked: work_propose takes words in place of answer.
+    _chat_db(home, [(OTHER_CHAT, "user", "Neither, ask the accountant first.", None)])
+    third = call("work_propose", {"text": "Which account?", "choices": ["Checking", "Savings"]},
+                 session_id=OTHER_CHAT)["id"]
+    refused = call("work_propose", {"id": third, "answer": "Ask the accountant"}, session_id=OTHER_CHAT)
+    assert refused["error"] == "missing" and "words instead" in refused["note"]
+    kept = call("work_propose", {"id": third, "words": "Ask the accountant first"}, session_id=OTHER_CHAT)
+    assert call("work_propose", {"id": third, "words": "y" * (coord.WORDS_CHARS + 1)},
+                session_id=OTHER_CHAT)["error"] == "too_long"
+    assert kept["ok"] and kept["status"] == "answered" and "own words" in kept["note"]
+    assert on.proposal(third)["answer"] == "Ask the accountant first"
+    # A non-matching answer beside words: the words stand. A note rides with them.
+    fourth = call("work_propose", {"text": "Which card?", "choices": ["Visa", "Amex"]}, session_id=OTHER_CHAT)["id"]
+    assert call("work_propose", {"id": fourth, "answer": "Neither", "words": "The debit card", "note": "it has points"},
+                session_id=OTHER_CHAT)["ok"]
+    assert on.proposal(fourth)["answer"] == "The debit card: it has points"
+    # A kept clarify's answer in words is kept whole past 300 characters, and refused past WORDS_CHARS.
+    long = "word " * 120
+    for given in ({"words": long}, {"answer": long}):
+        kept_id = on.proposal_add([], "What should the note say?", chat=OTHER_CHAT, source="clarify")
+        assert call("work_propose", {"id": kept_id, **{k: "x" * (coord.WORDS_CHARS + 1) for k in given}},
+                    session_id=OTHER_CHAT)["error"] == "too_long"
+        assert call("work_propose", {"id": kept_id, **given}, session_id=OTHER_CHAT)["ok"]
+        assert on.proposal(kept_id)["answer"] == long.strip()
+    tapped = on.proposal_add([], "What should the card say?", chat=OTHER_CHAT, source="clarify")
+    assert work.app_act(on.home, tapped, "words", {"text": "x" * (coord.WORDS_CHARS + 1)})["error"] == "too_long"
+    assert work.app_act(on.home, tapped, "words", {"text": long})["answer"] == long.strip()
 
 
 def test_a_question_dismissed_without_an_answer_wakes_no_chat(on, hermes, home, monkeypatch):
@@ -1140,7 +1202,7 @@ def test_a_clarify_that_ran_out_is_kept_and_answered_in_words_or_with_a_choice(o
     # The card's "(Recommended)" mark isn't one of the choices: the marked one is the recommendation.
     assert work.work_store.proposal_choices(first) == ["main", "release"] and first["recommended"] == "main"
     assert first["source"] == "clarify" and first["source_id"] == "conduit-push-abc" and first["chat"] == OTHER_CHAT
-    assert coord.question_card(first)["actions"] == ["answer", "dismiss"] and coord.question_card(second)["actions"] == ["answer", "dismiss"]
+    assert coord.question_card(first)["actions"] == ["answer", "words", "dismiss"] and coord.question_card(second)["actions"] == ["answer", "words", "dismiss"]
     assert work.app_act(on.home, "P2", "answer", {"choice": "Ship it Friday"})["answer"] == "Ship it Friday"
     batched()
     # Answered, submitted or a refused unsealed answer: nothing is kept.
@@ -1191,7 +1253,7 @@ def test_a_reworded_question_takes_its_new_choices_and_a_peers_chat_asks_nothing
     row = on.proposal(item)
     assert work.work_store.proposal_choices(row) == ["Restart now", "Wait for tonight"]
     assert row["recommended"] == "Wait for tonight" and row["going_ahead"]
-    assert coord.question_card(row)["actions"] == ["answer", "dismiss"]
+    assert coord.question_card(row)["actions"] == ["answer", "words", "dismiss"]
     assert out["going_ahead"] and "«Wait for tonight»" in out["note"]
     # A reword that only adds evidence keeps its choices, recommended one and going ahead.
     kept = call("work_propose", {"replaces": item, "text": "How should the watcher come back? It crashed twice."},

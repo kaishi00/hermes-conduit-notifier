@@ -43,6 +43,9 @@ BOARD_EVENTS_PER_WORK = 6  # room for the newest of each kind
 BOARD_AGE_S = 24 * 3600.0
 UNHEARD_AGE_S = 30 * 24 * 3600.0  # finished work the bot never heard of stays news this long
 PROPOSAL_CHARS = 300
+# An answer in the user's own words (issue 4965) is kept whole up to this,
+# and one past it refused, so no condition at its end is cut off unseen.
+WORDS_CHARS = 2000
 PROPOSALS_SHOWN = 12  # open ones first; work_propose is told they stay
 PROPOSAL_CLOSED_AGE_S = 24 * 3600.0
 SAME_QUESTION_SHARE = 0.7  # of the two questions' words, for one about no workstream
@@ -154,6 +157,14 @@ ANSWER_LINE = "- {id}{about}, approved by the user just now: «{text}»"
 ANSWER_PICKED = "- {id}{about}: the user picked «{choice}» just now. You asked: «{text}»"
 ANSWER_SAID = "- {id}{about}: the user answered «{choice}» just now. You asked: «{text}»"
 ANSWER_DECLINED = "- {id}{about}, declined by the user just now: «{text}»"
+# Their own words for a question with choices or a yes or no, past what it
+# offered (issue 4965): no pick, no yes and no no.
+ANSWER_OWN = ("- {id}{about}: the user answered in their own words just now and {offered}: «{words}». "
+              "You asked: «{text}»")
+ANSWER_OWN_CHOICES = "picked none of your choices"
+ANSWER_OWN_YES_NO = "gave no plain yes or no"
+# A question the bot went ahead on: their own words are a pick of another.
+ANSWER_OWN_AHEAD = ". You went ahead with «{ahead}»: undo what doesn't fit their answer, then act on it"
 # What the user added with an answer given by voice or in another chat.
 ANSWER_WORDS = ". They added: «{note}»."
 # After a work update's lines, in place of "tell the user what came back".
@@ -767,7 +778,8 @@ SCHEMA = {
                     "or call with replaces to reword the open one when new evidence came. After they decline "
                     "one, a question about the same work within a day needs new: what came up since. When they "
                     "answer in a message or on a call, call it with the id and their answer (approved or declined, "
-                    "the choice they picked, or their words for one with neither), then act on it; an answer to "
+                    "or the choice they picked; anything else they answered goes in words in place of answer), "
+                    "then act on it; an answer to "
                     "a question another of your chats asked goes to that chat. An answer tapped in Conduit is "
                     "already recorded and "
                     "comes to you as a message. When the question no longer matters (it resolved itself, or "
@@ -790,7 +802,10 @@ SCHEMA = {
         "new": {"type": "string", "description": "What came up since the user declined a question about this "
                                                  "work, when you ask about it again."},
         "id": {"type": "string", "description": "The question the user answered (P1)."},
-        "answer": {"type": "string", "description": "approved or declined, the choice they picked, or their words."},
+        "answer": {"type": "string", "description": "approved or declined, or the choice they picked; their words for "
+                                                    "a question with neither."},
+        "words": {"type": "string", "description": "Their answer in their own words, in place of answer, when "
+                                                   "it's none of the choices and no plain yes or no."},
         "note": {"type": "string", "description": "What the user said, in their words, if it adds anything."},
         "withdraw": {"type": "string", "description": "An open question (P1) that no longer needs an answer."}},
         "required": []},
@@ -950,11 +965,27 @@ def _answer(row: dict, given: str) -> tuple[str, str]:
     it's neither."""
     choices = work_store.proposal_choices(row)
     if not choices and free_answer(row):
-        return ("answered", _short(given, PROPOSAL_CHARS)) if given.strip() else ("", "")
+        # Kept whole: callers refuse one past WORDS_CHARS (issue 4965).
+        return ("answered", " ".join(given.split())) if given.strip() else ("", "")
     if not choices:
         return (given, "") if given in ("approved", "declined") else ("", "")
     match = next((choice for choice in choices if choice.casefold() == given.casefold()), None)
     return ("answered", match) if match else ("", "")
+
+
+def own_words_line(row: dict, words: str) -> str:
+    """The words of an answer in the user's own words to a question that
+    offered choices or a yes or no (``answer_tapped``'s and work_propose's
+    ``words``): that they picked none of it, and what to undo when the bot
+    went ahead meanwhile."""
+    offered = ANSWER_OWN_CHOICES if work_store.proposal_choices(row) else ANSWER_OWN_YES_NO
+    refs = work_store.proposal_refs(row)
+    about = f" (about {_listed(refs)})" if refs else ""
+    line = ANSWER_OWN.format(id=row["id"], about=about, offered=offered, words=words,
+                             text=_short(row["text"], PROPOSAL_CHARS))
+    if row.get("going_ahead"):
+        line += ANSWER_OWN_AHEAD.format(ahead=row.get("recommended") or "it")
+    return line
 
 
 def answer_given(row: dict, given: str) -> tuple[str, str]:
@@ -969,7 +1000,8 @@ def answer_given(row: dict, given: str) -> tuple[str, str]:
 ASKED_HERE_HEAD = "Your questions in this chat that still wait on the user (work_propose), on their Needs you list:"
 ASKED_HERE_RULE = ("When the user answers one here, typed or said on a call, or tells you what to do about it, "
                    'record it in this turn with work_propose {"id": "P1", "answer": ...}: one of its choices, '
-                   "approved or declined for a yes or no, or their own words for one with neither. Then act on "
+                   "or approved or declined for a yes or no; anything else they answered goes in words in place "
+                   "of answer. Then act on "
                    "it. Until it's recorded or withdrawn it stays on their list. Don't ask one again unless "
                    "something new came up, and withdraw one that no longer needs an answer.")
 
@@ -980,8 +1012,9 @@ ASKED_HERE_RULE = ("When the user answers one here, typed or said on a call, or 
 ASKED_SPOKEN_HEAD = "Questions you asked the user that still wait on their answer (work_propose), on their Needs you list:"
 ASKED_SPOKEN_RULE = ("Say them when the user asks what waits on them, or when one bears on what they ask; read the "
                      "choices out. When they answer one, record it with work_propose "
-                     '{"id": "P1", "answer": ...}: one of its choices, approved or declined for a yes or no, or their '
-                     "own words for one with neither. One another chat asked goes to that chat, which acts on it. "
+                     '{"id": "P1", "answer": ...}: one of its choices, or approved or declined for a yes or no; '
+                     "anything else they answered goes in words in place of answer. One another chat asked goes "
+                     "to that chat, which acts on it. "
                      "When they say one doesn't matter any more, withdraw it rather than record an answer.")
 
 
@@ -1071,7 +1104,11 @@ def propose(home: Path, store: work_store.Store, args: dict, session_id: Any, ch
                         "it no longer needs an answer."}
     wanted = str(args.get("id") or "").strip().upper()
     given = " ".join(str(args.get("answer") or "").split())
-    if wanted or given:
+    own = " ".join(str(args.get("words") or "").split())
+    if len(own) > WORDS_CHARS:
+        return {"ok": False, "id": wanted, "error": "too_long",
+                "note": f"words is at most {WORDS_CHARS} characters: give their answer's gist, with every condition."}
+    if wanted or given or own:
         if not _PROPOSAL.fullmatch(wanted):
             return {"ok": False, "error": "missing", "note": "Give the question's id (P1) with the answer."}
         if not user_wrote(home, session_id):
@@ -1084,12 +1121,31 @@ def propose(home: Path, store: work_store.Store, args: dict, session_id: Any, ch
         if asked is None or asked["status"] != "open":
             return {"ok": False, "id": wanted, "error": "no_such_proposal",
                     "note": f"There's no open {wanted}. Your note lists the open ones."}
+        if own and given and not answer_given(asked, given)[0]:
+            given = ""  # an answer that names nothing it offered: their words stand
+        if own and not given and free_answer(asked):
+            given, own = own, ""  # its answer is in words anyway
+        if free_answer(asked) and len(given) > WORDS_CHARS:
+            return {"ok": False, "id": wanted, "error": "too_long",
+                    "note": f"answer is at most {WORDS_CHARS} characters: give their answer's gist, with every condition."}
+        if own and not given:
+            # Their own words, none of what it offered (issue 4965).
+            added = _short(args.get("note"), PROPOSAL_CHARS)
+            if store.proposal_answer(wanted, "answered", f"{own}: {added}" if added else own) is None:
+                return {"ok": False, "id": wanted, "error": "no_such_proposal",
+                        "note": f"There's no open {wanted}. Your note lists the open ones."}
+            said = ("You went ahead with your recommendation: undo what doesn't fit their answer, then act on it."
+                    if asked.get("going_ahead") else "Act on it now.")
+            return {"ok": True, "id": wanted, "status": "answered",
+                    "note": f"Kept: the user answered {wanted} in their own words, none of what it offered. {said}"}
         status, choice = answer_given(asked, given)
         if not status:
             choices = work_store.proposal_choices(asked)
             return {"ok": False, "id": wanted, "error": "missing",
-                    "note": ("answer is the choice they picked, one of: " + "; ".join(choices) + ".") if choices
-                    else "answer is what they said." if free_answer(asked) else "answer is approved or declined."}
+                    "note": ("answer is the choice they picked, one of: " + "; ".join(choices) + ". When they "
+                             "picked none, give their answer as words instead.") if choices
+                    else "answer is what they said." if free_answer(asked)
+                    else "answer is approved or declined. When they said neither, give their answer as words instead."}
         note = _short(args.get("note"), PROPOSAL_CHARS)
         done = store.proposal_answer(wanted, status, choice if status == "answered" and not note
                                      else (f"{choice}: {note}" if choice else note))
@@ -1201,7 +1257,7 @@ def is_question(ref: Any) -> bool:
 
 
 def answer_tapped(store: work_store.Store, item: str, answer: str, coordinator: str = "",
-                  choice: str = "", note: str = "") -> dict:
+                  choice: str = "", note: str = "", words: str = "") -> dict:
     """The user's own answer to an open question, tapped on its card in
     Conduit: kept as theirs with no Bot Chat turn to record it. ``answer``
     is approved or declined, or "answered" with the ``choice`` they picked.
@@ -1211,13 +1267,25 @@ def answer_tapped(store: work_store.Store, item: str, answer: str, coordinator: 
     restart between the two doesn't lose it. A Bot Chat's no to a question
     it waited on is only kept on its board, as before: nothing was done to
     undo. ``note``: what the user added in their own words, when they
-    answered by voice or in another chat, told with the answer."""
+    answered by voice or in another chat, told with the answer. ``words``:
+    their answer in their own words, "answered" with none of its choices
+    and no yes or no (issue 4965); the chat is told they picked none."""
     row = store.proposal(item)
     if row is None or row["status"] != "open":
         return {"ok": False, "id": item, "error": "not_now",
                 "note": f"{item} isn't waiting on an answer any more."}
     choices = work_store.proposal_choices(row)
-    if answer == "dismissed":
+    words = " ".join(str(words or "").split())
+    if len(words) > WORDS_CHARS:
+        return {"ok": False, "id": item, "error": "too_long",
+                "note": f"An answer is at most {WORDS_CHARS} characters. Shorten it, or write the rest in the chat."}
+    if words and free_answer(row):
+        choice, words = words, ""  # its answer is in words anyway
+    if words:
+        if answer != "answered":
+            return {"ok": False, "id": item, "error": "unknown_action", "note": f"{item} is answered in words."}
+        choice = ""
+    elif answer == "dismissed":
         choice = note = ""
     elif choices:
         choice = next((known for known in choices if known.casefold() == choice.strip().casefold()), "")
@@ -1225,7 +1293,10 @@ def answer_tapped(store: work_store.Store, item: str, answer: str, coordinator: 
             return {"ok": False, "id": item, "error": "unknown_choice",
                     "note": f"{item} is answered with one of its choices."}
     elif free_answer(row):
-        choice = _short(choice, PROPOSAL_CHARS)
+        choice = " ".join(str(choice or "").split())
+        if len(choice) > WORDS_CHARS:
+            return {"ok": False, "id": item, "error": "too_long",
+                    "note": f"An answer is at most {WORDS_CHARS} characters. Shorten it, or write the rest in the chat."}
         if answer != "answered" or not choice:
             return {"ok": False, "id": item, "error": "unknown_choice", "note": f"{item} is answered in words."}
     elif answer not in ("approved", "declined"):
@@ -1236,7 +1307,9 @@ def answer_tapped(store: work_store.Store, item: str, answer: str, coordinator: 
         refs = work_store.proposal_refs(done)
         about = f" (about {_listed(refs)})" if refs else ""
         text = _short(done["text"], PROPOSAL_CHARS)
-        if choice:
+        if words:
+            said = own_words_line(done, words)  # a note follows it, as with a choice
+        elif choice:
             said = (ANSWER_SAID if free_answer(row) else ANSWER_PICKED).format(id=item, about=about,
                                                                              choice=choice, text=text)
         else:
@@ -1249,15 +1322,16 @@ def answer_tapped(store: work_store.Store, item: str, answer: str, coordinator: 
     told = bool(coordinator) and answer != "dismissed" and (
         answer != "declined" or bool(row.get("chat")) or bool(row.get("going_ahead")))
     note = _short(note, PROPOSAL_CHARS)
-    kept = (f"{choice}: {note}" if choice else note) if note else choice
+    picked = words or choice
+    kept = (f"{picked}: {note}" if picked else note) if note else picked
     done = store.proposal_answer(item, answer, kept, target=coordinator if told else "",
                                  line=line if told else None)
     if done is None:
         return {"ok": False, "id": item, "error": "not_now",
                 "note": f"{item} isn't waiting on an answer any more."}
     out = {"ok": True, "id": item, "status": answer}
-    if choice:
-        out["answer"] = choice
+    if choice or words:
+        out["answer"] = choice or words
     if done.get("outbox"):
         out.update({"line": done["line"], "outbox": done["outbox"]})
     return out
@@ -1270,6 +1344,10 @@ APP_ITEMS = 30
 APP_ANSWERS = {"approve": "approved", "decline": "declined"}
 # A question with choices is answered with one of them (the body's ``choice``).
 APP_PICK = "answer"
+# Any open question can be answered in the user's own words ({"text"}), past
+# its choices or its yes or no, like the "Other" of Hermes' clarify (issue
+# 4965): the chat is told they picked none of what it offered.
+APP_WORDS = "words"
 # Any open question can be dismissed: taken off the list with no answer
 # (issue 3105). Older apps read only the actions they know.
 APP_DISMISS = "dismiss"
@@ -1282,11 +1360,12 @@ def question_card(row: dict, titles: Optional[dict[str, str]] = None) -> dict:
     """A question as Conduit draws its card, on the Work panel and in the
     Needs you list: ``actions`` are how the user answers an open one
     (Approve and Decline, or ``answer`` with one of its ``choices``), and
-    ``chat`` the chat that asked when it isn't the Bot Chat."""
+    ``chat`` the chat that asked when it isn't the Bot Chat. ``words``
+    answers any open one in the user's own words (issue 4965)."""
     refs = work_store.proposal_refs(row)
     titles = titles or {}
     choices = work_store.proposal_choices(row)
-    actions = (([APP_PICK] if choices or free_answer(row) else list(APP_ANSWERS)) + [APP_DISMISS]
+    actions = (([APP_PICK] if choices or free_answer(row) else list(APP_ANSWERS)) + [APP_WORDS, APP_DISMISS]
                if row["status"] == "open" else [])
     # Older apps read ref and title: the first workstream, and every title.
     return {"id": row["id"], "kind": "proposal", "ref": row["ref"], "refs": refs,
