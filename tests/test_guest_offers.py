@@ -1,0 +1,308 @@
+"""Guest offers: a file a guest is shown is fetched by an id the ledger keeps for that guest alone."""
+import hashlib
+import importlib.util
+import os
+import pathlib
+import sys
+import types
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+if "hermes_constants" not in sys.modules:
+    _hermes_constants = types.ModuleType("hermes_constants")
+    _hermes_constants.get_hermes_home = lambda: pathlib.Path(os.environ["HERMES_HOME"])
+    sys.modules["hermes_constants"] = _hermes_constants
+if "conduit_push" not in sys.modules:
+    _pkg = types.ModuleType("conduit_push")
+    _pkg.__path__ = [str(ROOT)]
+    sys.modules["conduit_push"] = _pkg
+
+
+def _load(name, path):
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+for _name in ("sealing", "room_identity", "room_envelope", "room_mailbox", "guest_protocol", "room_links",
+              "sqlite_journal", "room_copies", "room_files_link"):
+    _load(f"conduit_push.{_name}", ROOT / f"{_name}.py")
+_load("conduit_push.guest_lane", ROOT / "guest_lane.py")
+ledger_module = _load("conduit_push.guest_ledger", ROOT / "guest_ledger.py")
+for _name in ("room_setup", "guest_records", "guest_turns", "guest_stream", "guest_chats"):
+    _load(f"conduit_push.{_name}", ROOT / f"{_name}.py")
+files = _load("conduit_push.guest_files", ROOT / "guest_files.py")
+handlers = _load("conduit_push.guest_handlers", ROOT / "guest_handlers.py")
+protocol = sys.modules["conduit_push.guest_protocol"]
+records = sys.modules["conduit_push.guest_records"]
+lane = sys.modules["conduit_push.guest_lane"]
+
+FOLDER = "20261219-" + "d" * 32
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1_766_145_600.0
+
+    def __call__(self):
+        return self.now
+
+
+def _guest(guest_id, mode="private", bots=("rei",)):
+    return records.Guest(id=guest_id, name=guest_id[2:].title(), mode=mode, bots=tuple(bots), cap_per_day=None,
+                         created_at=1, revoked_at=None, devices=())
+
+
+def _chat(chat_id, started_by, mode):
+    return ledger_module.Chat(id=chat_id, profile="rei", started_by=started_by, mode=mode, created_at=1)
+
+
+@pytest.fixture
+def root(tmp_path):
+    return tmp_path / "hermes"
+
+
+@pytest.fixture
+def store(root, monkeypatch):
+    monkeypatch.setattr(files, "_validator", lambda: None)  # no Hermes here: the profile's folder and guest-files
+    clock = Clock()
+    return files.GuestFiles(root, ledger_module.Ledger(root, clock=clock), clock=clock)
+
+
+def _reply_file(root, size=300_000, name="chart.png"):
+    path = root / "profiles" / "rei" / "cache" / "images" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(os.urandom(size))
+    return path
+
+
+def _upload(root, store, guest_id, name="cat.jpg", chat=None):
+    path = files.files_root(root) / FOLDER / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"meow" * 100)
+    store.ledger.add_upload(FOLDER, guest_id, name, 400, hashlib.sha256(b"meow" * 100).hexdigest())
+    if chat is not None:
+        store.ledger.set_upload_chat(FOLDER, chat)
+    return path
+
+
+def test_kind_of_names_what_a_file_is():
+    assert files.kind_of("a.HEIC") == "image"
+    assert files.kind_of("song.opus") == "audio"
+    assert files.kind_of("clip.m4v") == "video"
+    assert files.kind_of("report.pdf") == "file"
+    assert files.kind_of("noext") == "file"
+
+
+def test_a_safe_reply_file_gets_an_offer_and_reads_back(root, store):
+    path = _reply_file(root)
+    mei = _guest("g_mei")
+    entry = store.offer(mei, str(path), chat=_chat("c1", "g_mei", "private"))
+    assert entry == {"file": entry["file"], "name": "chart.png", "size": 300_000, "mime": "image/png",
+                     "kind": "image"}
+    assert protocol.offer_id(entry["file"]) == entry["file"]
+    head, chunks = store.read_window("g_mei", entry["file"], 0)
+    data = path.read_bytes()
+    assert len(chunks) == 4 and b"".join(chunks) == data
+    assert head == {"file": entry["file"], "name": "chart.png", "size": 300_000, "mime": "image/png",
+                    "sha256": hashlib.sha256(data).hexdigest(), "of": 4, "from": 0}
+    assert store.ledger.offer("g_mei", entry["file"])["sha256"] == head["sha256"]  # kept for the next window
+    assert store.offer(mei, str(path), chat=_chat("c1", "g_mei", "private"))["file"] == entry["file"]  # same file, same id
+    assert store.offer(mei, str(path), chat=_chat("c2", "g_mei", "private"))["file"] != entry["file"]  # one per chat
+
+
+def test_a_changed_offer_answers_gone(root, store):
+    path = _reply_file(root)
+    entry = store.offer(_guest("g_mei"), str(path), chat=None)
+    path.write_bytes(os.urandom(300_001))
+    with pytest.raises(files.GuestFileError) as raised:
+        store.read_window("g_mei", entry["file"], 0)
+    assert raised.value.code == "gone"
+    assert store.offer(_guest("g_mei"), str(path), chat=None)["file"] != entry["file"]  # a new offer for the new file
+    path.unlink()
+    with pytest.raises(files.GuestFileError) as raised:
+        store.read_window("g_mei", entry["file"], 0)
+    assert raised.value.code == "gone"
+
+
+def test_unsafe_references_get_no_offer(root, store, monkeypatch):
+    mei = _guest("g_mei")
+    monkeypatch.setattr(files, "_validator", lambda: (lambda path: path))  # Hermes would send anything
+    inside = root / lane.DIRECTORY / "ledger-copy.png"
+    inside.parent.mkdir(parents=True, exist_ok=True)
+    inside.write_bytes(b"x")
+    assert store.offer(mei, str(inside), chat=None) is None
+    linked = root / "profiles" / "rei" / "cache" / "link.png"
+    linked.parent.mkdir(parents=True, exist_ok=True)
+    linked.symlink_to(inside)
+    assert store.offer(mei, str(linked), chat=None) is None  # judged where it really is
+    monkeypatch.setattr(files, "_validator", lambda: (lambda path: None))  # Hermes refuses it
+    host_file = root.parent / "host-secret.txt"
+    host_file.write_text("x")
+    assert store.offer(mei, str(host_file), chat=None) is None
+    big = root / "profiles" / "rei" / "cache" / "big.bin"
+    with open(big, "wb") as handle:
+        handle.truncate(protocol.MAX_FILE_BYTES + 1)
+    monkeypatch.setattr(files, "_validator", lambda: (lambda path: path))
+    assert store.offer(mei, str(big), chat=None) is None
+    assert store.offer(mei, str(root / "profiles"), chat=None) is None  # not a regular file
+
+
+def test_without_hermes_only_the_profiles_folder_and_guest_files(root, store, tmp_path):
+    outside = tmp_path / "elsewhere.png"
+    outside.write_bytes(b"x")
+    assert store.offer(_guest("g_mei"), str(outside), chat=_chat("c1", "g_mei", "private")) is None
+    other = root / "profiles" / "ami" / "cache" / "x.png"
+    other.parent.mkdir(parents=True)
+    other.write_bytes(b"x")
+    assert store.offer(_guest("g_mei"), str(other), chat=_chat("c1", "g_mei", "private")) is None
+    assert store.offer(_guest("g_mei"), str(_reply_file(root)), chat=None) is not None  # one of the guest's bots
+
+
+def test_offers_are_per_guest(root, store):
+    path = _reply_file(root)
+    entry = store.offer(_guest("g_mei"), str(path), chat=None)
+    with pytest.raises(files.GuestFileError) as raised:
+        store.read_window("g_kai", entry["file"], 0)
+    assert raised.value.code == "not_yours"
+    assert store.offer(_guest("g_kai"), str(path), chat=None)["file"] != entry["file"]
+
+
+def test_another_private_guests_upload_gets_no_offer(root, store):
+    path = _upload(root, store, "g_mei", chat="c1")
+    chat = _chat("c1", "g_mei", "private")
+    assert store.offer(_guest("g_kai"), str(path), chat=chat) is None
+    assert store.offer(_guest("g_kai"), str(path), chat=None) is None
+    assert store.offer(_guest("g_mei"), str(path), chat=chat)["name"] == "cat.jpg"  # their own
+    assert store.offer(_guest("g_mei"), str(path.parent / "other.jpg"), chat=chat) is None  # no such upload
+
+
+def test_a_shared_chats_upload_is_offered_to_its_shared_guests(root, store):
+    path = _upload(root, store, "g_mei", chat="c1")
+    kai = _guest("g_kai", mode="shared")
+    assert store.offer(kai, str(path), chat=_chat("c1", "g_mei", "shared"))["kind"] == "image"
+    assert store.offer(kai, str(path), chat=_chat("c2", "owner", "shared")) is None  # not the chat it was sent in
+    assert store.offer(_guest("g_kai", mode="shared", bots=("ami",)), str(path),
+                       chat=_chat("c1", "g_mei", "shared")) is None  # a chat they can't see
+
+
+def test_a_window_past_the_end_is_empty(root, store):
+    path = _reply_file(root, size=10)
+    entry = store.offer(_guest("g_mei"), str(path), chat=None)
+    head, chunks = store.read_window("g_mei", entry["file"], 5)
+    assert chunks == [] and head["of"] == 1 and head["from"] == 5
+
+
+def test_an_empty_file_is_one_empty_chunk(root, store):
+    path = _reply_file(root, size=0)
+    entry = store.offer(_guest("g_mei"), str(path), chat=None)
+    head, chunks = store.read_window("g_mei", entry["file"], 0)
+    assert chunks == [b""] and head["of"] == 1
+
+
+def test_on_file_sends_the_reply_then_the_window(root, store):
+    path = _reply_file(root, size=protocol.CHUNK_BYTES * 17 + 5)
+    store.ledger.add_chat(_chat("c1", "g_mei", "private"))
+    entry = store.offer(_guest("g_mei"), str(path), chat=store.ledger.chat("c1"))
+    sent = []
+    loop = types.SimpleNamespace(files=store, lane=types.SimpleNamespace(
+        send=lambda peer, kind, message_id, body: sent.append((kind, message_id, body))))
+    request = {"req": "req_file0001", "file": entry["file"], "from": 0}
+    assert handlers.on_file(loop, _guest("g_mei"), "peer", request) is None
+    assert [s[0] for s in sent] == [protocol.REPLY] + [protocol.CHUNK] * protocol.FILE_WINDOW
+    assert sent[0][1] == protocol.reply_id("req_file0001") and sent[0][2]["ok"] and sent[0][2]["data"]["of"] == 18
+    assert [s[1] for s in sent[1:]] == [protocol.chunk_id("req_file0001", i) for i in range(16)]
+    sent.clear()
+    assert handlers.on_file(loop, _guest("g_mei"), "peer", dict(request, req="req_file0002", **{"from": 16})) is None
+    assert [s[2]["i"] for s in sent[1:]] == [16, 17]
+    refused = handlers.on_file(loop, _guest("g_kai"), "peer", dict(request, req="req_file0003"))
+    assert refused["code"] == "not_yours"
+
+
+def test_hermes_root_files_get_no_offer_even_when_hermes_would_send_them(root, store, monkeypatch):
+    monkeypatch.setattr(files, "_validator", lambda: (lambda path: path))  # Hermes' default: anything not denylisted
+    mei = _guest("g_mei", bots=("rei", "default"))
+    for relative in ("conduit-push.json", "memories/MEMORY.md", "conduit/room-files/x/notes.txt",
+                     "profiles/rei/.env", "CONDUIT-GUESTS/guests.json", "profiles/ami/cache/c.png"):
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("secret")
+        assert store.offer(mei, str(path), chat=None) is None, relative
+    for relative in ("cache/images/a.png", "profiles/rei/cache/images/b.png"):
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"png")
+        assert store.offer(mei, str(path), chat=None) is not None, relative
+
+
+def _fetch(store, guest, offer_id):
+    sent = []
+    loop = types.SimpleNamespace(files=store, lane=types.SimpleNamespace(
+        send=lambda peer, kind, message_id, body: sent.append((kind, body))))
+    refused = handlers.on_file(loop, guest, "peer", {"req": "req_fetch001", "file": offer_id, "from": 0})
+    return refused["code"] if refused else ("ok" if sent and sent[0][1]["ok"] else "nothing")
+
+
+def test_an_old_offer_stops_once_its_chat_or_bot_is_no_longer_the_guests(root, store):
+    path = _reply_file(root, size=10)
+    kai = _guest("g_kai", mode="shared", bots=("rei", "ami"))
+    store.ledger.add_chat(_chat("c1", "g_mei", "shared"))
+    in_shared = store.offer(kai, str(path), chat=store.ledger.chat("c1"), chat_id="c1", bot="rei")
+    in_owners = store.offer(kai, str(path), chat=None, chat_id="s_owner", bot="rei")
+    assert _fetch(store, kai, in_shared["file"]) == "ok"
+    assert _fetch(store, kai, in_owners["file"]) == "ok"
+    # Switched to Private: neither another guest's Shared chat nor the owner's chat is theirs any more.
+    private = _guest("g_kai", mode="private", bots=("rei", "ami"))
+    assert _fetch(store, private, in_shared["file"]) == "not_yours"
+    assert _fetch(store, private, in_owners["file"]) == "not_yours"
+    # The bot taken away: nothing shown in its chats is theirs.
+    assert _fetch(store, _guest("g_kai", mode="shared", bots=("ami",)), in_owners["file"]) == "not_yours"
+    # The owner's chat made a Private guest chat of someone else's: hidden too.
+    store.ledger.add_chat(_chat("s_owner", "g_mei", "private"))
+    assert _fetch(store, kai, in_owners["file"]) == "not_yours"
+
+
+def test_a_bots_picture_offer_stops_once_the_bot_is_taken_away(root, store):
+    avatar = root / "profiles" / "rei" / "assets" / "avatar.png"
+    avatar.parent.mkdir(parents=True)
+    avatar.write_bytes(b"png")
+    mei = _guest("g_mei")
+    entry = store.offer_picture(mei, "rei", root / "profiles" / "rei")
+    assert _fetch(store, mei, entry["file"]) == "ok"
+    assert _fetch(store, _guest("g_mei", bots=("ami",)), entry["file"]) == "not_yours"
+
+
+def test_an_upload_sent_in_two_chats_belongs_to_both(root, store):
+    path = _upload(root, store, "g_mei", chat="c1")
+    store.ledger.set_upload_chat(FOLDER, "c2")  # the same upload named again in another chat
+    kai = _guest("g_kai", mode="shared")
+    assert store.offer(kai, str(path), chat=_chat("c2", "g_mei", "shared")) is not None
+    assert store.ledger.upload_in_chat("c2", hashlib.sha256(b"meow" * 100).hexdigest())["folder"] == FOLDER
+    store.drop_uploads("g_mei", gone_chats=frozenset({"c1"}))  # c1 deleted, c2 stays
+    assert path.exists() and store.ledger.upload(FOLDER) is not None
+    store.drop_uploads("g_mei", gone_chats=frozenset({"c1", "c2"}))
+    assert not path.exists() and store.ledger.upload(FOLDER) is None
+
+
+def test_another_guests_upload_in_the_owners_chat_is_offered_to_shared_guests(root, store):
+    path = _upload(root, store, "g_mei", chat="s_owner")
+    kai = _guest("g_kai", mode="shared")
+    assert store.offer(kai, str(path), chat=None, chat_id="s_owner", bot="rei") is not None
+    assert store.offer(kai, str(path), chat=None, chat_id="s_other", bot="rei") is None  # not where it was sent
+    assert store.offer(_guest("g_kai"), str(path), chat=None, chat_id="s_owner", bot="rei") is None  # Private
+
+
+def test_revoking_keeps_uploads_sent_in_chats_that_stay(root, store):
+    path = _upload(root, store, "g_mei", chat="s_owner")
+    store.drop_uploads("g_mei", gone_chats=frozenset({"c_private"}))
+    assert path.exists() and store.ledger.upload(FOLDER) is not None
+    store.ledger.forget_upload(FOLDER)
+    path = _upload(root, store, "g_mei", chat="c_private")
+    store.drop_uploads("g_mei", gone_chats=frozenset({"c_private"}))
+    assert not path.exists() and store.ledger.upload(FOLDER) is None

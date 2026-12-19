@@ -136,6 +136,14 @@ keywords: [websocket, profile, plugin_api, isolation, consent, refused, ticket, 
 # What each integration point feeds in Conduit, for whoever reads an alert.
 # Feature map entries are in hermes-conduit docs/FEATURE_MAP.md.
 notes:
+  guest lane media paths: >-
+    guest_files asks gateway.platforms.base.validate_media_delivery_path whether a file a guest is shown (a
+    reply's MEDIA: path) is one Hermes would deliver as media; only then does the guest lane offer it for
+    fetching. Without it, only a profile's cache folder and guest uploads are offered.
+  guest lane voice words: >-
+    guest_voice transcribes a guest's voice message the guest's device sent no words for, with
+    speech.transcription.transcriber.transcribe_audio (an older Hermes: tools.transcription_tools); a result
+    without success, or no transcriber, sends the message marked as not made out, with its audio attached.
   bot picture revisions: >-
     bot_pictures stats each named profile's assets/avatar.png, .jpg, .webp (profiles.set_asset's files, in
     the order profiles.get_asset reads them; the home from hermes_cli.profiles.get_profile_dir) into GET
@@ -1007,7 +1015,7 @@ imports:
   gateway.config:
     optional: ["Platform"]
   gateway.platforms.base:
-    optional: ["BasePlatformAdapter"]
+    optional: ["BasePlatformAdapter", "validate_media_delivery_path"]
   gateway.response_filters:
     optional: ["is_autonomous_silence_response", "is_intentional_silence_response", "strip_trailing_silence_marker"]
   gateway.restart:
@@ -1111,6 +1119,8 @@ imports:
     required: ["load_memory_provider"]
   speech.transcription:
     optional: ["streaming", "transcriber"]
+  speech.transcription.transcriber:
+    optional: ["transcribe_audio"]
   speech.voice:
     optional: ["live"]
   speech.voice.live:
@@ -1155,6 +1165,8 @@ imports:
     optional: ["_find_skill"]
   tools.tool_backend_helpers:
     optional: ["*"]
+  tools.transcription_tools:
+    optional: ["transcribe_audio"]
   tools.voice_live:
     optional: ["LIVE_PERSONA", "VOICE_LIVE_TURN_NOTE"]
   tools.web_tools:
@@ -1244,6 +1256,7 @@ module_paths:
   - hermes_yaml
   - plugins/memory
   - speech/transcription
+  - speech/transcription/transcriber
   - speech/voice
   - speech/voice/live
   - speech/voice/live_policy
@@ -1264,6 +1277,7 @@ module_paths:
   - tools/registry
   - tools/skill_manager_tool
   - tools/tool_backend_helpers
+  - tools/transcription_tools
   - tools/voice_live
   - tools/web_tools
   - tools/xai_http

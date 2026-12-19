@@ -110,6 +110,19 @@ def _guest_bodies(guest) -> list[tuple[str, dict]]:
                                  "choice": "once"}),
         (guest_protocol.SYNC, {"req": "req_00000009", "turn": "turn_0000000a", "after": -1}),
         (guest_protocol.LEAVE, {"req": "req_0000000a"}),
+        # Stage 3: files, voice messages and notifications.
+        (guest_protocol.UPLOAD, {"req": "req_0000000b", "upload": UPLOAD, "name": "Luca’s menu.jpg",
+                                 "size": 4, "sha256": hashlib.sha256(b"menu").hexdigest(), "i": 0, "of": 1,
+                                 "data": _std_b64(b"menu")}),
+        (guest_protocol.ATTACH, {"req": "req_0000000c", "upload": UPLOAD}),
+        (guest_protocol.SEND, {"req": "req_0000000d", "turn": "turn_0000000c", "chat": "20261219_120000_abcd",
+                               "files": [{"upload": UPLOAD, "name": "Luca’s menu.jpg"}],
+                               "voice": {"upload": VOICE_UPLOAD, "name": "voice.m4a", "words": "Is this one good?"},
+                               "text": ""}),
+        (guest_protocol.FILE, {"req": "req_0000000e", "file": OFFER, "from": 0}),
+        (guest_protocol.PUSH, {"req": "req_0000000f", "relay_url": "https://push.milim.dev", "code": "ABCDE-FGHIJ",
+                               "installation_id": "inst_0123456789", "e2e": {"kid": "0123456789abcdef" * 2,
+                                                                            "secret": _b(b"k" * 32)}}),
     ]
     for kind, body in bodies:
         assert guest_protocol.parse_request(kind, body) == body, kind  # each is the canonical form
@@ -140,6 +153,22 @@ def _owner_bodies() -> list[tuple[str, str, dict]]:
          guest_protocol.failed_body("turn_0000000b", 3, "lost", tools=[
              {"name": "web_search", "state": "done"}, {"name": "book_table", "state": "unknown"},
              {"name": "send_message", "state": "failed"}])),
+        (guest_protocol.REPLY, "v.req_0000000c", guest_protocol.reply_body("req_0000000c", {"missing": [1, 2]})),
+        (guest_protocol.REPLY, "v.req_0000000e", guest_protocol.reply_body("req_0000000e", {
+            "file": OFFER, "name": "chart.png", "size": CHUNK_FILE_BYTES, "mime": "image/png",
+            "sha256": hashlib.sha256(CHUNK_FILE).hexdigest(), "of": 2, "from": 0})),
+        (guest_protocol.CHUNK, guest_protocol.chunk_id("req_0000000e", 0),
+         guest_protocol.chunk_body("req_0000000e", 0, CHUNK_FILE[:guest_protocol.CHUNK_BYTES])),
+        (guest_protocol.CHUNK, guest_protocol.chunk_id("req_0000000e", 1),
+         guest_protocol.chunk_body("req_0000000e", 1, CHUNK_FILE[guest_protocol.CHUNK_BYTES:])),
+        (guest_protocol.DONE, guest_protocol.message_id("turn_0000000c", 0),
+         guest_protocol.done_parts("turn_0000000c", 0, "Here’s the chart.", {"turns": 1},
+                                   files=[guest_protocol.file_entry(OFFER, "chart.png", CHUNK_FILE_BYTES,
+                                                                    "image/png", "image")],
+                                   cards={"cards": [{"kind": "stat", "title": "Steps", "value": "9,000"}],
+                                          "markdown": "**Steps:** 9,000"})[0]),
+        (guest_protocol.REPLY, "r.req_00000002", guest_protocol.reply_body("req_00000002", {"bots": [
+            guest_protocol.bot_body("furina", "Furina", {"file": AVATAR_OFFER, "revision": "png:1766145600000000000:2048"})]})),
         (guest_protocol.REVOKED, guest_protocol.REVOKED_ID, guest_protocol.revoked_body()),
         (guest_protocol.REVOKED, guest_protocol.revoked_reply_id("req_00000007"), guest_protocol.revoked_body()),
     ]
@@ -206,6 +235,19 @@ def _mailbox_auth(guest) -> list[dict]:
                       "authorization": room_mailbox.owner_authorization(guest, method, HOST, target, body, ts=ts,
                                                                         nonce=nonce)})
     return cases
+
+
+UPLOAD = "20261219-" + "0123456789abcdef" * 2
+VOICE_UPLOAD = "20261219-" + "fedcba9876543210" * 2
+OFFER = "f." + "0a1b2c3d4e5f6071" * 2
+AVATAR_OFFER = "f." + "1b2c3d4e5f607182" * 2
+# Two chunks: a whole one and 10 bytes.
+CHUNK_FILE = bytes(range(256)) * (guest_protocol.CHUNK_BYTES // 256) + b"0123456789"
+CHUNK_FILE_BYTES = len(CHUNK_FILE)
+
+
+def _std_b64(value: bytes) -> str:
+    return base64.b64encode(value).decode("ascii")
 
 
 def _text(spec: dict) -> str:

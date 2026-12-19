@@ -63,7 +63,7 @@ from typing import TYPE_CHECKING, Any, Optional
 import json
 from pathlib import Path
 
-from . import (guest_chats, guest_lane, guest_ledger, guest_protocol, guest_records, guest_turns, room_mailbox,
+from . import (guest_chats, guest_files, guest_lane, guest_push, guest_voice, guest_ledger, guest_protocol, guest_records, guest_turns, room_mailbox,
                sealing, session_titles)
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -96,6 +96,22 @@ def framed_message(name: str, text: str, note: Optional[str] = None) -> str:
     if note:
         return f"[{name} is writing.]\n{note}\n{text}"
     return f"[{name} is writing.]\n{text}"
+
+
+def voice_line(words: Optional[str]) -> str:
+    """How a voice message reads to the bot: its words, or that none could be made out."""
+    return f"(Voice message) {words}" if words else "(Voice message, no words could be made out)"
+
+
+def _send_files(loop: "GuestLoop", guest: guest_records.Guest,
+                request: dict) -> tuple[list[Path], Optional[tuple[Path, Optional[str]]]]:
+    """The kept files a send names, and its voice message's audio and words.
+    Raises GuestFileError ``not_yours`` / ``upload_incomplete`` for one that isn't whole and theirs."""
+    paths = [loop.files.stored_path(guest.id, entry["upload"], entry["name"]) for entry in request.get("files", ())]
+    voice = request.get("voice")
+    if voice is None:
+        return paths, None
+    return paths, (loop.files.stored_path(guest.id, voice["upload"], voice["name"]), voice.get("words"))
 
 
 def retry_note(earlier: guest_ledger.Turn, ledger: Optional[guest_ledger.Ledger] = None) -> str:
@@ -164,9 +180,11 @@ def close_bodies(turn: guest_ledger.Turn) -> list[tuple[str, dict]]:
     failed one's with its tools when one was left started (``failed_tools``)."""
     if turn.state == "done":
         text, usage = turn.text or "", turn.usage or {}
-        count = len(guest_protocol.done_parts(turn.id, 0, text, usage))
+        files, cards = turn.extras.get("files") or (), turn.extras.get("cards")
+        count = len(guest_protocol.done_parts(turn.id, 0, text, usage, files, cards))
         first_n = max(0, turn.last_n - count + 1)
-        return [(guest_protocol.DONE, body) for body in guest_protocol.done_parts(turn.id, first_n, text, usage)]
+        return [(guest_protocol.DONE, body)
+                for body in guest_protocol.done_parts(turn.id, first_n, text, usage, files, cards)]
     if turn.state == "failed":
         return [(guest_protocol.FAILED, guest_protocol.failed_body(turn.id, turn.last_n,
                                                                     turn.failure or "turn_failed",
@@ -287,9 +305,12 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
             return refused(request, "not_ended")
         note = retry_note(earlier, ledger)
     try:
-        message = framed_message(guest.name, request["text"], note)
+        guest_records.GuestRecords._check_name(guest.name)
+        attached, voice = _send_files(loop, guest, request)  # before anything starts: a refusal makes nothing
     except guest_records.GuestRecordError:  # Pre-validation records need an owner rename.
         return refused(request, "unavailable")
+    except guest_files.GuestFileError as exc:
+        return refused(request, exc.code)
     try:
         if chat_id == "new":
             profile = request["bot"]
@@ -324,9 +345,24 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         return refused(request, exc.code)
     except guest_turns.GuestTurnError as exc:
         return refused(request, exc.code)
+    def message_with(heard: Optional[str]) -> Any:
+        words = request["text"]
+        if voice is not None:
+            words = "\n".join(part for part in (voice_line(heard), words) if part)
+        return guest_files.turn_message(framed_message(guest.name, words, note), attached,
+                                        voice[0] if voice is not None else None)
+
+    if voice is not None and not voice[1]:
+        # The words come from transcribing it, on the turn's worker: never on the thread that reads every
+        # guest's envelopes. The turn's digest is kept once its message is known (GuestLoop._serve).
+        message: Any = lambda: message_with(guest_voice.words_for(voice[0]))  # noqa: E731
+        prompt_sha = None
+    else:
+        message = message_with(voice[1] if voice is not None else None)
+        prompt_sha = guest_turns.prompt_digest(message)
     try:
         turn, made = ledger.begin(turn_id, guest.id, chat_id, profile, retry_of=request.get("retry_of"),
-                                  prompt_sha=guest_turns.prompt_digest(message))
+                                  prompt_sha=prompt_sha)
     except guest_ledger.AlreadyRetried:
         return refused(request, "already_retried")
     if not made:
@@ -349,9 +385,55 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         _drop_begun(loop, turn, "revoked", forgotten=current is None)
         loop.lane.send(peer, guest_protocol.REVOKED, guest_protocol.revoked_reply_id(request["req"]), guest_protocol.revoked_body())
         return None
+    for entry in [*request.get("files", ()), *([request["voice"]] if voice is not None else [])]:
+        try:
+            ledger.set_upload_chat(entry["upload"], turn.chat_id)  # who else may be shown it (a Shared chat's guests)
+        except Exception as exc:  # noqa: BLE001 - the turn runs; the upload just isn't offered to others
+            logger.info("A guest upload's chat not noted (%s)", type(exc).__name__)
     accept(loop, peer, request, turn)
     loop.start_turn(guest, peer, turn, endpoint, message)
     return None
+
+
+# The most files a turn's close offers: what fits beside its text in a done part.
+CLOSE_FILES = 20
+
+
+def close_of(loop: "GuestLoop", guest: guest_records.Guest, turn: guest_ledger.Turn,
+             result: guest_turns.TurnResult) -> tuple[str, dict]:
+    """A done turn's close as the guest gets it: the reply's text without its
+    file tags or inlined pictures (from the raw reply Hermes saved, which still
+    names its files), an offer for each file it names that the guest may fetch,
+    and the cards conduit_show put up in the turn."""
+    rows = result.messages or []
+    raw = next((guest_turns._content_text(row.get("content")) for row in reversed(rows)
+                if row.get("role") == "assistant" and guest_turns._content_text(row.get("content"))), None)
+    raw = result.text if raw is None else raw
+    extras: dict = {}
+    offered: list[dict] = []
+    paths = guest_files.references_in(raw)
+    if paths:
+        try:
+            chat = loop.ledger.chat(turn.chat_id)
+        except Exception as exc:  # noqa: BLE001 - offers in the guest's chat only, then
+            logger.info("A guest turn's chat unreadable for its files (%s)", type(exc).__name__)
+            chat = None
+        for path in paths:
+            try:
+                entry = loop.files.offer(guest, path, chat=chat, chat_id=turn.chat_id, bot=turn.profile)
+            except Exception as exc:  # noqa: BLE001 - a file that can't be offered shows as its name
+                logger.info("A guest turn's file not offered (%s)", type(exc).__name__)
+                entry = None
+            if entry is not None and all(entry["file"] != seen["file"] for seen in offered):
+                offered.append(entry)
+            if len(offered) >= CLOSE_FILES:
+                break
+    if offered:
+        extras["files"] = offered
+    cards = guest_files.cards_of(guest_turns.show_answers(rows))
+    if cards is not None:
+        extras["cards"] = cards
+    return guest_files.shown_text(raw), extras
 
 
 def accept(loop: "GuestLoop", peer: "GuestPeer", request: dict, turn: guest_ledger.Turn) -> None:
@@ -482,7 +564,7 @@ def on_chats(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", r
 def on_page(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
     try:
         page = guest_chats.page_for(guest, request["chat"], request.get("before"), loop.ledger, loop.home,
-                                    names=names(loop))
+                                    names=names(loop), files=loop.files)
     except (guest_chats.GuestRefused, guest_turns.GuestTurnError) as exc:
         return refused(request, exc.code)
     return _fitted(request["req"], page)
@@ -501,6 +583,12 @@ def _fitted(req: str, page: dict) -> dict:
             return body
         if len(messages) > 1:
             messages, more = messages[1:], True
+            continue
+        if messages and messages[0].get("cards") and set(messages[0]["cards"]) != {"markdown"}:
+            # Alone and too big: its cards go as their Markdown before its text is cut.
+            first = {key: value for key, value in messages[0].items() if key != "cards"}
+            markdown = guest_files.markdown_only(messages[0]["cards"])
+            messages = [{**first, **({"cards": markdown} if markdown else {})}]
             continue
         cut = _cut_to_fit(req, page, messages[0], more) if messages else None
         return cut if cut is not None else guest_protocol.reply_body(req, code="too_large")
@@ -546,14 +634,23 @@ def join_key(req: str) -> str:
 welcome_id = guest_protocol.welcome_id
 
 
-def bot_list(home: Any, bots: tuple[str, ...]) -> list[dict]:
+def bot_list(home: Any, bots: tuple[str, ...], *, guest: Optional[guest_records.Guest] = None,
+             files: Any = None) -> list[dict]:
     """The guest's bots on the wire: each profile id and the name Conduit
-    shows for it (``session_titles``). No pictures yet: the guest has no way
-    to fetch one over the lane."""
+    shows for it (``session_titles``), and, for a guest with ``files`` (their
+    GuestFiles), the bot's picture as an offer and its revision. An invite's
+    link carries no pictures: nobody can fetch one before they've joined."""
     listed = []
     for bot in bots:
         try:
-            listed.append(guest_protocol.bot_body(bot, session_titles._bot_name(guest_chats._profile_home(home, bot))))
+            profile_home = guest_chats._profile_home(home, bot)
+            avatar = None
+            if guest is not None and files is not None:
+                entry = files.offer_picture(guest, bot, profile_home)
+                revision = guest_files.picture_revision(profile_home)
+                if entry is not None and revision is not None:
+                    avatar = {"file": entry["file"], "revision": revision}
+            listed.append(guest_protocol.bot_body(bot, session_titles._bot_name(profile_home), avatar))
         except Exception as exc:  # noqa: BLE001 - one bot's unreadable profile never hides the rest
             logger.info("A guest's bot left out of their list (%s)", type(exc).__name__)
     return listed
@@ -674,7 +771,7 @@ def _welcome(loop: "GuestLoop", peer: "guest_lane.Joining", request: dict, guest
     """Keeps the join's welcome for its redeliveries, sends it, then deletes
     the invite's sender."""
     welcome = guest_protocol.welcome_body(request["req"], guest.id, invite.owner or OWNER_FALLBACK, token,
-                                          bot_list(loop.home, guest.bots))
+                                          bot_list(loop.home, guest.bots, guest=guest, files=loop.files))
     try:
         loop.ledger.remember_reply(guest.id, join_key(request["req"]), welcome)
     except Exception as exc:  # noqa: BLE001 - the guest still gets its welcome
@@ -688,7 +785,8 @@ def _welcome(loop: "GuestLoop", peer: "guest_lane.Joining", request: dict, guest
 
 def on_bots(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
     """The guest's bots: each id and name, in one envelope."""
-    body = guest_protocol.reply_body(request["req"], {"bots": bot_list(loop.home, guest.bots)})
+    body = guest_protocol.reply_body(request["req"], {"bots": bot_list(loop.home, guest.bots, guest=guest, files=loop.files),
+                                                      "features": list(guest_protocol.FEATURES)})
     if guest_protocol.encoded_len(body) > guest_protocol.DONE_PART_BYTES:
         return refused(request, "too_large")
     return body
@@ -743,6 +841,7 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
     loop = _loop_for(root, loop)
     guest = loop.records.revoke(guest_id)
     loop.end_guest_turns(guest_id)
+    _forget_pushes(guest)  # the record goes below, and every pairing with it
     for device in guest.devices:
         _tell_revoked(loop, device.id)
     failed: Optional[Exception] = None
@@ -767,6 +866,10 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
                 deleted = False
             if not deleted:
                 kept.append(chat.id)  # still in Hermes: it stays Private
+    if delete_chats:
+        # Their files go with their chats; those sent in a chat that stays (a Shared one, one Hermes kept) stay.
+        gone = frozenset(c.id for c in loop.ledger.chats_of(guest_id) if c.mode == "private" and c.id not in kept)
+        loop.files.drop_uploads(guest_id, gone_chats=gone)
     loop.ledger.forget_guest(guest_id, chats=delete_chats and not kept)
     if delete_chats and kept:
         for chat in loop.ledger.chats_of(guest_id):
@@ -800,6 +903,7 @@ def remove_device(root: Any, guest_id: str, device_id: str, *, loop: Optional["G
             return
         raise guest_records.GuestRecordError("unknown_device", "That device isn't this guest's")
     loop.records.remove_device(guest_id, device_id)
+    _forget_pushes(guest, device_id)
     loop.end_guest_turns(guest_id)
     _tell_revoked(loop, device_id)
     loop.lane.forget(device_id)
@@ -814,7 +918,8 @@ def guest_row(guest: guest_records.Guest, ledger: guest_ledger.Ledger) -> dict:
     token, no message, only what the owner set and counts."""
     return {"id": guest.id, "name": guest.name, "mode": guest.mode, "bots": list(guest.bots),
             "cap_per_day": guest.cap_per_day, "commands": guest.commands,
-            "devices": [{"id": d.id, "name": d.name, "last_seen": d.last_seen} for d in guest.devices],
+            "devices": [{"id": d.id, "name": d.name, "last_seen": d.last_seen, "notifications": bool(d.push)}
+                        for d in guest.devices],
             "usage": {"today": ledger.usage_today(guest.id), "month": ledger.usage_month(guest.id)},
             "allowed": [{"bot": bot, **row} for bot in guest.bots for row in ledger.allowed(guest.id, bot)],
             "revoked": not guest.active}
@@ -851,6 +956,92 @@ def find_guests(records: guest_records.GuestRecords, target: str) -> list[guest_
     return [guest for guest in guests if guest.name.casefold() == wanted]
 
 
+# --- Files (stage 3) ---------------------------------------------------------------
+
+
+def on_upload(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    """One chunk of an upload: nothing comes back when it's kept (the guest asks
+    ``guest.attach`` once it has sent them all), a refusal when it isn't."""
+    try:
+        loop.files.take_chunk(guest.id, request)
+    except guest_files.GuestFileError as exc:
+        return refused(request, exc.code)
+    return None
+
+
+def on_attach(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    """Whether an upload is whole: ``stored``, or the chunks still ``missing``."""
+    try:
+        return guest_protocol.reply_body(request["req"], loop.files.status(guest.id, request["upload"]))
+    except guest_files.GuestFileError as exc:
+        return refused(request, exc.code)
+
+
+def on_file(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    """A window of an offer: the reply with the file's size and sha256, then its
+    chunks as ``guest.chunk`` envelopes. Neither is kept as the request's reply,
+    so the guest asking again gets the chunks again, under the same ids."""
+    try:
+        if not loop.files.still_shown(guest, request["file"]):
+            return refused(request, "not_yours")
+    except Exception as exc:  # noqa: BLE001 - what can't be checked isn't sent
+        logger.info("A guest offer's chat unreadable (%s): refused", type(exc).__name__)
+        return refused(request, "unavailable")
+    try:
+        head, chunks = loop.files.read_window(guest.id, request["file"], request["from"])
+    except guest_files.GuestFileError as exc:
+        return refused(request, exc.code)
+    req = request["req"]
+    loop.lane.send(peer, guest_protocol.REPLY, guest_protocol.reply_id(req), guest_protocol.reply_body(req, head))
+    for i, data in enumerate(chunks, start=head["from"]):
+        loop.lane.send(peer, guest_protocol.CHUNK, guest_protocol.chunk_id(req, i),
+                       guest_protocol.chunk_body(req, i, data))
+    return None
+
+
+def on_push(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    """The device's notifications: its pairing code claimed at its relay and
+    kept on the device's record (``{"push": true}``). A pairing it had before
+    is deleted at the relay once the new one is kept."""
+    try:
+        push = guest_push.claim(request, owner="")
+    except guest_push.GuestPushError as exc:
+        return refused(request, exc.code)
+    before = loop.records.set_push(guest.id, peer.id, push)
+    if before is None:
+        guest_push.forget(guest_records.Device(peer.id, "", 0, 0, push=push))  # the device went meanwhile
+        return refused(request, "revoked")
+    if before.push and before.push.get("credential") != push["credential"]:
+        guest_push.forget(before)
+    return guest_protocol.reply_body(request["req"], {"push": True})
+
+
+def push_close(loop: "GuestLoop", guest_id: str, turn: guest_ledger.Turn, kind: str, text: str) -> None:
+    """A guest's notification for their turn's close (``response.ready`` with
+    the reply's first words, ``turn.failed``) or prompt (``approval.needed``),
+    to each of their devices that asked for them. Never raises."""
+    try:
+        guest = loop.records.get(guest_id)
+        if guest is None or not guest.active:
+            return
+        profile_home = guest_chats._profile_home(loop.home, turn.profile)
+        bot_name = session_titles._bot_name(profile_home)
+        titles = {"response.ready": bot_name, "turn.failed": f"{bot_name} couldn't finish",
+                  "approval.needed": f"{bot_name} needs your OK"}
+        event = guest_push.event_for(kind, turn_id=turn.id, chat_id=turn.chat_id, bot=turn.profile,
+                                     bot_name=bot_name, title=titles.get(kind, bot_name), body=text,
+                                     inbox=loop.lane.identity().inbox)
+        guest_push.send(loop, guest, event)
+    except Exception as exc:  # noqa: BLE001 - a notification never fails a turn
+        logger.info("A guest's notification didn't go (%s)", type(exc).__name__)
+
+
+def _forget_pushes(guest: Optional[guest_records.Guest], device_id: Optional[str] = None) -> None:
+    for device in guest.devices if guest is not None else ():
+        if device_id is None or device.id == device_id:
+            guest_push.forget(device)
+
+
 HANDLERS: dict[str, Any] = {
     guest_protocol.BOTS: on_bots,
     guest_protocol.LEAVE: on_leave,
@@ -860,4 +1051,8 @@ HANDLERS: dict[str, Any] = {
     guest_protocol.SYNC: on_sync,
     guest_protocol.ANSWER: on_answer,
     guest_protocol.STOP: on_stop,
+    guest_protocol.UPLOAD: on_upload,
+    guest_protocol.ATTACH: on_attach,
+    guest_protocol.FILE: on_file,
+    guest_protocol.PUSH: on_push,
 }

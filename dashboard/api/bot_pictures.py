@@ -27,8 +27,6 @@ router = core.router
 # stat: the format, mtime and size of the file profiles.get_asset would read
 # (its order: png, jpg, webp), never the bytes.
 
-# Hermes' asset formats, in the order profiles.get_asset looks for them.
-_ASSET_EXTS = ("png", "jpg", "webp")
 # Hermes' profile ids (hermes_constants.PROFILE_ID_RE), "default" included.
 _PROFILE_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 # More names than any roster holds; the rest are left out.
@@ -36,18 +34,10 @@ MAX_NAMES = 200
 
 
 def picture_revision(home: Path) -> Optional[str]:
-    """``<ext>:<mtime ns>:<size>`` of the profile's picture, None without one."""
-    for ext in _ASSET_EXTS:
-        path = home / "assets" / f"avatar.{ext}"
-        # As Hermes' has_avatar counts one: any file, empty included, so the
-        # roster and the revisions agree on which bots have a picture.
-        try:
-            if path.is_file():
-                stat = path.stat()
-                return f"{ext}:{stat.st_mtime_ns}:{stat.st_size}"
-        except OSError:
-            continue
-    return None
+    """``<ext>:<mtime ns>:<size>`` of the profile's picture, None without one.
+    The rule is guest_files.picture_revision's, so a guest's bot list and
+    this route agree."""
+    return core._plugin_package_module("guest_files").picture_revision(home)
 
 
 def _names(raw: str) -> List[str]:

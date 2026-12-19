@@ -212,3 +212,15 @@ def test_cli_on_a_host_with_no_guests_creates_no_ledger_file(root, capsys):
     assert cli.dispatch(_args("revoke", "Nobody")) == 1
     capsys.readouterr()
     assert not (root / "conduit-guests" / ledger_module.FILE_NAME).exists()
+
+
+def test_guests_list_shows_notifications_per_device(root, records, revokes, capsys):
+    mei = add_guest(records, "dev-a", "Mei")
+    records.set_push(mei.id, "dev-a", {"installation_id": "i", "gateway_id": "g", "credential": "secret-cred",
+                                       "relay_url": "https://push.milim.dev", "e2e": {"kid": "k" * 32, "secret": "s"}})
+    assert cli.dispatch(_args("list")) == 0
+    printed = capsys.readouterr().out
+    assert "Pixel (notifications on)" in printed and "secret-cred" not in printed
+    assert cli.dispatch(_args("list", json=True)) == 0
+    raw = capsys.readouterr().out
+    assert json.loads(raw)["guests"][0]["devices"][0]["notifications"] is True and "secret-cred" not in raw

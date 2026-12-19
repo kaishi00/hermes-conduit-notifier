@@ -26,10 +26,11 @@ import contextlib
 import json
 import logging
 import os
+import secrets
 import sqlite3
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
@@ -54,7 +55,7 @@ KEEP_DAYS = 30
 REPLY_KEEP_DAYS = 7
 HOOK_BUSY_MS = 1000
 FILE_NAME = "turns.db"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 _DAY = 86400
 
 
@@ -77,6 +78,8 @@ class Turn:
     # sha-256 of the message the turn sent (its framing line and text), so a
     # restart can find the turn's own user row in the transcript. Never the text.
     prompt_sha: Optional[str] = None
+    # A done turn's close extras: ``{files?, cards?}`` (stage 3), {} without any.
+    extras: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -131,8 +134,28 @@ CREATE TABLE allows (
 );
 """
 
+# v5: the files guests uploaded (guest_files), each by its folder under guest-files; ``chat`` is the chat
+# a send first named it in.
+_SCHEMA_V5 = """
+CREATE TABLE IF NOT EXISTS uploads (
+    folder TEXT PRIMARY KEY, guest TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL, at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS uploads_by ON uploads (guest, at);
+CREATE TABLE IF NOT EXISTS upload_chats (
+    folder TEXT NOT NULL, chat TEXT NOT NULL, PRIMARY KEY (folder, chat)
+);
+CREATE INDEX IF NOT EXISTS upload_chats_chat ON upload_chats (chat);
+CREATE TABLE IF NOT EXISTS offers (
+    id TEXT PRIMARY KEY, guest TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL,
+    mtime_ns INTEGER NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, at INTEGER NOT NULL, sha256 TEXT,
+    bot TEXT, chat TEXT
+);
+CREATE INDEX IF NOT EXISTS offers_path ON offers (guest, path, size, mtime_ns);
+"""
+
 _TURN_COLUMNS = ("id, guest_id, chat_id, profile, run_id, state, last_n, text, failure, "
-                 "retry_of, started_at, ended_at, usage, prompt_sha")
+                 "retry_of, started_at, ended_at, usage, prompt_sha, extras")
 
 
 # The rows that belong to one turn, dropped with it.
@@ -160,6 +183,14 @@ def _migrate(connection: sqlite3.Connection) -> None:
         # v4: a Retry's "already retried" check finds the earlier turn's retry by index.
         connection.execute("CREATE INDEX IF NOT EXISTS turns_retry ON turns (retry_of)")
         connection.execute("PRAGMA user_version=4")
+    if version < 5:
+        for statement in _SCHEMA_V5.split(";"):
+            if statement.strip():
+                connection.execute(statement)
+        # A done turn's files and cards, for its close sent again (Recover, a repeated send).
+        if "extras" not in {row[1] for row in connection.execute("PRAGMA table_info(turns)")}:
+            connection.execute("ALTER TABLE turns ADD COLUMN extras TEXT")
+        connection.execute("PRAGMA user_version=5")
 
 
 def _turn(connection: sqlite3.Connection, row: tuple) -> Turn:
@@ -174,8 +205,16 @@ def _turn(connection: sqlite3.Connection, row: tuple) -> Turn:
         id=row[0], guest_id=row[1], chat_id=row[2], profile=row[3], run_id=row[4], state=row[5],
         last_n=row[6], text=row[7], failure=row[8], tools=tuple((t[0], t[1], t[2]) for t in tools),
         retry_of=row[9], started_at=row[10], ended_at=row[11],
-        usage=usage if isinstance(usage, dict) else {}, prompt_sha=row[13],
+        usage=usage if isinstance(usage, dict) else {}, prompt_sha=row[13], extras=_extras(row[14]),
     )
+
+
+def _extras(raw: Any) -> dict:
+    try:
+        extras = json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
+    return extras if isinstance(extras, dict) else {}
 
 
 def _int(value: Any) -> int:
@@ -296,8 +335,13 @@ class Ledger:
         with self._write() as connection:
             connection.execute("UPDATE turns SET state='running' WHERE id=? AND state='waiting'", (turn_id,))
 
+    def set_prompt_sha(self, turn_id: str, prompt_sha: str) -> None:
+        """The digest of a turn's message once it's known (a voice message transcribed after the begin)."""
+        with self._write() as connection:
+            connection.execute("UPDATE turns SET prompt_sha=? WHERE id=? AND prompt_sha IS NULL", (prompt_sha, turn_id))
+
     def end(self, turn_id: str, state: str, *, text: Optional[str] = None, failure: Optional[str] = None,
-            usage: Optional[dict] = None, last_n: int) -> bool:
+            usage: Optional[dict] = None, last_n: int, extras: Optional[dict] = None) -> bool:
         """Ends a running or waiting turn. False when the turn had already
         ended (another lease holder ended it lost, say) or isn't here: then
         nothing changes, and its first end stands."""
@@ -305,9 +349,10 @@ class Ledger:
             raise ValueError("an ended turn is done, failed or lost")
         with self._write() as connection:
             changed = connection.execute(
-                "UPDATE turns SET state=?, text=?, failure=?, usage=?, last_n=?, ended_at=? "
+                "UPDATE turns SET state=?, text=?, failure=?, usage=?, last_n=?, ended_at=?, extras=? "
                 "WHERE id=? AND state IN ('running','waiting')",
-                (state, text, failure, json.dumps(usage or {}), int(last_n), self._now(), turn_id)).rowcount
+                (state, text, failure, json.dumps(usage or {}), int(last_n), self._now(),
+                 json.dumps(extras) if extras else None, turn_id)).rowcount
             connection.execute("DELETE FROM batches WHERE turn_id=?", (turn_id,))
             connection.execute("UPDATE prompts SET open=0 WHERE turn_id=?", (turn_id,))
             return changed > 0
@@ -580,6 +625,105 @@ class Ledger:
             total["output_tokens"] += _tokens(usage, "output_tokens", "completion_tokens")
         return total
 
+    # Uploads ------------------------------------------------------------------------
+
+    def add_upload(self, folder: str, guest_id: str, name: str, size: int, sha256: str) -> None:
+        with self._write() as connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO uploads (folder, guest, name, size, sha256, at) VALUES (?,?,?,?,?,?)",
+                (folder, guest_id, name, int(size), sha256, self._now()))
+
+    def upload(self, folder: str) -> Optional[dict]:
+        """The upload kept in ``folder``, with ``chats``: every chat a send named it in."""
+        with self._read() as connection:
+            if connection is None:
+                return None
+            row = connection.execute(
+                "SELECT folder, guest, name, size, sha256, at FROM uploads WHERE folder=?", (folder,)).fetchone()
+            chats = [r[0] for r in connection.execute(
+                "SELECT chat FROM upload_chats WHERE folder=?", (folder,)).fetchall()] if row else []
+        if row is None:
+            return None
+        return {**dict(zip(("folder", "guest", "name", "size", "sha256", "at"), row)), "chats": chats}
+
+    def upload_in_chat(self, chat_id: str, sha256: str) -> Optional[dict]:
+        """The upload a message in ``chat_id`` sent as a picture, found by its digest (the newest such)."""
+        with self._read() as connection:
+            row = connection.execute(
+                "SELECT u.folder, u.guest, u.name, u.size, u.sha256, u.at FROM uploads u "
+                "JOIN upload_chats c ON c.folder = u.folder WHERE c.chat=? AND u.sha256=? "
+                "ORDER BY u.at DESC LIMIT 1", (chat_id, sha256)).fetchone() if connection is not None else None
+        if row is None:
+            return None
+        return dict(zip(("folder", "guest", "name", "size", "sha256", "at"), row))
+
+    def uploads_of(self, guest_id: str) -> list[dict]:
+        with self._read() as connection:
+            if connection is None:
+                return []
+            folders = [r[0] for r in connection.execute("SELECT folder FROM uploads WHERE guest=?",
+                                                        (guest_id,)).fetchall()]
+            chats: dict[str, list[str]] = {folder: [] for folder in folders}
+            for folder, chat in connection.execute(
+                    "SELECT c.folder, c.chat FROM upload_chats c JOIN uploads u ON u.folder = c.folder "
+                    "WHERE u.guest=?", (guest_id,)).fetchall():
+                chats[folder].append(chat)
+        return [{"folder": folder, "chats": chats[folder]} for folder in folders]
+
+    def forget_upload(self, folder: str) -> None:
+        with self._write() as connection:
+            connection.execute("DELETE FROM uploads WHERE folder=?", (folder,))
+            connection.execute("DELETE FROM upload_chats WHERE folder=?", (folder,))
+            connection.execute("DELETE FROM offers WHERE path LIKE ?", (f"%{os.sep}{folder}{os.sep}%",))
+
+    def set_upload_chat(self, folder: str, chat_id: str) -> None:
+        """A chat a send named the upload in (each one is kept: one upload can be sent in several chats)."""
+        with self._write() as connection:
+            connection.execute("INSERT OR IGNORE INTO upload_chats (folder, chat) VALUES (?,?)", (folder, chat_id))
+
+    def uploaded_since(self, guest_id: str, since: int) -> int:
+        """The bytes ``guest_id`` uploaded at or after ``since``."""
+        with self._read() as connection:
+            if connection is None:
+                return 0
+            row = connection.execute("SELECT COALESCE(SUM(size), 0) FROM uploads WHERE guest=? AND at>=?",
+                                     (guest_id, int(since))).fetchone()
+        return int(row[0] or 0)
+
+    # Offers ---------------------------------------------------------------------------
+
+    def put_offer(self, guest_id: str, path: str, size: int, mtime_ns: int, name: str, mime: str, *,
+                  bot: Optional[str] = None, chat: Optional[str] = None) -> str:
+        """The offer id ``guest_id`` fetches ``path`` by, shown by ``bot`` in
+        ``chat`` (None for a bot's picture): the one it was given while the
+        file's size and mtime hold, a new one once they change."""
+        with self._write() as connection:
+            # An earlier offer of the file as it was stays, so fetching it answers "gone".
+            row = connection.execute("SELECT id FROM offers WHERE guest=? AND path=? AND size=? AND mtime_ns=? "
+                                     "AND bot IS ? AND chat IS ?",
+                                     (guest_id, path, int(size), int(mtime_ns), bot, chat)).fetchone()
+            if row is not None:
+                return row[0]
+            offer = "f." + secrets.token_hex(16)
+            connection.execute(
+                "INSERT INTO offers (id, guest, path, size, mtime_ns, name, mime, at, bot, chat) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (offer, guest_id, path, int(size), int(mtime_ns), name, mime, self._now(), bot, chat))
+            return offer
+
+    def offer(self, guest_id: str, offer_id: str) -> Optional[dict]:
+        """``guest_id``'s offer ``offer_id``; None for one that isn't theirs."""
+        with self._read() as connection:
+            row = connection.execute(
+                "SELECT id, path, size, mtime_ns, name, mime, sha256, bot, chat FROM offers WHERE id=? AND guest=?",
+                (offer_id, guest_id)).fetchone() if connection is not None else None
+        if row is None:
+            return None
+        return dict(zip(("id", "path", "size", "mtime_ns", "name", "mime", "sha256", "bot", "chat"), row))
+
+    def set_offer_sha(self, offer_id: str, sha256: str) -> None:
+        with self._write() as connection:
+            connection.execute("UPDATE offers SET sha256=? WHERE id=?", (sha256, offer_id))
+
     def forget_guest(self, guest_id: str, *, chats: bool) -> None:
         """Drops a guest's turns, replies and (with ``chats``) the chats they started."""
         with self._write() as connection:
@@ -590,6 +734,7 @@ class Ledger:
             connection.execute("DELETE FROM turns WHERE guest_id=?", (guest_id,))
             connection.execute("DELETE FROM replies WHERE guest_id=?", (guest_id,))
             connection.execute("DELETE FROM allows WHERE guest_id=?", (guest_id,))
+            connection.execute("DELETE FROM offers WHERE guest=?", (guest_id,))
             if chats:
                 connection.execute("DELETE FROM chats WHERE started_by=?", (guest_id,))
 
@@ -665,6 +810,22 @@ def guest_turn_for_session(home: Path, session_id: str, *, by_run: bool = False)
     """
     return _hook_read(home, lambda connection: (_active_run(connection, session_id) if by_run
                                                 else _active(connection, session_id)), None)
+
+
+def upload_for_hook(home: Path, folder: str) -> Optional[dict]:
+    """The upload kept in ``folder`` (``Ledger.upload``'s shape), for the
+    gateway's hooks: read-only, like ``guest_turn_for_session``. None when
+    there is none; ``LedgerReadError`` when it can't be read."""
+    def read(connection: sqlite3.Connection) -> Optional[dict]:
+        row = connection.execute("SELECT folder, guest, name, size, sha256, at FROM uploads WHERE folder=?",
+                                 (folder,)).fetchone()
+        if row is None:
+            return None
+        chats = [r[0] for r in connection.execute("SELECT chat FROM upload_chats WHERE folder=?",
+                                                  (folder,)).fetchall()]
+        return {**dict(zip(("folder", "guest", "name", "size", "sha256", "at"), row)), "chats": chats}
+
+    return _hook_read(home, read, None)
 
 
 def _hook_read(home: Path, read: Callable[[sqlite3.Connection], Any], empty: Any) -> Any:

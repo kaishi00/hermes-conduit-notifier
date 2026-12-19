@@ -27,6 +27,7 @@ Both take ``home`` as ``room_rules`` does: the Hermes root or any profile's home
 from __future__ import annotations
 
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -131,7 +132,7 @@ def list_for(guest: guest_records.Guest, profile: str, ledger: guest_ledger.Ledg
 
 
 def page_for(guest: guest_records.Guest, chat_id: str, before: Optional[int], ledger: guest_ledger.Ledger,
-             home: Any, *, names: Optional[Mapping[str, str]] = None) -> dict:
+             home: Any, *, names: Optional[Mapping[str, str]] = None, files: Any = None) -> dict:
     """One page of the chat's messages (``guest_turns.read_messages``), older than
     message ``before``. Raises GuestRefused ``not_yours``, before any Hermes read
     when the ledger's view alone refuses it. A chat the ledger doesn't know is
@@ -160,7 +161,75 @@ def page_for(guest: guest_records.Guest, chat_id: str, before: Optional[int], le
         if exc.code == "not_found":
             raise GuestRefused("not_yours") from None
         raise
-    return _with_authors(page, chat, names or {}, ledger, chat_id)
+    # Media presentation removes file references before the author frame. Verify
+    # retry notes against the original text, including those references.
+    raw = {m["id"]: m["text"] for m in page["messages"] if m["role"] == "user"}
+    shown = with_media(page, guest, chat, files, chat_id, profile)
+    return _with_authors(shown, chat, names or {}, ledger, chat_id, raw)
+
+
+def with_media(page: dict, guest: guest_records.Guest, chat: Optional[guest_ledger.Chat], files: Any,
+               chat_id: str, profile: Optional[str] = None) -> dict:
+    """Each message as a guest reads it (``guest_files.shown_text``), with an offer
+    for each file it names or picture it sent that the guest may fetch
+    (``files``, a GuestFiles; none without it) and its conduit_show cards. A
+    picture it sent that can't be offered is counted in ``missing_pictures``,
+    so a picture-only message still shows."""
+    from . import guest_files  # guest_files' offers check chats with this module
+
+    messages = []
+    for message in page["messages"]:
+        raw = message.get("text") or ""
+        out = {key: value for key, value in message.items() if key not in ("show", "pictures")}
+        out["text"] = guest_files.shown_text(raw)
+        offered: list[dict] = []
+        pictures = list(message.get("pictures") or ())
+        missing = len(pictures)
+        if files is not None:
+            paths = guest_files.references_in(raw)
+            if message.get("role") == "user":
+                # A user's message offers only the uploads it sent: a path a guest typed is no file of theirs.
+                kept_root = os.path.realpath(guest_files.files_root(files.root))
+                paths = [p for p in paths if _real_or_none(p, kept_root)]
+            picture_paths = []
+            for digest in pictures:
+                upload = ledger_upload = None
+                try:
+                    ledger_upload = files.ledger.upload_in_chat(chat_id, digest)
+                except Exception as exc:  # noqa: BLE001 - a picture that can't be found isn't offered
+                    logger.info("A guest picture's upload unreadable (%s)", type(exc).__name__)
+                if ledger_upload is not None:
+                    upload = str(guest_files.files_root(files.root) / ledger_upload["folder"] / ledger_upload["name"])
+                if upload is not None:
+                    picture_paths.append(upload)
+                    if upload not in paths:
+                        paths.append(upload)
+            offered_paths = set()
+            for path in paths:
+                entry = files.offer(guest, path, chat=chat, chat_id=chat_id, bot=profile)
+                if entry is not None:
+                    offered_paths.add(path)
+                    if all(entry["file"] != seen["file"] for seen in offered):
+                        offered.append(entry)
+            missing = len(pictures) - sum(1 for path in picture_paths if path in offered_paths)
+        if offered:
+            out["files"] = offered
+        if missing:
+            out["missing_pictures"] = missing  # pictures sent that can't be fetched: drawn as a placeholder
+        cards = guest_files.cards_of(message.get("show"))
+        if cards is not None:
+            out["cards"] = cards
+        if out["text"] or offered or missing or cards is not None or out.get("tools"):
+            messages.append(out)
+    return {**page, "messages": messages}
+
+
+def _real_or_none(path: str, kept_root: str) -> bool:
+    """Whether ``path`` really leads into ``kept_root``; a path no file can have (a NUL) doesn't."""
+    try:
+        return os.path.realpath(path).startswith(kept_root + os.sep)
+    except (OSError, ValueError):
+        return False
 
 
 def _find_owner_chat(guest: guest_records.Guest, chat_id: str, ledger: guest_ledger.Ledger,
@@ -251,7 +320,7 @@ def quote_guest_markers(text: str) -> str:
 
 
 def _with_authors(page: dict, chat: Optional[guest_ledger.Chat], names: Mapping[str, str],
-                  ledger: guest_ledger.Ledger, chat_id: str) -> dict:
+                  ledger: guest_ledger.Ledger, chat_id: str, raw: Mapping[int, str]) -> dict:
     """Each user message with its author, and a guest's without the framing
     their turn sent Hermes. Hermes keeps no author per message: a message a
     guest's turn sent starts with its framing line, which names them (by id
@@ -279,8 +348,10 @@ def _with_authors(page: dict, chat: Optional[guest_ledger.Chat], names: Mapping[
                         retry_prompts = ledger.retry_prompts(chat_id)
                     except guest_ledger.LedgerReadError:
                         retry_prompts = set()  # Unverified text stays visible.
-                if guest_turns.prompt_digest(message["text"]) in retry_prompts:
+                if guest_turns.prompt_digest(raw[message["id"]]) in retry_prompts:
                     text = text[note.end():]
+            # Old messages and media cleanup can expose unquoted marker lines.
+            text = quote_guest_markers(text)
             ids = by_name.get(framed["name"], [])
             author = {"id": ids[0], "name": framed["name"]} if len(ids) == 1 else {"name": framed["name"]}
         if private_guest:

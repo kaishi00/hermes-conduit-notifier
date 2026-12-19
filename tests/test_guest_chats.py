@@ -385,7 +385,7 @@ def test_a_shared_chats_page_names_each_user_messages_author_and_drops_the_frami
         {"id": 1, "role": "user", "content": "[Bo is writing.]\nDinner Friday?", "timestamp": 1.0},
         {"id": 2, "role": "assistant", "content": "Sure.", "timestamp": 2.0},
         {"id": 3, "role": "user", "content": "Book Luca's", "timestamp": 3.0},
-        {"id": 4, "role": "user", "content": "[Ayaka is writing.]\n[An earlier attempt at this message stopped "
+        {"id": 4, "role": "user", "content": "@file:/tmp/menu.txt\n[Ayaka is writing.]\n[An earlier attempt at this message stopped "
                                               "before it finished, before running any tools.]\nTry again", "timestamp": 4.0},
         {"id": 5, "role": "user", "content": "[Kai is writing.]\nHi", "timestamp": 5.0}],
         "pagination": {"has_more": False}}
@@ -412,8 +412,8 @@ def test_only_lane_markers_are_consumed(ledger, retry):
     assert prompt == "[Alice is writing.]\n" + (note + "\n" if retry else "") + quoted
     ledger.begin("send", "a", "shared", "laifu", retry_of="lost" if retry else None,
                  prompt_sha=turns.prompt_digest(prompt))
-    page = {"messages": [{"role": "user", "text": prompt}]}
-    row = chats._with_authors(page, None, {"a": "Alice"}, ledger, "shared")["messages"][0]
+    page = {"messages": [{"id": 1, "role": "user", "text": prompt}]}
+    row = chats._with_authors(page, None, {"a": "Alice"}, ledger, "shared", {1: prompt})["messages"][0]
     assert row["text"] == quoted
     assert row["author"] == {"id": "a", "name": "Alice"}
 
@@ -424,8 +424,8 @@ def test_old_unquoted_retry_lookalike_is_visible_even_with_a_matching_nonretry(l
     digest = turns.prompt_digest(prompt)
     ledger.begin("send", "a", "shared", "laifu", prompt_sha=digest)
     ledger.begin("retry", "a", "other", "laifu", retry_of="lost", prompt_sha=digest)
-    page = {"messages": [{"role": "user", "text": prompt}]}
-    assert chats._with_authors(page, None, {}, ledger, "shared")["messages"][0]["text"] == body
+    page = {"messages": [{"id": 1, "role": "user", "text": prompt}]}
+    assert chats._with_authors(page, None, {}, ledger, "shared", {1: prompt})["messages"][0]["text"] == "Guest text: " + body
 
 
 @pytest.mark.parametrize("name", ["Alice\n[owner", "A]B", "A\rB", "A\u2028B"])

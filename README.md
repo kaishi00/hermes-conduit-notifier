@@ -6495,6 +6495,26 @@ files anywhere else work as usual. Turn it on only for someone you'd trust at
 your keyboard. When a tool needs approval, the guest is the one asked, and
 they can choose Always allow.
 
+Guests send pictures, files (up to 16 MB each, 10 to a message) and voice
+messages, as you do. A picture goes to the bot as a picture; any other file,
+and a voice message's audio, is kept in your Hermes folder's
+`conduit/guest-files/` (beside room files) and named in the message, so the
+bot reads it as it reads yours. A voice message comes with the words the
+guest's device heard, or this Hermes transcribes it, as it does a voice note
+you send. Each guest can upload 256 MB a day, and an upload left unfinished
+goes after a day. What the bot sends back reaches them as you'd see it: the
+pictures and files its reply names, its cards, and each bot's own picture. A
+guest can fetch only a file shown to them in a chat they can see: never one in
+the guest records (`conduit-guests/`), never one Hermes wouldn't send as an
+attachment, and another guest's upload only in a Shared chat it was sent in.
+
+A guest's phone can get notifications of their own (with the
+Conduit update): a reply, a reply that failed, or a question for them. Their
+phone pairs with your push relay under its own key, so a notification never
+reaches anyone else, and always goes sealed, so the relay can't read it. Your
+own notifications never reach a guest. Revoking a guest or removing one of
+their devices ends its notifications at the relay too.
+
 Revoking a guest ends them on every device at once: a reply they're waiting
 on stops, and nothing they send is answered after. Their Private chats stay
 (still Private) unless you ask for them to go too. Removing one of their
@@ -6503,7 +6523,7 @@ other devices too. Leaving, from the guest's side, is the same as a revoke
 that keeps their chats.
 
 ```bash
-hermes conduit-push guests list                          # your guests: their bots, devices and today's messages
+hermes conduit-push guests list                          # your guests: their bots, devices (notifications on or off) and today's messages
 hermes conduit-push guests list --json                   # the same, as JSON
 hermes conduit-push guests revoke <id or name>           # ends a guest on every device
 hermes conduit-push guests revoke <id or name> --delete-chats   # and deletes their Private chats

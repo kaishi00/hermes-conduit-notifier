@@ -769,3 +769,37 @@ def test_a_call_that_cant_be_told_apart_isnt_called_a_guests(home, no_pause):
     memory = _tool("owner_chat", "memory", {"action": "add"})
     assert _blocked(memory) and memory["message"] == guest_rules.UNKNOWN_LEARNING_BLOCK
     assert "guest" not in memory["message"].lower()
+
+
+def test_a_guest_turn_reads_the_files_sent_in_its_chat(ledger, home, tmp_path):
+    ledger.begin("turn-0913", "g-a", "api_priv_a", "laifu")
+    mine, theirs = "20261219-" + "a" * 32, "20261219-" + "b" * 32
+    for folder, guest, chat in ((mine, "g-a", "api_priv_a"), (theirs, "g-b", "api_priv_b")):
+        path = tmp_path / "conduit" / "guest-files" / folder / "report.pdf"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"%PDF")
+        ledger.add_upload(folder, guest, "report.pdf", 4, "0" * 64)
+        ledger.set_upload_chat(folder, chat)
+    sent = str(tmp_path / "conduit" / "guest-files" / mine / "report.pdf")
+    assert not _blocked(_tool("api_priv_a", "read_file", {"path": sent}))
+    assert _blocked(_tool("api_priv_a", "write_file", {"path": sent, "content": "x"}))
+    assert _blocked(_tool("api_priv_a", "read_file",
+                          {"path": str(tmp_path / "conduit" / "guest-files" / theirs / "report.pdf")}))
+    assert _blocked(_tool("api_priv_a", "search_files", {"pattern": "x", "path": str(tmp_path / "conduit")}))
+    assert _blocked(_tool("api_priv_a", "read_file", {"path": sent + "/../../../.env"}))
+
+
+def test_the_upload_read_check_never_opens_a_writable_ledger(ledger, home, tmp_path, monkeypatch):
+    ledger.begin("turn-0914", "g-a", "api_priv_a", "laifu")
+    folder = "20261219-" + "c" * 32
+    path = tmp_path / "conduit" / "guest-files" / folder / "notes.txt"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"hi")
+    ledger.add_upload(folder, "g-a", "notes.txt", 2, "0" * 64)
+    ledger.set_upload_chat(folder, "api_priv_a")
+
+    def no_writer(*args, **kwargs):
+        raise AssertionError("the gateway's hooks read the ledger read-only")
+
+    monkeypatch.setattr(guest_rules.guest_ledger, "Ledger", no_writer)
+    assert not _blocked(_tool("api_priv_a", "read_file", {"path": str(path)}))
