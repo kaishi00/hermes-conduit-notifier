@@ -34,7 +34,7 @@ def test_the_schema_uses_only_what_both_sides_implement():
         assert set(schema) <= allowed, f"{path} uses {set(schema) - allowed}"
         assert schema["type"] in ("object", "array", "string", "number", "integer", "boolean"), path
         if schema.get("format") is not None:
-            assert schema["format"] in ("uri", "media-uri", "line"), path
+            assert schema["format"] in ("uri", "media-uri", "line", "code"), path
         for key, inner in schema.get("properties", {}).items():
             walk(inner, f"{path}.{key}")
         if "items" in schema:

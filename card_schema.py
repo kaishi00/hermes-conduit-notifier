@@ -316,6 +316,17 @@ def _normalize(schema: dict[str, Any], value: Any, path: str = "", notes: list[s
         if not isinstance(value, str):
             _note(notes, f"{path}: not text")
             return _INVALID
+        if schema.get("format") == "code":
+            # A card's code keeps its line breaks and tabs: never trimmed.
+            text = _clean_code(value)
+            limit = schema.get("maxLength")
+            if not text.strip():
+                _note(notes, f"{path}: empty")
+                return _INVALID
+            if limit is not None and len(text) > limit:
+                _note(notes, f"{path}: over {limit} characters")
+                return _INVALID
+            return text
         if schema.get("format") == "line":
             # A line of code or text keeps its spaces: never trimmed.
             text = _clean_line(value)
@@ -407,6 +418,13 @@ def _clean_line(text: str) -> str:
     return _cleaned(text, "\ufffd")
 
 
+def _clean_code(text: str) -> str:
+    """Line breaks and tabs stay, other control characters become spaces and
+    hidden ones are dropped, so code reads as what runs."""
+    return "".join(char if char in "\n\t" else " " if unicodedata.category(char) == "Cc" else "" if char in _HIDDEN
+                   else char for char in text.replace("\r\n", "\n"))
+
+
 def _cleaned(text: str, hidden: str) -> str:
     return "".join(" " if unicodedata.category(char) == "Cc" else hidden if char in _HIDDEN else char
                    for char in text)
@@ -418,7 +436,7 @@ _TYPE_FIELDS = {"map": ("places", "route"), "place": ("places",), "places": ("pl
                 "media": ("media", "frames"), "contact": ("people",), "status": ("status",), "table": ("table",),
                 "timeline": ("timeline",), "checklist": ("checklist",), "list": ("list", "ranked"),
                 "progress": ("progress",), "callout": ("callout",), "diff": ("diff",), "review": ("review",),
-                "composed": ("sections", "frames")}
+                "composed": ("sections", "frames", "state", "code")}
 PLACE_TYPES = ("map", "place", "places")
 # The information cards (plugin 0.46+), media and contacts, and statuses
 # (0.47+): a Conduit draws each group only when its exchange names it.
@@ -435,6 +453,9 @@ DIFF_FEATURE = "diff-cards"
 # Composed cards, and buttons on any card (plugin 0.140+, issue 1946).
 COMPOSED_TYPES = ("composed",)
 COMPOSED_FEATURE = "composed-cards"
+# A composed card's state, code and bindings, the inputs and run buttons
+# they drive, and nested sections: drawn by a Conduit saying this.
+CARD_CODE_FEATURE = "card-code"
 # Options to look at and mark: a quick pick or a design review (plugin 0.147+).
 REVIEW_TYPES = ("review",)
 REVIEW_FEATURE = "review-cards"
@@ -487,6 +508,16 @@ def _apply_rules(card: dict[str, Any], raw: dict[str, Any], notes: list[str] | N
             card["actions"] = actions
         else:
             del card["actions"]
+    if "state" in card:
+        card["state"] = _state_rules(card["state"], f"{path}.state", notes)
+        if not card["state"]:
+            del card["state"]
+    if controls.code and "code" not in card:
+        # With no code, no function runs: an on and a run button go, and a
+        # bind stays only when there is state for it to read.
+        card = _without_handlers(card, notes, path)
+        if "state" not in card:
+            card = _without_binds(card, notes, path)
     if "frames" in card:
         if not card.get("live"):
             del card["frames"]
@@ -635,15 +666,39 @@ def _apply_rules(card: dict[str, Any], raw: dict[str, Any], notes: list[str] | N
 # --- Composed cards: sections of elements, and buttons on any card ------------
 
 # Each element kind's own fields, and those it needs.
-_ELEMENT_FIELDS = {"text": ("text", "role", "tone"), "metric": ("value", "label", "change", "tone"),
-                   "badge": ("text", "tone"), "icon": ("symbol", "tone"), "image": ("url", "label", "mtime"),
-                   "progress": ("progress", "label", "tone"), "divider": (),
-                   "field": ("id", "input", "label", "value", "lines", "options", "min", "max", "placeholder"),
-                   "button": ("label", "action", "id", "target", "symbol", "style", "confirm")}
+_ELEMENT_FIELDS = {"text": ("text", "role", "tone", "bind"), "metric": ("value", "label", "change", "tone", "bind"),
+                   "badge": ("text", "tone", "bind"), "icon": ("symbol", "tone", "bind"),
+                   "image": ("url", "label", "mtime", "bind"), "progress": ("progress", "label", "tone", "bind"),
+                   "divider": (),
+                   "field": ("id", "input", "label", "value", "lines", "options", "min", "max", "step", "placeholder",
+                             "on", "bind"),
+                   "button": ("label", "action", "id", "target", "symbol", "style", "confirm", "on", "bind")}
+# What each element kind's bind may set. An image's url and an open
+# button's target never follow state, so nothing typed can leave in a link.
+_BIND_TARGETS = {"text": ("text", "tone"), "metric": ("value", "label", "change", "tone"), "badge": ("text", "tone"),
+                 "icon": ("tone",), "image": ("label",), "progress": ("progress", "label", "tone"),
+                 "field": ("value", "label"), "button": ("label", "target")}
 _ELEMENT_NEEDS = {"text": ("text",), "metric": ("value",), "badge": ("text",), "icon": ("symbol",), "image": ("url",),
                   "progress": ("progress",), "divider": (), "field": ("id", "input"), "button": ("label", "action")}
 # Which field fits which input.
-_FIELD_EXTRAS = {"lines": "text", "placeholder": "text", "options": "choice", "min": "number", "max": "number"}
+_FIELD_EXTRAS = {"lines": ("text",), "placeholder": ("text",), "options": ("choice", "segmented"),
+                 "min": ("number", "slider", "stepper"), "max": ("number", "slider", "stepper"),
+                 "step": ("slider", "stepper")}
+# Inputs only a Conduit that runs card code draws, and what an older one draws instead.
+CODE_INPUTS = {"slider": "number", "stepper": "number", "segmented": "choice"}
+MAX_STATE = 24
+MAX_SECTIONS_FLAT = 8
+MAX_DEPTH = 3
+_JS_NAME = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
+# Words a state value or handler can't be called: JavaScript's reserved
+# words, and the names the card runtime gives the code.
+_JS_RESERVED = frozenset((
+    "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum",
+    "export", "extends", "false", "finally", "for", "function", "if", "import", "in", "instanceof", "new", "null",
+    "return", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield",
+    "let", "static", "implements", "interface", "package", "private", "protected", "public", "await", "async",
+    "arguments", "eval", "undefined", "NaN", "Infinity", "globalThis", "self", "state", "derive", "value"))
+_STATE_VALUES = ("number", "text", "on", "numbers", "texts")
 MAX_FIELDS = 6
 # What a field may never ask for: the user's secrets go through their own
 # apps, never a card in a chat the model reads.
@@ -680,6 +735,8 @@ class _Controls:
         self.fields: set[str] = set()
         self.taps: set[str] = set()
         self.primary = False
+        # Whether a bind, an on or a run button is there, for the code check.
+        self.code = False
 
 
 def _a(word: str) -> str:
@@ -712,19 +769,104 @@ def _real_date(value: str) -> bool:
 
 def _composed_rules(sections: list[dict[str, Any]], controls: _Controls, path: str,
                     notes: list[str] | None) -> list[dict[str, Any]]:
-    kept = []
+    depths: dict[str, int] = {}
+    layouts: dict[str, str] = {}
+    placed = []
     for index, section in enumerate(sections):
+        where = f"{path}[{index}]"
+        if "columns" in section and section.get("layout") != "grid":
+            del section["columns"]
+            _note(notes, f"{where}.columns: goes with a grid section, left out")
+        parent = section.get("in")
+        depth = 1
+        if parent is not None:
+            if parent not in depths:
+                del section["in"]
+                _note(notes, f"{where}.in: no earlier section has that id, put at the top")
+            elif depths[parent] >= MAX_DEPTH:
+                del section["in"]
+                _note(notes, f"{where}.in: sections nest {MAX_DEPTH} deep at most, put at the top")
+            else:
+                depth = depths[parent] + 1
+        if "label" in section and layouts.get(section.get("in", "")) != "tabs":
+            del section["label"]
+            _note(notes, f"{where}.label: goes on a section inside a tabs section, left out")
+        if "id" in section:
+            if section["id"] in depths:
+                del section["id"]
+                _note(notes, f"{where}.id: another section has it, left out")
+            else:
+                depths[section["id"]] = depth
+                layouts[section["id"]] = section.get("layout", "column")
         items = []
         for number, element in enumerate(section["items"]):
-            element = _element_rules(element, controls, f"{path}[{index}].items[{number}]", notes)
+            element = _element_rules(element, controls, f"{where}.items[{number}]", notes)
             if element is not None:
                 items.append(element)
-        if items:
-            section["items"] = items
+        section["items"] = items
+        placed.append((where, section))
+    # A section with nothing of its own and nothing inside it is dropped,
+    # from the last up, so emptied children empty their parents too.
+    holding: set[str] = set()
+    kept = []
+    for where, section in reversed(placed):
+        if section["items"] or section.get("id") in holding:
+            if "in" in section:
+                holding.add(section["in"])
             kept.append(section)
         else:
-            _note(notes, f"{path}[{index}]: no element is left, left out")
+            _note(notes, f"{where}: no element is left, left out")
+    kept.reverse()
+    kept_ids = {section["id"] for section in kept if "id" in section}
+    for section in kept:
+        if section.get("in") not in (None, *kept_ids):
+            del section["in"]
     return kept
+
+
+def _js_name(name: Any) -> bool:
+    return isinstance(name, str) and bool(_JS_NAME.match(name)) and name not in _JS_RESERVED
+
+
+def _state_rules(state: list[dict[str, Any]], path: str, notes: list[str] | None) -> list[dict[str, Any]]:
+    """Each state value keeps its name and exactly one value."""
+    kept = []
+    names: set[str] = set()
+    for index, entry in enumerate(state):
+        where = f"{path}[{index}]"
+        values = [key for key in _STATE_VALUES if key in entry]
+        if not _js_name(entry["name"]):
+            _note(notes, f"{where}.name: not a JavaScript name the code can use, dropped")
+            continue
+        if entry["name"] in names:
+            _note(notes, f"{where}.name: another state value has it, dropped")
+            continue
+        if len(values) != 1:
+            _note(notes, f"{where}: needs exactly one of number, text, on, numbers or texts, dropped")
+            continue
+        names.add(entry["name"])
+        kept.append({"name": entry["name"], values[0]: entry[values[0]]})
+    return kept
+
+
+def _bind_rules(element: dict[str, Any], targets: tuple[str, ...], controls: _Controls, path: str,
+                notes: list[str] | None) -> None:
+    """Keeps the binds that set a value this element has, once each."""
+    binds = []
+    for index, bind in enumerate(element.get("bind", [])):
+        if bind["to"] not in targets:
+            _note(notes, f"{path}.bind[{index}].to: {bind['to']} doesn't follow state here, left out")
+        elif any(kept["to"] == bind["to"] for kept in binds):
+            _note(notes, f"{path}.bind[{index}].to: {bind['to']} is bound already, left out")
+        elif element.get("kind") == "field" and bind["to"] == "value" and not _js_name(bind["expr"]):
+            _note(notes, f"{path}.bind[{index}].expr: a field's value names one state value, left out")
+        else:
+            binds.append(bind)
+    if binds:
+        element["bind"] = binds
+        controls.code = True
+    else:
+        element.pop("bind", None)
 
 
 def _element_rules(element: dict[str, Any], controls: _Controls, path: str,
@@ -746,9 +888,20 @@ def _element_rules(element: dict[str, Any], controls: _Controls, path: str,
         if not is_local_media(element["url"]) and element.pop("mtime", None) is not None:
             _note(notes, f"{path}.mtime: goes with a local image, left out")
     if kind == "field":
-        return _field_rules(element, controls, path, notes)
+        element = _field_rules(element, controls, path, notes)
+        if element is not None:
+            if "on" in element:
+                if _js_name(element["on"]):
+                    controls.code = True
+                else:
+                    del element["on"]
+                    _note(notes, f"{path}.on: not the name of a function in the card's code, left out")
+            _bind_rules(element, _BIND_TARGETS["field"], controls, path, notes)
+        return element
     if kind == "button":
         return element if _button_rules(element, controls, path, notes) else None
+    if "bind" in element:
+        _bind_rules(element, _BIND_TARGETS[kind], controls, path, notes)
     return element
 
 
@@ -765,13 +918,16 @@ def _field_rules(field: dict[str, Any], controls: _Controls, path: str,
         return None
     kind = field["input"]
     for key, fits in _FIELD_EXTRAS.items():
-        if key in field and fits != kind:
+        if key in field and kind not in fits:
             del field[key]
-            _note(notes, f"{path}.{key}: goes with a {fits} field, left out")
-    if kind == "choice" and "options" not in field:
-        _note(notes, f"{path}.options: a choice field needs them, dropped")
+            _note(notes, f"{path}.{key}: goes with {_a(' or '.join(fits))} field, left out")
+    if kind in ("choice", "segmented") and "options" not in field:
+        _note(notes, f"{path}.options: {_a(kind)} field needs them, dropped")
         return None
-    if kind == "choice":
+    if field.get("step") == 0:
+        del field["step"]
+        _note(notes, f"{path}.step: must be above 0, left out")
+    if kind in ("choice", "segmented"):
         # One of each: the phone's picker names its rows by their text.
         options: list[str] = []
         for option in field["options"]:
@@ -780,7 +936,7 @@ def _field_rules(field: dict[str, Any], controls: _Controls, path: str,
                 continue
             options.append(option)
         if len(options) < 2:
-            _note(notes, f"{path}.options: a choice field needs two different ones, dropped")
+            _note(notes, f"{path}.options: {_a(kind)} field needs two different ones, dropped")
             return None
         field["options"] = options
     if "min" in field and "max" in field and field["min"] > field["max"]:
@@ -800,13 +956,13 @@ def _field_rules(field: dict[str, Any], controls: _Controls, path: str,
 def _field_value(field: dict[str, Any]) -> str | None:
     value = field["value"]
     kind = field["input"]
-    if kind == "choice":
+    if kind in ("choice", "segmented"):
         return next((option for option in field["options"] if option.lower() == value.lower()), None)
     if kind == "toggle":
         return value.lower() if value.lower() in ("on", "off") else None
     if kind == "date":
         return value if _real_date(value) else None
-    if kind == "number":
+    if kind in ("number", "slider", "stepper"):
         if not _NUMBER.match(value):
             return None
         number = float(value)
@@ -818,7 +974,17 @@ def _field_value(field: dict[str, Any]) -> str | None:
 def _button_rules(button: dict[str, Any], controls: _Controls, path: str, notes: list[str] | None) -> bool:
     """Whether a button stays; it's tidied in place."""
     action = button["action"]
-    if action == "tap":
+    if action != "run" and button.pop("on", None) is not None:
+        _note(notes, f"{path}.on: only a run button has one, left out")
+    if action == "run":
+        if not _js_name(button.get("on")):
+            _note(notes, f"{path}.on: a run button needs the name of a function in the card's code, dropped")
+            return False
+        for key in ("target", "id", "confirm"):
+            if button.pop(key, None) is not None:
+                _note(notes, f"{path}.{key}: a run button has none, left out")
+        controls.code = True
+    elif action == "tap":
         if "id" not in button:
             _note(notes, f"{path}.id: a tap button needs it, dropped")
             return False
@@ -845,6 +1011,8 @@ def _button_rules(button: dict[str, Any], controls: _Controls, path: str, notes:
         if action == "send" and not plain_message(target):
             _note(notes, f"{path}.target: \"{target}\" isn't a plain message, dropped")
             return False
+    if "bind" in button:
+        _bind_rules(button, ("label", "target") if action in ("send", "copy") else ("label",), controls, path, notes)
     if button.get("style") == "primary":
         if controls.primary:
             button["style"] = "plain"
@@ -882,6 +1050,128 @@ def without_actions(card: dict[str, Any], keep: tuple[str, ...] = ()) -> dict[st
                      and (element["kind"] != "button" or element["action"] in keep)]
             if items:
                 sections.append({**section, "items": items})
+        if not sections:
+            return None
+        card["sections"] = sections
+    return card
+
+
+def has_code(card: dict[str, Any]) -> bool:
+    """Whether a card holds what only a Conduit running card code draws:
+    state, code, a bind, an on, a run button, a slider, stepper or
+    segmented field, nested sections, or more sections than an older one
+    draws."""
+    if "state" in card or "code" in card:
+        return True
+    buttons = list(card.get("actions", []))
+    sections = card.get("sections", [])
+    if len(sections) > MAX_SECTIONS_FLAT:
+        return True
+    for section in sections:
+        if any(key in section for key in ("in", "id", "columns", "label")) or \
+                section.get("layout") in ("grid", "tabs") or not section["items"]:
+            return True
+        for element in section["items"]:
+            if "bind" in element or "on" in element or element.get("input") in CODE_INPUTS:
+                return True
+            if element["kind"] == "button":
+                buttons.append(element)
+    return any("bind" in button or button["action"] == "run" for button in buttons)
+
+
+def _without_handlers(card: dict[str, Any], notes: list[str] | None = None, path: str = "card") -> dict[str, Any]:
+    """The card with no on and no run button: what's left when no code runs."""
+    def button_kept(button: dict[str, Any]) -> bool:
+        return button["action"] != "run"
+
+    card = dict(card)
+    dropped = False
+    if "actions" in card:
+        actions = [button for button in card["actions"] if button_kept(button)]
+        dropped |= len(actions) != len(card["actions"])
+        if actions:
+            card["actions"] = actions
+        else:
+            del card["actions"]
+    if "sections" in card:
+        sections = []
+        for section in card["sections"]:
+            items = []
+            for element in section["items"]:
+                if element["kind"] == "button" and not button_kept(element):
+                    dropped = True
+                    continue
+                if "on" in element:
+                    dropped = True
+                    element = {key: value for key, value in element.items() if key != "on"}
+                items.append(element)
+            sections.append({**section, "items": items})
+        card["sections"] = sections
+    if dropped:
+        _note(notes, f"{path}: on and run buttons need code on the card, left out")
+    return card
+
+
+def _without_binds(card: dict[str, Any], notes: list[str] | None = None, path: str = "card") -> dict[str, Any]:
+    """The card with no bind: what's left when there's no state or code to follow."""
+    def unbound(element: dict[str, Any]) -> dict[str, Any]:
+        return {key: value for key, value in element.items() if key != "bind"}
+
+    dropped = any("bind" in element for section in card.get("sections", []) for element in section["items"]) or \
+        any("bind" in button for button in card.get("actions", []))
+    if not dropped:
+        return card
+    card = dict(card)
+    if "actions" in card:
+        card["actions"] = [unbound(button) for button in card["actions"]]
+    if "sections" in card:
+        card["sections"] = [{**section, "items": [unbound(element) for element in section["items"]]}
+                            for section in card["sections"]]
+    _note(notes, f"{path}: bind needs state or code on the card, left out")
+    return card
+
+
+def without_code(card: dict[str, Any], keep_layout: bool = False) -> dict[str, Any] | None:
+    """The card as a Conduit that doesn't run card code draws it: no state,
+    code, bind, on or run buttons, sliders and steppers as number fields and
+    segmented as a choice, every section at the top as a row or a column,
+    the first eight kept (with ``keep_layout``, the sections stay as they
+    are). What's written in each element is its starting value, so the card
+    still reads right. A composed card with nothing left is None."""
+    card = {key: value for key, value in card.items() if key not in ("state", "code")}
+
+    def plain(element: dict[str, Any]) -> dict[str, Any] | None:
+        if element.get("action") == "run":
+            return None
+        element = {key: value for key, value in element.items() if key not in ("bind", "on")}
+        if element.get("input") in CODE_INPUTS:
+            element["input"] = CODE_INPUTS[element["input"]]
+            element.pop("step", None)
+        return element
+
+    if "actions" in card:
+        actions = [kept for kept in (plain(button) for button in card["actions"]) if kept is not None]
+        if actions:
+            card["actions"] = actions
+        else:
+            del card["actions"]
+    if "sections" in card:
+        sections = []
+        for section in card["sections"]:
+            items = [kept for kept in (plain(element) for element in section["items"]) if kept is not None]
+            if keep_layout:
+                sections.append({**section, "items": items})
+                continue
+            if not items:
+                continue
+            flat = {key: value for key, value in section.items() if key in ("layout", "more")}
+            if flat.get("layout") == "grid":
+                flat["layout"] = "row"
+            elif flat.get("layout") == "tabs":
+                flat["layout"] = "column"
+            sections.append({**flat, "items": items})
+        if not keep_layout:
+            sections = sections[:MAX_SECTIONS_FLAT]
         if not sections:
             return None
         card["sections"] = sections
@@ -1908,9 +2198,13 @@ def _composed_markdown(card: dict[str, Any]) -> list[str]:
     for section in card["sections"]:
         rows = [row for row in (_element_markdown(element) for element in section["items"]
                                 if element["kind"] != "button") if row]
+        if section.get("label"):
+            rows.insert(0, f"**{_escape(section['label'])}**")
         if rows:
-            parts.append(("  \n" if section.get("layout") != "row" else " · ").join(rows))
-    buttons = [element for section in card["sections"] for element in section["items"] if element["kind"] == "button"]
+            parts.append(("  \n" if section.get("layout") not in ("row", "grid") else " · ").join(rows))
+    # A run button works only on the device: nothing to say in its place.
+    buttons = [element for section in card["sections"] for element in section["items"]
+               if element["kind"] == "button" and element["action"] != "run"]
     return parts + _actions_markdown(buttons)
 
 
@@ -1949,7 +2243,7 @@ def _element_markdown(element: dict[str, Any]) -> str:
     if kind == "field":
         name = _escape(element.get("label") or element["id"])
         value = element.get("value")
-        if element["input"] == "choice":
+        if element["input"] in ("choice", "segmented"):
             options = " / ".join(_escape(option) for option in element["options"])
             return f"**{name}:** {_escape(value)} ({options})" if value else f"**{name}:** {options}"
         return f"**{name}:** {_escape(value)}" if value else f"**{name}:**"
@@ -1973,7 +2267,7 @@ def _actions_markdown(buttons: list[dict[str, Any]]) -> list[str]:
             rows.append(f"{label}: {_escape(button['target'])}")
         elif action == "send":
             replies.append(_escape(button["target"]))
-        else:
+        elif action == "tap":
             replies.append(label)
     if replies:
         rows.append("Reply " + " or ".join(f"_{reply}_" for reply in replies))

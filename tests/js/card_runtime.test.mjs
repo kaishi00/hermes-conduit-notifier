@@ -1,0 +1,154 @@
+// cards/runtime.js, the card runtime the iPhone app and Conduit for desktop
+// run in a Web Worker per card. Run by tests/test_card_runtime.py with
+// `node --test`, so the plugin suite covers it wherever Node is installed.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const source = readFileSync(new URL("../../cards/runtime.js", import.meta.url), "utf8");
+
+function runtime() {
+  const sandbox = {};
+  vm.createContext(sandbox);
+  vm.runInContext(source, sandbox);
+  // Answers cross from the runtime's context as plain JSON, as they cross
+  // from the worker to the host.
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  return {
+    createCard(card, saved) {
+      const made = sandbox.ConduitCardRuntime.createCard(plain(card), saved && plain(saved));
+      return { render: () => plain(made.render()), dispatch: (event) => plain(made.dispatch(plain(event))) };
+    },
+  };
+}
+
+const bagels = {
+  type: "composed",
+  title: "Bagels",
+  state: [{ name: "servings", number: 4 }, { name: "metric", on: true }],
+  code: `
+function derive(s) {
+  const flour = 125 * s.servings;
+  return { flour: s.metric ? flour + " g" : Math.round(flour / 28.35) + " oz", big: s.servings > 8 };
+}
+function reset(s) { return { servings: 4 }; }
+function double(s, value) { return { servings: s.servings * 2 }; }
+`,
+  sections: [
+    {
+      items: [
+        { kind: "field", id: "servings", input: "slider", value: "4", min: 1, max: 24,
+          bind: [{ to: "value", expr: "servings" }, { to: "label", expr: "`Servings: ${servings}`" }] },
+        { kind: "metric", label: "Flour", value: "500 g", bind: [{ to: "value", expr: "flour" }, { to: "tone", expr: "big ? 'warning' : 'neutral'" }] },
+        { kind: "progress", progress: 0.2, bind: [{ to: "progress", expr: "servings / 24" }] },
+        { kind: "button", label: "Reset", action: "run", on: "reset" },
+      ],
+    },
+  ],
+  actions: [{ label: "Send", action: "send", target: "Scale to 4", bind: [{ to: "target", expr: "`Scale to ${servings}`" }] }],
+};
+
+test("renders the binds at the starting state and strips code", () => {
+  const card = runtime().createCard(bagels);
+  const out = card.render();
+  const items = out.card.sections[0].items;
+  assert.equal(items[0].value, "4");
+  assert.equal(items[0].label, "Servings: 4");
+  assert.equal(items[1].value, "500 g");
+  assert.equal(items[1].tone, "neutral");
+  assert.equal(items[2].progress, 4 / 24);
+  assert.equal(out.card.actions[0].target, "Scale to 4");
+  assert.equal(out.card.code, undefined);
+  assert.equal(out.card.state, undefined);
+  assert.ok(items.every((item) => item.bind === undefined && item.on === undefined));
+  assert.deepEqual(out.state, { servings: 4, metric: true });
+  assert.deepEqual(out.errors, []);
+});
+
+test("a field writes its state value and the card follows", () => {
+  const card = runtime().createCard(bagels);
+  const out = card.dispatch({ path: "sections.0.items.0", value: "10" });
+  assert.equal(out.state.servings, 10);
+  assert.equal(out.card.sections[0].items[1].value, "1250 g");
+  assert.equal(out.card.sections[0].items[1].tone, "warning");
+  assert.equal(out.card.actions[0].target, "Scale to 10");
+});
+
+test("a run button calls its function", () => {
+  const card = runtime().createCard(bagels, { servings: 12 });
+  assert.equal(card.render().state.servings, 12);
+  const out = card.dispatch({ path: "sections.0.items.3" });
+  assert.equal(out.state.servings, 4);
+});
+
+test("saved state of the wrong type or an unknown name is ignored", () => {
+  const card = runtime().createCard(bagels, { servings: "lots", metric: false, other: 3 });
+  assert.deepEqual(card.render().state, { servings: 4, metric: false });
+});
+
+test("a handler can only set the card's own state, each of its type", () => {
+  const card = runtime().createCard({
+    ...bagels,
+    code: "function bad(s) { return { servings: 'x', ghost: 1 }; }",
+    sections: [{ items: [{ kind: "button", label: "Bad", action: "run", on: "bad" }] }],
+    actions: undefined,
+  });
+  const out = card.dispatch({ path: "sections.0.items.0" });
+  assert.equal(out.state.servings, 4);
+  assert.equal(out.errors.length, 2);
+});
+
+test("a bind that throws keeps its starting value and says why", () => {
+  const card = runtime().createCard({
+    type: "composed",
+    state: [{ name: "n", number: 1 }],
+    sections: [{ items: [{ kind: "text", text: "start", bind: [{ to: "text", expr: "missing.thing" }] }] }],
+  });
+  const out = card.render();
+  assert.equal(out.card.sections[0].items[0].text, "start");
+  assert.equal(out.errors.length, 1);
+  assert.match(out.errors[0], /sections\.0\.items\.0\.bind\.0/);
+});
+
+test("code that doesn't compile leaves the card at its starting values", () => {
+  const card = runtime().createCard({ ...bagels, code: "function derive( {" });
+  const out = card.render();
+  assert.equal(out.card.sections[0].items[1].value, "500 g");
+  assert.ok(out.errors.some((error) => error.startsWith("code:")));
+});
+
+test("values are cut to their limits and tones and progress checked", () => {
+  const card = runtime().createCard({
+    type: "composed",
+    state: [{ name: "n", number: 5 }],
+    sections: [{ items: [
+      { kind: "text", text: "a", bind: [{ to: "text", expr: "'x'.repeat(900)" }, { to: "tone", expr: "'red'" }] },
+      { kind: "progress", progress: 0.5, bind: [{ to: "progress", expr: "n" }] },
+    ] }],
+  });
+  const out = card.render();
+  assert.equal(out.card.sections[0].items[0].text.length, 500);
+  assert.equal(out.card.sections[0].items[0].tone, undefined);
+  assert.equal(out.card.sections[0].items[1].progress, 1);
+});
+
+test("handlers get a copy of the state, so mutating it changes nothing", () => {
+  const card = runtime().createCard({
+    type: "composed",
+    state: [{ name: "list", numbers: [1, 2] }],
+    code: "function push(s) { s.list.push(3); return {}; }",
+    sections: [{ items: [{ kind: "button", label: "Push", action: "run", on: "push" }] }],
+  });
+  assert.deepEqual(card.dispatch({ path: "sections.0.items.0" }).state.list, [1, 2]);
+});
+
+test("derived names never shadow state", () => {
+  const card = runtime().createCard({
+    type: "composed",
+    state: [{ name: "n", number: 2 }],
+    code: "function derive(s) { return { n: 99, twice: s.n * 2 }; }",
+    sections: [{ items: [{ kind: "text", text: "-", bind: [{ to: "text", expr: "`${n} ${twice}`" }] }] }],
+  });
+  assert.equal(card.render().card.sections[0].items[0].text, "2 4");
+});
