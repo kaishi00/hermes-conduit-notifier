@@ -6930,7 +6930,8 @@ def sessions_revision(session_ids: list[str]) -> str:
     """What a list of workstream chats is, in a few characters: the same ids,
     in any order, give the same revision, so a client that holds a list with
     this revision holds this list, whichever Hermes it read it from."""
-    return hashlib.sha256("\n".join(sorted(session_ids)).encode()).hexdigest()[:16]
+    # JSON, so no two lists encode alike (an adopted id may hold a newline).
+    return hashlib.sha256(json.dumps(sorted(session_ids)).encode()).hexdigest()[:16]
 
 
 def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = None,
@@ -6951,7 +6952,7 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
            "bot_chat_agents": bot_chat_agents(home), "work": [],
            "counts": {"working": 0, "needs_you": 0, "ready": 0, "waiting": 0, "questions": 0, "background": 0},
            "max_running": work_store.DEFAULT_MAX_RUNNING, "resolved_count": 0,
-           "workstream_sessions": []}
+           "workstream_sessions": [], "workstream_sessions_rev": sessions_revision([])}
     # Who drives the bot's screen now, apart from who used it last
     # (screen_lock; Eric 2026-11-05): any of its chats may hold it.
     out["screen"] = _screen_snapshot(home)
