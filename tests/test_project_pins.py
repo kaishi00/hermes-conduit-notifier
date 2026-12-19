@@ -552,3 +552,27 @@ def test_an_unreadable_key_is_the_keys_error(tmp_path, monkeypatch):
     with pytest.raises(pins.PinError) as caught:
         board.add({"kind": "note", "text": "x"})
     assert caught.value.status == 500 and "pinboard.key" in str(caught.value)
+
+
+def test_a_key_still_being_written_is_read_again(tmp_path, monkeypatch):
+    path = tmp_path / "pinboard.key"
+    path.write_bytes(b"")  # another process made it and hasn't written yet
+    monkeypatch.setenv("CONDUIT_PINBOARD_KEY", str(path))
+    pins._keys.clear()
+
+    def written(_):
+        path.write_bytes(b"k" * 32)
+
+    monkeypatch.setattr(pins.time, "sleep", written)
+    assert pins._key() == b"k" * 32
+
+
+def test_a_key_that_stays_short_is_the_keys_error(tmp_path, monkeypatch):
+    path = tmp_path / "pinboard.key"
+    path.write_bytes(b"short")
+    monkeypatch.setenv("CONDUIT_PINBOARD_KEY", str(path))
+    pins._keys.clear()
+    monkeypatch.setattr(pins.time, "sleep", lambda _: None)
+    with pytest.raises(pins.PinError) as caught:
+        pins._key()
+    assert "pinboard.key" in str(caught.value)
