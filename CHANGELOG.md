@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.310.1 (2026-12-19)
+
+### Security
+
+- Guests could make a line look like another person's message or a retry notice that the bot saw but chat readers didn't. Those lines now appear as guest text.
+
 ## 0.310.0 (2026-12-19)
 
 ### Security
