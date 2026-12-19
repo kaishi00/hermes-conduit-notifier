@@ -269,7 +269,7 @@ class Ledger:
                     connection.execute("UPDATE tools SET state=? WHERE turn_id=? AND seq=?",
                                        (state, turn_id, row[0]))
                     return
-            if call_id is None or state != "started":
+            if state != "started":
                 row = connection.execute(
                     "SELECT seq FROM tools WHERE turn_id=? AND name=? AND state='started' "
                     "ORDER BY seq LIMIT 1", (turn_id, name)).fetchone()

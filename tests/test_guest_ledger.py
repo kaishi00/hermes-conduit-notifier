@@ -246,6 +246,16 @@ def test_a_run_twice_tool_survives_a_restart_as_done_then_started(tmp_path, cloc
     assert [s for _, _, s in tools["t2"]] == ["done", "started"]
 
 
+def test_two_overlapping_id_less_calls_of_one_tool_stay_two_records(tmp_path, clock):
+    first = Ledger(tmp_path, clock=clock)
+    first.begin("t1", "g1", "c1", "rei")
+    first.tool("t1", None, "web", "started")
+    first.tool("t1", None, "web", "started")
+    fresh = Ledger(tmp_path, clock=clock)
+    tools = fresh.orphaned(set())[0].tools
+    assert [(n, s) for _, n, s in tools] == [("web", "started"), ("web", "started")]
+
+
 def test_a_call_started_without_an_id_and_ended_with_one_closes_that_record(ledger):
     ledger.begin("t1", "g1", "c1", "rei")
     ledger.tool("t1", None, "web", "started")
