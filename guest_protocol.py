@@ -307,6 +307,8 @@ def parse_request(kind: str, body: Any) -> dict:
             out["bot"] = _bot(body["bot"])
         if body.get("retry_of") is not None:
             out["retry_of"] = _turn_id(body["retry_of"])
+            if out["retry_of"] == out["turn"]:
+                raise _malformed("a retry is a turn of its own: retry_of names an earlier one")
     elif kind == STOP:
         out["turn"] = _turn_id(body.get("turn"))
     elif kind == ANSWER:

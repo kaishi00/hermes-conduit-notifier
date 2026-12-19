@@ -7,9 +7,14 @@ nothing. ``start`` runs it in a daemon thread; tests call ``poll_once``.
 
 ``stop`` ends the reading: an inbox read already out when it comes is let go
 unhandled, nothing new starts, and ``start`` afterwards reads on a fresh thread.
-Turns already running finish, but a turn another lease holder has since ended
-``lost`` keeps that end (``Ledger.end`` only ends a running or waiting turn)
-and its worker sends no close.
+A turn is its worker's only while this loop holds the lease and the ledger
+has it running or waiting. A worker whose turn isn't its own any more (this
+loop lost the lease, or another holder ended the turn ``lost``) lets it go at
+its next batch, tool event or item: it stops the run, sends and keeps no more
+batches (``Ledger.batch`` keeps none for an ended turn), sends no close, and
+ends the turn ``lost`` itself if nobody has. A lost turn's close takes the n
+after the last batch kept (``Ledger.end_lost``), so no batch sent later can
+share its message id.
 
 When it first holds the lease it ends every turn the ledger says is running or
 waiting and no thread here owns (a process or Hermes that went away mid-turn)
@@ -201,8 +206,10 @@ class GuestLoop:
         return self
 
     def stop(self) -> None:
-        """Stops reading and lets the lease go. Turns already running finish;
-        an envelope a read brings back after this is let go unhandled."""
+        """Stops reading and lets the lease go. A turn still running is let
+        go at its next batch (its run stopped, nothing more sent, ended lost);
+        one with nothing more to send closes as it would. An envelope a read
+        brings back after this is let go unhandled."""
         with self._lock:
             self._stopped.set()
             thread = self._thread
@@ -359,10 +366,8 @@ class GuestLoop:
                 own = []  # an owner's chat can hold an owner turn overlapping this one: by name proves nothing
         for call_id, name in _saved_results(turn.tools, every, own):
             self.ledger.tool(turn.id, call_id, name, "done")
-        batches = self.ledger.batches_after(turn.id, -1)
-        # A lost turn's last_n is the n its guest.failed takes, after every batch kept.
-        last_n = batches[-1][0] + 1 if batches else turn.last_n
-        self.ledger.end(turn.id, "lost", last_n=last_n)
+        # Its last_n, the n its guest.failed takes, comes after every batch kept, in the same write.
+        self.ledger.end_lost(turn.id)
 
     # --- Turns ---------------------------------------------------------------------
 
@@ -384,16 +389,28 @@ class GuestLoop:
         outcome: dict = {}
         refusal: dict = {"code": None}
         ended = threading.Event()
+        gone = threading.Event()  # the turn isn't this worker's any more
         end_lock = threading.Lock()
         run: dict = {"id": None}
 
         def end(last_n: int) -> Optional[bool]:
             """Ends the ledger's turn: False when it had already ended (another
-            holder's recovery), None when the ledger couldn't say."""
+            holder's recovery) or isn't this worker's any more, None when the
+            ledger couldn't say."""
             with end_lock:
                 if ended.is_set():
                     return None
                 ended.set()
+            if gone.is_set():
+                # Not this worker's to close: if nobody has ended it yet, it
+                # ends lost, as the next holder's recovery would end it.
+                try:
+                    current = ledger.get(turn.id)
+                    if current is not None and current.state in ("running", "waiting"):
+                        self._end_lost(current)
+                except Exception as exc:  # noqa: BLE001 - the next holder's recovery ends it then
+                    logger.warning("Guest turn not ended as lost (%s)", type(exc).__name__)
+                return False
             if refusal["code"] is not None:
                 state, fields = "failed", {"failure": refusal["code"]}
             else:
@@ -418,14 +435,33 @@ class GuestLoop:
                 except Exception as exc:  # noqa: BLE001 - the turn fails either way
                     logger.warning("Guest run's stop failed (%s)", type(exc).__name__)
 
+        def let_go() -> None:
+            """The turn isn't this worker's any more (another holder ended it,
+            or this loop lost the lease): its run stops, and nothing more of
+            it is sent or kept here, so no batch can take an n its Recover
+            close has."""
+            with end_lock:
+                if gone.is_set():
+                    return
+                gone.set()
+                refusal["code"] = refusal["code"] or "lost"
+            logger.info("Guest turn isn't this worker's any more: its run is stopped")
+            stop_the_run()
+
         def on_batch(turn_id: str, n: int, kind: str, body: dict) -> None:
+            if gone.is_set() or not self.holding():
+                let_go()
+                raise guest_stream.HookRefused("lost")
             try:
-                ledger.batch(turn_id, n, kind, body)
+                kept = ledger.batch(turn_id, n, kind, body)
             except Exception as exc:  # noqa: BLE001 - a batch that isn't kept never goes
                 logger.warning("Guest turn's batch not kept (%s): its run is stopped", type(exc).__name__)
                 refusal["code"] = "ledger_unavailable"
                 stop_the_run()
                 raise guest_stream.HookRefused("ledger_unavailable") from None
+            if not kept:  # the turn ended under it: lost, by another holder
+                let_go()
+                raise guest_stream.HookRefused("lost")
 
         def send(kind: str, message_id: str, body: dict) -> None:
             self.lane.send(peer, kind, message_id, body)
@@ -433,6 +469,11 @@ class GuestLoop:
         pump = guest_stream.StreamPump(turn.id, send, interval_s=BATCH_INTERVAL_S, on_batch=on_batch,
                                        on_close=on_close)
         self.live[turn.id] = pump
+
+        def on_item(item: dict) -> None:
+            if gone.is_set():
+                raise guest_turns.GuestTurnError("lost")  # ends the stream: nothing more of it goes
+            pump.feed(item)
 
         def on_event(name: str, data: dict) -> None:
             if refusal["code"] is not None:
@@ -455,12 +496,15 @@ class GuestLoop:
                 logger.warning("Guest turn's ledger write failed (%s): its run is stopped", type(exc).__name__)
                 stop_the_run()
                 raise guest_turns.GuestTurnError("ledger_unavailable") from None
+            if not self.holding():
+                let_go()
+                raise guest_turns.GuestTurnError("lost")
 
         author = {"id": guest.id, "name": guest.name, "kind": "guest"}
         try:
             try:
                 result = guest_turns.run_turn(api_url, api_key, turn.chat_id, message,
-                                              author=author, on_item=pump.feed, on_event=on_event)
+                                              author=author, on_item=on_item, on_event=on_event)
             except Exception as exc:  # noqa: BLE001 - the guest still hears the turn end
                 logger.warning("Guest turn's run raised (%s)", type(exc).__name__)
                 result = guest_turns.TurnResult(text="", failed="turn_failed")

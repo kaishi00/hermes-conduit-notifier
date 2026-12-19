@@ -237,3 +237,22 @@ def test_bot_ids_start_with_a_letter_or_digit():
         with pytest.raises(envelope.EnvelopeError):
             protocol.bot_body(bad, "Bot")
     assert protocol.bot_body("rei-2.x_y", "Bot")["id"] == "rei-2.x_y"
+
+
+def test_sync_needs_an_after_and_a_retry_names_another_turn():
+    sync = dict(GOOD[protocol.SYNC])
+    assert protocol.parse_request(protocol.SYNC, {**sync, "after": 7})["after"] == 7
+    for bad in (-2, True, 1.5, "3", None):
+        with pytest.raises(envelope.EnvelopeError):
+            protocol.parse_request(protocol.SYNC, {**sync, "after": bad})
+    with pytest.raises(envelope.EnvelopeError):
+        protocol.parse_request(protocol.SYNC, {k: v for k, v in sync.items() if k != "after"})
+    with pytest.raises(envelope.EnvelopeError):
+        protocol.parse_request(protocol.SYNC, {**sync, "turn": "short"})
+    retry = dict(GOOD[protocol.SEND])
+    for bad in ("x", "a/b" * 4, 12):
+        with pytest.raises(envelope.EnvelopeError):
+            protocol.parse_request(protocol.SEND, {**retry, "retry_of": bad})
+    with pytest.raises(envelope.EnvelopeError):
+        protocol.parse_request(protocol.SEND, {**retry, "retry_of": retry["turn"]})
+    assert "retry_of" not in protocol.parse_request(protocol.SEND, {**retry, "retry_of": None})

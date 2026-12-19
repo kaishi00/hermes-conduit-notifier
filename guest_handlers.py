@@ -8,11 +8,29 @@ envelopes. The loop sends the reply and keeps it for ``req``'s redeliveries,
 except for codes that may pass (``TRANSIENT_CODES``).
 
 A send (``on_send``) is checked in this order: a turn id the ledger already
-has (the guest's own is answered by ``answer_existing``, another guest's is
+has (the guest's own is answered as a sync from the start, another guest's is
 ``not_yours``), text starting with ``/`` (``slash_refused``), the daily cap
-(``cap_reached``), the bot and the chat (``not_yours``), and a guest turn
-running in the chat (``busy``). Then a ``"new"`` chat is made, the turn goes
-into the ledger, and the loop runs it.
+(``cap_reached``), a retry's earlier attempt, the bot and the chat
+(``not_yours``), and a guest turn running in the chat (``busy``). Then a
+``"new"`` chat is made, the turn goes into the ledger, and the loop runs it.
+
+A dropped connection is answered from the ledger, never by running a turn
+again (``on_sync``, and a repeated send):
+
+- Reconnect: a running or waiting turn's kept batches after ``after`` go
+  again with their own ids (the mailbox and the guest drop a repeat), and the
+  live pump carries on. A waiting turn's ``guest.prompt`` goes again too.
+- Recover: an ended turn's close goes again with the ids it first went with:
+  a done turn's parts, a failed turn's ``guest.failed``, and a lost turn's
+  ``guest.failed`` with code ``lost`` and its tools, each done, failed or
+  unknown.
+- An unknown turn is answered ``unknown``; the app may resend its send.
+
+Only a guest's explicit Retry (a send with ``retry_of``) runs a message
+again, as a turn of its own, and only after an attempt that failed or was
+lost. Its framing tells the bot what that attempt finished, what failed, and
+what it started with an outcome nobody can know, so the bot checks before
+doing any of it again. The owner never re-runs a turn by itself.
 
 Only codes and sizes are logged, never a name or a message.
 """
@@ -32,8 +50,12 @@ logger = logging.getLogger(__name__)
 
 # Refusals worth asking again about: they aren't kept for the request's redeliveries.
 # cap_reached passes at midnight: a send refused then and asked again tomorrow runs.
+# unknown and not_ended pass too: a turn the ledger lacks may arrive with a resent send, and a
+# running attempt ends.
 TRANSIENT_CODES = frozenset({"unavailable", "busy", "cap_reached", "api_server_off", "api_key_refused",
-                             "create_failed", "list_failed", "read_failed", "get_failed", "too_large"})
+                             "create_failed", "list_failed", "read_failed", "get_failed", "too_large",
+                             "unknown", "not_ended"})
+_LIVE = ("running", "waiting")
 _LOST_STATE = {"done": "done", "failed": "failed", "started": "unknown"}
 
 
@@ -41,9 +63,32 @@ def refused(request: dict, code: str) -> dict:
     return guest_protocol.reply_body(request["req"], code=code)
 
 
-def framed_message(name: str, text: str) -> str:
-    """What a guest's turn sends Hermes: the framing line, then their text."""
+def framed_message(name: str, text: str, note: Optional[str] = None) -> str:
+    """What a guest's turn sends Hermes: the framing line, a retry's note
+    (``retry_note``) when there is one, then their text."""
+    if note:
+        return f"[{name} is writing.]\n{note}\n{text}"
     return f"[{name} is writing.]\n{text}"
+
+
+def retry_note(earlier: guest_ledger.Turn) -> str:
+    """What a retry tells the bot about the attempt it repeats: the tools it
+    finished, those that failed, and those it started whose outcome nobody
+    knows (an action can succeed before its result is saved)."""
+    groups: dict[str, list[str]] = {"done": [], "failed": [], "unknown": []}
+    for tool in lost_tools(earlier):
+        groups[tool["state"]].append(tool["name"])
+    if not any(groups.values()):
+        return "[An earlier attempt at this message stopped before it finished, before running any tools.]"
+    note = "[An earlier attempt at this message stopped before it finished."
+    if groups["done"]:
+        note += f" It finished: {', '.join(groups['done'])}."
+    if groups["failed"]:
+        note += f" It failed: {', '.join(groups['failed'])}."
+    if groups["unknown"]:
+        note += (f" It started these, and whether they went through is unknown: {', '.join(groups['unknown'])}."
+                 " Check whether each happened before doing it again.")
+    return note + "]"
 
 
 def names(loop: "GuestLoop") -> dict[str, str]:
@@ -78,12 +123,38 @@ def close_bodies(turn: guest_ledger.Turn) -> list[tuple[str, dict]]:
     return []
 
 
-def answer_existing(loop: "GuestLoop", peer: "GuestPeer", turn: guest_ledger.Turn) -> None:
-    """A send whose turn the ledger already has: an ended turn's close goes
-    again with its first ids (the mailbox and the guest drop a repeat), and a
-    running one carries on. Task 7 makes this the sync path."""
-    for kind, body in close_bodies(turn):
+def sync_turn(loop: "GuestLoop", peer: "GuestPeer", turn: guest_ledger.Turn, after: int) -> None:
+    """Sends the guest what it lacks of one of its turns, from the ledger,
+    with the ids each envelope first went with.
+
+    A running or waiting turn (Reconnect): its kept batches after ``after``,
+    and a waiting turn's latest ``guest.prompt`` whatever its n; the live pump
+    sends the rest. If the turn ended while this read it, its close follows.
+    An ended turn (Recover): its close's envelopes after ``after``, or its
+    last one when the guest has them all, so a sync is never left silent."""
+    ledger = loop.ledger
+    if turn.state in _LIVE:
+        batches = ledger.batches_after(turn.id, -1)
+        prompt_n = None
+        if turn.state == "waiting":
+            prompts = [n for n, kind, _ in batches if kind == guest_protocol.PROMPT]
+            prompt_n = prompts[-1] if prompts else None
+        for n, kind, body in batches:
+            if n > after or n == prompt_n:
+                loop.lane.send(peer, kind, guest_protocol.message_id(turn.id, n), body)
+        now = ledger.get(turn.id)
+        if now is None or now.state in _LIVE:
+            return
+        turn = now  # it ended (and its batches went) while this read them: its close carries the rest
+    closes = close_bodies(turn)
+    for kind, body in [close for close in closes if close[1]["n"] > after] or closes[-1:]:
         loop.lane.send(peer, kind, guest_protocol.message_id(turn.id, body["n"]), body)
+
+
+def answer_existing(loop: "GuestLoop", peer: "GuestPeer", turn: guest_ledger.Turn) -> None:
+    """A send whose turn the ledger already has (a redelivery, a double tap):
+    answered as a sync from the start, and nothing runs again."""
+    sync_turn(loop, peer, turn, -1)
 
 
 # --- Handlers ---------------------------------------------------------------------
@@ -102,6 +173,21 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         return refused(request, "slash_refused")
     if guest.cap_per_day is not None and ledger.usage_today(guest.id)["turns"] >= guest.cap_per_day:
         return refused(request, "cap_reached")
+    note = None
+    if request.get("retry_of") is not None:
+        earlier = ledger.get(request["retry_of"])
+        if earlier is None or earlier.guest_id != guest.id:
+            return refused(request, "not_yours")
+        if chat_id == "new":
+            # The app can't know the chat a first message made: the retry goes where its attempt ran.
+            if request["bot"] != earlier.profile:
+                return refused(request, "not_yours")
+            chat_id = earlier.chat_id
+        elif earlier.chat_id != chat_id:
+            return refused(request, "not_yours")
+        if earlier.state not in ("failed", "lost"):
+            return refused(request, "not_ended")
+        note = retry_note(earlier)
     try:
         if chat_id == "new":
             profile = request["bot"]
@@ -136,7 +222,7 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         return refused(request, exc.code)
     except guest_turns.GuestTurnError as exc:
         return refused(request, exc.code)
-    message = framed_message(guest.name, request["text"])
+    message = framed_message(guest.name, request["text"], note)
     turn, made = ledger.begin(turn_id, guest.id, chat_id, profile, retry_of=request.get("retry_of"),
                               prompt_sha=guest_turns.prompt_digest(message))
     if not made:
@@ -145,6 +231,18 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         answer_existing(loop, peer, turn)
         return None
     loop.start_turn(guest, peer, turn, endpoint, message)
+    return None
+
+
+def on_sync(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    """Reconnect or Recover one of the guest's turns (``sync_turn``); a turn
+    the ledger doesn't have is ``unknown``, another guest's ``not_yours``."""
+    turn = loop.ledger.get(request["turn"])
+    if turn is None:
+        return refused(request, "unknown")
+    if turn.guest_id != guest.id:
+        return refused(request, "not_yours")
+    sync_turn(loop, peer, turn, request["after"])
     return None
 
 
@@ -183,4 +281,5 @@ HANDLERS: dict[str, Any] = {
     guest_protocol.SEND: on_send,
     guest_protocol.CHATS: on_chats,
     guest_protocol.PAGE: on_page,
+    guest_protocol.SYNC: on_sync,
 }

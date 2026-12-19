@@ -377,3 +377,27 @@ def test_a_version_1_ledger_gains_the_prompt_digest(tmp_path, clock):
     ledger = Ledger(tmp_path, clock=clock)
     assert ledger.get("old").prompt_sha is None
     assert ledger.begin("t1", "g1", "c2", "rei", prompt_sha="cd" * 32)[0].prompt_sha == "cd" * 32
+
+
+def test_a_batch_is_kept_only_for_a_running_or_waiting_turn(ledger):
+    assert ledger.batch("missing", 0, "guest.stream", {"n": 0}) is False
+    ledger.begin("t1", "g1", "c1", "rei")
+    assert ledger.batch("t1", 0, "guest.stream", {"n": 0}) is True
+    ledger.waiting("t1")
+    assert ledger.batch("t1", 1, "guest.prompt", {"n": 1}) is True
+    ledger.end("t1", "lost", last_n=2)
+    assert ledger.batch("t1", 2, "guest.stream", {"n": 2}) is False
+    assert ledger.batches_after("t1", -1) == []
+
+
+def test_end_lost_takes_the_n_after_the_last_kept_batch(ledger):
+    ledger.begin("t1", "g1", "c1", "rei")
+    ledger.begin("t2", "g1", "c2", "rei")
+    for n in (0, 1, 2):
+        ledger.batch("t1", n, "guest.stream", {"n": n})
+    assert ledger.end_lost("t1") is True and ledger.end_lost("t2") is True
+    assert (ledger.get("t1").state, ledger.get("t1").last_n) == ("lost", 3)
+    assert (ledger.get("t2").state, ledger.get("t2").last_n) == ("lost", 0)
+    assert ledger.batches_after("t1", -1) == []
+    assert ledger.end_lost("t1") is False and ledger.end_lost("missing") is False
+    assert ledger.get("t1").last_n == 3

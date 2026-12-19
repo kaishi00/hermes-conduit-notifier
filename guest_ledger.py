@@ -267,6 +267,24 @@ class Ledger:
             connection.execute("DELETE FROM batches WHERE turn_id=?", (turn_id,))
             return changed > 0
 
+    def end_lost(self, turn_id: str) -> bool:
+        """Ends a running or waiting turn ``lost``. Its ``last_n``, the n its
+        ``guest.failed`` takes, is read in the same write as the end: one
+        after the last batch kept, or the turn's own when none was. So a batch
+        is either kept before the end (and the close comes after it) or refused.
+        False when the turn had already ended or isn't here."""
+        with self._write() as connection:
+            row = connection.execute("SELECT last_n FROM turns WHERE id=? AND state IN ('running','waiting')",
+                                     (turn_id,)).fetchone()
+            if row is None:
+                return False
+            top = connection.execute("SELECT MAX(n) FROM batches WHERE turn_id=?", (turn_id,)).fetchone()[0]
+            connection.execute(
+                "UPDATE turns SET state='lost', text=NULL, failure=NULL, usage='{}', last_n=?, ended_at=? WHERE id=?",
+                (top + 1 if top is not None else row[0], self._now(), turn_id))
+            connection.execute("DELETE FROM batches WHERE turn_id=?", (turn_id,))
+            return True
+
     def tool(self, turn_id: str, call_id: Optional[str], name: str, state: str) -> None:
         """One record per call. A call with no id is keyed by its index in the
         turn, and its ended event matches the oldest started call of that name."""
@@ -309,10 +327,17 @@ class Ledger:
 
     # Batches ----------------------------------------------------------------------
 
-    def batch(self, turn_id: str, n: int, kind: str, body: dict) -> None:
+    def batch(self, turn_id: str, n: int, kind: str, body: dict) -> bool:
+        """Keeps a batch of a running or waiting turn, for Reconnect. False,
+        keeping nothing, once the turn has ended (or isn't here): a worker that
+        hears False must not send it, since a lost turn's close may take its n."""
         with self._write() as connection:
+            if connection.execute("SELECT 1 FROM turns WHERE id=? AND state IN ('running','waiting')",
+                                  (turn_id,)).fetchone() is None:
+                return False
             connection.execute("INSERT OR REPLACE INTO batches (turn_id, n, kind, body) VALUES (?,?,?,?)",
                                (turn_id, int(n), kind, json.dumps(body)))
+            return True
 
     def batches_after(self, turn_id: str, n: int) -> list[tuple[int, str, dict]]:
         with self._read() as connection:
