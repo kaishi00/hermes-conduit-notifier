@@ -80,6 +80,17 @@ class PcControlError(Exception):
         self.status = status
 
 
+def features_of(can: Any) -> list[str]:
+    """The FEATURES a poll's comma-separated ``can`` names."""
+    return sorted({part.strip() for part in can.split(",")} & set(FEATURES)) if isinstance(can, str) else []
+
+
+def needs_feature(request: dict[str, Any]) -> str | None:
+    """The feature a request needs the computer to have, if any."""
+    args = request.get("args") if isinstance(request.get("args"), dict) else {}
+    return "point" if request.get("action") == "point" or args.get("confirm") is True else None
+
+
 def clean_id(value: Any, what: str = "id") -> str:
     if not isinstance(value, str) or not ID_RE.match(value):
         raise PcControlError(400, f"{what} must be 8 to 64 letters, digits, - or _")
@@ -103,7 +114,7 @@ class PcControlStore:
         (comma-separated FEATURES; anything else is dropped)."""
         computer = clean_id(computer, "computer")
         platform = platform if platform in PLATFORMS else "windows"
-        features = sorted({part.strip() for part in can.split(",")} & set(FEATURES)) if isinstance(can, str) else []
+        features = features_of(can)
         now = self.clock()
         with self._json("computers.json") as state:
             computers = state.setdefault("computers", {})
@@ -257,9 +268,13 @@ class PcControlStore:
             self._write_file(folder / f"{request['id']}.json", request)
         return request
 
-    def claim(self, computer: str) -> list[dict[str, Any]]:
+    def claim(self, computer: str, can: list[str] | None = None) -> list[dict[str, Any]]:
         """The requests waiting for this computer, oldest first, marked taken
-        so a second poll doesn't run them again."""
+        so a second poll doesn't run them again. ``can``: what the polling
+        Conduit said it can do (None: anything). A request it can't run safely
+        (point, a confirmed click) is answered update_needed instead, never
+        handed over: the tool checked the computer's last poll, and an older
+        Conduit polling under the same id since would click without asking."""
         computer = clean_id(computer, "computer")
         taken = []
         # Stop holds the same lock while it answers (stop()).
@@ -269,6 +284,10 @@ class PcControlStore:
                     continue
                 if (self._dir("results") / f"{request['id']}.json").exists():
                     continue  # answered already (stopped): never run it
+                if can is not None and needs_feature(request) not in (None, *can):
+                    self._write_file(self._dir("results") / f"{request['id']}.json",
+                                     {"ok": False, "code": "update_needed"})
+                    continue
                 path = self._dir("requests") / f"{request['id']}.json"
                 try:
                     os.replace(path, path.with_suffix(".claimed"))

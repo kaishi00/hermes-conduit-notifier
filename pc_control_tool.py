@@ -253,6 +253,11 @@ def _wait_for(store: PcControlStore, request: dict[str, Any], computer: str, inf
             return _answer(ok=False, error="no_answer", computer=info["name"],
                            note=f"The user didn't answer the ask to control {info['name']} in time. Tell them to allow "
                                 "it on that computer or their phone, and try again when they say so.")
+        if args.get("confirm") is True:
+            return _answer(ok=False, error="no_answer", computer=info["name"],
+                           note=f"{info['name']} didn't answer in time, so it isn't known whether the user confirmed "
+                                "or the click ran. Capture to see, and don't click it again unless the user says "
+                                "so in the chat.")
         return _answer(ok=False, error="timeout", computer=info["name"],
                        note=f"{info['name']} didn't answer in time; it may be busy or asleep. Capture again before "
                             "retrying an action that changes something.")
@@ -274,6 +279,10 @@ def _wait_for(store: PcControlStore, request: dict[str, Any], computer: str, inf
     if code == "stopped":
         return _answer(ok=False, error="stopped", computer=info["name"],
                        note=f"The user stopped you controlling {info['name']}. Don't try again unless they ask.")
+    if code == "update_needed":
+        return _answer(ok=False, error="update_needed", computer=info["name"],
+                       note=f"Conduit on {info['name']} is too old to point or to ask before a click, so nothing "
+                            "ran. Describe where it is, or ask the user in your reply before that click.")
     if code == "declined":
         return _answer(ok=False, error="declined", computer=info["name"],
                        note="The user didn't confirm that click, so nothing was clicked. Don't click it; ask them in "
