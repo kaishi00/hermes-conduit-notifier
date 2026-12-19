@@ -135,11 +135,15 @@ class _State:
 
 
 class GuestRecords:
-    def __init__(self, root: Path, *, profile_names: Callable[[], set[str]], clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, root: Path, *, profile_names: Callable[[], set[str]], clock: Callable[[], float] = time.time,
+                 on_pruned: Optional[Callable[[list[str]], None]] = None) -> None:
         self.directory = Path(root) / guest_lane.DIRECTORY
         self.path = self.directory / FILE_NAME
         self._profile_names = profile_names
         self._clock = clock
+        # Told the ids of the invites a write dropped as expired, once the write is saved
+        # (the guest loop deletes their senders from the mailbox).
+        self._on_pruned = on_pruned
 
     # -- storage ----------------------------------------------------------
 
@@ -171,8 +175,15 @@ class GuestRecords:
             yield state
             now = int(self._clock())
             state.invites = {iid: pair for iid, pair in state.invites.items() if pair[0].expires_at > now}
+            pruned = [iid for iid, (invite, _) in before[1].items()
+                      if iid not in state.invites and invite.expires_at <= now]
             if state.snapshot() != before:
                 self._save(state)
+        if pruned and self._on_pruned is not None:
+            try:
+                self._on_pruned(pruned)
+            except Exception:  # noqa: BLE001 - the write is saved; the loop's sweep gets the senders later
+                pass
 
     def _save(self, state: _State) -> None:
         encoded = json.dumps({"v": VERSION, "guests": {gid: _encode_guest(g) for gid, g in state.guests.items()},
@@ -313,6 +324,18 @@ class GuestRecords:
                           created_at=now, revoked_at=None, devices=(device,))
         state.guests[guest.id] = guest
         return guest
+
+    def invite_ids(self) -> set[str]:
+        """The invites still kept (waiting or used, not yet expired): the
+        ones whose senders may stay on the mailbox."""
+        now = int(self._clock())
+        return {iid for iid, (invite, _) in self._read().invites.items() if invite.expires_at > now}
+
+    def has_any(self) -> bool:
+        """Whether there's a guest or an invite here at all: without one the
+        guest loop has nothing to read."""
+        state = self._read()
+        return bool(state.guests or state.invites)
 
     # -- guests -----------------------------------------------------------
 

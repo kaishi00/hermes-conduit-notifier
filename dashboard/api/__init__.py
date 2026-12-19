@@ -52,6 +52,7 @@ MODULES = (
     "session_route",
     "bot_toolsets",
     "rooms",
+    "guests",
     "workspace",
     "source_control",
     "terminals",

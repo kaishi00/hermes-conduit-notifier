@@ -76,6 +76,21 @@ Always allow is offered, and a kept one answers, only for an approval whose
 own ``choices`` Hermes gave ``always``: a guest's grant is never broader than
 what Hermes itself would let last.
 
+With no guest and no invite in the records, the loop holds the lease but
+reads nothing: the mailbox is never asked (most hosts never have a guest).
+
+Invites that ran out unused leave their senders (``gi-{id}``) on the inbox.
+A records write that drops expired invites deletes their senders (as a
+chore), and once per lease and every ``INVITE_SWEEP_S`` after, the inbox's
+invite senders are checked against the invites still kept
+(``sweep_invite_senders``), so those another process dropped go too.
+
+When it first holds the lease it also finishes every revoke left half-done
+(a revoked record still here: ``finish_revokes``), and takes the revokes
+another process handed it (``ask_revoke``: the CLI's, while this loop runs
+in the dashboard), so a guest's turns are stopped where they run. A thread
+beside the reader looks for those every ``REQUEST_POLL_S``.
+
 Only codes, sizes and timings are logged; a kind the protocol doesn't know is
 logged as ``other``.
 """
@@ -83,7 +98,10 @@ logged as ``other``.
 from __future__ import annotations
 
 import collections
+import json
 import logging
+import os
+import re
 import sqlite3
 import threading
 import time
@@ -108,6 +126,12 @@ STOP_JOIN_S = 1.0
 MAX_BACKOFF_S = 300
 # How long a Revoke, Leave or a device's removal waits for the guest's stopped turns to close.
 END_TURNS_WAIT_S = 15.0
+# The owner's revokes handed to this loop by another process (``ask_revoke``): looked for this often.
+REQUESTS = "requests"
+REQUEST_POLL_S = 1.0
+# How often the inbox's invite senders are checked against the invites still kept (``sweep_invite_senders``).
+INVITE_SWEEP_S = 3600.0
+_GUEST_ID = re.compile(r"[A-Za-z0-9_-]{1,32}")
 _TOOL_STATES = {"tool.started": "started", "tool.completed": "done", "tool.failed": "failed"}
 _LEDGER_ERRORS = (sqlite3.Error, guest_ledger.LedgerReadError)
 
@@ -219,7 +243,8 @@ class GuestLoop:
         self.clock = clock
         self.lane = lane if lane is not None else guest_lane.GuestLane(self.root, clock=clock)
         self.records = records if records is not None else guest_records.GuestRecords(
-            self.root, profile_names=profile_names or (lambda: _profile_names(self.root)), clock=clock)
+            self.root, profile_names=profile_names or (lambda: _profile_names(self.root)), clock=clock,
+            on_pruned=self._invites_pruned)
         self.ledger = ledger if ledger is not None else guest_ledger.Ledger(self.root, clock=clock)
         # The pumps of the turns this process is running, by turn id (Task 7's Reconnect).
         self.live: dict[str, guest_stream.StreamPump] = {}
@@ -233,6 +258,8 @@ class GuestLoop:
         self._lock = threading.Lock()
         self._lease: Any = None
         self._recovered = False
+        # When this lease's last invite sweep ran (None: not yet).
+        self._swept_at: Optional[float] = None
         # The reader thread's stop; each start() gets a fresh one, so a reader
         # still out on a read when stop() came never reads on after it.
         self._stopped = threading.Event()
@@ -257,6 +284,7 @@ class GuestLoop:
                 return False
             self._lease = handle
             self._recovered = False
+            self._swept_at = None
             return True
 
     def holding(self) -> bool:
@@ -280,6 +308,8 @@ class GuestLoop:
             self._thread = threading.Thread(target=self._run, args=(self._stopped,), name="conduit-guest-loop",
                                             daemon=True)
             self._thread.start()
+            threading.Thread(target=self._watch, args=(self._stopped,), name="conduit-guest-requests",
+                             daemon=True).start()
         return self
 
     def stop(self) -> None:
@@ -308,6 +338,16 @@ class GuestLoop:
         work that waits on turns closing (a guest's Leave) never holds up the
         envelopes of other guests read with it."""
         self._chores.submit(key, job)
+
+    def _watch(self, stop: threading.Event) -> None:
+        """Takes the revokes other processes hand this loop (``take_requests``)
+        while it holds the lease: apart from the reader, whose inbox read
+        waits up to ``room_mailbox.MAX_WAIT_S``."""
+        while not stop.wait(REQUEST_POLL_S):
+            try:
+                self.take_requests()
+            except Exception as exc:  # noqa: BLE001 - the next look tries again
+                logger.warning("The guest lane couldn't take a revoke handed to it (%s)", type(exc).__name__)
 
     def _run(self, stop: threading.Event) -> None:
         backoff = 0
@@ -338,6 +378,14 @@ class GuestLoop:
         self._local.stop = stop
         if not self._recovered:
             self._recover()
+        if not self._has_work():
+            # No guest and no invite: nothing to read, and the mailbox is never asked.
+            if wait:
+                stop.wait(IDLE_S)
+            return 0
+        if self._swept_at is None or time.monotonic() - self._swept_at >= INVITE_SWEEP_S:
+            self._swept_at = time.monotonic()
+            self.sweep_invite_senders()
         handled = 0
         read = self.lane.read_once(wait)
         for index, (peer, opened) in enumerate(read):
@@ -521,9 +569,112 @@ class GuestLoop:
     def profile_home(self, profile: str) -> Path:
         return guest_chats._profile_home(self.home, profile)
 
+    # --- Invites, and the owner's revokes ------------------------------------------
+
+    def _has_work(self) -> bool:
+        try:
+            return self.records.has_any()
+        except Exception:  # noqa: BLE001 - records that can't be read are never "nothing to do"
+            return True
+
+    def _invites_pruned(self, invite_ids: list[str]) -> None:
+        """A records write dropped these invites as expired: their senders
+        go from the mailbox, off the writer's thread."""
+        self.run_chore("invites-pruned", lambda: self._forget_invite_senders(invite_ids))
+
+    def sweep_invite_senders(self) -> None:
+        """Deletes every invite sender on the inbox whose invite isn't kept
+        any more (expired unused, or dropped by another process's write).
+        The senders are read before the invites, so an invite made between
+        the two reads is among the invites. Best effort, logged by code."""
+        try:
+            senders = self.lane.invite_senders()
+            kept = self.records.invite_ids()
+        except Exception as exc:  # noqa: BLE001 - the next sweep tries again
+            logger.info("Invite senders not swept (%s)", getattr(exc, "code", type(exc).__name__))
+            return
+        self._forget_invite_senders(sorted(senders - kept))
+
+    def _forget_invite_senders(self, invite_ids: list[str]) -> None:
+        gone = 0
+        for invite_id in invite_ids:
+            try:
+                if self.lane.forget_invite_sender(invite_id):
+                    gone += 1
+            except Exception as exc:  # noqa: BLE001 - the others still go; the next sweep tries again
+                logger.info("An expired invite's sender not deleted (%s)", getattr(exc, "code", type(exc).__name__))
+        if gone:
+            logger.info("Deleted %d expired invites' senders", gone)
+
+    def take_requests(self) -> int:
+        """Runs the revokes another process handed this loop (``ask_revoke``,
+        the CLI's while the dashboard runs), each off the reading thread, so
+        their turns stop here where they run. A request is claimed by
+        renaming it, so the asker can tell taken from withdrawn
+        (``withdraw_revoke``). Returns how many were taken; none without
+        the lease."""
+        if not self.holding():
+            return 0
+        directory = _requests_dir(self.root)
+        try:
+            names = sorted(path.name for path in directory.glob("revoke-*.json"))
+        except OSError:
+            return 0
+        taken = 0
+        for name in names:
+            guest_id = name[len("revoke-"):-len(".json")]
+            if not _GUEST_ID.fullmatch(guest_id):
+                (directory / name).unlink(missing_ok=True)
+                continue
+            claimed = directory / f"revoke-{guest_id}.taken"
+            try:
+                os.replace(directory / name, claimed)
+            except FileNotFoundError:
+                continue  # withdrawn
+            self._revoke_chore(guest_id, _delete_chats(claimed))
+            taken += 1
+        return taken
+
+    def finish_revokes(self) -> None:
+        """Finishes every revoke left half-done (a revoked record still here:
+        a process stopped midway, or a sender wasn't deleted), each off the
+        reading thread. One already running here is left to finish."""
+        try:
+            guests = [guest for guest in self.records.all() if not guest.active]
+        except Exception as exc:  # noqa: BLE001 - the next lease tries again
+            logger.warning("Guest records unreadable (%s): revokes left half-done wait",
+                           getattr(exc, "code", type(exc).__name__))
+            return
+        busy = self._chores.alive()
+        for guest in guests:
+            if f"leave-{guest.id}" in busy or f"revoke-{guest.id}" in busy:
+                continue
+            claimed = _requests_dir(self.root) / f"revoke-{guest.id}.taken"
+            self._revoke_chore(guest.id, _delete_chats(claimed) if claimed.exists() else False)
+        if guests:
+            logger.info("Guest lane finishing %d revokes left half-done", len(guests))
+
+    def _revoke_chore(self, guest_id: str, delete_chats: bool) -> None:
+        def job() -> None:
+            answer: dict = {"ok": True}
+            try:
+                guest_handlers.revoke(self.root, guest_id, delete_chats=delete_chats, loop=self)
+            except Exception as exc:  # noqa: BLE001 - the record stays revoked: the next lease finishes it
+                code = getattr(exc, "code", None) or type(exc).__name__
+                answer = {"ok": False, "code": code if isinstance(code, str) else type(exc).__name__}
+                logger.warning("A guest's revoke didn't finish (%s)", answer["code"])
+            _answer_revoke(self.root, guest_id, answer)
+
+        self.run_chore(f"revoke-{guest_id}", job)
+
     # --- Restarts ------------------------------------------------------------------
 
     def _recover(self) -> None:
+        try:
+            self.take_requests()
+        except Exception as exc:  # noqa: BLE001 - the watcher tries again
+            logger.warning("The guest lane couldn't take a revoke handed to it (%s)", type(exc).__name__)
+        self.finish_revokes()
         try:
             orphans = self.ledger.orphaned(alive=self._pool.alive())
         except guest_ledger.LedgerReadError as exc:
@@ -885,3 +1036,97 @@ def start(root: Any, home: Any) -> GuestLoop:
         if loop is None:
             loop = _loops[key] = GuestLoop(root, home=home)
     return loop.start()
+
+
+# --- Revokes handed to the loop by another process -----------------------------------
+#
+# The CLI can't call the dashboard's routes (they need the dashboard's session
+# token), so a revoke made while the dashboard holds the lease is handed to its
+# loop as a file: ``conduit-guests/requests/revoke-{id}.json`` (owner only),
+# renamed ``.taken`` when the loop claims it, and answered in ``.answer``.
+
+
+def _requests_dir(root: Any) -> Path:
+    return Path(root) / guest_lane.DIRECTORY / REQUESTS
+
+
+def _delete_chats(path: Path) -> bool:
+    try:
+        return json.loads(path.read_text(encoding="utf-8")).get("delete_chats") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def _write_private(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temporary = path.with_name(f".{path.name}.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle)
+    os.replace(temporary, path)
+
+
+def _answer_revoke(root: Any, guest_id: str, answer: dict) -> None:
+    directory = _requests_dir(root)
+    claimed = directory / f"revoke-{guest_id}.taken"
+    if not claimed.exists():
+        return  # nobody handed this one over: nobody waits for its answer
+    try:
+        _write_private(directory / f"revoke-{guest_id}.answer", answer)
+    except OSError as exc:
+        logger.info("A handed-over revoke's answer not written (%s)", type(exc).__name__)
+    claimed.unlink(missing_ok=True)
+
+
+def lease_held(root: Any) -> bool:
+    """Whether a guest loop (the dashboard's) holds the lane's lease now."""
+    path = Path(root) / guest_lane.DIRECTORY / LEASE_NAME
+    if not path.exists():
+        return False
+    with open(path, "a+b") as handle:
+        if room_links._try_lock(handle):
+            room_links._unlock(handle)
+            return False
+        return True
+
+
+def ask_revoke(root: Any, guest_id: str, *, delete_chats: bool) -> None:
+    """Hands a revoke to the loop holding the lease; it runs it within
+    ``REQUEST_POLL_S`` and answers (``revoke_answer``)."""
+    if not _GUEST_ID.fullmatch(guest_id):
+        raise ValueError("not a guest id")
+    directory = _requests_dir(root)
+    (directory / f"revoke-{guest_id}.answer").unlink(missing_ok=True)
+    _write_private(directory / f"revoke-{guest_id}.json", {"delete_chats": bool(delete_chats)})
+
+
+def revoke_asked(root: Any, guest_id: Optional[str] = None) -> bool:
+    """Whether a handed-over revoke (this guest's, or any) waits to be taken."""
+    directory = _requests_dir(root)
+    if guest_id is not None:
+        return (directory / f"revoke-{guest_id}.json").exists()
+    return any(directory.glob("revoke-*.json")) if directory.is_dir() else False
+
+
+def withdraw_revoke(root: Any, guest_id: str) -> bool:
+    """Takes back a handed-over revoke the loop hasn't taken: True when it
+    was withdrawn, False when the loop has it (or there was none)."""
+    try:
+        (_requests_dir(root) / f"revoke-{guest_id}.json").unlink()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def revoke_answer(root: Any, guest_id: str) -> Optional[dict]:
+    """The loop's answer to a handed-over revoke (``{ok, code?}``), read
+    once; None while it hasn't answered."""
+    path = _requests_dir(root) / f"revoke-{guest_id}.answer"
+    try:
+        answer = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        answer = {"ok": False, "code": "unreadable"}
+    path.unlink(missing_ok=True)
+    return answer if isinstance(answer, dict) else {"ok": False, "code": "unreadable"}

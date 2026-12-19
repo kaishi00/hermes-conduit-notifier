@@ -683,8 +683,9 @@ def remove_device(root: Any, guest_id: str, device_id: str, *, loop: Optional["G
     """Ends one of a guest's devices; the guest and their others stay. The
     device leaves the record first (its envelopes are answered
     ``guest.revoked`` from then), the guest's running turns are stopped and
-    closed (the ledger doesn't say which device a turn streams to), the
-    device is told, and its sender goes with what it left."""
+    closed (the ledger doesn't say which device a turn streams to, so the
+    guest's turns on their other devices stop too), the device is told, and
+    its sender goes with what it left."""
     loop = _loop_for(root, loop)
     guest = loop.records.get(guest_id)
     if guest is None or all(d.id != device_id for d in guest.devices):
@@ -694,6 +695,51 @@ def remove_device(root: Any, guest_id: str, device_id: str, *, loop: Optional["G
     _tell_revoked(loop, device_id)
     loop.lane.forget(device_id)
     logger.info("A guest's device was removed")
+
+
+# --- The owner's view ------------------------------------------------------------
+
+
+def guest_row(guest: guest_records.Guest, ledger: guest_ledger.Ledger) -> dict:
+    """One guest as the owner's routes and the CLI show them: no secret, no
+    token, no message, only what the owner set and counts."""
+    return {"id": guest.id, "name": guest.name, "mode": guest.mode, "bots": list(guest.bots),
+            "cap_per_day": guest.cap_per_day,
+            "devices": [{"id": d.id, "name": d.name, "last_seen": d.last_seen} for d in guest.devices],
+            "usage": {"today": ledger.usage_today(guest.id), "month": ledger.usage_month(guest.id)},
+            "allowed": [{"bot": bot, **row} for bot in guest.bots for row in ledger.allowed(guest.id, bot)],
+            "revoked": not guest.active}
+
+
+def owner_view(records: guest_records.GuestRecords, ledger: guest_ledger.Ledger) -> dict:
+    """The owner's guests, and the Private guest chats the owner's apps leave
+    out of their chat lists (``private_sessions``)."""
+    return {"guests": [guest_row(guest, ledger) for guest in records.all()],
+            "private_sessions": sorted(ledger.private_chat_ids())}
+
+
+def chat_authors(records: guest_records.GuestRecords, ledger: guest_ledger.Ledger, chat_ids: list[str]) -> dict:
+    """Which of ``chat_ids`` are Shared chats a guest started, and who: ``{id:
+    {guest, name}}``. Owner chats, Private chats and chats of a guest no
+    longer here are left out."""
+    known = {guest.id: guest for guest in records.all()}
+    authors = {}
+    for chat_id in dict.fromkeys(chat_ids):
+        chat = ledger.chat(chat_id)
+        if chat is None or chat.mode != "shared" or chat.started_by not in known:
+            continue
+        authors[chat_id] = {"guest": chat.started_by, "name": known[chat.started_by].name}
+    return authors
+
+
+def find_guests(records: guest_records.GuestRecords, target: str) -> list[guest_records.Guest]:
+    """The guest whose id is ``target``, else every guest named it (case aside)."""
+    guests = records.all()
+    by_id = [guest for guest in guests if guest.id == target]
+    if by_id:
+        return by_id
+    wanted = " ".join(target.split()).casefold()
+    return [guest for guest in guests if guest.name.casefold() == wanted]
 
 
 HANDLERS: dict[str, Any] = {

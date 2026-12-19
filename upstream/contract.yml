@@ -814,6 +814,14 @@ notes:
     Private guest's chat reaches no memory provider: room_memory also guards MemoryManager's
     handle_tool_call, on_delegation and on_memory_write where Hermes has them, and the review
     fence (review_notices) skips Hermes' background review of one.
+  guest lane owner routes: >-
+    guest lane: the owner's routes (dashboard/api/guests.py, guest access stage 2) are the plugin's
+    own, behind the dashboard's sign-in like every Conduit route: invites, the guest list, changes,
+    revoke, removing a device and chat authors. The guest loop starts when that module loads in the
+    process serving the dashboard (hermes_cli.web_server in sys.modules, as Linked Rooms' loop does);
+    a Hermes that serves its dashboard from a module of another name leaves guests unanswered until
+    a guest route runs. The CLI's revoke is handed to that loop as a file, never through the routes,
+    since the dashboard's session token lives in its own process.
   sqlite journal: >-
     sqlite_journal.py hands every Conduit store's journal mode to
     apply_wal_with_fallback (sqlite_support since v0.23.6, hermes_state_wal
@@ -1323,6 +1331,13 @@ routes:
   - GET /gpt-live/status
   - WS /grok-live/socket
   - GET /grok-live/status
+  - GET /guests
+  - GET /guests/chat-authors
+  - POST /guests/invites
+  - DELETE /guests/{guest_id}
+  - PATCH /guests/{guest_id}
+  - DELETE /guests/{guest_id}/allowed
+  - DELETE /guests/{guest_id}/devices/{device_id}
   - POST /health/ingest
   - POST /health/key
   - GET /health/status

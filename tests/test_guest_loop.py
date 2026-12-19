@@ -518,7 +518,8 @@ def test_a_revoked_guests_repeat_request_gets_revoked(loop, lane, api, records):
     assert api.streams() == []
 
 
-def test_an_unknown_device_gets_revoked(loop, lane, api):
+def test_an_unknown_device_gets_revoked(loop, lane, api, records):
+    add_guest(records, "dev-a")  # a host with no guest at all never reads its inbox
     lane.deliver(peer("dev-x"), protocol.CHATS, {"req": "list0002", "bot": "laifu"})
 
     loop.poll_once(wait=0)

@@ -144,6 +144,11 @@ class GuestLane:
         """Deletes the invite's sender, with what it left. False when there was none."""
         return self.mailbox().delete_sender(invite_sender(invite_id))
 
+    def invite_senders(self) -> set[str]:
+        """The invite ids whose senders the lane's inbox has (``gi-{id}``)."""
+        return {row["sender"][len(INVITE_SENDER_PREFIX):] for row in self.mailbox().senders()
+                if isinstance(row.get("sender"), str) and row["sender"].startswith(INVITE_SENDER_PREFIX)}
+
     def peer(self, peer_id: str) -> Optional[GuestPeer]:
         """The admitted guest device ``peer_id``, or None."""
         return self._store.read().get(peer_id)
