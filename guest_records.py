@@ -147,6 +147,15 @@ class _State:
         return (dict(self.guests), dict(self.invites))
 
 
+def check_guest_name(name: Any) -> str:
+    """Trim a guest name and keep it valid both in frames and for stable ownership."""
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > MAX_NAME:
+        raise GuestRecordError("invalid", f"A guest's name is 1 to {MAX_NAME} characters")
+    if "[" in name or "]" in name or len(name.strip().splitlines()) != 1:
+        raise GuestRecordError("invalid", "A guest's name must be one line without square brackets")
+    return name.strip()
+
+
 class GuestRecords:
     def __init__(self, root: Path, *, profile_names: Callable[[], set[str]], clock: Callable[[], float] = time.time,
                  on_pruned: Optional[Callable[[list[str]], None]] = None) -> None:
@@ -235,9 +244,7 @@ class GuestRecords:
 
     @staticmethod
     def _check_name(name: Any) -> str:
-        if not isinstance(name, str) or not name.strip() or len(name.strip()) > MAX_NAME:
-            raise GuestRecordError("invalid", f"A guest's name is 1 to {MAX_NAME} characters")
-        return name.strip()
+        return check_guest_name(name)
 
     @staticmethod
     def _check_cap(cap: Any) -> Optional[int]:

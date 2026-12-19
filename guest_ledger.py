@@ -421,6 +421,15 @@ class Ledger:
         with self._read() as connection:
             return _active(connection, session_id)
 
+    def retry_prompts(self, chat_id: str) -> set[str]:
+        """Digests of complete prompts sent as retries, not ordinary guest turns."""
+        with self._read() as connection:
+            if connection is None:
+                return set()
+            return {row[0] for row in connection.execute(
+                "SELECT prompt_sha FROM turns WHERE chat_id=? AND retry_of IS NOT NULL AND prompt_sha IS NOT NULL",
+                (chat_id,))}
+
     def live_turns_of(self, guest_id: str) -> list[Turn]:
         """The guest's running or waiting turns, oldest first."""
         with self._read() as connection:

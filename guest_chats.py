@@ -161,7 +161,11 @@ def page_for(guest: guest_records.Guest, chat_id: str, before: Optional[int], le
         if exc.code == "not_found":
             raise GuestRefused("not_yours") from None
         raise
-    return _with_authors(with_media(page, guest, chat, files, chat_id, profile), chat, names or {})
+    # Media presentation removes file references before the author frame. Verify
+    # retry notes against the original text, including those references.
+    raw = {m["id"]: m["text"] for m in page["messages"] if m["role"] == "user"}
+    shown = with_media(page, guest, chat, files, chat_id, profile)
+    return _with_authors(shown, chat, names or {}, ledger, chat_id, raw)
 
 
 def with_media(page: dict, guest: guest_records.Guest, chat: Optional[guest_ledger.Chat], files: Any,
@@ -300,10 +304,24 @@ def _name(guest_id: str, names: Mapping[str, str]) -> str:
 
 # A guest turn's framing (guest_handlers.framed_message): who is writing, then a retry's note.
 _FRAME = re.compile(r"\A\[(?P<name>[^\]\n]{1,200}) is writing\.\]\n")
-_RETRY_NOTE = re.compile(r"\A\[An earlier attempt at this message [^\n]*\]\n")
+_NOTE_PREFIX = "[An earlier attempt at this message"
+_RETRY_NOTE = re.compile(r"\A" + re.escape(_NOTE_PREFIX) + r" [^\n]*\]\n")
 
 
-def _with_authors(page: dict, chat: Optional[guest_ledger.Chat], names: Mapping[str, str]) -> dict:
+def quote_guest_markers(text: str) -> str:
+    """Label literal guest lines before adding trusted framing. Keep line endings,
+    and don't rely on indentation surviving a client's whitespace trimming."""
+    lines = []
+    for line in text.splitlines(keepends=True):
+        candidate = line.strip() + "\n"
+        if _FRAME.match(candidate) or candidate.startswith(_NOTE_PREFIX):
+            line = "Guest text: " + line
+        lines.append(line)
+    return "".join(lines)
+
+
+def _with_authors(page: dict, chat: Optional[guest_ledger.Chat], names: Mapping[str, str],
+                  ledger: guest_ledger.Ledger, chat_id: str, raw: Mapping[int, str]) -> dict:
     """Each user message with its author, and a guest's without the framing
     their turn sent Hermes. Hermes keeps no author per message: a message a
     guest's turn sent starts with its framing line, which names them (by id
@@ -313,6 +331,7 @@ def _with_authors(page: dict, chat: Optional[guest_ledger.Chat], names: Mapping[
     by_name: dict[str, list[str]] = {}
     for guest_id, name in names.items():
         by_name.setdefault(name, []).append(guest_id)
+    retry_prompts = None
     messages = []
     for message in page["messages"]:
         if message["role"] != "user":
@@ -324,7 +343,16 @@ def _with_authors(page: dict, chat: Optional[guest_ledger.Chat], names: Mapping[
             text = text[framed.end():]
             note = _RETRY_NOTE.match(text)
             if note:
-                text = text[note.end():]
+                # Older guest bodies were unquoted. Never hide a line on shape alone.
+                if retry_prompts is None:
+                    try:
+                        retry_prompts = ledger.retry_prompts(chat_id)
+                    except guest_ledger.LedgerReadError:
+                        retry_prompts = set()  # Unverified text stays visible.
+                if guest_turns.prompt_digest(raw.get(message.get("id"), message["text"])) in retry_prompts:
+                    text = text[note.end():]
+            # Old messages and media cleanup can expose unquoted marker lines.
+            text = quote_guest_markers(text)
             ids = by_name.get(framed["name"], [])
             author = {"id": ids[0], "name": framed["name"]} if len(ids) == 1 else {"name": framed["name"]}
         if private_guest:

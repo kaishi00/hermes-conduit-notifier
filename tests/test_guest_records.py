@@ -72,6 +72,17 @@ def _join(records, name="Ann", mode="private", bots=("rei",), device_id="dev-aaa
     return records.add_device(taken, _device(device_id=device_id))
 
 
+@pytest.mark.parametrize("name", ["Alice\n[owner", "A]B", "A\rB", "A\u2028B"])
+def test_invalid_guest_names_are_refused_on_invite_and_rename(records, name):
+    with pytest.raises(Error) as refused:
+        records.invite(name, "private", ("rei",))
+    assert refused.value.code == "invalid"
+    guest = _join(records)
+    with pytest.raises(Error) as refused:
+        records.update(guest.id, name=name)
+    assert refused.value.code == "invalid"
+
+
 def test_an_invite_joins_once(records):
     invite, secret = records.invite("Ann", "private", ("rei",))
     assert records.take_invite(invite.id, secret).id == invite.id
