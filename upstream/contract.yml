@@ -237,6 +237,15 @@ notes:
     those, or a pick kept somewhere else, starts every workstream on the bot's profile model again while its
     Bot Chat is on another (feature map: "Bot workstreams"). upstream/test_bot_work.py checks it against a
     real authority.
+  an ask waiting on the user's computer: >-
+    device_asks.py wraps gateway.user_device_bridge.SessionDeviceRoute.request, through which
+    tools/user_device (dispatch._authorize, routes.renew_standing_grant, transfer) sends device.authorize to
+    the computer that declared itself (Hermes Desktop, Conduit for desktop's Run on this computer). An ask
+    still open after a few seconds pushes input.needed naming the route's descriptor hostname and the
+    request's summary, and the chat's step waits on the user until the request returns. A rename of the
+    method, a request sent another way, or a route without session_id, authority.profile_id or descriptor
+    leaves the ask on the computer alone again: the bot stalls up to ten minutes with nothing on the phone
+    (notifier issue 1748; feature map: "Run on this computer"). upstream/test_device_asks.py checks it.
   old bot chat on the desktop surface: >-
     bot_chat_desktop.py wraps gateway.session_local_migration.follow_bot_chat, which
     gateway.session_policy_refresh._prepare takes off the module at each session.resume of a local chat: for
@@ -1008,6 +1017,8 @@ imports:
     optional: ["SURFACES"]
   gateway.status:
     optional: ["read_runtime_status", "runtime_status_is_stale"]
+  gateway.user_device_bridge:
+    optional: ["SessionDeviceRoute"]
   gateway.warning_notifications:
     required: ["warning_notifications_enabled"]
   hermes_cli:
@@ -1187,6 +1198,7 @@ module_paths:
   - gateway/session_finite
   - gateway/session_policy
   - gateway/status
+  - gateway/user_device_bridge
   - gateway/warning_notifications
   - hermes_cli
   - hermes_cli/_launchers
