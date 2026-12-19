@@ -518,6 +518,9 @@ def _apply_rules(card: dict[str, Any], raw: dict[str, Any], notes: list[str] | N
         card = _without_handlers(card, notes, path)
         if "state" not in card:
             card = _without_binds(card, notes, path)
+        if kind == "composed" and not card["sections"]:
+            _note(notes, f"{path}.sections: no element is left")
+            return None
     if "frames" in card:
         if not card.get("live"):
             del card["frames"]
@@ -805,22 +808,24 @@ def _composed_rules(sections: list[dict[str, Any]], controls: _Controls, path: s
                 items.append(element)
         section["items"] = items
         placed.append((where, section))
-    # A section with nothing of its own and nothing inside it is dropped,
-    # from the last up, so emptied children empty their parents too.
+    return _pruned([section for _, section in placed], [where for where, _ in placed], notes)
+
+
+def _pruned(sections: list[dict[str, Any]], places: list[str] | None = None,
+            notes: list[str] | None = None) -> list[dict[str, Any]]:
+    """The sections without those that have nothing of their own and nothing
+    inside them, from the last up, so emptied children empty their parents too."""
     holding: set[str] = set()
     kept = []
-    for where, section in reversed(placed):
+    for index in range(len(sections) - 1, -1, -1):
+        section = sections[index]
         if section["items"] or section.get("id") in holding:
             if "in" in section:
                 holding.add(section["in"])
             kept.append(section)
-        else:
-            _note(notes, f"{where}: no element is left, left out")
+        elif places is not None:
+            _note(notes, f"{places[index]}: no element is left, left out")
     kept.reverse()
-    kept_ids = {section["id"] for section in kept if "id" in section}
-    for section in kept:
-        if section.get("in") not in (None, *kept_ids):
-            del section["in"]
     return kept
 
 
@@ -1106,7 +1111,7 @@ def _without_handlers(card: dict[str, Any], notes: list[str] | None = None, path
                     element = {key: value for key, value in element.items() if key != "on"}
                 items.append(element)
             sections.append({**section, "items": items})
-        card["sections"] = sections
+        card["sections"] = _pruned(sections)
     if dropped:
         _note(notes, f"{path}: on and run buttons need code on the card, left out")
     return card

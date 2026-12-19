@@ -231,3 +231,12 @@ def test_an_older_conduit_gets_the_card_plain(tool_home):
     assert "code" not in card and "state" not in card
     assert card["sections"][0]["items"][1]["value"] == "500 g"
     assert tool.OLD_CODE_NOTE in answer["problems"]
+
+
+def test_a_section_left_with_only_a_run_button_goes_when_there_is_no_code():
+    kept, _ = _norm({"type": "composed", "state": [{"name": "n", "number": 1}], "sections": [
+        {"items": [{"kind": "text", "text": "hi"}]},
+        {"items": [{"kind": "button", "label": "Go", "action": "run", "on": "go"}]}]})
+    assert len(kept["sections"]) == 1
+    assert _norm({"type": "composed", "sections": [
+        {"items": [{"kind": "button", "label": "Go", "action": "run", "on": "go"}]}]})[0] is None
