@@ -512,15 +512,25 @@ class Broker:
                     # The user picked it in Edit Bot > Work, so a price guard doesn't hold it back.
                     call("config.set", {"session_id": runtime_id, "key": "model", "value": value,
                                         "confirm_expensive_model": True, **self._profile_params()})
-            if effort and effort != on["reasoning_effort"]:
-                call("config.set", {"session_id": runtime_id, "key": "reasoning", "value": effort,
-                                    **self._profile_params()})
         except Exception:  # noqa: BLE001 — the words still go, on the session's own model
             logger.warning("conduit_push: couldn't put a workstream on %s; it stays on its own model", name,
                            exc_info=True)
             return
+        # Kept once the model is on, before the level: a level that fails is tried again by a later send,
+        # and the model it now runs is never taken for the user's own switch.
+        put = {key: value for key, value in wanted.items() if key != "reasoning_effort"}
+        if effort and effort != on["reasoning_effort"]:
+            try:
+                call("config.set", {"session_id": runtime_id, "key": "reasoning", "value": effort,
+                                    **self._profile_params()})
+            except Exception:  # noqa: BLE001 — the words still go, at the session's own level
+                logger.warning("conduit_push: couldn't set a workstream's reasoning to %s", effort, exc_info=True)
+            else:
+                put["reasoning_effort"] = effort
+        elif effort:
+            put["reasoning_effort"] = effort
         if model_set is not None:
-            model_set(dict(wanted))
+            model_set(put)
 
     def _pick_on_authority(self, call: Callable[..., dict], runtime_id: str, snapshot: dict, name: str,
                            provider: str) -> None:

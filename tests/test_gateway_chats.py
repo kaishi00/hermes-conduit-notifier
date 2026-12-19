@@ -978,6 +978,12 @@ def test_on_the_authority_a_send_switches_the_workstreams_model_by_its_mutation_
     kept.clear()
     assert broker.send("w1", "And French.", "auto", model_for=model_for, model_set=kept.append) == ("started", "w1")
     assert kept == []
+    # The model taken and its level refused: the model is kept, so a later send tries the level again
+    # and never reads the model it now runs as the user's own switch.
+    answers["session.mutate"] = {"result": {"status": "applied"}}
+    answers["config.set"] = {"error": {"code": 4001, "message": "invalid reasoning"}}
+    assert broker.send("w1", "And Polish.", "auto", model_for=model_for, model_set=kept.append) == ("started", "w1")
+    assert kept == [{"model": "deepseek-v4.1-flash", "provider": "opencode-go"}]
 
 
 def test_pulse_on_the_authority_names_the_update_for_a_desktop_chat(monkeypatch):
