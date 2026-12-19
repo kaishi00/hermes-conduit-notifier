@@ -31,6 +31,13 @@
     "false finally for function if import in instanceof new null return super switch this throw true try typeof " +
     "var void while with yield let static implements interface package private protected public await async " +
     "arguments eval undefined NaN Infinity globalThis self state derive value __proto__").split(" ");
+  // card_schema.plain_message: what a send button may say as the user's own
+  // message. A bound target that isn't one keeps its starting value, so the
+  // host's check never drops a button the runtime drew.
+  var MENTION = /@[\p{L}\p{N}_\/.~]/u;
+  function plain(text) {
+    return !(text.charAt(0) === "/" || text.charAt(0) === "!" || MENTION.test(text) || text.indexOf("`") >= 0);
+  }
   function usable(name) {
     return typeof name === "string" && NAME.test(name) && RESERVED.indexOf(name) < 0;
   }
@@ -123,7 +130,13 @@
         return JSON.stringify(name) + ": typeof " + name + " === \"function\" ? " + name + " : null";
       }).join(", ") + "}};";
     // The card's own code: the sandbox, not this file, is what keeps it in.
-    return (new Function(body))(); // eslint-disable-line no-new-func
+    var program = (new Function(body))(); // eslint-disable-line no-new-func
+    // Code that returns early (a stray top-level return) gives back
+    // something else: then nothing of it runs.
+    if (!program || typeof program !== "object" || typeof program.handlers !== "object" || !program.handlers) {
+      throw new Error("the code returned before its functions were read");
+    }
+    return program;
   }
 
   function createCard(card, saved) {
@@ -237,8 +250,16 @@
           else fail(at, "tone must be one of " + TONES.join(", "));
         } else if (Object.prototype.hasOwnProperty.call(LIMITS, bind.to)) {
           var text = asText(value);
-          if (text === undefined) fail(at, bind.to + " must be text, a number or true or false");
-          else out[bind.to] = text.slice(0, LIMITS[bind.to]);
+          if (text === undefined) {
+            fail(at, bind.to + " must be text, a number or true or false");
+          } else {
+            text = text.slice(0, LIMITS[bind.to]);
+            if (bind.to === "target" && element.action === "send" && !plain(text)) {
+              fail(at, "a send button's message can't start with / or !, mention anyone or hold a backtick");
+            } else {
+              out[bind.to] = text;
+            }
+          }
         }
       });
       return out;

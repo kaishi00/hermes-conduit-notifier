@@ -233,7 +233,8 @@ so it answers on the device as they move it, with no message to you:
   in a sandbox.
 - `bind` on an element makes a value follow: `{"to": "value", "expr":
   "flour"}` or `` {"to": "label", "expr": "`Servings: ${servings}`"} ``. A
-  field's value binds to one state name, which it reads and writes. Write
+  field's value binds to one state name, which it reads and writes; its
+  label stays as you wrote it. A `run` button needs `code` on the card. Write
   every element's starting value too (`"value": "500 g"`): it shows before
   the code runs and wherever it can't.
 - Inputs: `slider` and `stepper` (`min`, `max`, `step`) and `segmented`

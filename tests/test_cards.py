@@ -328,3 +328,18 @@ def test_without_local_media_keeps_a_parent_while_a_child_holds_something():
     ]
     only_shot = {**card, "sections": card["sections"][:2]}
     assert card_schema.without_local_media(only_shot) is None
+
+
+def test_without_actions_keeps_a_parent_while_a_child_holds_something():
+    """Review on #1763: a room's card loses its fields; a tab whose other
+    elements stay keeps its parent, so no `in` names a section that went."""
+    [card] = card_schema.normalize_cards([{"type": "composed", "sections": [
+        {"id": "tabs", "layout": "tabs", "items": []},
+        {"in": "tabs", "label": "Form", "items": [{"kind": "field", "id": "f", "input": "text"},
+                                                 {"kind": "text", "text": "Fill me"}]},
+        {"in": "tabs", "label": "Only a field", "items": [{"kind": "field", "id": "g", "input": "text"}]},
+    ]}])
+    assert card_schema.without_actions(card)["sections"] == [
+        {"id": "tabs", "layout": "tabs", "items": []},
+        {"in": "tabs", "label": "Form", "items": [{"kind": "text", "text": "Fill me"}]},
+    ]
