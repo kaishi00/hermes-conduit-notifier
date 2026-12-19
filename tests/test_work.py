@@ -546,6 +546,56 @@ def test_an_ask_reaches_the_other_bots_chat_and_its_answer_comes_back(bots, herm
     assert call("work_reply", {"ref": "A1", "text": "Again"}, session_id=NAHIDA_CHAT)["error"] == "answered"
 
 
+def test_where_an_ask_stands_reaches_the_bot_that_asked_and_keeps_it_open(bots, hermes, monkeypatch):
+    """Zhongli and Yae, 2026-12-19: "the deploy is running, I'll confirm"
+    answered the ask and closed it, so the result after it reached only
+    Zhongli's own chat. A reply with open tells the bot that asked and
+    keeps the ask open for the answer."""
+    assert call("work_ask", {"bot": "nahida", "text": "Merge and deploy #44."})["ok"]
+    work.flush_wakes()
+    (_, asked, _), = hermes.named("prompt.submit")
+    assert '"open": true' in asked["text"] and "a reply without open closes the ask" in asked["text"]
+    hermes.calls.clear()
+    as_bot(monkeypatch, bots, "nahida")
+    held = call("work_reply", {"ref": "A1", "text": "Merged; the deploy is running.", "open": "true"},
+                session_id=NAHIDA_CHAT)
+    assert held["ok"] and held["status"] == "running" and "It stays open" in held["note"], held
+    assert store_mod.Store(bots["nahida"]).get("A1").status == "running"
+    assert store_mod.Store(bots["hermes"]).get("A1").status == "waiting"
+    work.flush_wakes()
+    (_, told, _), = hermes.named("prompt.submit")
+    assert told["session_id"] == f"rt-{BOT_CHAT}"
+    assert "Nahida is still on your ask" in told["text"] and "«Merged; the deploy is running.»" in told["text"]
+    # Another bot's note: the Bot Chat's answer to it sends no push (issue 1682).
+    assert _bot_chat_answer_push(monkeypatch, told["text"], turn_id="t-open", session_id=BOT_CHAT) is None
+    hermes.calls.clear()
+    assert call("work_reply", {"ref": "A1", "text": "x", "open": "maybe"}, session_id=NAHIDA_CHAT)["error"] == "open"
+    assert call("work_reply", {"ref": "A1", "open": True}, session_id=NAHIDA_CHAT)["error"] == "missing"
+    both = call("work_reply", {"ref": "A1", "text": "x", "from": "W1", "open": True}, session_id=NAHIDA_CHAT)
+    assert both["error"] == "open"
+    # Counted as a note is (GLM on #1779): a loop of them can't wake the other chat unbounded.
+    monkeypatch.setattr(work, "ASK_PAIR_PER_HOUR", 1)
+    assert call("work_reply", {"ref": "A1", "text": "x", "open": True}, session_id=NAHIDA_CHAT)["error"] == "busy"
+    monkeypatch.setattr(work, "ASK_PAIR_PER_HOUR", 99)
+    answered = call("work_reply", {"ref": "A1", "text": "Deployed and live."}, session_id=NAHIDA_CHAT)
+    assert answered["ok"] and answered["status"] == "done"
+    assert store_mod.Store(bots["hermes"]).get("A1").last_result == "Deployed and live."
+    assert "the ask stays open" in work.SCHEMAS["work_reply"]["description"]
+    assert "open" in work.SCHEMAS["work_reply"]["parameters"]["properties"]
+
+
+def test_where_an_ask_stands_isnt_sent_once_the_asker_stopped_waiting(bots, hermes, monkeypatch):
+    assert call("work_ask", {"bot": "nahida", "text": "Deploy."})["ok"]
+    work.flush_wakes()
+    hermes.calls.clear()
+    store_mod.Store(bots["hermes"]).update("A1", status="stopped", closed_at=time.time())
+    as_bot(monkeypatch, bots, "nahida")
+    held = call("work_reply", {"ref": "A1", "text": "Still deploying.", "open": True}, session_id=NAHIDA_CHAT)
+    assert held["ok"] and "had stopped waiting" in held["note"]
+    work.flush_wakes()
+    assert hermes.named("prompt.submit") == []
+
+
 def test_an_ask_is_work_to_take_on_and_carries_the_users_words(bots, hermes, monkeypatch):
     """Issue 857: an ask between the user's bots is work to start, not
     something to hold until the user okays it again in each Bot Chat, and the
@@ -2456,6 +2506,60 @@ def test_a_report_on_work_for_another_bots_ask_is_that_bots_to_tell(on, hermes, 
     on.update(ask.ref, status="done")
     call("work_send", {"ref": "W1", "text": "Check the logs too."})
     assert report("20261031_work_1", "Logs are clean.", "t-after") is not None
+
+
+def test_a_report_on_work_for_an_ask_says_whose_ask_it_answers(on, hermes, monkeypatch):
+    # Zhongli and Yae, 2026-12-19: the report said only "tell the user", so
+    # Yae never heard the deploy landed.
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    monkeypatch.setattr(work, "_coordinator_busy", lambda home, chat: False)
+    ask = on.add("ask_in", title="Deploy #44", status="running",
+                 requested_by={"bot": "nahida", "ref": "A1", "name": "Nahida"})
+    assert start(ask=ask.ref)["ok"]
+    work.turn_ended("20261031_work_1", "Deployed.")
+    work.turn_finished("20261031_work_1", failed=False, interrupted=False)
+    work.flush_wakes()
+    (_, params, _), = hermes.named("prompt.submit")[-1:]
+    assert (f"It's the work for {ask.ref}, Nahida's ask, still open: answer it with work_reply "
+            f'{{"ref": "{ask.ref}", "from": "W1"}}') in params["text"]
+    # Answered early (with no open): the report says so, and how to reach that bot.
+    on.update(ask.ref, status="done")
+    work.turn_started("20261031_work_1")
+    work.turn_ended("20261031_work_1", "Live.")
+    work.turn_finished("20261031_work_1", failed=False, interrupted=False)
+    work.flush_wakes()
+    (_, params, _), = hermes.named("prompt.submit")[-1:]
+    assert "Nahida's ask, which you answered before this report" in params["text"]
+    assert "tell it with work_tell" in params["text"]
+    # The user's own work says nothing of it.
+    assert start("Own task", "Tidy the README.", new=True)["ok"]
+    work.turn_ended("20261031_work_2", "Tidied.")
+    work.turn_finished("20261031_work_2", failed=False, interrupted=False)
+    work.flush_wakes()
+    (_, params, _), = hermes.named("prompt.submit")[-1:]
+    assert "Tidied." in params["text"] and "work for" not in params["text"]
+
+
+def test_work_sent_on_in_an_asks_turn_is_for_that_ask(bots, hermes, monkeypatch):
+    # Zhongli handed Yae's deploy to W40 with work_send and no ask: the one
+    # ask its turn was woken with counts, as work_start takes it.
+    wake = _asked_with_words(bots, hermes, monkeypatch)
+    assert call("work_start", {"title": "Deploy", "instructions": "Get ready."}, session_id=NAHIDA_CHAT)["ok"]
+    nahida = store_mod.Store(bots["nahida"])
+    nahida.update("W1", requested_by={"by": "user", "via": NAHIDA_CHAT})
+    _chat_db(bots["nahida"], [(NAHIDA_CHAT, "user", wake, "hidden")])
+    real = work._deliver
+
+    def deliver(*a, **kw):
+        # The turn the send starts can begin before the send returns (Greptile on #1779).
+        out = real(*a, **kw)
+        work.turn_started("20261031_work_1")
+        return out
+
+    monkeypatch.setattr(work, "_deliver", deliver)
+    assert call("work_send", {"ref": "W1", "text": "Deploy it."}, session_id=NAHIDA_CHAT)["ok"]
+    assert nahida.get("W1").requested_by["ask"] == "A1"
+    assert work._asked_for(nahida, nahida.get("W1")).ref == "A1"
 
 
 def test_work_sent_on_for_an_ask_reports_to_that_bot(on, hermes, monkeypatch):

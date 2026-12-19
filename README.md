@@ -2077,7 +2077,12 @@ and every bot's own setting too:
   workstream is interrupted, by a restart or by you stopping its turn). A
   report given with `from` is the workstream's report even when a background
   process's notice started another turn after it: that turn's reply is kept
-  after the report, never in its place. Only the Bot Chat asks: a workstream that
+  after the report, never in its place. Before the answer is ready (work
+  still running, your yes first), `work_reply` with `open` tells the asking
+  bot where it stands and keeps the ask open for the answer; a reply without
+  it closes the ask. A workstream started or sent on for an ask (named, or
+  the one ask the Bot Chat's turn was woken with) says whose ask it is when
+  it reports, so its Bot Chat answers that bot with it. Only the Bot Chat asks: a workstream that
   needs another bot says so in its report, and the coordinator asks for it
   (`message_agent` is refused in a workstream too).
   Closing an ask unanswered tells the bot that asked. An answer holds up to

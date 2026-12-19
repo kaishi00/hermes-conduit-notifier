@@ -129,6 +129,55 @@ def test_an_ask_reaches_the_bot_chat_on_the_other_hermes_and_its_answer_comes_ba
     assert "Kazuha on Linux answered your ask" in answer and "«Deployed.»" in answer
 
 
+def test_where_a_far_ask_stands_goes_back_and_the_ask_stays_open(bots, far, hermes, monkeypatch):
+    asked = call("work_ask", {"bot": "Kazuha on Linux", "text": "Deploy the site."})
+    far.flush()
+    theirs, = store_mod.Store(far.kazuha).list()
+    work.flush_wakes()
+    hermes.calls.clear()
+    as_home(monkeypatch, far.kazuha)
+    held = call("work_reply", {"ref": theirs.ref, "text": "The deploy is running.", "open": True},
+                session_id=KAZUHA_CHAT)
+    assert held["ok"] and held["status"] == "running" and "over the user's Link" in held["note"], held
+    far.flush()
+    assert store_mod.Store(far.kazuha).get(theirs.ref).status == "running"
+    assert store_mod.Store(bots["hermes"]).get(asked["ref"]).status == "waiting"
+    work.flush_wakes()
+    told, = submitted(hermes, BOT_CHAT)
+    assert "Kazuha on Linux tells you" in told and "still open" in told and "The deploy is running." in told
+    assert call("work_reply", {"ref": theirs.ref, "text": "Deployed."}, session_id=KAZUHA_CHAT)["ok"]
+    far.flush()
+    assert store_mod.Store(bots["hermes"]).get(asked["ref"]).last_result == "Deployed."
+
+
+def test_where_a_far_ask_stood_is_dropped_once_it_was_answered(bots, far, hermes, monkeypatch):
+    # Greptile on #1779: a note held for a retry can arrive after the answer.
+    asked = call("work_ask", {"bot": "Kazuha on Linux", "text": "Deploy the site."})
+    far.flush()
+    theirs, = store_mod.Store(far.kazuha).list()
+    work.flush_wakes()
+    hermes.calls.clear()
+    as_home(monkeypatch, far.kazuha)
+    far.down = True
+    assert call("work_reply", {"ref": theirs.ref, "text": "Still deploying.", "open": True},
+                session_id=KAZUHA_CHAT)["ok"]
+    far.down = False
+    store_mod.Store(bots["hermes"]).update(asked["ref"], status="done", last_result="Deployed.")
+    far.flush()
+    work.flush_wakes()
+    assert not any("Still deploying." in text for text in submitted(hermes, BOT_CHAT))
+
+
+def test_where_a_far_ask_stands_is_refused_whole_past_its_room(bots, far, monkeypatch):
+    call("work_ask", {"bot": "Kazuha on Linux", "text": "Deploy the site."})
+    far.flush()
+    theirs, = store_mod.Store(far.kazuha).list()
+    as_home(monkeypatch, far.kazuha)
+    refused = call("work_reply", {"ref": theirs.ref, "text": "x" * work.ASK_CHARS, "open": True},
+                   session_id=KAZUHA_CHAT)
+    assert refused["error"] == "too_long" and "Nothing was sent" in refused["note"]
+
+
 def test_a_bot_here_wins_its_bare_name_and_a_bare_name_only_there_finds_it(bots, far, hermes):
     far.bots[LINUX] = LINUX_BOTS + [{"profile": "nahida", "handle": "Nahida", "display_name": "Nahida", "ready": True}]
     assert call("work_ask", {"bot": "Nahida", "text": "Here?"})["bot"] == "Nahida"
