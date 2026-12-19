@@ -182,6 +182,11 @@ def test_update_changes_only_what_is_given(records):
     renamed = records.update(guest.id, name="Anne", bots=("rei", "asuka"))
     assert (renamed.name, renamed.bots, renamed.cap_per_day) == ("Anne", ("rei", "asuka"), 5)
     assert records.update(guest.id, cap_per_day=None).cap_per_day is None
+    assert guest.commands is False  # off unless the owner turns it on
+    assert records.update(guest.id, commands=True).commands is True
+    assert records.get(guest.id).commands is True and records.get(guest.id).cap_per_day is None
+    with pytest.raises(records_module.GuestRecordError):
+        records.update(guest.id, commands="yes")
 
 
 def test_seen_writes_at_most_once_a_minute(records, clock, tmp_path):

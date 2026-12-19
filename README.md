@@ -6426,11 +6426,17 @@ allow or Deny. Always allow is kept for that guest on that bot only, never
 added to the bot's own list, and you can clear it. You can give a guest a
 daily limit of messages, and see how many they've sent today and this month.
 
-A guest's turns keep the bot's own Hermes tools (terminal, files, scheduled
-jobs, web search and the rest), with the bot's permissions: what the bot can
-do on this host in your chats, it can do in theirs. When one of those tools
-needs approval, the guest is the one asked, and they can choose Always allow.
-So share a bot only if you're comfortable with a guest using its tools.
+A guest's turns keep the bot's own Hermes tools (files, web search, images
+and the rest), with the bot's permissions. Running things on this computer is
+the exception: the terminal and its processes, code, scheduled jobs and desktop control are off
+for a guest until you turn on **Can run commands and schedule jobs** for them
+(`PATCH /guests/<id>` with `commands`), because a command can read your own
+chats and keys and a scheduled job later runs as you, with none of the guest's
+limits. While it's off, the bot tells the guest it can't do that here, and its
+file tools keep out of your Hermes folder (its settings, keys and chats);
+files anywhere else work as usual. Turn it on only for someone you'd trust at
+your keyboard. When a tool needs approval, the guest is the one asked, and
+they can choose Always allow.
 
 Revoking a guest ends them on every device at once: a reply they're waiting
 on stops, and nothing they send is answered after. Their Private chats stay

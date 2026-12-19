@@ -65,6 +65,9 @@ class Guest:
     created_at: int
     revoked_at: Optional[int]
     devices: tuple[Device, ...]
+    # Whether the guest's turns may run commands, code and scheduled jobs on the
+    # host (guest_rules.COMMAND_TOOLS). Off unless the owner turns it on.
+    commands: bool = False
 
     @property
     def active(self) -> bool:
@@ -103,7 +106,7 @@ def _new_id() -> str:
 
 def _encode_guest(guest: Guest) -> dict[str, Any]:
     return {"name": guest.name, "mode": guest.mode, "bots": list(guest.bots), "cap": guest.cap_per_day,
-            "created": guest.created_at, "revoked": guest.revoked_at,
+            "commands": guest.commands, "created": guest.created_at, "revoked": guest.revoked_at,
             "devices": [{"id": d.id, "name": d.name, "joined": d.joined_at, "seen": d.last_seen}
                         for d in guest.devices]}
 
@@ -114,7 +117,8 @@ def _decode_guest(guest_id: str, row: dict[str, Any]) -> Guest:
     return Guest(id=guest_id, name=row["name"], mode=row["mode"], bots=tuple(row["bots"]), cap_per_day=row["cap"],
                  created_at=row["created"], revoked_at=row["revoked"],
                  devices=tuple(Device(id=d["id"], name=d["name"], joined_at=d["joined"], last_seen=d["seen"])
-                               for d in row["devices"]))
+                               for d in row["devices"]),
+                 commands=row.get("commands") is True)
 
 
 def _encode_invite(invite: Invite, used: bool) -> dict[str, Any]:
@@ -376,7 +380,8 @@ class GuestRecords:
         return guest
 
     def update(self, guest_id: str, *, name: Optional[str] = None, mode: Optional[str] = None,
-               bots: Optional[tuple[str, ...]] = None, cap_per_day: Any = _UNSET) -> Guest:
+               bots: Optional[tuple[str, ...]] = None, cap_per_day: Any = _UNSET,
+               commands: Optional[bool] = None) -> Guest:
         changes: dict[str, Any] = {}
         if name is not None:
             changes["name"] = self._check_name(name)
@@ -386,6 +391,10 @@ class GuestRecords:
             changes["bots"] = self._check_bots(bots)
         if cap_per_day is not _UNSET:
             changes["cap_per_day"] = self._check_cap(cap_per_day)
+        if commands is not None:
+            if not isinstance(commands, bool):
+                raise GuestRecordError("invalid", "commands is true or false")
+            changes["commands"] = commands
         with self._update() as state:
             guest = replace(self._guest(state, guest_id), **changes)
             state.guests[guest_id] = guest

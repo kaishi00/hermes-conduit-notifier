@@ -790,7 +790,7 @@ def guest_row(guest: guest_records.Guest, ledger: guest_ledger.Ledger) -> dict:
     """One guest as the owner's routes and the CLI show them: no secret, no
     token, no message, only what the owner set and counts."""
     return {"id": guest.id, "name": guest.name, "mode": guest.mode, "bots": list(guest.bots),
-            "cap_per_day": guest.cap_per_day,
+            "cap_per_day": guest.cap_per_day, "commands": guest.commands,
             "devices": [{"id": d.id, "name": d.name, "last_seen": d.last_seen} for d in guest.devices],
             "usage": {"today": ledger.usage_today(guest.id), "month": ledger.usage_month(guest.id)},
             "allowed": [{"bot": bot, **row} for bot in guest.bots for row in ledger.allowed(guest.id, bot)],
