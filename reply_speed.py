@@ -13,6 +13,12 @@ reasoning tokens (hidden thinking can come before the first chunk, and its
 tokens are counted), is timed from the request instead, so a speed can read
 low but never higher than the model wrote.
 
+Each turn also keeps who served its calls when Hermes names it: an
+aggregator such as OpenRouter picks a provider per request and stamps it on
+the response, and the hook passes it as the response's ``upstream_provider``
+(Conduit's Show provider, beside the speed). A call with no token counts still
+names its provider.
+
 The dashboard's route (dashboard/api/session_usage.py) ties each turn to the
 reply it ended on in state.db: the last assistant row with words written
 between the turn's first call and its end (or the next turn's start).
@@ -59,6 +65,10 @@ MAX_TURNS = 20000
 # Prune once every this many writes per store instead of scanning on every call.
 PRUNE_EVERY = 200
 MAX_ID_LENGTH = 200
+# A provider's name as the response gives it ("DeepInfra"); longer is no name.
+MAX_PROVIDER_LENGTH = 64
+# The distinct providers one turn keeps, in the order they first served it.
+MAX_PROVIDERS = 4
 # Shorter than this a call's writing time is noise (a cached or empty answer).
 MIN_SECONDS = 0.05
 # A row is the turn's reply when written up to this long after its last call
@@ -96,6 +106,25 @@ def _text(value: Any) -> str:
     return value.strip() if isinstance(value, str) and 0 < len(value.strip()) <= MAX_ID_LENGTH else ""
 
 
+def provider_name(value: Any) -> str:
+    """The serving provider an aggregator named, "" when it named none."""
+    if not isinstance(value, str):
+        return ""
+    name = " ".join(value.split())
+    return name if 0 < len(name) <= MAX_PROVIDER_LENGTH and name.isprintable() else ""
+
+
+def _providers(value: Any) -> list[str]:
+    return [name for name in (value or "").split("\n") if name] if isinstance(value, str) else []
+
+
+def _with_provider(kept: Any, name: str) -> str:
+    names = _providers(kept)
+    if name and name not in names and len(names) < MAX_PROVIDERS:
+        names.append(name)
+    return "\n".join(names)
+
+
 def call_measure(started_at: Any, ended_at: Any, first_chunk_at: Any, usage: Any) -> tuple[int, float] | None:
     """(output tokens, seconds writing) for one model call, or None when it
     can't give a speed (no token count from the provider, no times)."""
@@ -120,14 +149,18 @@ class ReplySpeedStore:
         self.path = Path(home) / FILE_NAME
 
     def add_call(self, session_id: Any, turn_id: Any, started_at: Any, ended_at: Any,
-                 first_chunk_at: Any = None, usage: Any = None) -> bool:
-        """Adds one model call to its turn; whether it counted."""
+                 first_chunk_at: Any = None, usage: Any = None, provider: Any = None) -> bool:
+        """Adds one model call to its turn; whether it counted. A call with no
+        speed still counts when it names its serving provider."""
         session, turn = _text(session_id), _text(turn_id)
         measured = call_measure(started_at, ended_at, first_chunk_at, usage)
-        if not session or not turn or measured is None:
+        name = provider_name(provider)
+        started, ended = _number(started_at), _number(ended_at)
+        if not session or not turn or (measured is None and not name):
             return False
-        tokens, seconds = measured
-        started, ended = float(started_at), float(ended_at)
+        if started is None or ended is None or ended < started:
+            return False
+        tokens, seconds = measured if measured is not None else (0, 0.0)
         key = os.path.realpath(self.path)
         with _lock, closing(self._open()) as db:
             every = max(1, PRUNE_EVERY)
@@ -135,13 +168,16 @@ class ReplySpeedStore:
             prune = (count - 1) % every == 0
             db.execute("BEGIN IMMEDIATE")
             try:
+                kept = db.execute("SELECT providers FROM turns WHERE session_id = ? AND turn_id = ?",
+                                  (session, turn)).fetchone()
+                providers = _with_provider(kept[0] if kept else "", name)
                 db.execute(
-                    "INSERT INTO turns (session_id, turn_id, started_at, ended_at, output_tokens, seconds, calls) "
-                    "VALUES (?, ?, ?, ?, ?, ?, 1) ON CONFLICT (session_id, turn_id) DO UPDATE SET "
+                    "INSERT INTO turns (session_id, turn_id, started_at, ended_at, output_tokens, seconds, calls, "
+                    "providers) VALUES (?, ?, ?, ?, ?, ?, 1, ?) ON CONFLICT (session_id, turn_id) DO UPDATE SET "
                     "started_at = MIN(started_at, excluded.started_at), ended_at = MAX(ended_at, excluded.ended_at), "
                     "output_tokens = output_tokens + excluded.output_tokens, seconds = seconds + excluded.seconds, "
-                    "calls = calls + 1",
-                    (session, turn, started, ended, tokens, seconds))
+                    "calls = calls + 1, providers = excluded.providers",
+                    (session, turn, started, ended, tokens, seconds, providers))
                 if prune:
                     # The turns that ended longest ago go, never by insertion order: a long turn still reporting
                     # calls keeps its row and its totals.
@@ -165,13 +201,16 @@ class ReplySpeedStore:
         marks = ", ".join("?" for _ in ids)
         try:
             with closing(sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)) as db:
+                columns = {row[1] for row in db.execute("PRAGMA table_info(turns)")}
+                # A file from before providers were kept has no such column until its next write.
+                providers = "providers" if "providers" in columns else "''"
                 rows = db.execute(
-                    f"SELECT session_id, started_at, ended_at, output_tokens, seconds, calls FROM turns "
+                    f"SELECT session_id, started_at, ended_at, output_tokens, seconds, calls, {providers} FROM turns "
                     f"WHERE session_id IN ({marks}) ORDER BY started_at", ids).fetchall()
         except sqlite3.Error:
             return []
         return [{"session_id": row[0], "started_at": row[1], "ended_at": row[2], "output_tokens": row[3],
-                 "seconds": row[4], "calls": row[5]} for row in rows]
+                 "seconds": row[4], "calls": row[5], "providers": _providers(row[6])} for row in rows]
 
     def _open(self) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -188,8 +227,12 @@ class ReplySpeedStore:
             if needs_init:
                 db.execute("CREATE TABLE IF NOT EXISTS turns (session_id TEXT NOT NULL, turn_id TEXT NOT NULL, "
                            "started_at REAL NOT NULL, ended_at REAL NOT NULL, output_tokens INTEGER NOT NULL, "
-                           "seconds REAL NOT NULL, calls INTEGER NOT NULL, PRIMARY KEY (session_id, turn_id))")
+                           "seconds REAL NOT NULL, calls INTEGER NOT NULL, providers TEXT NOT NULL DEFAULT '', "
+                           "PRIMARY KEY (session_id, turn_id))")
                 db.execute("CREATE INDEX IF NOT EXISTS turns_by_session ON turns (session_id, started_at)")
+                # Who served each turn's calls, one name a line: a file from before they were kept gains the column.
+                if "providers" not in {row[1] for row in db.execute("PRAGMA table_info(turns)")}:
+                    db.execute("ALTER TABLE turns ADD COLUMN providers TEXT NOT NULL DEFAULT ''")
                 # The trim in add_call orders every kept turn by its end periodically.
                 db.execute("CREATE INDEX IF NOT EXISTS turns_by_end ON turns (ended_at)")
                 ident = _file_identity(self.path)
@@ -216,7 +259,10 @@ def speed(turn: dict[str, Any]) -> float | None:
 def replies(turns: list[dict[str, Any]], rows: list[tuple[int, float]]) -> list[dict[str, Any]]:
     """Each turn's speed with the reply it ended on: ``rows`` are the chat's
     assistant rows with words, as (row id, timestamp). A turn whose reply isn't
-    saved yet has ``row_id`` None (the reply a client is still drawing)."""
+    saved yet has ``row_id`` None (the reply a client is still drawing).
+    ``tokens_per_s`` is None for a turn that only kept its providers (no token
+    counts); ``providers`` names who served the turn, oldest first, empty when
+    no aggregator said."""
     ordered = sorted(rows, key=lambda row: (row[1], row[0]))
     # The row pointer and the next-turn clamp below need the turns oldest first.
     turns = sorted(turns, key=lambda turn: float(turn["started_at"]))
@@ -237,12 +283,13 @@ def replies(turns: list[dict[str, Any]], rows: list[tuple[int, float]]) -> list[
             if ordered[at][0] not in claimed:
                 found = ordered[at][0]
             at += 1
-        if rate is None:
+        providers = list(turn.get("providers") or [])
+        if rate is None and not providers:
             continue
         # A row an earlier turn ended on is that turn's reply, never a second one's.
         if found is not None:
             claimed.add(found)
         out.append({"row_id": found, "tokens_per_s": rate,
                     "output_tokens": int(turn["output_tokens"]), "seconds": round(float(turn["seconds"]), 2),
-                    "ended_at": float(turn["ended_at"])})
+                    "ended_at": float(turn["ended_at"]), "providers": providers})
     return out

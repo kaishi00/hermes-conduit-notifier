@@ -253,7 +253,9 @@ async def get_session_usage(request: Request, response: Response, session_id: Op
 # the chat's last assistant row with words between the turn's first call and
 # its end, across the sessions its compactions continued it into, so Conduit
 # shows the speed beside that reply. A turn whose reply isn't saved yet comes
-# with row_id null: the reply a client is still drawing.
+# with row_id null: the reply a client is still drawing. Each comes with the
+# providers an aggregator such as OpenRouter said served it (Show provider),
+# and a turn with no token counts comes with those alone, tokens_per_s null.
 
 SPEEDS_MAX_ROWS = 20000
 _speeds_limiter = core._MintLimiter(120, 60.0, message="Too many reply speed reads; try again shortly")

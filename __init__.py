@@ -2129,11 +2129,14 @@ def _post_api_request(**kwargs: Any) -> None:
         _quietly(live_activity.reporter.context_used, session_id, usage.get("prompt_tokens"),
                  kwargs.get("context_length"))
     # The reply's speed (reply_speed.py): this call's tokens and writing time
-    # added to its turn's.
+    # added to its turn's, with the provider an aggregator such as OpenRouter
+    # says served it.
+    response = kwargs.get("response")
+    upstream = response.get("upstream_provider") if isinstance(response, dict) else None
     try:
         reply_speed.ReplySpeedStore(get_hermes_home()).add_call(
             session_id, kwargs.get("turn_id"), kwargs.get("started_at"), kwargs.get("ended_at"),
-            kwargs.get("first_chunk_at"), usage)
+            kwargs.get("first_chunk_at"), usage, upstream)
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         logger.debug("conduit_push: couldn't keep the reply's speed", exc_info=True)
 
