@@ -259,4 +259,12 @@ test("a tap's bound label is a message too, so one that isn't plain keeps its st
   const out = card.render();
   assert.equal(out.card.sections[0].items[0].label, "Book it");
   assert.equal(out.errors.length, 1);
+
+  const plain = runtime().createCard({
+    type: "composed",
+    state: [{ name: "a", text: "Book 2 seats" }],
+    sections: [{ items: [{ kind: "button", label: "Book it", action: "tap", id: "book", bind: [{ to: "label", expr: "a" }] }] }],
+  }).render();
+  assert.equal(plain.card.sections[0].items[0].label, "Book 2 seats");
+  assert.deepEqual(plain.errors, []);
 });
