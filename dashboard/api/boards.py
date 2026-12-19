@@ -122,6 +122,8 @@ def read_card_states(sessions: List[str]) -> Dict[str, Any]:
         return {"states": module.CardStateStore(core._calls_home()).states(sessions)}
     except module.CardStateError as exc:
         raise core.TokenError(400, str(exc))
+    except OSError:
+        raise core.TokenError(503, "Cards can't be read right now")
 
 
 def save_card_state(body: Any) -> Dict[str, Any]:

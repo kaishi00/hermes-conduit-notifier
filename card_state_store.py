@@ -254,7 +254,7 @@ class CardStateStore:
             values = "; ".join(_shown(item) for item in entry["state"]) or "nothing"
             line = f'[Conduit: the user changed the card "{entry["title"] or entry["key"]}" in this chat. Now: {values}.]'
             if len(line) > MAX_NOTE_CHARS:
-                line = line[:MAX_NOTE_CHARS - 2].rstrip() + " …]"
+                line = line[:MAX_NOTE_CHARS - 3].rstrip() + " …]"
             lines.append(line)
         return "\n".join(lines) or None
 

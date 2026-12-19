@@ -233,3 +233,19 @@ test("a bound message is checked as the host reads it, trimmed and never empty",
   assert.deepEqual(out.card.actions.map((action) => action.target), ["Hi", "Hey"]);
   assert.equal(out.errors.length, 2);
 });
+
+test("a bound value is cleaned as the host cleans it, and an empty one keeps its start", () => {
+  const card = runtime().createCard({
+    type: "composed",
+    state: [{ name: "a", text: "\u200b/new" }, { name: "b", text: "" }, { name: "c", text: "two\nlines" }],
+    sections: [{ items: [{ kind: "text", text: "start", bind: [{ to: "text", expr: "c" }] }] }],
+    actions: [
+      { label: "One", action: "send", target: "Hi", bind: [{ to: "target", expr: "a" }] },
+      { label: "Copy", action: "copy", target: "Kept", bind: [{ to: "target", expr: "b" }] },
+    ],
+  });
+  const out = card.render();
+  assert.equal(out.card.sections[0].items[0].text, "two lines");
+  assert.deepEqual(out.card.actions.map((action) => action.target), ["Hi", "Kept"]);
+  assert.equal(out.errors.length, 2);
+});
