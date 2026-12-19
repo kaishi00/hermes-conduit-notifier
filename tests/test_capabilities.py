@@ -213,6 +213,7 @@ def test_every_capability_names_a_served_route_family():
         "room-own-links": "/rooms/links/own",
         "room-own-bots": "/rooms/own-bots",
         "room-own-peers": "/rooms/own-peers",
+        "guests": "/guests",
         "room-setup": "/rooms/setup",
         "room-invites": "/rooms/drafts",
         "room-invites-remove": "/rooms/invites/remove",

@@ -406,6 +406,8 @@ ROUTE_CAPABILITIES = (
     # marked as your own on this Hermes; a room of only those (and own Links)
     # runs without the room rules here (notifier#1644).
     "room-own-peers",
+    # /guests: people the owner shares bots with, who have no Hermes (guest access, stage 2).
+    "guests",
     # GET /rooms/own-bots and /rooms/drafts' bring: your other Hermes' bots
     # over an own Link, listed in New Group Chat and joining by themselves.
     "room-own-bots",

@@ -83,9 +83,12 @@ def new_message_id() -> str:
 
 def seal(identity: room_identity.Identity, *, link: str, recipient_sign: bytes, recipient_seal: bytes,
          message_id: str, kind: str, body: dict, at: Optional[int] = None,
-         clock: Callable[[], float] = time.time) -> bytes:
+         clock: Callable[[], float] = time.time, _ephemeral: Optional[bytes] = None,
+         _nonce: Optional[bytes] = None) -> bytes:
     """``body`` (a JSON object) sealed to the recipient and signed by
-    ``identity``, as the bytes to send."""
+    ``identity``, as the bytes to send. ``_ephemeral`` (a raw X25519 private
+    key) and ``_nonce`` fix what is otherwise fresh each time, for
+    scripts/guest_vectors.py's fixed vectors only: never pass them to send."""
     if not isinstance(body, dict):
         raise EnvelopeError("malformed", "an envelope's body is a JSON object")
     if len(recipient_sign) != room_identity.KEY_BYTES or len(recipient_seal) != room_identity.KEY_BYTES:
@@ -93,12 +96,15 @@ def seal(identity: room_identity.Identity, *, link: str, recipient_sign: bytes, 
     header = Header(link=link, sender=identity.inbox, recipient=room_identity.inbox_id(recipient_sign),
                     id=message_id, kind=kind, at=int(clock()) if at is None else at)
     _check(header)
-    ephemeral_private, ephemeral_public = sealing.new_host_keypair()
+    if _ephemeral is None:
+        ephemeral_private, ephemeral_public = sealing.new_host_keypair()
+    else:
+        ephemeral_private, ephemeral_public = bytes(_ephemeral), _x25519_public(bytes(_ephemeral))
     epk = sealing.b64u(ephemeral_public)
     key = _body_key(sealing.agree(ephemeral_private, bytes(recipient_seal), EnvelopeError), ephemeral_public,
                     bytes(recipient_seal))
     plaintext = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    nonce, ciphertext = sealing.seal(key, plaintext, _aad(header, epk))
+    nonce, ciphertext = sealing.seal(key, plaintext, _aad(header, epk), _nonce)
     signature = identity.sign(_signed(header, epk, nonce, ciphertext))
     data = json.dumps({
         "v": VERSION, "link": header.link, "from": header.sender, "to": header.recipient, "id": header.id,
@@ -199,6 +205,13 @@ def _aad(header: Header, epk: str) -> bytes:
 
 def _signed(header: Header, epk: str, nonce: str, ciphertext: str) -> bytes:
     return _header_lines(header, epk) + b"\n" + nonce.encode() + b"\n" + ciphertext.encode()
+
+
+def _x25519_public(private: bytes) -> bytes:
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    return X25519PrivateKey.from_private_bytes(private).public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
 
 
 def _body_key(shared: bytes, ephemeral_public: bytes, recipient_seal: bytes) -> bytes:

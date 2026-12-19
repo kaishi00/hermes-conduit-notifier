@@ -259,6 +259,7 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         code = refusal_for(loop, guest, existing)
         if code is not None:
             return refused(request, code)
+        accept(loop, peer, request, existing)
         answer_existing(loop, peer, existing)
         return None
     if request["text"].startswith("/"):
@@ -327,6 +328,7 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         code = refusal_for(loop, guest, turn)
         if code is not None:
             return refused(request, code)
+        accept(loop, peer, request, turn)
         answer_existing(loop, peer, turn)
         return None
     # The record is read again after the begin, not before: a revoke marks the guest before it
@@ -342,8 +344,23 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         _drop_begun(loop, turn, "revoked", forgotten=current is None)
         loop.lane.send(peer, guest_protocol.REVOKED, f"v.{request['req']}", guest_protocol.revoked_body())
         return None
+    accept(loop, peer, request, turn)
     loop.start_turn(guest, peer, turn, endpoint, message)
     return None
+
+
+def accept(loop: "GuestLoop", peer: "GuestPeer", request: dict, turn: guest_ledger.Turn) -> None:
+    """Tells the device its send is in the ledger: ``{turn, chat}``, which
+    for a ``new`` chat is the guest's first word of the chat's id. Sent
+    before the turn's envelopes and never kept in the reply cache, so a
+    redelivered send is answered again, with its sync. A send that didn't
+    go is logged and nothing more: the turn runs, and the guest's sync, or
+    its list of chats, finds it."""
+    try:
+        loop.lane.send(peer, guest_protocol.REPLY, guest_protocol.reply_id(request["req"]),
+                       guest_protocol.reply_body(request["req"], {"turn": turn.id, "chat": turn.chat_id}))
+    except Exception as exc:  # noqa: BLE001 - the turn is begun: it runs whatever this send does
+        logger.info("A guest send's accept not sent (%s)", getattr(exc, "code", type(exc).__name__))
 
 
 def _drop_begun(loop: "GuestLoop", turn: guest_ledger.Turn, code: str, *, forgotten: bool) -> None:

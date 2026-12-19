@@ -230,10 +230,12 @@ class FakeLane:
         with self._lock:
             self.sent.append((peer.id, kind, message_id, body))
 
-    def to(self, peer, kind=None):
+    def to(self, peer, kind=None, *, with_accepts=False):
+        """What went to the device, a send's accept left out unless asked for (``accepts``)."""
         device = peer if isinstance(peer, str) else peer.id
         with self._lock:
-            return [s for s in self.sent if s[0] == device and (kind is None or s[1] == kind)]
+            return [s for s in self.sent if s[0] == device and (kind is None or s[1] == kind)
+                    and (with_accepts or not (s[1] == protocol.REPLY and _is_accept(s[3])))]
 
 
 def peer(device_id):
@@ -297,7 +299,18 @@ def settle(loop):
 
 
 def replies(lane, device):
+    """The device's replies, a send's accept left out (``accepts`` has those)."""
     return [s[3] for s in lane.to(device, protocol.REPLY)]
+
+
+def accepts(lane, device):
+    """A send's answers once its turn is in the ledger: ``{turn, chat}``."""
+    return [s[3] for s in lane.to(device, protocol.REPLY, with_accepts=True) if _is_accept(s[3])]
+
+
+def _is_accept(body):
+    data = body.get("data")
+    return body.get("ok") is True and isinstance(data, dict) and set(data) == {"turn", "chat"}
 
 
 # --- Turns ---------------------------------------------------------------------
@@ -332,6 +345,38 @@ def test_a_send_streams_and_closes_with_done_parts(loop, lane, api, records, roo
     assert turn.run_id == "run_1" and turn.guest_id == guest.id
     chat = ledger.chat(turn.chat_id)
     assert chat.started_by == guest.id and chat.mode == "shared" and chat.profile == "laifu"
+
+
+def test_a_send_is_accepted_with_its_new_chats_id_before_its_envelopes(loop, lane, api, records, root):
+    add_guest(records, "dev-a")
+    device = peer("dev-a")
+    api.stream = lambda session_id, body: reply_frames("Hello")
+    lane.deliver(device, protocol.SEND, send("turn-0011"))
+
+    loop.poll_once(wait=0)
+    settle(loop)
+
+    chat_id = ledger_module.Ledger(root).get("turn-0011").chat_id
+    assert chat_id != "new"
+    assert accepts(lane, device) == [protocol.reply_body("q-turn-0011", {"turn": "turn-0011", "chat": chat_id})]
+    everything = lane.to(device, with_accepts=True)
+    assert everything[0][1] == protocol.REPLY and everything[0][2] == protocol.reply_id("q-turn-0011")
+    assert everything[-1][1] == protocol.DONE
+
+
+def test_a_redelivered_send_is_accepted_again(loop, lane, api, records, root):
+    add_guest(records, "dev-a")
+    device = peer("dev-a")
+    api.stream = lambda session_id, body: reply_frames("Hello")
+    lane.deliver(device, protocol.SEND, send("turn-0012"))
+    loop.poll_once(wait=0)
+    settle(loop)
+    lane.deliver(device, protocol.SEND, send("turn-0012"))  # the same request again, after the turn ended
+    loop.poll_once(wait=0)
+
+    chat_id = ledger_module.Ledger(root).get("turn-0012").chat_id
+    assert accepts(lane, device) == [protocol.reply_body("q-turn-0012", {"turn": "turn-0012", "chat": chat_id})] * 2
+    assert len(api.streams()) == 1
 
 
 def test_a_repeated_send_starts_no_second_turn(loop, lane, api, records):

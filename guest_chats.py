@@ -233,11 +233,36 @@ def _name(guest_id: str, names: Mapping[str, str]) -> str:
     return name if isinstance(name, str) and name.strip() else UNKNOWN_GUEST_NAME
 
 
+# A guest turn's framing (guest_handlers.framed_message): who is writing, then a retry's note.
+_FRAME = re.compile(r"\A\[(?P<name>[^\]\n]{1,200}) is writing\.\]\n")
+_RETRY_NOTE = re.compile(r"\A\[An earlier attempt at this message [^\n]*\]\n")
+
+
 def _with_authors(page: dict, chat: Optional[guest_ledger.Chat], names: Mapping[str, str]) -> dict:
-    """Hermes keeps no author per message, so a message is labeled only where one
-    person wrote it all: a Private chat's user messages are its guest's."""
-    if chat is None or chat.mode != "private" or chat.started_by == "owner":
-        return page
-    author = {"id": chat.started_by, "name": _name(chat.started_by, names)}
-    return {**page, "messages": [{**m, "author": dict(author)} if m["role"] == "user" else m
-                                 for m in page["messages"]]}
+    """Each user message with its author, and a guest's without the framing
+    their turn sent Hermes. Hermes keeps no author per message: a message a
+    guest's turn sent starts with its framing line, which names them (by id
+    where one guest has that name); a Private chat's are its guest's; any
+    other user message is the owner's (``"owner"``)."""
+    private_guest = chat is not None and chat.mode == "private" and chat.started_by != "owner"
+    by_name: dict[str, list[str]] = {}
+    for guest_id, name in names.items():
+        by_name.setdefault(name, []).append(guest_id)
+    messages = []
+    for message in page["messages"]:
+        if message["role"] != "user":
+            messages.append(message)
+            continue
+        text, author = message.get("text") or "", "owner"
+        framed = _FRAME.match(text)
+        if framed:
+            text = text[framed.end():]
+            note = _RETRY_NOTE.match(text)
+            if note:
+                text = text[note.end():]
+            ids = by_name.get(framed["name"], [])
+            author = {"id": ids[0], "name": framed["name"]} if len(ids) == 1 else {"name": framed["name"]}
+        if private_guest:
+            author = {"id": chat.started_by, "name": _name(chat.started_by, names)}
+        messages.append({**message, "text": text, "author": author})
+    return {**page, "messages": messages}
