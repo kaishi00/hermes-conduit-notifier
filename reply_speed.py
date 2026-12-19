@@ -232,7 +232,12 @@ class ReplySpeedStore:
                 db.execute("CREATE INDEX IF NOT EXISTS turns_by_session ON turns (session_id, started_at)")
                 # Who served each turn's calls, one name a line: a file from before they were kept gains the column.
                 if "providers" not in {row[1] for row in db.execute("PRAGMA table_info(turns)")}:
-                    db.execute("ALTER TABLE turns ADD COLUMN providers TEXT NOT NULL DEFAULT ''")
+                    try:
+                        db.execute("ALTER TABLE turns ADD COLUMN providers TEXT NOT NULL DEFAULT ''")
+                    except sqlite3.OperationalError as exc:
+                        # Another process (the gateway beside a CLI chat) added it first.
+                        if "duplicate column" not in str(exc):
+                            raise
                 # The trim in add_call orders every kept turn by its end periodically.
                 db.execute("CREATE INDEX IF NOT EXISTS turns_by_end ON turns (ended_at)")
                 ident = _file_identity(self.path)

@@ -155,6 +155,34 @@ def test_a_file_from_before_providers_gains_them(home):
     assert [turn["providers"] for turn in store.turns(["s"])] == [[], ["Groq"]]
 
 
+def test_another_process_adding_the_column_first_loses_no_call(home, monkeypatch):
+    store = speeds.ReplySpeedStore(home)
+    with sqlite3.connect(store.path) as db:
+        db.execute("CREATE TABLE turns (session_id TEXT NOT NULL, turn_id TEXT NOT NULL, started_at REAL NOT NULL, "
+                   "ended_at REAL NOT NULL, output_tokens INTEGER NOT NULL, seconds REAL NOT NULL, "
+                   "calls INTEGER NOT NULL, PRIMARY KEY (session_id, turn_id))")
+    real_connect = sqlite3.connect
+
+    class Racing:
+        """Sees no providers column, as both processes do before either adds it."""
+        def __init__(self, real):
+            self._real = real
+
+        def execute(self, sql, *args):
+            if sql.startswith("ALTER TABLE turns ADD COLUMN providers"):
+                self._real.execute(sql)  # the other process's
+            return self._real.execute(sql, *args)
+
+        def close(self):
+            return self._real.close()
+
+    monkeypatch.setattr(speeds, "_schema_ready", {})
+    monkeypatch.setattr(speeds.sqlite3, "connect", lambda *a, **k: Racing(real_connect(*a, **k)))
+    assert store.add_call("s", "t", 10.0, 12.0, None, {"output_tokens": 10}, "Groq")
+    monkeypatch.setattr(speeds.sqlite3, "connect", real_connect)
+    assert [turn["providers"] for turn in store.turns(["s"])] == [["Groq"]]
+
+
 def test_a_subagents_or_forks_calls_are_not_the_chats(home, monkeypatch):
     monkeypatch.setattr(plugin, "_is_child", lambda session_id: True)
     plugin._post_api_request(session_id="s", turn_id="t", started_at=10.0, ended_at=12.0,
