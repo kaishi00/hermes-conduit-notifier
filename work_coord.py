@@ -46,6 +46,9 @@ PROPOSAL_CHARS = 300
 # An answer in the user's own words (issue 4965) is kept whole up to this,
 # and one past it refused, so no condition at its end is cut off unseen.
 WORDS_CHARS = 2000
+# A note kept with the answer counts towards it: the stored answer is held to WORDS_CHARS too.
+WORDS_WITH_NOTE_LONG = (f"The answer and note are at most {WORDS_CHARS} characters together: give their answer's "
+                        "gist, with every condition, and keep note short.")
 PROPOSALS_SHOWN = 12  # open ones first; work_propose is told they stay
 PROPOSAL_CLOSED_AGE_S = 24 * 3600.0
 SAME_QUESTION_SHARE = 0.7  # of the two questions' words, for one about no workstream
@@ -1121,9 +1124,9 @@ def propose(home: Path, store: work_store.Store, args: dict, session_id: Any, ch
         if asked is None or asked["status"] != "open":
             return {"ok": False, "id": wanted, "error": "no_such_proposal",
                     "note": f"There's no open {wanted}. Your note lists the open ones."}
-        if own and given and not answer_given(asked, given)[0]:
-            given = ""  # an answer that names nothing it offered: their words stand
-        if own and not given and free_answer(asked):
+        if own:
+            given = ""  # their words stand, also beside an answer that names one it offered
+        if own and free_answer(asked):
             given, own = own, ""  # its answer is in words anyway
         if free_answer(asked) and len(given) > WORDS_CHARS:
             return {"ok": False, "id": wanted, "error": "too_long",
@@ -1131,7 +1134,10 @@ def propose(home: Path, store: work_store.Store, args: dict, session_id: Any, ch
         if own and not given:
             # Their own words, none of what it offered (issue 4965).
             added = _short(args.get("note"), PROPOSAL_CHARS)
-            if store.proposal_answer(wanted, "answered", f"{own}: {added}" if added else own) is None:
+            kept = f"{own}: {added}" if added else own
+            if len(kept) > WORDS_CHARS:
+                return {"ok": False, "id": wanted, "error": "too_long", "note": WORDS_WITH_NOTE_LONG}
+            if store.proposal_answer(wanted, "answered", kept) is None:
                 return {"ok": False, "id": wanted, "error": "no_such_proposal",
                         "note": f"There's no open {wanted}. Your note lists the open ones."}
             said = ("You went ahead with your recommendation: undo what doesn't fit their answer, then act on it."
@@ -1147,8 +1153,10 @@ def propose(home: Path, store: work_store.Store, args: dict, session_id: Any, ch
                     else "answer is what they said." if free_answer(asked)
                     else "answer is approved or declined. When they said neither, give their answer as words instead."}
         note = _short(args.get("note"), PROPOSAL_CHARS)
-        done = store.proposal_answer(wanted, status, choice if status == "answered" and not note
-                                     else (f"{choice}: {note}" if choice else note))
+        kept = choice if status == "answered" and not note else (f"{choice}: {note}" if choice else note)
+        if len(kept) > WORDS_CHARS:
+            return {"ok": False, "id": wanted, "error": "too_long", "note": WORDS_WITH_NOTE_LONG}
+        done = store.proposal_answer(wanted, status, kept)
         if done is None:
             return {"ok": False, "id": wanted, "error": "no_such_proposal",
                     "note": f"There's no open {wanted}. Your note lists the open ones."}
@@ -1324,6 +1332,10 @@ def answer_tapped(store: work_store.Store, item: str, answer: str, coordinator: 
     note = _short(note, PROPOSAL_CHARS)
     picked = words or choice
     kept = (f"{picked}: {note}" if picked else note) if note else picked
+    if len(kept) > WORDS_CHARS:
+        return {"ok": False, "id": item, "error": "too_long",
+                "note": f"An answer and its note are at most {WORDS_CHARS} characters together. Shorten them, "
+                        "or write the rest in the chat."}
     done = store.proposal_answer(item, answer, kept, target=coordinator if told else "",
                                  line=line if told else None)
     if done is None:

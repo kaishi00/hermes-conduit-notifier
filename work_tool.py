@@ -7473,8 +7473,8 @@ def _answer_for_another_chat(home: Path, args: dict, session_id: Any, chat: str)
             platform=platform, id=wanted)}
     own = " ".join(str(args.get("words") or "").split())
     given = " ".join(str(args.get("answer") or "").split())
-    if own and given and not work_coord.answer_given(asked, given)[0]:
-        given = ""  # an answer that names nothing it offered: their words stand
+    if own:
+        given = ""  # their words stand, also beside an answer that names one it offered
     status, choice = work_coord.answer_given(asked, given or own)
     words = " ".join(str(args.get("note") or "").split())
     if own and not given and not work_coord.free_answer(asked):

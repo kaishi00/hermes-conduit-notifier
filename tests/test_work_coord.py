@@ -1052,12 +1052,25 @@ def test_a_question_is_answered_in_the_users_own_words_past_its_choices(on, herm
     assert call("work_propose", {"id": fourth, "answer": "Neither", "words": "The debit card", "note": "it has points"},
                 session_id=OTHER_CHAT)["ok"]
     assert on.proposal(fourth)["answer"] == "The debit card: it has points"
+    # Beside an answer that names a choice, the words stand too (issue 4994).
+    fifth = call("work_propose", {"text": "Which bank?", "choices": ["Local", "Online"]}, session_id=OTHER_CHAT)["id"]
+    out = call("work_propose", {"id": fifth, "answer": "Online", "words": "Whichever has no fee"},
+               session_id=OTHER_CHAT)
+    assert out["ok"] and "own words" in out["note"] and on.proposal(fifth)["answer"] == "Whichever has no fee"
+    # The words and a note are kept whole together, so held to WORDS_CHARS together (issue 4994).
+    sixth = call("work_propose", {"text": "Which payee?", "choices": ["Me", "Us"]}, session_id=OTHER_CHAT)["id"]
+    refused = call("work_propose", {"id": sixth, "words": "z" * coord.WORDS_CHARS, "note": "and soon"},
+                   session_id=OTHER_CHAT)
+    assert refused["error"] == "too_long" and refused["note"] == coord.WORDS_WITH_NOTE_LONG
+    assert on.proposal(sixth)["status"] == "open"
     # A kept clarify's answer in words is kept whole past 300 characters, and refused past WORDS_CHARS.
     long = "word " * 120
     for given in ({"words": long}, {"answer": long}):
         kept_id = on.proposal_add([], "What should the note say?", chat=OTHER_CHAT, source="clarify")
         assert call("work_propose", {"id": kept_id, **{k: "x" * (coord.WORDS_CHARS + 1) for k in given}},
                     session_id=OTHER_CHAT)["error"] == "too_long"
+        assert call("work_propose", {"id": kept_id, **{k: "x" * coord.WORDS_CHARS for k in given}, "note": "also"},
+                    session_id=OTHER_CHAT)["error"] == "too_long", "with its note, past WORDS_CHARS"
         assert call("work_propose", {"id": kept_id, **given}, session_id=OTHER_CHAT)["ok"]
         assert on.proposal(kept_id)["answer"] == long.strip()
     tapped = on.proposal_add([], "What should the card say?", chat=OTHER_CHAT, source="clarify")
@@ -1386,6 +1399,20 @@ def test_a_chats_turns_list_its_own_questions_and_an_answer_said_elsewhere_reach
     line, = batched()
     assert "picked «main»" in line and line.endswith("». They added: «but rebase it first»."), "their words reach it too"
     assert work.asked_note(OTHER_CHAT) is None, "an answered question leaves the note"
+    work._wakes.clear()
+    # Their own words, past its choices, reach it the same way, also beside a choice they named (issue 4994).
+    other = call("work_propose", {"text": "Which tag?", "choices": ["v2.4.0", "v2.4.0-rc1"]},
+                 session_id=OTHER_CHAT)["id"]
+    too_long = call("work_propose", {"id": other, "words": "w" * coord.WORDS_CHARS, "note": "today"},
+                    session_id=call_chat)
+    assert too_long["error"] == "too_long" and on.proposal(other)["status"] == "open", "with its note, past WORDS_CHARS"
+    out = call("work_propose", {"id": other, "answer": "v2.4.0", "words": "No tag until QA signs off",
+                                "note": "ask them today"}, session_id=call_chat)
+    assert out["ok"] and out["status"] == "answered" and "went to that chat" in out["note"], out
+    assert on.proposal(other)["answer"] == "No tag until QA signs off: ask them today"
+    line, = batched()
+    assert "picked none of your choices: «No tag until QA signs off»" in line, line
+    assert line.endswith("They added: «ask them today»."), line
     # One the chat asked itself is still answered by work_propose's own path.
     mine = call("work_propose", {"text": "Tag it now?"}, session_id=OTHER_CHAT)["id"]
     _chat_db(home, [(OTHER_CHAT, "user", "Yes, tag it.", None)])
