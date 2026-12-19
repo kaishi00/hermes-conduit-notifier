@@ -158,3 +158,25 @@ def test_words_for_never_raises(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "speech.transcription.transcriber", None)
     monkeypatch.setitem(sys.modules, "tools.transcription_tools", None)
     assert voice.words_for(tmp_path / "x.m4a") is None
+
+
+def test_a_voice_message_is_transcribed_off_the_reading_thread(loop, lane, api, records, monkeypatch):
+    import threading
+    seen = []
+    monkeypatch.setattr(voice, "words_for", lambda path: seen.append(threading.current_thread()) or "hello")
+    guest = add_guest(records, "dev-a")
+    folder, path = _store(loop, guest.id, "note.m4a", b"audio", 9)
+    _run(loop, lane, send("turn-0001", "", voice={"upload": folder, "name": "note.m4a"}))
+    assert seen and seen[0] is not threading.current_thread()
+    message = _message(api)
+    assert message == f"@file:`{path}`\n[Ayaka is writing.]\n(Voice message) hello"
+    assert loop.ledger.get("turn-0001").prompt_sha == turns.prompt_digest(message)
+
+
+def test_revoking_with_chats_deletes_the_guests_uploads(loop, lane, api, records, root):
+    guest = add_guest(records, "dev-a")
+    folder, path = _store(loop, guest.id, "cat.png", PNG, 10)
+    lane.forget = lambda device_id: None
+    lane.peer = lambda device_id: None
+    handlers.revoke(root, guest.id, delete_chats=True, loop=loop)
+    assert not path.parent.exists() and loop.ledger.upload(folder) is None

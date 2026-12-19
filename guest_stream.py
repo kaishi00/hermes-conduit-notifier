@@ -238,7 +238,10 @@ class StreamPump:
             if kind == guest_protocol.DONE:
                 text, usage, parts, files, cards = args
                 if parts:
-                    bodies = guest_protocol.done_parts(self._turn, n, text, usage, files, cards)
+                    try:
+                        bodies = guest_protocol.done_parts(self._turn, n, text, usage, files, cards)
+                    except room_envelope.EnvelopeError:  # extras too big to ride along: the words still go
+                        bodies = guest_protocol.done_parts(self._turn, n, text, usage)
                 else:
                     body = guest_protocol.done_body(self._turn, n, text, usage, files, cards)
                     if _encoded_len(body) > self._max:

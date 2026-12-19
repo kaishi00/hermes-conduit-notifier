@@ -340,15 +340,24 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         return refused(request, exc.code)
     except guest_turns.GuestTurnError as exc:
         return refused(request, exc.code)
-    words = request["text"]
-    if voice is not None:
-        heard = voice[1] if voice[1] else guest_voice.words_for(voice[0])
-        words = "\n".join(part for part in (voice_line(heard), words) if part)
-    message = guest_files.turn_message(framed_message(guest.name, words, note), attached,
-                                       voice[0] if voice is not None else None)
+    def message_with(heard: Optional[str]) -> Any:
+        words = request["text"]
+        if voice is not None:
+            words = "\n".join(part for part in (voice_line(heard), words) if part)
+        return guest_files.turn_message(framed_message(guest.name, words, note), attached,
+                                        voice[0] if voice is not None else None)
+
+    if voice is not None and not voice[1]:
+        # The words come from transcribing it, on the turn's worker: never on the thread that reads every
+        # guest's envelopes. The turn's digest is kept once its message is known (GuestLoop._serve).
+        message: Any = lambda: message_with(guest_voice.words_for(voice[0]))  # noqa: E731
+        prompt_sha = None
+    else:
+        message = message_with(voice[1] if voice is not None else None)
+        prompt_sha = guest_turns.prompt_digest(message)
     try:
         turn, made = ledger.begin(turn_id, guest.id, chat_id, profile, retry_of=request.get("retry_of"),
-                                  prompt_sha=guest_turns.prompt_digest(message))
+                                  prompt_sha=prompt_sha)
     except guest_ledger.AlreadyRetried:
         return refused(request, "already_retried")
     if not made:
@@ -381,6 +390,10 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
     return None
 
 
+# The most files a turn's close offers: what fits beside its text in a done part.
+CLOSE_FILES = 20
+
+
 def close_of(loop: "GuestLoop", guest: guest_records.Guest, turn: guest_ledger.Turn,
              result: guest_turns.TurnResult) -> tuple[str, dict]:
     """A done turn's close as the guest gets it: the reply's text without its
@@ -408,6 +421,8 @@ def close_of(loop: "GuestLoop", guest: guest_records.Guest, turn: guest_ledger.T
                 entry = None
             if entry is not None and all(entry["file"] != seen["file"] for seen in offered):
                 offered.append(entry)
+            if len(offered) >= CLOSE_FILES:
+                break
     if offered:
         extras["files"] = offered
     cards = guest_files.cards_of(guest_turns.show_answers(rows))
@@ -846,6 +861,10 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
                 deleted = False
             if not deleted:
                 kept.append(chat.id)  # still in Hermes: it stays Private
+    if delete_chats:
+        # Their files go with their chats; those sent in a chat that stays (a Shared one, one Hermes kept) stay.
+        staying = frozenset(kept) | frozenset(c.id for c in loop.ledger.chats_of(guest_id) if c.mode != "private")
+        loop.files.drop_uploads(guest_id, keep_chats=staying)
     loop.ledger.forget_guest(guest_id, chats=delete_chats and not kept)
     if delete_chats and kept:
         for chat in loop.ledger.chats_of(guest_id):

@@ -331,6 +331,11 @@ class Ledger:
         with self._write() as connection:
             connection.execute("UPDATE turns SET state='running' WHERE id=? AND state='waiting'", (turn_id,))
 
+    def set_prompt_sha(self, turn_id: str, prompt_sha: str) -> None:
+        """The digest of a turn's message once it's known (a voice message transcribed after the begin)."""
+        with self._write() as connection:
+            connection.execute("UPDATE turns SET prompt_sha=? WHERE id=? AND prompt_sha IS NULL", (prompt_sha, turn_id))
+
     def end(self, turn_id: str, state: str, *, text: Optional[str] = None, failure: Optional[str] = None,
             usage: Optional[dict] = None, last_n: int, extras: Optional[dict] = None) -> bool:
         """Ends a running or waiting turn. False when the turn had already
@@ -633,6 +638,17 @@ class Ledger:
         if row is None:
             return None
         return dict(zip(("folder", "guest", "name", "size", "sha256", "at", "chat"), row))
+
+    def uploads_of(self, guest_id: str) -> list[dict]:
+        with self._read() as connection:
+            rows = connection.execute("SELECT folder, chat FROM uploads WHERE guest=?",
+                                      (guest_id,)).fetchall() if connection is not None else []
+        return [{"folder": r[0], "chat": r[1]} for r in rows]
+
+    def forget_upload(self, folder: str) -> None:
+        with self._write() as connection:
+            connection.execute("DELETE FROM uploads WHERE folder=?", (folder,))
+            connection.execute("DELETE FROM offers WHERE path LIKE ?", (f"%{os.sep}{folder}{os.sep}%",))
 
     def set_upload_chat(self, folder: str, chat_id: str) -> None:
         """The chat a send named the upload in, kept from its first send only."""

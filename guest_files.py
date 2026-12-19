@@ -15,12 +15,16 @@ and that path, while its size and mtime hold (``offer``). ``read_window`` reads
 an offer back in chunks, and answers ``gone`` once the file changed. An offer
 never names a file under the guest lane's folder, another guest's upload
 outside a Shared chat it was sent in, or a path Hermes wouldn't deliver as
-media (``validate_media_delivery_path``); without Hermes, only a profile's
-``cache`` folder and guest-files.
+media (``validate_media_delivery_path``). Inside the Hermes root (the owner's
+keys, pairings, memories and chats) only the guest's bots' ``cache`` folders
+and guest-files are offered, whatever Hermes would deliver; without Hermes,
+only those. A user's message offers only the uploads it sent.
 
 Limits per guest: GUEST_INCOMING_BYTES of unfinished uploads and
 GUEST_DAY_BYTES uploaded in a day. Unfinished uploads go after INCOMING_TTL_S.
-Kept files stay until the guest's chats are deleted.
+Kept files stay until the guest is revoked with their chats (``drop_uploads``); one sent in a
+chat that stays (a Shared one) stays with it. A guest's turn reads the files sent in its
+chat with ``read_file`` (guest_rules lets just those through the Hermes root's block).
 """
 
 from __future__ import annotations
@@ -199,10 +203,13 @@ def cards_of(answers: Any) -> Optional[dict]:
 
 
 def markdown_only(cards: Optional[dict]) -> Optional[dict]:
-    """A message's cards cut to their Markdown, None without any."""
-    if isinstance(cards, dict) and cards.get("markdown"):
-        return {"markdown": cards["markdown"]}
-    return None
+    """A message's cards cut to their Markdown (its start, within CARD_BYTES), None without any."""
+    if not isinstance(cards, dict) or not cards.get("markdown"):
+        return None
+    markdown = cards["markdown"]
+    if len(markdown.encode("utf-8")) > CARD_BYTES:
+        markdown = markdown.encode("utf-8")[:CARD_BYTES - 16].decode("utf-8", "ignore").rstrip() + "\n\n…"
+    return {"markdown": markdown}
 
 
 def picture_path(home: Any) -> Optional[Path]:
@@ -363,11 +370,18 @@ class GuestFiles:
             return None
         if not stat.S_ISREG(info.st_mode) or info.st_size > guest_protocol.MAX_FILE_BYTES:
             return None
-        if _within(real, os.path.realpath(self.root / guest_lane.DIRECTORY)):
-            return None
+        hermes_root = os.path.realpath(self.root)
         uploads = os.path.realpath(files_root(self.root))
         if _within(real, uploads):
             if not self._upload_offerable(guest, os.path.relpath(real, uploads), chat):
+                return None
+        elif _within(real.casefold(), hermes_root.casefold()):
+            # The Hermes root holds the owner's keys, pairings, memories and chats: only its caches
+            # (pictures a bot made) are a guest's to fetch, whatever Hermes would deliver. Compared
+            # case-folded too, so a differently cased path on a case-insensitive disk is no way in.
+            profiles = (chat.profile,) if chat is not None else tuple(getattr(guest, "bots", ()))
+            if not self._in_cache(real, profiles) or _within(real.casefold(), os.path.realpath(
+                    self.root / guest_lane.DIRECTORY).casefold()):
                 return None
         elif not self._deliverable(guest, real, chat):
             return None
@@ -412,6 +426,14 @@ class GuestFiles:
         from . import guest_chats  # here: guest_chats reads Hermes' API server
 
         return guest_chats.can_see(guest, chat, None, self.ledger)
+
+    def _in_cache(self, real: str, profiles: tuple) -> bool:
+        """Under the ``cache`` folder (exact case) of one of ``profiles``: the root's for ``default``,
+        ``profiles/<name>/cache`` for the rest."""
+        parts = Path(os.path.relpath(real, os.path.realpath(self.root))).parts
+        if len(parts) > 1 and parts[0] == "cache":
+            return "default" in profiles
+        return len(parts) > 3 and parts[0] == "profiles" and parts[1] in profiles and parts[2] == "cache"
 
     def _deliverable(self, guest: Any, real: str, chat: Optional[guest_ledger.Chat]) -> bool:
         validate = _validator()
@@ -462,6 +484,19 @@ class GuestFiles:
             self.ledger.set_offer_sha(offer_id, digest)
         return ({"file": offer_id, "name": row["name"], "size": size, "mime": row["mime"], "sha256": digest,
                  "of": of, "from": start}, chunks)
+
+    def drop_uploads(self, guest_id: str, *, keep_chats: frozenset = frozenset()) -> None:
+        """Deletes the files ``guest_id`` sent, and their rows, except those sent in ``keep_chats``
+        (chats that stay). A file that can't be deleted keeps its row, so a later revoke tries again."""
+        for upload in self.ledger.uploads_of(guest_id):
+            if upload["chat"] in keep_chats:
+                continue
+            folder = files_root(self.root) / upload["folder"]
+            shutil.rmtree(folder, ignore_errors=True)
+            if not folder.exists():
+                self.ledger.forget_upload(upload["folder"])
+        for name in (guest_id,):
+            self._discard(self._incoming(name))
 
     # --- housekeeping ---------------------------------------------------------------
 

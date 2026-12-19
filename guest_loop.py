@@ -1046,6 +1046,13 @@ class GuestLoop:
                 result = guest_turns.TurnResult(text="", failed="stopped")
             else:
                 try:
+                    if callable(message):
+                        # A voice message without words: transcribed here, then its digest kept for Recover.
+                        message = message()
+                        try:
+                            ledger.set_prompt_sha(turn.id, guest_turns.prompt_digest(message))
+                        except _LEDGER_ERRORS as exc:
+                            logger.info("A guest turn's message digest not kept (%s)", type(exc).__name__)
                     result = guest_turns.run_turn(api_url, api_key, turn.chat_id, message,
                                                   author=author, on_item=on_item, on_event=on_event)
                 except Exception as exc:  # noqa: BLE001 - the guest still hears the turn end

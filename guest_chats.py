@@ -27,6 +27,7 @@ Both take ``home`` as ``room_rules`` does: the Hermes root or any profile's home
 from __future__ import annotations
 
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -178,6 +179,10 @@ def with_media(page: dict, guest: guest_records.Guest, chat: Optional[guest_ledg
         offered: list[dict] = []
         if files is not None:
             paths = guest_files.references_in(raw)
+            if message.get("role") == "user":
+                # A user's message offers only the uploads it sent: a path a guest typed is no file of theirs.
+                kept_root = os.path.realpath(guest_files.files_root(files.root))
+                paths = [p for p in paths if os.path.realpath(p).startswith(kept_root + os.sep)]
             for digest in message.get("pictures") or ():
                 upload = ledger_upload = None
                 try:

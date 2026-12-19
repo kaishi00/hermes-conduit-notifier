@@ -769,3 +769,21 @@ def test_a_call_that_cant_be_told_apart_isnt_called_a_guests(home, no_pause):
     memory = _tool("owner_chat", "memory", {"action": "add"})
     assert _blocked(memory) and memory["message"] == guest_rules.UNKNOWN_LEARNING_BLOCK
     assert "guest" not in memory["message"].lower()
+
+
+def test_a_guest_turn_reads_the_files_sent_in_its_chat(ledger, home, tmp_path):
+    ledger.begin("turn-0913", "g-a", "api_priv_a", "laifu")
+    mine, theirs = "20261219-" + "a" * 32, "20261219-" + "b" * 32
+    for folder, guest, chat in ((mine, "g-a", "api_priv_a"), (theirs, "g-b", "api_priv_b")):
+        path = tmp_path / "conduit" / "guest-files" / folder / "report.pdf"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"%PDF")
+        ledger.add_upload(folder, guest, "report.pdf", 4, "0" * 64)
+        ledger.set_upload_chat(folder, chat)
+    sent = str(tmp_path / "conduit" / "guest-files" / mine / "report.pdf")
+    assert not _blocked(_tool("api_priv_a", "read_file", {"path": sent}))
+    assert _blocked(_tool("api_priv_a", "write_file", {"path": sent, "content": "x"}))
+    assert _blocked(_tool("api_priv_a", "read_file",
+                          {"path": str(tmp_path / "conduit" / "guest-files" / theirs / "report.pdf")}))
+    assert _blocked(_tool("api_priv_a", "search_files", {"pattern": "x", "path": str(tmp_path / "conduit")}))
+    assert _blocked(_tool("api_priv_a", "read_file", {"path": sent + "/../../../.env"}))

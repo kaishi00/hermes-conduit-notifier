@@ -221,3 +221,19 @@ def test_on_file_sends_the_reply_then_the_window(root, store):
     assert [s[2]["i"] for s in sent[1:]] == [16, 17]
     refused = handlers.on_file(loop, _guest("g_kai"), "peer", dict(request, req="req_file0003"))
     assert refused["code"] == "not_yours"
+
+
+def test_hermes_root_files_get_no_offer_even_when_hermes_would_send_them(root, store, monkeypatch):
+    monkeypatch.setattr(files, "_validator", lambda: (lambda path: path))  # Hermes' default: anything not denylisted
+    mei = _guest("g_mei", bots=("rei", "default"))
+    for relative in ("conduit-push.json", "memories/MEMORY.md", "conduit/room-files/x/notes.txt",
+                     "profiles/rei/.env", "CONDUIT-GUESTS/guests.json", "profiles/ami/cache/c.png"):
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("secret")
+        assert store.offer(mei, str(path), chat=None) is None, relative
+    for relative in ("cache/images/a.png", "profiles/rei/cache/images/b.png"):
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"png")
+        assert store.offer(mei, str(path), chat=None) is not None, relative
