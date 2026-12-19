@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.308.1 (2026-12-19)
+
+### Fixes
+
+- An interactive card's bound text is cleaned the way the host reads it, and an empty value keeps the card's starting text, so a button never drops out from under the card. Reading saved card state answers "try again" instead of an error when the file can't be read.
+
 ## 0.308.0 (2026-12-19)
 
 ### New and improved
