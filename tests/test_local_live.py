@@ -411,7 +411,24 @@ def test_without_a_call_the_server_still_gets_an_answer(client, hermes):
     assert streamed.text.rstrip().endswith("data: [DONE]")
 
 
+def _wait_for_call(speaks=False):
+    """Until a call of that kind is open on some profile.
+
+    The socket's upgrade is accepted before its call registers: a request
+    sent in between gets the no-call reply, and the test then waits on a
+    turn that never comes."""
+    deadline = time.monotonic() + 10
+    while True:
+        with api.local_live._local_live_calls_lock:
+            calls = [call for listed in api.local_live._local_live_calls.values() for call in listed]
+        if any(not call.closed and call.speaks == speaks for call in calls):
+            return
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
 def _ask_in_background(client, headers, body):
+    _wait_for_call()
     result = {}
 
     def run():
@@ -493,6 +510,7 @@ def test_capability_is_advertised():
 def test_a_speak_socket_has_its_text_read_back_unchanged(client, hermes, server):
     headers = {"Authorization": f"Bearer {_key(hermes)}"}
     with client.websocket_connect(f"{BASE}/local-live/socket?mode=speak") as ws:
+        _wait_for_call(speaks=True)
         streamed = client.post(f"{BASE}/local-live/v1/chat/completions",
                                json=_completion("It's sunny, 21 degrees.", stream=True), headers=headers)
         ws.send_text("finish")

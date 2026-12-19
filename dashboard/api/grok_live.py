@@ -263,8 +263,8 @@ _REALTIME_AUDIO_HINTS = ('"response.output_audio.delta"', '"response.audio.delta
 _REALTIME_SESSION_HINTS = ('"session.created"', '"session.updated"', '"session.update"')
 _REALTIME_BARGE_IN_HINT = '"input_audio_buffer.speech_started"'
 # xAI's app-level keepalive is {"type":"ping"}, every 10 s for the socket's
-# life; a frame this small is read to tell one apart.
-_REALTIME_PING_MAX_BYTES = 256
+# life. A frame that names "ping" and no audio is read to tell one apart.
+_REALTIME_PING_HINT = '"ping"'
 
 
 class RealtimeIdleWatch:
@@ -312,7 +312,7 @@ class RealtimeIdleWatch:
         if text is None:
             self.heard_at = now
             return
-        if len(text) <= _REALTIME_PING_MAX_BYTES and '"ping"' in text:
+        if _REALTIME_PING_HINT in text and not any(hint in text for hint in _REALTIME_AUDIO_HINTS):
             event = self._event(text)
             if event.get("type") == "ping":
                 return
@@ -366,7 +366,7 @@ class RealtimeIdleWatch:
         audio = session.get("audio")
         output = audio.get("output") if isinstance(audio, dict) else None
         fmt = output.get("format") if isinstance(output, dict) else None
-        if isinstance(fmt, dict) and fmt.get("type") in _REALTIME_GA_FORMATS:
+        if isinstance(fmt, dict) and isinstance(fmt.get("type"), str) and fmt["type"] in _REALTIME_GA_FORMATS:
             sample_bytes = _REALTIME_GA_FORMATS[fmt["type"]]
             rate = fmt.get("rate")
             if not isinstance(rate, (int, float)) or isinstance(rate, bool) or rate <= 0:
@@ -617,10 +617,10 @@ async def _grok_live_relay(ws: WebSocket, refuse: Callable[[int, str], Any], tok
             if message.get("type") == "websocket.disconnect":
                 return
             text, data = message.get("text"), message.get("bytes")
-            idle.from_client(text)
             size = len(text.encode("utf-8")) if text is not None else len(data or b"")
             if size > GROK_LIVE_MAX_CLIENT_FRAME_BYTES:
                 raise ValueError("frame too large")
+            idle.from_client(text)
             if text is not None:
                 await upstream.send(text)
             elif data is not None:

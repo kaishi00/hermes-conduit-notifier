@@ -4,6 +4,7 @@ import importlib.util
 import json
 import sys
 import threading
+import time
 import types
 from pathlib import Path
 
@@ -347,6 +348,11 @@ def test_socket_caps_open_relays_per_profile_and_frees_them(client, xai, monkeyp
     monkeypatch.setattr(api.grok_live, "GROK_LIVE_MAX_OPEN_PER_PROFILE", 1)
     with client.websocket_connect(f"{BASE}/grok-live/socket") as first:
         first.send_text("hello")
+        # The upgrade is accepted before the relay takes its place: wait for it.
+        deadline = time.monotonic() + 10
+        while not api.grok_live._grok_live_open:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
         assert _close_of(client).code == api.grok_live.GROK_CLOSE_RATE_LIMITED
         assert len(xai.connects) == 1
         first.send_text("finish")
@@ -594,3 +600,15 @@ def test_idle_watch_wakes_a_waiting_watchdog_when_a_barge_in_ends_playback():
         await asyncio.wait_for(waiting, timeout=1)
 
     asyncio.run(run())
+
+
+def test_idle_watch_tells_a_long_ping_apart_and_ignores_a_malformed_format():
+    clock = _Clock()
+    watch = api.grok_live.RealtimeIdleWatch(60, clock=clock)
+    clock.now += 50
+    watch.from_server(json.dumps({"type": "ping", "event_id": "e" * 400}))
+    assert watch.idle_in() == pytest.approx(10)
+    # A format whose type isn't a string is ignored, not raised.
+    watch.from_server('{"type":"session.created","session":{"audio":{"output":{"format":{"type":[]}}}}}')
+    watch.from_client('{"type":"session.update","session":{"audio":{"output":{"format":{"type":{}}}}}}')
+    assert (watch.rate, watch.sample_bytes) == (24000, 2)
