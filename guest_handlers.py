@@ -415,7 +415,7 @@ def close_of(loop: "GuestLoop", guest: guest_records.Guest, turn: guest_ledger.T
             chat = None
         for path in paths:
             try:
-                entry = loop.files.offer(guest, path, chat=chat)
+                entry = loop.files.offer(guest, path, chat=chat, chat_id=turn.chat_id, bot=turn.profile)
             except Exception as exc:  # noqa: BLE001 - a file that can't be offered shows as its name
                 logger.info("A guest turn's file not offered (%s)", type(exc).__name__)
                 entry = None
@@ -976,6 +976,12 @@ def on_file(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
     """A window of an offer: the reply with the file's size and sha256, then its
     chunks as ``guest.chunk`` envelopes. Neither is kept as the request's reply,
     so the guest asking again gets the chunks again, under the same ids."""
+    try:
+        if not loop.files.still_shown(guest, request["file"]):
+            return refused(request, "not_yours")
+    except Exception as exc:  # noqa: BLE001 - what can't be checked isn't sent
+        logger.info("A guest offer's chat unreadable (%s): refused", type(exc).__name__)
+        return refused(request, "unavailable")
     try:
         head, chunks = loop.files.read_window(guest.id, request["file"], request["from"])
     except guest_files.GuestFileError as exc:

@@ -113,7 +113,8 @@ def test_a_safe_reply_file_gets_an_offer_and_reads_back(root, store):
     assert head == {"file": entry["file"], "name": "chart.png", "size": 300_000, "mime": "image/png",
                     "sha256": hashlib.sha256(data).hexdigest(), "of": 4, "from": 0}
     assert store.ledger.offer("g_mei", entry["file"])["sha256"] == head["sha256"]  # kept for the next window
-    assert store.offer(mei, str(path), chat=None)["file"] == entry["file"]  # same file, same id
+    assert store.offer(mei, str(path), chat=_chat("c1", "g_mei", "private"))["file"] == entry["file"]  # same file, same id
+    assert store.offer(mei, str(path), chat=_chat("c2", "g_mei", "private"))["file"] != entry["file"]  # one per chat
 
 
 def test_a_changed_offer_answers_gone(root, store):
@@ -207,7 +208,8 @@ def test_an_empty_file_is_one_empty_chunk(root, store):
 
 def test_on_file_sends_the_reply_then_the_window(root, store):
     path = _reply_file(root, size=protocol.CHUNK_BYTES * 17 + 5)
-    entry = store.offer(_guest("g_mei"), str(path), chat=None)
+    store.ledger.add_chat(_chat("c1", "g_mei", "private"))
+    entry = store.offer(_guest("g_mei"), str(path), chat=store.ledger.chat("c1"))
     sent = []
     loop = types.SimpleNamespace(files=store, lane=types.SimpleNamespace(
         send=lambda peer, kind, message_id, body: sent.append((kind, message_id, body))))
@@ -237,3 +239,40 @@ def test_hermes_root_files_get_no_offer_even_when_hermes_would_send_them(root, s
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"png")
         assert store.offer(mei, str(path), chat=None) is not None, relative
+
+
+def _fetch(store, guest, offer_id):
+    sent = []
+    loop = types.SimpleNamespace(files=store, lane=types.SimpleNamespace(
+        send=lambda peer, kind, message_id, body: sent.append((kind, body))))
+    refused = handlers.on_file(loop, guest, "peer", {"req": "req_fetch001", "file": offer_id, "from": 0})
+    return refused["code"] if refused else ("ok" if sent and sent[0][1]["ok"] else "nothing")
+
+
+def test_an_old_offer_stops_once_its_chat_or_bot_is_no_longer_the_guests(root, store):
+    path = _reply_file(root, size=10)
+    kai = _guest("g_kai", mode="shared", bots=("rei", "ami"))
+    store.ledger.add_chat(_chat("c1", "g_mei", "shared"))
+    in_shared = store.offer(kai, str(path), chat=store.ledger.chat("c1"), chat_id="c1", bot="rei")
+    in_owners = store.offer(kai, str(path), chat=None, chat_id="s_owner", bot="rei")
+    assert _fetch(store, kai, in_shared["file"]) == "ok"
+    assert _fetch(store, kai, in_owners["file"]) == "ok"
+    # Switched to Private: neither another guest's Shared chat nor the owner's chat is theirs any more.
+    private = _guest("g_kai", mode="private", bots=("rei", "ami"))
+    assert _fetch(store, private, in_shared["file"]) == "not_yours"
+    assert _fetch(store, private, in_owners["file"]) == "not_yours"
+    # The bot taken away: nothing shown in its chats is theirs.
+    assert _fetch(store, _guest("g_kai", mode="shared", bots=("ami",)), in_owners["file"]) == "not_yours"
+    # The owner's chat made a Private guest chat of someone else's: hidden too.
+    store.ledger.add_chat(_chat("s_owner", "g_mei", "private"))
+    assert _fetch(store, kai, in_owners["file"]) == "not_yours"
+
+
+def test_a_bots_picture_offer_stops_once_the_bot_is_taken_away(root, store):
+    avatar = root / "profiles" / "rei" / "assets" / "avatar.png"
+    avatar.parent.mkdir(parents=True)
+    avatar.write_bytes(b"png")
+    mei = _guest("g_mei")
+    entry = store.offer_picture(mei, "rei", root / "profiles" / "rei")
+    assert _fetch(store, mei, entry["file"]) == "ok"
+    assert _fetch(store, _guest("g_mei", bots=("ami",)), entry["file"]) == "not_yours"

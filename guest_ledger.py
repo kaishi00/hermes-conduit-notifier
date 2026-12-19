@@ -145,7 +145,8 @@ CREATE INDEX IF NOT EXISTS uploads_by ON uploads (guest, at);
 CREATE INDEX IF NOT EXISTS uploads_chat ON uploads (chat);
 CREATE TABLE IF NOT EXISTS offers (
     id TEXT PRIMARY KEY, guest TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL,
-    mtime_ns INTEGER NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, at INTEGER NOT NULL, sha256 TEXT
+    mtime_ns INTEGER NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, at INTEGER NOT NULL, sha256 TEXT,
+    bot TEXT, chat TEXT
 );
 CREATE INDEX IF NOT EXISTS offers_path ON offers (guest, path, size, mtime_ns);
 """
@@ -666,30 +667,33 @@ class Ledger:
 
     # Offers ---------------------------------------------------------------------------
 
-    def put_offer(self, guest_id: str, path: str, size: int, mtime_ns: int, name: str, mime: str) -> str:
-        """The offer id ``guest_id`` fetches ``path`` by: the one it was given
-        while the file's size and mtime hold, a new one once they change."""
+    def put_offer(self, guest_id: str, path: str, size: int, mtime_ns: int, name: str, mime: str, *,
+                  bot: Optional[str] = None, chat: Optional[str] = None) -> str:
+        """The offer id ``guest_id`` fetches ``path`` by, shown by ``bot`` in
+        ``chat`` (None for a bot's picture): the one it was given while the
+        file's size and mtime hold, a new one once they change."""
         with self._write() as connection:
             # An earlier offer of the file as it was stays, so fetching it answers "gone".
-            row = connection.execute("SELECT id FROM offers WHERE guest=? AND path=? AND size=? AND mtime_ns=?",
-                                     (guest_id, path, int(size), int(mtime_ns))).fetchone()
+            row = connection.execute("SELECT id FROM offers WHERE guest=? AND path=? AND size=? AND mtime_ns=? "
+                                     "AND bot IS ? AND chat IS ?",
+                                     (guest_id, path, int(size), int(mtime_ns), bot, chat)).fetchone()
             if row is not None:
                 return row[0]
             offer = "f." + secrets.token_hex(16)
             connection.execute(
-                "INSERT INTO offers (id, guest, path, size, mtime_ns, name, mime, at) VALUES (?,?,?,?,?,?,?,?)",
-                (offer, guest_id, path, int(size), int(mtime_ns), name, mime, self._now()))
+                "INSERT INTO offers (id, guest, path, size, mtime_ns, name, mime, at, bot, chat) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (offer, guest_id, path, int(size), int(mtime_ns), name, mime, self._now(), bot, chat))
             return offer
 
     def offer(self, guest_id: str, offer_id: str) -> Optional[dict]:
         """``guest_id``'s offer ``offer_id``; None for one that isn't theirs."""
         with self._read() as connection:
             row = connection.execute(
-                "SELECT id, path, size, mtime_ns, name, mime, sha256 FROM offers WHERE id=? AND guest=?",
+                "SELECT id, path, size, mtime_ns, name, mime, sha256, bot, chat FROM offers WHERE id=? AND guest=?",
                 (offer_id, guest_id)).fetchone() if connection is not None else None
         if row is None:
             return None
-        return dict(zip(("id", "path", "size", "mtime_ns", "name", "mime", "sha256"), row))
+        return dict(zip(("id", "path", "size", "mtime_ns", "name", "mime", "sha256", "bot", "chat"), row))
 
     def set_offer_sha(self, offer_id: str, sha256: str) -> None:
         with self._write() as connection:

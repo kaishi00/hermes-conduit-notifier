@@ -359,10 +359,13 @@ class GuestFiles:
 
     # --- offers ---------------------------------------------------------------------
 
-    def offer(self, guest: Any, path: Any, *, chat: Optional[guest_ledger.Chat] = None) -> Optional[dict]:
-        """The ``file_entry`` ``guest`` fetches ``path`` by, in ``chat`` (where
-        it's shown, None for a bot's picture), or None for a file they may not
-        have. Judged where the path really leads."""
+    def offer(self, guest: Any, path: Any, *, chat: Optional[guest_ledger.Chat] = None,
+              chat_id: Optional[str] = None, bot: Optional[str] = None) -> Optional[dict]:
+        """The ``file_entry`` ``guest`` fetches ``path`` by, shown by ``bot`` in
+        chat ``chat_id`` (``chat`` its ledger row, None for the owner's chats),
+        or None for a file they may not have. Judged where the path really
+        leads; fetching it checks the chat and bot are still the guest's
+        (``still_shown``)."""
         try:
             real = os.path.realpath(os.fspath(path))
             info = os.stat(real)
@@ -386,8 +389,11 @@ class GuestFiles:
         elif not self._deliverable(guest, real, chat):
             return None
         name = os.path.basename(real)
+        if chat is not None:
+            chat_id, bot = chat.id, chat.profile
         try:
-            offer = self.ledger.put_offer(guest.id, real, info.st_size, info.st_mtime_ns, name, mime_of(name))
+            offer = self.ledger.put_offer(guest.id, real, info.st_size, info.st_mtime_ns, name, mime_of(name),
+                                          bot=bot, chat=chat_id)
             return guest_protocol.file_entry(offer, name, info.st_size, mime_of(name), kind_of(name))
         except room_envelope.EnvelopeError:  # a name no guest message could carry
             return None
@@ -408,8 +414,26 @@ class GuestFiles:
                 or not _within(real, os.path.realpath(Path(profile_home) / "assets"))):
             return None  # a link out of the profile's assets is no picture of the bot's
         name = os.path.basename(real)
-        offer = self.ledger.put_offer(guest.id, real, info.st_size, info.st_mtime_ns, name, mime_of(name))
+        offer = self.ledger.put_offer(guest.id, real, info.st_size, info.st_mtime_ns, name, mime_of(name), bot=bot)
         return guest_protocol.file_entry(offer, name, info.st_size, mime_of(name), "image")
+
+    def still_shown(self, guest: Any, offer_id: str) -> bool:
+        """Whether ``guest`` may still fetch offer ``offer_id``: its bot is still
+        theirs and the chat it was shown in is one they can still see (an owner
+        or Shared chat no longer is once they're Private). Raises what the
+        ledger raises when it can't be read."""
+        row = self.ledger.offer(guest.id, offer_id)
+        if row is None or row["bot"] is None or row["bot"] not in tuple(getattr(guest, "bots", ())):
+            return False
+        if row["chat"] is None:
+            return bool(getattr(guest, "active", False))  # a bot's picture
+        from . import guest_chats  # here: guest_chats reads Hermes' API server
+
+        chat = self.ledger.chat(row["chat"])
+        if chat is not None:
+            return chat.profile == row["bot"] and guest_chats.can_see(guest, chat, None, self.ledger)
+        return (bool(getattr(guest, "active", False)) and guest.mode != "private"
+                and row["chat"] not in self.ledger.private_chat_ids())
 
     def _upload_offerable(self, guest: Any, relative: str, chat: Optional[guest_ledger.Chat]) -> bool:
         """A guest's upload: theirs, or one sent in a Shared chat this guest can see."""
