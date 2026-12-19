@@ -486,7 +486,11 @@ notes:
     sys.modules (so module_paths doesn't list it): tui_gateway.server.dispatch with the broker's
     own transport for session.create (hidden, idempotency_key, profile; model, provider and
     reasoning_effort for Edit Bot > Work's Workstream Model, Hermes' per-session override that
-    a resume keeps) and prompt.submit, its
+    a resume keeps; new work sent to an idle workstream later puts it back on the setting with
+    config.set model "X --provider P --session" and confirm_expensive_model, then config.set
+    reasoning, or on the authority session.mutate operation model fenced by expected_revision
+    and expected_generation, with its confirm token, the same pick Pulse's chat route makes) and
+    prompt.submit, its
     _methods with nothing bound for a session another client holds and for the hidden queued
     work-update turn, and _sessions (session_key, profile_home, running, pending_title) to find
     live sessions. upstream/test_bot_work.py runs it on the launch profile and a secondary one.

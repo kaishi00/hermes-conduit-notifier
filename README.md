@@ -1876,7 +1876,7 @@ question or a small task doesn't start a workstream. Change it in Conduit
     hermes -p <bot> conduit-push work on --after-restart ask  # after a restart, ask before continuing
     hermes -p <bot> conduit-push work on --approvals ask    # workstreams ask before what can't be undone
     hermes -p <bot> conduit-push work on --coordination auto   # she keeps her workstreams in step on her own
-    hermes -p <bot> conduit-push work on --model anthropic:claude-sonnet-5-5   # new workstreams' model (bot: her own)
+    hermes -p <bot> conduit-push work on --model anthropic:claude-sonnet-5-5   # workstreams' model, new work to older ones too (bot: her own)
     hermes -p <bot> conduit-push work status
 
 For every bot at once, this host has a default of its own (plugin 0.249.0+,
@@ -1941,6 +1941,9 @@ and every bot's own setting too:
   Bot Chat is the model the Bot Chat is on now: switch the chat to another
   model and the workstreams started after that run on it too, on the Webapp
   as well from plugin 0.247.2 (there they stayed on the bot's own model).
+  New work sent to an older workstream switches it to the Workstream Model
+  as it's set now before its turn starts, unless you changed that
+  workstream's model in its own chat; a running turn keeps its model.
   When your own words name another model for a task (what you
   said, the bot's SOUL.md, its notes), `work_start` takes `model` (as
   Hermes' `/model` takes it: `claude-opus-5-5`, `anthropic:claude-opus-5-5`)
@@ -2356,7 +2359,7 @@ its next digest. A secondary bot is named with `?conduit_profile=`.
 
 | Method | Route | Returns |
 | --- | --- | --- |
-| GET | `/api/plugins/conduit_push/workstreams` | `{ok, policy, bot, bot_chat, bot_chat_agents, coordination, counts, resolved_count, workstream_sessions, screen, work}` |
+| GET | `/api/plugins/conduit_push/workstreams` | `{ok, policy, bot, bot_chat, bot_chat_agents, coordination, counts, resolved_count, workstream_sessions, workstream_sessions_rev, screen, work}` |
 | GET | `/api/plugins/conduit_push/workstreams?resolved=1&before=<closed_at>` | `{ok, ..., work, more}` |
 | POST | `/api/plugins/conduit_push/workstreams/<ref>/send` with `{text, how?}` | `{ok, outcome, work}` |
 | POST | `/api/plugins/conduit_push/workstreams/<ref>/stop`, `/continue` or `/check` | `{ok, work}` |
@@ -2402,7 +2405,10 @@ its next digest. A secondary bot is named with `?conduit_profile=`.
   close work you pinned, or a workstream you reopened until it runs again. Resolving unpins it.
 - `workstream_sessions` names every workstream's chat, resolved ones too, so
   Conduit keeps them out of its chat lists (not a call's jobs, which stay
-  under Voice Jobs). `counts` has `working`, `needs_you` (approvals, questions and work a
+  under Voice Jobs). `workstream_sessions_rev` names that list; a read with
+  `?sessions_rev=` set to the one the client holds leaves the list out while
+  it's still the same (issue 1732), since it grows with every
+  workstream ever started and clients read the route often. `counts` has `working`, `needs_you` (approvals, questions and work a
   restart left for you, and screen asks), `ready`, `waiting` (asks to other bots) and `background`: the
   background processes the Bot Chat and its open workstreams' chats started
   that still run (plugin 0.248.0+), on the Resolved list too (plugin 0.248.1+).
