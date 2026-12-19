@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.301.4 (2026-12-19)
+
+### Fixes
+
+- When a switch of a workstream's model went through but its answer was lost, the next new work now also sets the Workstream Model's reasoning level in the same send, instead of one send later.
+
 ## 0.301.3 (2026-12-19)
 
 ### Fixes
