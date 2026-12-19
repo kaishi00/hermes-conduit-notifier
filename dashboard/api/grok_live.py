@@ -7,8 +7,11 @@ SuperGrok sign-in (or XAI_API_KEY) on the way. The bearer stays on the host.
 from __future__ import annotations
 
 import asyncio
+import base64
 import inspect
+import json
 import re
+import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
@@ -41,7 +44,8 @@ GROK_LIVE_DEFAULT_MODEL = "grok-voice-latest"
 GROK_LIVE_DEFAULT_VOICE = "eve"
 GROK_LIVE_MODEL_ENV_VAR = "CONDUIT_GROK_LIVE_MODEL"
 GROK_LIVE_CONNECT_TIMEOUT_S = 15.0
-# Conduit sends audio throughout the call; release a quiet client's slot.
+# A call whose Conduit is gone (no FIN) releases its slot after this long
+# idle: see RealtimeIdleWatch for what counts as the call being in use.
 GROK_LIVE_IDLE_S = 60.0
 # A call connects once per conversation (plus a few reconnects); cap a looping client.
 GROK_LIVE_LIMIT = 10
@@ -246,6 +250,119 @@ async def _ws_authorized(ws: WebSocket) -> bool:
     # dependency leaves a socket alone until here).
     core._note_signed_in(ws)
     return True
+
+
+# Output formats a realtime session can name, as (sample rate, bytes per
+# sample): the GA's session.audio.output.format and the beta's
+# output_audio_format. An unnamed rate is OpenAI's and xAI's 24 kHz default.
+_REALTIME_DEFAULT_RATE = 24000
+_REALTIME_GA_FORMATS = {"audio/pcm": 2, "audio/pcmu": 1, "audio/pcma": 1}
+_REALTIME_BETA_FORMATS = {"pcm16": (24000, 2), "g711_ulaw": (8000, 1), "g711_alaw": (8000, 1)}
+_REALTIME_AUDIO_DELTAS = ("response.output_audio.delta", "response.audio.delta")
+_REALTIME_AUDIO_HINTS = ('"response.output_audio.delta"', '"response.audio.delta"')
+_REALTIME_SESSION_HINTS = ('"session.created"', '"session.updated"', '"session.update"')
+_REALTIME_BARGE_IN_HINT = '"input_audio_buffer.speech_started"'
+# xAI's app-level keepalive is {"type":"ping"}, every 10 s for the socket's
+# life; a frame this small is read to tell one apart.
+_REALTIME_PING_MAX_BYTES = 256
+
+
+class RealtimeIdleWatch:
+    """When a relayed realtime call has gone idle (notifier issue 1737).
+
+    Conduit holds its microphone back while the model speaks on an open
+    speaker, so for a long reply it sends nothing. The model's service sends
+    a long reply's audio far faster than it plays (xAI 10-20x), then only
+    keepalive pings while the phone is still playing it. So the call is in
+    use while any of these holds, and idle once none has for ``idle_s``:
+    a frame from Conduit, a frame from the service other than a ping, and
+    the audio the service sent still playing, estimated from each audio
+    delta's length in the session's output format. The user barging in
+    (``input_audio_buffer.speech_started``) ends the estimate. A Conduit gone
+    without a close still lets go of its slot: pings alone never hold it.
+
+    It only reads frames; the relay passes each one on unchanged.
+    """
+
+    def __init__(self, idle_s: float, clock: Callable[[], float] = time.monotonic) -> None:
+        self.idle_s = idle_s
+        self.clock = clock
+        self.heard_at = clock()
+        self.playing_until = 0.0
+        self.rate = _REALTIME_DEFAULT_RATE
+        self.sample_bytes = 2
+
+    def from_client(self, text: Optional[str]) -> None:
+        """A frame from Conduit; its session.update may name the output format."""
+        self.heard_at = self.clock()
+        if text is not None and any(hint in text for hint in _REALTIME_SESSION_HINTS):
+            self._read_format(self._event(text))
+
+    def from_server(self, text: Optional[str]) -> None:
+        """A frame from the service (``None`` for a binary one)."""
+        now = self.clock()
+        if text is None:
+            self.heard_at = now
+            return
+        if len(text) <= _REALTIME_PING_MAX_BYTES and '"ping"' in text:
+            event = self._event(text)
+            if event.get("type") == "ping":
+                return
+        self.heard_at = now
+        if any(hint in text for hint in _REALTIME_AUDIO_HINTS):
+            event = self._event(text)
+            delta = event.get("delta")
+            if event.get("type") in _REALTIME_AUDIO_DELTAS and isinstance(delta, str):
+                seconds = self._decoded_length(delta) / (self.rate * self.sample_bytes)
+                self.playing_until = max(self.playing_until, now) + seconds
+        elif _REALTIME_BARGE_IN_HINT in text:
+            if self._event(text).get("type") == "input_audio_buffer.speech_started":
+                self.playing_until = now
+        elif any(hint in text for hint in _REALTIME_SESSION_HINTS):
+            self._read_format(self._event(text))
+
+    def idle_in(self) -> float:
+        """Seconds until the call counts as idle; 0 or less once it does."""
+        return max(self.heard_at, self.playing_until) + self.idle_s - self.clock()
+
+    async def wait_idle(self) -> None:
+        """Returns once the call has gone idle."""
+        while True:
+            remaining = self.idle_in()
+            if remaining <= 0:
+                return
+            await asyncio.sleep(remaining)
+
+    @staticmethod
+    def _event(text: str) -> Dict[str, Any]:
+        try:
+            event = json.loads(text)
+        except (ValueError, RecursionError):
+            return {}
+        return event if isinstance(event, dict) else {}
+
+    @staticmethod
+    def _decoded_length(delta: str) -> int:
+        padding = len(delta) - len(delta.rstrip("="))
+        return max(0, len(delta) * 3 // 4 - padding)
+
+    def _read_format(self, event: Dict[str, Any]) -> None:
+        session = event.get("session")
+        if not isinstance(session, dict):
+            return
+        audio = session.get("audio")
+        output = audio.get("output") if isinstance(audio, dict) else None
+        fmt = output.get("format") if isinstance(output, dict) else None
+        if isinstance(fmt, dict) and fmt.get("type") in _REALTIME_GA_FORMATS:
+            sample_bytes = _REALTIME_GA_FORMATS[fmt["type"]]
+            rate = fmt.get("rate")
+            if not isinstance(rate, (int, float)) or isinstance(rate, bool) or rate <= 0:
+                rate = _REALTIME_DEFAULT_RATE if sample_bytes == 2 else 8000
+            self.rate, self.sample_bytes = rate, sample_bytes
+            return
+        beta = session.get("output_audio_format")
+        if isinstance(beta, str) and beta in _REALTIME_BETA_FORMATS:
+            self.rate, self.sample_bytes = _REALTIME_BETA_FORMATS[beta]
 
 
 class RealtimeUpstreamRefused(Exception):
@@ -479,12 +596,15 @@ async def _grok_live_relay(ws: WebSocket, refuse: Callable[[int, str], Any], tok
         await refuse(GROK_CLOSE_UNREACHABLE, "Could not reach xAI")
         return
 
+    idle = RealtimeIdleWatch(GROK_LIVE_IDLE_S)
+
     async def client_to_xai() -> None:
         while True:
-            message = await asyncio.wait_for(ws.receive(), timeout=GROK_LIVE_IDLE_S)
+            message = await ws.receive()
             if message.get("type") == "websocket.disconnect":
                 return
             text, data = message.get("text"), message.get("bytes")
+            idle.from_client(text)
             size = len(text.encode("utf-8")) if text is not None else len(data or b"")
             if size > GROK_LIVE_MAX_CLIENT_FRAME_BYTES:
                 raise ValueError("frame too large")
@@ -495,6 +615,7 @@ async def _grok_live_relay(ws: WebSocket, refuse: Callable[[int, str], Any], tok
 
     async def xai_to_client() -> None:
         async for frame in upstream:
+            idle.from_server(frame if isinstance(frame, str) else None)
             if isinstance(frame, str):
                 await ws.send_text(frame)
             else:
@@ -507,17 +628,21 @@ async def _grok_live_relay(ws: WebSocket, refuse: Callable[[int, str], Any], tok
 
     outbound = asyncio.create_task(client_to_xai())
     inbound = asyncio.create_task(xai_to_client())
+    watchdog = asyncio.create_task(idle.wait_idle())
     try:
-        done, _ = await asyncio.wait({outbound, inbound}, return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait({outbound, inbound, watchdog}, return_when=asyncio.FIRST_COMPLETED)
     finally:
         # Also on cancellation (shutdown): the tasks and the credentialed
         # upstream socket never outlive the handler. The handler's own
         # cancellation still propagates: gather only collects the tasks'.
-        for task in (outbound, inbound):
+        for task in (outbound, inbound, watchdog):
             task.cancel()
         with contextlib.suppress(Exception):
             await upstream.close()
-        await asyncio.gather(outbound, inbound, return_exceptions=True)
+        await asyncio.gather(outbound, inbound, watchdog, return_exceptions=True)
+    if watchdog in done and outbound not in done and inbound not in done:
+        await refuse(1000, "Idle for too long")
+        return
     # Both finished by now; read both so neither logs an unretrieved exception.
     outbound_failure = None if outbound.cancelled() else outbound.exception()
     inbound_failure = None if inbound.cancelled() else inbound.exception()
@@ -525,8 +650,6 @@ async def _grok_live_relay(ws: WebSocket, refuse: Callable[[int, str], Any], tok
     if outbound in done and not upstream_gone:
         if isinstance(outbound_failure, ValueError):
             await refuse(1009, "Frame too large")
-        elif isinstance(outbound_failure, asyncio.TimeoutError):
-            await refuse(1000, "Idle for too long")
         # Otherwise Conduit hung up (or its socket broke): nothing to tell it.
         return
     # xAI ended the call, seen by either side of the relay.

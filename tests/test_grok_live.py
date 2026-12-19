@@ -459,3 +459,117 @@ def test_socket_reports_proxy_unavailable_clearly(client, xai, monkeypatch):
     closed = _close_of(client)
     assert closed.code == api.grok_live.GROK_CLOSE_REFUSED
     assert "CONDUIT_PUSH_PROXY" in closed.reason
+
+
+# --- idle (notifier issue 1737) -------------------------------------------------
+
+class _Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def _audio_delta(seconds, rate=24000, sample_bytes=2, kind="response.output_audio.delta"):
+    import base64
+    pcm = b"\x00" * int(seconds * rate * sample_bytes)
+    return json.dumps({"type": kind, "delta": base64.b64encode(pcm).decode()})
+
+
+def test_idle_watch_counts_conduits_frames_and_the_services_but_not_its_pings():
+    clock = _Clock()
+    watch = api.grok_live.RealtimeIdleWatch(60, clock=clock)
+    clock.now += 50
+    watch.from_server('{"type":"ping"}')
+    assert watch.idle_in() == pytest.approx(10)
+    watch.from_server('{"type":"response.created"}')
+    assert watch.idle_in() == pytest.approx(60)
+    clock.now += 30
+    watch.from_client('{"type":"input_audio_buffer.append","audio":""}')
+    assert watch.idle_in() == pytest.approx(60)
+    watch.from_server(None)
+    assert watch.idle_in() == pytest.approx(60)
+
+
+def test_idle_watch_waits_for_the_reply_sent_ahead_to_finish_playing():
+    clock = _Clock()
+    watch = api.grok_live.RealtimeIdleWatch(60, clock=clock)
+    # xAI sends a 300 s story in the first few seconds, then only pings.
+    for _ in range(30):
+        watch.from_server(_audio_delta(10))
+    assert watch.idle_in() == pytest.approx(360)
+    clock.now += 330
+    watch.from_server('{"type":"ping"}')
+    assert watch.idle_in() == pytest.approx(30)
+    clock.now += 31
+    assert watch.idle_in() < 0
+
+
+def test_idle_watch_barge_in_ends_the_playback_estimate():
+    clock = _Clock()
+    watch = api.grok_live.RealtimeIdleWatch(60, clock=clock)
+    watch.from_server(_audio_delta(120))
+    clock.now += 5
+    watch.from_server('{"type":"input_audio_buffer.speech_started"}')
+    assert watch.idle_in() == pytest.approx(60)
+
+
+def test_idle_watch_sizes_audio_from_the_sessions_output_format():
+    clock = _Clock()
+    watch = api.grok_live.RealtimeIdleWatch(0, clock=clock)
+    watch.from_server(json.dumps({"type": "session.updated", "session": {
+        "audio": {"output": {"format": {"type": "audio/pcm", "rate": 16000}}}}}))
+    watch.from_server(_audio_delta(10, rate=16000))
+    assert watch.idle_in() == pytest.approx(10)
+    # The beta's name, and a format Conduit asks for in its own session.update.
+    watch = api.grok_live.RealtimeIdleWatch(0, clock=clock)
+    watch.from_client(json.dumps({"type": "session.update", "session": {"output_audio_format": "g711_ulaw"}}))
+    watch.from_server(_audio_delta(10, rate=8000, sample_bytes=1, kind="response.audio.delta"))
+    assert watch.idle_in() == pytest.approx(10)
+    # Unnamed: xAI's and OpenAI's 24 kHz PCM16.
+    watch = api.grok_live.RealtimeIdleWatch(0, clock=clock)
+    watch.from_server('{"type":"session.created","session":{"audio":{"output":{"format":{"type":"nonsense"}}}}}')
+    watch.from_server(_audio_delta(10))
+    assert watch.idle_in() == pytest.approx(10)
+
+
+class _PacedUpstream(FakeUpstream):
+    """xAI sending a reply's audio at once, then only its keepalive pings."""
+
+    def __init__(self, frames, ping_every):
+        super().__init__(frames=frames)
+        self.ping_every = ping_every
+
+    async def _iterate(self):
+        for frame in self.frames:
+            yield frame
+        while True:
+            await asyncio.sleep(self.ping_every)
+            yield '{"type":"ping"}'
+
+
+def _close_with_timing(client):
+    import time
+    with client.websocket_connect(f"{BASE}/grok-live/socket") as ws:
+        started = time.monotonic()
+        close = _wait_close(ws)
+        return close, time.monotonic() - started
+
+
+def test_socket_keeps_a_call_whose_reply_is_still_playing(client, xai, monkeypatch):
+    monkeypatch.setattr(api.grok_live, "GROK_LIVE_IDLE_S", 0.3)
+    xai.upstream = _PacedUpstream([_audio_delta(0.6)], ping_every=0.05)
+    close, waited = _close_with_timing(client)
+    assert (close.code, close.reason) == (1000, "Idle for too long")
+    # Not while the 0.6 s reply plays, and pings never hold it after.
+    assert 0.85 <= waited < 3
+    assert xai.upstream.closed
+
+
+def test_socket_closes_a_call_that_only_hears_pings(client, xai, monkeypatch):
+    monkeypatch.setattr(api.grok_live, "GROK_LIVE_IDLE_S", 0.2)
+    xai.upstream = _PacedUpstream([], ping_every=0.05)
+    close, waited = _close_with_timing(client)
+    assert (close.code, close.reason) == (1000, "Idle for too long")
+    assert waited < 2
