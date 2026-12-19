@@ -294,6 +294,8 @@ notes:
     ties each turn to the chat's last assistant row with words (messages id, session_id, role, content,
     timestamp, read-only) between the turn's first call and its end, for Conduit's Show reply speed
     (feature map: "Reply speed"). A Hermes without first_chunk_at times each call from the request.
+    The same hook's response.upstream_provider (agent/api_request_hooks.py: the response's provider,
+    which OpenRouter stamps on each call) is kept per turn for Conduit's Show provider.
   session store: >-
     hermes_store.py opens a profile's sessions through Hermes' storage interface
     (persistence_assembly.open_persistence / open_persistence_reader, the sessions, messages,

@@ -2588,9 +2588,16 @@ from the request, so a speed can read low but never high. Hermes' own
 `avg_tps` averages the chat's last ten calls over their whole time, the wait
 for the first token included, and isn't used.
 
+With Show provider on, Conduit also names who served the reply when an
+aggregator such as OpenRouter picked one ("via DeepInfra"): Hermes passes the
+response's serving provider to the same hook, and each turn keeps the
+distinct ones in the order they first served it, at most four. A call
+without token counts still names its provider, so such a turn comes with
+`tokens_per_s` null and its `providers`.
+
 | Method | Route | Returns |
 | --- | --- | --- |
-| GET | `/api/plugins/conduit_push/sessions/reply-speeds?session_id=&profile=` | `{session_id, replies: [{row_id, tokens_per_s, output_tokens, seconds, ended_at}]}` |
+| GET | `/api/plugins/conduit_push/sessions/reply-speeds?session_id=&profile=` | `{session_id, replies: [{row_id, tokens_per_s, output_tokens, seconds, ended_at, providers}]}` |
 
 - Each turn is tied to the reply it ended on: the chat's last assistant row
   with words between the turn's first call and its end (or the next turn's

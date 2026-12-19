@@ -111,6 +111,50 @@ def test_the_hook_adds_a_turns_calls_together(home):
     assert speeds.speed(turn) == 75.0
 
 
+def test_the_hook_keeps_who_served_each_call(home):
+    # OpenRouter picks a provider per request: the turn keeps each, in the order they first served it.
+    for start, served in ((10.0, "DeepInfra"), (13.0, " Together "), (16.0, "DeepInfra"), (19.0, None)):
+        plugin._post_api_request(session_id="s", turn_id="t", started_at=start, ended_at=start + 2,
+                                 usage={"output_tokens": 20},
+                                 response={"model": "m", "upstream_provider": served})
+    [turn] = speeds.ReplySpeedStore(home).turns(["s"])
+    assert turn["providers"] == ["DeepInfra", "Together"] and turn["calls"] == 4
+
+
+def test_a_call_without_token_counts_still_names_its_provider(home):
+    store = speeds.ReplySpeedStore(home)
+    assert store.add_call("s", "t", 10.0, 12.0, None, None, "Fireworks")
+    # Neither a speed nor a provider: nothing kept.
+    assert not store.add_call("s", "u", 20.0, 22.0, None, None, None)
+    [turn] = store.turns(["s"])
+    assert turn["providers"] == ["Fireworks"] and speeds.speed(turn) is None
+    [reply] = speeds.replies(store.turns(["s"]), [(7, 11.0)])
+    assert reply["row_id"] == 7 and reply["tokens_per_s"] is None and reply["providers"] == ["Fireworks"]
+
+
+def test_provider_names_are_bounded():
+    assert speeds.provider_name("x" * 65) == ""
+    assert speeds.provider_name("Deep\nInfra") == "Deep Infra"
+    assert speeds.provider_name(42) == "" and speeds.provider_name("  ") == ""
+    kept = ""
+    for name in ("a", "b", "c", "d", "e"):
+        kept = speeds._with_provider(kept, name)
+    assert speeds._providers(kept) == ["a", "b", "c", "d"]
+
+
+def test_a_file_from_before_providers_gains_them(home):
+    store = speeds.ReplySpeedStore(home)
+    with sqlite3.connect(store.path) as db:
+        db.execute("CREATE TABLE turns (session_id TEXT NOT NULL, turn_id TEXT NOT NULL, started_at REAL NOT NULL, "
+                   "ended_at REAL NOT NULL, output_tokens INTEGER NOT NULL, seconds REAL NOT NULL, "
+                   "calls INTEGER NOT NULL, PRIMARY KEY (session_id, turn_id))")
+        db.execute("INSERT INTO turns VALUES ('s', 'old', 1.0, 3.0, 10, 1.0, 1)")
+    # Read before any write: the old file shows its speeds without providers.
+    assert [turn["providers"] for turn in store.turns(["s"])] == [[]]
+    assert store.add_call("s", "new", 10.0, 12.0, None, {"output_tokens": 10}, "Groq")
+    assert [turn["providers"] for turn in store.turns(["s"])] == [[], ["Groq"]]
+
+
 def test_a_subagents_or_forks_calls_are_not_the_chats(home, monkeypatch):
     monkeypatch.setattr(plugin, "_is_child", lambda session_id: True)
     plugin._post_api_request(session_id="s", turn_id="t", started_at=10.0, ended_at=12.0,
@@ -148,6 +192,7 @@ def test_each_turn_lands_on_the_reply_it_ended_on(db, home):
         assert [(reply["row_id"], reply["tokens_per_s"]) for reply in replies] == [
             (first, 50.0), (second, 20.0), (None, 50.0)]
         assert replies[0]["output_tokens"] == 300 and replies[0]["seconds"] == 6.0
+        assert all(reply["providers"] == [] for reply in replies)
 
 
 def test_a_reply_belongs_to_one_turn():
