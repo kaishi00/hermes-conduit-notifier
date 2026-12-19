@@ -237,6 +237,25 @@ def test_a_guests_background_child_keeps_their_rules_after_the_turn_ends(ledger,
     assert not plugin._child_guest_turns
 
 
+def test_a_grandchild_of_a_compacted_background_child_keeps_the_guests_rules(ledger, home):
+    ledger.begin("turn-0916", "g-a", "api_priv_a", "laifu")
+    plugin._subagent_start(parent_session_id="api_priv_a", child_session_id="bg_c", child_goal="g")
+    try:
+        ledger.end("turn-0916", "done", text="ok", last_n=1)
+        # The child compacts into a new session after the turn, then delegates.
+        _session(home, "bg_c", parent="api_priv_a", source="subagent", started_at=20.0)
+        _compress(home, "bg_c", "bg_c2", started_at=30.0)
+        plugin._subagent_start(parent_session_id="bg_c2", child_session_id="bg_g", child_goal="g")
+        for session in ("bg_c2", "bg_g"):
+            result = _tool(session, "terminal", {"command": "ls"}, task_id=session)
+            assert _blocked(result) and result["message"] == f"terminal {COMMANDS_OFF}", session
+        assert _blocked(_tool("bg_g", "read_file", {"path": str(home / "config.yaml")}, task_id="bg_g"))
+    finally:
+        plugin._subagent_stop(child_session_id="bg_g", parent_session_id="bg_c2")
+        plugin._subagent_stop(child_session_id="bg_c2", parent_session_id="api_priv_a")
+    assert not plugin._child_guest_turns
+
+
 def test_a_child_whose_turn_cant_be_read_runs_no_commands(ledger, home, monkeypatch):
     ledger.begin("turn-0915", "g-a", "api_priv_a", "laifu")
     monkeypatch.setattr(plugin, "_find_guest_turn", lambda *a, **k: (_ for _ in ()).throw(OSError("busy")))

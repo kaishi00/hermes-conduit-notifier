@@ -2199,8 +2199,11 @@ def _note_guest_child(child: str, parent: str) -> None:
     no guest ledger nothing is read."""
     if not parent or parent == child:
         return
-    with _children_lock:
-        inherited = _child_guest_turns.get(parent)
+    try:
+        root = _child_root(parent)  # a compacted child's new id: learned here if it wasn't yet
+    except Exception:  # noqa: BLE001 — unread: the id as reported
+        root = parent
+    inherited = _guest_child_turn([parent, root])
     if inherited is None:
         try:
             home = get_hermes_home()
