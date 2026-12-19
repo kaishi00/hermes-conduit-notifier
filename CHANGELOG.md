@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.308.2 (2026-12-19)
+
+### Fixes
+
+- A tap button whose label an interactive card changes is checked as a message, like a send button, so its label can't start a command or mention anyone.
+
 ## 0.308.1 (2026-12-19)
 
 ### Fixes
