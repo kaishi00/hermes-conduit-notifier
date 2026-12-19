@@ -90,12 +90,13 @@ async def _pc_route(profile: Optional[str], response: Response, fn: Callable[[],
 
 @router.get("/pc/next")
 async def get_pc_next(response: Response, computer: str, name: str = "", platform: str = "",
-                      wait: float = PC_WAIT_MAX_S, profile: Optional[str] = None) -> Dict[str, Any]:
+                      wait: float = PC_WAIT_MAX_S, can: str = "", profile: Optional[str] = None) -> Dict[str, Any]:
     """The actions waiting for this computer, waiting up to ``wait`` seconds
-    for one. Each call also says the computer is online, under ``name``."""
+    for one. Each call also says the computer is online, under ``name``, and
+    what it can do (``can``: "point" from the Conduit with Show me where)."""
     def first() -> Dict[str, Any]:
         store = _store()
-        store.note_computer(computer, name, platform)
+        store.note_computer(computer, name, platform, can)
         return {"store": store, "requests": store.claim(computer)}
 
     started = time.time()

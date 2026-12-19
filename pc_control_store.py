@@ -67,6 +67,10 @@ MAX_NAME_CHARS = 64
 MAX_TITLE_CHARS = 120
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 PLATFORMS = ("windows", "mac", "linux")
+# What a computer's Conduit says it can do beyond the first actions, so the tool never hands
+# an action to one that would run it without the part that keeps it safe: "point" is the
+# point action and a click's confirm (Show me where), which an older Conduit would click without.
+FEATURES = ("point",)
 GRANT_STATES = ("allowed", "denied")
 
 
@@ -94,10 +98,12 @@ class PcControlStore:
 
     # --- computers ------------------------------------------------------------
 
-    def note_computer(self, computer: str, name: Any, platform: Any) -> dict[str, Any]:
-        """A computer asked for work: it's online, under the name it gave."""
+    def note_computer(self, computer: str, name: Any, platform: Any, can: Any = "") -> dict[str, Any]:
+        """A computer asked for work: it's online, under the name it gave, able to do what ``can`` lists
+        (comma-separated FEATURES; anything else is dropped)."""
         computer = clean_id(computer, "computer")
         platform = platform if platform in PLATFORMS else "windows"
+        features = sorted({part.strip() for part in can.split(",")} & set(FEATURES)) if isinstance(can, str) else []
         now = self.clock()
         with self._json("computers.json") as state:
             computers = state.setdefault("computers", {})
@@ -105,8 +111,9 @@ class PcControlStore:
             # A write each time would rewrite the file every long poll; the
             # online window is far longer than this.
             if entry.get("name") != clean_name(name) or entry.get("platform") != platform \
-                    or now - float(entry.get("seen") or 0) > 10.0:
-                computers[computer] = {"name": clean_name(name), "platform": platform, "seen": now}
+                    or (entry.get("can") or []) != features or now - float(entry.get("seen") or 0) > 10.0:
+                computers[computer] = {"name": clean_name(name), "platform": platform, "seen": now,
+                                       **({"can": features} if features else {})}
             return dict(computers[computer])
 
     def computers(self) -> dict[str, dict[str, Any]]:
