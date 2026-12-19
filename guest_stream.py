@@ -10,15 +10,25 @@ repeated with the same message id, which the mailbox takes as its
 Idempotency-Key, so nothing is lost or doubled. Anything else stops the pump
 and sends nothing further. Nothing here logs text; ``stats`` has timings and
 sizes only.
+
+Stage 2's loop gives it two hooks: ``on_batch(turn_id, n, kind, body)`` hears
+each ``guest.stream`` body before it goes (the ledger keeps it for Reconnect;
+a hook that raises is logged and the stream goes on), and ``on_close(kind,
+bodies)`` hears the close before its first envelope goes (the ledger ends the
+turn there, so Recover has it before the guest does). ``finish(..., parts=True)``
+closes with ``guest_protocol.done_parts`` instead of one done that has to fit.
 """
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from typing import Any, Callable, Optional
 
 from . import guest_protocol, room_envelope, room_mailbox
+
+logger = logging.getLogger(__name__)
 
 _BACKOFF_S = (0.25, 0.5, 1.0, 2.0)
 
@@ -38,7 +48,9 @@ class StreamPump:
 
     def __init__(self, turn_id: str, send: Callable[[str, str, dict], None], *, interval_s: float = 0.25,
                  max_item_bytes: int = 180_000, clock: Callable[[], float] = time.monotonic,
-                 sleep: Callable[[float], None] = time.sleep, retries: int = 4) -> None:
+                 sleep: Callable[[float], None] = time.sleep, retries: int = 4,
+                 on_batch: Optional[Callable[[str, int, str, dict], None]] = None,
+                 on_close: Optional[Callable[[str, list], None]] = None) -> None:
         self._turn = turn_id
         self._send = send
         self._interval = interval_s
@@ -46,6 +58,8 @@ class StreamPump:
         self._clock = clock
         self._sleep = sleep
         self._retries = retries
+        self._on_batch = on_batch
+        self._on_close = on_close
         self._cond = threading.Condition()
         self._pending: list[dict] = []
         self._closing: Optional[tuple[str, tuple]] = None
@@ -72,8 +86,10 @@ class StreamPump:
             self._pending.append(item)
             self._cond.notify_all()
 
-    def finish(self, text: str, usage: dict) -> None:
-        self._close(guest_protocol.DONE, (text, usage))
+    def finish(self, text: str, usage: dict, *, parts: bool = False) -> None:
+        """Closes with ``guest.done``: one envelope (an empty text if it can't
+        fit), or with ``parts`` the whole text in ``done_parts``."""
+        self._close(guest_protocol.DONE, (text, usage, parts))
 
     def fail(self, code: str) -> None:
         self._close(guest_protocol.FAILED, (code,))
@@ -81,6 +97,12 @@ class StreamPump:
     def join(self, timeout: float) -> bool:
         self._thread.join(timeout)
         return not self._thread.is_alive()
+
+    @property
+    def next_n(self) -> int:
+        """The n the next envelope would take."""
+        with self._cond:
+            return self._n
 
     def stats(self) -> dict:
         with self._cond:
@@ -109,6 +131,7 @@ class StreamPump:
                         continue
                 if batch is not None:
                     n, body = batch
+                    self._hook(self._on_batch, self._turn, n, guest_protocol.STREAM, body)
                     if not self._deliver(guest_protocol.STREAM, n, body):
                         return
                     with self._cond:
@@ -171,15 +194,31 @@ class StreamPump:
     def _deliver_closing(self, kind: str, args: tuple) -> None:
         with self._cond:
             n = self._n
-            self._n += 1
-        if kind == guest_protocol.DONE:
-            text, usage = args
-            body = guest_protocol.done_body(self._turn, n, text, usage)
-            if _encoded_len(body) > self._max:
-                body = guest_protocol.done_body(self._turn, n, "", usage)
-        else:
-            body = guest_protocol.failed_body(self._turn, n, args[0])
-        self._deliver(kind, n, body)
+            if kind == guest_protocol.DONE:
+                text, usage, parts = args
+                if parts:
+                    bodies = guest_protocol.done_parts(self._turn, n, text, usage)
+                else:
+                    body = guest_protocol.done_body(self._turn, n, text, usage)
+                    if _encoded_len(body) > self._max:
+                        body = guest_protocol.done_body(self._turn, n, "", usage)
+                    bodies = [body]
+            else:
+                bodies = [guest_protocol.failed_body(self._turn, n, args[0])]
+            self._n += len(bodies)
+        self._hook(self._on_close, kind, bodies)
+        for body in bodies:
+            if not self._deliver(kind, body["n"], body):
+                return
+
+    @staticmethod
+    def _hook(hook: Optional[Callable[..., None]], *args: Any) -> None:
+        if hook is None:
+            return
+        try:
+            hook(*args)
+        except Exception as exc:  # noqa: BLE001 - the guest's stream outlives a hook that slipped
+            logger.warning("Guest stream hook failed (%s)", type(exc).__name__)
 
     def _deliver(self, kind: str, n: int, body: dict) -> bool:
         """Send one envelope, repeating it with the same id while the failure may pass."""

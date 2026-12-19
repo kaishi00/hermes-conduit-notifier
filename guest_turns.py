@@ -18,9 +18,17 @@ left out. ``delete_chat`` takes the session away again.
   FRAME_TIMEOUT_S (the API server sends a keepalive every 10 s).
 * ``turn_timeout``: the turn ran past its ``timeout_s``.
 
+``on_event`` (stage 2) hears ``run.started`` (its ``run_id``), each tool
+event (``tool_name``, and ``tool_call_id`` where Hermes sends one: v1.0.4
+doesn't) before its item goes to ``on_item``, and ``approval.request``. An
+``on_event`` that raises GuestTurnError ends the stream with its code: the
+turn loop does that when it can't record a tool. ``stop_run`` stops a run
+(``POST /v1/runs/{run_id}/stop``), and ``tool_calls_since`` reads which of a
+turn's tool calls have a result saved in the transcript.
+
 An approval the turn asks for (``approval.request``) is logged and the turn
-waits for it: stage 2 routes approvals. Only timings, sizes and codes are
-logged, never the key or a message.
+waits for it. Only timings, sizes and codes are logged, never the key or a
+message.
 """
 
 from __future__ import annotations
@@ -45,6 +53,8 @@ FRAME_TIMEOUT_S = 30.0
 REQUEST_TIMEOUT_S = 30.0
 _TOOL_EVENTS = {"tool.started": "started", "tool.completed": "completed", "tool.failed": "failed"}
 _FAILED_EVENTS = frozenset({"run.failed", "run.cancelled", "error"})
+# What on_event hears.
+_HEARD_EVENTS = frozenset({"run.started", "approval.request", *_TOOL_EVENTS})
 
 
 class GuestTurnError(Exception):
@@ -277,9 +287,72 @@ def _json_of(status: int, raw: bytes, failed: str) -> Any:
         raise GuestTurnError(failed, "the API server's answer wasn't JSON") from None
 
 
+def stop_run(api_url: str, api_key: str, run_id: str) -> bool:
+    """Asks the API server to stop a run (``POST /v1/runs/{run_id}/stop``).
+    True when it answered 2xx; anything else is logged by code and is False."""
+    _check_target(api_url, api_key)
+    if not isinstance(run_id, str) or not run_id:
+        raise ValueError("run_id is required")
+    try:
+        status, _ = _request(api_url, api_key, "POST", f"/v1/runs/{quote(run_id, safe='')}/stop", {})
+    except (OSError, http.client.HTTPException) as exc:
+        logger.info("Guest run not stopped: the API server didn't answer (%s)", type(exc).__name__)
+        return False
+    if not 200 <= status < 300:
+        logger.info("Guest run not stopped: the API server answered %d", status)
+        return False
+    return True
+
+
+def tool_calls_since(api_url: str, api_key: str, session_id: str, *, since: float) -> list[tuple[str, str, bool]]:
+    """The tool calls the transcript holds from ``since`` (a turn's start, epoch
+    seconds) on, oldest first: ``(call_id, name, has_result)``, where
+    ``has_result`` says a ``tool`` row with that call's id was saved. Raises
+    GuestTurnError like ``read_messages``."""
+    _check_target(api_url, api_key)
+    rows: dict[int, dict] = {}
+    offset = 0
+    for _ in range(_MAX_PAGES):
+        query = urlencode({"order": "latest", "limit": _PAGE_ROWS, "offset": offset})
+        status, raw = _get(api_url, api_key, f"{_session_path(session_id)}/messages?{query}")
+        if status == 404:
+            raise GuestTurnError("not_found", "the API server has no such chat")
+        body = _json_of(status, raw, "read_failed")
+        page = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(page, list):
+            raise GuestTurnError("read_failed", "the API server's messages weren't readable")
+        offset += len(page)
+        older = False
+        for row in page:
+            if not isinstance(row, dict) or isinstance(row.get("id"), bool) or not isinstance(row.get("id"), int):
+                continue
+            stamp = row.get("timestamp")
+            if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) and stamp < since:
+                older = True
+                continue
+            rows[row["id"]] = row
+        pagination = body.get("pagination") if isinstance(body.get("pagination"), dict) else {}
+        if older or not page or not pagination.get("has_more"):
+            break
+    calls: list[tuple[str, str]] = []
+    results: set[str] = set()
+    for _, row in sorted(rows.items()):
+        if row.get("role") == "tool" and isinstance(row.get("tool_call_id"), str):
+            results.add(row["tool_call_id"])
+        elif row.get("role") == "assistant" and isinstance(row.get("tool_calls"), list):
+            for call in row["tool_calls"]:
+                if not isinstance(call, dict) or not isinstance(call.get("id"), str):
+                    continue
+                function = call.get("function")
+                name = function.get("name") if isinstance(function, dict) else call.get("name")
+                if isinstance(name, str) and name:
+                    calls.append((call["id"], name))
+    return [(call_id, name, call_id in results) for call_id, name in calls]
+
+
 def run_turn(api_url: str, api_key: str, session_id: str, text: str, *, author: dict,
-             on_item: Callable[[dict], None], timeout_s: float = 600,
-             clock: Callable[[], float] = time.monotonic) -> TurnResult:
+             on_item: Callable[[dict], None], on_event: Optional[Callable[[str, dict], None]] = None,
+             timeout_s: float = 600, clock: Callable[[], float] = time.monotonic) -> TurnResult:
     """Sends ``text`` into the session as ``author`` and streams the reply's
     items to ``on_item``. The result's text is the completed reply, or what
     streamed before the turn went wrong."""
@@ -292,7 +365,7 @@ def run_turn(api_url: str, api_key: str, session_id: str, text: str, *, author: 
         raise ValueError("author is an object")
     if not timeout_s or timeout_s <= 0:
         raise ValueError("timeout_s is positive")
-    turn = _Turn(on_item, clock)
+    turn = _Turn(on_item, clock, on_event)
     started = time.monotonic()
     turn.failed = _stream(turn, api_url, api_key, _session_path(session_id) + "/chat/stream",
                           {"message": text, "author": author}, clock() + timeout_s)
@@ -307,8 +380,10 @@ def run_turn(api_url: str, api_key: str, session_id: str, text: str, *, author: 
 class _Turn:
     """What one turn's stream has said so far."""
 
-    def __init__(self, on_item: Callable[[dict], None], clock: Callable[[], float]) -> None:
+    def __init__(self, on_item: Callable[[dict], None], clock: Callable[[], float],
+                 on_event: Optional[Callable[[str, dict], None]] = None) -> None:
         self.on_item = on_item
+        self.on_event = on_event
         self.clock = clock
         self.deltas: list[str] = []
         self.completed: Optional[str] = None
@@ -319,7 +394,10 @@ class _Turn:
         self.items = 0
 
     def event(self, name: str, data: dict) -> bool:
-        """Takes one event in. True once the turn is over (``done``)."""
+        """Takes one event in. True once the turn is over (``done``). Raises
+        GuestTurnError when ``on_event`` refuses the event."""
+        if self.on_event is not None and name in _HEARD_EVENTS:
+            self.on_event(name, data)
         if name == "done":
             return True
         if name == "assistant.delta":
@@ -400,7 +478,11 @@ def _stream(turn: _Turn, api_url: str, api_key: str, path: str, body: dict, dead
                     payload = json.loads("\n".join(data))
                 except ValueError:
                     payload = None
-                if isinstance(payload, dict) and turn.event(name, payload):
+                try:
+                    over = isinstance(payload, dict) and turn.event(name, payload)
+                except GuestTurnError as exc:
+                    return exc.code
+                if over:
                     return turn.failed
             name, data = None, []
     finally:

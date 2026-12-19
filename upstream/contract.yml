@@ -765,6 +765,14 @@ notes:
     with limit and offset; data rows id, role, content, tool_calls, timestamp, display_kind and
     pagination.has_more). guest_chats decides from those marks which sessions a guest may see; a
     renamed field would show a guest the owner's cron, child or hidden chat or an empty page.
+  guest lane stop: >-
+    guest lane: Stop. The guest loop (guest_loop.py, guest access stage 2) stops a guest's run with
+    guest_turns.stop_run (POST /v1/runs/{run_id}/stop on the profile's API server, with its
+    API_SERVER_KEY), the run_id read from the chat stream's run.started; it does so when a tool's
+    ledger record can't be written, and later stages for Stop and Revoke. It also reads the turn's
+    tool calls and results (GET /api/sessions/{id}/messages: assistant tool_calls ids and names, tool
+    rows' tool_call_id) after a restart. A renamed route or field leaves a guest's run going after
+    Stop, or a finished tool reported unknown.
   sqlite journal: >-
     sqlite_journal.py hands every Conduit store's journal mode to
     apply_wal_with_fallback (sqlite_support since v0.23.6, hermes_state_wal

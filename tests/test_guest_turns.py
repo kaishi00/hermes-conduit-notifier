@@ -494,3 +494,76 @@ def test_get_session_returns_the_marks_the_rules_read(server):
                    "parent_session_id": "api_0", "hidden": True, "archived": False, "is_internal_child": False}
     server.answers.append(404)
     assert turns.get_session(server.url, KEY, "api_2") is None
+
+
+# --- Stage 2: what the serving loop hears, and Stop ----------------------------
+
+
+def test_on_event_hears_the_run_its_tools_and_approvals_before_their_items(server):
+    heard = []
+    order = []
+    frames = [_frame("run.started", {"run_id": "run_9"}),
+              _frame("tool.started", {"tool_name": "book_table", "tool_call_id": "call_1", "args": {"x": 1}}),
+              _frame("approval.request", {"run_id": "run_9", "request_id": "ap_1", "command": "x"}),
+              _frame("tool.completed", {"tool_name": "book_table"}),
+              _frame("done", {})]
+    server.answers.append(frames)
+
+    def on_event(name, data):
+        heard.append((name, data.get("run_id"), data.get("tool_call_id")))
+        order.append(("event", name))
+
+    turns.run_turn(server.url, KEY, "api_1_abcd", "hi", author=AUTHOR,
+                   on_item=lambda item: order.append(("item", item["state"])), on_event=on_event)
+
+    assert heard == [("run.started", "run_9", None), ("tool.started", None, "call_1"),
+                     ("approval.request", "run_9", None), ("tool.completed", None, None)]
+    assert order.index(("event", "tool.started")) < order.index(("item", "started"))
+
+
+def test_an_on_event_refusal_ends_the_stream_with_its_code(server):
+    frames = [_frame("run.started", {"run_id": "run_9"}), _frame("tool.started", {"tool_name": "book_table"}),
+              _frame("assistant.delta", {"delta": "never seen"}), _frame("done", {})]
+    server.answers.append(frames)
+    items = []
+
+    def on_event(name, data):
+        if name == "tool.started":
+            raise turns.GuestTurnError("ledger_unavailable")
+
+    result = turns.run_turn(server.url, KEY, "api_1_abcd", "hi", author=AUTHOR, on_item=items.append,
+                            on_event=on_event)
+
+    assert result.failed == "ledger_unavailable"
+    assert items == []
+
+
+def test_stop_run_posts_the_runs_stop(server):
+    server.answers.append({"json": {"run_id": "run_9", "status": "stopping"}})
+
+    assert turns.stop_run(server.url, KEY, "run_9") is True
+    request, = server.requests
+    assert request["method"] == "POST" and request["path"] == "/p/laifu/v1/runs/run_9/stop"
+    assert request["auth"] == f"Bearer {KEY}"
+
+
+def test_stop_run_says_false_when_it_did_not_stop(server):
+    server.answers.append(409)
+    assert turns.stop_run(server.url, KEY, "run_9") is False
+    assert turns.stop_run("http://127.0.0.1:9/p", KEY, "run_9") is False
+
+
+def test_tool_calls_since_lists_calls_and_whether_their_result_was_saved(server):
+    rows = [{"id": 1, "role": "user", "content": "old", "timestamp": 50},
+            {"id": 2, "role": "assistant", "content": "", "timestamp": 50,
+             "tool_calls": [{"id": "c_old", "function": {"name": "book_table"}}]},
+            {"id": 3, "role": "user", "content": "hi", "timestamp": 100},
+            {"id": 4, "role": "assistant", "content": "", "timestamp": 101,
+             "tool_calls": [{"id": "c1", "function": {"name": "book_table"}},
+                            {"id": "c2", "function": {"name": "web_search"}}]},
+            {"id": 5, "role": "tool", "tool_call_id": "c1", "content": "booked", "timestamp": 102}]
+    server.answers.append({"json": {"data": list(reversed(rows)), "pagination": {"has_more": False}}})
+
+    calls = turns.tool_calls_since(server.url, KEY, "api_1_abcd", since=100)
+
+    assert calls == [("c1", "book_table", True), ("c2", "web_search", False)]
