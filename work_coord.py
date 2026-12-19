@@ -368,7 +368,12 @@ def unwrap_steer(content: str) -> str:
 
 def _users_own(prompt: tuple[str, Any]) -> bool:
     content, shown = prompt
-    return shown == "steer" or (shown is None and not content.startswith(_WAKE_STARTS))
+    if shown == "steer":
+        # The user's, unless all it holds is a Conduit Studio note steered into the turn.
+        from . import studio_plan_note
+
+        return bool(studio_plan_note.steered_words(content))
+    return shown is None and not content.startswith(_WAKE_STARTS)
 
 
 def user_wrote(home: Path, session_id: Any) -> bool:
