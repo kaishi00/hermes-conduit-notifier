@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.306.0 (2026-12-19)
+
+### New and improved
+
+- A question that waits on you can be answered in your own words, not only with its choices or a yes or no:
+  Conduit's Other… on its card sends what you write, and the bot is told you picked none of what it offered.
+  An answer you give in the chat or on a call is kept the same way.
+
 ## 0.305.0 (2026-12-19)
 
 ### New and improved
