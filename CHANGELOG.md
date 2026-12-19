@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.304.1 (2026-12-19)
+
+### Security
+
+- A guest's turns no longer run the terminal and its processes, code, scheduled jobs or desktop control on your computer,
+  and their file tools keep out of your Hermes folder, unless you turn on Can run commands and schedule
+  jobs for that guest.
+
 ## 0.304.0 (2026-12-19)
 
 ### New and improved
