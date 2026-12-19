@@ -94,7 +94,9 @@ def test_a_reply_with_a_media_tag_pages_with_an_offer(loop, lane, api, records, 
 def test_a_reply_naming_a_file_it_may_not_have_shows_no_offer(loop, lane, api, records, root):
     guest = add_guest(records, "dev-a")
     chat = _guest_chat(loop, guest)
-    api.messages[chat] = [{"id": 2, "role": "assistant", "content": "See MEDIA:/etc/passwd", "timestamp": 2}]
+    outside = root.parent / "outside.txt"  # no profile's cache, and no Hermes here to vouch for it
+    outside.write_text("private")
+    api.messages[chat] = [{"id": 2, "role": "assistant", "content": f"See MEDIA:{outside}", "timestamp": 2}]
     message = _page(loop, lane, chat)["data"]["messages"][-1]
     assert "files" not in message and message["text"] == "See"
 

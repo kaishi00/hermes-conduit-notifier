@@ -142,7 +142,9 @@ def test_unsafe_references_get_no_offer(root, store, monkeypatch):
     linked.symlink_to(inside)
     assert store.offer(mei, str(linked), chat=None) is None  # judged where it really is
     monkeypatch.setattr(files, "_validator", lambda: (lambda path: None))  # Hermes refuses it
-    assert store.offer(mei, "/etc/passwd", chat=None) is None
+    host_file = root.parent / "host-secret.txt"
+    host_file.write_text("x")
+    assert store.offer(mei, str(host_file), chat=None) is None
     big = root / "profiles" / "rei" / "cache" / "big.bin"
     with open(big, "wb") as handle:
         handle.truncate(protocol.MAX_FILE_BYTES + 1)

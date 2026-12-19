@@ -1220,6 +1220,10 @@ def _guests_list(as_json: bool) -> int:
         print(f"  {guest['mode'].capitalize()}, bots: {', '.join(guest['bots'])}; "
               f"{devices} device{'s' if devices != 1 else ''}; {today['turns']}{cap} messages today"
               f"{'; can run commands' if guest.get('commands') and not guest['revoked'] else ''}")
+        if guest["devices"]:
+            print("  Devices: " + ", ".join(
+                f"{_printable(d['name'])} (notifications {'on' if d.get('notifications') else 'off'})"
+                for d in guest["devices"]))
     return 0
 
 

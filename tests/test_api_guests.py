@@ -189,7 +189,8 @@ def test_list_shows_usage_and_private_sessions(host):
     by_name = {row["name"]: row for row in answer["guests"]}
     assert by_name["Ayaka"] == {
         "id": shared.id, "name": "Ayaka", "mode": "shared", "bots": ["laifu", "kumo"], "cap_per_day": None,
-        "commands": False, "devices": [{"id": "dev-a", "name": "Pixel", "last_seen": int(host.clock.now)}],
+        "commands": False, "devices": [{"id": "dev-a", "name": "Pixel", "last_seen": int(host.clock.now),
+                                                       "notifications": False}],
         "usage": {"today": {"turns": 2, "input_tokens": 20, "output_tokens": 8},
                   "month": {"turns": 2, "input_tokens": 20, "output_tokens": 8}},
         "allowed": [{"bot": "kumo", "pattern": "recursive delete", "at": int(host.clock.now)}],
