@@ -7310,6 +7310,9 @@ def test_a_steered_follow_up_is_quoted_as_the_users_words(home):
     db.commit()
     db.close()
     assert work._users_words(home, "chat") == "Stop the estimate."
+    # The user's own lines keep their indent (Greptile on #1735).
+    assert sys.modules["conduit_push.studio_plan_note"].steered_words("[OUT-OF-BAND USER MESSAGE]\nUse:\n    x = 1\n\n"
+                                               f"{note}\n[/OUT-OF-BAND USER MESSAGE]") == "Use:\n    x = 1"
     db = sqlite3.connect(home / "state.db")
     db.execute("INSERT INTO messages (session_id, role, content, display_kind) VALUES (?, ?, ?, ?)",
                ("chat", "user", f"[OUT-OF-BAND USER MESSAGE]\n{note}\n[/OUT-OF-BAND USER MESSAGE]", "steer"))

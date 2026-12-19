@@ -162,8 +162,9 @@ def steered_words(text: str) -> str:
     said = work_coord.unwrap_steer(text)
     # Studio quotes the person in its note ("…"), line breaks and all: those lines are its note's
     said = _QUOTING_NOTE.sub(STUDIO_SAYS[1], said)
-    lines = [line.strip() for line in said.splitlines() if line.strip()]
-    return "\n".join(line for line in lines if not line.startswith(STUDIO_SAYS))
+    # The user's lines as they wrote them (code keeps its indent); stripped only to find Studio's
+    kept = [line for line in said.splitlines() if not line.strip().startswith(STUDIO_SAYS)]
+    return "\n".join(kept).strip("\n").rstrip()
 
 
 def _not_theirs(message: dict[str, Any]) -> bool:
