@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.306.1 (2026-12-19)
+
+### Fixes
+
+- In Conduit Studio, a bot gives the prompt a generator made a picture, clip or sound from every
+  time it publishes one, so you see it beside that version.
+
 ## 0.306.0 (2026-12-19)
 
 ### New and improved
