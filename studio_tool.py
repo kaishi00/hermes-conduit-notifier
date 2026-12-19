@@ -141,7 +141,7 @@ SCHEMA: dict[str, Any] = {
         "slot's version, approved; you're told at once (with the prompt it was made from, when they changed it), and "
         "notes carries needs_answered. Asking again for the slot keeps the prompt it replaces. "
         "publish puts a file from this host (an image, clip or audio) on the shelf, where the user reviews it in "
-        "Studio (prompt and tool: what you made it from, shown beside it): publish everything you make for the production as soon as it exists, before asking about it, "
+        "Studio (prompt and tool: what a generator made it from, shown beside it; give them every time an image, video or music model made it): publish everything you make for the production as soon as it exists, before asking about it, "
         "and set approved_in_chat only when the user told you in this chat that they approve that exact file "
         "(Studio shows it as approved in chat until they confirm it there). A new version in the same slot never "
         "replaces one the user approved, and notes lists what the user approved or turned down since you last "
@@ -238,7 +238,7 @@ SCHEMA: dict[str, Any] = {
                      "description": "sources: only video, or audio. need: what you need, image, video or audio."},
             "prompt": {"type": "string", "maxLength": MAX_PROMPT_CHARS,
                        "description": "need: what to make, as you would prompt a generator, for the user to copy. "
-                                      "publish: the prompt you made it from."},
+                                      "publish: the prompt a generator made it from, given every time one did."},
             "tool": {"type": "string", "maxLength": 60,
                      "description": "need, publish: the generator the prompt is for, e.g. Midjourney or Kling."},
             "beat": {"type": "string", "description": "need: the shot it is for, a Board beat's id."},
