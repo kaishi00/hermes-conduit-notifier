@@ -136,6 +136,12 @@ keywords: [websocket, profile, plugin_api, isolation, consent, refused, ticket, 
 # What each integration point feeds in Conduit, for whoever reads an alert.
 # Feature map entries are in hermes-conduit docs/FEATURE_MAP.md.
 notes:
+  bot picture revisions: >-
+    bot_pictures stats each named profile's assets/avatar.png, .jpg, .webp (profiles.set_asset's files, in
+    the order profiles.get_asset reads them; the home from hermes_cli.profiles.get_profile_dir) into GET
+    /profiles/avatars' revision (format, mtime, size), so Conduit reads a bot's picture again when the file
+    changes on the host (desktop issue 2086). If Hermes moves or renames the asset files, every revision reads
+    null and pictures fall back to Conduit's own rechecks; nothing breaks.
   dictation words: >-
     dictation_vocabulary registers the pre_transcription hook (file_path, provider, model, language, prompt,
     source; a returned prompt replaces stt.prompt) to add the user's dictation words and corrections to every
@@ -480,7 +486,11 @@ notes:
     sys.modules (so module_paths doesn't list it): tui_gateway.server.dispatch with the broker's
     own transport for session.create (hidden, idempotency_key, profile; model, provider and
     reasoning_effort for Edit Bot > Work's Workstream Model, Hermes' per-session override that
-    a resume keeps) and prompt.submit, its
+    a resume keeps; new work sent to an idle workstream later puts it back on the setting with
+    config.set model "X --provider P --session" and confirm_expensive_model, then config.set
+    reasoning, or on the authority session.mutate operation model fenced by expected_revision
+    and expected_generation, with its confirm token, the same pick Pulse's chat route makes) and
+    prompt.submit, its
     _methods with nothing bound for a session another client holds and for the hidden queued
     work-update turn, and _sessions (session_key, profile_home, running, pending_title) to find
     live sessions. upstream/test_bot_work.py runs it on the launch profile and a secondary one.
@@ -1363,6 +1373,7 @@ routes:
   - GET /predict
   - POST /predict
   - POST /present/exchange
+  - GET /profiles/avatars
   - GET /profiles/plugin
   - POST /profiles/plugin
   - GET /pulse

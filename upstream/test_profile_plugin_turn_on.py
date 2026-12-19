@@ -14,13 +14,13 @@ import subprocess
 
 import yaml
 
-from conftest import PLUGIN, _hermes_bin
+from conftest import PLUGIN, PROFILE_CREATE_TIMEOUT_S, _hermes_bin
 
 
 def test_turn_on_makes_a_fresh_profile_serve_the_plugin(dashboard):
     env = {**os.environ, "HERMES_HOME": str(dashboard.home), "NO_COLOR": "1"}
     subprocess.run([_hermes_bin(), "profile", "create", "fresh-bot"], env=env, check=True, capture_output=True,
-                   timeout=120)
+                   timeout=PROFILE_CREATE_TIMEOUT_S)
     home = dashboard.home / "profiles" / "fresh-bot"
 
     status, body = dashboard.get("capabilities", profile="fresh-bot")

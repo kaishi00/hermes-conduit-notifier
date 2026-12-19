@@ -86,6 +86,7 @@ def test_every_capability_names_a_served_route_family():
         "bot-directory": "/directory/",
         "desktop-plugins": "/desktop-plugins",
         "bot-plugin": "/profiles/plugin",
+        "bot-picture-revisions": "/profiles/avatars",
         "hermes-calls": "/calls",
         "hermes-call-presence": "/calls/presence",
         "hermes-call-outcomes": "/calls/outcomes",

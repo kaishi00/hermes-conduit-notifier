@@ -1863,7 +1863,7 @@ question or a small task doesn't start a workstream. Change it in Conduit
     hermes -p <bot> conduit-push work on --after-restart ask  # after a restart, ask before continuing
     hermes -p <bot> conduit-push work on --approvals ask    # workstreams ask before what can't be undone
     hermes -p <bot> conduit-push work on --coordination auto   # she keeps her workstreams in step on her own
-    hermes -p <bot> conduit-push work on --model anthropic:claude-sonnet-5-5   # new workstreams' model (bot: her own)
+    hermes -p <bot> conduit-push work on --model anthropic:claude-sonnet-5-5   # workstreams' model, new work to older ones too (bot: her own)
     hermes -p <bot> conduit-push work status
 
 For every bot at once, this host has a default of its own (plugin 0.249.0+,
@@ -1882,6 +1882,19 @@ and every bot's own setting too:
   Hermes' Tool Search). They answer in that bot's canonical Bot Chat, and
   name work by ref (W1, W2 for workstreams, A1, A2 for asks), never by session
   id, so a bot only ever reaches its own work.
+- In the bot's other chats, a call's included (a long Bot Chat's call runs
+  in a side chat of its own), `work_list`, `work_read`, `work_send` and
+  `work_stop` reach the Bot Chat's workstreams too, so "use the revised
+  numbers for the estimate" or "stop working on the estimate" said there
+  reaches the workstream without saying it again in the Bot Chat, and the
+  bot tells you whether it went through (asking which one first when two
+  could be it). Only on your own words in that chat, quoted as theirs as the
+  Bot Chat's sends are, so the same go-aheads hold; the workstream reports
+  to the Bot Chat as before. A chat on a messaging platform (Telegram,
+  Slack, email…), where others may write, only lists and reads them, and
+  doesn't answer a question another chat asked.
+  Starting and closing work stay the Bot Chat's, and a workstream still
+  never changes another.
 - The bot directory (`work_directory`, plugin 0.219.0+) says which of your
   bots has, maintains or can get a resource (a document, an account, an
   inventory, knowledge it keeps), so a bot asks the right teammate instead of
@@ -1915,6 +1928,9 @@ and every bot's own setting too:
   Bot Chat is the model the Bot Chat is on now: switch the chat to another
   model and the workstreams started after that run on it too, on the Webapp
   as well from plugin 0.247.2 (there they stayed on the bot's own model).
+  New work sent to an older workstream switches it to the Workstream Model
+  as it's set now before its turn starts, unless you changed that
+  workstream's model in its own chat; a running turn keeps its model.
   When your own words name another model for a task (what you
   said, the bot's SOUL.md, its notes), `work_start` takes `model` (as
   Hermes' `/model` takes it: `claude-opus-5-5`, `anthropic:claude-opus-5-5`)
@@ -2330,7 +2346,7 @@ its next digest. A secondary bot is named with `?conduit_profile=`.
 
 | Method | Route | Returns |
 | --- | --- | --- |
-| GET | `/api/plugins/conduit_push/workstreams` | `{ok, policy, bot, bot_chat, bot_chat_agents, coordination, counts, resolved_count, workstream_sessions, screen, work}` |
+| GET | `/api/plugins/conduit_push/workstreams` | `{ok, policy, bot, bot_chat, bot_chat_agents, coordination, counts, resolved_count, workstream_sessions, workstream_sessions_rev, screen, work}` |
 | GET | `/api/plugins/conduit_push/workstreams?resolved=1&before=<closed_at>` | `{ok, ..., work, more}` |
 | POST | `/api/plugins/conduit_push/workstreams/<ref>/send` with `{text, how?}` | `{ok, outcome, work}` |
 | POST | `/api/plugins/conduit_push/workstreams/<ref>/stop`, `/continue` or `/check` | `{ok, work}` |
@@ -2376,7 +2392,10 @@ its next digest. A secondary bot is named with `?conduit_profile=`.
   close work you pinned, or a workstream you reopened until it runs again. Resolving unpins it.
 - `workstream_sessions` names every workstream's chat, resolved ones too, so
   Conduit keeps them out of its chat lists (not a call's jobs, which stay
-  under Voice Jobs). `counts` has `working`, `needs_you` (approvals, questions and work a
+  under Voice Jobs). `workstream_sessions_rev` names that list; a read with
+  `?sessions_rev=` set to the one the client holds leaves the list out while
+  it's still the same (issue 1732), since it grows with every
+  workstream ever started and clients read the route often. `counts` has `working`, `needs_you` (approvals, questions and work a
   restart left for you, and screen asks), `ready`, `waiting` (asks to other bots) and `background`: the
   background processes the Bot Chat and its open workstreams' chats started
   that still run (plugin 0.248.0+), on the Resolved list too (plugin 0.248.1+).

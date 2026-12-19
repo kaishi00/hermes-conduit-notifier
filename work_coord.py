@@ -361,16 +361,30 @@ def ended_on_notice(home: Path, session_id: Any) -> bool:
     return bool(said) and all(content.startswith(BACKGROUND_NOTICE_HEAD) for content in said)
 
 
+def unwrap_steer(content: str) -> str:
+    """A steered prompt's words without Hermes' out-of-band wrapper."""
+    return _STEER_OPEN.sub("", content).replace(_STEER_CLOSE, "").strip()
+
+
 def _users_own(prompt: tuple[str, Any]) -> bool:
     content, shown = prompt
-    return shown == "steer" or (shown is None and not content.startswith(_WAKE_STARTS))
+    if shown == "steer":
+        # The user's, unless all it holds is a Conduit Studio note steered into the turn.
+        from . import studio_plan_note
+
+        return bool(studio_plan_note.steered_words(content))
+    return shown is None and not content.startswith(_WAKE_STARTS)
 
 
 def user_wrote(home: Path, session_id: Any) -> bool:
-    """Whether the user wrote a message of the Bot Chat's turn under way.
-    Unreadable: yes, so their own answer is never refused."""
+    """Whether the user wrote a message of the turn under way in this chat
+    (the Bot Chat, or another chat passing their words to its work, notifier
+    issue 1717). A turn begun only by Hermes' notices (a background process
+    finished) or the plugin's wake has none: its prompts, Hermes' own rows
+    dropped, are empty. Unreadable: yes, so their own answer is never
+    refused."""
     prompts = _turn_prompts(home, session_id)
-    return prompts is None or not prompts or any(_users_own(prompt) for prompt in prompts)
+    return prompts is None or any(_users_own(prompt) for prompt in prompts)
 
 
 def self_started(home: Path, session_id: Any, store: Optional[work_store.Store] = None) -> bool:
@@ -477,7 +491,7 @@ def read_user_words(home: Path, store: work_store.Store, work: work_store.Work) 
             continue  # a steer is the user's, whatever it starts with
         text = content
         if display_kind == "steer":
-            text = _STEER_OPEN.sub("", text).replace(_STEER_CLOSE, "")
+            text = unwrap_steer(text)
         for own in ours:
             text = text.replace(own, "\n")
         words = " ".join(text.split())

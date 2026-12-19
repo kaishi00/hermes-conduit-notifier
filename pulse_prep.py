@@ -110,7 +110,7 @@ Return a JSON object:
 - "why": in one line, where this came from ("From your chats with Hermes about the lease and the quote you asked Dana for").
 - "ask": a button that opens a chat with Hermes to get ready: "label" two to four words ("Get ready"), "say" what the user would ask Hermes, with the lines in it ("Help me get ready for the lease renewal at 14:00. ..."). It asks Hermes to help; it never sends, books or changes anything.
 
-""" + ledger.UNSET_RULE + " " + ledger.LANGUAGE_RULE
+""" + ledger.UNSET_RULE + " " + ledger.WAITS_RULE + " " + ledger.LANGUAGE_RULE
 
 TEXT = """Pulse prep.
 

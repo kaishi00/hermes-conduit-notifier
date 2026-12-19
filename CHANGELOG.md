@@ -15,6 +15,49 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.301.2 (2026-12-19)
+
+### Fixes
+
+- The Work panel's reads no longer send the id of every workstream chat the
+  bot ever started each time: once Conduit holds the list, it comes again
+  only when it changed, so a busy bot's reads stay small.
+- New work a bot sends to an older workstream now runs on the Workstream Model
+  as it's set in Edit Bot > Work, instead of the model that workstream started
+  on. A model you picked in that workstream's own chat stays.
+
+## 0.301.1 (2026-12-19)
+
+### Fixes
+
+- A Conduit Studio note steered into a chat's running turn is no longer passed to a workstream as the user's words.
+- On a host serving several profiles, a profile's Telegram, Slack or email chat is recognised as one, so it can't
+  send to or stop that bot's workstreams either.
+
+## 0.301.0 (2026-12-19)
+
+### New and improved
+
+- A bot's picture changed on the Hermes host (by a script, say) now shows in Conduit within seconds, without
+  a restart.
+
+## 0.300.0 (2026-12-18)
+
+### New and improved
+
+- On a call, in a long Bot Chat's call's side chat or in another of the bot's chats, you can tell the bot
+  to change or stop one of its workstreams ("use the revised numbers for the estimate", "stop working on
+  the estimate"): it passes your words to that workstream as its Bot Chat would, says whether it went
+  through, and asks which one first when two could be it. Chats on a messaging platform such as
+  Telegram or Slack, where other people may write, can only look, and don't answer a question another chat asked.
+
+## 0.299.4 (2026-12-18)
+
+### Fixes
+
+- A calendar entry's prep, Pulse's look ahead and what it holds for a place no longer ask you to approve a command
+  or answer a question that Hermes asked about in a chat; Conduit shows the ones still waiting.
+
 ## 0.299.3 (2026-12-18)
 
 ### Fixes

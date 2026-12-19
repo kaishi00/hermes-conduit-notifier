@@ -254,6 +254,29 @@ NOT_BOT_CHAT = ("Work tools only work in this bot's Bot Chat, which coordinates 
 # An ask or a note to another bot from one of the bot's other chats (a
 # call's job too): message_agent reaches it from there (notifier issue 1701).
 NOT_BOT_CHAT_ASK = (" To ask or tell another bot from here, message it with message_agent, if this chat has it.")
+# Another of the bot's chats, a call's job or a long Bot Chat's call's side
+# chat among them, passes the user's own words to the Bot Chat's workstreams
+# or stops one, as the Bot Chat would (notifier issue 1717): the user needn't
+# say it again there. Never from a turn the user didn't start, and never a
+# workstream to another: those report to their coordinator.
+ELSEWHERE_TOOLS = ("work_list", "work_read", "work_send", "work_stop")
+NOT_BOT_CHAT_STEER = (" To pass the user's words to one of this bot's workstreams, or stop one, as they ask here, "
+                      "find it with work_list and use work_send or work_stop.")
+ELSEWHERE_NOT_USERS = ("From a chat that isn't the Bot Chat, work_send and work_stop pass on only what the user asks "
+                       "in it, and the user didn't start this turn, so nothing was sent or stopped.")
+ELSEWHERE_SHARED = ("This chat is on {platform}, where people other than the user may write, so work_send and work_stop "
+                    "don't act from it and nothing was sent or stopped. Tell the user to say it in the Bot Chat or "
+                    "on a call.")
+ELSEWHERE_SHARED_ANSWER = ("This chat is on {platform}, where people other than the user may write, so an answer to "
+                           "{id}, which another chat asked, isn't taken from it. Tell the user to answer it in the Bot "
+                           "Chat or on a call.")
+ELSEWHERE_NOT_HERS = ("{ref} isn't one of the Bot Chat's workstreams (an ask, a call's job, or work a group room "
+                      "sent, which reports there), so this chat can't change it. Name one from work_list, or tell "
+                      "the user where to say it.")
+ELSEWHERE_SENT = (" It came from this chat, so tell the user in a line that it went through; {ref}'s report goes "
+                  "to the Bot Chat, as all its work's does.")
+ELSEWHERE_STOPPED = (" Tell the user in a line. The Bot Chat sees it stopped, and work_send from there or here "
+                     "continues it.")
 IN_WORKSTREAM = ("Only the Bot Chat coordinating this work can start work or ask other bots, so nothing was sent. If "
                  "you need another bot's help, say in your report which bot and what you need, and end your turn: "
                  "your coordinator asks it for you, and the answer comes back here.")
@@ -476,7 +499,8 @@ SCHEMAS: dict[str, dict] = {
         "name": "work_list",
         "description": ("List the work you coordinate as this bot, with status and latest results. "
                         "That's your workstreams (W1, W2...) and asks between bots (A1...). Use it before starting something, to find "
-                        "work that's already on it. In a workstream: this bot's other workstreams, to read only. "
+                        "work that's already on it. In a workstream: this bot's other workstreams, to read only. In another "
+                        "of this bot's chats or a call: the Bot Chat's work, to find the workstream the user means. "
                         + LINK_RULE),
         "parameters": {"type": "object", "properties": {
             "filter": {"type": "string", "enum": ["active", "recent", "all"],
@@ -529,9 +553,11 @@ SCHEMAS: dict[str, dict] = {
                         "(default: a new turn when it's idle, redirects it when it's working), add (adds to the turn "
                         "it's working on without changing direction) or after (queued until it's done). Its next report "
                         "goes where you send from: sent from a group room, it's posted in that room; from your Bot "
-                        "Chat, it comes back there. A workstream waiting on the user's answer to its question takes "
-                        "what you send, from a turn the user's own message started, as that answer: pass on what "
-                        "they said. An approval it waits on isn't answered this way."),
+                        "Chat or another of this bot's chats, it comes back to the Bot Chat. A workstream waiting on "
+                        "the user's answer to its question takes what you send, from a turn the user's own message started, as that answer: pass on what "
+                        "they said. An approval it waits on isn't answered this way. In another of this bot's chats or a "
+                        "call, send the user's own words there to the Bot Chat's workstream they mean, so they "
+                        "needn't say it again in the Bot Chat: if more than one could be it, ask them which first."),
         "parameters": {"type": "object", "properties": {
             "ref": _REF_SCHEMA,
             "text": {"type": "string", "description": "What to tell it."},
@@ -547,7 +573,9 @@ SCHEMAS: dict[str, dict] = {
     "work_stop": {
         "name": "work_stop",
         "description": ("Stop the turn a workstream is working on, and the background agents it started. It stays "
-                        "open: work_send continues it."),
+                        "open: work_send continues it. In another of this bot's chats or a call, stop the Bot "
+                        "Chat's workstream the user asks there to stop: if more than one could be it, ask them "
+                        "which first."),
         "parameters": {"type": "object", "properties": {"ref": _REF_SCHEMA}, "required": ["ref"]},
     },
     "work_read": {
@@ -1031,7 +1059,8 @@ def _handle(name: str, args: dict, session_id: Any) -> dict:
     room = None
     if not is_bot_chat(session_id, home):
         inside = _workstream(session_id, home)[1]
-        if inside is not None and name in WORKER_READS:
+        if inside is not None and name in WORKER_READS and not (_from_call(inside) and name in ELSEWHERE_TOOLS):
+            # A call's job reads the Bot Chat's work as any other chat does: it may send to it too.
             return _worker_read(home, inside, name, args)
         if inside is not None and not _from_call(inside):
             return {"ok": False, "error": "not_bot_chat", "note": IN_WORKSTREAM}
@@ -1058,9 +1087,12 @@ def _handle(name: str, args: dict, session_id: Any) -> dict:
             # (Eric, 2026-11-21): its answer comes back to that chat.
             return (_answer_for_another_chat(home, args, session_id, chat)
                     or work_coord.propose(home, work_store.Store(home), args, session_id, chat=chat))
+        if room is None and name in ELSEWHERE_TOOLS and chat and not _is_child(chat) and not _from_a_peer(chat):
+            return _elsewhere(home, name, args, chat)
         if room is None:
             return {"ok": False, "error": "not_bot_chat",
-                    "note": NOT_BOT_CHAT + (NOT_BOT_CHAT_ASK if name in ("work_ask", "work_tell") else "")}
+                    "note": NOT_BOT_CHAT + (NOT_BOT_CHAT_ASK if name in ("work_ask", "work_tell")
+                                            else NOT_BOT_CHAT_STEER if name in ("work_start", "work_close") else "")}
         if name not in room_work.TOOLS:
             return {"ok": False, "error": "bot_chat_only", "note": room_work.BOT_CHAT_ONLY}
     if name == "work_note":
@@ -1162,6 +1194,87 @@ def _handle(name: str, args: dict, session_id: Any) -> dict:
         if moved and not sent.get("ok"):
             store.update(work.ref, reply_to=before)
     return sent
+
+
+def _elsewhere(home: Path, name: str, args: dict, chat: str) -> dict:
+    """work_list, work_read, work_send and work_stop from another of the
+    bot's chats (a call's job, a long Bot Chat's call's side chat, any chat
+    the user talks to the bot in): the Bot Chat's own workstreams, read, sent
+    the user's words or stopped as the Bot Chat would, and the answer says
+    whether it went through (notifier issue 1717). Only from a turn the user
+    started: a wake there carries no ask of theirs. The send quotes the user's
+    words from this chat, so a go-ahead given here reaches the workstream as
+    one given in the Bot Chat does, and its report goes to the Bot Chat."""
+    store = work_store.Store(home)
+    if name == "work_list":
+        _sweep(home, store)
+        return _list(store, args)
+    if name in ("work_send", "work_stop"):
+        if not work_coord.user_wrote(home, chat):
+            return {"ok": False, "error": "not_users_turn", "note": ELSEWHERE_NOT_USERS}
+        platform = _shared_platform(home, chat)
+        if platform:
+            return {"ok": False, "error": "shared_chat", "note": ELSEWHERE_SHARED.format(platform=platform)}
+    broker = work_broker.Broker(home)
+    _sweep(home, store, broker)
+    work = store.get(args.get("ref"))
+    if work is None:
+        return _no_such(args.get("ref"))
+    if name == "work_read":
+        return _read(home, work, bool(args.get("transcript")))
+    if work.kind != "workstream" or _from_call(work) or _in_room(work) or work.session_id == chat:
+        # Asks are the Bot Chat's to answer, a call's job is its call's, and
+        # work a group room sent reports there, out of this chat's sight.
+        return {"ok": False, "ref": work.ref, "error": "not_bot_chats", "note": ELSEWHERE_NOT_HERS.format(ref=work.ref)}
+    if name == "work_stop":
+        stopped = _stop(store, broker, work)
+        if stopped.get("ok"):
+            stopped["note"] = stopped.get("note", "") + ELSEWHERE_STOPPED
+        return stopped
+    # The user's own words, read from this chat: never another bot's ask's.
+    sent = _send(home, store, broker, work, {key: value for key, value in args.items() if key != "ask"}, chat)
+    if sent.get("ok"):
+        sent["note"] = sent.get("note", "") + ELSEWHERE_SENT.format(ref=work.ref)
+    return sent
+
+
+def _shared_platform(home: Path, chat: str) -> str:
+    """The messaging platform this chat is on (Telegram, Slack, email…),
+    where people other than the owner may write and Hermes saves their
+    messages as plain user rows, or '' for the owner's own chats: Conduit's,
+    the desktop's, a terminal's and a call's job. Unreadable: the owner's,
+    as the rest of the plugin reads a chat it can't place."""
+    _, inside = _workstream(chat, home)
+    if inside is not None and _from_call(inside):
+        return ""
+    try:
+        from . import reply_sources
+
+        source = _session_source(home, chat)
+        return source if source and reply_sources.is_messaging(source) else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _session_source(home: Path, chat: str) -> str:
+    """The chat's ``source`` in this bot's own state.db (``home``'s, never
+    the launch profile's on a host serving several), or ''."""
+    import sqlite3
+
+    path = Path(home) / "state.db"
+    if not chat or not path.exists():
+        return ""
+    try:
+        db = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=1.0)
+    except sqlite3.Error:
+        return ""
+    try:
+        row = db.execute("SELECT source FROM sessions WHERE id = ?", (chat,)).fetchone()
+    except sqlite3.Error:
+        return ""
+    finally:
+        db.close()
+    return str(row[0] or "").strip().lower() if row else ""
 
 
 def _stop(store: work_store.Store, broker: work_broker.Broker, work: work_store.Work) -> dict:
@@ -1671,6 +1784,8 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
     default = store.workstream_model()
     chat_model = {} if picked or default.get("model") else work_models.bot_chat(
         home, work_broker.profile_of(home), coordinator)
+    # What it starts on, named, so a later send can tell the user's own switch in its chat from it.
+    on = picked or _named_model(home, {**chat_model, **default})
 
     def created(session_id: str) -> None:
         # Kept before the prompt goes in, so the turn's end finds its row.
@@ -1728,6 +1843,8 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
     # settles it.
     try:
         store.update(work.ref, session_id=started.session_id)
+        if on:
+            store.set_meta(_MODEL_ON + work.ref, json.dumps(on))
         # Only while it's starting: a short turn may have ended (and been
         # settled) before the start returned.
         store.update(work.ref, status="running", only_if=("starting",))
@@ -2026,8 +2143,14 @@ def _users_words(home: Path, coordinator: str) -> str:
         return ""
     finally:
         db.close()
-    if not row or row[1] is not None or not isinstance(row[0], str):
+    if not row or row[1] not in (None, "steer") or not isinstance(row[0], str):
         return ""  # a hidden turn, or another kind of row: not the user's words
+    if row[1] == "steer":
+        # A follow-up steered into a busy chat (the Watch, CarPlay, a call):
+        # the user's, whatever it starts with, inside Hermes' wrapper.
+        from . import studio_plan_note
+
+        return studio_plan_note.steered_words(row[0])  # never a Studio note steered with them
     if row[0].startswith("Work update from ") or work_coord.hermes_own(row[0]):
         return ""  # a work update stored without its hidden mark, or a row Hermes wrote
     return row[0].strip()
@@ -3182,7 +3305,7 @@ def _deliver(store: work_store.Store, broker: work_broker.Broker, work: work_sto
     try:
         _worktree_back(store, work.ref)
         yolo = _yolo(home, store, work.ref)
-        outcome, tip = broker.send(work.session_id, words, how, yolo=yolo)
+        outcome, tip = broker.send(work.session_id, words, how, yolo=yolo, **_model_follow(store, work))
         _yolo_sent(store, work.ref, yolo)
     except Exception as error:  # noqa: BLE001 — the row never holds a slot it isn't using
         with _wake_lock:
@@ -3635,6 +3758,9 @@ END_BYPASS_BUDGET_S = 20.0
 _YOLO_SET = "yolo_set:"
 # A workstream's own git worktree (work_trees), as JSON.
 _WORKTREE = "worktree:"
+# The model a workstream was last put on by the plugin (its start, or a send that followed the Workstream
+# Model): {"model", "provider"?, "reasoning_effort"?}. A session on another one was switched by the user.
+_MODEL_ON = "model_on:"
 
 
 def _worktree_of(store: work_store.Store, ref: str) -> Optional[dict]:
@@ -6689,7 +6815,8 @@ def app_settings(home: Path) -> dict:
     ``coordinations``), ``max_running`` (with ``max_running_limit``),
     ``after_restart`` (continue or ask), ``workstream_approvals`` (chats,
     ask or off), the bot's own approval mode in Hermes (``chat_approvals``),
-    ``workstream_model``, the model new workstreams start on (None: the
+    ``workstream_model``, the model new workstreams start on and new work
+    sent to one whose model the user didn't change in its chat (None: the
     bot's own; only ``reasoning_effort``: the bot's model at that level),
     and ``unavailable``, why workstreams can't run on this
     Hermes, or ''."""
@@ -6751,7 +6878,7 @@ def app_set_settings(home: Path, body: Optional[dict]) -> dict:
         store.set_workstream_approvals(body["workstream_approvals"])
         end_bypasses(home)
     if "workstream_model" in body:
-        # New workstreams only: a running one keeps the model it started on.
+        # A running turn keeps its model; new work sent to a workstream later switches it (_model_follow).
         store.set_workstream_model(picked)
     if "coordination" in body:
         store.set_coordination(body["coordination"])
@@ -6799,14 +6926,25 @@ def _model_pick_ok(picked: Any) -> bool:
     return work_store.model_pick_ok(picked)
 
 
-def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = None) -> dict:
+def sessions_revision(session_ids: list[str]) -> str:
+    """What a list of workstream chats is, in a few characters: the same ids,
+    in any order, give the same revision, so a client that holds a list with
+    this revision holds this list, whichever Hermes it read it from."""
+    return hashlib.sha256("\n".join(sorted(session_ids)).encode()).hexdigest()[:16]
+
+
+def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = None,
+             sessions_rev: Optional[str] = None) -> dict:
     """The bot's work for the Work panel: every open (unresolved) row,
     active work first, then the rest by when it last changed, each with
     what the user can do with it, and the counts the Work strip shows.
     ``resolved``: the Resolved list instead, last resolved first, a page at
     a time (``before``: resolved before that time). The open list also has
     ``coordination``: its ``mode`` and, when it's on, ``items``, what the Bot
-    Chat did to keep the work in step over the last day (work_coord.app_items)."""
+    Chat did to keep the work in step over the last day (work_coord.app_items).
+    ``sessions_rev``: the ``workstream_sessions_rev`` of the list the client
+    holds; when it's still the list, ``workstream_sessions`` is left out, since
+    it names every workstream ever started and clients read often (issue 1732)."""
     home = Path(home)
     mode = policy(home)
     out = {"policy": mode, "bot": _bot_name(home), "bot_chat": _bot_chat_of(home),
@@ -6840,7 +6978,12 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
     out["resolved_count"] = store.count(closed=True)
     # Every workstream's chat, listed or not, so Conduit keeps a resolved
     # one out of its chat lists as Hermes does.
-    out["workstream_sessions"] = store.session_ids()
+    sessions = store.session_ids()
+    out["workstream_sessions_rev"] = sessions_revision(sessions)
+    if sessions_rev == out["workstream_sessions_rev"]:
+        del out["workstream_sessions"]
+    else:
+        out["workstream_sessions"] = sessions
     screen = out["screen"]
     # Open work stays listed however old: it leaves when the user or the
     # bot resolves it (nothing resolves itself, Eric 2026-11-01).
@@ -7186,6 +7329,11 @@ def _answer_for_another_chat(home: Path, args: dict, session_id: Any, chat: str)
         return None
     if not work_coord.user_wrote(home, session_id):
         return None
+    platform = _shared_platform(home, chat)
+    if platform:
+        # Someone other than the user may have written it (#1727's review).
+        return {"ok": False, "id": wanted, "error": "shared_chat", "note": ELSEWHERE_SHARED_ANSWER.format(
+            platform=platform, id=wanted)}
     status, choice = work_coord.answer_given(asked, " ".join(str(args.get("answer") or "").split()))
     if not status:
         return None
@@ -7674,6 +7822,69 @@ def digest(session_id: Any, told: Callable[..., bool] = lambda _text, slot=None:
             f"it is):\n{body}{proposals}" + (f"\n{screen}" if screen else ""))
 
 
+def _named_model(home: Path, model: dict) -> dict:
+    """``model`` as a session runs it: the bot's own model (its config's)
+    when it names none, with any level it carries; {} when that can't be
+    read."""
+    if model.get("model"):
+        return dict(model)
+    own = work_models.profile_model(home)
+    return {**own, **model} if own else {}
+
+
+def _setting_model(home: Path, store: work_store.Store, coordinator: str) -> dict:
+    """The model a workstream starts on now, by the user's Workstream Model
+    (or the Bot Chat's, for "Same as bot chat"), named; {} when this
+    process can't read the Bot Chat's pick."""
+    default = store.workstream_model()
+    chat = {} if default.get("model") else work_models.bot_chat(home, work_broker.profile_of(home), coordinator,
+                                                                strict=True)
+    if chat is None:
+        return {}  # couldn't read the Bot Chat's pick here: the workstream keeps the model it's on
+    return _named_model(home, {**chat, **default})
+
+
+def _model_follow(store: work_store.Store, work: work_store.Work) -> dict:
+    """``broker.send``'s model switch for new words into a workstream: it
+    goes onto the Workstream Model as the user has it set now (Eric
+    2026-12-18: Yae Miko sent new work into a workstream started before the
+    change, which kept its old model), unless the user switched the
+    workstream's model in its own chat, or it runs on a model named for it
+    alone (work_start's model) or is a call's. Nothing for those."""
+    if work.kind != "workstream" or (work.executor or {}).get("model") or _from_call(work):
+        return {}
+    home = store.home
+
+    def model_for(on: dict) -> Optional[dict]:
+        kept = store.get_meta(_MODEL_ON + work.ref)
+        try:
+            put = json.loads(kept) if kept else {}
+        except ValueError:
+            put = {}
+        if not on.get("model"):
+            return None  # Hermes didn't say: nothing to tell the user's own switch from
+        if not isinstance(put, dict) or not put.get("model"):
+            # Started before the plugin kept it: taken as what it runs, and kept now even when no switch
+            # follows, so only a later switch in its chat counts as the user's.
+            put = {key: on[key] for key in ("model", "provider") if on.get(key)}
+            model_set(put)
+        wanted = _setting_model(home, store, work.coordinator)
+        if not work_models.same(on, {key: put[key] for key in ("model", "provider") if put.get(key)}):
+            if wanted.get("model") and work_models.same(on, {key: wanted[key] for key in ("model", "provider")
+                                                             if wanted.get(key)}):
+                # On the setting's model after all (a switch whose answer was lost): kept as the plugin's.
+                model_set({key: on[key] for key in ("model", "provider") if on.get(key)})
+            return None  # else the user picked another model in its chat: theirs stands
+        if not wanted.get("model") or work_models.same(on, wanted):
+            return None
+        return wanted
+
+    def model_set(wanted: dict) -> None:
+        store.set_meta(_MODEL_ON + work.ref, json.dumps(wanted))
+
+    return {"model_for": model_for, "model_set": model_set}
+
+
 def _settings_line(home: Path, store: work_store.Store) -> str:
     """How the user set this bot's work up, so the bot can say so when
     asked; it doesn't change them itself."""
@@ -7690,7 +7901,8 @@ def _settings_line(home: Path, store: work_store.Store) -> str:
              else "workstreams run on the model this Bot Chat is on")
     if picked.get("reasoning_effort"):
         model += f" {_reasoning_phrase(picked['reasoning_effort'])}"
-    model += " (work_start's model takes another for one workstream only when their own words name it)"
+    model += (", and a workstream you send new work to switches to it unless the user changed that one's model "
+              "in its chat (work_start's model takes another for one workstream only when their own words name it)")
     together = {"ask": "you ask them before you start, stop or redirect work on your own",
                 "auto": "you keep the workstreams in step on your own",
                 "off": "you only pass their reports on"}[work_coord.mode(store)]

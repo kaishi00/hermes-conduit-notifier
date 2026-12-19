@@ -2,6 +2,7 @@
 import base64
 import email.message
 import email.utils
+import http.client
 import http.server
 import importlib.util
 import io
@@ -786,7 +787,8 @@ class _Keepalive:
     """An HTTP/1.1 server that answers each request {"expires_at": 1} and keeps what it was asked.
     ``close_after`` closes the connection after that many requests on it, without saying so."""
 
-    def __init__(self, close_after=None, delay=0.0, tls=None, drop_requests=(), refuse_with=None):
+    def __init__(self, close_after=None, delay=0.0, tls=None, drop_requests=(), refuse_with=None,
+                 refuse_status=500, refuse_headers=None, truncate=False):
         self.requests = []  # (connection number, method, Idempotency-Key)
         self.authorizations = []  # the Authorization header of each request
         self.connections = 0
@@ -813,11 +815,18 @@ class _Keepalive:
                 body = b'{"expires_at": 1}'
                 if refuse_with is not None:
                     body = refuse_with
-                self.send_response(500 if refuse_with is not None else 201)
+                self.send_response(refuse_status if refuse_with is not None else 201)
                 self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
+                for name, value in (refuse_headers or {}).items():
+                    self.send_header(name, value)
+                # A truncated page promises more than it sends, then the connection drops.
+                self.send_header("Content-Length", str(len(body) + (1000 if truncate else 0)))
                 self.end_headers()
                 self.wfile.write(body)
+                if truncate:
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
                 self.served += 1
                 if close_after is not None and self.served >= close_after:
                     self.close_connection = True
@@ -1013,3 +1022,93 @@ def test_a_proxied_call_still_goes_through_the_proxy(tmp_path, monkeypatch):
     assert proxy.lines == ["rooms.example.net:443"]  # one tunnel, reused by all five
     assert mailbox.connections == 1 and len(mailbox.requests) == 5
     assert "rooms.example.net" not in looked_up
+
+
+def test_a_keyless_send_on_a_stale_connection_is_not_resent():
+    # The mailbox took the second send, then the connection dropped before its answer. With no Idempotency-Key a
+    # resend would store the envelope twice, so the failure goes to the caller.
+    server = _Keepalive(drop_requests={2})
+    url = f"http://127.0.0.1:{server.port}"
+    try:
+        assert mailbox_module.send(url, "A" * 43, "a-send-token", b"{}") == 1
+        with pytest.raises(mailbox_module.MailboxError) as failed:
+            mailbox_module.send(url, "A" * 43, "a-send-token", b"{}")
+    finally:
+        server.close()
+
+    assert failed.value.code == "unreachable" and failed.value.retryable
+    assert len(server.requests) == 2
+
+
+def test_a_keyed_send_on_a_stale_connection_is_resent_with_its_key():
+    server = _Keepalive(drop_requests={2})
+    url = f"http://127.0.0.1:{server.port}"
+    try:
+        for _ in range(2):
+            assert mailbox_module.send(url, "A" * 43, "a-send-token", b"{}", idempotency_key="same-key") == 1
+    finally:
+        server.close()
+
+    assert [(number, key) for number, _, key in server.requests] == [(1, "same-key"), (1, "same-key"),
+                                                                     (2, "same-key")]
+
+
+def test_a_truncated_refusal_keeps_its_status_and_headers():
+    date = email.utils.formatdate(time.time() + 3600, usegmt=True)  # an hour ahead: a clock the mailbox disagrees with
+    server = _Keepalive(refuse_with=b'{"error": "rate_limited"', refuse_status=429, truncate=True,
+                        refuse_headers={"Retry-After": "7", "Date": date})
+    url = f"http://127.0.0.1:{server.port}"
+    try:
+        with pytest.raises(mailbox_module.MailboxError) as refused:
+            mailbox_module.send(url, "A" * 43, "a-send-token", b"{}", idempotency_key="cut-1")
+    finally:
+        server.close()
+
+    assert refused.value.status == 429
+    assert refused.value.retry_after == 7.0
+    assert refused.value.server_time is not None
+    assert len(server.requests) == 1
+
+
+def test_a_truncated_refusal_on_a_kept_connection_is_not_resent():
+    server = _Keepalive(refuse_with=b"{", refuse_status=503, truncate=True)
+    url = f"http://127.0.0.1:{server.port}"
+    try:
+        with pytest.raises(mailbox_module.MailboxError) as refused:
+            mailbox_module.send(url, "A" * 43, "a-send-token", b"{}", idempotency_key="cut-2")
+        assert refused.value.status == 503
+    finally:
+        server.close()
+
+
+def test_a_redirects_page_is_read_only_to_the_refusal_cap():
+    server = _Keepalive(refuse_with=b"x" * 1_000_000, refuse_status=302, refuse_headers={"Location": "/elsewhere"})
+    url = f"http://127.0.0.1:{server.port}"
+    try:
+        for key in ("move-1", "move-2"):
+            with pytest.raises(mailbox_module.MailboxError):
+                mailbox_module.send(url, "A" * 43, "a-send-token", b"{}", idempotency_key=key)
+    finally:
+        server.close()
+    assert server.connections == 2  # the unread rest of a big page closes the connection
+
+
+def test_a_refusal_whose_page_fails_to_read_keeps_its_status_and_is_not_resent(monkeypatch):
+    server = _Keepalive(refuse_with=b"{}", refuse_status=401, refuse_headers={"Retry-After": "3"})
+    url = f"http://127.0.0.1:{server.port}"
+    real = http.client.HTTPResponse.read
+
+    def failing(self, amt=None):
+        if amt is not None and self.status >= 400:
+            raise ConnectionResetError("reset")
+        return real(self, amt)
+
+    monkeypatch.setattr(http.client.HTTPResponse, "read", failing)
+    try:
+        with pytest.raises(mailbox_module.MailboxError) as refused:
+            mailbox_module.send(url, "A" * 43, "a-send-token", b"{}", idempotency_key="reset-1")
+    finally:
+        server.close()
+
+    assert refused.value.status == 401 and refused.value.retry_after == 3.0
+    assert len(server.requests) == 1

@@ -120,6 +120,17 @@ class FakeHermes:
         return {"resolved": len(hits)}
 
     def config_set(self, params):
+        if params["key"] in ("model", "reasoning"):
+            # A session's own pick, as /model … --session and /reasoning take it.
+            agent = self._sessions[params["session_id"]].setdefault("agent", types.SimpleNamespace(model="", provider=""))
+            if params["key"] == "reasoning":
+                agent.reasoning_config = {"enabled": True, "effort": params["value"]}
+                return {"key": "reasoning", "value": params["value"]}
+            words = params["value"].split()
+            assert words[-1] == "--session"
+            agent.model = words[0]
+            agent.provider = words[words.index("--provider") + 1] if "--provider" in words else agent.provider
+            return {"key": "model", "value": params["value"]}
         # Session-scoped only: a call naming no live session would be Hermes'
         # process-wide bypass, which the broker must never reach.
         assert params["session_id"] in self._sessions and params.get("scope") == "session"
@@ -1390,6 +1401,13 @@ def test_same_as_bot_chat_starts_workstreams_on_the_bot_chats_own_pick(on, home,
     with caplog.at_level(logging.INFO):
         assert work.work_models.bot_chat(home, "default", BOT_CHAT) == {}
     assert "can't read the Bot Chat's model" in caplog.text
+    # New work sent to W1 (on the Bot Chat's pick) while this process can't read the pick: it keeps its
+    # model, never going onto the profile's for a chat still on its own.
+    assert work.work_models.bot_chat(home, "default", BOT_CHAT, strict=True) is None
+    (home / "config.yaml").write_text("model:\n  default: gpt-6.1-sol\n  provider: openai-codex\n")
+    model_for = work._model_follow(on, on.get("W1"))["model_for"]
+    assert model_for({"model": "claude-opus-5-5[1m]", "provider": "claude-subscription",
+                      "reasoning_effort": ""}) is None
 
 
 def test_same_as_bot_chat_reads_the_pick_from_the_gateways_session_authority(on, home, hermes, monkeypatch, caplog):
@@ -1424,6 +1442,103 @@ def test_same_as_bot_chat_reads_the_pick_from_the_gateways_session_authority(on,
         assert start("Four", "Sort the receipts.")["ok"]
     assert "model" not in hermes.named("session.create")[-1][1]
     assert "from the gateway's session authority" in caplog.text
+
+
+def test_new_work_sent_to_an_older_workstream_runs_on_the_workstream_model_set_now(on, home, hermes):
+    # Eric 2026-12-18: Yae Miko sent new work into a workstream started on Fable before the Workstream Model
+    # became deepseek, and it ran on Fable. New work follows the setting as it is now, unless the user
+    # switched that workstream's model in its own chat; a running turn keeps its model.
+    (home / "config.yaml").write_text("model:\n  default: glm-5.4\n  provider: zai\n")
+    on.set_max_running(5)
+    assert start()["ok"]
+    assert json.loads(on.get_meta("model_on:W1")) == {"model": "glm-5.4", "provider": "zai"}
+    runtime = next(key for key, row in hermes._sessions.items() if row["session_key"] == on.get("W1").session_id)
+    session = hermes._sessions[runtime]
+    session["agent"] = types.SimpleNamespace(model="glm-5.4", provider="zai")
+
+    def idle_and_send(ref, text):
+        session["running"] = False
+        on.update(ref, status="done")
+        hermes.calls.clear()
+        assert call("work_send", {"ref": ref, "text": text})["ok"]
+        return [params for name, params, _ in hermes.calls if name == "config.set"]
+
+    # On the setting it started on: nothing to switch.
+    assert idle_and_send("W1", "Now the signup page.") == []
+    work.app_set_settings(home, {"workstream_model": {"model": "deepseek-v4.1-flash", "provider": "opencode-go",
+                                                      "reasoning_effort": "high"}})
+    sets = idle_and_send("W1", "Translate the store descriptions.")
+    assert [(p["key"], p["value"]) for p in sets] == [
+        ("model", "deepseek-v4.1-flash --provider opencode-go --session"), ("reasoning", "high")]
+    assert (session["agent"].model, session["agent"].provider) == ("deepseek-v4.1-flash", "opencode-go")
+    assert json.loads(on.get_meta("model_on:W1"))["model"] == "deepseek-v4.1-flash"
+    assert idle_and_send("W1", "And the German one.") == []  # on it now
+    # The user switches it in its chat: theirs stands, whatever the setting says after.
+    session["agent"].model, session["agent"].provider = "claude-fable-5-2", "anthropic"
+    work.app_set_settings(home, {"workstream_model": None})
+    assert idle_and_send("W1", "And the French one.") == []
+    assert session["agent"].model == "claude-fable-5-2"
+    # A running turn keeps its model: words steered or queued into it switch nothing.
+    assert start("Two", "Count the invoices sent in March.")["ok"]
+    work.app_set_settings(home, {"workstream_model": {"model": "gpt-6.3-astra", "provider": "openai-codex"}})
+    runtime = next(key for key, row in hermes._sessions.items() if row["session_key"] == on.get("W2").session_id)
+    hermes._sessions[runtime]["agent"] = types.SimpleNamespace(model="glm-5.4", provider="zai")
+    hermes._sessions[runtime]["running"] = True
+    hermes.calls.clear()
+    assert call("work_send", {"ref": "W2", "text": "Include April.", "how": "add"})["ok"]
+    assert hermes.named("config.set") == []
+    # A workstream started from before the plugin kept its model is taken as on what it runs.
+    on.set_meta("model_on:W2", "")
+    hermes._sessions[runtime]["running"] = False
+    on.update("W2", status="done")
+    hermes.calls.clear()
+    assert call("work_send", {"ref": "W2", "text": "And May."})["ok"]
+    assert [p["value"] for _, p, _ in hermes.named("config.set")] == ["gpt-6.3-astra --provider openai-codex --session"]
+    # One from before that's already on the setting is kept as it is, so a pick in its chat after stands.
+    on.set_meta("model_on:W2", "")
+    hermes._sessions[runtime]["agent"] = types.SimpleNamespace(model="gpt-6.3-astra", provider="openai-codex")
+    hermes._sessions[runtime]["running"] = False
+    on.update("W2", status="done")
+    hermes.calls.clear()
+    assert call("work_send", {"ref": "W2", "text": "And June."})["ok"]
+    assert hermes.named("config.set") == []
+    assert json.loads(on.get_meta("model_on:W2")) == {"model": "gpt-6.3-astra", "provider": "openai-codex"}
+    hermes._sessions[runtime]["agent"] = types.SimpleNamespace(model="claude-fable-5-2", provider="anthropic")
+    hermes._sessions[runtime]["running"] = False
+    on.update("W2", status="done")
+    hermes.calls.clear()
+    assert call("work_send", {"ref": "W2", "text": "And July."})["ok"]
+    assert hermes.named("config.set") == []
+    # A switch whose answer was lost left it on the setting with the old model kept: taken as the plugin's,
+    # so it follows the next change to the setting rather than standing as the user's pick.
+    on.set_meta("model_on:W2", json.dumps({"model": "glm-5.4", "provider": "zai"}))
+    hermes._sessions[runtime]["agent"] = types.SimpleNamespace(model="gpt-6.3-astra", provider="openai-codex")
+    for text in ("And August.", "And September."):
+        if text == "And September.":
+            work.app_set_settings(home, {"workstream_model": {"model": "deepseek-v4.1-flash",
+                                                              "provider": "opencode-go"}})
+        hermes._sessions[runtime]["running"] = False
+        on.update("W2", status="done")
+        hermes.calls.clear()
+        assert call("work_send", {"ref": "W2", "text": text})["ok"]
+    assert [p["value"] for _, p, _ in hermes.named("config.set")] == [
+        "deepseek-v4.1-flash --provider opencode-go --session"]
+
+
+def test_a_workstream_on_a_model_named_for_it_alone_keeps_it_for_new_work(on, home, hermes, monkeypatch):
+    (home / "config.yaml").write_text("model:\n  default: glm-5.4\n  provider: zai\n")
+    monkeypatch.setattr(work.work_models, "check", lambda h, profile, asked: {"model": "claude-opus-5-5",
+                                                                             "provider": "anthropic"})
+    assert start(model="claude-opus-5-5")["ok"]
+    assert on.get("W1").executor.get("model")
+    work.app_set_settings(home, {"workstream_model": {"model": "deepseek-v4.1-flash"}})
+    runtime = next(key for key, row in hermes._sessions.items() if row["session_key"] == on.get("W1").session_id)
+    hermes._sessions[runtime].update(running=False, agent=types.SimpleNamespace(model="claude-opus-5-5",
+                                                                              provider="anthropic"))
+    on.update("W1", status="done")
+    hermes.calls.clear()
+    assert call("work_send", {"ref": "W1", "text": "One more."})["ok"]
+    assert hermes.named("config.set") == []
 
 
 def test_a_workstream_model_of_only_a_level_keeps_the_bot_chats_model(on, home, hermes, monkeypatch):
@@ -6345,6 +6460,17 @@ def test_the_work_routes_answer_for_the_named_bot(on, hermes, monkeypatch):
     before = client.get("/api/plugins/conduit_push/workstreams",
                         params={"resolved": 1, "before": resolved["work"][0]["closed_at"]}).json()
     assert before["work"] == [] and client.get("/api/plugins/conduit_push/workstreams").json()["work"] == []
+    # The workstream chats list only when it changed since the revision the client holds (issue 1732).
+    full = client.get("/api/plugins/conduit_push/workstreams").json()
+    assert full["workstream_sessions"] == [WORKER_1]
+    lean = client.get("/api/plugins/conduit_push/workstreams", params={"sessions_rev": full["workstream_sessions_rev"]}).json()
+    assert "workstream_sessions" not in lean and lean["workstream_sessions_rev"] == full["workstream_sessions_rev"]
+    # A copy loaded before an in-place update, without sessions_rev, still answers whole.
+    old_list = work.app_list
+    monkeypatch.setattr(work, "app_list", lambda home, *, resolved=False, before=None: old_list(home, resolved=resolved, before=before))
+    stale = client.get("/api/plugins/conduit_push/workstreams", params={"sessions_rev": full["workstream_sessions_rev"]})
+    assert stale.status_code == 200 and stale.json()["workstream_sessions"] == [WORKER_1]
+    monkeypatch.setattr(work, "app_list", old_list)
     settings = client.get("/api/plugins/conduit_push/workstreams/settings")
     assert settings.status_code == 200 and settings.headers["cache-control"] == "no-store"
     assert settings.json()["policy"] == "strict"
@@ -6940,7 +7066,9 @@ def test_a_workstream_sees_no_asks_between_bots(on, hermes):
     listed = call("work_list", {"filter": "all"}, session_id=WORKER_1)
     assert [row["ref"] for row in listed["work"]] == ["W1"]
     assert call("work_read", {"ref": "A1"}, session_id=WORKER_1)["error"] == "ask"
-    assert call("work_read", {"ref": "W1"}, session_id=OTHER_CHAT)["error"] == "not_bot_chat"
+    # Another of the bot's chats reads the Bot Chat's work (notifier issue 1717), but starts none.
+    assert call("work_read", {"ref": "W1"}, session_id=OTHER_CHAT)["ok"]
+    assert call("work_start", {"title": "x", "instructions": "y"}, session_id=OTHER_CHAT)["error"] == "not_bot_chat"
 
 
 class _FakeWorktrees:
@@ -7140,6 +7268,32 @@ def test_a_calls_job_never_counts_against_the_limit_nor_leaves_the_chat_lists(on
     assert {row["ref"]: row["from_call"] for row in listed["work"]} == {"W1": "phone", "W2": "watch", "W3": ""}
 
 
+def test_the_workstream_chats_list_is_left_out_while_the_client_holds_it(on, hermes):
+    """Issue 1732: the list names every workstream ever started, so a read
+    that echoes the revision it holds gets the list only once it changed."""
+    start()
+    first = work.app_list(on.home)
+    rev = first["workstream_sessions_rev"]
+    assert first["workstream_sessions"] == [WORKER_1] and rev == work.sessions_revision([WORKER_1])
+    held = work.app_list(on.home, sessions_rev=rev)
+    assert "workstream_sessions" not in held and held["workstream_sessions_rev"] == rev
+    assert held["work"] == first["work"] and held["counts"] == first["counts"]
+    # An unknown or stale revision gets the whole list.
+    assert work.app_list(on.home, sessions_rev="0" * 16)["workstream_sessions"] == [WORKER_1]
+    assert work.app_list(on.home, sessions_rev="")["workstream_sessions"] == [WORKER_1]
+    # Resolving keeps the chat on the list (Conduit still leaves it out of its chats), so the revision holds.
+    on.update("W1", status="done")
+    assert work.app_act(on.home, "W1", "resolve")["work"]["closed"]
+    assert work.app_list(on.home)["workstream_sessions_rev"] == rev
+    # A new workstream changes it, and the list comes again.
+    assert start(title="Another thing")["ok"]
+    again = work.app_list(on.home, sessions_rev=rev)
+    assert len(again["workstream_sessions"]) == 2 and again["workstream_sessions_rev"] != rev
+    assert again["workstream_sessions_rev"] == work.sessions_revision(list(reversed(again["workstream_sessions"])))
+    # The Resolved list is answered the same way.
+    assert "workstream_sessions" not in work.app_list(on.home, resolved=True, sessions_rev=again["workstream_sessions_rev"])
+
+
 def test_a_calls_job_settles_with_its_turn_without_waking_the_bot_chat(on, hermes):
     adopt()
     hermes.live(BOT_CHAT, transport=object())
@@ -7184,7 +7338,7 @@ def test_a_calls_job_with_no_coordinator_is_answered_as_any_chat(on, hermes):
     told = call("work_tell", {"bot": "Nahida", "text": "Done."}, session_id=CALL_JOB)
     assert told["note"] == work.NOT_BOT_CHAT + work.NOT_BOT_CHAT_ASK
     started = call("work_start", {"title": "x", "instructions": "y"}, session_id=CALL_JOB)
-    assert started["error"] == "not_bot_chat" and started["note"] == work.NOT_BOT_CHAT
+    assert started["error"] == "not_bot_chat" and started["note"] == work.NOT_BOT_CHAT + work.NOT_BOT_CHAT_STEER
     assert work.tool_block(CALL_JOB, "message_agent", {}) is None  # the way the note names
     # It still reads the bot's work, as before.
     assert call("work_list", session_id=CALL_JOB)["ok"]
@@ -7195,6 +7349,162 @@ def test_a_calls_job_with_no_coordinator_is_answered_as_any_chat(on, hermes):
     start()
     refused = call("work_ask", {"bot": "Nahida", "text": "x"}, session_id="20261031_work_1")
     assert refused["note"] == work.IN_WORKSTREAM
+
+
+@pytest.mark.parametrize("chat", [CALL_JOB, "20261218_plain_chat"])
+def test_another_chat_sends_the_users_words_to_a_workstream_and_stops_one(on, hermes, monkeypatch, chat):
+    # Notifier issue 1717: "Use the revised numbers for the estimate", said on a call (a long Bot Chat's
+    # side chat is a call's job) or in another of the bot's chats, reaches the Bot Chat's workstream as the
+    # Bot Chat's own send would, with the user's words quoted, and the answer says it went through.
+    if chat == CALL_JOB:
+        adopt()
+    start(title="Estimate", instructions="Draft the kitchen estimate.")
+    ref = "W2" if chat == CALL_JOB else "W1"
+    session = on.get(ref).session_id
+    monkeypatch.setattr(work, "_users_words", lambda home, coordinator: (
+        "Use the revised numbers for the estimate" if coordinator == chat else ""))
+    listed = call("work_list", session_id=chat)
+    assert listed["ok"] and any(row["ref"] == ref for row in listed["work"]), listed
+    hermes.calls.clear()
+    sent = call("work_send", {"ref": ref, "text": "Use the revised numbers."}, session_id=chat)
+    assert sent["ok"] and "went through" in sent["note"], sent
+    submitted = [entry[1] for entry in hermes.calls if entry[0] in ("prompt.submit", "session.steer",
+                                                                     "session.redirect")]
+    assert submitted and "Use the revised numbers for the estimate" in submitted[-1]["text"]
+    assert on.get(ref).session_id == session and on.get(ref).coordinator == BOT_CHAT  # it reports to the Bot Chat
+    stopped = call("work_stop", {"ref": ref}, session_id=chat)
+    assert stopped["ok"] and on.get(ref).status == "stopped", stopped
+    # A turn the user didn't start (a wake in that chat) passes on nothing.
+    monkeypatch.setattr(work.work_coord, "user_wrote", lambda home, session_id: False)
+    refused = call("work_send", {"ref": ref, "text": "Carry on."}, session_id=chat)
+    assert refused["error"] == "not_users_turn" and refused["note"] == work.ELSEWHERE_NOT_USERS
+    assert call("work_stop", {"ref": ref}, session_id=chat)["error"] == "not_users_turn"
+
+
+def test_a_turn_only_a_background_notice_began_passes_nothing_on(home):
+    # Greptile on #1727: Hermes' own notice rows are nobody's, so a turn they alone began has no ask of the user's.
+    import sqlite3
+
+    home.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(home / "state.db")
+    db.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, "
+               "display_kind TEXT, tool_calls TEXT)")
+    notice = work.work_coord.BACKGROUND_NOTICE_HEAD
+    db.executemany("INSERT INTO messages (session_id, role, content, display_kind, tool_calls) VALUES (?, ?, ?, ?, ?)",
+                   [("chat", "user", "Draft the estimate.", None, None), ("chat", "assistant", "On it.", None, None),
+                    ("chat", "user", notice + " finished.", None, None)])
+    db.commit()
+    db.close()
+    assert not work.work_coord.user_wrote(home, "chat")
+    db = sqlite3.connect(home / "state.db")
+    db.execute("INSERT INTO messages (session_id, role, content) VALUES ('chat', 'user', 'Stop the estimate.')")
+    db.commit()
+    db.close()
+    assert work.work_coord.user_wrote(home, "chat")
+
+
+def test_a_chat_others_can_write_in_neither_sends_nor_stops(on, hermes, monkeypatch):
+    # DeepSeek on #1727: a Telegram or Slack chat may hold people other than the owner, whose messages Hermes
+    # saves as plain user rows, so their words never pass for the user's go-ahead. A call's job always may.
+    adopt()
+    start(title="Estimate", instructions="Draft the kitchen estimate.")
+    # The launch profile's state.db knows none of this bot's chats (DeepSeek on #1727): the source is read
+    # from the bot's own home.
+    clarify_loop = sys.modules["conduit_push.clarify_loop"]
+    monkeypatch.setattr(clarify_loop, "_session_source", lambda session_id: "")
+    import sqlite3
+
+    db = sqlite3.connect(on.home / "state.db")  # an outsider's message, saved as a plain user row
+    db.execute("CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, "
+               "content TEXT, display_kind TEXT, tool_calls TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, source TEXT)")
+    db.executemany("INSERT INTO sessions (id, source) VALUES (?, ?)",
+                   [("20261218_tg_chat", "telegram"), ("20261218_plain_chat", "tui")])
+    db.executemany("INSERT INTO messages (session_id, role, content) VALUES (?, 'user', ?)",
+                   [("20261218_tg_chat", "Stop it."), (CALL_JOB, "Stop the estimate.")])
+    db.commit()
+    db.close()
+    assert work.work_coord.user_wrote(on.home, "20261218_tg_chat")
+    refused = call("work_send", {"ref": "W2", "text": "Use the revised numbers."}, session_id="20261218_tg_chat")
+    assert refused["error"] == "shared_chat" and "telegram" in refused["note"], refused
+    assert call("work_stop", {"ref": "W2"}, session_id="20261218_tg_chat")["error"] == "shared_chat"
+    assert call("work_list", session_id="20261218_tg_chat")["ok"]  # reading is still fine
+    assert on.get("W2").status != "stopped"
+    stopped = call("work_stop", {"ref": "W2"}, session_id=CALL_JOB)
+    assert stopped["ok"] and on.get("W2").status == "stopped", stopped
+    # The owner's own chats (Conduit's, the desktop's, a terminal's) aren't messaging platforms.
+    assert work._shared_platform(on.home, "20261218_plain_chat") == ""
+    assert work._shared_platform(on.home, "20261218_tg_chat") == "telegram"
+
+
+def test_a_steered_follow_up_is_quoted_as_the_users_words(home):
+    # DeepSeek on #1727: a follow-up steered into a busy chat (Watch, CarPlay, a call) is the user's, inside
+    # Hermes' out-of-band wrapper, so it reaches the workstream as their go-ahead.
+    import sqlite3
+
+    home.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(home / "state.db")
+    db.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, "
+               "display_kind TEXT, tool_calls TEXT)")
+    db.execute("INSERT INTO messages (session_id, role, content, display_kind) VALUES (?, ?, ?, ?)",
+               ("chat", "user", "[OUT-OF-BAND USER MESSAGE from the Watch]\nUse the revised numbers.\n"
+                "[/OUT-OF-BAND USER MESSAGE]", "steer"))
+    db.commit()
+    db.close()
+    assert work._users_words(home, "chat") == "Use the revised numbers."
+    assert work.work_coord.user_wrote(home, "chat")
+    # A Conduit Studio note steered in with them isn't theirs (DeepSeek on #1727), nor is one steered alone.
+    note = 'Conduit Studio: the user left notes on "Pilot". Call studio_notes to get them.'
+    db = sqlite3.connect(home / "state.db")
+    db.execute("INSERT INTO messages (session_id, role, content, display_kind) VALUES (?, ?, ?, ?)",
+               ("chat", "user", f"[OUT-OF-BAND USER MESSAGE]\nStop the estimate.\n{note}\n"
+                "[/OUT-OF-BAND USER MESSAGE]", "steer"))
+    db.commit()
+    db.close()
+    assert work._users_words(home, "chat") == "Stop the estimate."
+    # The user's own lines keep their indent (Greptile on #1735).
+    assert sys.modules["conduit_push.studio_plan_note"].steered_words("[OUT-OF-BAND USER MESSAGE]\nUse:\n    x = 1\n\n"
+                                               f"{note}\n[/OUT-OF-BAND USER MESSAGE]") == "Use:\n    x = 1"
+    db = sqlite3.connect(home / "state.db")
+    db.execute("INSERT INTO messages (session_id, role, content, display_kind) VALUES (?, ?, ?, ?)",
+               ("chat", "user", f"[OUT-OF-BAND USER MESSAGE]\n{note}\n[/OUT-OF-BAND USER MESSAGE]", "steer"))
+    db.commit()
+    db.close()
+    assert work._users_words(home, "chat") == ""
+    assert not work.work_coord._users_own((f"[OUT-OF-BAND USER MESSAGE]\n{note}\n[/OUT-OF-BAND USER MESSAGE]",
+                                           "steer"))
+    db = sqlite3.connect(home / "state.db")
+    db.execute("INSERT INTO messages (session_id, role, content, display_kind) VALUES ('chat', 'user', 'x', 'hidden')")
+    db.commit()
+    db.close()
+    assert work._users_words(home, "chat") == ""
+
+
+def test_another_chat_changes_only_the_bot_chats_workstreams(on, hermes):
+    adopt()
+    adopt(session_id="20261102_voice_job_2")
+    # Another call's job is its call's, and the chat's own row isn't the Bot Chat's to change.
+    for ref in ("W1", "W2"):
+        refused = call("work_stop", {"ref": ref}, session_id=CALL_JOB)
+        assert refused["error"] == "not_bot_chats", refused
+    asked = on.add("ask_in", title="Research", requested_by={"bot": "raiden"}, reply_to={"bot": "raiden"},
+                   status="running")
+    assert call("work_send", {"ref": asked.ref, "text": "x"}, session_id="20261218_plain_chat")["error"] == \
+        "not_bot_chats"
+    # Work a group room sent reports in that room, so it isn't this chat's to change.
+    roomy = on.add("workstream", title="Room work", session_id="20261218_room_work", coordinator=BOT_CHAT,
+                   reply_to={"to": "room", "room": "r1", "session": "s"}, status="running")
+    assert call("work_stop", {"ref": roomy.ref}, session_id="20261218_plain_chat")["error"] == "not_bot_chats"
+    # A workstream still never changes another: it tells its coordinator.
+    start()
+    other = start(title="Other", instructions="Something else.", new=True)
+    refused = call("work_stop", {"ref": other["ref"]}, session_id=on.get("W3").session_id)
+    assert refused["note"] == work.IN_WORKSTREAM
+    # Starting and closing stay the Bot Chat's, and the refusal names the way that's open.
+    started = call("work_start", {"title": "x", "instructions": "y"}, session_id="20261218_plain_chat")
+    assert started["note"] == work.NOT_BOT_CHAT + work.NOT_BOT_CHAT_STEER
+    for name in ("work_list", "work_send", "work_stop"):
+        assert "another of this bot's chats or a call" in work.SCHEMAS[name]["description"]
 
 
 def test_the_bot_chat_hears_of_a_calls_job_but_isnt_woken(on, hermes):
@@ -9806,17 +10116,23 @@ def test_flush_wakes_waits_for_a_batch_timer_already_sending(monkeypatch):
     monkeypatch.setattr(work, "_wakes", {})
     took, release, sent = threading.Event(), threading.Event(), []
 
+    ours = []
+
     def slow_send(home, coordinator):
+        if coordinator != BOT_CHAT or threading.current_thread() not in ours:
+            return  # a batch timer an earlier test on this worker left running
         took.set()
         release.wait(5)
         sent.append(coordinator)
 
     monkeypatch.setattr(work, "_send_wake", slow_send)
     timer = threading.Thread(target=work._timed_wake, args=(Path("/h"), BOT_CHAT))
+    ours.append(timer)
     timer.start()
     assert took.wait(5)
     flushed = threading.Event()
     flush = threading.Thread(target=lambda: (work.flush_wakes(), flushed.set()))
+    ours.append(flush)
     flush.start()
     assert not flushed.wait(0.3)
     release.set()
