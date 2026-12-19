@@ -257,13 +257,18 @@ def _wait_for(store: PcControlStore, request: dict[str, Any], computer: str, inf
     if result is None:
         store.drop(request["id"])
         store.log(computer, session, action, "timeout")
-        allowed = True if not asks else _allowed(present, request.get("ask"))
-        if confirm and allowed is None:
+        # The phone copy of the ask says how it was answered, when the computer's answer never came.
+        phone = _phone_answer(present, request.get("ask")) if asks else None
+        if phone == "declined":
+            return _answer(ok=False, error="denied", computer=info["name"],
+                           note=f"The user didn't allow this chat to control {info['name']}. Don't try again unless "
+                                "they ask you to.")
+        if confirm and asks and phone is None:
             return _answer(ok=False, error="no_answer", computer=info["name"],
                            note=f"{info['name']} didn't answer in time: the user may not have allowed this chat "
                                 "there yet, or not answered the Click. Ask them in your reply, and don't click it "
                                 "again unless they say so.")
-        if confirm and allowed:
+        if confirm and (not asks or phone == "confirmed"):
             return _answer(ok=False, error="no_answer", computer=info["name"],
                            note=f"{info['name']} didn't answer in time, so it isn't known whether the user confirmed "
                                 "or the click ran. Capture to see, and don't click it again unless the user says "
@@ -353,16 +358,16 @@ def _withdraw(present: PresentStore | None, prompt_id: str) -> None:
         logger.debug("conduit_push: couldn't withdraw a computer's ask", exc_info=True)
 
 
-def _allowed(present: PresentStore | None, ask: Any) -> bool | None:
-    """Whether the user allowed the chat in its phone copy of the ask (which the computer's own answer settles
-    too), so a confirmed click's Click card was up; None when there's no copy to read."""
+def _phone_answer(present: PresentStore | None, ask: Any) -> str | None:
+    """How the phone copy of a chat's ask stands (the computer's own answer settles it too): ``waiting``,
+    ``confirmed``, ``declined``, ``expired`` or ``cancelled``; None when there's no copy to read."""
     if not ask:
         return None
     try:
         shown = (present or PresentStore(get_hermes_home())).pc_ask(ask)
     except Exception:  # noqa: BLE001
         return None
-    return None if shown is None else shown.get("status") == "confirmed"
+    return None if shown is None else str(shown.get("status") or "") or None
 
 
 def _check_args(action: str, args: dict[str, Any]) -> str:

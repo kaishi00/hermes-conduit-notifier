@@ -434,12 +434,14 @@ def test_a_first_confirmed_click_waits_for_both_asks(store, monkeypatch):
     assert tool.PC_ASK_TTL_MINUTES * 60 + tool.ASK_WAIT_S + 30 < store_mod.STALE_S
 
 
-@pytest.mark.parametrize("phone_answer, fragment", [
-    (None, "allow it on that computer or their phone"),
-    ("confirmed", "isn't known whether"),
+@pytest.mark.parametrize("phone_answer, error, fragment", [
+    (None, "no_answer", "allow it on that computer or their phone"),
+    ("confirmed", "no_answer", "isn't known whether"),
+    # Turned down on the phone, and the computer's answer never came: a no, not another ask.
+    ("declined", "denied", "didn't allow this chat"),
 ])
 def test_a_confirmed_click_that_timed_out_says_which_ask_went_unanswered(store, tmp_path, monkeypatch, phone_answer,
-                                                                         fragment):
+                                                                         error, fragment):
     present = present_mod.PresentStore(tmp_path)
     _phone(present)
     store.note_computer(PC, "Mac", "mac", "point")
@@ -457,7 +459,7 @@ def test_a_confirmed_click_that_timed_out_says_which_ask_went_unanswered(store, 
     result, _ = run_tool(store, {"action": "click", "element": 1, "confirm": True}, present=present,
                          push=lambda e: None)
     answer = json.loads(result)
-    assert answer["error"] == "no_answer" and fragment in answer["note"]
+    assert answer["error"] == error and fragment in answer["note"]
 
 
 def test_update_needed_from_the_computer_tells_the_bot_nothing_ran(store):
