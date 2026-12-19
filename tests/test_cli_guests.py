@@ -90,7 +90,7 @@ def test_cli_list_and_revoke_by_name(root, records, revokes, capsys):
     records.revoke(mei.id)
     assert cli.dispatch(_args("list")) == 0
     assert "can run commands" not in capsys.readouterr().out
-    records.update(mei.id, commands=False)  # back as it was for the revoke below
+    records.update(mei.id, commands=False)  # still being revoked: the revoke below finishes it
 
     assert cli.dispatch(_args("list", json=True)) == 0
     listed = json.loads(capsys.readouterr().out)
