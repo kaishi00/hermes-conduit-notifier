@@ -100,7 +100,7 @@ class FakeApi:
                     except OSError:
                         return
 
-            do_POST = do_DELETE = _answer
+            do_GET = do_POST = do_DELETE = _answer
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
@@ -398,3 +398,97 @@ def test_api_endpoint_without_a_key_is_api_server_off(root, env, caplog):
         turns.api_endpoint(root / "profiles" / "laifu", "laifu", hermes=_hermes(root))
     assert caught.value.code == "api_server_off"
     assert KEY not in caplog.text and KEY not in str(caught.value)
+
+
+# --- chat lists and pages (guest access, stage 2) -------------------------------
+
+
+def test_list_sessions_reads_the_plain_list_and_returns_four_fields(server):
+    server.answers.append({"json": {"object": "list", "has_more": False, "data": [
+        {"id": "api_1", "title": "Trip", "last_active": 1700000500.5, "started_at": 1700000000.0,
+         "source": "api_server", "model": "secret-model", "preview": "hello"},
+        {"id": "api_2", "title": None, "started_at": 1700000100.0, "source": "cron"},
+        {"title": "no id"}]}})
+    rows = turns.list_sessions(server.url, KEY, limit=25, offset=50)
+    assert rows == [{"id": "api_1", "title": "Trip", "updated_at": 1700000500, "source": "api_server"},
+                    {"id": "api_2", "title": "", "updated_at": 1700000100, "source": "cron"}]
+    request = server.requests[0]
+    assert request["method"] == "GET" and request["auth"] == f"Bearer {KEY}"
+    assert request["path"].startswith("/p/laifu/api/sessions?")
+    assert "limit=25" in request["path"] and "offset=50" in request["path"]
+    assert "include_children" not in request["path"]
+
+
+def test_list_sessions_failures_are_coded(server):
+    server.answers.append(401)
+    with pytest.raises(turns.GuestTurnError) as refused:
+        turns.list_sessions(server.url, KEY)
+    assert refused.value.code == "api_key_refused"
+    server.close()
+    with pytest.raises(turns.GuestTurnError) as off:
+        turns.list_sessions(server.url, KEY)
+    assert off.value.code == "api_server_off"
+
+
+def _row(mid, role, content, **more):
+    return {"id": mid, "role": role, "content": content, "timestamp": 1700000000.0 + mid, **more}
+
+
+def test_read_messages_keeps_text_and_tool_names_only(server):
+    server.answers.append({"json": {"object": "list", "data": [
+        _row(1, "user", "find it"),
+        _row(2, "assistant", "", tool_calls=[
+            {"id": "c1", "type": "function", "function": {"name": "web_search", "arguments": '{"q": "SECRET"}'}}]),
+        _row(3, "tool", "RESULT SECRET", tool_call_id="c1", tool_name="web_search"),
+        _row(4, "assistant", "Found it.", reasoning="private thoughts"),
+        _row(5, "system", "sys"),
+        _row(6, "assistant", "", display_kind="hidden")],
+        "pagination": {"has_more": False}}})
+    page = turns.read_messages(server.url, KEY, "api_1_abcd", before=None, limit=40)
+    assert page == {"messages": [
+        {"id": 1, "role": "user", "text": "find it", "at": 1700000001},
+        {"id": 2, "role": "assistant", "text": "", "at": 1700000002, "tools": ["web_search"]},
+        {"id": 4, "role": "assistant", "text": "Found it.", "at": 1700000004}], "more": False}
+    assert "SECRET" not in json.dumps(page)
+    path = server.requests[0]["path"]
+    assert path.startswith("/p/laifu/api/sessions/api_1_abcd/messages?") and "order=latest" in path
+
+
+def test_read_messages_pages_back_from_before(server):
+    rows = [_row(i, "user" if i % 2 else "assistant", f"m{i}") for i in range(1, 11)]
+    server.answers.append({"json": {"data": rows, "pagination": {"has_more": False}}})
+    page = turns.read_messages(server.url, KEY, "api_1", before=8, limit=3)
+    assert [m["id"] for m in page["messages"]] == [5, 6, 7] and page["more"] is True
+    server.answers.append({"json": {"data": rows, "pagination": {"has_more": False}}})
+    page = turns.read_messages(server.url, KEY, "api_1", before=4, limit=3)
+    assert [m["id"] for m in page["messages"]] == [1, 2, 3] and page["more"] is False
+
+
+def test_read_messages_asks_for_older_rows_while_there_are_some(server):
+    server.answers.append({"json": {"data": [_row(9, "user", "n9"), _row(10, "assistant", "n10")],
+                                    "pagination": {"has_more": True}}})
+    server.answers.append({"json": {"data": [_row(7, "user", "n7"), _row(8, "assistant", "n8")],
+                                    "pagination": {"has_more": False}}})
+    page = turns.read_messages(server.url, KEY, "api_1", before=None, limit=3)
+    assert [m["id"] for m in page["messages"]] == [8, 9, 10] and page["more"] is True
+    assert "offset=0" in server.requests[0]["path"] and "offset=2" not in server.requests[0]["path"]
+    assert "offset=2" in server.requests[1]["path"]
+
+
+def test_read_messages_404_is_not_found(server):
+    server.answers.append(404)
+    with pytest.raises(turns.GuestTurnError) as missing:
+        turns.read_messages(server.url, KEY, "api_gone", before=None)
+    assert missing.value.code == "not_found"
+
+
+def test_get_session_returns_the_marks_the_rules_read(server):
+    server.answers.append({"json": {"object": "hermes.session", "session": {
+        "id": "api_1", "title": "Bot Chat", "source": "api_server", "parent_session_id": "api_0",
+        "hidden": True, "archived": False, "is_internal_child": False, "started_at": 5.0,
+        "system_prompt": "SECRET"}}})
+    row = turns.get_session(server.url, KEY, "api_1")
+    assert row == {"id": "api_1", "title": "Bot Chat", "updated_at": 5, "source": "api_server",
+                   "parent_session_id": "api_0", "hidden": True, "archived": False, "is_internal_child": False}
+    server.answers.append(404)
+    assert turns.get_session(server.url, KEY, "api_2") is None

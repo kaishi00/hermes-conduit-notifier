@@ -757,6 +757,14 @@ notes:
     /api/sessions/{id}). The deltas and tools are what the guest's reply streams as; a renamed event
     or a stream that ends without done reaches the guest as guest.failed. upstream/test_guest_turns_upstream.py
     holds it.
+  guest lane: chat lists and pages: >-
+    A guest's chat list and pages (guest access, stage 2) read the same API server:
+    guest_turns.list_sessions (GET /api/sessions, no include_children, rows id, title, last_active or
+    started_at, source), get_session (GET /api/sessions/{id}: parent_session_id, hidden, archived,
+    is_internal_child, source, title) and read_messages (GET /api/sessions/{id}/messages?order=latest
+    with limit and offset; data rows id, role, content, tool_calls, timestamp, display_kind and
+    pagination.has_more). guest_chats decides from those marks which sessions a guest may see; a
+    renamed field would show a guest the owner's cron, child or hidden chat or an empty page.
   sqlite journal: >-
     sqlite_journal.py hands every Conduit store's journal mode to
     apply_wal_with_fallback (sqlite_support since v0.23.6, hermes_state_wal

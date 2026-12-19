@@ -32,7 +32,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 from . import guest_protocol, room_setup
 
@@ -118,6 +118,159 @@ def delete_chat(api_url: str, api_key: str, session_id: str) -> None:
         return
     if not 200 <= status < 300:
         logger.info("Guest chat not deleted: the API server answered %d", status)
+
+
+def list_sessions(api_url: str, api_key: str, *, limit: int = 50, offset: int = 0) -> list[dict]:
+    """One page of the bot's chat list (``GET /api/sessions``, no
+    ``include_children``, so Hermes leaves out the child sessions and the hidden
+    ones). Each row is ``{id, title, updated_at, source}``. Raises
+    GuestTurnError ``api_server_off`` / ``api_key_refused`` / ``list_failed``."""
+    query = urlencode({"limit": int(limit), "offset": int(offset)})
+    body = _get_json(api_url, api_key, f"/api/sessions?{query}")
+    rows = body.get("data") if isinstance(body, dict) else None
+    if body is None or not isinstance(rows, list):
+        raise GuestTurnError("list_failed", "the API server's chat list wasn't readable")
+    return [_session_summary(row) for row in rows if isinstance(row, dict) and _text(row.get("id"))]
+
+
+def get_session(api_url: str, api_key: str, session_id: str) -> Optional[dict]:
+    """One session's metadata (``GET /api/sessions/{id}``), or None when Hermes
+    has no such session: the list's four fields plus the marks that say what
+    kind of session it is (``parent_session_id``, ``hidden``, ``archived``,
+    ``is_internal_child``). Never its prompt or model."""
+    _check_target(api_url, api_key)
+    status, raw = _get(api_url, api_key, _session_path(session_id))
+    if status == 404:
+        return None
+    body = _json_of(status, raw, "get_failed")
+    row = body.get("session") if isinstance(body, dict) else None
+    if not isinstance(row, dict) or not _text(row.get("id")):
+        raise GuestTurnError("get_failed", "the API server's session wasn't readable")
+    return {**_session_summary(row), "parent_session_id": _text(row.get("parent_session_id")) or None,
+            "hidden": bool(row.get("hidden")), "archived": bool(row.get("archived")),
+            "is_internal_child": bool(row.get("is_internal_child"))}
+
+
+# Rows asked for at a time while paging back to the ones before a message.
+_PAGE_ROWS = 200
+_MAX_PAGES = 25
+
+
+def read_messages(api_url: str, api_key: str, session_id: str, *, before: Optional[int],
+                  limit: int = 40) -> dict:
+    """Up to ``limit`` user and assistant messages older than message id
+    ``before`` (the newest when None), oldest first, as
+    ``{messages: [{id, role, text, at, tools?}], more}``. Only text goes out: a
+    tool call is named by its tool (``tools``), never its arguments, and a tool's
+    result, reasoning and system rows are left out. ``more`` says older ones
+    exist. Raises GuestTurnError ``not_found`` for a session Hermes doesn't have."""
+    _check_target(api_url, api_key)
+    limit = max(1, int(limit))
+    kept: dict[int, dict] = {}
+    raw_rows = 0
+    for _ in range(_MAX_PAGES):
+        query = urlencode({"order": "latest", "limit": _PAGE_ROWS, "offset": raw_rows})
+        status, raw = _get(api_url, api_key, f"{_session_path(session_id)}/messages?{query}")
+        if status == 404:
+            raise GuestTurnError("not_found", "the API server has no such chat")
+        body = _json_of(status, raw, "read_failed")
+        rows = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(rows, list):
+            raise GuestTurnError("read_failed", "the API server's messages weren't readable")
+        raw_rows += len(rows)
+        for row in rows:
+            message = _message(row)
+            if message is not None and (before is None or message["id"] < before):
+                kept[message["id"]] = message
+        pagination = body.get("pagination") if isinstance(body.get("pagination"), dict) else {}
+        if len(kept) > limit or not rows or not pagination.get("has_more"):
+            exhausted = False
+            break
+    else:
+        exhausted = True  # paged as far as it goes: say there may be more
+    ordered = sorted(kept.values(), key=lambda m: m["id"])
+    return {"messages": ordered[-limit:], "more": exhausted or len(ordered) > limit}
+
+
+def _message(row: Any) -> Optional[dict]:
+    if not isinstance(row, dict) or row.get("role") not in ("user", "assistant"):
+        return None
+    mid = row.get("id")
+    if isinstance(mid, bool) or not isinstance(mid, int):
+        return None
+    if row.get("display_kind") == "hidden":
+        return None
+    text = _content_text(row.get("content"))
+    tools = _tool_names(row.get("tool_calls")) if row["role"] == "assistant" else []
+    if not text and not tools:
+        return None
+    stamp = row.get("timestamp")
+    message = {"id": mid, "role": row["role"], "text": text,
+               "at": int(stamp) if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) else 0}
+    if tools:
+        message["tools"] = tools
+    return message
+
+
+def _content_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):  # multimodal parts: the text ones
+        return "".join(part["text"] for part in content
+                       if isinstance(part, dict) and part.get("type") in ("text", "input_text")
+                       and isinstance(part.get("text"), str))
+    return ""
+
+
+def _tool_names(calls: Any) -> list[str]:
+    names: list[str] = []
+    for call in calls if isinstance(calls, list) else []:
+        if not isinstance(call, dict):
+            continue
+        function = call.get("function")
+        name = function.get("name") if isinstance(function, dict) else call.get("name")
+        if isinstance(name, str) and name:
+            names.append(name)
+    return names
+
+
+def _session_summary(row: dict) -> dict:
+    stamp = row.get("last_active")
+    if isinstance(stamp, bool) or not isinstance(stamp, (int, float)):
+        stamp = row.get("started_at")
+    return {"id": _text(row.get("id")), "title": _text(row.get("title")),
+            "updated_at": int(stamp) if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) else 0,
+            "source": _text(row.get("source"))}
+
+
+def _text(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _get(api_url: str, api_key: str, path: str) -> tuple[int, bytes]:
+    try:
+        return _request(api_url, api_key, "GET", path, None)
+    except (OSError, http.client.HTTPException) as exc:
+        logger.info("Guest chat read failed: the API server didn't answer (%s)", type(exc).__name__)
+        raise GuestTurnError("api_server_off", "the API server didn't answer") from None
+
+
+def _get_json(api_url: str, api_key: str, path: str) -> Any:
+    _check_target(api_url, api_key)
+    status, raw = _get(api_url, api_key, path)
+    return _json_of(status, raw, "list_failed")
+
+
+def _json_of(status: int, raw: bytes, failed: str) -> Any:
+    if status in (401, 403):
+        raise GuestTurnError("api_key_refused", f"the API server refused the key ({status})")
+    if not 200 <= status < 300:
+        logger.info("Guest chat read: the API server answered %d (%d bytes)", status, len(raw))
+        raise GuestTurnError(failed, f"the API server answered {status}")
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise GuestTurnError(failed, "the API server's answer wasn't JSON") from None
 
 
 def run_turn(api_url: str, api_key: str, session_id: str, text: str, *, author: dict,
