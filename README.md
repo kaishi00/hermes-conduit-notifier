@@ -1198,6 +1198,15 @@ plugin or xAI refuses a call, the socket closes with a reason Conduit shows:
 | 4502 | xAI unreachable, the connection to xAI dropped, or the host timed out reading its xAI sign-in (retryable) |
 | 4500 | Grok Live failed on the host, e.g. it can't scope the profile (see the dashboard log) |
 
+A call idle for 60 seconds closes with 1000 "Idle for too long", so a phone
+gone without a close lets go of its slot. Idle means nothing from Conduit,
+nothing from xAI but its `ping` events (every 10 s), and Grok's audio played
+out: xAI sends a long reply 10-20 times faster than it plays while Conduit
+holds its microphone back on the speaker, so the relay sizes each audio delta
+from the session's output format (24 kHz PCM16 unless named) and waits for it.
+A barge-in ends the wait. Earlier plugins counted only Conduit's frames, and an
+answer longer than a minute was cut off (issue 1737).
+
 Frames from Conduit over 256 KiB close the socket with 1009. The dashboard's
 server reads a whole frame before the plugin sees it, so its own WebSocket size
 limit (uvicorn's `ws_max_size`, 16 MiB by default) is what bounds memory per
@@ -1269,7 +1278,11 @@ The socket takes the dashboard's WebSocket credential (`?ticket=`) and an
 optional `?profile=`. Close codes: 4503 not configured or invalid URL, 4401
 dashboard sign-in required, 4429 rate limited, 4400 the server refused, 4502
 unreachable or dropped (retryable), 4500 the relay failed on the host, 1009 a
-frame over 256 KB. A socket that sends nothing for 60 seconds is closed.
+frame over 256 KB. A call idle for 60 seconds is closed with 1000 "Idle for
+too long", as the Grok Live socket's is: idle means nothing from Conduit, nothing
+from the server but its `ping` events, and the audio the server sent already
+played out (the server sends a long reply faster than it plays, while Conduit
+holds its microphone back).
 
 ## Local Live: live calls through your own voice server (plugin 0.42+)
 

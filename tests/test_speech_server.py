@@ -579,6 +579,22 @@ def test_socket_closes_an_idle_client(client, server, monkeypatch):
     assert server.upstream.closed
 
 
+def test_socket_keeps_a_client_whose_read_back_is_still_playing(client, server, monkeypatch):
+    # Conduit holds its microphone back while a long reply plays on the
+    # speaker; a server that sent the reply's audio ahead isn't idle yet
+    # (notifier issue 1737).
+    import base64
+    monkeypatch.setattr(api.speech_server, "SPEECH_SERVER_IDLE_S", 0.3)
+    pcm = base64.b64encode(b"\x00" * int(0.6 * 24000 * 2)).decode()
+    server.upstream = FakeUpstream(frames=[json.dumps({"type": "response.output_audio.delta", "delta": pcm})])
+    with client.websocket_connect(f"{BASE}/speech-server/socket") as ws:
+        started = time.monotonic()
+        close = _wait_close(ws)
+        waited = time.monotonic() - started
+    assert close.code == 1000 and close.reason == "Idle for too long"
+    assert 0.85 <= waited < 3
+
+
 def test_socket_caps_open_relays_on_the_host(client, server, monkeypatch):
     monkeypatch.setattr(api.speech_server, "_speech_server_open", {"a": 3, "b": 3, "c": 2})
     with client.websocket_connect(f"{BASE}/speech-server/socket?profile=work") as ws:
