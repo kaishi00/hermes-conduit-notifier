@@ -112,10 +112,11 @@ class StreamPump:
             self._pending.append({"t": _PROMPT, "body": body})
             self._cond.notify_all()
 
-    def finish(self, text: str, usage: dict, *, parts: bool = False) -> None:
+    def finish(self, text: str, usage: dict, *, parts: bool = False, files: Any = (), cards: Any = None) -> None:
         """Closes with ``guest.done``: one envelope (an empty text if it can't
-        fit), or with ``parts`` the whole text in ``done_parts``."""
-        self._close(guest_protocol.DONE, (text, usage, parts))
+        fit), or with ``parts`` the whole text in ``done_parts``. ``files`` and
+        ``cards`` ride on the last part."""
+        self._close(guest_protocol.DONE, (text, usage, parts, files, cards))
 
     def fail(self, code: str) -> None:
         self._close(guest_protocol.FAILED, (code,))
@@ -235,11 +236,14 @@ class StreamPump:
         with self._cond:
             n = self._n
             if kind == guest_protocol.DONE:
-                text, usage, parts = args
+                text, usage, parts, files, cards = args
                 if parts:
-                    bodies = guest_protocol.done_parts(self._turn, n, text, usage)
+                    try:
+                        bodies = guest_protocol.done_parts(self._turn, n, text, usage, files, cards)
+                    except room_envelope.EnvelopeError:  # extras too big to ride along: the words still go
+                        bodies = guest_protocol.done_parts(self._turn, n, text, usage)
                 else:
-                    body = guest_protocol.done_body(self._turn, n, text, usage)
+                    body = guest_protocol.done_body(self._turn, n, text, usage, files, cards)
                     if _encoded_len(body) > self._max:
                         body = guest_protocol.done_body(self._turn, n, "", usage)
                     bodies = [body]

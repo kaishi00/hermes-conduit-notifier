@@ -111,7 +111,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from . import (guest_chats, guest_handlers, guest_lane, guest_ledger, guest_protocol, guest_records,
+from . import (guest_chats, guest_files, guest_handlers, guest_lane, guest_ledger, guest_protocol, guest_records,
                guest_stream, guest_turns, room_envelope, room_links, room_mailbox)
 
 logger = logging.getLogger(__name__)
@@ -256,6 +256,8 @@ class GuestLoop:
             self.root, profile_names=profile_names or (lambda: _profile_names(self.root)), clock=clock,
             on_pruned=self._invites_pruned)
         self.ledger = ledger if ledger is not None else guest_ledger.Ledger(self.root, clock=clock)
+        # Guests' uploads, in chunks, and the files they've finished (stage 3).
+        self.files = guest_files.GuestFiles(self.root, self.ledger, clock=clock)
         # The pumps of the turns this process is running, by turn id (Task 7's Reconnect).
         self.live: dict[str, guest_stream.StreamPump] = {}
         # Who each of those turns' envelopes go to (``live_audience``), from when the turn is queued.
@@ -794,7 +796,7 @@ class GuestLoop:
     # --- Turns ---------------------------------------------------------------------
 
     def start_turn(self, guest: guest_records.Guest, peer: guest_lane.GuestPeer, turn: guest_ledger.Turn,
-                   endpoint: tuple[str, str], text: str) -> None:
+                   endpoint: tuple[str, str], text: Any) -> None:
         """Queues a turn the ledger has just begun, with the message it sends
         (``guest_handlers.framed_message``). Without the lease it starts
         nothing: the turn stays running in the ledger, and the next holder's
@@ -810,7 +812,7 @@ class GuestLoop:
         self._pool.submit(turn.id, lambda: self._serve_turn(guest, peer, turn, endpoint, text, audience, stop))
 
     def _serve_turn(self, guest: guest_records.Guest, peer: guest_lane.GuestPeer, turn: guest_ledger.Turn,
-                    endpoint: tuple[str, str], message: str, audience: Optional[_Audience] = None,
+                    endpoint: tuple[str, str], message: Any, audience: Optional[_Audience] = None,
                     stop: Optional[_Stop] = None) -> None:
         audience = audience or _Audience(peer)
         stop = stop or _Stop()
@@ -824,7 +826,7 @@ class GuestLoop:
                     del self._stops[turn.id]
 
     def _serve(self, guest: guest_records.Guest, turn: guest_ledger.Turn, endpoint: tuple[str, str],
-               message: str, audience: _Audience, stop: Optional[_Stop] = None) -> None:
+               message: Any, audience: _Audience, stop: Optional[_Stop] = None) -> None:
         stop = stop or _Stop()
         api_url, api_key = endpoint
         ledger = self.ledger
@@ -858,7 +860,8 @@ class GuestLoop:
                 state, fields = "failed", {"failure": refusal["code"]}
             else:
                 state = outcome["state"]
-                fields = {"text": outcome.get("text"), "failure": outcome.get("failure"), "usage": outcome.get("usage")}
+                fields = {"text": outcome.get("text"), "failure": outcome.get("failure"), "usage": outcome.get("usage"),
+                          "extras": outcome.get("extras")}
             try:
                 return ledger.end(turn.id, state, last_n=last_n, **fields)
             except _LEDGER_ERRORS as exc:
@@ -981,6 +984,7 @@ class GuestLoop:
             ledger.open_prompt(turn.id, request_id, "approval", patterns, choices)
             ledger.waiting(turn.id)
             pump.prompt(request_id, "approval", _approval_text(data), choices)
+            guest_handlers.push_close(self, guest.id, turn, "approval.needed", "")
             logger.info("Guest turn waits on its guest's answer to an approval")
 
         def on_event(name: str, data: dict) -> None:
@@ -1042,6 +1046,13 @@ class GuestLoop:
                 result = guest_turns.TurnResult(text="", failed="stopped")
             else:
                 try:
+                    if callable(message):
+                        # A voice message without words: transcribed here, then its digest kept for Recover.
+                        message = message()
+                        try:
+                            ledger.set_prompt_sha(turn.id, guest_turns.prompt_digest(message))
+                        except _LEDGER_ERRORS as exc:
+                            logger.info("A guest turn's message digest not kept (%s)", type(exc).__name__)
                     result = guest_turns.run_turn(api_url, api_key, turn.chat_id, message,
                                                   author=author, on_item=on_item, on_event=on_event)
                 except Exception as exc:  # noqa: BLE001 - the guest still hears the turn end
@@ -1055,16 +1066,26 @@ class GuestLoop:
                 outcome.update(state="failed", failure=result.failed)
                 pump.fail(result.failed)
             else:
-                outcome.update(state="done", text=result.text, usage=result.usage)
-                pump.finish(result.text, result.usage, parts=True)
+                # What the guest reads: the reply without its file tags, with an offer for each file and its cards.
+                text, extras = guest_handlers.close_of(self, guest, turn, result)
+                outcome.update(state="done", text=text, usage=result.usage, extras=extras)
+                pump.finish(text, result.usage, parts=True, files=extras.get("files", ()), cards=extras.get("cards"))
             if not pump.join(CLOSE_GRACE_S):
                 logger.warning("Guest turn's close still sending after %.0f s", CLOSE_GRACE_S)
             if not ended.is_set():
                 # The pump gave up before the close: the ledger ends with the n the close would have taken.
                 next_n = pump.next_n
                 if outcome["state"] == "done":
-                    next_n += len(guest_protocol.done_parts(turn.id, 0, result.text, result.usage)) - 1
+                    next_n += len(guest_protocol.done_parts(turn.id, 0, outcome["text"], result.usage,
+                                                            outcome["extras"].get("files", ()),
+                                                            outcome["extras"].get("cards"))) - 1
                 end(next_n)
+            if not gone.is_set() and refusal["code"] is None:
+                # After the close went over the lane, from a worker of its own: a push never holds a close.
+                if outcome.get("state") == "done":
+                    guest_handlers.push_close(self, guest.id, turn, "response.ready", outcome.get("text") or "")
+                elif outcome.get("failure") not in ("stopped", "lost", None):
+                    guest_handlers.push_close(self, guest.id, turn, "turn.failed", "")
         finally:
             self.live.pop(turn.id, None)
 

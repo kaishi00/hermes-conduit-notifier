@@ -10,14 +10,29 @@ gaps across stream, done and failed. The guest uses it to order and
 deduplicate. ``message_id`` turns the pair into the envelope id, which the
 mailbox also takes as its Idempotency-Key, so a retried send is harmless.
 Nothing here imports the rest of the plugin but room_envelope.py.
+
+Files, cards and notifications (stage 3). A guest sends a file to the owner
+as ``guest.upload`` chunks of CHUNK_BYTES, then asks ``guest.attach`` whether
+it's whole (``missing`` names the chunks still owed, so an upload resumes),
+and names it on a ``guest.send`` (``files``, or ``voice`` with the words the
+device heard). A file the guest is shown (a page's message, a turn's close,
+a bot's picture) is an offer, ``f.`` and 32 hex: ``guest.file`` asks for a
+window of up to FILE_WINDOW chunks from ``from``, answered by a reply with
+the file's size and sha256 and then ``guest.chunk`` envelopes ``c.{req}.{i}``.
+A message or a close may carry ``cards`` (``conduit_show``'s answer).
+``guest.push`` hands the owner a relay pairing code and the device's
+end-to-end key, for that guest's notifications.
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
+import math
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Optional
 
 from . import room_envelope
 
@@ -38,7 +53,13 @@ WELCOME = "guest.welcome"
 REPLY = "guest.reply"
 PROMPT = "guest.prompt"
 REVOKED = "guest.revoked"
-KINDS_FROM_GUEST = frozenset({JOIN, BOTS, CHATS, PAGE, SEND, STOP, ANSWER, SYNC, LEAVE})
+# Stage 3: files, cards and notifications.
+UPLOAD = "guest.upload"
+ATTACH = "guest.attach"
+FILE = "guest.file"
+CHUNK = "guest.chunk"
+PUSH = "guest.push"
+KINDS_FROM_GUEST = frozenset({JOIN, BOTS, CHATS, PAGE, SEND, STOP, ANSWER, SYNC, LEAVE, UPLOAD, ATTACH, FILE, PUSH})
 
 TURN_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}\Z")
 # The chat id is the Hermes session id.
@@ -53,6 +74,23 @@ _BOT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 _PROMPT_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}\Z")
 PROMPT_ID = _PROMPT_ID
 _APPROVAL_CHOICES = ("once", "always", "deny")
+# Raw bytes in one chunk (as room_files_link.CHUNK_BYTES) and the largest file either way (the rooms' 16 MB).
+CHUNK_BYTES = 96 * 1024
+MAX_FILE_BYTES = 16 * 1024 * 1024
+MAX_FILES_PER_SEND = 10
+# The most chunks one guest.file answers.
+FILE_WINDOW = 16
+# What this owner's lane takes past stage 2, on a welcome and a bots reply: the guest app offers + and the
+# mic, and registers for notifications, only when its owner's plugin says so.
+FEATURES = ("files", "push")
+FILE_KINDS = frozenset({"image", "audio", "video", "file"})
+_UPLOAD_ID = re.compile(r"^\d{8}-[0-9a-f]{32}\Z")
+_OFFER_ID = re.compile(r"^f\.[0-9a-f]{32}\Z")
+_DIGEST = re.compile(r"^[0-9a-f]{64}\Z")
+_FILE_NAME = re.compile(r"^[^\\/\x00-\x1f\x7f]{1,255}\Z")
+_E2E_KID = re.compile(r"^[0-9a-f]{32}\Z")
+_E2E_SECRET = re.compile(r"^[A-Za-z0-9_-]{43}\Z")
+_B64 = re.compile(r"^[A-Za-z0-9+/]*={0,2}\Z")
 # A join's fields, as an invite and a device make them: the invite id short enough that its sender
 # ("gi-" and the id) is a link id, the secret base64url (``secrets.token_urlsafe``), the device's inbox
 # and keys 43 base64url characters, and its send token what the mailbox takes.
@@ -73,6 +111,8 @@ class GuestSend:
     turn_id: str
     chat_id: str
     text: str
+    files: tuple[tuple[str, str], ...] = ()
+    voice: Optional[tuple[str, str, Optional[str]]] = None
 
 
 def _malformed(message: str) -> room_envelope.EnvelopeError:
@@ -130,14 +170,124 @@ def message_id(turn_id: str, n: int) -> str:
     return f"g.{_turn_id(turn_id)}.{_counter(n)}"
 
 
-def send_body(turn_id: str, chat_id: str, text: str) -> dict:
-    return {"turn": _turn_id(turn_id), "chat": _chat_id(chat_id), "text": _text(text)}
+def upload_id(value: Any) -> str:
+    """An upload's folder name, as room files' (``YYYYMMDD-`` and 32 hex)."""
+    if not isinstance(value, str) or not _UPLOAD_ID.match(value):
+        raise _malformed("upload is a date, a dash and 32 hex characters")
+    return value
+
+
+def offer_id(value: Any) -> str:
+    if not isinstance(value, str) or not _OFFER_ID.match(value):
+        raise _malformed("file is f. and 32 hex characters")
+    return value
+
+
+def _file_name(value: Any) -> str:
+    if not isinstance(value, str) or not _FILE_NAME.match(value):
+        raise _malformed("name is 1 to 255 characters with no separator or control character")
+    return value
+
+
+def _files(value: Any) -> list[dict]:
+    if not isinstance(value, list) or len(value) > MAX_FILES_PER_SEND:
+        raise _malformed(f"files is a list of at most {MAX_FILES_PER_SEND}")
+    out = []
+    for entry in value:
+        if not isinstance(entry, dict):
+            raise _malformed("a file is an object with an upload and a name")
+        out.append({"upload": upload_id(entry.get("upload")), "name": _file_name(entry.get("name"))})
+    return out
+
+
+def _voice(value: Any) -> dict:
+    if not isinstance(value, dict):
+        raise _malformed("voice is an object with an upload and a name")
+    out = {"upload": upload_id(value.get("upload")), "name": _file_name(value.get("name"))}
+    if value.get("words") is not None:
+        out["words"] = _text(value["words"])
+    return out
+
+
+def _send_text(text: Any, has_files: bool) -> str:
+    """A send's text: 1 to MAX_TEXT characters, or empty when files or a voice message go with it."""
+    if has_files and text == "":
+        return ""
+    return _text(text)
+
+
+def send_body(turn_id: str, chat_id: str, text: str, files: Any = (), voice: Any = None) -> dict:
+    body: dict = {"turn": _turn_id(turn_id), "chat": _chat_id(chat_id)}
+    clean_files = _files([{"upload": u, "name": n} for u, n in files])
+    clean_voice = None
+    if voice is not None:
+        upload, name, words = voice
+        clean_voice = _voice({"upload": upload, "name": name, "words": words})
+    body["text"] = _send_text(text, bool(clean_files) or clean_voice is not None)
+    if clean_files:
+        body["files"] = clean_files
+    if clean_voice is not None:
+        body["voice"] = clean_voice
+    return body
 
 
 def parse_send(body: Any) -> GuestSend:
     if not isinstance(body, dict):
         raise _malformed("a guest.send body is a JSON object")
-    return GuestSend(_turn_id(body.get("turn")), _chat_id(body.get("chat")), _text(body.get("text")))
+    files = _files(body["files"]) if body.get("files") is not None else []
+    voice = _voice(body["voice"]) if body.get("voice") is not None else None
+    text = _send_text(body.get("text"), bool(files) or voice is not None)
+    return GuestSend(_turn_id(body.get("turn")), _chat_id(body.get("chat")), text,
+                     tuple((f["upload"], f["name"]) for f in files),
+                     (voice["upload"], voice["name"], voice.get("words")) if voice is not None else None)
+
+
+def file_entry(offer: str, name: str, size: int, mime: str, kind: str) -> dict:
+    """A file a guest is shown, on a page's message or a turn's close: fetched by its offer id."""
+    if kind not in FILE_KINDS:
+        raise _malformed("a file's kind is image, audio, video or file")
+    if type(size) is not int or not 0 <= size <= MAX_FILE_BYTES:
+        raise _malformed("a file's size is 0 to MAX_FILE_BYTES")
+    if not isinstance(mime, str) or not 1 <= len(mime) <= 128:
+        raise _malformed("a file has a MIME type")
+    return {"file": offer_id(offer), "name": _file_name(name), "size": size, "mime": mime, "kind": kind}
+
+
+def cards_entry(value: Any) -> Optional[dict]:
+    """A message's cards (``conduit_show``'s answer): its ``cards``, ``layout`` and ``next`` when present,
+    and its ``markdown``. None when there's nothing to show."""
+    if not isinstance(value, dict):
+        return None
+    out: dict = {}
+    if isinstance(value.get("cards"), list) and value["cards"]:
+        out["cards"] = [card for card in value["cards"] if isinstance(card, dict)]
+    if isinstance(value.get("layout"), str):
+        out["layout"] = value["layout"]
+    if isinstance(value.get("next"), list) and value["next"]:
+        out["next"] = value["next"]
+    if isinstance(value.get("markdown"), str) and value["markdown"]:
+        out["markdown"] = value["markdown"]
+    return out if out.get("cards") or out.get("markdown") else None
+
+
+def _close_extras(body: dict, files: Any, cards: Any) -> dict:
+    if files:
+        body["files"] = [dict(entry) for entry in files]
+    clean = cards_entry(cards) if cards is not None else None
+    if clean is not None:
+        body["cards"] = clean
+    return body
+
+
+def chunk_id(req: str, i: int) -> str:
+    """A ``guest.chunk``'s envelope id: chunk ``i`` of the file request ``req``."""
+    return f"c.{_turn_id(req)}.{_counter(i)}"
+
+
+def chunk_body(req: str, i: int, data: bytes) -> dict:
+    if not isinstance(data, (bytes, bytearray)) or len(data) > CHUNK_BYTES:
+        raise _malformed("a chunk is at most CHUNK_BYTES bytes")
+    return {"req": _turn_id(req), "i": _counter(i), "data": base64.b64encode(bytes(data)).decode("ascii")}
 
 
 def stream_body(turn_id: str, n: int, items: list[dict]) -> dict:
@@ -146,10 +296,11 @@ def stream_body(turn_id: str, n: int, items: list[dict]) -> dict:
     return {"turn": _turn_id(turn_id), "n": _counter(n), "items": [_item(item) for item in items]}
 
 
-def done_body(turn_id: str, n: int, text: str, usage: dict) -> dict:
+def done_body(turn_id: str, n: int, text: str, usage: dict, files: Any = (), cards: Any = None) -> dict:
     if not isinstance(text, str) or not isinstance(usage, dict):
         raise _malformed("a guest.done body has text and a usage object")
-    return {"turn": _turn_id(turn_id), "n": _counter(n), "text": text, "usage": dict(usage)}
+    return _close_extras({"turn": _turn_id(turn_id), "n": _counter(n), "text": text, "usage": dict(usage)},
+                         files, cards)
 
 
 def failed_body(turn_id: str, n: int, code: str, tools: Any = None) -> dict:
@@ -220,10 +371,12 @@ REVOKED_ID = "v.revoked"
 _WIDEST_N = 2**53 - 1
 
 
-def done_parts(turn_id: str, first_n: int, text: str, usage: dict) -> list[dict]:
+def done_parts(turn_id: str, first_n: int, text: str, usage: dict, files: Any = (), cards: Any = None
+               ) -> list[dict]:
     """``guest.done`` bodies for ``text``, split so each one's encoded body fits ``DONE_PART_BYTES``.
 
-    Each part takes the next n from ``first_n``; ``usage`` rides only on the last. An empty text is one part.
+    Each part takes the next n from ``first_n``; ``usage``, ``files`` and ``cards`` ride only on the last.
+    An empty text is one part.
     """
     if not isinstance(text, str) or not isinstance(usage, dict):
         raise _malformed("a guest.done body has text and a usage object")
@@ -231,8 +384,9 @@ def done_parts(turn_id: str, first_n: int, text: str, usage: dict) -> list[dict]
     # Size the frame as if every part carried the usage and the widest counters. The width is fixed, never
     # taken from first_n, so a text splits the same wherever its parts start: Recover counts the parts of a
     # close at n 0 and must get the count the first close had.
-    budget = DONE_PART_BYTES - encoded_len(
-        {"turn": turn_id, "n": _WIDEST_N, "part": _WIDEST_N, "parts": _WIDEST_N, "text": "", "usage": usage})
+    budget = DONE_PART_BYTES - encoded_len(_close_extras(
+        {"turn": turn_id, "n": _WIDEST_N, "part": _WIDEST_N, "parts": _WIDEST_N, "text": "", "usage": usage},
+        files, cards))
     if budget < 1:
         raise _malformed("the usage is too large for a guest.done part")
     chunks: list[str] = []
@@ -252,6 +406,7 @@ def done_parts(turn_id: str, first_n: int, text: str, usage: dict) -> list[dict]
         body = {"turn": turn_id, "n": first_n + part, "part": part, "parts": total, "text": chunk}
         if part == total - 1:
             body["usage"] = dict(usage)
+            _close_extras(body, files, cards)
         parts.append(body)
     return parts
 
@@ -262,9 +417,10 @@ def bot_body(bot_id: str, name: str, avatar: Any = None) -> dict:
         raise _malformed("a bot has an id (a profile name) and a name")
     body = {"id": bot_id, "name": name}
     if avatar is not None:
-        if not isinstance(avatar, str):
-            raise _malformed("a bot's avatar is a string")
-        body["avatar"] = avatar
+        if (not isinstance(avatar, dict) or not isinstance(avatar.get("revision"), str)
+                or not 1 <= len(avatar["revision"]) <= 128):
+            raise _malformed("a bot's avatar is an offer and a revision")
+        body["avatar"] = {"file": offer_id(avatar.get("file")), "revision": avatar["revision"]}
     return body
 
 
@@ -274,7 +430,8 @@ def welcome_body(req: str, guest: str, owner: str, token: str, bots: list[dict])
             raise _malformed("a guest.welcome names the guest and owner and carries a token")
     if not isinstance(bots, list):
         raise _malformed("a guest.welcome lists bots")
-    return {"req": _turn_id(req), "guest": guest, "owner": owner, "token": token, "bots": list(bots)}
+    return {"req": _turn_id(req), "guest": guest, "owner": owner, "token": token, "bots": list(bots),
+            "features": list(FEATURES)}
 
 
 def reply_body(req: str, data: Any = None, *, code: Any = None) -> dict:
@@ -346,7 +503,11 @@ def parse_request(kind: str, body: Any) -> dict:
     elif kind == SEND:
         out["turn"] = _turn_id(body.get("turn"))
         out["chat"] = _chat_id(body.get("chat"))
-        out["text"] = _text(body.get("text"))
+        if body.get("files") is not None:
+            out["files"] = _files(body["files"])
+        if body.get("voice") is not None:
+            out["voice"] = _voice(body["voice"])
+        out["text"] = _send_text(body.get("text"), bool(out.get("files")) or "voice" in out)
         if out["chat"] == "new":
             out["bot"] = _bot(body.get("bot"))
         elif body.get("bot") is not None:
@@ -367,4 +528,43 @@ def parse_request(kind: str, body: Any) -> dict:
     elif kind == SYNC:
         out["turn"] = _turn_id(body.get("turn"))
         out["after"] = _int_from(body.get("after"), -1, "after")
+    elif kind == UPLOAD:
+        out["upload"] = upload_id(body.get("upload"))
+        out["name"] = _file_name(body.get("name"))
+        size = _int_from(body.get("size"), 0, "size")
+        if size > MAX_FILE_BYTES:
+            raise _malformed("a file is at most MAX_FILE_BYTES")
+        digest = body.get("sha256")
+        if not isinstance(digest, str) or not _DIGEST.match(digest):
+            raise _malformed("sha256 is 64 lowercase hex characters")
+        of = _int_from(body.get("of"), 1, "of")
+        if of != max(1, math.ceil(size / CHUNK_BYTES)):
+            raise _malformed("of is the file's chunk count")
+        i = _int_from(body.get("i"), 0, "i")
+        if i >= of:
+            raise _malformed("i is below of")
+        data = body.get("data")
+        if not isinstance(data, str) or len(data) > 4 * math.ceil(CHUNK_BYTES / 3) or not _B64.match(data):
+            raise _malformed("data is base64 of at most CHUNK_BYTES")
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except (binascii.Error, ValueError):
+            raise _malformed("data is base64 of at most CHUNK_BYTES") from None
+        if len(raw) > CHUNK_BYTES:
+            raise _malformed("data is base64 of at most CHUNK_BYTES")
+        out.update({"size": size, "sha256": digest, "i": i, "of": of, "data": data})
+    elif kind == ATTACH:
+        out["upload"] = upload_id(body.get("upload"))
+    elif kind == FILE:
+        out["file"] = offer_id(body.get("file"))
+        out["from"] = _int_from(body.get("from"), 0, "from")
+    elif kind == PUSH:
+        out["relay_url"] = _string(body, "relay_url", 512)
+        out["code"] = _string(body, "code", 64)
+        out["installation_id"] = _string(body, "installation_id", 128)
+        e2e = body.get("e2e")
+        if (not isinstance(e2e, dict) or not isinstance(e2e.get("kid"), str) or not _E2E_KID.match(e2e["kid"])
+                or not isinstance(e2e.get("secret"), str) or not _E2E_SECRET.match(e2e["secret"])):
+            raise _malformed("e2e is a kid of 32 lowercase hex and a 32-byte base64url secret")
+        out["e2e"] = {"kid": e2e["kid"], "secret": e2e["secret"]}
     return out

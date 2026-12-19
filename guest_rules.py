@@ -190,9 +190,33 @@ def commands_block(tool_name: Any, turn: Any, args: Any = None, home: Any = None
     for name, called_args in calls:
         if name in COMMAND_TOOLS:
             return (message or COMMANDS_BLOCK).format(tool=name)
-        if name in FILE_TOOLS and _reaches_root(name, called_args, home):
+        if name in FILE_TOOLS and _reaches_root(name, called_args, home) \
+                and not _reads_a_file_sent_here(name, called_args, home, turn):
             return (message or FILES_BLOCK).format(tool=name)
     return None
+
+
+def _reads_a_file_sent_here(name: str, args: Any, home: Any, turn: Any) -> bool:
+    """A ``read_file`` of a guest upload sent in this turn's chat (or by this
+    turn's guest): the files a guest sends live in the Hermes root's
+    ``conduit/guest-files``, and the bot reads them as it reads any file. Only
+    that tool, only that file; an unreadable ledger reads as no."""
+    if name != "read_file" or not isinstance(turn, GuestTurn) or not isinstance(args, dict):
+        return False
+    path = args.get("path")
+    if not isinstance(path, str) or not os.path.isabs(os.path.expanduser(path.strip())) or home is None:
+        return False
+    root = guest_ledger.ledger_root(Path(home))
+    kept = _real(root / "conduit" / "guest-files")
+    target = _real(Path(os.path.expanduser(path.strip())))
+    if target.parent.parent != kept or not target.is_file():
+        return False
+    try:
+        upload = guest_ledger.upload_for_hook(Path(home), target.parent.name)
+    except Exception:  # noqa: BLE001 - what can't be checked stays blocked
+        return False
+    return (upload is not None and upload["name"] == target.name
+            and (turn.turn.chat_id in upload["chats"] or upload["guest"] == turn.guest_id))
 
 
 _PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.M)
