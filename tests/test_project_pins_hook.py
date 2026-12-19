@@ -34,3 +34,24 @@ def test_a_chat_without_a_folder_or_board_is_told_nothing(monkeypatch):
     assert plugin._project_pins_note("s1", []) is None
     monkeypatch.setattr(plugin.push_place, "_session_row", lambda home, sid: {"cwd": "/nowhere/at/all"})
     assert plugin._project_pins_note("s1", []) is None
+
+
+def test_a_docker_chat_isnt_told_a_board_above_its_mount(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    host = tmp_path / "srv"
+    (host / "game").mkdir(parents=True)
+    plugin.project_pins.Pinboard(str(host)).add({"kind": "note", "text": "above the mount"})
+    mounted = host / "game"
+    files = types.ModuleType("hermes_cli.web_server_files")
+
+    def agent_fs_path(path, profile_home=None):
+        path = str(path)
+        return str(mounted) + path[len("/workspace"):] if path.startswith("/workspace") else "/nowhere" + path
+
+    files._agent_fs_path = agent_fs_path
+    monkeypatch.setitem(sys.modules, "hermes_cli.web_server_files", files)
+    monkeypatch.setattr(plugin.push_place, "_session_row", lambda home, sid: {"cwd": "/workspace"})
+    monkeypatch.setattr(plugin.project_pins, "find_board", lambda cwd, home=None: os.path.realpath(host))
+    assert plugin._project_pins_note("s1", _history()) is None

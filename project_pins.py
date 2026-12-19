@@ -240,23 +240,13 @@ class Pinboard:
             pass
 
     def _check_dir(self) -> None:
-        """The pinned folder is the project's own: none of .conduit,
-        pinned, notes or files may be a link that leads elsewhere."""
-        root = os.path.realpath(self.folder)
-        current = root
-        for part in (FOLDER, PINNED):
-            current = os.path.join(current, part)
-            if os.path.islink(current):
-                raise PinError(403, "The project's pinned folder is a link; Conduit keeps pins only in the project")
-        for part in (NOTES, FILES):
-            if os.path.islink(os.path.join(self.dir, part)):
-                raise PinError(403, "The project's pinned folder is a link; Conduit keeps pins only in the project")
+        if _linked_away(self.folder):
+            raise PinError(403, "The project's pinned folder is a link; Conduit keeps pins only in the project")
 
     def _inside(self, rel: str) -> str:
         """An item's file, refused when it (or the folder it's in) leads out of the pinned folder."""
-        path = os.path.join(self.dir, rel)
-        base = os.path.realpath(self.dir)
-        if os.path.islink(path) or not os.path.realpath(path).startswith(base + os.sep):
+        path = _contained(self.dir, rel)
+        if path is None:
             raise PinError(403, "That pinned item leads outside the project's pinned folder")
         return path
 
@@ -342,6 +332,7 @@ def _find(state: dict[str, Any], key: Any) -> dict[str, Any]:
 def exclude_from_git(folder: str) -> bool:
     """Lists the pinned folder in the repository's ``info/exclude`` when
     ``folder`` is in one; True when it's listed (or there's no repository)."""
+    folder = os.path.realpath(folder)
     top, git_dir = _repository(folder)
     if top is None:
         return True
@@ -375,7 +366,7 @@ def _git_escaped(path: str) -> str:
 def _repository(folder: str) -> tuple[Optional[str], Optional[str]]:
     """The repository ``folder`` is in: its top and its common git folder
     (a worktree's ``info/exclude`` is the main repository's)."""
-    current = folder
+    current = os.path.realpath(folder)
     for _ in range(LOOK_UP * 2):
         dot_git = os.path.join(current, ".git")
         if os.path.isdir(dot_git):
@@ -397,9 +388,10 @@ def _repository(folder: str) -> tuple[Optional[str], Optional[str]]:
             return current, git_dir
         parent = os.path.dirname(current)
         if parent == current:
-            break
+            return None, None
         current = parent
-    return None, None
+    raise PinError(500, "The project is too deep to find its git repository, so the pinboard can't be "
+                        "kept out of git; nothing was pinned")
 
 
 # --- What a chat is told ----------------------------------------------------------
@@ -431,6 +423,8 @@ def note(folder: str, replayed: Iterable[str], shown: Optional[str] = None) -> O
     change line and dropped the board it changed gets the whole board.
     ``shown`` is the folder as the chat sees it (a Docker profile's
     container path), for the paths the text names."""
+    if _linked_away(folder):
+        return None
     try:
         state = read_index(os.path.join(pinned_dir(folder), INDEX))
     except PinError:
@@ -464,7 +458,7 @@ def _mark(state: dict[str, Any], kind: str = "") -> str:
 
 
 def change_line(state: dict[str, Any], folder: str, since: list[str]) -> str:
-    named = "; ".join(since[-NAMED_CHANGES:][::-1])
+    named = _unmarked("; ".join(since[-NAMED_CHANGES:][::-1]))
     more = len(since) - NAMED_CHANGES
     if more > 0:
         named += f"; and {more} more"
@@ -489,25 +483,52 @@ def full_note(state: dict[str, Any], folder: str, shown: Optional[str] = None) -
         budget = NOTE_BUDGET
         for item in notes:
             path = os.path.join(where, item["path"])
-            text = " ".join(_read_text(os.path.join(host, item["path"])).split())
-            head = f"- {item['title']}"
+            inside = _contained(host, item["path"])
+            text = _unmarked(" ".join(_read_text(inside).split())) if inside else ""
+            head = f"- {_unmarked(item['title'])}"
             if budget <= 0:
                 lines.append(f"{head} (read {path})")
             elif len(text) > budget:
                 lines.append(f"{head}: {text[:budget].rstrip()}… (the rest is in {path})")
                 budget = 0
             else:
-                lines.append(f"{head}: {text}" if text and text != item["title"] else head)
+                lines.append(f"{head}: {text}" if text and text != _unmarked(item["title"]) else head)
                 budget -= len(text)
     if others:
         lines.append("Files and links:")
         for item in others[:LISTED]:
             target = item.get("url") or os.path.join(where, item["path"])
-            about = f": {item['line']}" if item.get("line") else ""
-            lines.append(f"- {item['title']}{about} ({target})")
+            about = f": {_unmarked(item['line'])}" if item.get("line") else ""
+            lines.append(f"- {_unmarked(item['title'])}{about} ({_unmarked(target)})")
         if len(others) > LISTED:
             lines.append(f"- and {len(others) - LISTED} more in {INDEX}")
     return "\n".join(lines)
+
+
+def _linked_away(folder: str) -> bool:
+    """Whether any of .conduit, pinned, notes or files is a link: the pinned
+    folder is the project's own, so a board behind a link is never used."""
+    current = os.path.realpath(folder)
+    for part in (FOLDER, PINNED):
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            return True
+    return any(os.path.islink(os.path.join(current, part)) for part in (NOTES, FILES))
+
+
+def _contained(pinned: str, rel: str) -> Optional[str]:
+    """``rel`` in the pinned folder, or None when it is a link or leads out of it."""
+    path = os.path.join(pinned, rel)
+    base = os.path.realpath(pinned)
+    if os.path.islink(path) or not os.path.realpath(path).startswith(base + os.sep):
+        return None
+    return path
+
+
+def _unmarked(text: str) -> str:
+    """Pinned words with any mark-shaped text defused, so a title or note
+    can't pass for the board's own mark in a replayed chat."""
+    return re.sub(r"\[(?=pinboard\b)", "(", text, flags=re.IGNORECASE)
 
 
 # --- Helpers ----------------------------------------------------------------------

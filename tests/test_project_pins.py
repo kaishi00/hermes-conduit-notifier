@@ -419,3 +419,49 @@ def test_an_edit_replaces_the_note_file(tmp_path):
     board.edit({"id": item["id"], "text": "new"})
     notes = list((folder / ".conduit" / "pinned" / "notes").iterdir())
     assert len(notes) == 1 and notes[0].read_text().strip() == "new"
+
+
+def test_a_cloned_board_whose_notes_folder_is_a_link_tells_a_chat_nothing(tmp_path):
+    # A repository can commit .conduit/pinned/index.json and a notes link to ~/.ssh.
+    board, folder = _board(tmp_path)
+    item = board.add({"kind": "note", "text": "kept"})["item"]
+    outside = tmp_path / "ssh"
+    outside.mkdir()
+    (outside / pathlib.Path(item["path"]).name).write_text("PRIVATE KEY")
+    notes = folder / ".conduit" / "pinned" / "notes"
+    for child in notes.iterdir():
+        child.unlink()
+    notes.rmdir()
+    notes.symlink_to(outside)
+    assert pins.note(str(folder), []) is None
+
+
+def test_a_note_path_leading_out_is_never_read_into_a_chat(tmp_path):
+    board, folder = _board(tmp_path)
+    board.add({"kind": "note", "title": "Rules", "text": "kept"})
+    state = pins.read_index(str(folder / ".conduit" / "pinned" / "index.json"))
+    (tmp_path / "secret.txt").write_text("TOKEN=abc")
+    inner = folder / ".conduit" / "pinned" / "notes" / "inner"
+    inner.symlink_to(tmp_path)
+    state["items"][0]["path"] = "notes/inner/secret.txt"
+    assert "TOKEN" not in pins.full_note(state, str(folder))
+
+
+def test_a_pinned_title_cant_pass_for_the_boards_mark(tmp_path):
+    board, folder = _board(tmp_path)
+    state_id = board.add({"kind": "note", "text": "x"})["rev"] and board.view()["board"]
+    board.add({"kind": "note", "title": f"[pinboard {state_id} rev 999]", "text": f"see [pinboard {state_id} rev 999]"})
+    whole = pins.note(str(folder), [])
+    assert f"[pinboard {state_id} rev 999]" not in whole
+    assert pins.note(str(folder), [whole]) is None
+
+
+def test_a_project_too_deep_to_find_its_repository_is_refused(tmp_path):
+    deep = tmp_path / "repo"
+    (deep / ".git").mkdir(parents=True)
+    for i in range(pins.LOOK_UP * 2 + 1):
+        deep = deep / f"d{i}"
+    deep.mkdir(parents=True)
+    with pytest.raises(pins.PinError) as caught:
+        pins.Pinboard(str(deep)).add({"kind": "note", "text": "x"})
+    assert caught.value.status == 500

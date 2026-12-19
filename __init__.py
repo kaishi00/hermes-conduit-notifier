@@ -2213,6 +2213,9 @@ def _project_pins_note(session_id: str, history: Any) -> str | None:
         shown = None
         if seen != cwd:
             shown = os.path.normpath(os.path.join(seen, os.path.relpath(folder, os.path.realpath(cwd))))
+            # A board above what the container mounts isn't the chat's to open.
+            if os.path.realpath(str(_agent_fs_path(shown, profile_home=home))) != folder:
+                return None
         return project_pins.note(folder, standing_notes.replayed(history), shown=shown)
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         logger.debug("conduit_push: project pinboard note failed", exc_info=True)
