@@ -43,6 +43,9 @@ BOARD_EVENTS_PER_WORK = 6  # room for the newest of each kind
 BOARD_AGE_S = 24 * 3600.0
 UNHEARD_AGE_S = 30 * 24 * 3600.0  # finished work the bot never heard of stays news this long
 PROPOSAL_CHARS = 300
+# An answer in the user's own words (issue 4965) is kept whole up to this,
+# and one past it refused, so no condition at its end is cut off unseen.
+WORDS_CHARS = 2000
 PROPOSALS_SHOWN = 12  # open ones first; work_propose is told they stay
 PROPOSAL_CLOSED_AGE_S = 24 * 3600.0
 SAME_QUESTION_SHARE = 0.7  # of the two questions' words, for one about no workstream
@@ -1099,7 +1102,10 @@ def propose(home: Path, store: work_store.Store, args: dict, session_id: Any, ch
                         "it no longer needs an answer."}
     wanted = str(args.get("id") or "").strip().upper()
     given = " ".join(str(args.get("answer") or "").split())
-    own = _short(" ".join(str(args.get("words") or "").split()), PROPOSAL_CHARS)
+    own = " ".join(str(args.get("words") or "").split())
+    if len(own) > WORDS_CHARS:
+        return {"ok": False, "id": wanted, "error": "too_long",
+                "note": f"words is at most {WORDS_CHARS} characters: give their answer's gist, with every condition."}
     if wanted or given or own:
         if not _PROPOSAL.fullmatch(wanted):
             return {"ok": False, "error": "missing", "note": "Give the question's id (P1) with the answer."}
@@ -1261,7 +1267,10 @@ def answer_tapped(store: work_store.Store, item: str, answer: str, coordinator: 
         return {"ok": False, "id": item, "error": "not_now",
                 "note": f"{item} isn't waiting on an answer any more."}
     choices = work_store.proposal_choices(row)
-    words = _short(" ".join(str(words or "").split()), PROPOSAL_CHARS)
+    words = " ".join(str(words or "").split())
+    if len(words) > WORDS_CHARS:
+        return {"ok": False, "id": item, "error": "too_long",
+                "note": f"An answer is at most {WORDS_CHARS} characters. Shorten it, or write the rest in the chat."}
     if words and free_answer(row):
         choice, words = words, ""  # its answer is in words anyway
     if words:

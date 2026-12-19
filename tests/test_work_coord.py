@@ -1015,6 +1015,8 @@ def test_a_question_is_answered_in_the_users_own_words_past_its_choices(on, herm
     item = out["id"]
     assert coord.question_card(on.proposal(item))["actions"] == ["answer", "words", "dismiss"]
     assert work.app_act(on.home, item, "words", {"text": "  "})["error"] == "missing"
+    assert work.app_act(on.home, item, "words", {"text": "x" * (coord.WORDS_CHARS + 1)})["error"] == "too_long"
+    assert on.proposal(item)["status"] == "open"
     done = work.app_act(on.home, item, "words", {"text": "Health refund,  but under a different payee"})
     assert done == {"ok": True, "id": item, "status": "answered",
                     "answer": "Health refund, but under a different payee"}
@@ -1041,6 +1043,8 @@ def test_a_question_is_answered_in_the_users_own_words_past_its_choices(on, herm
     refused = call("work_propose", {"id": third, "answer": "Ask the accountant"}, session_id=OTHER_CHAT)
     assert refused["error"] == "missing" and "words instead" in refused["note"]
     kept = call("work_propose", {"id": third, "words": "Ask the accountant first"}, session_id=OTHER_CHAT)
+    assert call("work_propose", {"id": third, "words": "y" * (coord.WORDS_CHARS + 1)},
+                session_id=OTHER_CHAT)["error"] == "too_long"
     assert kept["ok"] and kept["status"] == "answered" and "own words" in kept["note"]
     assert on.proposal(third)["answer"] == "Ask the accountant first"
 
