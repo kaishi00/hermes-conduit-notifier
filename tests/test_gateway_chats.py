@@ -923,6 +923,69 @@ def test_on_the_authority_the_bypass_is_the_sessions_and_a_timeout_says_it_may_h
     assert raised.value.timed_out is True
 
 
+def test_on_the_authority_a_send_switches_the_workstreams_model_by_its_mutation_before_the_turn(
+        tmp_path, monkeypatch):
+    """Eric 2026-12-18: new work into an older workstream runs on the
+    Workstream Model set now. On the authority the switch is the chat's
+    ``model`` mutation, fenced by the reopen's revision and generation and
+    confirmed when Hermes asks, then its level; a running turn is left as it
+    is, and a refused switch still sends the words."""
+    snapshot = {"result": {"session_id": "w1", "stored_session_id": "w1", "running": False, "revision": 7,
+                           "execution_generation": 3,
+                           "info": {"model": "claude-fable-5-2[1m]", "provider": "claude-subscription",
+                                    "reasoning_effort": ""}}}
+    mutations = []
+
+    def mutate(frame):
+        mutations.append(frame["params"])
+        if "confirm" not in frame["params"]["payload"]:
+            return {"result": {"status": "confirmation_required", "confirm": "tok", "revision": 8}}
+        return {"result": {"status": "applied"}}
+
+    answers = {"session.resume": snapshot, "session.mutate": mutate,
+               "config.set": {"result": {"key": "reasoning", "value": "high"}},
+               "prompt.submit": {"result": {"status": "started"}}}
+    broker, api = _broker(tmp_path, answers, {"w1"}, monkeypatch)
+    heard, kept = [], []
+    wanted = {"model": "deepseek-v4.1-flash", "provider": "opencode-go", "reasoning_effort": "high"}
+
+    def model_for(on):
+        heard.append(on)
+        return wanted
+
+    assert broker.send("w1", "Translate it.", "auto", model_for=model_for, model_set=kept.append) == ("started", "w1")
+    assert heard == [{"model": "claude-fable-5-2[1m]", "provider": "claude-subscription", "reasoning_effort": ""}]
+    assert [frame["method"] for frame in api.requests] == [
+        "session.resume", "session.mutate", "session.mutate", "config.set", "prompt.submit"]
+    first, confirmed = mutations
+    assert first["operation"] == "model" and first["payload"] == {"model": "deepseek-v4.1-flash",
+                                                                  "provider": "opencode-go"}
+    assert (first["expected_revision"], first["expected_generation"]) == (7, 3)
+    assert confirmed["payload"]["confirm"] == "tok" and confirmed["expected_revision"] == 8
+    assert api.requests[3]["params"] == {"session_id": "w1", "key": "reasoning", "value": "high",
+                                         "profile": "manager"}
+    assert kept == [wanted]
+    # A running turn keeps its model: nothing is asked.
+    snapshot["result"]["running"] = True
+    answers["session.redirect"] = {"result": {"status": "redirected"}}
+    api.requests.clear()
+    heard.clear()
+    broker.send("w1", "Also German.", "auto", model_for=model_for, model_set=kept.append)
+    assert heard == [] and "session.mutate" not in [frame["method"] for frame in api.requests]
+    # A refused switch: the words still go, on the chat's own model, and nothing is kept.
+    snapshot["result"]["running"] = False
+    answers["session.mutate"] = {"error": {"code": 4009, "message": "busy", "data": {"reason": "busy"}}}
+    kept.clear()
+    assert broker.send("w1", "And French.", "auto", model_for=model_for, model_set=kept.append) == ("started", "w1")
+    assert kept == []
+    # The model taken and its level refused: the model is kept, so a later send tries the level again
+    # and never reads the model it now runs as the user's own switch.
+    answers["session.mutate"] = {"result": {"status": "applied"}}
+    answers["config.set"] = {"error": {"code": 4001, "message": "invalid reasoning"}}
+    assert broker.send("w1", "And Polish.", "auto", model_for=model_for, model_set=kept.append) == ("started", "w1")
+    assert kept == [{"model": "deepseek-v4.1-flash", "provider": "opencode-go"}]
+
+
 def test_pulse_on_the_authority_names_the_update_for_a_desktop_chat(monkeypatch):
     # Issue 713: the gateway answers not_found for a Desktop-made chat before Hermes 0.22.6.
     class Chats:

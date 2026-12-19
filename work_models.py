@@ -160,7 +160,7 @@ def _vendor_slug(head: str, model: str, ctx: Any, hermes_providers: Any) -> bool
         return False
 
 
-def bot_chat(home: Path, profile: str, chat_id: str) -> dict:
+def bot_chat(home: Path, profile: str, chat_id: str, *, strict: bool = False) -> Optional[dict]:
     """The model a Workstream Model of "Same as bot chat" means: the one the
     Bot Chat ``chat_id`` runs on now, when that's a pick of its own (Hermes
     Desktop's model picker, ``/model``) rather than the profile's model.
@@ -174,7 +174,12 @@ def bot_chat(home: Path, profile: str, chat_id: str) -> dict:
     can't tell (outside the one hosting the chat, a Hermes without the
     reader): the workstream then starts on the profile's model, as before.
     Unset, ``session.create`` alone ran every workstream on the profile's
-    ``model.default`` while the Bot Chat was on its own pick."""
+    ``model.default`` while the Bot Chat was on its own pick.
+
+    ``strict`` gives None instead when this process can't tell, so a
+    workstream already running keeps its model rather than going onto the
+    profile's for a chat whose pick it couldn't read."""
+    unknown = None if strict else {}
     if not chat_id:
         return {}
     # Where a gateway's session authority hosts the chat (the Webapp), the pick is in the session's
@@ -185,7 +190,7 @@ def bot_chat(home: Path, profile: str, chat_id: str) -> dict:
     except Exception:  # noqa: BLE001 — the workstream starts on the profile's model, as before
         logger.warning("conduit_push: couldn't read the Bot Chat's model from the gateway's session authority; "
                        "the workstream starts on the profile's model", exc_info=True)
-        return {}
+        return unknown
     if hosted is not None:
         if not hosted["own"]:
             return {}
@@ -197,7 +202,7 @@ def bot_chat(home: Path, profile: str, chat_id: str) -> dict:
         logger.info("conduit_push: this process can't read the Bot Chat's model (no session authority here has the "
                     "chat open, and no dashboard session host is loaded); the workstream starts on the profile's "
                     "model")
-        return {}
+        return unknown
     from . import pulse_hermes, room_setup
 
     try:
@@ -210,7 +215,7 @@ def bot_chat(home: Path, profile: str, chat_id: str) -> dict:
     except Exception:  # noqa: BLE001 — the workstream starts on the profile's model, as before
         logger.warning("conduit_push: couldn't read the Bot Chat's model; the workstream starts on the "
                        "profile's model", exc_info=True)
-        return {}
+        return unknown
     picked = overrides.get("model_override") if isinstance(overrides, dict) else None
     if not isinstance(picked, dict):
         return {}
@@ -218,6 +223,40 @@ def bot_chat(home: Path, profile: str, chat_id: str) -> dict:
     if not model or not provider or (model, provider) == profile_model:
         return {}
     return {"model": model, "provider": provider}
+
+
+def profile_model(home: Path) -> dict:
+    """The bot's own model as its config.yaml names it (``model.default`` and
+    ``provider``): {"model", "provider"?}, or {} when unreadable. What a
+    workstream on "Same as bot chat" runs while the Bot Chat follows its
+    profile, named so a reused workstream can be put back on it."""
+    from . import session_titles
+
+    try:
+        data = session_titles._yaml_load((Path(home) / "config.yaml").read_text(encoding="utf-8-sig"))
+    except Exception:  # noqa: BLE001 — no config: nothing to name
+        return {}
+    section = data.get("model") if isinstance(data, dict) else None
+    if isinstance(section, str):
+        section = {"default": section}
+    if not isinstance(section, dict):
+        return {}
+    model = str(section.get("default") or section.get("model") or "").strip()
+    provider = str(section.get("provider") or "").strip()
+    if provider.lower() == "auto":
+        provider = ""
+    return {"model": model, **({"provider": provider} if provider else {})} if model else {}
+
+
+def same(on: dict, wanted: dict) -> bool:
+    """Whether a session ``on`` a model runs what ``wanted`` names: the same
+    model, on the same provider when both name one, and at the same level
+    when ``wanted`` names one."""
+    if str(on.get("model") or "") != str(wanted.get("model") or ""):
+        return False
+    if on.get("provider") and wanted.get("provider") and on["provider"] != wanted["provider"]:
+        return False
+    return not wanted.get("reasoning_effort") or on.get("reasoning_effort") == wanted["reasoning_effort"]
 
 
 def label(picked: Optional[dict]) -> str:

@@ -1784,6 +1784,8 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
     default = store.workstream_model()
     chat_model = {} if picked or default.get("model") else work_models.bot_chat(
         home, work_broker.profile_of(home), coordinator)
+    # What it starts on, named, so a later send can tell the user's own switch in its chat from it.
+    on = picked or _named_model(home, {**chat_model, **default})
 
     def created(session_id: str) -> None:
         # Kept before the prompt goes in, so the turn's end finds its row.
@@ -1841,6 +1843,8 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
     # settles it.
     try:
         store.update(work.ref, session_id=started.session_id)
+        if on:
+            store.set_meta(_MODEL_ON + work.ref, json.dumps(on))
         # Only while it's starting: a short turn may have ended (and been
         # settled) before the start returned.
         store.update(work.ref, status="running", only_if=("starting",))
@@ -3301,7 +3305,7 @@ def _deliver(store: work_store.Store, broker: work_broker.Broker, work: work_sto
     try:
         _worktree_back(store, work.ref)
         yolo = _yolo(home, store, work.ref)
-        outcome, tip = broker.send(work.session_id, words, how, yolo=yolo)
+        outcome, tip = broker.send(work.session_id, words, how, yolo=yolo, **_model_follow(store, work))
         _yolo_sent(store, work.ref, yolo)
     except Exception as error:  # noqa: BLE001 — the row never holds a slot it isn't using
         with _wake_lock:
@@ -3754,6 +3758,9 @@ END_BYPASS_BUDGET_S = 20.0
 _YOLO_SET = "yolo_set:"
 # A workstream's own git worktree (work_trees), as JSON.
 _WORKTREE = "worktree:"
+# The model a workstream was last put on by the plugin (its start, or a send that followed the Workstream
+# Model): {"model", "provider"?, "reasoning_effort"?}. A session on another one was switched by the user.
+_MODEL_ON = "model_on:"
 
 
 def _worktree_of(store: work_store.Store, ref: str) -> Optional[dict]:
@@ -6808,7 +6815,8 @@ def app_settings(home: Path) -> dict:
     ``coordinations``), ``max_running`` (with ``max_running_limit``),
     ``after_restart`` (continue or ask), ``workstream_approvals`` (chats,
     ask or off), the bot's own approval mode in Hermes (``chat_approvals``),
-    ``workstream_model``, the model new workstreams start on (None: the
+    ``workstream_model``, the model new workstreams start on and new work
+    sent to one whose model the user didn't change in its chat (None: the
     bot's own; only ``reasoning_effort``: the bot's model at that level),
     and ``unavailable``, why workstreams can't run on this
     Hermes, or ''."""
@@ -6870,7 +6878,7 @@ def app_set_settings(home: Path, body: Optional[dict]) -> dict:
         store.set_workstream_approvals(body["workstream_approvals"])
         end_bypasses(home)
     if "workstream_model" in body:
-        # New workstreams only: a running one keeps the model it started on.
+        # A running turn keeps its model; new work sent to a workstream later switches it (_model_follow).
         store.set_workstream_model(picked)
     if "coordination" in body:
         store.set_coordination(body["coordination"])
@@ -7798,6 +7806,69 @@ def digest(session_id: Any, told: Callable[..., bool] = lambda _text, slot=None:
             f"it is):\n{body}{proposals}" + (f"\n{screen}" if screen else ""))
 
 
+def _named_model(home: Path, model: dict) -> dict:
+    """``model`` as a session runs it: the bot's own model (its config's)
+    when it names none, with any level it carries; {} when that can't be
+    read."""
+    if model.get("model"):
+        return dict(model)
+    own = work_models.profile_model(home)
+    return {**own, **model} if own else {}
+
+
+def _setting_model(home: Path, store: work_store.Store, coordinator: str) -> dict:
+    """The model a workstream starts on now, by the user's Workstream Model
+    (or the Bot Chat's, for "Same as bot chat"), named; {} when this
+    process can't read the Bot Chat's pick."""
+    default = store.workstream_model()
+    chat = {} if default.get("model") else work_models.bot_chat(home, work_broker.profile_of(home), coordinator,
+                                                                strict=True)
+    if chat is None:
+        return {}  # couldn't read the Bot Chat's pick here: the workstream keeps the model it's on
+    return _named_model(home, {**chat, **default})
+
+
+def _model_follow(store: work_store.Store, work: work_store.Work) -> dict:
+    """``broker.send``'s model switch for new words into a workstream: it
+    goes onto the Workstream Model as the user has it set now (Eric
+    2026-12-18: Yae Miko sent new work into a workstream started before the
+    change, which kept its old model), unless the user switched the
+    workstream's model in its own chat, or it runs on a model named for it
+    alone (work_start's model) or is a call's. Nothing for those."""
+    if work.kind != "workstream" or (work.executor or {}).get("model") or _from_call(work):
+        return {}
+    home = store.home
+
+    def model_for(on: dict) -> Optional[dict]:
+        kept = store.get_meta(_MODEL_ON + work.ref)
+        try:
+            put = json.loads(kept) if kept else {}
+        except ValueError:
+            put = {}
+        if not on.get("model"):
+            return None  # Hermes didn't say: nothing to tell the user's own switch from
+        if not isinstance(put, dict) or not put.get("model"):
+            # Started before the plugin kept it: taken as what it runs, and kept now even when no switch
+            # follows, so only a later switch in its chat counts as the user's.
+            put = {key: on[key] for key in ("model", "provider") if on.get(key)}
+            model_set(put)
+        wanted = _setting_model(home, store, work.coordinator)
+        if not work_models.same(on, {key: put[key] for key in ("model", "provider") if put.get(key)}):
+            if wanted.get("model") and work_models.same(on, {key: wanted[key] for key in ("model", "provider")
+                                                             if wanted.get(key)}):
+                # On the setting's model after all (a switch whose answer was lost): kept as the plugin's.
+                model_set({key: on[key] for key in ("model", "provider") if on.get(key)})
+            return None  # else the user picked another model in its chat: theirs stands
+        if not wanted.get("model") or work_models.same(on, wanted):
+            return None
+        return wanted
+
+    def model_set(wanted: dict) -> None:
+        store.set_meta(_MODEL_ON + work.ref, json.dumps(wanted))
+
+    return {"model_for": model_for, "model_set": model_set}
+
+
 def _settings_line(home: Path, store: work_store.Store) -> str:
     """How the user set this bot's work up, so the bot can say so when
     asked; it doesn't change them itself."""
@@ -7814,7 +7885,8 @@ def _settings_line(home: Path, store: work_store.Store) -> str:
              else "workstreams run on the model this Bot Chat is on")
     if picked.get("reasoning_effort"):
         model += f" {_reasoning_phrase(picked['reasoning_effort'])}"
-    model += " (work_start's model takes another for one workstream only when their own words name it)"
+    model += (", and a workstream you send new work to switches to it unless the user changed that one's model "
+              "in its chat (work_start's model takes another for one workstream only when their own words name it)")
     together = {"ask": "you ask them before you start, stop or redirect work on your own",
                 "auto": "you keep the workstreams in step on your own",
                 "off": "you only pass their reports on"}[work_coord.mode(store)]

@@ -120,6 +120,17 @@ class FakeHermes:
         return {"resolved": len(hits)}
 
     def config_set(self, params):
+        if params["key"] in ("model", "reasoning"):
+            # A session's own pick, as /model … --session and /reasoning take it.
+            agent = self._sessions[params["session_id"]].setdefault("agent", types.SimpleNamespace(model="", provider=""))
+            if params["key"] == "reasoning":
+                agent.reasoning_config = {"enabled": True, "effort": params["value"]}
+                return {"key": "reasoning", "value": params["value"]}
+            words = params["value"].split()
+            assert words[-1] == "--session"
+            agent.model = words[0]
+            agent.provider = words[words.index("--provider") + 1] if "--provider" in words else agent.provider
+            return {"key": "model", "value": params["value"]}
         # Session-scoped only: a call naming no live session would be Hermes'
         # process-wide bypass, which the broker must never reach.
         assert params["session_id"] in self._sessions and params.get("scope") == "session"
@@ -1390,6 +1401,13 @@ def test_same_as_bot_chat_starts_workstreams_on_the_bot_chats_own_pick(on, home,
     with caplog.at_level(logging.INFO):
         assert work.work_models.bot_chat(home, "default", BOT_CHAT) == {}
     assert "can't read the Bot Chat's model" in caplog.text
+    # New work sent to W1 (on the Bot Chat's pick) while this process can't read the pick: it keeps its
+    # model, never going onto the profile's for a chat still on its own.
+    assert work.work_models.bot_chat(home, "default", BOT_CHAT, strict=True) is None
+    (home / "config.yaml").write_text("model:\n  default: gpt-6.1-sol\n  provider: openai-codex\n")
+    model_for = work._model_follow(on, on.get("W1"))["model_for"]
+    assert model_for({"model": "claude-opus-5-5[1m]", "provider": "claude-subscription",
+                      "reasoning_effort": ""}) is None
 
 
 def test_same_as_bot_chat_reads_the_pick_from_the_gateways_session_authority(on, home, hermes, monkeypatch, caplog):
@@ -1424,6 +1442,103 @@ def test_same_as_bot_chat_reads_the_pick_from_the_gateways_session_authority(on,
         assert start("Four", "Sort the receipts.")["ok"]
     assert "model" not in hermes.named("session.create")[-1][1]
     assert "from the gateway's session authority" in caplog.text
+
+
+def test_new_work_sent_to_an_older_workstream_runs_on_the_workstream_model_set_now(on, home, hermes):
+    # Eric 2026-12-18: Yae Miko sent new work into a workstream started on Fable before the Workstream Model
+    # became deepseek, and it ran on Fable. New work follows the setting as it is now, unless the user
+    # switched that workstream's model in its own chat; a running turn keeps its model.
+    (home / "config.yaml").write_text("model:\n  default: glm-5.4\n  provider: zai\n")
+    on.set_max_running(5)
+    assert start()["ok"]
+    assert json.loads(on.get_meta("model_on:W1")) == {"model": "glm-5.4", "provider": "zai"}
+    runtime = next(key for key, row in hermes._sessions.items() if row["session_key"] == on.get("W1").session_id)
+    session = hermes._sessions[runtime]
+    session["agent"] = types.SimpleNamespace(model="glm-5.4", provider="zai")
+
+    def idle_and_send(ref, text):
+        session["running"] = False
+        on.update(ref, status="done")
+        hermes.calls.clear()
+        assert call("work_send", {"ref": ref, "text": text})["ok"]
+        return [params for name, params, _ in hermes.calls if name == "config.set"]
+
+    # On the setting it started on: nothing to switch.
+    assert idle_and_send("W1", "Now the signup page.") == []
+    work.app_set_settings(home, {"workstream_model": {"model": "deepseek-v4.1-flash", "provider": "opencode-go",
+                                                      "reasoning_effort": "high"}})
+    sets = idle_and_send("W1", "Translate the store descriptions.")
+    assert [(p["key"], p["value"]) for p in sets] == [
+        ("model", "deepseek-v4.1-flash --provider opencode-go --session"), ("reasoning", "high")]
+    assert (session["agent"].model, session["agent"].provider) == ("deepseek-v4.1-flash", "opencode-go")
+    assert json.loads(on.get_meta("model_on:W1"))["model"] == "deepseek-v4.1-flash"
+    assert idle_and_send("W1", "And the German one.") == []  # on it now
+    # The user switches it in its chat: theirs stands, whatever the setting says after.
+    session["agent"].model, session["agent"].provider = "claude-fable-5-2", "anthropic"
+    work.app_set_settings(home, {"workstream_model": None})
+    assert idle_and_send("W1", "And the French one.") == []
+    assert session["agent"].model == "claude-fable-5-2"
+    # A running turn keeps its model: words steered or queued into it switch nothing.
+    assert start("Two", "Count the invoices sent in March.")["ok"]
+    work.app_set_settings(home, {"workstream_model": {"model": "gpt-6.3-astra", "provider": "openai-codex"}})
+    runtime = next(key for key, row in hermes._sessions.items() if row["session_key"] == on.get("W2").session_id)
+    hermes._sessions[runtime]["agent"] = types.SimpleNamespace(model="glm-5.4", provider="zai")
+    hermes._sessions[runtime]["running"] = True
+    hermes.calls.clear()
+    assert call("work_send", {"ref": "W2", "text": "Include April.", "how": "add"})["ok"]
+    assert hermes.named("config.set") == []
+    # A workstream started from before the plugin kept its model is taken as on what it runs.
+    on.set_meta("model_on:W2", "")
+    hermes._sessions[runtime]["running"] = False
+    on.update("W2", status="done")
+    hermes.calls.clear()
+    assert call("work_send", {"ref": "W2", "text": "And May."})["ok"]
+    assert [p["value"] for _, p, _ in hermes.named("config.set")] == ["gpt-6.3-astra --provider openai-codex --session"]
+    # One from before that's already on the setting is kept as it is, so a pick in its chat after stands.
+    on.set_meta("model_on:W2", "")
+    hermes._sessions[runtime]["agent"] = types.SimpleNamespace(model="gpt-6.3-astra", provider="openai-codex")
+    hermes._sessions[runtime]["running"] = False
+    on.update("W2", status="done")
+    hermes.calls.clear()
+    assert call("work_send", {"ref": "W2", "text": "And June."})["ok"]
+    assert hermes.named("config.set") == []
+    assert json.loads(on.get_meta("model_on:W2")) == {"model": "gpt-6.3-astra", "provider": "openai-codex"}
+    hermes._sessions[runtime]["agent"] = types.SimpleNamespace(model="claude-fable-5-2", provider="anthropic")
+    hermes._sessions[runtime]["running"] = False
+    on.update("W2", status="done")
+    hermes.calls.clear()
+    assert call("work_send", {"ref": "W2", "text": "And July."})["ok"]
+    assert hermes.named("config.set") == []
+    # A switch whose answer was lost left it on the setting with the old model kept: taken as the plugin's,
+    # so it follows the next change to the setting rather than standing as the user's pick.
+    on.set_meta("model_on:W2", json.dumps({"model": "glm-5.4", "provider": "zai"}))
+    hermes._sessions[runtime]["agent"] = types.SimpleNamespace(model="gpt-6.3-astra", provider="openai-codex")
+    for text in ("And August.", "And September."):
+        if text == "And September.":
+            work.app_set_settings(home, {"workstream_model": {"model": "deepseek-v4.1-flash",
+                                                              "provider": "opencode-go"}})
+        hermes._sessions[runtime]["running"] = False
+        on.update("W2", status="done")
+        hermes.calls.clear()
+        assert call("work_send", {"ref": "W2", "text": text})["ok"]
+    assert [p["value"] for _, p, _ in hermes.named("config.set")] == [
+        "deepseek-v4.1-flash --provider opencode-go --session"]
+
+
+def test_a_workstream_on_a_model_named_for_it_alone_keeps_it_for_new_work(on, home, hermes, monkeypatch):
+    (home / "config.yaml").write_text("model:\n  default: glm-5.4\n  provider: zai\n")
+    monkeypatch.setattr(work.work_models, "check", lambda h, profile, asked: {"model": "claude-opus-5-5",
+                                                                             "provider": "anthropic"})
+    assert start(model="claude-opus-5-5")["ok"]
+    assert on.get("W1").executor.get("model")
+    work.app_set_settings(home, {"workstream_model": {"model": "deepseek-v4.1-flash"}})
+    runtime = next(key for key, row in hermes._sessions.items() if row["session_key"] == on.get("W1").session_id)
+    hermes._sessions[runtime].update(running=False, agent=types.SimpleNamespace(model="claude-opus-5-5",
+                                                                              provider="anthropic"))
+    on.update("W1", status="done")
+    hermes.calls.clear()
+    assert call("work_send", {"ref": "W1", "text": "One more."})["ok"]
+    assert hermes.named("config.set") == []
 
 
 def test_a_workstream_model_of_only_a_level_keeps_the_bot_chats_model(on, home, hermes, monkeypatch):
@@ -9964,19 +10079,23 @@ def test_flush_wakes_waits_for_a_batch_timer_already_sending(monkeypatch):
     monkeypatch.setattr(work, "_wakes", {})
     took, release, sent = threading.Event(), threading.Event(), []
 
+    ours = []
+
     def slow_send(home, coordinator):
-        if coordinator != BOT_CHAT:
-            return  # a batch timer an earlier test on this worker left running (another bot's Bot Chat)
+        if coordinator != BOT_CHAT or threading.current_thread() not in ours:
+            return  # a batch timer an earlier test on this worker left running
         took.set()
         release.wait(5)
         sent.append(coordinator)
 
     monkeypatch.setattr(work, "_send_wake", slow_send)
     timer = threading.Thread(target=work._timed_wake, args=(Path("/h"), BOT_CHAT))
+    ours.append(timer)
     timer.start()
     assert took.wait(5)
     flushed = threading.Event()
     flush = threading.Thread(target=lambda: (work.flush_wakes(), flushed.set()))
+    ours.append(flush)
     flush.start()
     assert not flushed.wait(0.3)
     release.set()

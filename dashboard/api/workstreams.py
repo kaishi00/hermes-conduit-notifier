@@ -121,7 +121,8 @@ async def get_workstreams_settings(request: Request, response: Response, profile
     ``quick_steps_choices``, ``coordination`` and ``coordinations``, ``max_running`` and ``max_running_limit``,
     ``after_restart`` (continue or ask), ``workstream_approvals`` (chats,
     ask or off), ``chat_approvals`` (the bot's approval mode in Hermes),
-    ``workstream_model`` (the model new workstreams start on, {"model",
+    ``workstream_model`` (the model new workstreams start on, and new
+    work sent to one whose model the user didn't change in its chat, {"model",
     "provider"?, "reasoning_effort"?}, {"reasoning_effort"} for the Bot
     Chat's model at that level, or null for the bot's own) and
     ``unavailable`` (why workstreams can't run on this Hermes, or '')."""
@@ -135,7 +136,8 @@ async def get_workstreams_settings(request: Request, response: Response, profile
 async def post_workstreams_settings(request: Request, response: Response, profile: Optional[str] = None) -> Any:
     """The user's change from Edit Bot > Work: any of ``policy``,
     ``quick_steps``, ``coordination``, ``max_running``, ``after_restart``, ``workstream_approvals`` and
-    ``workstream_model`` (null for the bot's own; new workstreams only). The
+    ``workstream_model`` (null for the bot's own; new workstreams, and new
+    work sent to one whose model the user didn't change in its chat). The
     answer is the settings as they are now; a value out of range is a 400
     (``invalid``) and changes nothing."""
     response.headers["Cache-Control"] = "no-store"
