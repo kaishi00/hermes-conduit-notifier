@@ -342,7 +342,7 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
     # it finds this row or this read sees the device gone.
     if current is None or not current.active or all(d.id != peer.id for d in current.devices):
         _drop_begun(loop, turn, "revoked", forgotten=current is None)
-        loop.lane.send(peer, guest_protocol.REVOKED, f"v.{request['req']}", guest_protocol.revoked_body())
+        loop.lane.send(peer, guest_protocol.REVOKED, guest_protocol.revoked_reply_id(request["req"]), guest_protocol.revoked_body())
         return None
     accept(loop, peer, request, turn)
     loop.start_turn(guest, peer, turn, endpoint, message)

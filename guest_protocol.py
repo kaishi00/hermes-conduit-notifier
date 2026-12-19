@@ -204,7 +204,12 @@ def accept_id(req: str) -> str:
 
 def welcome_id(req: str) -> str:
     """The envelope id of a join's welcome: its own, so a refused try and a later welcome don't share one."""
-    return f"w.{req}"
+    return f"w.{_turn_id(req)}"
+
+
+def revoked_reply_id(req: str) -> str:
+    """The envelope id of the guest.revoked a revoked guest's request ``req`` is answered with."""
+    return f"v.{_turn_id(req)}"
 
 
 # The envelope id of the revoked notice a guest's device is sent.

@@ -221,6 +221,13 @@ def test_reply_ids_fit_the_mailbox():
     for req in ("req-0001", "A" * 64, "a_b-c" * 4):
         assert envelope.MESSAGE_ID.match(protocol.reply_id(req))
         assert protocol.reply_id(req) == f"r.{req}"
+        for made, prefix in ((protocol.accept_id(req), "a"), (protocol.welcome_id(req), "w"),
+                             (protocol.revoked_reply_id(req), "v")):
+            assert envelope.MESSAGE_ID.match(made)
+            assert made == f"{prefix}.{req}"
+    for helper in (protocol.accept_id, protocol.welcome_id, protocol.revoked_reply_id):
+        with pytest.raises(envelope.EnvelopeError):
+            helper("bad req")
 
 
 def test_send_with_new_chat_needs_a_bot():

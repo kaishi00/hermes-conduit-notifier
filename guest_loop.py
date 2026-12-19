@@ -443,7 +443,7 @@ class GuestLoop:
             self._send_reply(None, peer, guest_handlers.refused(request, "unavailable"))
             return True
         if guest is None or not guest.active:
-            self.lane.send(peer, guest_protocol.REVOKED, f"v.{request['req']}", guest_protocol.revoked_body())
+            self.lane.send(peer, guest_protocol.REVOKED, guest_protocol.revoked_reply_id(request["req"]), guest_protocol.revoked_body())
             return True
         self._seen(peer.id)
         try:
@@ -498,7 +498,7 @@ class GuestLoop:
                            guest_handlers.refused(request, "unavailable"))
             return True
         if guest is not None and not guest.active:
-            self.lane.send(peer, guest_protocol.REVOKED, f"v.{request['req']}", guest_protocol.revoked_body())
+            self.lane.send(peer, guest_protocol.REVOKED, guest_protocol.revoked_reply_id(request["req"]), guest_protocol.revoked_body())
         elif cached is not None:
             self.lane.send(peer, guest_protocol.WELCOME, guest_handlers.welcome_id(request["req"]), cached)
         elif guest is not None:
