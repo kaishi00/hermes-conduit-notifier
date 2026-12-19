@@ -467,6 +467,9 @@ def test_shots_and_prompts_go_to_the_computer(store, home):
     assert props["tool"]["maxLength"] == 60
     beat_seconds = props["beats"]["items"]["properties"]["seconds"]
     assert beat_seconds["exclusiveMinimum"] == 0 and beat_seconds["maximum"] == 3600
+    # and asks for a generated version's prompt and tool every time (Eric, 2026-12-19)
+    assert "give them every time an image, video or music model made it" in tool.SCHEMA["description"]
+    assert "given every time one did" in props["prompt"]["description"]
 
 
 def test_sources_and_transcripts_go_to_the_computer(store, home):
