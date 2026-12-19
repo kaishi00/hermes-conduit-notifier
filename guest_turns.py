@@ -304,19 +304,34 @@ def _json_of(status: int, raw: bytes, failed: str) -> Any:
 
 def stop_run(api_url: str, api_key: str, run_id: str) -> bool:
     """Asks the API server to stop a run (``POST /v1/runs/{run_id}/stop``).
-    True when it answered 2xx; anything else is logged by code and is False."""
+    True when it answered 2xx (stopping, or already ended), 404 (no such
+    run) or 409 ``run_not_active`` (not running in the gateway): nothing is
+    left to stop;
+    anything else is logged by code and is False."""
     _check_target(api_url, api_key)
     if not isinstance(run_id, str) or not run_id:
         raise ValueError("run_id is required")
     try:
-        status, _ = _request(api_url, api_key, "POST", f"/v1/runs/{quote(run_id, safe='')}/stop", {})
+        status, raw = _request(api_url, api_key, "POST", f"/v1/runs/{quote(run_id, safe='')}/stop", {})
     except (OSError, http.client.HTTPException) as exc:
         logger.info("Guest run not stopped: the API server didn't answer (%s)", type(exc).__name__)
         return False
+    if status == 404 or (status == 409 and _error_code(raw) == "run_not_active"):
+        return True
     if not 200 <= status < 300:
         logger.info("Guest run not stopped: the API server answered %d", status)
         return False
     return True
+
+
+def _error_code(raw: bytes) -> Optional[str]:
+    """An OpenAI-style error answer's ``error.code``, None when it has none."""
+    try:
+        error = json.loads(raw).get("error")
+    except (ValueError, AttributeError):
+        return None
+    code = error.get("code") if isinstance(error, dict) else None
+    return code if isinstance(code, str) else None
 
 
 def answer_approval(api_url: str, api_key: str, run_id: str, choice: str, request_id: str) -> None:

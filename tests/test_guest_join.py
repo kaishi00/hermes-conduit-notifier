@@ -780,3 +780,133 @@ def test_a_private_chat_whose_delete_raises_is_kept_and_the_revoke_finishes(root
         assert loop.records.get(guest.id) is None
     finally:
         loop.stop()
+
+
+# --- PR review: interrupted joins, removals racing a send, runs that won't stop ------
+
+
+@needs_node
+def test_a_join_whose_welcome_was_neither_kept_nor_sent_finishes_on_the_next_try(host, tmp_path, mailbox_url,
+                                                                               monkeypatch):
+    """A crash between the join's record and its welcome (here: the welcome's keep and send both
+    fail): the same device asking again is welcomed, with a token that works, not already_joined."""
+    made = handlers.invite_link(host.root, "Mei", "shared", ("laifu",), owner="Eric", loop=host)
+    invite = _payload(made["url"])
+    app = GuestApp(tmp_path, "a", mailbox_url)
+    real_send, real_keep = host.lane.send, host.ledger.remember_reply
+
+    def fail_welcome(p, kind, message_id, body):
+        if kind == protocol.WELCOME:
+            raise mailbox_module.MailboxError("unreachable", "the guest's mailbox didn't answer")
+        return real_send(p, kind, message_id, body)
+
+    def fail_keep(*args, **kwargs):
+        raise ledger_module.sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(host.lane, "send", fail_welcome)
+    monkeypatch.setattr(host.ledger, "remember_reply", fail_keep)
+    app.join(invite, message_id="join-try1")
+    host.poll_once(wait=0)
+    assert app.read() == [] and len(host.records.all()[0].devices) == 1
+    monkeypatch.setattr(host.lane, "send", real_send)
+    monkeypatch.setattr(host.ledger, "remember_reply", real_keep)
+
+    app.join(invite, message_id="join-try2")
+    assert host.poll_once(wait=0) == 1
+
+    [(kind, _, welcome)] = app.read()
+    assert kind == protocol.WELCOME and welcome["guest"] == host.records.all()[0].id
+    app.send_token = welcome["token"]
+    app.ask(protocol.BOTS, {"req": "bots-0006"})
+    assert host.poll_once(wait=0) == 1
+    assert app.read()[0][2]["ok"] is True
+
+
+@pytest.mark.usefixtures("api")
+def test_a_rejoin_with_a_wrong_secret_is_still_already_joined(root):
+    loop = _fake_loop(root)
+    try:
+        invite, secret = loop.records.invite("Ann", "shared", ("laifu",))
+        assert loop.records.used_invite(invite.id, secret) is None  # unused
+        loop.records.join(invite.id, secret, records_module.Device(id="dev-a", name="phone", joined_at=0,
+                                                                   last_seen=0))
+        assert loop.records.used_invite(invite.id, secret).id == invite.id
+        assert loop.records.used_invite(invite.id, "wrong") is None
+        assert loop.records.used_invite("nope", secret) is None
+    finally:
+        loop.stop()
+
+
+@pytest.mark.usefixtures("fast")
+def test_a_send_racing_its_devices_removal_starts_no_run(root, api, monkeypatch):
+    """The send's device check passes, then the device is removed whole before the turn's begin:
+    the read after the begin sees the device gone, so nothing runs and the device is told."""
+    loop, guest = _revocable(root)
+    real_begin = loop.ledger.begin
+
+    def remove_first(*args, **kwargs):
+        loop.records.remove_device(guest.id, "dev-a")
+        loop.end_guest_turns(guest.id)
+        return real_begin(*args, **kwargs)
+
+    monkeypatch.setattr(loop.ledger, "begin", remove_first)
+    try:
+        loop.lane.deliver(peer("dev-a"), protocol.SEND, send("turn-2101"))
+        assert loop.poll_once(wait=0) == 1
+        settle(loop)
+
+        assert api.streams() == []
+        assert loop.ledger.get("turn-2101").state == "failed"
+        assert _no_live_turns(loop)
+        assert [s[1] for s in loop.lane.sent] == [protocol.REVOKED]
+    finally:
+        loop.stop()
+
+
+@pytest.mark.usefixtures("api")
+def test_a_revoke_whose_run_wont_stop_keeps_the_turn_live_and_finishes_when_it_does(root, monkeypatch):
+    """A turn no worker here runs, whose run Hermes didn't say stopped: the row stays live (the
+    hooks keep the guest's rules on it), the revoke raises run_still_going with the guest kept
+    revoked, and revoking again once the stop goes through finishes it."""
+    loop, guest = _revocable(root)
+    stops = []
+    monkeypatch.setattr(turns, "stop_run", lambda url, key, run_id: stops.append(run_id) or False)
+    try:
+        loop.ledger.begin("turn-2102", guest.id, "chat_1", "laifu")
+        loop.ledger.set_run("turn-2102", "run_7")
+
+        with pytest.raises(records_module.GuestRecordError) as refused:
+            handlers.revoke(root, guest.id, loop=loop)
+        assert refused.value.code == "run_still_going"
+        assert stops == ["run_7"]
+        assert loop.ledger.get("turn-2102").state == "running"
+        assert not loop.records.get(guest.id).active
+
+        monkeypatch.setattr(turns, "stop_run", lambda url, key, run_id: True)
+        handlers.revoke(root, guest.id, loop=loop)
+        assert loop.ledger.get("turn-2102") is None and loop.records.get(guest.id) is None
+    finally:
+        loop.stop()
+
+
+@pytest.mark.usefixtures("api")
+def test_a_removal_whose_sender_delete_failed_finishes_when_asked_again(root, monkeypatch):
+    loop, guest = _revocable(root)
+    real_forget = loop.lane.forget
+
+    def fail_forget(peer_id):
+        raise mailbox_module.MailboxError("unreachable", "the mailbox didn't answer")
+
+    monkeypatch.setattr(loop.lane, "forget", fail_forget)
+    try:
+        with pytest.raises(mailbox_module.MailboxError):
+            handlers.remove_device(root, guest.id, "dev-a", loop=loop)
+        assert loop.lane.peer("dev-a") is not None
+        monkeypatch.setattr(loop.lane, "forget", real_forget)
+
+        handlers.remove_device(root, guest.id, "dev-a", loop=loop)
+        assert loop.lane.peer("dev-a") is None and loop.lane.forgotten == ["dev-a"]
+        with pytest.raises(records_module.GuestRecordError):
+            handlers.remove_device(root, guest.id, "dev-a", loop=loop)  # nothing left to finish
+    finally:
+        loop.stop()

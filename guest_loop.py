@@ -469,7 +469,7 @@ class GuestLoop:
         record check comes first, as for every request: a device a revoked
         guest had gets ``guest.revoked``; one an active guest has gets the
         welcome it was given (this ``req``'s, kept in the ledger), else
-        ``already_joined``. Only a device no guest has joins (``on_join``)."""
+        finishes a join whose welcome never went (``finish_join``). Only a device no guest has joins (``on_join``)."""
         if opened.header.kind != guest_protocol.JOIN:
             return False
         try:
@@ -497,8 +497,7 @@ class GuestLoop:
         elif cached is not None:
             self.lane.send(peer, guest_protocol.WELCOME, guest_handlers.welcome_id(request["req"]), cached)
         elif guest is not None:
-            self.lane.send(peer, guest_protocol.REPLY, guest_protocol.reply_id(request["req"]),
-                           guest_handlers.refused(request, "already_joined"))
+            guest_handlers.finish_join(self, peer, request, guest)
         else:
             guest_handlers.on_join(self, peer, request)
         return True
@@ -529,22 +528,40 @@ class GuestLoop:
         each to close: a turn this process runs through its Stop (it closes
         failed ``stopped``, its close sent), another's run through the API
         server. One still running after ``timeout``, or that no worker here
-        runs, is ended ``lost`` in the ledger, so none is left running; a
-        worker that still has one lets it go at its next batch."""
+        runs, is ended ``lost`` in the ledger once Hermes says its run is
+        stopping or not running (a worker that still has it lets it go at its
+        next batch). One whose run Hermes didn't say that of stays running,
+        held to the guest's rules by the hooks, and GuestRecordError
+        ``run_still_going`` is raised, so the revoke or removal doesn't
+        finish until it's asked again."""
         mine: set[str] = set()
+        unstopped: set[str] = set()
         for turn in self.ledger.live_turns_of(guest_id):
             if self.stop_turn(turn.id):
                 mine.add(turn.id)
-            elif turn.run_id:
-                try:
-                    guest_turns.stop_run(*guest_turns.api_endpoint(self.profile_home(turn.profile), turn.profile),
-                                         turn.run_id)
-                except guest_turns.API_ERRORS as exc:
-                    logger.info("Guest run not stopped (%s)", getattr(exc, "code", type(exc).__name__))
+            elif turn.run_id and not self._stop_run(turn):
+                unstopped.add(turn.id)
         if mine and not self._pool.wait_for(mine, timeout):
-            logger.warning("A stopped guest turn didn't close in %.0f s: it's ended lost", timeout)
+            logger.warning("A stopped guest turn didn't close in %.0f s", timeout)
         for turn in self.ledger.live_turns_of(guest_id):
+            if turn.id in unstopped or (turn.id in mine and turn.run_id and not self._stop_run(turn)):
+                # Hermes didn't say the run stopped: its row stays live, so the hooks keep holding
+                # it to the guest's rules, and the revoke doesn't finish.
+                unstopped.add(turn.id)
+                continue
             self.ledger.end_lost(turn.id)
+        if unstopped:
+            raise guest_records.GuestRecordError(
+                "run_still_going", "A guest's run didn't stop; try again in a minute")
+
+    def _stop_run(self, turn: guest_ledger.Turn) -> bool:
+        """Asks Hermes to stop the turn's run: True when it's stopping or not running."""
+        try:
+            return guest_turns.stop_run(*guest_turns.api_endpoint(self.profile_home(turn.profile), turn.profile),
+                                        turn.run_id)
+        except guest_turns.API_ERRORS as exc:
+            logger.info("Guest run not stopped (%s)", getattr(exc, "code", type(exc).__name__))
+            return False
 
     def _send_reply(self, guest: Optional[guest_records.Guest], peer: guest_lane.GuestPeer, body: dict) -> None:
         """Keeps the reply for the request's redeliveries (not one that may

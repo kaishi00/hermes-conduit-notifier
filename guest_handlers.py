@@ -336,7 +336,9 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
     except Exception:
         _drop_begun(loop, turn, "unavailable", forgotten=False)
         raise
-    if current is None or not current.active:
+    # The device too: a removal records it gone before it looks for the guest's turns, so either
+    # it finds this row or this read sees the device gone.
+    if current is None or not current.active or all(d.id != peer.id for d in current.devices):
         _drop_begun(loop, turn, "revoked", forgotten=current is None)
         loop.lane.send(peer, guest_protocol.REVOKED, f"v.{request['req']}", guest_protocol.revoked_body())
         return None
@@ -609,18 +611,54 @@ def on_join(loop: "GuestLoop", peer: "guest_lane.Joining", request: dict) -> Non
             logger.warning("A refused join's device not forgotten (%s)", getattr(undo, "code", type(undo).__name__))
         code = exc.code if isinstance(exc, guest_records.GuestRecordError) else "unavailable"
         return refuse("unavailable" if code in ("unreadable", "invalid") else code)
+    _welcome(loop, peer, request, guest, invite, token)
+    logger.info("A guest joined")
+
+
+def finish_join(loop: "GuestLoop", peer: "guest_lane.Joining", request: dict, guest: guest_records.Guest) -> None:
+    """A join again from a device an active guest already has, under the key
+    the lane keeps for it, with no welcome kept for it: the join was
+    recorded but its welcome was never kept or sent (a crash between the
+    two, or both failing). The same device finishes it through the invite it
+    used (its secret checked again): it's admitted again, with a new token,
+    and welcomed. Anything else is refused ``already_joined``."""
+    try:
+        invite = loop.records.used_invite(request["invite"], request["secret"])
+    except Exception as exc:  # noqa: BLE001 - unreadable is never "this device's invite"
+        logger.warning("Guest records unreadable (%s): a join refused", getattr(exc, "code", type(exc).__name__))
+        invite = None
+        code = "unavailable"
+    else:
+        code = "already_joined"
+    if invite is None:
+        loop.lane.send(peer, guest_protocol.REPLY, guest_protocol.reply_id(request["req"]), refused(request, code))
+        return
+    try:
+        token = loop.lane.admit(peer.peer())
+    except Exception as exc:  # noqa: BLE001 - a mailbox that didn't answer: the join can be sent again
+        logger.info("A guest's device not admitted again (%s)", getattr(exc, "code", type(exc).__name__))
+        loop.lane.send(peer, guest_protocol.REPLY, guest_protocol.reply_id(request["req"]),
+                       refused(request, "unavailable"))
+        return
+    _welcome(loop, peer, request, guest, invite, token)
+    logger.info("A guest's interrupted join finished")
+
+
+def _welcome(loop: "GuestLoop", peer: "guest_lane.Joining", request: dict, guest: guest_records.Guest,
+             invite: guest_records.Invite, token: str) -> None:
+    """Keeps the join's welcome for its redeliveries, sends it, then deletes
+    the invite's sender."""
     welcome = guest_protocol.welcome_body(request["req"], guest.id, invite.owner or OWNER_FALLBACK, token,
                                           bot_list(loop.home, guest.bots))
     try:
         loop.ledger.remember_reply(guest.id, join_key(request["req"]), welcome)
     except Exception as exc:  # noqa: BLE001 - the guest still gets its welcome
         logger.warning("A guest's welcome not kept (%s)", type(exc).__name__)
-    lane.send(peer, guest_protocol.WELCOME, welcome_id(request["req"]), welcome)
+    loop.lane.send(peer, guest_protocol.WELCOME, welcome_id(request["req"]), welcome)
     try:
-        lane.forget_invite_sender(invite.id)
+        loop.lane.forget_invite_sender(invite.id)
     except Exception as exc:  # noqa: BLE001 - the invite is used: a join through it is refused invite_used
         logger.info("A used invite's sender not deleted (%s)", getattr(exc, "code", type(exc).__name__))
-    logger.info("A guest joined")
 
 
 def on_bots(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
@@ -722,10 +760,16 @@ def remove_device(root: Any, guest_id: str, device_id: str, *, loop: Optional["G
     ``guest.revoked`` from then), the guest's running turns are stopped and
     closed (the ledger doesn't say which device a turn streams to, so the
     guest's turns on their other devices stop too), the device is told, and
-    its sender goes with what it left."""
+    its sender goes with what it left. A removal whose sender delete failed
+    is finished by asking again: a device no guest has that the lane still
+    keeps only has its sender deleted."""
     loop = _loop_for(root, loop)
     guest = loop.records.get(guest_id)
     if guest is None or all(d.id != device_id for d in guest.devices):
+        if guest is not None and loop.records.by_device(device_id) is None and loop.lane.peer(device_id) is not None:
+            loop.lane.forget(device_id)
+            logger.info("A removed guest device's sender was deleted")
+            return
         raise guest_records.GuestRecordError("unknown_device", "That device isn't this guest's")
     loop.records.remove_device(guest_id, device_id)
     loop.end_guest_turns(guest_id)

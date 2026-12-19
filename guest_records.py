@@ -286,6 +286,18 @@ class GuestRecords:
         and uses it in the same write that records the device (``join``)."""
         return self._checked(self._read(), invite_id, secret)
 
+    def used_invite(self, invite_id: Any, secret: Any) -> Optional[Invite]:
+        """The used invite ``secret`` opens, or None: a join whose device was
+        recorded but whose welcome never went out finishes through it
+        (``guest_handlers.finish_join``)."""
+        pair = self._read().invites.get(invite_id) if isinstance(invite_id, str) else None
+        if pair is None or not isinstance(secret, str):
+            return None
+        invite, used = pair
+        if not used or not hmac.compare_digest(_hash(secret), invite.secret_hash):
+            return None
+        return invite
+
     def take_invite(self, invite_id: str, secret: str) -> Invite:
         with self._update() as state:
             invite = self._checked(state, invite_id, secret)

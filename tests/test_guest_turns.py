@@ -548,9 +548,18 @@ def test_stop_run_posts_the_runs_stop(server):
 
 
 def test_stop_run_says_false_when_it_did_not_stop(server):
-    server.answers.append(409)
+    server.answers.append({"status": 409, "json": {"error": {"code": "run_busy"}}})
+    assert turns.stop_run(server.url, KEY, "run_9") is False
+    server.answers.append(500)
     assert turns.stop_run(server.url, KEY, "run_9") is False
     assert turns.stop_run("http://127.0.0.1:9/p", KEY, "run_9") is False
+
+
+def test_stop_run_says_true_when_nothing_is_left_running(server):
+    server.answers.append({"status": 409, "json": {"error": {"code": "run_not_active"}}})
+    assert turns.stop_run(server.url, KEY, "run_9") is True
+    server.answers.append(404)
+    assert turns.stop_run(server.url, KEY, "run_9") is True
 
 
 def test_tool_calls_since_lists_calls_and_whether_their_result_was_saved(server):
