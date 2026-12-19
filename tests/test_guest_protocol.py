@@ -230,3 +230,10 @@ def test_owner_bodies():
     assert protocol.bot_body("rei", "Rei") == {"id": "rei", "name": "Rei"}
     assert protocol.prompt_body("turn-0001", 1, "p1", "approval", "Run it?", ["once", "always", "deny"])["kind"] == "approval"
     assert protocol.welcome_body("req-0001", "g", "o", "tk", [protocol.bot_body("rei", "Rei")])["token"] == "tk"
+
+
+def test_bot_ids_start_with_a_letter_or_digit():
+    for bad in ("..", "-x", ".hidden", "a/b", ""):
+        with pytest.raises(envelope.EnvelopeError):
+            protocol.bot_body(bad, "Bot")
+    assert protocol.bot_body("rei-2.x_y", "Bot")["id"] == "rei-2.x_y"
