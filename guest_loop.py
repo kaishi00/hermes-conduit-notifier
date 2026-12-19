@@ -220,10 +220,12 @@ class _Stop:
 
     def __init__(self) -> None:
         self.asked = threading.Event()
-        self.stop_run: Optional[Callable[[], None]] = None
+        self.stop_run: Optional[Callable[[], Optional[bool]]] = None
         # The worker's let_go, once it runs: a revoke whose run stop Hermes didn't confirm silences
         # the worker (nothing more of the turn goes to any device) and leaves the row live.
         self.let_go: Optional[Callable[[], None]] = None
+        # Whether Hermes refused the last stop_turn's stop of a run it knew.
+        self.refused = False
 
 
 def _kind_for_log(kind: Any) -> str:
@@ -542,6 +544,8 @@ class GuestLoop:
         for turn in self.ledger.live_turns_of(guest_id):
             if self.stop_turn(turn.id):
                 mine.add(turn.id)
+                if self._stop_refused(turn.id):
+                    self._let_go(turn.id)  # Hermes goes on with it: nothing more of it goes meanwhile
             elif turn.run_id and not self._stop_run(turn):
                 unstopped.add(turn.id)
         if mine and not self._pool.wait_for(mine, timeout):
@@ -560,6 +564,11 @@ class GuestLoop:
         if unstopped:
             raise guest_records.GuestRecordError(
                 "run_still_going", "A guest's run didn't stop; try again in a minute")
+
+    def _stop_refused(self, turn_id: str) -> bool:
+        with self._lock:
+            stop = self._stops.get(turn_id)
+        return stop is not None and stop.refused
 
     def _let_go(self, turn_id: str) -> None:
         """Silences the worker running ``turn_id`` here, if any: nothing more of
@@ -610,7 +619,7 @@ class GuestLoop:
             return False
         stop.asked.set()
         if stop.stop_run is not None:
-            stop.stop_run()
+            stop.refused = stop.stop_run() is False
         logger.info("A guest stopped their turn")
         return True
 
@@ -885,12 +894,15 @@ class GuestLoop:
 
         sessions: set[str] = {turn.chat_id}
 
-        def stop_the_run() -> None:
-            if run["id"] is not None:
-                try:
-                    guest_turns.stop_run(api_url, api_key, run["id"])
-                except Exception as exc:  # noqa: BLE001 - the turn fails either way
-                    logger.warning("Guest run's stop failed (%s)", type(exc).__name__)
+        def stop_the_run() -> Optional[bool]:
+            """None with no run yet, else whether Hermes took the stop."""
+            if run["id"] is None:
+                return None
+            try:
+                return guest_turns.stop_run(api_url, api_key, run["id"])
+            except Exception as exc:  # noqa: BLE001 - the turn fails either way
+                logger.warning("Guest run's stop failed (%s)", type(exc).__name__)
+                return False
 
         def let_go() -> None:
             """The turn isn't this worker's any more (another holder ended it,

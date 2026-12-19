@@ -937,7 +937,7 @@ def test_a_removal_whose_run_wouldnt_stop_stops_it_when_asked_again(root, monkey
 def test_a_revoke_whose_running_turns_stop_wasnt_confirmed_silences_its_worker(root, api, monkeypatch):
     """A turn this loop runs, whose run Hermes didn't confirm stopped: the revoke raises
     run_still_going and the row stays live for the hooks, but the worker sends nothing more of
-    it; once a stop goes through, the next pass ends it lost."""
+    it; once a stop goes through, the next pass ends it lost and finishes the revoke."""
     loop, guest = _revocable(root)
     api.stream = lambda session_id, body: Waits(api, [
         _frame("run.started", {"run_id": "run_1"}) + _frame("assistant.delta", {"delta": "Working"}), WAIT,
@@ -949,20 +949,30 @@ def test_a_revoke_whose_running_turns_stop_wasnt_confirmed_silences_its_worker(r
         loop.lane.deliver(peer("dev-a"), protocol.SEND, send("turn-2104"))
         assert loop.poll_once(wait=0) == 1
         assert _until(lambda: loop.lane.to(peer("dev-a"), protocol.STREAM))
-        sent_before = len(loop.lane.to(peer("dev-a")))
 
+        real_wait = loop._pool.wait_for
+
+        def output_while_waiting(ids, timeout):
+            api.posted.release()  # Hermes goes on with the run while the revoke waits
+            time.sleep(0.2)
+            return real_wait(ids, timeout)
+
+        monkeypatch.setattr(loop._pool, "wait_for", output_while_waiting)
         with pytest.raises(records_module.GuestRecordError) as refused:
             handlers.revoke(root, guest.id, loop=loop)
         assert refused.value.code == "run_still_going"
-        api.posted.release()  # Hermes goes on with the run anyway
         api.posted.release()
         assert _until(lambda: "turn-2104" not in loop._pool.alive())
 
-        assert len(loop.lane.to(peer("dev-a"))) == sent_before  # nothing more of it went
+        streamed = json.dumps([s[3] for s in loop.lane.to(peer("dev-a"))])
+        assert "secret" not in streamed  # nothing Hermes said after the revoke went
+        assert loop.lane.to(peer("dev-a"), protocol.FAILED) == [] and loop.lane.to(peer("dev-a"), protocol.DONE) == []
         assert loop.ledger.get("turn-2104").state == "running"  # the hooks still hold it to the guest's rules
 
         monkeypatch.setattr(turns, "stop_run", lambda url, key, run_id: True)
-        loop.poll_once(wait=0)
-        assert loop.ledger.get("turn-2104").state == "lost"
+        # The next pass ends it lost, and finishes the revoke left half-done (the row goes with the guest).
+        assert _until(lambda: loop.poll_once(wait=0) is not None and loop.wait_idle(5)
+                      and loop.records.get(guest.id) is None)
+        assert loop.ledger.get("turn-2104") is None
     finally:
         loop.stop()
