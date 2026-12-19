@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.309.0 (2026-12-19)
+
+### New and improved
+
+- Conduit can show which provider served each reply when OpenRouter or another
+  aggregator picks one, beside the reply's speed (Settings > Chat > Show provider).
+
 ## 0.308.3 (2026-12-19)
 
 ### Fixes
