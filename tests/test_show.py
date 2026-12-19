@@ -1059,6 +1059,30 @@ def test_cards_not_json_only_from_a_string_that_doesnt_parse(tool_home):
     json.dumps(answer, ensure_ascii=False).encode("utf-8")
 
 
+def test_a_tab_whose_child_keeps_an_element_survives_a_dropped_local_image(tool_home):
+    """Review on #1763: a tabs parent has no items of its own, so the
+    local-image check keeps it while a child holds something, and drops the
+    child that only had a missing picture."""
+    _exchange(PresentStore(tool_home),
+              features=("chat-cards", "composed-cards", tool.card_schema.LOCAL_MEDIA_FEATURE,
+                        tool.card_schema.CARD_CODE_FEATURE))
+    answer = _call({"title": "Tabs", "cards": [{
+        "type": "composed",
+        "sections": [
+            {"id": "tabs", "layout": "tabs", "items": []},
+            {"in": "tabs", "label": "Shot", "items": [
+                {"kind": "image", "url": str(tool_home / "screenshots" / "missing.png")}]},
+            {"in": "tabs", "label": "Notes", "items": [{"kind": "text", "text": "Still here"}]},
+        ],
+    }]})
+    assert answer["ok"] is True
+    assert answer["cards"][0]["sections"] == [
+        {"id": "tabs", "layout": "tabs", "items": []},
+        {"in": "tabs", "label": "Notes", "items": [{"kind": "text", "text": "Still here"}]},
+    ]
+    assert any("sections[1]: no element is left" in problem for problem in answer["problems"])
+
+
 def test_local_card_media_validates_roots_symlinks_size_and_stamps_mtime(tool_home, tmp_path, monkeypatch):
     _exchange(PresentStore(tool_home),
               features=("chat-cards", "media-cards", "composed-cards", tool.card_schema.LOCAL_MEDIA_FEATURE))

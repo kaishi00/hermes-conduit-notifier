@@ -314,3 +314,17 @@ def test_local_media_markdown_and_helpers():
         {"type": "media", "source": {"name": "Browser"}, "media": "/opt/data/screenshots/only.png"},
     ])[0]
     assert card_schema.without_local_media(only_local) is None
+
+
+def test_without_local_media_keeps_a_parent_while_a_child_holds_something():
+    [card] = card_schema.normalize_cards([{"type": "composed", "sections": [
+        {"id": "tabs", "layout": "tabs", "items": []},
+        {"in": "tabs", "label": "Shot", "items": [{"kind": "image", "url": "MEDIA:/opt/data/screenshots/a.png"}]},
+        {"in": "tabs", "label": "Notes", "items": [{"kind": "text", "text": "Still here"}]},
+    ]}])
+    assert card_schema.without_local_media(card)["sections"] == [
+        {"id": "tabs", "layout": "tabs", "items": []},
+        {"in": "tabs", "label": "Notes", "items": [{"kind": "text", "text": "Still here"}]},
+    ]
+    only_shot = {**card, "sections": card["sections"][:2]}
+    assert card_schema.without_local_media(only_shot) is None

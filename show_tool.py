@@ -976,6 +976,7 @@ def _validate_local_media(cards: list[dict[str, Any]], problems: list[str],
             kept_cards.append({**card, "media": items})
         elif kind == "composed":
             sections = []
+            places = []
             for sec_index, section in enumerate(card["sections"]):
                 elements = []
                 for el_index, element in enumerate(section["items"]):
@@ -988,10 +989,12 @@ def _validate_local_media(cards: list[dict[str, Any]], problems: list[str],
                     if checked is not None:
                         resolved_url, mtime = checked
                         elements.append({**element, "url": resolved_url, "mtime": mtime})
-                if elements:
-                    sections.append({**section, "items": elements})
-                else:
-                    problems.append(f"cards[{index}].sections[{sec_index}]: no element is left, left out")
+                # A section that loses its last image goes, and a tab or grid
+                # whose children all went goes with them; one holding a
+                # surviving child stays though its own items are none.
+                sections.append({**section, "items": elements})
+                places.append(f"cards[{index}].sections[{sec_index}]")
+            sections = card_schema.pruned_sections(sections, places, problems)
             if not sections:
                 problems.append(f"cards[{index}]: dropped")
                 continue

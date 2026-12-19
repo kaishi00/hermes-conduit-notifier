@@ -700,7 +700,8 @@ _JS_RESERVED = frozenset((
     "export", "extends", "false", "finally", "for", "function", "if", "import", "in", "instanceof", "new", "null",
     "return", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield",
     "let", "static", "implements", "interface", "package", "private", "protected", "public", "await", "async",
-    "arguments", "eval", "undefined", "NaN", "Infinity", "globalThis", "self", "state", "derive", "value"))
+    "arguments", "eval", "undefined", "NaN", "Infinity", "globalThis", "self", "state", "derive", "value",
+    "__proto__"))
 _STATE_VALUES = ("number", "text", "on", "numbers", "texts")
 MAX_FIELDS = 6
 # What a field may never ask for: the user's secrets go through their own
@@ -808,11 +809,11 @@ def _composed_rules(sections: list[dict[str, Any]], controls: _Controls, path: s
                 items.append(element)
         section["items"] = items
         placed.append((where, section))
-    return _pruned([section for _, section in placed], [where for where, _ in placed], notes)
+    return pruned_sections([section for _, section in placed], [where for where, _ in placed], notes)
 
 
-def _pruned(sections: list[dict[str, Any]], places: list[str] | None = None,
-            notes: list[str] | None = None) -> list[dict[str, Any]]:
+def pruned_sections(sections: list[dict[str, Any]], places: list[str] | None = None,
+                    notes: list[str] | None = None) -> list[dict[str, Any]]:
     """The sections without those that have nothing of their own and nothing
     inside them, from the last up, so emptied children empty their parents too."""
     holding: set[str] = set()
@@ -1111,7 +1112,7 @@ def _without_handlers(card: dict[str, Any], notes: list[str] | None = None, path
                     element = {key: value for key, value in element.items() if key != "on"}
                 items.append(element)
             sections.append({**section, "items": items})
-        card["sections"] = _pruned(sections)
+        card["sections"] = pruned_sections(sections)
     if dropped:
         _note(notes, f"{path}: on and run buttons need code on the card, left out")
     return card
@@ -1203,12 +1204,10 @@ def without_local_media(card: dict[str, Any]) -> dict[str, Any] | None:
             return None
         card["media"] = kept
     if "sections" in card:
-        sections = []
-        for section in card["sections"]:
-            items = [element for element in section["items"]
-                     if not (element["kind"] == "image" and is_local_media(element["url"]))]
-            if items:
-                sections.append({**section, "items": items})
+        sections = pruned_sections([{**section, "items": [
+            element for element in section["items"]
+            if not (element["kind"] == "image" and is_local_media(element["url"]))]}
+            for section in card["sections"]])
         if not sections:
             return None
         card["sections"] = sections

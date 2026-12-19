@@ -49,7 +49,7 @@ function double(s, value) { return { servings: s.servings * 2 }; }
   actions: [{ label: "Send", action: "send", target: "Scale to 4", bind: [{ to: "target", expr: "`Scale to ${servings}`" }] }],
 };
 
-test("renders the binds at the starting state and strips code", () => {
+test("renders the binds at the starting state and keeps the rest as it came", () => {
   const card = runtime().createCard(bagels);
   const out = card.render();
   const items = out.card.sections[0].items;
@@ -59,9 +59,12 @@ test("renders the binds at the starting state and strips code", () => {
   assert.equal(items[1].tone, "neutral");
   assert.equal(items[2].progress, 4 / 24);
   assert.equal(out.card.actions[0].target, "Scale to 4");
-  assert.equal(out.card.code, undefined);
-  assert.equal(out.card.state, undefined);
-  assert.ok(items.every((item) => item.bind === undefined && item.on === undefined));
+  // Code, state, binds and ons stay, so the host's check keeps the run
+  // button and every path names the same element.
+  assert.equal(out.card.code, bagels.code);
+  assert.deepEqual(out.card.state, bagels.state);
+  assert.equal(items[3].on, "reset");
+  assert.equal(items.length, 4);
   assert.deepEqual(out.state, { servings: 4, metric: true });
   assert.deepEqual(out.errors, []);
 });
@@ -151,4 +154,44 @@ test("derived names never shadow state", () => {
     sections: [{ items: [{ kind: "text", text: "-", bind: [{ to: "text", expr: "`${n} ${twice}`" }] }] }],
   });
   assert.equal(card.render().card.sections[0].items[0].text, "2 4");
+});
+
+test("a field no state value holds keeps what the user put in", () => {
+  const card = runtime().createCard({
+    type: "composed",
+    state: [{ name: "last", text: "" }],
+    code: "function typed(s, value) { return { last: value }; }",
+    sections: [{ items: [
+      { kind: "field", id: "note", value: "start", on: "typed" },
+      { kind: "text", text: "-", bind: [{ to: "text", expr: "last" }] },
+    ] }],
+  });
+  const out = card.dispatch({ path: "sections.0.items.0", value: "milk" });
+  assert.equal(out.card.sections[0].items[0].value, "milk");
+  assert.equal(out.card.sections[0].items[1].text, "milk");
+  assert.equal(card.render().card.sections[0].items[0].value, "milk");
+});
+
+test("a derived name JavaScript reserves is left out, and the other binds still work", () => {
+  const card = runtime().createCard({
+    type: "composed",
+    state: [{ name: "n", number: 3 }],
+    code: "function derive(s) { return { default: 1, twice: s.n * 2 }; }",
+    sections: [{ items: [{ kind: "text", text: "-", bind: [{ to: "text", expr: "`${n} ${twice}`" }] }] }],
+  });
+  const out = card.render();
+  assert.equal(out.card.sections[0].items[0].text, "3 6");
+  assert.deepEqual(out.errors, []);
+});
+
+test("a state value named __proto__ is ignored and can't be set", () => {
+  const card = runtime().createCard({
+    type: "composed",
+    state: [{ name: "__proto__", number: 1 }, { name: "n", number: 2 }],
+    code: "function go(s) { return JSON.parse('{\"__proto__\": {\"polluted\": 1}, \"n\": 5}'); }",
+    sections: [{ items: [{ kind: "button", label: "Go", action: "run", on: "go" }] }],
+  });
+  const out = card.dispatch({ path: "sections.0.items.0" });
+  assert.deepEqual(out.state, { n: 5 });
+  assert.equal(({}).polluted, undefined);
 });

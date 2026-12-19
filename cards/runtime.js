@@ -10,9 +10,11 @@
  * the state saved for it, then {op: "event", id, event} for each change the
  * user makes: {path, value}, where path is "sections.2.items.1" or
  * "actions.0" and value is a field's new value (none for a run button). Each
- * answer is {id, card, state, errors}: the card with every bind's value put
- * in and its binds, ons and code taken out, ready to draw, the whole state
- * to keep, and what went wrong (a bind that threw keeps its starting value).
+ * answer is {id, card, state, errors}: the card with every bind's value
+ * and each field's latest value put in, otherwise as it came (its state,
+ * code, binds and ons kept, so every path still names the same element),
+ * the whole state to keep, and what went wrong (a bind that threw keeps its
+ * starting value).
  *
  * What comes back is still untrusted: the host checks it with the same
  * rules as any card before drawing it (lengths, tones, plain messages).
@@ -23,6 +25,15 @@
   var LIMITS = { text: 500, value: 2000, change: 40, label: 80, target: 1000 };
   var TONES = ["neutral", "accent", "good", "warning", "bad"];
   var NAME = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+  // The words card_schema.py's _JS_RESERVED refuses: a name here can't be a
+  // state value or a value derive gives, or every bind would fail to compile.
+  var RESERVED = ("break case catch class const continue debugger default delete do else enum export extends " +
+    "false finally for function if import in instanceof new null return super switch this throw true try typeof " +
+    "var void while with yield let static implements interface package private protected public await async " +
+    "arguments eval undefined NaN Infinity globalThis self state derive value __proto__").split(" ");
+  function usable(name) {
+    return typeof name === "string" && NAME.test(name) && RESERVED.indexOf(name) < 0;
+  }
   var STATE_TYPES = ["number", "text", "on", "numbers", "texts"];
   var MAX_ERRORS = 20;
   var MAX_TEXT = 500;
@@ -97,7 +108,7 @@
   function handlerNames(card) {
     var names = [];
     each(card, function (element) {
-      if (typeof element.on === "string" && NAME.test(element.on) && names.indexOf(element.on) < 0) {
+      if (usable(element.on) && names.indexOf(element.on) < 0) {
         names.push(element.on);
       }
     });
@@ -116,10 +127,12 @@
   }
 
   function createCard(card, saved) {
-    var types = {};
-    var state = {};
+    var types = Object.create(null);
+    var state = Object.create(null);
+    // What the user last put in each field no state value holds.
+    var typed = Object.create(null);
     (card.state || []).forEach(function (entry) {
-      if (!entry || typeof entry.name !== "string" || !NAME.test(entry.name)) return;
+      if (!entry || !usable(entry.name)) return;
       for (var t = 0; t < STATE_TYPES.length; t++) {
         var type = STATE_TYPES[t];
         if (Object.prototype.hasOwnProperty.call(entry, type)) {
@@ -169,7 +182,7 @@
       if (!patch || typeof patch !== "object" || Array.isArray(patch)) return false;
       var changed = false;
       Object.keys(patch).forEach(function (name) {
-        if (!Object.prototype.hasOwnProperty.call(types, name)) {
+        if (!usable(name) || !Object.prototype.hasOwnProperty.call(types, name)) {
           fail(where, "no state value named " + name);
           return;
         }
@@ -187,13 +200,14 @@
     }
 
     function scope() {
-      var values = copy(state);
+      var values = Object.create(null);
+      Object.keys(state).forEach(function (name) { values[name] = copy(state[name]); });
       if (program.derive) {
         try {
           var derived = program.derive(copy(state));
           if (derived && typeof derived === "object" && !Array.isArray(derived)) {
             Object.keys(derived).forEach(function (name) {
-              if (NAME.test(name) && !Object.prototype.hasOwnProperty.call(values, name)) values[name] = derived[name];
+              if (usable(name) && !Object.prototype.hasOwnProperty.call(values, name)) values[name] = derived[name];
             });
           }
         } catch (error) {
@@ -204,10 +218,8 @@
     }
 
     function resolve(element, where, values) {
-      var out = {};
-      Object.keys(element).forEach(function (key) {
-        if (key !== "bind" && key !== "on") out[key] = copy(element[key]);
-      });
+      var out = copy(element);
+      if (Object.prototype.hasOwnProperty.call(typed, where)) out.value = typed[where];
       (element.bind || []).forEach(function (bind, b) {
         var at = where + ".bind." + b;
         var value;
@@ -236,7 +248,7 @@
       var values = scope();
       var drawn = {};
       Object.keys(card).forEach(function (key) {
-        if (key !== "state" && key !== "code" && key !== "sections" && key !== "actions") drawn[key] = copy(card[key]);
+        if (key !== "sections" && key !== "actions") drawn[key] = copy(card[key]);
       });
       if (card.sections) {
         drawn.sections = card.sections.map(function (section, s) {
@@ -283,6 +295,11 @@
           var value = fromField(types[bound.expr], event.value);
           if (value === undefined) fail(where, bound.expr + " must be " + types[bound.expr]);
           else apply(function () { var patch = {}; patch[bound.expr] = value; return patch; }(), where);
+        } else if (!bound) {
+          // No state value holds it, so the card keeps it, or the next
+          // answer would draw the field back at its starting value.
+          var shown = asText(event.value);
+          if (shown !== undefined) typed[where] = shown.slice(0, LIMITS.value);
         }
         if (typeof element.on === "string") call(element.on, event.value, where);
       } else if (element.action === "run" && typeof element.on === "string") {
