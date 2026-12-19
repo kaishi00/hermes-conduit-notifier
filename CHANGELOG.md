@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.301.6 (2026-12-19)
+
+### Fixes
+
+- A Grok Live or Local Live call on the speaker no longer hangs up when an
+  answer runs past a minute: the host now waits for the answer to finish
+  playing before it counts the call as idle.
+
 ## 0.301.5 (2026-12-19)
 
 ### Fixes
