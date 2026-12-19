@@ -668,3 +668,53 @@ def guest_turn_for_session(home: Path, session_id: str, *, clock: Callable[[], f
                 _hook_cache.clear()
             _hook_cache[key] = (now, turn)
     return turn
+
+
+def _hook_read(home: Path, read: Callable[[sqlite3.Connection], Any], empty: Any) -> Any:
+    """``read`` on a read-only connection to the ledger, for the gateway's
+    hooks: ``empty`` when there is no file or no schema yet, and
+    ``LedgerReadError`` for any other failure. Never cached, never creates the file."""
+    path = ledger_root(home) / guest_lane.DIRECTORY / FILE_NAME
+    try:
+        exists = path.exists()
+    except OSError as exc:
+        raise LedgerReadError(type(exc).__name__) from exc
+    if not exists:
+        return empty
+    connection = _open_readonly(path, HOOK_BUSY_MS)
+    if connection is None:
+        return empty
+    try:
+        return read(connection)
+    except sqlite3.Error as exc:
+        raise LedgerReadError(type(exc).__name__) from exc
+    finally:
+        connection.close()
+
+
+def chat_for_hooks(home: Path, chat_id: str) -> Optional[Chat]:
+    """``Ledger.chat`` for the gateway's hooks (read-only, never cached)."""
+    def read(connection: sqlite3.Connection) -> Optional[Chat]:
+        row = connection.execute(
+            "SELECT id, profile, started_by, mode, created_at FROM chats WHERE id=?", (chat_id,)).fetchone()
+        return Chat(*row) if row else None
+
+    return _hook_read(home, read, None)
+
+
+def private_sessions_for_hooks(home: Path) -> frozenset[str]:
+    """Every Hermes session of a Private chat: the chats' own ids and each
+    session a turn in one ran under (a compression's continuation)."""
+    return _hook_read(home, lambda connection: frozenset(r[0] for r in connection.execute(
+        "SELECT id FROM chats WHERE mode='private' UNION SELECT s.session_id FROM turn_sessions s "
+        "JOIN turns t ON t.id=s.turn_id JOIN chats c ON c.id=t.chat_id WHERE c.mode='private'")), frozenset())
+
+
+def guest_sessions_for_hooks(home: Path, guest_id: str) -> frozenset[str]:
+    """Every Hermes session of the chats ``guest_id`` started: the chats' own
+    ids and each session a turn in one of them ran under. A turn of theirs in
+    a chat someone else started doesn't count."""
+    return _hook_read(home, lambda connection: frozenset(r[0] for r in connection.execute(
+        "SELECT id FROM chats WHERE started_by=? UNION SELECT s.session_id FROM turn_sessions s "
+        "JOIN turns t ON t.id=s.turn_id JOIN chats c ON c.id=t.chat_id WHERE c.started_by=?",
+        (guest_id, guest_id))), frozenset())

@@ -1,0 +1,344 @@
+"""The guest-turn sandbox: Conduit's own tools run in a guest turn only from an
+allowlist, a Private guest's chats stay out of everyone else's past-chat
+search (and a Private guest searches only their own), and a Private guest's
+turn writes no memory or skills."""
+import json
+import logging
+import sqlite3
+import sys
+import types
+
+import pytest
+
+from test_guest_loop import ROOT, ledger_module  # noqa: F401 — loads the guest modules
+from test_turn_end_pushes import plugin, pushed  # noqa: F401 — fixtures
+
+SCHEMA = (ROOT / "tests" / "hermes_state_schema.sql").read_text(encoding="utf-8")
+guest_rules = getattr(plugin, "guest_rules", None)
+room_rules = plugin.room_rules
+
+NOW = 1_800_000_000
+
+
+def _session(home, session_id, *, parent=None, end_reason=None, started_at=1.0, ended_at=None):
+    conn = sqlite3.connect(home / "state.db")
+    conn.execute("INSERT INTO sessions (id, source, parent_session_id, end_reason, started_at, ended_at) "
+                 "VALUES (?, 'api_server', ?, ?, ?, ?)", (session_id, parent, end_reason, started_at, ended_at))
+    conn.commit()
+    conn.close()
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch, pushed):  # noqa: F811
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.executescript(SCHEMA)
+    conn.commit()
+    conn.close()
+    for session_id in ("owner_chat", "api_priv_a", "api_priv_b", "api_shared_c"):
+        _session(tmp_path, session_id)
+    monkeypatch.setattr(plugin.work_tool, "_pinned_home", tmp_path)
+    room_rules.forget()
+    yield tmp_path
+    room_rules.forget()
+
+
+@pytest.fixture
+def ledger(home):
+    ledger = ledger_module.Ledger(home)
+    ledger.add_chat(ledger_module.Chat("api_priv_a", "laifu", "g-a", "private", NOW))
+    ledger.add_chat(ledger_module.Chat("api_priv_b", "laifu", "g-b", "private", NOW))
+    ledger.add_chat(ledger_module.Chat("api_shared_c", "laifu", "g-c", "shared", NOW))
+    return ledger
+
+
+def _tool(session_id, tool_name, args=None, **kwargs):
+    return plugin._pre_tool_call(session_id=session_id, tool_name=tool_name, args=args or {}, turn_id="t1",
+                                 task_id=kwargs.pop("task_id", ""), tool_call_id="c1", **kwargs)
+
+
+def _blocked(result):
+    return isinstance(result, dict) and result.get("action") == "block" and bool(result.get("message"))
+
+
+def _entry(session_id, **extra):
+    return {"session_id": session_id, "when": "2026-12-18 12:00", "source": "api_server", "model": "m",
+            "title": "A chat", "snippet": "otter-42", "messages": [{"id": 7, "role": "user", "content": "otter"}],
+            "link": f"@session:default/{session_id}", **extra}
+
+
+def _found(*session_ids):
+    return {"success": True, "mode": "discover", "query": "otter", "results": [_entry(s) for s in session_ids],
+            "count": len(session_ids)}
+
+
+def _search(session_id, result, **kwargs):
+    return plugin._transform_tool_result(tool_name="session_search", args={}, result=json.dumps(result),
+                                         session_id=session_id, task_id="", tool_call_id="c1", turn_id="t1",
+                                         api_request_id="", duration_ms=3, status="ok", error_type=None,
+                                         error_message=None, **kwargs)
+
+
+def _kept(answer, sent):
+    """The session ids a search result keeps (None: left as Hermes gave it)."""
+    payload = sent if answer is None else json.loads(answer)
+    return [entry["session_id"] for entry in payload.get("results", [])]
+
+
+def _registered_names(monkeypatch, tmp_path):
+    """Every tool the plugin registers with Hermes, by a full register() on a fake Hermes."""
+    names = []
+    monkeypatch.setattr(plugin.calls, "get_hermes_home", lambda: tmp_path)
+    ctx = types.SimpleNamespace(profile_name="default", register_hook=lambda name, fn: None,
+                                register_cli_command=lambda **kwargs: None,
+                                register_tool=lambda **tool: names.append(tool["name"]),
+                                register_skill=lambda name, path: None)
+    try:
+        plugin.register(ctx)
+    finally:
+        plugin._unload()
+        plugin.calls.start()
+    return names
+
+
+# --- Conduit's own tools -----------------------------------------------------------------
+
+
+def test_a_guest_turn_cannot_call_the_owner_or_read_their_phone(ledger):
+    ledger.begin("turn-0901", "g-a", "api_priv_a", "laifu")
+    for name in (plugin.call_tool.TOOL_NAME, plugin.phone_tool.CALENDAR_TOOL, plugin.phone_tool.PHONE_TOOL,
+                 plugin.location_tool.TOOL_NAME, plugin.settings_tool.TOOL_NAME):
+        result = _tool("api_priv_a", name)
+        assert _blocked(result), name
+        assert result["message"] == f"{name} isn't available to guests."
+    # A Shared guest's turn is held to the same list.
+    ledger.begin("turn-0902", "g-c", "api_shared_c", "laifu")
+    assert _blocked(_tool("api_shared_c", plugin.call_tool.TOOL_NAME))
+    # And the Tool Search bridge, when Hermes hands it over unpeeled, by the tool it names.
+    bridged = _tool("api_shared_c", "tool_call", {"name": plugin.location_tool.TOOL_NAME, "arguments": {}})
+    assert _blocked(bridged) and plugin.location_tool.TOOL_NAME in bridged["message"]
+
+
+def test_every_registered_conduit_tool_is_blocked_unless_allowed(monkeypatch, tmp_path, ledger):
+    registered = _registered_names(monkeypatch, tmp_path)
+    assert set(registered) <= guest_rules.conduit_tool_names()
+    for name in (plugin.call_tool.TOOL_NAME, plugin.show_tool.TOOL_NAME, plugin.chat_done_tool.TOOL_NAME,
+                 plugin.settings_tool.TOOL_NAME, plugin.phone_tool.PHONE_TOOL):
+        assert name in registered, name
+    assert guest_rules.GUEST_CONDUIT_TOOLS == {plugin.show_tool.TOOL_NAME, plugin.chat_done_tool.TOOL_NAME}
+    turn = guest_rules.GuestTurn(ledger_module.Ledger(ledger.root).begin("turn-0903", "g-a", "api_priv_a",
+                                                                          "laifu")[0], private=True)
+    for name in guest_rules.conduit_tool_names():
+        block = guest_rules.tool_block(name, turn)
+        if name in guest_rules.GUEST_CONDUIT_TOOLS:
+            assert block is None, name
+        else:
+            assert block == f"{name} isn't available to guests.", name
+    # The owner's turn is never held by it.
+    assert all(guest_rules.tool_block(name, None) is None for name in guest_rules.conduit_tool_names())
+
+
+def test_a_tool_registered_later_is_blocked_by_default():
+    ctx = types.SimpleNamespace(register_tool=lambda **tool: None)
+    guest_rules.naming(ctx).register_tool(name="conduit_brand_new", toolset="conduit", schema={}, handler=None)
+    assert "conduit_brand_new" in guest_rules.conduit_tool_names()
+    turn = guest_rules.GuestTurn(ledger_module.Turn("t", "g", "c", "laifu", None, "running", 0, None, None, (),
+                                                    None, 0, None, {}), private=False)
+    assert guest_rules.tool_block("conduit_brand_new", turn) == "conduit_brand_new isn't available to guests."
+
+
+def test_the_allowed_conduit_tools_run_in_a_guest_turn(ledger):
+    ledger.begin("turn-0904", "g-a", "api_priv_a", "laifu")
+    for name in (plugin.show_tool.TOOL_NAME, plugin.chat_done_tool.TOOL_NAME):
+        assert not _blocked(_tool("api_priv_a", name)), name
+
+
+def test_hermes_tools_follow_the_bot(ledger):
+    ledger.begin("turn-0905", "g-a", "api_priv_a", "laifu")
+    assert guest_rules.tool_block("terminal", guest_rules.UNKNOWN) is None
+    for name in ("terminal", "web_search"):
+        assert not _blocked(_tool("api_priv_a", name)), name
+
+
+def test_the_owners_own_conduit_tools_still_run(ledger):
+    ledger.begin("turn-0906", "g-a", "api_priv_a", "laifu")  # a guest turn elsewhere
+    assert not _blocked(_tool("owner_chat", plugin.call_tool.TOOL_NAME))
+
+
+def test_with_no_guest_ever_nothing_is_read(home, monkeypatch):
+    # No ledger file: no lookup at all, even with a session store that can't be read.
+    (home / "state.db").write_bytes(b"not a database" * 100)
+    monkeypatch.setattr(plugin, "_room_tool_block", lambda kwargs: None)
+    monkeypatch.setattr(room_rules, "filter_search", lambda result, home, profile: None)
+    looked = []
+    monkeypatch.setattr(ledger_module, "guest_turn_for_session", lambda *a, **k: looked.append(a))
+    assert not _blocked(_tool("owner_chat", plugin.call_tool.TOOL_NAME))
+    assert not _blocked(_tool("owner_chat", "memory", {"action": "add"}))
+    assert _search("owner_chat", _found("owner_chat")) is None
+    assert looked == []
+
+
+# --- Finding the guest's turn (as the owner hooks do) ---------------------------------------
+
+
+def test_a_tool_call_after_a_compression_is_still_the_guests(ledger, home):
+    ledger.begin("turn-0907", "g-a", "api_priv_a", "laifu")
+    # Hermes compressed the chat mid-turn into a session the stream hasn't reported yet.
+    _session(home, "api_priv_a_2", parent="api_priv_a", started_at=10.0)
+    conn = sqlite3.connect(home / "state.db")
+    conn.execute("UPDATE sessions SET end_reason='compression', ended_at=9.0 WHERE id='api_priv_a'")
+    conn.commit()
+    conn.close()
+    assert _blocked(_tool("api_priv_a_2", plugin.call_tool.TOOL_NAME))
+    assert _blocked(_tool("api_priv_a_2", "memory", {"action": "add"}))
+    # One the stream did report, by the ledger's own record.
+    ledger.add_session("turn-0907", "api_priv_a_3")
+    assert _blocked(_tool("api_priv_a_3", plugin.call_tool.TOOL_NAME))
+    # Hermes' compression-stable conversation id names the chat too.
+    assert _blocked(_tool("api_priv_a_4", plugin.call_tool.TOOL_NAME, conversation_id="api_priv_a"))
+
+
+def test_the_owners_turn_right_after_a_guests_isnt_held(ledger):
+    # Ruling 3: no cached "guest turn" outlives the turn.
+    ledger.begin("turn-0908", "g-c", "api_shared_c", "laifu")
+    assert _blocked(_tool("api_shared_c", plugin.call_tool.TOOL_NAME))
+    ledger.end("turn-0908", "done", text="ok", last_n=1)
+    assert not _blocked(_tool("api_shared_c", plugin.call_tool.TOOL_NAME))
+
+
+# --- Fails closed ----------------------------------------------------------------------------
+
+
+def _corrupt_ledger(home):
+    path = home / "conduit-guests" / ledger_module.FILE_NAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"this is not a sqlite database" * 100)
+
+
+def test_a_ledger_read_error_blocks_conduit_tools(home, caplog):
+    _corrupt_ledger(home)
+    with caplog.at_level(logging.DEBUG):
+        result = _tool("owner_chat", plugin.call_tool.TOOL_NAME, {"reason": "secret plan"})
+        assert _blocked(result)
+        assert _blocked(_tool("owner_chat", "memory", {"action": "add", "content": "secret plan"}))
+        assert not _blocked(_tool("owner_chat", plugin.show_tool.TOOL_NAME))  # the allowlist still runs
+        assert not _blocked(_tool("owner_chat", "terminal"))  # Hermes' own tools follow the bot
+    logged = " ".join(r.getMessage() for r in caplog.records)
+    assert "DatabaseError" in logged and "secret plan" not in logged
+
+
+def test_a_session_store_read_error_blocks_conduit_tools(ledger, home, monkeypatch):
+    ledger.begin("turn-0909", "g-a", "api_priv_a", "laifu")
+    monkeypatch.setattr(plugin, "_room_tool_block", lambda kwargs: None)  # room rules read state.db too
+    (home / "state.db").write_bytes(b"not a database" * 100)
+    assert _blocked(_tool("api_priv_a_9", plugin.call_tool.TOOL_NAME))
+    assert _blocked(_tool("api_priv_a_9", "skill_manage", {"action": "create"}))
+
+
+def test_any_error_deciding_blocks_conduit_tools(ledger, monkeypatch):
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("odd")
+
+    monkeypatch.setattr(ledger_module, "chat_for_hooks", broken)
+    ledger.begin("turn-0910", "g-c", "api_shared_c", "laifu")
+    assert _blocked(_tool("api_shared_c", "memory", {"action": "add"}))
+    monkeypatch.setattr(ledger_module, "guest_turn_for_session", broken)
+    assert _blocked(_tool("owner_chat", plugin.call_tool.TOOL_NAME))
+
+
+# --- Memory and skills --------------------------------------------------------------------
+
+
+def test_a_private_turn_writes_no_memory(ledger):
+    ledger.begin("turn-0911", "g-a", "api_priv_a", "laifu")
+    for name, args in (("memory", {"action": "add"}), ("skill_manage", {"action": "create"}),
+                       ("tool_call", {"name": "memory", "arguments": {"action": "add"}})):
+        result = _tool("api_priv_a", name, args)
+        assert _blocked(result), name
+        assert result["message"] == guest_rules.LEARNING_BLOCK
+    # The self-improvement review that runs after the turn, in the same chat, writes nothing either.
+    ledger.end("turn-0911", "done", text="ok", last_n=1)
+    assert _blocked(_tool("api_priv_a", "memory", {"action": "add"}))
+
+
+def test_a_shared_turn_writes_memory(ledger):
+    ledger.begin("turn-0912", "g-c", "api_shared_c", "laifu")
+    assert not _blocked(_tool("api_shared_c", "memory", {"action": "add"}))
+    assert not _blocked(_tool("api_shared_c", "skill_manage", {"action": "create"}))
+    assert not _blocked(_tool("owner_chat", "memory", {"action": "add"}))
+
+
+# --- Past-chat search ---------------------------------------------------------------------
+
+
+def test_private_search_sees_only_the_guests_chats(ledger, home):
+    ledger.add_chat(ledger_module.Chat("api_shared_a", "laifu", "g-a", "shared", NOW))  # theirs from before
+    ledger.begin("turn-0913", "g-a", "api_priv_a", "laifu")
+    ledger.add_session("turn-0913", "api_priv_a_2")
+    sent = _found("owner_chat", "api_priv_a", "api_priv_a_2", "api_priv_b", "api_shared_c", "api_shared_a")
+    answer = _search("api_priv_a", sent)
+    assert _kept(answer, sent) == ["api_priv_a", "api_priv_a_2", "api_shared_a"]
+    assert json.loads(answer)["count"] == 3
+    # Reading another chat by its id is Hermes' own "not found".
+    read = {"success": True, "mode": "read", "session_id": "owner_chat", "messages": []}
+    assert json.loads(_search("api_priv_a", read)) == {"success": False, "error": "session_id not found: owner_chat"}
+    mine = {"success": True, "mode": "read", "session_id": "api_priv_a", "messages": []}
+    assert _search("api_priv_a", mine) is None
+    # A result in a shape this doesn't know keeps nothing.
+    odd = {"success": True, "mode": "something new", "sessions": ["owner_chat"]}
+    assert json.loads(_search("api_priv_a", odd)) == {"success": False, "error": room_rules.SEARCH_FAILED}
+
+
+def test_the_owners_search_never_sees_a_private_guests_chat(ledger, home):
+    ledger.begin("turn-0914", "g-a", "api_priv_a", "laifu")
+    ledger.add_session("turn-0914", "api_priv_a_2")
+    # A continuation the ledger never heard of, found by the session store's compression lineage.
+    _session(home, "api_priv_b_2", parent="api_priv_b", started_at=10.0)
+    conn = sqlite3.connect(home / "state.db")
+    conn.execute("UPDATE sessions SET end_reason='compression', ended_at=9.0 WHERE id='api_priv_b'")
+    conn.commit()
+    conn.close()
+    sent = _found("owner_chat", "api_priv_a", "api_priv_a_2", "api_priv_b", "api_priv_b_2", "api_shared_c")
+    sent["results"].append(_entry("owner_sub", parent_session_id="api_priv_b"))
+    answer = _search("owner_chat", sent)
+    assert _kept(answer, sent) == ["owner_chat", "api_shared_c"]
+    read = {"success": True, "mode": "read", "session_id": "api_priv_b", "messages": []}
+    assert json.loads(_search("owner_chat", read))["success"] is False
+    # A Shared guest's search drops them too.
+    ledger.begin("turn-0915", "g-c", "api_shared_c", "laifu")
+    assert _kept(_search("api_shared_c", sent), sent) == ["owner_chat", "api_shared_c"]
+    # With nothing private to hide, the result is left alone.
+    assert _search("owner_chat", _found("owner_chat", "api_shared_c")) is None
+
+
+def test_a_search_that_cant_be_checked_keeps_nothing(home, ledger, monkeypatch, caplog):
+    sent = _found("owner_chat", "api_shared_c")
+
+    def broken(*_args, **_kwargs):
+        raise ledger_module.LedgerReadError("DatabaseError")
+
+    with monkeypatch.context() as patch, caplog.at_level(logging.DEBUG):
+        patch.setattr(ledger_module, "guest_turn_for_session", broken)
+        assert json.loads(_search("owner_chat", sent)) == {"success": False, "error": room_rules.SEARCH_FAILED}
+    assert "otter" not in " ".join(r.getMessage() for r in caplog.records)
+    # The private chats themselves unreadable: the same.
+    monkeypatch.setattr(ledger_module, "private_sessions_for_hooks", broken)
+    assert json.loads(_search("owner_chat", sent)) == {"success": False, "error": room_rules.SEARCH_FAILED}
+    # An empty result has nothing to leak.
+    empty = {"success": True, "mode": "discover", "query": "otter", "results": [], "count": 0}
+    assert _search("owner_chat", empty) is None
+
+
+def test_a_corrupt_ledger_fails_the_search(home):
+    _corrupt_ledger(home)
+    sent = _found("owner_chat")
+    assert json.loads(_search("owner_chat", sent)) == {"success": False, "error": room_rules.SEARCH_FAILED}
+
+
+def test_rooms_are_still_filtered_with_guests(ledger, monkeypatch):
+    # The room filter runs first, and the guest filter on what it kept.
+    monkeypatch.setattr(room_rules, "filter_search", lambda result, home, profile: json.dumps(
+        {**json.loads(result), "results": [e for e in json.loads(result)["results"]
+                                           if e["session_id"] != "room_s"]}))
+    sent = _found("owner_chat", "room_s", "api_priv_a")
+    assert _kept(_search("owner_chat", sent), sent) == ["owner_chat"]
+

@@ -795,6 +795,16 @@ notes:
     alone when it is a session-stream run id (run_...), else by session_id; every event's session_id (assistant.completed's and
     run.completed's after a compression) is noted on the turn. A renamed field or route leaves a
     guest's turn waiting until Hermes' approval timeout, or sends the owner a guest's approval.
+  guest lane sandbox: >-
+    guest lane: the guest-turn sandbox (guest_rules.py, guest access stage 2). The gateway's
+    pre_tool_call and transform_tool_result hooks find a guest's turn by the call's session_id,
+    task_id (an API server run's session) and conversation_id (Hermes' compression-stable root,
+    a delegated child's or fork's being its parent's), then by state.db's compression lineage, and
+    block Conduit's own tools off GUEST_CONDUIT_TOOLS, memory and skill_manage in a Private guest's
+    chat, and session_search hits of Private chats (their session_id, parent_session_id and lineage).
+    The tools are named by the plugin context's register_tool calls. A renamed hook kwarg or search
+    field lets a guest's turn run an owner's tool, or shows a Private guest's chat in search; any
+    read that fails holds the call to the guest rules.
   sqlite journal: >-
     sqlite_journal.py hands every Conduit store's journal mode to
     apply_wal_with_fallback (sqlite_support since v0.23.6, hermes_state_wal
