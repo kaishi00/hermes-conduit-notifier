@@ -1126,10 +1126,9 @@ def propose(home: Path, store: work_store.Store, args: dict, session_id: Any, ch
                     "note": f"There's no open {wanted}. Your note lists the open ones."}
         if own:
             # Their words stand, also beside an answer that names one it
-            # offered; words that are one of its choices are that pick.
+            # offered; words that are one of its choices are that pick, and a
+            # kept clarify's are its answer, which is in words anyway.
             given, own = (own, "") if answer_given(asked, own)[0] else ("", own)
-        if own and free_answer(asked):
-            given, own = own, ""  # its answer is in words anyway
         if free_answer(asked) and len(given) > WORDS_CHARS:
             return {"ok": False, "id": wanted, "error": "too_long",
                     "note": f"answer is at most {WORDS_CHARS} characters: give their answer's gist, with every condition."}
