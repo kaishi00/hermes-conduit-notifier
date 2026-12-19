@@ -52,6 +52,10 @@ INCOMING_TTL_S = 24 * 3600
 # Leave this much of the disk free, as room files do.
 FREE_FLOOR_BYTES = room_files_link.FREE_FLOOR_BYTES
 _META = "meta.json"
+# A picture up to this size goes to the model as an image part; a bigger one, and every other file,
+# as an @file: reference line.
+IMAGE_PART_BYTES = 5 * 1024 * 1024
+_IMAGE_PARTS = frozenset({"jpg", "jpeg", "png", "webp", "gif"})
 _KINDS = {
     "image": frozenset({"jpg", "jpeg", "png", "webp", "gif", "heic"}),
     "audio": frozenset({"m4a", "mp3", "wav", "ogg", "opus", "aac"}),
@@ -87,6 +91,33 @@ def kind_of(name: str) -> str:
 def mime_of(name: str) -> str:
     extension = os.path.splitext(name)[1][1:].lower()
     return _MIMES.get(extension) or mimetypes.guess_type(name)[0] or "application/octet-stream"
+
+
+def _reference(path: Path) -> str:
+    text = str(path)
+    return f"@file:`{text}`" if "`" not in text else f'@file:"{text}"'
+
+
+def turn_message(framed_text: str, files: list[Path], voice: Optional[Path] = None) -> Any:
+    """What a guest's turn sends Hermes: an @file: line for each file that isn't
+    an image part (and the voice message's audio), then ``framed_text``; a list
+    of parts, the text first, when a picture goes as an image part."""
+    lines: list[str] = []
+    images: list[dict] = []
+    for path in files:
+        extension = path.suffix[1:].lower()
+        if extension in _IMAGE_PARTS and path.stat().st_size <= IMAGE_PART_BYTES:
+            data = base64.b64encode(path.read_bytes()).decode("ascii")
+            mime = "image/jpeg" if extension == "jpg" else mime_of(path.name)
+            images.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}"}})
+        else:
+            lines.append(_reference(path))
+    if voice is not None:
+        lines.append(_reference(voice))
+    text = "\n".join([*lines, framed_text])
+    if not images:
+        return text
+    return [{"type": "text", "text": text}, *images]
 
 
 def _validator() -> Optional[Callable[[str], Optional[str]]]:

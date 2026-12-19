@@ -63,7 +63,7 @@ from typing import TYPE_CHECKING, Any, Optional
 import json
 from pathlib import Path
 
-from . import (guest_chats, guest_files, guest_lane, guest_ledger, guest_protocol, guest_records, guest_turns, room_mailbox,
+from . import (guest_chats, guest_files, guest_lane, guest_voice, guest_ledger, guest_protocol, guest_records, guest_turns, room_mailbox,
                sealing, session_titles)
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -94,6 +94,22 @@ def framed_message(name: str, text: str, note: Optional[str] = None) -> str:
     if note:
         return f"[{name} is writing.]\n{note}\n{text}"
     return f"[{name} is writing.]\n{text}"
+
+
+def voice_line(words: Optional[str]) -> str:
+    """How a voice message reads to the bot: its words, or that none could be made out."""
+    return f"(Voice message) {words}" if words else "(Voice message, no words could be made out)"
+
+
+def _send_files(loop: "GuestLoop", guest: guest_records.Guest,
+                request: dict) -> tuple[list[Path], Optional[tuple[Path, Optional[str]]]]:
+    """The kept files a send names, and its voice message's audio and words.
+    Raises GuestFileError ``not_yours`` / ``upload_incomplete`` for one that isn't whole and theirs."""
+    paths = [loop.files.stored_path(guest.id, entry["upload"], entry["name"]) for entry in request.get("files", ())]
+    voice = request.get("voice")
+    if voice is None:
+        return paths, None
+    return paths, (loop.files.stored_path(guest.id, voice["upload"], voice["name"]), voice.get("words"))
 
 
 def retry_note(earlier: guest_ledger.Turn, ledger: Optional[guest_ledger.Ledger] = None) -> str:
@@ -285,6 +301,10 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
             return refused(request, "not_ended")
         note = retry_note(earlier, ledger)
     try:
+        attached, voice = _send_files(loop, guest, request)  # before anything starts: a refusal makes nothing
+    except guest_files.GuestFileError as exc:
+        return refused(request, exc.code)
+    try:
         if chat_id == "new":
             profile = request["bot"]
             if profile not in guest.bots:
@@ -318,7 +338,12 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         return refused(request, exc.code)
     except guest_turns.GuestTurnError as exc:
         return refused(request, exc.code)
-    message = framed_message(guest.name, request["text"], note)
+    words = request["text"]
+    if voice is not None:
+        heard = voice[1] if voice[1] else guest_voice.words_for(voice[0])
+        words = "\n".join(part for part in (voice_line(heard), words) if part)
+    message = guest_files.turn_message(framed_message(guest.name, words, note), attached,
+                                       voice[0] if voice is not None else None)
     try:
         turn, made = ledger.begin(turn_id, guest.id, chat_id, profile, retry_of=request.get("retry_of"),
                                   prompt_sha=guest_turns.prompt_digest(message))
@@ -344,6 +369,11 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         _drop_begun(loop, turn, "revoked", forgotten=current is None)
         loop.lane.send(peer, guest_protocol.REVOKED, guest_protocol.revoked_reply_id(request["req"]), guest_protocol.revoked_body())
         return None
+    for entry in [*request.get("files", ()), *([request["voice"]] if voice is not None else [])]:
+        try:
+            ledger.set_upload_chat(entry["upload"], turn.chat_id)  # who else may be shown it (a Shared chat's guests)
+        except Exception as exc:  # noqa: BLE001 - the turn runs; the upload just isn't offered to others
+            logger.info("A guest upload's chat not noted (%s)", type(exc).__name__)
     accept(loop, peer, request, turn)
     loop.start_turn(guest, peer, turn, endpoint, message)
     return None

@@ -362,10 +362,11 @@ def answer_approval(api_url: str, api_key: str, run_id: str, choice: str, reques
         raise GuestTurnError("approval_failed", f"the API server answered {status}")
 
 
-def prompt_digest(message: str) -> str:
-    """The sha-256 of the message a turn sent, as the ledger keeps it: how a
-    restart finds the turn's own user row without keeping its text."""
-    return hashlib.sha256(message.encode("utf-8")).hexdigest()
+def prompt_digest(message: Any) -> str:
+    """The sha-256 of the message a turn sent (its text parts, for one with
+    pictures), as the ledger keeps it: how a restart finds the turn's own user
+    row without keeping its text."""
+    return hashlib.sha256(_content_text(message).encode("utf-8")).hexdigest()
 
 
 def tool_calls_since(api_url: str, api_key: str, session_id: str, *, since: float) -> list[tuple[str, str, bool]]:
@@ -451,7 +452,7 @@ def _calls(rows: list[dict]) -> list[tuple[str, str, bool]]:
     return [(call_id, name, call_id in results) for call_id, name in calls]
 
 
-def run_turn(api_url: str, api_key: str, session_id: str, text: str, *, author: dict,
+def run_turn(api_url: str, api_key: str, session_id: str, text: Any, *, author: dict,
              on_item: Callable[[dict], None], on_event: Optional[Callable[[str, dict], None]] = None,
              timeout_s: float = 600, clock: Callable[[], float] = time.monotonic) -> TurnResult:
     """Sends ``text`` into the session as ``author`` and streams the reply's
@@ -460,8 +461,8 @@ def run_turn(api_url: str, api_key: str, session_id: str, text: str, *, author: 
     _check_target(api_url, api_key)
     if not isinstance(session_id, str) or not session_id:
         raise ValueError("session_id is required")
-    if not isinstance(text, str) or not text:
-        raise ValueError("text is required")
+    if not (isinstance(text, str) and text) and not (isinstance(text, list) and text):
+        raise ValueError("text is required: a string, or a list of content parts")
     if not isinstance(author, dict):
         raise ValueError("author is an object")
     if not timeout_s or timeout_s <= 0:
