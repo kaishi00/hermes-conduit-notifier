@@ -19,6 +19,7 @@ import json
 import pathlib
 import sys
 import types
+from typing import Optional
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "guest_vectors.json"
@@ -81,7 +82,7 @@ def _keys(identity) -> dict:
 
 
 def _seal(sender, recipient, *, link: str, message_id: str, kind: str, body: dict, label: str,
-          seal_to: bytes = None) -> tuple[bytes, dict]:
+          seal_to: Optional[bytes] = None) -> tuple[bytes, dict]:
     ephemeral, nonce = _seed(f"{label} ephemeral"), _seed(f"{label} nonce")[:12]
     data = room_envelope.seal(sender, link=link, recipient_sign=recipient.signing_public,
                               recipient_seal=seal_to or recipient.sealing_public, message_id=message_id, kind=kind,
@@ -119,7 +120,7 @@ def _owner_bodies() -> list[tuple[str, str, dict]]:
     turn = "turn_0000000a"
     bots = [guest_protocol.bot_body("furina", "Furina"), guest_protocol.bot_body("zhongli", "Zhongli")]
     return [
-        (guest_protocol.WELCOME, "r.req_00000001",
+        (guest_protocol.WELCOME, guest_protocol.welcome_id("req_00000001"),
          guest_protocol.welcome_body("req_00000001", "g_mei", "Eric", "device-token-0123456789", bots)),
         (guest_protocol.REPLY, "r.req_00000003", guest_protocol.reply_body("req_00000003", {"chats": [
             {"id": "20261219_120000_abcd", "title": "Dinner plan for Friday", "updated_at": AT,
@@ -137,7 +138,7 @@ def _owner_bodies() -> list[tuple[str, str, dict]]:
          guest_protocol.failed_body("turn_0000000b", 3, "lost", tools=[
              {"name": "web_search", "state": "done"}, {"name": "book_table", "state": "unknown"},
              {"name": "send_message", "state": "failed"}])),
-        (guest_protocol.REVOKED, "revoked", guest_protocol.revoked_body()),
+        (guest_protocol.REVOKED, guest_protocol.REVOKED_ID, guest_protocol.revoked_body()),
     ]
 
 
@@ -180,6 +181,9 @@ def _open_only(owner, guest, stranger) -> list[dict]:
         {"code": "wrong_sender", "as": "owner", "sender_sign": _b(stranger.signing_public),
          "data": good.decode("ascii")},
         {"code": "malformed", "as": "owner", "sender_sign": guest_sign, "data": dump(missing)},
+        # Sealed at AT, opened past the freshness window: `now` is what to open it with.
+        {"code": "stale", "as": "owner", "sender_sign": guest_sign, "data": good.decode("ascii"),
+         "now": AT + room_envelope.MAX_AGE_S + 1},
     ]
 
 

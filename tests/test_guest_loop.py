@@ -360,7 +360,7 @@ def test_a_send_is_accepted_with_its_new_chats_id_before_its_envelopes(loop, lan
     assert chat_id != "new"
     assert accepts(lane, device) == [protocol.reply_body("q-turn-0011", {"turn": "turn-0011", "chat": chat_id})]
     everything = lane.to(device, with_accepts=True)
-    assert everything[0][1] == protocol.REPLY and everything[0][2] == protocol.reply_id("q-turn-0011")
+    assert everything[0][1] == protocol.REPLY and everything[0][2] == protocol.accept_id("q-turn-0011")
     assert everything[-1][1] == protocol.DONE
 
 

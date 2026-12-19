@@ -353,11 +353,14 @@ def accept(loop: "GuestLoop", peer: "GuestPeer", request: dict, turn: guest_ledg
     """Tells the device its send is in the ledger: ``{turn, chat}``, which
     for a ``new`` chat is the guest's first word of the chat's id. Sent
     before the turn's envelopes and never kept in the reply cache, so a
-    redelivered send is answered again, with its sync. A send that didn't
+    redelivered send is answered again, with its sync. Its envelope id is its
+    own (``a.{req}``): a refusal of an earlier try of the same send may still
+    hold ``r.{req}`` in the device's inbox, and the mailbox keeps one envelope
+    per id while it waits. A send that didn't
     go is logged and nothing more: the turn runs, and the guest's sync, or
     its list of chats, finds it."""
     try:
-        loop.lane.send(peer, guest_protocol.REPLY, guest_protocol.reply_id(request["req"]),
+        loop.lane.send(peer, guest_protocol.REPLY, guest_protocol.accept_id(request["req"]),
                        guest_protocol.reply_body(request["req"], {"turn": turn.id, "chat": turn.chat_id}))
     except Exception as exc:  # noqa: BLE001 - the turn is begun: it runs whatever this send does
         logger.info("A guest send's accept not sent (%s)", getattr(exc, "code", type(exc).__name__))
@@ -527,7 +530,7 @@ URL_VERSION = 1
 # Who an invite says it's from when the owner gave no name.
 OWNER_FALLBACK = "Your host"
 # The id revoke's guest.revoked goes with (the loop's own answers to a request go as ``v.{req}``).
-REVOKED_ID = "v.revoked"
+REVOKED_ID = guest_protocol.REVOKED_ID
 
 
 def join_key(req: str) -> str:
@@ -535,9 +538,7 @@ def join_key(req: str) -> str:
     return f"join.{req}"
 
 
-def welcome_id(req: str) -> str:
-    """The envelope id of a join's welcome: its own, so a refused try and a later welcome don't share one."""
-    return f"w.{req}"
+welcome_id = guest_protocol.welcome_id
 
 
 def bot_list(home: Any, bots: tuple[str, ...]) -> list[dict]:
