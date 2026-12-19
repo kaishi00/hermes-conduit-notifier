@@ -830,3 +830,47 @@ def test_speech_server_test_and_relay_report_proxy_unavailable(client, hermes, m
     assert len(closed) == 1
     assert closed[0][0] == api.speech_server.SPEECH_SERVER_CLOSE_REFUSED
     assert "CONDUIT_PUSH_PROXY" in closed[0][1]
+
+
+def test_audio_a_read_back_drops_never_holds_a_quiet_call(server, monkeypatch):
+    # A Local Live read-back mutes an unsolicited reply the server sends
+    # ahead: the user never hears it, so it doesn't keep the call.
+    import base64
+    monkeypatch.setattr(api.speech_server, "SPEECH_SERVER_IDLE_S", 0.2)
+    pcm = base64.b64encode(b"\x00" * int(5 * 24000 * 2)).decode()
+    server.upstream = FakeUpstream(frames=[json.dumps({"type": "response.output_audio.delta", "delta": pcm})])
+
+    class DroppingReadBack:
+        def attach(self, send, close):
+            pass
+
+        async def from_client(self, text):
+            return False
+
+        def passed_on(self, text):
+            return text
+
+        async def from_server(self, text):
+            return None
+
+        def close(self):
+            pass
+
+    class QuietConduit:
+        async def receive(self):
+            await asyncio.sleep(3600)
+
+    closes = []
+
+    async def refuse(code, reason):
+        closes.append((code, reason))
+
+    async def run():
+        started = time.monotonic()
+        await asyncio.wait_for(api.speech_server._speech_server_relay(
+            QuietConduit(), refuse, "ws://10.0.0.5:8765/v1/realtime", "", read_back=DroppingReadBack()), timeout=3)
+        return time.monotonic() - started
+
+    waited = asyncio.run(run())
+    assert closes == [(1000, "Idle for too long")]
+    assert waited < 2

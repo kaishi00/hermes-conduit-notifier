@@ -893,10 +893,10 @@ async def _speech_server_relay(ws: WebSocket, refuse: Callable[[int, str], Any],
             if message.get("type") == "websocket.disconnect":
                 return
             text, data = message.get("text"), message.get("bytes")
-            idle.from_client(text)
             size = len(text.encode("utf-8")) if text is not None else len(data or b"")
             if size > SPEECH_SERVER_MAX_CLIENT_FRAME_BYTES:
                 raise ValueError("frame too large")
+            idle.from_client(text)
             if text is not None:
                 if intercept is not None and await intercept(text):
                     continue
