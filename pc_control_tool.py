@@ -236,7 +236,9 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
 def _wait_for(store: PcControlStore, request: dict[str, Any], computer: str, info: dict[str, Any], session: str,
               action: str, args: dict[str, Any], sleep: Callable[[float], None]) -> Any:
     asks = request["needs_ok"]
-    wait = (ASK_WAIT_S if asks or args.get("confirm") is True else ACTION_WAIT_S) \
+    confirm = args.get("confirm") is True
+    # A chat's first action that is a confirmed click waits for both asks.
+    wait = (ASK_WAIT_S * (2 if asks and confirm else 1) if asks or confirm else ACTION_WAIT_S) \
         + (0.0 if action == "point" else min(30.0, float(args.get("seconds") or 0)))
     waited = 0.0
     result = None
@@ -249,15 +251,15 @@ def _wait_for(store: PcControlStore, request: dict[str, Any], computer: str, inf
     if result is None:
         store.drop(request["id"])
         store.log(computer, session, action, "timeout")
-        if asks:
-            return _answer(ok=False, error="no_answer", computer=info["name"],
-                           note=f"The user didn't answer the ask to control {info['name']} in time. Tell them to allow "
-                                "it on that computer or their phone, and try again when they say so.")
-        if args.get("confirm") is True:
+        if confirm:
             return _answer(ok=False, error="no_answer", computer=info["name"],
                            note=f"{info['name']} didn't answer in time, so it isn't known whether the user confirmed "
                                 "or the click ran. Capture to see, and don't click it again unless the user says "
                                 "so in the chat.")
+        if asks:
+            return _answer(ok=False, error="no_answer", computer=info["name"],
+                           note=f"The user didn't answer the ask to control {info['name']} in time. Tell them to allow "
+                                "it on that computer or their phone, and try again when they say so.")
         return _answer(ok=False, error="timeout", computer=info["name"],
                        note=f"{info['name']} didn't answer in time; it may be busy or asleep. Capture again before "
                             "retrying an action that changes something.")
@@ -341,7 +343,7 @@ def _withdraw(present: PresentStore | None, prompt_id: str) -> None:
 
 def _check_args(action: str, args: dict[str, Any]) -> str:
     if action in CLICKS or action == "point":
-        if not isinstance(args.get("element"), int) and not _xy(args.get("coordinate")):
+        if not _int(args.get("element")) and not _xy(args.get("coordinate")):
             return f"{action} needs element (from the last capture) or coordinate [x, y]."
     label = args.get("label")
     if label is not None:
@@ -355,7 +357,7 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
         if not isinstance(args["confirm"], bool):
             return "confirm is true or false."
     if action == "drag":
-        if not (isinstance(args.get("from_element"), int) and isinstance(args.get("to_element"), int)) \
+        if not (_int(args.get("from_element")) and _int(args.get("to_element"))) \
                 and not (_xy(args.get("from_coordinate")) and _xy(args.get("to_coordinate"))):
             return "drag needs from_element and to_element, or from_coordinate and to_coordinate."
     if action == "scroll" and args.get("direction") not in ("up", "down", "left", "right"):
@@ -368,7 +370,7 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
             return f"type takes at most {MAX_TEXT_CHARS} characters at a time."
     if action == "key" and not (isinstance(args.get("keys"), str) and args["keys"].strip()):
         return "key needs keys, like 'ctrl+s' or 'enter'."
-    if action == "set_value" and (not isinstance(args.get("element"), int) or not isinstance(args.get("value"), str)):
+    if action == "set_value" and (not _int(args.get("element")) or not isinstance(args.get("value"), str)):
         return "set_value needs element and value."
     seconds = args.get("seconds")
     if seconds is not None and (isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 <= seconds <= 30):
@@ -386,7 +388,12 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
 
 
 def _xy(value: Any) -> bool:
-    return isinstance(value, list) and len(value) == 2 and all(isinstance(item, int) for item in value)
+    return isinstance(value, list) and len(value) == 2 and all(_int(item) for item in value)
+
+
+def _int(value: Any) -> bool:
+    """A whole number, not a bool (which Python counts as one)."""
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _pick_computer(store: PcControlStore, wanted: Any) -> tuple[str, dict[str, Any]] | str:

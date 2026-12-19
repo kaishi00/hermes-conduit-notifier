@@ -4883,8 +4883,9 @@ bot asked where something is, or to walk the user through a task, shows them
 and lets them click. A click action with `confirm: true` outlines its target
 and asks the user on the computer (Click or Don't Click) before it clicks;
 the bot is told to use it for a click that sends, deletes, buys or can't be
-undone that the user didn't ask for in those words. Don't Click, or no answer
-in time, answers `declined`, and nothing is clicked. A Conduit that doesn't
+undone that the user didn't ask for in those words. Don't Click answers
+`declined`, and nothing is clicked; no answer in time answers `no_answer`, and
+the bot is told it isn't known whether the click ran. A Conduit that doesn't
 say it can gets neither: the tool answers `update_needed`, since an older one
 would click without asking.
 
