@@ -802,7 +802,8 @@ SCHEMA = {
         "new": {"type": "string", "description": "What came up since the user declined a question about this "
                                                  "work, when you ask about it again."},
         "id": {"type": "string", "description": "The question the user answered (P1)."},
-        "answer": {"type": "string", "description": "approved or declined, the choice they picked, or their words."},
+        "answer": {"type": "string", "description": "approved or declined, or the choice they picked; their words for "
+                                                    "a question with neither."},
         "words": {"type": "string", "description": "Their answer in their own words, in place of answer, when "
                                                    "it's none of the choices and no plain yes or no."},
         "note": {"type": "string", "description": "What the user said, in their words, if it adds anything."},
@@ -964,7 +965,8 @@ def _answer(row: dict, given: str) -> tuple[str, str]:
     it's neither."""
     choices = work_store.proposal_choices(row)
     if not choices and free_answer(row):
-        return ("answered", _short(given, PROPOSAL_CHARS)) if given.strip() else ("", "")
+        # Kept whole: callers refuse one past WORDS_CHARS (issue 4965).
+        return ("answered", " ".join(given.split())) if given.strip() else ("", "")
     if not choices:
         return (given, "") if given in ("approved", "declined") else ("", "")
     match = next((choice for choice in choices if choice.casefold() == given.casefold()), None)
@@ -1119,11 +1121,17 @@ def propose(home: Path, store: work_store.Store, args: dict, session_id: Any, ch
         if asked is None or asked["status"] != "open":
             return {"ok": False, "id": wanted, "error": "no_such_proposal",
                     "note": f"There's no open {wanted}. Your note lists the open ones."}
+        if own and given and not answer_given(asked, given)[0]:
+            given = ""  # an answer that names nothing it offered: their words stand
         if own and not given and free_answer(asked):
             given, own = own, ""  # its answer is in words anyway
+        if free_answer(asked) and len(given) > WORDS_CHARS:
+            return {"ok": False, "id": wanted, "error": "too_long",
+                    "note": f"answer is at most {WORDS_CHARS} characters: give their answer's gist, with every condition."}
         if own and not given:
             # Their own words, none of what it offered (issue 4965).
-            if store.proposal_answer(wanted, "answered", own) is None:
+            added = _short(args.get("note"), PROPOSAL_CHARS)
+            if store.proposal_answer(wanted, "answered", f"{own}: {added}" if added else own) is None:
                 return {"ok": False, "id": wanted, "error": "no_such_proposal",
                         "note": f"There's no open {wanted}. Your note lists the open ones."}
             said = ("You went ahead with your recommendation: undo what doesn't fit their answer, then act on it."
@@ -1276,7 +1284,7 @@ def answer_tapped(store: work_store.Store, item: str, answer: str, coordinator: 
     if words:
         if answer != "answered":
             return {"ok": False, "id": item, "error": "unknown_action", "note": f"{item} is answered in words."}
-        choice = note = ""
+        choice = ""
     elif answer == "dismissed":
         choice = note = ""
     elif choices:
@@ -1285,7 +1293,10 @@ def answer_tapped(store: work_store.Store, item: str, answer: str, coordinator: 
             return {"ok": False, "id": item, "error": "unknown_choice",
                     "note": f"{item} is answered with one of its choices."}
     elif free_answer(row):
-        choice = _short(choice, PROPOSAL_CHARS)
+        choice = " ".join(str(choice or "").split())
+        if len(choice) > WORDS_CHARS:
+            return {"ok": False, "id": item, "error": "too_long",
+                    "note": f"An answer is at most {WORDS_CHARS} characters. Shorten it, or write the rest in the chat."}
         if answer != "answered" or not choice:
             return {"ok": False, "id": item, "error": "unknown_choice", "note": f"{item} is answered in words."}
     elif answer not in ("approved", "declined"):
@@ -1297,7 +1308,7 @@ def answer_tapped(store: work_store.Store, item: str, answer: str, coordinator: 
         about = f" (about {_listed(refs)})" if refs else ""
         text = _short(done["text"], PROPOSAL_CHARS)
         if words:
-            said = own_words_line(done, words)
+            said = own_words_line(done, words)  # a note follows it, as with a choice
         elif choice:
             said = (ANSWER_SAID if free_answer(row) else ANSWER_PICKED).format(id=item, about=about,
                                                                              choice=choice, text=text)
@@ -1311,7 +1322,8 @@ def answer_tapped(store: work_store.Store, item: str, answer: str, coordinator: 
     told = bool(coordinator) and answer != "dismissed" and (
         answer != "declined" or bool(row.get("chat")) or bool(row.get("going_ahead")))
     note = _short(note, PROPOSAL_CHARS)
-    kept = words or ((f"{choice}: {note}" if choice else note) if note else choice)
+    picked = words or choice
+    kept = (f"{picked}: {note}" if picked else note) if note else picked
     done = store.proposal_answer(item, answer, kept, target=coordinator if told else "",
                                  line=line if told else None)
     if done is None:

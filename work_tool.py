@@ -7328,11 +7328,13 @@ def _answer_for_another_chat(home: Path, args: dict, session_id: Any, chat: str)
             platform=platform, id=wanted)}
     own = " ".join(str(args.get("words") or "").split())
     given = " ".join(str(args.get("answer") or "").split())
+    if own and given and not work_coord.answer_given(asked, given)[0]:
+        given = ""  # an answer that names nothing it offered: their words stand
     status, choice = work_coord.answer_given(asked, given or own)
     words = " ".join(str(args.get("note") or "").split())
     if own and not given and not work_coord.free_answer(asked):
         # Their own words, none of what it offered (issue 4965).
-        done = _app_answer(home, wanted, work_coord.APP_WORDS, {"text": own})
+        done = _app_answer(home, wanted, work_coord.APP_WORDS, {"text": own}, note=words)
     elif not status:
         return None
     elif status == "answered":

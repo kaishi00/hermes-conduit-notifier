@@ -1047,6 +1047,22 @@ def test_a_question_is_answered_in_the_users_own_words_past_its_choices(on, herm
                 session_id=OTHER_CHAT)["error"] == "too_long"
     assert kept["ok"] and kept["status"] == "answered" and "own words" in kept["note"]
     assert on.proposal(third)["answer"] == "Ask the accountant first"
+    # A non-matching answer beside words: the words stand. A note rides with them.
+    fourth = call("work_propose", {"text": "Which card?", "choices": ["Visa", "Amex"]}, session_id=OTHER_CHAT)["id"]
+    assert call("work_propose", {"id": fourth, "answer": "Neither", "words": "The debit card", "note": "it has points"},
+                session_id=OTHER_CHAT)["ok"]
+    assert on.proposal(fourth)["answer"] == "The debit card: it has points"
+    # A kept clarify's answer in words is kept whole past 300 characters, and refused past WORDS_CHARS.
+    long = "word " * 120
+    for given in ({"words": long}, {"answer": long}):
+        kept_id = on.proposal_add([], "What should the note say?", chat=OTHER_CHAT, source="clarify")
+        assert call("work_propose", {"id": kept_id, **{k: "x" * (coord.WORDS_CHARS + 1) for k in given}},
+                    session_id=OTHER_CHAT)["error"] == "too_long"
+        assert call("work_propose", {"id": kept_id, **given}, session_id=OTHER_CHAT)["ok"]
+        assert on.proposal(kept_id)["answer"] == long.strip()
+    tapped = on.proposal_add([], "What should the card say?", chat=OTHER_CHAT, source="clarify")
+    assert work.app_act(on.home, tapped, "words", {"text": "x" * (coord.WORDS_CHARS + 1)})["error"] == "too_long"
+    assert work.app_act(on.home, tapped, "words", {"text": long})["answer"] == long.strip()
 
 
 def test_a_question_dismissed_without_an_answer_wakes_no_chat(on, hermes, home, monkeypatch):
