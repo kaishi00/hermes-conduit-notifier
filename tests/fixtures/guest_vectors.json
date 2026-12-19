@@ -331,9 +331,13 @@
       "id": "zhongli",
       "name": "Zhongli"
      }
+    ],
+    "features": [
+     "files",
+     "push"
     ]
    },
-   "data": "{\"v\":1,\"link\":\"dev_mei_iphone\",\"from\":\"_Lx0XCxSKZCJFIu2WQvY2DTUtY4VCEGxgZNVrvljcXY\",\"to\":\"j7NnzfllScIIBFyLeTVZP1f809IgHm2E4lAJHLHiZVA\",\"id\":\"w.req_00000001\",\"kind\":\"guest.welcome\",\"at\":1797600000,\"epk\":\"aSe9icb-0RvYuEvPjSkz9o-Fu2O12b2PihnexZGrqlA\",\"nonce\":\"ibFzAC4pSTHUZr2f\",\"ct\":\"H5vOzJSMwCblahZq8_dmJ0qOCY4jdPiqv4PlleqLZfRgU1e3qj0JW27ZXLS7pEnXPu60KWsGY4Eins8o9p8njZWPeZmrLHd-tkokEXgbJbx_urloTwZHHhxATO_RnDVbQ9Tm0AObpfy5MrtJLkCVZOms14l-dnFap4y6dthpVKXGeHjxl-54YnldLuZyf9VDwYlLm2rgPd_C8VNYHqYzOQj2d-Hg_ceTTAk7ZmO7RmXXQQ\",\"sig\":\"s7HA0s5qNFe5JsiQjVLdfWLo-PMSDw7wmPvqO8H_aTQKQMSoQEv7_HbQTJYo5vGvsr0qBrbZ2A-h_x_i8pHdBg\"}"
+   "data": "{\"v\":1,\"link\":\"dev_mei_iphone\",\"from\":\"_Lx0XCxSKZCJFIu2WQvY2DTUtY4VCEGxgZNVrvljcXY\",\"to\":\"j7NnzfllScIIBFyLeTVZP1f809IgHm2E4lAJHLHiZVA\",\"id\":\"w.req_00000001\",\"kind\":\"guest.welcome\",\"at\":1797600000,\"epk\":\"aSe9icb-0RvYuEvPjSkz9o-Fu2O12b2PihnexZGrqlA\",\"nonce\":\"ibFzAC4pSTHUZr2f\",\"ct\":\"H5vOzJSMwCblahZq8_dmJ0qOCY4jdPiqv4PlleqLZfRgU1e3qj0JW27ZXLS7pEnXPu60KWsGY4Eins8o9p8njZWPeZmrLHd-tkokEXgbJbx_urloTwZHHhxATO_RnDVbQ9Tm0AObpfy5MrtJLkCVZOms14l-dnFap4y6dthpVKXGeHjxl-54YnldLuZyf9VDwYlLm2rgPd_C8VNYHqYzOQinQY_Irmw3t0NXSk2JPP1e_xG_F6VlnW52dRD9_41qTaQ1oo2wgDY6wDXCyTE\",\"sig\":\"oAvf4XWiMQ1uo6wUoSQY9bRxlPLtsX5i0SvRj810WgmiqFDLClv1e3-4-NNrSY082q1CTYYZSrvOSYeHgOSDBQ\"}"
   },
   {
    "ephemeral_private": "GE7elFq47vEkfTMtEQ5g41nABE8MvzUroMFXQ2g63vQ",

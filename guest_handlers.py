@@ -683,7 +683,8 @@ def _welcome(loop: "GuestLoop", peer: "guest_lane.Joining", request: dict, guest
 
 def on_bots(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
     """The guest's bots: each id and name, in one envelope."""
-    body = guest_protocol.reply_body(request["req"], {"bots": bot_list(loop.home, guest.bots)})
+    body = guest_protocol.reply_body(request["req"], {"bots": bot_list(loop.home, guest.bots),
+                                                      "features": list(guest_protocol.FEATURES)})
     if guest_protocol.encoded_len(body) > guest_protocol.DONE_PART_BYTES:
         return refused(request, "too_large")
     return body

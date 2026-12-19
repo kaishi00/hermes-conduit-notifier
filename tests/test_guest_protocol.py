@@ -401,3 +401,8 @@ def test_bot_avatar_is_an_offer_and_revision():
     assert protocol.bot_body("furina", "Furina", avatar)["avatar"] == avatar
     with pytest.raises(protocol.room_envelope.EnvelopeError):
         protocol.bot_body("furina", "Furina", "png:1:2")
+
+
+def test_a_welcome_names_the_owners_features():
+    body = protocol.welcome_body("req_00000110", "g_mei", "Eric", "tok", [])
+    assert body["features"] == ["files", "push"]

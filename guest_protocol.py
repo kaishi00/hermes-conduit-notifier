@@ -80,6 +80,9 @@ MAX_FILE_BYTES = 16 * 1024 * 1024
 MAX_FILES_PER_SEND = 10
 # The most chunks one guest.file answers.
 FILE_WINDOW = 16
+# What this owner's lane takes past stage 2, on a welcome and a bots reply: the guest app offers + and the
+# mic, and registers for notifications, only when its owner's plugin says so.
+FEATURES = ("files", "push")
 FILE_KINDS = frozenset({"image", "audio", "video", "file"})
 _UPLOAD_ID = re.compile(r"^\d{8}-[0-9a-f]{32}\Z")
 _OFFER_ID = re.compile(r"^f\.[0-9a-f]{32}\Z")
@@ -427,7 +430,8 @@ def welcome_body(req: str, guest: str, owner: str, token: str, bots: list[dict])
             raise _malformed("a guest.welcome names the guest and owner and carries a token")
     if not isinstance(bots, list):
         raise _malformed("a guest.welcome lists bots")
-    return {"req": _turn_id(req), "guest": guest, "owner": owner, "token": token, "bots": list(bots)}
+    return {"req": _turn_id(req), "guest": guest, "owner": owner, "token": token, "bots": list(bots),
+            "features": list(FEATURES)}
 
 
 def reply_body(req: str, data: Any = None, *, code: Any = None) -> dict:
