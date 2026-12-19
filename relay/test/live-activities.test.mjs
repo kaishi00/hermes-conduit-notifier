@@ -148,6 +148,18 @@ test('every push puts the newest turn on top: the turn start is its relevance sc
   assert.equal(liveActivityPush({ phase: 'thinking', tools: 0 }, undefined, { nowSeconds: 1 }).payload.aps['relevance-score'], undefined);
 });
 
+test('a card registered again without its start keeps the score it was given', async () => {
+  const { activities, sent, advance } = harness({ minIntervalMs: 0 });
+  activities.register('install-1', TOKEN_A, ['session-1']);
+  advance(60_000);
+  activities.register('install-1', TOKEN_B, ['session-2']);
+  activities.register('install-1', TOKEN_A, ['session-1']);
+  activities.report('install-1', 'session-1', { phase: 'thinking', tools: 0 });
+  await settle();
+  assert.equal(sent.at(-1).token, TOKEN_A);
+  assert.equal(sent.at(-1).push.payload.aps['relevance-score'], 1_000, 'still under the newer card (1060)');
+});
+
 test('reports carry only known phases, categories and bounded numbers', () => {
   assert.deepEqual(validateReport({ session_id: 's-1', state: { phase: 'tool', tool: 'browser', tools: 4, context: 99 } }),
     { sessionId: 's-1', state: { phase: 'tool', tool: 'browser', tools: 4, context: 99 }, end: undefined });

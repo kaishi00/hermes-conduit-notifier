@@ -131,6 +131,9 @@ export class LiveActivities {
     // The phone registering the same activity again (a retry, Conduit back
     // on screen) keeps the gateway that owns it.
     const owner = previous?.installationId === installationId ? previous.gatewayId : null;
+    // Without a start (an older Conduit's retry), the same card keeps the
+    // score it was first given, so it never jumps above a newer turn's.
+    const knownScore = previous?.installationId === installationId ? previous.relevanceScore : undefined;
     this.remove(token);
     const activity = {
       token,
@@ -140,7 +143,9 @@ export class LiveActivities {
       // Its relevance score: the turn's start in seconds since 1970, as
       // Conduit gives it (the registration stands in for an older Conduit's
       // unknown start), so the newest turn's card sits on top.
-      relevanceScore: Math.floor((this.now() - (typeof startedAgoS === 'number' ? startedAgoS * 1000 : 0)) / 1000),
+      relevanceScore: typeof startedAgoS === 'number'
+        ? Math.floor((this.now() - startedAgoS * 1000) / 1000)
+        : knownScore ?? Math.floor(this.now() / 1000),
       lastSentAt: 0,
       pending: null,
       timer: null,
