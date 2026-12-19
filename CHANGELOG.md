@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.304.0 (2026-12-19)
+
+### New and improved
+
+- Share a bot with family or friends who don't have Hermes. They join by scanning a code in Conduit, and you can revoke them at any time (Conduit app update needed).
+
 ## 0.303.6 (2026-12-19)
 
 ### Fixes
