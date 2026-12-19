@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.303.3 (2026-12-19)
+
+### Fixes
+
+- A pin whose save fails no longer leaves its file behind, so pinning the same file again keeps its name.
+
 ## 0.303.2 (2026-12-19)
 
 ### Fixes
