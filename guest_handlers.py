@@ -437,10 +437,12 @@ def on_stop(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
     if not loop.stop_turn(turn.id) and turn.run_id:
         # Not a turn this process runs (a restart's orphan, ended lost on the next pass): stop its run anyway.
         try:
-            guest_turns.stop_run(*guest_turns.api_endpoint(loop.profile_home(turn.profile), turn.profile),
-                                 turn.run_id)
+            stopped = guest_turns.stop_run(*guest_turns.api_endpoint(loop.profile_home(turn.profile), turn.profile),
+                                           turn.run_id)
         except guest_turns.GuestTurnError as exc:
             return refused(request, exc.code)
+        if not stopped:
+            return refused(request, "unavailable")  # Hermes didn't say it stopped: the Stop can be sent again
     return guest_protocol.reply_body(request["req"], {"state": "stopping"})
 
 

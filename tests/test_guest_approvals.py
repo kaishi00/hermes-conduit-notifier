@@ -1,6 +1,7 @@
 """Approvals in a guest's turn go to that guest, Always allow is kept per guest per bot, and Stop."""
 import logging
 import sqlite3
+import sys
 import time
 
 import pytest
@@ -678,3 +679,29 @@ def test_the_owner_hooks_read_the_ledger_fresh(tmp_path):
     assert ledger_module.guest_turn_for_session(tmp_path, "api_chat").id == "turn-0839"
     ledger.end("turn-0839", "done", text="ok", last_n=1)
     assert ledger_module.guest_turn_for_session(tmp_path, "api_chat") is None
+
+
+def test_a_stop_hermes_didnt_take_for_an_orphan_turn_is_refused_unavailable(loop, lane, api, records, root,
+                                                                          monkeypatch):
+    """A turn a restart left (no worker here runs it), whose run's stop Hermes refused: recovery
+    leaves it running, and the guest's Stop is answered unavailable, not stopping, so it can be
+    sent again. Once a stop goes through, the next pass ends it lost."""
+    guest = add_guest(records, "dev-a")
+    device = peer("dev-a")
+    ledger = ledger_module.Ledger(root)
+    ledger.add_chat(ledger_module.Chat("chat_1", "laifu", guest.id, "shared", 1))
+    ledger.begin("turn-0890", guest.id, "chat_1", "laifu")
+    ledger.set_run("turn-0890", "run_9")
+    monkeypatch.setattr(sys.modules["conduit_push.guest_turns"], "stop_run", lambda url, key, run_id: False)
+
+    lane.deliver(device, protocol.STOP, {"req": "stop-0890", "turn": "turn-0890"})
+    loop.poll_once(wait=0)
+
+    [reply] = replies(lane, device)
+    assert reply["ok"] is False and reply["code"] == "unavailable"
+    # The restart's recovery didn't end it either: Hermes never said its run stopped.
+    assert ledger.get("turn-0890").state == "running"
+
+    monkeypatch.setattr(sys.modules["conduit_push.guest_turns"], "stop_run", lambda url, key, run_id: True)
+    loop.poll_once(wait=0)
+    assert ledger.get("turn-0890").state == "lost"

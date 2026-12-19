@@ -414,8 +414,10 @@ def _stopped(api, frames):
 
 
 def _assert_let_go(lane, api, turn_id):
-    """The worker stopped the run, and sent nothing after the turn left it."""
-    assert [r["path"] for r in api.requests if "/v1/runs/" in r["path"]] == ["/v1/runs/run_1/stop"]
+    """The worker stopped the run (a recovery that ends the turn lost asks Hermes to stop it
+    too), and sent nothing after the turn left it."""
+    stops = [r["path"] for r in api.requests if "/v1/runs/" in r["path"]]
+    assert stops and set(stops) == {"/v1/runs/run_1/stop"}
     sent = lane.to(peer("dev-a"))
     assert [(s[1], s[3]["n"]) for s in sent if s[1] != protocol.FAILED] == [(protocol.STREAM, 0)]
     assert lane.to(peer("dev-a"), protocol.DONE) == []

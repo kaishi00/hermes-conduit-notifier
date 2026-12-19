@@ -745,6 +745,10 @@ class GuestLoop:
             logger.info("Guest lane ended %d turns a restart left running as lost", len(orphans))
 
     def _end_lost(self, turn: guest_ledger.Turn) -> None:
+        if turn.run_id and not self._stop_run(turn):
+            # Its run may still be going on Hermes': the row stays live, so the hooks keep the
+            # guest's rules on it, and the next pass tries again.
+            raise guest_turns.GuestTurnError("run_still_going")
         every: list[tuple[str, str, bool]] = []
         own: list[tuple[str, str, bool]] = []
         if any(state == "started" for _, _, state in turn.tools):
