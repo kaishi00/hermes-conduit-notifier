@@ -306,12 +306,6 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         return refused(request, exc.code)
     except guest_turns.GuestTurnError as exc:
         return refused(request, exc.code)
-    current = loop.records.get(guest.id)
-    if current is None or not current.active:
-        # Revoked while this send was checked: nothing starts. (A turn begun just before a revoke's
-        # scan is still stopped: the revoke deletes its ledger row, and its next batch lets it go.)
-        loop.lane.send(peer, guest_protocol.REVOKED, f"v.{request['req']}", guest_protocol.revoked_body())
-        return None
     message = framed_message(guest.name, request["text"], note)
     try:
         turn, made = ledger.begin(turn_id, guest.id, chat_id, profile, retry_of=request.get("retry_of"),
@@ -324,8 +318,31 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
             return refused(request, code)
         answer_existing(loop, peer, turn)
         return None
+    # The record is read again after the begin, not before: a revoke marks the guest before it
+    # looks for their turns, so either it finds this row (and stops it) or this read sees it.
+    try:
+        current = loop.records.get(guest.id)
+    except Exception:
+        _drop_begun(loop, turn, "unavailable", forgotten=False)
+        raise
+    if current is None or not current.active:
+        _drop_begun(loop, turn, "revoked", forgotten=current is None)
+        loop.lane.send(peer, guest_protocol.REVOKED, f"v.{request['req']}", guest_protocol.revoked_body())
+        return None
     loop.start_turn(guest, peer, turn, endpoint, message)
     return None
+
+
+def _drop_begun(loop: "GuestLoop", turn: guest_ledger.Turn, code: str, *, forgotten: bool) -> None:
+    """Ends a turn the ledger has just begun and nothing will run, so no row
+    is left running. A guest already forgotten (their revoke has finished)
+    has the row deleted too, as the revoke would have."""
+    try:
+        loop.ledger.end(turn.id, "failed", failure=code, last_n=turn.last_n)
+        if forgotten:
+            loop.ledger.forget_guest(turn.guest_id, chats=False)
+    except Exception as exc:  # noqa: BLE001 - the next holder's recovery ends a row left running
+        logger.warning("A guest turn that won't run not ended (%s)", type(exc).__name__)
 
 
 def on_sync(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
@@ -579,8 +596,20 @@ def on_bots(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
 
 def on_leave(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
     """The guest's Leave: ``revoke`` from their side, Private chats kept.
-    Its answer is the ``guest.revoked`` each device gets."""
-    revoke(loop.root, guest.id, loop=loop)
+    Its answer is the ``guest.revoked`` each device gets. The guest is marked
+    revoked here, so whatever they sent after it is answered revoked; the
+    rest of the revoke, which waits for their turns to close, runs off the
+    reading thread (``GuestLoop.run_chore``), so other guests' requests
+    aren't held up."""
+    loop.records.revoke(guest.id)
+
+    def leave() -> None:
+        try:
+            revoke(loop.root, guest.id, loop=loop)
+        except Exception as exc:  # noqa: BLE001 - the record stays revoked: the owner's Revoke finishes it
+            logger.warning("A guest's Leave didn't finish (%s)", getattr(exc, "code", type(exc).__name__))
+
+    loop.run_chore(f"leave-{guest.id}", leave)
     return None
 
 
@@ -600,9 +629,17 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
     turns are stopped and closed, each device is told, each device's sender
     is deleted with what it left, the ledger forgets them (turns, replies,
     Always allows; with ``delete_chats`` their Private chats too, each
-    deleted in Hermes first), and the record goes. A device whose sender
+    deleted in Hermes first, and the ledger rows of the Shared chats they
+    started, which stay in Hermes as ordinary chats of the bot), and the
+    record goes. A Private chat Hermes didn't delete (or whose delete
+    raised) keeps its row, so it stays Private. A device whose sender
     couldn't be deleted raises after the rest were tried, the record kept
-    revoked, so revoking again finishes it."""
+    revoked, so revoking again finishes it.
+
+    A send racing the revoke never leaves a run going: the send reads the
+    record after its turn's begin, and the worker reads the row and the
+    record again right before the run is made and once it's made
+    (``GuestLoop.still_theirs``)."""
     loop = _loop_for(root, loop)
     guest = loop.records.revoke(guest_id)
     loop.end_guest_turns(guest_id)
@@ -625,8 +662,8 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
             try:
                 deleted = guest_turns.delete_chat(*guest_turns.api_endpoint(loop.profile_home(chat.profile),
                                                                             chat.profile), chat.id)
-            except guest_turns.GuestTurnError as exc:
-                logger.info("A revoked guest's Private chat not deleted (%s)", exc.code)
+            except guest_turns.API_ERRORS as exc:
+                logger.info("A revoked guest's Private chat not deleted (%s)", getattr(exc, "code", type(exc).__name__))
                 deleted = False
             if not deleted:
                 kept.append(chat.id)  # still in Hermes: it stays Private
@@ -636,6 +673,9 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
             if chat.id not in kept:
                 loop.ledger.forget_chat(chat.id)
     loop.records.forget(guest_id)
+    # A send that began its turn after the ledger forgot the guest, and read the record (revoked)
+    # before it went, ended that turn without running it: its row goes too.
+    loop.ledger.forget_guest(guest_id, chats=False)
     logger.info("A guest was revoked")
 
 

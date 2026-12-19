@@ -97,6 +97,8 @@ logger = logging.getLogger(__name__)
 
 LEASE_NAME = "loop.lock"
 MAX_CONCURRENT_TURNS = 4
+# Leaves run at once on their own threads, so one guest's never waits on another's turns.
+MAX_CHORES = 4
 BATCH_INTERVAL_S = 0.25
 # How long a finished turn waits for its pump to send the close before the ledger is ended without it.
 CLOSE_GRACE_S = 300.0
@@ -226,6 +228,8 @@ class GuestLoop:
         # Each queued or running turn's Stop (``stop_turn``), from when the turn is queued.
         self._stops: dict[str, _Stop] = {}
         self._pool = _TurnPool(max_turns)
+        # Work a guest's request starts that may wait on their turns (a Leave), off the reading thread.
+        self._chores = _TurnPool(MAX_CHORES)
         self._lock = threading.Lock()
         self._lease: Any = None
         self._recovered = False
@@ -294,8 +298,16 @@ class GuestLoop:
             thread.join(STOP_JOIN_S)
 
     def wait_idle(self, timeout: float) -> bool:
-        """Waits for every turn this loop runs to end and its close to go. For tests."""
-        return self._pool.wait_idle(timeout)
+        """Waits for every turn this loop runs to end and its close to go, and
+        for every chore (a Leave) to finish. For tests."""
+        deadline = time.monotonic() + timeout
+        return self._chores.wait_idle(timeout) and self._pool.wait_idle(max(0.0, deadline - time.monotonic()))
+
+    def run_chore(self, key: str, job: Callable[[], None]) -> None:
+        """Runs ``job`` off the reading thread (``MAX_CHORES`` at once), so
+        work that waits on turns closing (a guest's Leave) never holds up the
+        envelopes of other guests read with it."""
+        self._chores.submit(key, job)
 
     def _run(self, stop: threading.Event) -> None:
         backoff = 0
@@ -403,6 +415,11 @@ class GuestLoop:
             return False
         try:
             guest = self.records.by_device(peer.id)
+            if guest is not None and guest.active and not self._is_stored(peer):
+                # The lane read its peers once for the whole batch: this device id was taken in it,
+                # by another key. Neither its welcome nor a word about it goes to this one.
+                logger.info("The guest lane dropped a join naming a device another key just took")
+                return False
             cached = self.ledger.reply(guest.id, guest_handlers.join_key(request["req"])) \
                 if guest is not None and guest.active else None
         except Exception as exc:  # noqa: BLE001 - a record that can't be read is never "no guest"
@@ -422,6 +439,27 @@ class GuestLoop:
             guest_handlers.on_join(self, peer, request)
         return True
 
+    def _is_stored(self, peer: guest_lane.GuestPeer) -> bool:
+        """Whether ``peer``'s key is the one the lane keeps for its device id now."""
+        stored = self.lane.peer(peer.id)
+        return stored is not None and stored.sign_public == peer.sign_public
+
+    def still_theirs(self, guest: guest_records.Guest, turn_id: str) -> bool:
+        """Whether a turn may run on: its ledger row still running or waiting,
+        and its guest still active. Read right before a turn's run is made and
+        again once Hermes has made it, so a revoke (here or in another process)
+        that came after the send's checks never leaves a run going. A record
+        or ledger that can't be read is never a yes."""
+        try:
+            current = self.ledger.get(turn_id)
+            record = self.records.get(guest.id)
+        except Exception as exc:  # noqa: BLE001 - unreadable is never "still theirs"
+            logger.warning("Guest turn's record or ledger unreadable (%s): it doesn't run on",
+                           getattr(exc, "code", type(exc).__name__))
+            return False
+        return (current is not None and current.state in ("running", "waiting")
+                and record is not None and record.active)
+
     def end_guest_turns(self, guest_id: str, timeout: float = END_TURNS_WAIT_S) -> None:
         """Stops every running or waiting turn of the guest's and waits for
         each to close: a turn this process runs through its Stop (it closes
@@ -437,7 +475,7 @@ class GuestLoop:
                 try:
                     guest_turns.stop_run(*guest_turns.api_endpoint(self.profile_home(turn.profile), turn.profile),
                                          turn.run_id)
-                except (guest_turns.GuestTurnError, ValueError, OSError) as exc:
+                except guest_turns.API_ERRORS as exc:
                     logger.info("Guest run not stopped (%s)", getattr(exc, "code", type(exc).__name__))
         if mine and not self._pool.wait_for(mine, timeout):
             logger.warning("A stopped guest turn didn't close in %.0f s: it's ended lost", timeout)
@@ -705,6 +743,10 @@ class GuestLoop:
                         ledger.set_run(turn.id, run_id)
                         if stop.asked.is_set():  # a Stop that came before the run started
                             stop_the_run()
+                        elif not self.still_theirs(guest, turn.id):
+                            # Ended or revoked while Hermes made the run (a revoke in another process).
+                            let_go()
+                            raise guest_turns.GuestTurnError("lost")
                 elif name in _TOOL_STATES:
                     tool = data.get("tool_name")
                     if isinstance(tool, str) and tool:
@@ -726,7 +768,13 @@ class GuestLoop:
             stop_the_run()
         author = {"id": guest.id, "name": guest.name, "kind": "guest"}
         try:
-            if stop.asked.is_set():
+            if not stop.asked.is_set() and not self.still_theirs(guest, turn.id):
+                # Revoked (or ended by a revoke) after the send's checks: Hermes never hears of it,
+                # nothing more of it goes, and a row still running ends lost.
+                logger.info("Guest turn not started: its guest was revoked or it had ended")
+                let_go()
+                result = guest_turns.TurnResult(text="", failed="lost")
+            elif stop.asked.is_set():
                 # Stopped while queued: Hermes never hears of it, and it closes failed stopped.
                 logger.info("Guest turn stopped before it started: no run made")
                 result = guest_turns.TurnResult(text="", failed="stopped")

@@ -7,7 +7,7 @@ import time
 import pytest
 
 from test_guest_loop import (KEY, WAIT, FakeApi, FakeLane, Waits, _frame, add_guest, api,  # noqa: F401
-                             peer, records, reply_frames, root, send, settle)
+                             peer, records, replies, reply_frames, root, send, settle)
 from test_room_mailbox import needs_node  # noqa: F401
 
 sealing = sys.modules["conduit_push.sealing"]
@@ -470,6 +470,7 @@ def test_leave_is_revoke_from_the_guest(host, api, tmp_path, mailbox_url):
 
     app.ask(protocol.LEAVE, {"req": "leave-0001"})
     assert host.poll_once(wait=0) == 1
+    assert host.wait_idle(10)  # the Leave finishes off the reading thread
 
     assert [k for k, _, _ in app.read()] == [protocol.REVOKED]
     assert host.records.get(welcome["guest"]) is None
@@ -502,3 +503,280 @@ def test_removing_one_device_keeps_the_other(host, api, tmp_path, mailbox_url, f
     assert host.poll_once(wait=0) == 1
     [(kind, _, reply)] = laptop.read()
     assert kind == protocol.REPLY and reply["ok"] is True
+
+
+# --- Fix round 1: races and minors -----------------------------------------------
+
+
+def _revocable(root, device_id="dev-a", **kwargs):
+    loop = _fake_loop(root)
+    guest = add_guest(loop.records, device_id, **kwargs)
+    loop.lane.peers[device_id] = peer(device_id)
+    return loop, guest
+
+
+def _no_live_turns(loop):
+    return loop.ledger.orphaned(alive=set()) == []
+
+
+@pytest.mark.usefixtures("fast")
+def test_a_revoke_between_a_sends_check_and_its_start_makes_no_run(root, api, monkeypatch):
+    """Finding 1: the send's row is begun and checked, then a revoke runs whole before the
+    worker is queued. The revoke couldn't stop a turn not yet queued, so the worker must not run it."""
+    loop, guest = _revocable(root)
+    real = loop.start_turn
+
+    def revoke_first(*args, **kwargs):
+        handlers.revoke(root, guest.id, loop=loop)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(loop, "start_turn", revoke_first)
+    try:
+        loop.lane.deliver(peer("dev-a"), protocol.SEND, send("turn-2001"))
+        assert loop.poll_once(wait=0) == 1
+        settle(loop)
+
+        assert api.streams() == []
+        assert loop.ledger.get("turn-2001") is None
+        assert _no_live_turns(loop)
+    finally:
+        loop.stop()
+
+
+@pytest.mark.usefixtures("fast")
+def test_a_turn_whose_guest_is_revoked_before_its_worker_starts_makes_no_run(root, api, monkeypatch):
+    """Finding 1: the record goes revoked after the send's check, before the worker runs: no run."""
+    loop, guest = _revocable(root)
+    real = loop.start_turn
+
+    def mark_first(*args, **kwargs):
+        loop.records.revoke(guest.id)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(loop, "start_turn", mark_first)
+    try:
+        loop.lane.deliver(peer("dev-a"), protocol.SEND, send("turn-2002"))
+        assert loop.poll_once(wait=0) == 1
+        settle(loop)
+
+        assert api.streams() == []
+        assert loop.ledger.get("turn-2002").state == "lost"
+        assert _no_live_turns(loop)
+    finally:
+        loop.stop()
+
+
+@pytest.mark.usefixtures("fast")
+def test_a_send_begun_after_a_whole_revoke_starts_nothing_and_leaves_no_row(root, api, monkeypatch):
+    """Finding 1: the send passed its checks, then a revoke ran whole before the ledger's begin."""
+    loop, guest = _revocable(root)
+    real = loop.ledger.begin
+    calls = []
+
+    def revoke_then_begin(*args, **kwargs):
+        if not calls:
+            calls.append(1)
+            handlers.revoke(root, guest.id, loop=loop)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(loop.ledger, "begin", revoke_then_begin)
+    try:
+        loop.lane.deliver(peer("dev-a"), protocol.SEND, send("turn-2003"))
+        assert loop.poll_once(wait=0) == 1
+        settle(loop)
+
+        assert api.streams() == []
+        assert loop.ledger.get("turn-2003") is None
+        assert _no_live_turns(loop)
+        assert [s[1] for s in loop.lane.sent] == [protocol.REVOKED, protocol.REVOKED]
+    finally:
+        loop.stop()
+
+
+@pytest.mark.usefixtures("fast")
+def test_a_send_begun_while_a_revoke_is_forgetting_the_guest_leaves_no_row(root, api, monkeypatch):
+    """Finding 1: the begin lands after the revoke's ledger forget, while the record is still
+    there (revoked). The send starts nothing, and the revoke leaves no row of the guest's behind."""
+    import threading
+
+    loop, guest = _revocable(root)
+    at_forget, go = threading.Event(), threading.Event()
+    real_forget, real_begin = loop.records.forget, loop.ledger.begin
+
+    def paused_forget(guest_id):
+        at_forget.set()
+        assert go.wait(10)
+        return real_forget(guest_id)
+
+    def begin_during_revoke(*args, **kwargs):
+        revoking.start()
+        assert at_forget.wait(10)
+        return real_begin(*args, **kwargs)
+
+    revoking = threading.Thread(target=handlers.revoke, args=(root, guest.id), kwargs={"loop": loop})
+    monkeypatch.setattr(loop.records, "forget", paused_forget)
+    monkeypatch.setattr(loop.ledger, "begin", begin_during_revoke)
+    try:
+        loop.lane.deliver(peer("dev-a"), protocol.SEND, send("turn-2004"))
+        assert loop.poll_once(wait=0) == 1
+        go.set()
+        revoking.join(10)
+        assert not revoking.is_alive()
+        settle(loop)
+
+        assert api.streams() == []
+        assert loop.ledger.get("turn-2004") is None
+        assert _no_live_turns(loop)
+    finally:
+        go.set()
+        loop.stop()
+
+
+@pytest.mark.usefixtures("fast")
+def test_a_run_whose_turn_was_ended_elsewhere_is_stopped_when_it_starts(root, api):
+    """Finding 1: a revoke in another process (the CLI) ends the row lost while the run is being
+    made. The worker stops the run as soon as it starts, without waiting for a batch."""
+    loop, guest = _revocable(root)
+
+    def ended_elsewhere(session_id, body):
+        assert loop.ledger.end_lost("turn-2005")
+        return Waits(api, [_frame("run.started", {"run_id": "run_1"}), WAIT, _frame("run.cancelled", {}),
+                           _frame("done", {})])
+
+    api.stream = ended_elsewhere
+    try:
+        loop.lane.deliver(peer("dev-a"), protocol.SEND, send("turn-2005"))
+        assert loop.poll_once(wait=0) == 1
+        settle(loop)
+
+        assert [r["path"] for r in api.requests if r["path"].endswith("/stop")] == ["/v1/runs/run_1/stop"]
+        assert loop.ledger.get("turn-2005").state == "lost"
+        assert loop.lane.to("dev-a") == []
+    finally:
+        loop.stop()
+
+
+@pytest.mark.usefixtures("fast")
+def test_a_revoke_while_the_run_is_being_made_stops_it_before_revoke_returns(root, api, monkeypatch):
+    """Finding 1: the revoke's Stop lands after the worker's last check, before Hermes made the
+    run. The run is stopped at run.started, and revoke waits for the turn to close."""
+    import threading
+
+    loop, guest = _revocable(root)
+    asked, started = threading.Event(), threading.Event()
+    real_stop_turn, real_run_turn = loop.stop_turn, turns.run_turn
+
+    def noting_stop(turn_id):
+        found = real_stop_turn(turn_id)
+        asked.set()
+        return found
+
+    def revoke_mid_start(*args, **kwargs):
+        revoking.start()
+        started.set()
+        assert asked.wait(10)
+        return real_run_turn(*args, **kwargs)
+
+    revoking = threading.Thread(target=handlers.revoke, args=(root, guest.id), kwargs={"loop": loop})
+    monkeypatch.setattr(loop, "stop_turn", noting_stop)
+    monkeypatch.setattr(turns, "run_turn", revoke_mid_start)
+    api.stream = lambda session_id, body: Waits(api, [_frame("run.started", {"run_id": "run_1"}), WAIT,
+                                                      _frame("run.cancelled", {}), _frame("done", {})])
+    try:
+        loop.lane.deliver(peer("dev-a"), protocol.SEND, send("turn-2006"))
+        assert loop.poll_once(wait=0) == 1
+        assert started.wait(10)
+        revoking.join(15)
+        assert not revoking.is_alive()
+
+        assert [r["path"] for r in api.requests if r["path"].endswith("/stop")] == ["/v1/runs/run_1/stop"]
+        assert loop.ledger.get("turn-2006") is None
+        assert _no_live_turns(loop)
+        settle(loop)
+    finally:
+        loop.stop()
+
+
+@needs_node
+def test_two_joins_in_one_batch_claiming_one_device_id_give_the_second_no_welcome(host, tmp_path, mailbox_url):
+    """Finding 2: the lane's peers are read once per batch, so the second join of a device id the
+    first just took still reaches the loop. It is dropped: its key isn't the stored peer's."""
+    first = _payload(handlers.invite_link(host.root, "Mei", "shared", ("laifu",), owner="Eric", loop=host)["url"])
+    second = _payload(handlers.invite_link(host.root, "Mo", "shared", ("laifu",), owner="Eric", loop=host)["url"])
+    app, thief = GuestApp(tmp_path, "a", mailbox_url), GuestApp(tmp_path, "thief", mailbox_url)
+    thief.device = app.device
+    app.join(first, req="join-0001")
+    thief.join(second, req="join-0001")  # the same req too: the cached welcome must not go to them
+
+    assert host.poll_once(wait=0) == 1
+
+    assert [k for k, _, _ in app.read()] == [protocol.WELCOME]
+    assert thief.read() == []
+    assert host.lane._store.read()[app.device].inbox == app.identity.inbox
+    assert host.records.take_invite(second["invite"], second["secret"]).id == second["invite"]
+
+
+@pytest.mark.usefixtures("fast")
+def test_leave_runs_off_the_loop_thread(root, api, monkeypatch):
+    """Finding 3: one guest's Leave, waiting for their turn to close, doesn't hold up another
+    guest's request in the same read. The turn closes stopped, then the guest is told revoked."""
+    import threading
+
+    loop, leaving = _revocable(root, "dev-a", name="Ann")
+    other = add_guest(loop.records, "dev-b", name="Ben")
+    loop.lane.peers["dev-b"] = peer("dev-b")
+    go = threading.Event()
+    waited = {}
+    real_revoke = handlers.revoke
+
+    def held_revoke(*args, **kwargs):
+        waited["timed_out"] = not go.wait(5)
+        return real_revoke(*args, **kwargs)
+
+    monkeypatch.setattr(handlers, "revoke", held_revoke)
+    api.stream = lambda session_id, body: Waits(api, [
+        _frame("run.started", {"run_id": "run_1"}) + _frame("assistant.delta", {"delta": "Working"}), WAIT,
+        _frame("run.cancelled", {}), _frame("done", {})])
+    try:
+        loop.lane.deliver(peer("dev-a"), protocol.SEND, send("turn-2007"))
+        assert loop.poll_once(wait=0) == 1
+        assert _until(lambda: loop.lane.to("dev-a", protocol.STREAM))
+
+        loop.lane.deliver(peer("dev-a"), protocol.LEAVE, {"req": "leave-0001"})
+        loop.lane.deliver(peer("dev-b"), protocol.BOTS, {"req": "bots-0001"})
+        assert loop.poll_once(wait=0) == 2
+        assert [r["ok"] for r in replies(loop.lane, "dev-b")] == [True]  # answered while the Leave waits
+        go.set()
+        settle(loop)
+
+        assert waited == {"timed_out": False}
+        after = [(s[1], s[3].get("code")) for s in loop.lane.to("dev-a") if s[1] != protocol.STREAM]
+        assert after == [(protocol.FAILED, "stopped"), (protocol.REVOKED, None)]
+        assert loop.records.get(leaving.id) is None and loop.records.get(other.id).active
+        assert _no_live_turns(loop)
+    finally:
+        go.set()
+        loop.stop()
+
+
+@pytest.mark.usefixtures("api")
+@pytest.mark.parametrize("where, error", [("endpoint", OSError("no .env")), ("endpoint", ValueError("bad")),
+                                          ("delete", ValueError("api_url is an http(s) address"))])
+def test_a_private_chat_whose_delete_raises_is_kept_and_the_revoke_finishes(root, monkeypatch, where, error):
+    """Finding 4: what the endpoint or the delete raises (the errors end_guest_turns catches) keeps
+    that chat Private, and the revoke goes on to forget the guest."""
+    loop, guest = _revocable(root, mode="private")
+
+    def raises(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(turns, "api_endpoint" if where == "endpoint" else "delete_chat", raises)
+    try:
+        loop.ledger.add_chat(ledger_module.Chat("chat_ann", "laifu", guest.id, "private", 1))
+
+        handlers.revoke(root, guest.id, delete_chats=True, loop=loop)
+
+        assert "chat_ann" in loop.ledger.private_chat_ids()
+        assert loop.records.get(guest.id) is None
+    finally:
+        loop.stop()

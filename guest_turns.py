@@ -69,6 +69,12 @@ class GuestTurnError(Exception):
         self.code = code
 
 
+# What a call to a profile's API server can raise past its own codes: ``api_endpoint`` (a profile home or
+# Hermes that can't be read) and ``_check_target`` (an address or key that isn't one). Callers that go on
+# past one failed call (stopping a revoked guest's runs, deleting their chats) catch these.
+API_ERRORS = (GuestTurnError, ValueError, OSError)
+
+
 @dataclass
 class TurnResult:
     text: str
