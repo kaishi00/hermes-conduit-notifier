@@ -916,11 +916,15 @@ async def _speech_server_relay(ws: WebSocket, refuse: Callable[[int, str], Any],
         async for frame in upstream:
             if isinstance(frame, str) and not dialect.keeps(frame):
                 continue
-            idle.from_server(frame if isinstance(frame, str) else None)
             if read_back is not None and isinstance(frame, str):
-                frame = await read_back.from_server(frame)
-                if frame is None:
+                passed = await read_back.from_server(frame)
+                # Audio the read-back drops never plays (issue 1737's #1740 review).
+                idle.from_server(frame, plays=passed is not None)
+                if passed is None:
                     continue
+                frame = passed
+            else:
+                idle.from_server(frame if isinstance(frame, str) else None)
             async with send_lock:
                 if isinstance(frame, str):
                     await ws.send_text(frame)

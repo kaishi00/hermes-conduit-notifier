@@ -291,6 +291,9 @@ class RealtimeIdleWatch:
         self.playing_until = 0.0
         self.rate = _REALTIME_DEFAULT_RATE
         self.sample_bytes = 2
+        # Set when the deadline moves earlier (a barge-in), so a watchdog
+        # asleep until the old one wakes and sleeps to the new one.
+        self.sooner = asyncio.Event()
 
     def from_client(self, text: Optional[str]) -> None:
         """A frame from Conduit; its session.update may name the output format."""
@@ -298,8 +301,13 @@ class RealtimeIdleWatch:
         if text is not None and any(hint in text for hint in _REALTIME_SESSION_HINTS):
             self._read_format(self._event(text))
 
-    def from_server(self, text: Optional[str]) -> None:
-        """A frame from the service (``None`` for a binary one)."""
+    def from_server(self, text: Optional[str], plays: bool = True) -> None:
+        """A frame from the service (``None`` for a binary one).
+
+        ``plays`` is False for a frame the relay won't pass on (a Local Live
+        read-back drops an unsolicited reply): it's still the service being
+        there, but its audio never plays, so it adds no playing time.
+        """
         now = self.clock()
         if text is None:
             self.heard_at = now
@@ -310,14 +318,17 @@ class RealtimeIdleWatch:
                 return
         self.heard_at = now
         if any(hint in text for hint in _REALTIME_AUDIO_HINTS):
+            if not plays:
+                return
             event = self._event(text)
             delta = event.get("delta")
             if event.get("type") in _REALTIME_AUDIO_DELTAS and isinstance(delta, str):
                 seconds = self._decoded_length(delta) / (self.rate * self.sample_bytes)
                 self.playing_until = max(self.playing_until, now) + seconds
         elif _REALTIME_BARGE_IN_HINT in text:
-            if self._event(text).get("type") == "input_audio_buffer.speech_started":
+            if self._event(text).get("type") == "input_audio_buffer.speech_started" and self.playing_until > now:
                 self.playing_until = now
+                self.sooner.set()
         elif any(hint in text for hint in _REALTIME_SESSION_HINTS):
             self._read_format(self._event(text))
 
@@ -331,7 +342,9 @@ class RealtimeIdleWatch:
             remaining = self.idle_in()
             if remaining <= 0:
                 return
-            await asyncio.sleep(remaining)
+            self.sooner.clear()
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self.sooner.wait(), timeout=remaining)
 
     @staticmethod
     def _event(text: str) -> Dict[str, Any]:

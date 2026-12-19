@@ -573,3 +573,24 @@ def test_socket_closes_a_call_that_only_hears_pings(client, xai, monkeypatch):
     close, waited = _close_with_timing(client)
     assert (close.code, close.reason) == (1000, "Idle for too long")
     assert waited < 2
+
+
+def test_idle_watch_drops_audio_the_relay_wont_play():
+    clock = _Clock()
+    watch = api.grok_live.RealtimeIdleWatch(60, clock=clock)
+    clock.now += 30
+    watch.from_server(_audio_delta(120), plays=False)
+    assert watch.idle_in() == pytest.approx(60)
+
+
+def test_idle_watch_wakes_a_waiting_watchdog_when_a_barge_in_ends_playback():
+    async def run():
+        watch = api.grok_live.RealtimeIdleWatch(0.1)
+        watch.from_server(_audio_delta(300))
+        waiting = asyncio.create_task(watch.wait_idle())
+        await asyncio.sleep(0.05)
+        assert not waiting.done()
+        watch.from_server('{"type":"input_audio_buffer.speech_started"}')
+        await asyncio.wait_for(waiting, timeout=1)
+
+    asyncio.run(run())
