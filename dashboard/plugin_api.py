@@ -100,6 +100,8 @@ they run:
     self_update           Self restart and self update
     bot_plugin            A bot's Conduit plugin: whether a profile has it on,
                           and turning it on there
+    bot_pictures          Bots' pictures: a revision for each bot's picture
+                          file, so Conduit reads one again once it changes
     helper_models         Helper models: the slots Hermes uses that its
                           dashboard doesn't list (Background review,
                           Group router)

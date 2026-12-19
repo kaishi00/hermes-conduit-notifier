@@ -104,6 +104,9 @@ ROUTE_CAPABILITIES = (
     # GET/POST /profiles/plugin: whether a bot's profile has this plugin on,
     # and turning it on there (New Bot and Edit Bot, hermes-conduit#2803).
     "bot-plugin",
+    # GET /profiles/avatars: a revision for each bot's picture file, so
+    # Conduit reads a picture again once the host changes it (desktop issue 2086).
+    "bot-picture-revisions",
     "hermes-calls",
     "hermes-call-presence",
     "hermes-call-outcomes",

@@ -136,6 +136,12 @@ keywords: [websocket, profile, plugin_api, isolation, consent, refused, ticket, 
 # What each integration point feeds in Conduit, for whoever reads an alert.
 # Feature map entries are in hermes-conduit docs/FEATURE_MAP.md.
 notes:
+  bot picture revisions: >-
+    bot_pictures stats each named profile's assets/avatar.png, .jpg, .webp (profiles.set_asset's files, in
+    the order profiles.get_asset reads them; the home from hermes_cli.profiles.get_profile_dir) into GET
+    /profiles/avatars' revision (format, mtime, size), so Conduit reads a bot's picture again when the file
+    changes on the host (desktop issue 2086). If Hermes moves or renames the asset files, every revision reads
+    null and pictures fall back to Conduit's own rechecks; nothing breaks.
   dictation words: >-
     dictation_vocabulary registers the pre_transcription hook (file_path, provider, model, language, prompt,
     source; a returned prompt replaces stt.prompt) to add the user's dictation words and corrections to every
@@ -1335,6 +1341,7 @@ routes:
   - GET /predict
   - POST /predict
   - POST /present/exchange
+  - GET /profiles/avatars
   - GET /profiles/plugin
   - POST /profiles/plugin
   - GET /pulse
