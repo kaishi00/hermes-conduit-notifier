@@ -176,8 +176,9 @@ def test_a_short_done_is_one_part():
 
 
 GOOD = {
-    protocol.JOIN: {"req": "req-0001", "invite": "inv", "secret": "sec", "device": {"name": "Pixel"},
-                    "inbox": "ib", "sign": "sg", "seal": "sl", "mailbox": "https://m.example", "token": "tk"},
+    protocol.JOIN: {"req": "req-0001", "invite": "inv", "secret": "s" * 43, "device": {"name": "Pixel"},
+                    "inbox": "i" * 43, "sign": "g" * 43, "seal": "l" * 43, "mailbox": "https://m.example",
+                    "token": "tk"},
     protocol.BOTS: {"req": "req-0001"},
     protocol.CHATS: {"req": "req-0001", "bot": "rei"},
     protocol.PAGE: {"req": "req-0001", "chat": "sess_1", "before": 20},

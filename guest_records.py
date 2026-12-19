@@ -79,6 +79,8 @@ class Invite:
     bots: tuple[str, ...]
     secret_hash: str
     expires_at: int
+    # Who the guest sees it's from (``guest_handlers.invite_link``'s owner), for the welcome.
+    owner: str = ""
 
 
 def _hash(secret: str) -> str:
@@ -112,12 +114,13 @@ def _decode_guest(guest_id: str, row: dict[str, Any]) -> Guest:
 
 def _encode_invite(invite: Invite, used: bool) -> dict[str, Any]:
     return {"guest": invite.guest_id, "name": invite.name, "mode": invite.mode, "bots": list(invite.bots),
-            "hash": invite.secret_hash, "expires": invite.expires_at, "used": used}
+            "hash": invite.secret_hash, "expires": invite.expires_at, "used": used, "owner": invite.owner}
 
 
 def _decode_invite(invite_id: str, row: dict[str, Any]) -> tuple[Invite, bool]:
     return (Invite(id=invite_id, guest_id=row["guest"], name=row["name"], mode=row["mode"], bots=tuple(row["bots"]),
-                   secret_hash=row["hash"], expires_at=row["expires"]), bool(row["used"]))
+                   secret_hash=row["hash"], expires_at=row["expires"], owner=row.get("owner") or ""),
+            bool(row["used"]))
 
 
 class _State:
@@ -222,7 +225,8 @@ class GuestRecords:
 
     # -- invites ----------------------------------------------------------
 
-    def invite(self, name: str, mode: str, bots: tuple[str, ...], *, guest_id: Optional[str] = None) -> tuple[Invite, str]:
+    def invite(self, name: str, mode: str, bots: tuple[str, ...], *, guest_id: Optional[str] = None,
+               owner: str = "") -> tuple[Invite, str]:
         name = self._check_name(name)
         mode = self._check_mode(mode)
         bots = self._check_bots(bots)
@@ -240,48 +244,75 @@ class GuestRecords:
             while invite_id in state.invites:
                 invite_id = _new_id()
             invite = Invite(id=invite_id, guest_id=guest_id, name=name, mode=mode, bots=bots,
-                            secret_hash=_hash(secret), expires_at=now + room_links.INVITE_TTL_S)
+                            secret_hash=_hash(secret), expires_at=now + room_links.INVITE_TTL_S,
+                            owner=owner if isinstance(owner, str) else "")
             state.invites[invite_id] = (invite, False)
         return invite, secret
 
+    def _checked(self, state: _State, invite_id: Any, secret: Any) -> Invite:
+        """The invite ``secret`` opens, unused and in time; GuestRecordError otherwise."""
+        pair = state.invites.get(invite_id) if isinstance(invite_id, str) else None
+        if pair is None:
+            # Compare anyway, so a missing id costs what a wrong secret does.
+            hmac.compare_digest(_hash(str(secret)), _hash(""))
+            raise GuestRecordError("invite_unknown", "That invite isn't one this host made")
+        invite, used = pair
+        if not isinstance(secret, str) or not hmac.compare_digest(_hash(secret), invite.secret_hash):
+            raise GuestRecordError("invite_unknown", "That invite isn't one this host made")
+        if used:
+            raise GuestRecordError("invite_used", "That invite has already been used")
+        if invite.expires_at <= int(self._clock()):
+            raise GuestRecordError("invite_expired", "That invite has run out")
+        return invite
+
+    def check_invite(self, invite_id: str, secret: str) -> Invite:
+        """``take_invite``'s checks without using it up: a join checks first,
+        and uses it in the same write that records the device (``join``)."""
+        return self._checked(self._read(), invite_id, secret)
+
     def take_invite(self, invite_id: str, secret: str) -> Invite:
         with self._update() as state:
-            pair = state.invites.get(invite_id) if isinstance(invite_id, str) else None
-            if pair is None:
-                # Compare anyway, so a missing id costs what a wrong secret does.
-                hmac.compare_digest(_hash(str(secret)), _hash(""))
-                raise GuestRecordError("invite_unknown", "That invite isn't one this host made")
-            invite, used = pair
-            if not isinstance(secret, str) or not hmac.compare_digest(_hash(secret), invite.secret_hash):
-                raise GuestRecordError("invite_unknown", "That invite isn't one this host made")
-            if used:
-                raise GuestRecordError("invite_used", "That invite has already been used")
-            if invite.expires_at <= int(self._clock()):
-                raise GuestRecordError("invite_expired", "That invite has run out")
+            invite = self._checked(state, invite_id, secret)
             state.invites[invite_id] = (invite, True)
             return invite
 
+    def cancel_invite(self, invite_id: str) -> None:
+        with self._update() as state:
+            state.invites.pop(invite_id, None)
+
+    def join(self, invite_id: str, secret: str, device: Device) -> Guest:
+        """Uses the invite and adds the device, in one write: when the device
+        can't be added (too many guests, the invite's guest gone), the invite
+        stays unused, so the guest can join with it again."""
+        with self._update() as state:
+            invite = self._checked(state, invite_id, secret)
+            state.invites[invite_id] = (invite, True)
+            return self._add(state, invite, device)
+
     def add_device(self, invite: Invite, device: Device) -> Guest:
         with self._update() as state:
-            if any(d.id == device.id for g in state.guests.values() for d in g.devices):
-                raise GuestRecordError("invalid", "That device already belongs to a guest")
-            now = int(self._clock())
-            device = replace(device, joined_at=device.joined_at or now, last_seen=device.last_seen or now)
-            if invite.guest_id is not None:
-                guest = state.guests.get(invite.guest_id)
-                if guest is None or not guest.active:
-                    raise GuestRecordError("unknown_guest", "That guest isn't here")
-                guest = replace(guest, devices=guest.devices + (device,))
-            else:
-                if len(state.guests) >= MAX_GUESTS:
-                    raise GuestRecordError("too_many_guests", f"At most {MAX_GUESTS} guests can be kept")
+            return self._add(state, invite, device)
+
+    def _add(self, state: _State, invite: Invite, device: Device) -> Guest:
+        if any(d.id == device.id for g in state.guests.values() for d in g.devices):
+            raise GuestRecordError("invalid", "That device already belongs to a guest")
+        now = int(self._clock())
+        device = replace(device, joined_at=device.joined_at or now, last_seen=device.last_seen or now)
+        if invite.guest_id is not None:
+            guest = state.guests.get(invite.guest_id)
+            if guest is None or not guest.active:
+                raise GuestRecordError("unknown_guest", "That guest isn't here")
+            guest = replace(guest, devices=guest.devices + (device,))
+        else:
+            if len(state.guests) >= MAX_GUESTS:
+                raise GuestRecordError("too_many_guests", f"At most {MAX_GUESTS} guests can be kept")
+            guest_id = _new_id()
+            while guest_id in state.guests:
                 guest_id = _new_id()
-                while guest_id in state.guests:
-                    guest_id = _new_id()
-                guest = Guest(id=guest_id, name=invite.name, mode=invite.mode, bots=invite.bots, cap_per_day=None,
-                              created_at=now, revoked_at=None, devices=(device,))
-            state.guests[guest.id] = guest
-            return guest
+            guest = Guest(id=guest_id, name=invite.name, mode=invite.mode, bots=invite.bots, cap_per_day=None,
+                          created_at=now, revoked_at=None, devices=(device,))
+        state.guests[guest.id] = guest
+        return guest
 
     # -- guests -----------------------------------------------------------
 

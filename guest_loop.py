@@ -39,6 +39,10 @@ Each envelope is handled in this order:
 4. The handler. A record or ledger that can't be read, or any other slip,
    refuses the request ``unavailable`` (not kept, so it can be asked again).
 
+A join (from an invite's sender, a ``guest_lane.Joining`` peer) takes the
+same record check first (``_handle_join``), and joins only a device no guest
+has (``guest_handlers.on_join``).
+
 A turn's envelopes go to its audience (``live_audience``): the device that
 sent it, and each of the guest's devices that reconnected to it since. A
 Reconnect reads the kept batches and joins under the audience's lock, which
@@ -100,6 +104,8 @@ IDLE_S = 2
 # How long ``stop`` waits for the reader to let go (a long-poll read may hold it longer).
 STOP_JOIN_S = 1.0
 MAX_BACKOFF_S = 300
+# How long a Revoke, Leave or a device's removal waits for the guest's stopped turns to close.
+END_TURNS_WAIT_S = 15.0
 _TOOL_STATES = {"tool.started": "started", "tool.completed": "done", "tool.failed": "failed"}
 _LEDGER_ERRORS = (sqlite3.Error, guest_ledger.LedgerReadError)
 
@@ -127,6 +133,11 @@ class _TurnPool:
     def wait_idle(self, timeout: float) -> bool:
         with self._cond:
             return self._cond.wait_for(lambda: not self._ids, timeout=timeout)
+
+    def wait_for(self, turn_ids: set[str], timeout: float) -> bool:
+        """Waits for these turns' jobs to end (queued ones included)."""
+        with self._cond:
+            return self._cond.wait_for(lambda: not (self._ids & turn_ids), timeout=timeout)
 
     def _spawn(self) -> None:
         while self._running < self._limit and self._queue:
@@ -331,6 +342,8 @@ class GuestLoop:
         return handled
 
     def _handle(self, peer: guest_lane.GuestPeer, opened: room_envelope.Opened) -> bool:
+        if isinstance(peer, guest_lane.Joining):
+            return self._handle_join(peer, opened)
         kind = _kind_for_log(opened.header.kind)
         handler = guest_handlers.HANDLERS.get(opened.header.kind)
         if handler is None:
@@ -373,6 +386,63 @@ class GuestLoop:
         if reply is not None:
             self._send_reply(guest, peer, reply)
         return True
+
+    def _handle_join(self, peer: "guest_lane.Joining", opened: room_envelope.Opened) -> bool:
+        """A join, the one request taken from an invite's sender (the lane
+        lets nothing else come from one, and no join from anyone else). The
+        record check comes first, as for every request: a device a revoked
+        guest had gets ``guest.revoked``; one an active guest has gets the
+        welcome it was given (this ``req``'s, kept in the ledger), else
+        ``already_joined``. Only a device no guest has joins (``on_join``)."""
+        if opened.header.kind != guest_protocol.JOIN:
+            return False
+        try:
+            request = guest_protocol.parse_request(guest_protocol.JOIN, opened.body)
+        except room_envelope.EnvelopeError as exc:
+            logger.info("The guest lane dropped a join that didn't parse (%s)", exc.code)
+            return False
+        try:
+            guest = self.records.by_device(peer.id)
+            cached = self.ledger.reply(guest.id, guest_handlers.join_key(request["req"])) \
+                if guest is not None and guest.active else None
+        except Exception as exc:  # noqa: BLE001 - a record that can't be read is never "no guest"
+            logger.warning("Guest records or ledger unreadable (%s): a join refused",
+                           getattr(exc, "code", type(exc).__name__))
+            self.lane.send(peer, guest_protocol.REPLY, guest_protocol.reply_id(request["req"]),
+                           guest_handlers.refused(request, "unavailable"))
+            return True
+        if guest is not None and not guest.active:
+            self.lane.send(peer, guest_protocol.REVOKED, f"v.{request['req']}", guest_protocol.revoked_body())
+        elif cached is not None:
+            self.lane.send(peer, guest_protocol.WELCOME, guest_handlers.welcome_id(request["req"]), cached)
+        elif guest is not None:
+            self.lane.send(peer, guest_protocol.REPLY, guest_protocol.reply_id(request["req"]),
+                           guest_handlers.refused(request, "already_joined"))
+        else:
+            guest_handlers.on_join(self, peer, request)
+        return True
+
+    def end_guest_turns(self, guest_id: str, timeout: float = END_TURNS_WAIT_S) -> None:
+        """Stops every running or waiting turn of the guest's and waits for
+        each to close: a turn this process runs through its Stop (it closes
+        failed ``stopped``, its close sent), another's run through the API
+        server. One still running after ``timeout``, or that no worker here
+        runs, is ended ``lost`` in the ledger, so none is left running; a
+        worker that still has one lets it go at its next batch."""
+        mine: set[str] = set()
+        for turn in self.ledger.live_turns_of(guest_id):
+            if self.stop_turn(turn.id):
+                mine.add(turn.id)
+            elif turn.run_id:
+                try:
+                    guest_turns.stop_run(*guest_turns.api_endpoint(self.profile_home(turn.profile), turn.profile),
+                                         turn.run_id)
+                except (guest_turns.GuestTurnError, ValueError, OSError) as exc:
+                    logger.info("Guest run not stopped (%s)", getattr(exc, "code", type(exc).__name__))
+        if mine and not self._pool.wait_for(mine, timeout):
+            logger.warning("A stopped guest turn didn't close in %.0f s: it's ended lost", timeout)
+        for turn in self.ledger.live_turns_of(guest_id):
+            self.ledger.end_lost(turn.id)
 
     def _send_reply(self, guest: Optional[guest_records.Guest], peer: guest_lane.GuestPeer, body: dict) -> None:
         """Keeps the reply for the request's redeliveries (not one that may

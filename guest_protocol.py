@@ -53,6 +53,18 @@ _BOT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 _PROMPT_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}\Z")
 PROMPT_ID = _PROMPT_ID
 _APPROVAL_CHOICES = ("once", "always", "deny")
+# A join's fields, as an invite and a device make them: the invite id short enough that its sender
+# ("gi-" and the id) is a link id, the secret base64url (``secrets.token_urlsafe``), the device's inbox
+# and keys 43 base64url characters, and its send token what the mailbox takes.
+_B64U_KEY = re.compile(r"^[A-Za-z0-9_-]{43}\Z")
+_JOIN_FIELDS = (
+    ("invite", re.compile(r"^[A-Za-z0-9_-]{1,45}\Z"), "1 to 45 letters, digits, _ or -"),
+    ("secret", re.compile(r"^[A-Za-z0-9_-]{16,128}\Z"), "16 to 128 letters, digits, _ or -"),
+    ("inbox", _B64U_KEY, "43 base64url characters"),
+    ("sign", _B64U_KEY, "43 base64url characters"),
+    ("seal", _B64U_KEY, "43 base64url characters"),
+    ("token", re.compile(r"^[\x21-\x7e]{1,512}\Z"), "1 to 512 printable ASCII characters"),
+)
 _SHORT_ESCAPES = frozenset('"\\\b\f\n\r\t')
 
 
@@ -290,8 +302,12 @@ def parse_request(kind: str, body: Any) -> dict:
         raise _malformed(f"a {kind} body is a JSON object")
     out: dict = {"req": _turn_id(body.get("req"))}
     if kind == JOIN:
-        for key in ("invite", "secret", "inbox", "sign", "seal", "mailbox", "token"):
-            out[key] = _string(body, key)
+        for key, pattern, what in _JOIN_FIELDS:
+            value = body.get(key)
+            if not isinstance(value, str) or not pattern.match(value):
+                raise _malformed(f"{key} is {what}")
+            out[key] = value
+        out["mailbox"] = _string(body, "mailbox")
         device = body.get("device")
         if not isinstance(device, dict):
             raise _malformed("device is an object with a name")

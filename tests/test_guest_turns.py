@@ -324,7 +324,7 @@ def test_create_chat_with_no_api_server():
 
 def test_delete_chat_deletes_the_session(server):
     server.answers.append({"json": {"object": "hermes.session.deleted", "id": "api_1", "deleted": True}})
-    assert turns.delete_chat(server.url, KEY, "api_1") is None
+    assert turns.delete_chat(server.url, KEY, "api_1") is True
     request, = server.requests
     assert (request["method"], request["path"], request["auth"]) == (
         "DELETE", "/p/laifu/api/sessions/api_1", f"Bearer {KEY}")
@@ -332,8 +332,8 @@ def test_delete_chat_deletes_the_session(server):
 
 def test_delete_chat_is_best_effort(server):
     server.answers.append(500)
-    turns.delete_chat(server.url, KEY, "api_1")
-    turns.delete_chat(f"http://127.0.0.1:{_closed_port()}", KEY, "api_1")
+    assert turns.delete_chat(server.url, KEY, "api_1") is False
+    assert turns.delete_chat(f"http://127.0.0.1:{_closed_port()}", KEY, "api_1") is False
 
 
 # --- Where the API server is ------------------------------------------------------

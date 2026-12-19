@@ -124,16 +124,19 @@ def create_chat(api_url: str, api_key: str, *, guest_id: str) -> str:
     return session_id
 
 
-def delete_chat(api_url: str, api_key: str, session_id: str) -> None:
-    """Deletes the guest's session. Best effort: what goes wrong is logged."""
+def delete_chat(api_url: str, api_key: str, session_id: str) -> bool:
+    """Deletes the guest's session. Best effort: what goes wrong is logged,
+    and the answer is False (True when the API server answered 2xx)."""
     _check_target(api_url, api_key)
     try:
         status, _ = _request(api_url, api_key, "DELETE", _session_path(session_id), None)
     except (OSError, http.client.HTTPException) as exc:
         logger.info("Guest chat not deleted: the API server didn't answer (%s)", type(exc).__name__)
-        return
+        return False
     if not 200 <= status < 300:
         logger.info("Guest chat not deleted: the API server answered %d", status)
+        return False
+    return True
 
 
 def list_sessions(api_url: str, api_key: str, *, limit: int = 50, offset: int = 0) -> list[dict]:

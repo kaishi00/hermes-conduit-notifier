@@ -367,6 +367,16 @@ class Ledger:
         with self._read() as connection:
             return _active(connection, session_id)
 
+    def live_turns_of(self, guest_id: str) -> list[Turn]:
+        """The guest's running or waiting turns, oldest first."""
+        with self._read() as connection:
+            if connection is None:
+                return []
+            rows = connection.execute(
+                f"SELECT {_TURN_COLUMNS} FROM turns WHERE guest_id=? AND state IN ('running','waiting') "
+                "ORDER BY started_at, id", (guest_id,)).fetchall()
+            return [_turn(connection, r) for r in rows]
+
     def orphaned(self, alive: set[str]) -> list[Turn]:
         with self._read() as connection:
             if connection is None:
@@ -423,6 +433,10 @@ class Ledger:
                 "SELECT id, profile, started_by, mode, created_at FROM chats WHERE started_by=? "
                 "ORDER BY created_at, id", (guest_id,)).fetchall()
             return [Chat(*r) for r in rows]
+
+    def forget_chat(self, chat_id: str) -> None:
+        with self._write() as connection:
+            connection.execute("DELETE FROM chats WHERE id=?", (chat_id,))
 
     def private_chat_ids(self) -> frozenset[str]:
         with self._read() as connection:
