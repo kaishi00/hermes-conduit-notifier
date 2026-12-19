@@ -273,7 +273,7 @@ def _wait_for(store: PcControlStore, request: dict[str, Any], computer: str, inf
                            note=f"{info['name']} didn't answer in time, so it isn't known whether the user confirmed "
                                 "or the click ran. Capture to see, and don't click it again unless the user says "
                                 "so in the chat.")
-        if asks:
+        if asks and phone != "confirmed":
             return _answer(ok=False, error="no_answer", computer=info["name"],
                            note=f"The user didn't answer the ask to control {info['name']} in time. Tell them to allow "
                                 "it on that computer or their phone, and try again when they say so.")

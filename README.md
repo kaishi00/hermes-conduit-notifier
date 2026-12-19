@@ -4885,7 +4885,8 @@ and asks the user on the computer (Click or Don't Click) before it clicks;
 the bot is told to use it for a click that sends, deletes, buys or can't be
 undone that the user didn't ask for in those words. Don't Click answers
 `declined`, and nothing is clicked; no answer in time answers `no_answer`, and
-the bot is told it isn't known whether the click ran. A Conduit that doesn't
+the bot is told it isn't known whether the click ran (for a chat's first click,
+whose allow ask the user never answered, it's told to have them allow it). A Conduit that doesn't
 say it can gets neither: the tool answers `update_needed`, since an older one
 would click without asking.
 

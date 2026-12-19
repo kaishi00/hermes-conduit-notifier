@@ -462,6 +462,23 @@ def test_a_confirmed_click_that_timed_out_says_which_ask_went_unanswered(store, 
     assert answer["error"] == error and fragment in answer["note"]
 
 
+def test_a_first_action_allowed_on_the_phone_that_timed_out_is_a_timeout(store, tmp_path, monkeypatch):
+    # The user did answer: the bot isn't told to ask them again.
+    present = present_mod.PresentStore(tmp_path)
+    _phone(present)
+    store.note_computer(PC, "Asuka", "windows")
+    monkeypatch.setattr(tool, "ASK_WAIT_S", 0.05)
+    real_take = store.take_result
+
+    def take(request_id):
+        for prompt in _phone(present)["prompts"]:
+            _phone(present, results=[{"id": prompt["id"], "outcome": "confirmed"}])
+        return real_take(request_id)
+    monkeypatch.setattr(store, "take_result", take)
+    result, _ = run_tool(store, {"action": "capture"}, present=present, push=lambda e: None)
+    assert json.loads(result)["error"] == "timeout"
+
+
 def test_update_needed_from_the_computer_tells_the_bot_nothing_ran(store):
     store.note_computer(PC, "Mac", "mac", "point")
     store.record_grant(PC, SESSION, "allowed", "A")
