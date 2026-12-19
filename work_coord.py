@@ -492,14 +492,15 @@ def read_user_words(home: Path, store: work_store.Store, work: work_store.Work) 
         if display_kind != "steer" and hermes_own(content):
             continue  # a steer is the user's, whatever it starts with
         text = content
+        # The plugin's own words first, as they were sent: one that carries a Studio line still matches
+        for own in ours:
+            text = text.replace(own, "\n")
         if display_kind == "steer":
             # Never a Conduit Studio note steered with them (notifier #1739): the board would quote it
             # as the user's.
             from . import studio_plan_note
 
             text = studio_plan_note.steered_words(text)
-        for own in ours:
-            text = text.replace(own, "\n")
         words = " ".join(text.split())
         if not words:
             continue
