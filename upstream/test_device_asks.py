@@ -32,8 +32,8 @@ def test_hermes_asks_the_computer_through_the_wrapped_route(monkeypatch: Any) ->
 
     asks = _asks()
     monkeypatch.setattr(asks, "NOTICE_AFTER_S", 0.05)
-    for name in ("waiting", "tool_started"):
-        monkeypatch.setattr(asks.live_activity.reporter, name, lambda *args: None)
+    monkeypatch.setattr(asks.live_activity.reporter, "waiting", lambda *args: None)
+    monkeypatch.setattr(asks.live_activity.reporter, "_update", lambda *args, **kwargs: None)
     monkeypatch.setattr(asks.live_steps, "step", lambda *args, **kwargs: None)
     monkeypatch.setattr(asks.session_titles, "title", lambda key: "")
     monkeypatch.setattr(asks.session_titles, "bot_name", lambda: "")

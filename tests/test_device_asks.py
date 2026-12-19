@@ -105,18 +105,23 @@ def test_an_ask_left_waiting_pushes_once_naming_the_computer_and_the_action(step
 
 
 def test_the_computers_refusal_still_reaches_hermes_and_puts_the_step_back(steps, monkeypatch):
-    monkeypatch.setattr(asks, "NOTICE_AFTER_S", 0.0)
+    monkeypatch.setattr(asks, "NOTICE_AFTER_S", 0.01)
+    gate = threading.Event()
     pushed = []
 
     class Refused(Exception):
         pass
 
-    route = Route(answer=Refused("no"))
-    # A zero delay can still lose the race to the answer: only the outcome to Hermes is certain.
+    def push(event):
+        pushed.append(event)
+        gate.set()
+
+    # The refusal comes only after the notice went out.
+    route = Route(answer=Refused("no"), gate=gate)
     with pytest.raises(Refused):
-        _wrapped(pushed.append)(route, "device.authorize", PARAMS, timeout=600)
-    if pushed:
-        assert steps[-1][:3] == ("step", "sess-1", "tool")
+        _wrapped(push)(route, "device.authorize", PARAMS, timeout=600)
+    assert len(pushed) == 1
+    assert steps[-1] == ("step", "sess-1", "tool", asks.live_activity.tool_category("terminal"))
 
 
 def test_other_device_requests_pass_straight_through(steps, monkeypatch):
