@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.303.1 (2026-12-19)
+
+### Fixes
+
+- When the pinboard's key can't be read, every pinboard action now says the key is the problem
+  (naming the key file in use) instead of showing an empty board or saying an item is gone, and a
+  pin that fails for it leaves no stray file behind.
+
 ## 0.303.0 (2026-12-19)
 
 ### New and improved
