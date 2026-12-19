@@ -180,11 +180,28 @@ def test_install_without_a_device_route_is_a_quiet_no(monkeypatch):
     assert asks.install() is False
 
 
-def test_every_loads_copy_hears_the_wait():
+def test_every_loads_copy_hears_the_wait_and_nothing_else_does():
     copy = types.ModuleType("hermes_plugins.conduit_push__home_abc.live_steps")
+    copy.step = lambda *args: None
+    # The dashboard API's module of the same name has no step: never called (DeepSeek on #1760).
+    api = types.ModuleType("hermes_dashboard_plugin_conduit_push.api.live_steps")
+    bare = types.ModuleType("hermes_plugins.conduit_push__home_def.live_steps")
+    added = (copy, api, bare)
     try:
-        sys.modules[copy.__name__] = copy
+        for module in added:
+            sys.modules[module.__name__] = module
         loads = asks._loads("live_steps")
-        assert loads[0] is asks.live_steps and copy in loads and len(loads) == len({id(m) for m in loads})
+        assert loads[0] is asks.live_steps and copy in loads and api not in loads and bare not in loads
+        assert len(loads) == len({id(m) for m in loads})
     finally:
-        sys.modules.pop(copy.__name__, None)
+        for module in added:
+            sys.modules.pop(module.__name__, None)
+
+
+def test_a_broken_step_copy_never_reaches_hermes_answer(steps, monkeypatch):
+    monkeypatch.setattr(asks, "NOTICE_AFTER_S", 0.01)
+    gate = threading.Event()
+    broken = types.SimpleNamespace(step=None, reporter=types.SimpleNamespace())
+    monkeypatch.setattr(asks, "_loads", lambda name: [broken])
+    route = Route(gate=gate)
+    assert _wrapped(lambda event: gate.set())(route, "device.authorize", PARAMS, timeout=600) == route.answer

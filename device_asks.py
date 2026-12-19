@@ -101,9 +101,9 @@ class _Wait:
             # counted when it started, so this counts nothing.
             category = _tool_category(self.tool)
             for module in _loads("live_activity"):
-                _quietly(module.reporter._update, self.session_id, phase="tool", tool=category)
+                _quietly(lambda: module.reporter._update(self.session_id, phase="tool", tool=category))
             for module in _loads("live_steps"):
-                _quietly(module.step, self.session_id, "tool", category)
+                _quietly(lambda: module.step(self.session_id, "tool", category))
 
     def _notice(self) -> None:
         with self._state:
@@ -113,9 +113,9 @@ class _Wait:
             # Every load's copy: in a gateway serving several profiles, this wrapper is the newest load's, and
             # the chat's turn was noted by its own profile's load. A copy without the turn ignores it.
             for module in _loads("live_activity"):
-                _quietly(module.reporter.waiting, self.session_id, "approval")
+                _quietly(lambda: module.reporter.waiting(self.session_id, "approval"))
             for module in _loads("live_steps"):
-                _quietly(module.step, self.session_id, "approval")
+                _quietly(lambda: module.step(self.session_id, "approval"))
             self._push()
 
     def _push(self) -> None:
@@ -145,12 +145,24 @@ def _tool_category(tool: str) -> Any:
         return None
 
 
+def _plugin_load(package: str) -> bool:
+    """A load of the plugin itself: ``hermes_plugins.conduit_push`` and each profile's ``…__home_<digest>``,
+    or ``conduit_push`` loaded as a package. Not the dashboard's API copy, whose modules of the same names
+    are other modules."""
+    return package == "conduit_push" or package == "hermes_plugins.conduit_push" \
+        or package.startswith("hermes_plugins.conduit_push__")
+
+
 def _loads(name: str) -> list[Any]:
-    """This load's module *name* and every other load's copy of it (``hermes_plugins.conduit_push…``)."""
+    """This load's module *name* and every other load's copy of it, each one only if it has what the wait
+    calls (``step``, ``reporter``)."""
     found = [globals()[name]]
     for key, module in list(sys.modules.items()):
-        if module is not None and "conduit_push" in key and key.rsplit(".", 1)[-1] == name \
-                and all(module is not seen for seen in found):
+        package, _, last = key.rpartition(".")
+        if module is None or last != name or not _plugin_load(package) \
+                or any(module is seen for seen in found):
+            continue
+        if callable(getattr(module, "step", None)) or getattr(module, "reporter", None) is not None:
             found.append(module)
     return found
 
@@ -175,7 +187,10 @@ def _build(own: Callable[..., Any], push: Callable[[dict[str, Any]], Any] | None
         try:
             return own(self, method, params, *args, **kwargs)
         finally:
-            wait.end()
+            try:
+                wait.end()
+            except Exception:  # noqa: BLE001 - the computer's answer reaches Hermes whatever happens here
+                logger.debug("conduit_push: an ask's step wasn't put back", exc_info=True)
 
     functools.update_wrapper(request, own)
     setattr(request, _GUARD_FLAG, True)
