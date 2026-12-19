@@ -7302,8 +7302,15 @@ def test_the_workstream_chats_list_is_left_out_while_the_client_holds_it(on, her
     again = work.app_list(on.home, sessions_rev=rev)
     assert len(again["workstream_sessions"]) == 2 and again["workstream_sessions_rev"] != rev
     assert again["workstream_sessions_rev"] == work.sessions_revision(list(reversed(again["workstream_sessions"])))
+    # No two lists share a revision, ids with a newline included.
+    assert work.sessions_revision(["a\nb"]) != work.sessions_revision(["a", "b"])
     # The Resolved list is answered the same way.
     assert "workstream_sessions" not in work.app_list(on.home, resolved=True, sessions_rev=again["workstream_sessions_rev"])
+
+
+def test_a_bot_with_no_work_yet_names_its_empty_list_too(home):
+    listed = work.app_list(home)
+    assert listed["workstream_sessions"] == [] and listed["workstream_sessions_rev"] == work.sessions_revision([])
 
 
 def test_a_calls_job_settles_with_its_turn_without_waking_the_bot_chat(on, hermes):
