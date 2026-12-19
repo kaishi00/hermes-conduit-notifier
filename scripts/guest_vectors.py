@@ -127,7 +127,7 @@ def _owner_bodies() -> list[tuple[str, str, dict]]:
              "started_by": "owner", "mine": False}]})),
         (guest_protocol.REPLY, "r.req_00000005", guest_protocol.reply_body("req_00000005", code="cap_reached")),
         (guest_protocol.REPLY, guest_protocol.accept_id("req_00000006"),
-         guest_protocol.reply_body("req_00000006", {"turn": "turn_0000000a", "chat": "20261219_120000_abcd"})),
+         guest_protocol.reply_body("req_00000006", {"turn": "turn_0000000b", "chat": "20261219_120000_abcd"})),
         (guest_protocol.STREAM, guest_protocol.message_id(turn, 0), guest_protocol.stream_body(turn, 0, [
             {"t": "delta", "text": "Luca’s has a table at 7"}, {"t": "tool", "name": "web_search",
                                                                  "state": "started"}])),
