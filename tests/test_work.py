@@ -571,6 +571,12 @@ def test_where_an_ask_stands_reaches_the_bot_that_asked_and_keeps_it_open(bots, 
     hermes.calls.clear()
     assert call("work_reply", {"ref": "A1", "text": "x", "open": "maybe"}, session_id=NAHIDA_CHAT)["error"] == "open"
     assert call("work_reply", {"ref": "A1", "open": True}, session_id=NAHIDA_CHAT)["error"] == "missing"
+    both = call("work_reply", {"ref": "A1", "text": "x", "from": "W1", "open": True}, session_id=NAHIDA_CHAT)
+    assert both["error"] == "open"
+    # Counted as a note is (GLM on #1779): a loop of them can't wake the other chat unbounded.
+    monkeypatch.setattr(work, "ASK_PAIR_PER_HOUR", 1)
+    assert call("work_reply", {"ref": "A1", "text": "x", "open": True}, session_id=NAHIDA_CHAT)["error"] == "busy"
+    monkeypatch.setattr(work, "ASK_PAIR_PER_HOUR", 99)
     answered = call("work_reply", {"ref": "A1", "text": "Deployed and live."}, session_id=NAHIDA_CHAT)
     assert answered["ok"] and answered["status"] == "done"
     assert store_mod.Store(bots["hermes"]).get("A1").last_result == "Deployed and live."
@@ -2542,8 +2548,18 @@ def test_work_sent_on_in_an_asks_turn_is_for_that_ask(bots, hermes, monkeypatch)
     nahida = store_mod.Store(bots["nahida"])
     nahida.update("W1", requested_by={"by": "user", "via": NAHIDA_CHAT})
     _chat_db(bots["nahida"], [(NAHIDA_CHAT, "user", wake, "hidden")])
+    real = work._deliver
+
+    def deliver(*a, **kw):
+        # The turn the send starts can begin before the send returns (Greptile on #1779).
+        out = real(*a, **kw)
+        work.turn_started("20261031_work_1")
+        return out
+
+    monkeypatch.setattr(work, "_deliver", deliver)
     assert call("work_send", {"ref": "W1", "text": "Deploy it."}, session_id=NAHIDA_CHAT)["ok"]
     assert nahida.get("W1").requested_by["ask"] == "A1"
+    assert work._asked_for(nahida, nahida.get("W1")).ref == "A1"
 
 
 def test_work_sent_on_for_an_ask_reports_to_that_bot(on, hermes, monkeypatch):
