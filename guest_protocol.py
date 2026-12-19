@@ -181,6 +181,10 @@ def reply_id(req: str) -> str:
     return f"r.{_turn_id(req)}"
 
 
+# The widest counter a done part is sized for (JSON's largest safe integer).
+_WIDEST_N = 2**53 - 1
+
+
 def done_parts(turn_id: str, first_n: int, text: str, usage: dict) -> list[dict]:
     """``guest.done`` bodies for ``text``, split so each one's encoded body fits ``DONE_PART_BYTES``.
 
@@ -189,10 +193,11 @@ def done_parts(turn_id: str, first_n: int, text: str, usage: dict) -> list[dict]
     if not isinstance(text, str) or not isinstance(usage, dict):
         raise _malformed("a guest.done body has text and a usage object")
     turn_id, first_n = _turn_id(turn_id), _counter(first_n)
-    # Size the frame as if every part carried the usage and the widest counters.
-    wide = 999_999_999
+    # Size the frame as if every part carried the usage and the widest counters. The width is fixed, never
+    # taken from first_n, so a text splits the same wherever its parts start: Recover counts the parts of a
+    # close at n 0 and must get the count the first close had.
     budget = DONE_PART_BYTES - encoded_len(
-        {"turn": turn_id, "n": first_n + wide, "part": wide, "parts": wide, "text": "", "usage": usage})
+        {"turn": turn_id, "n": _WIDEST_N, "part": _WIDEST_N, "parts": _WIDEST_N, "text": "", "usage": usage})
     if budget < 1:
         raise _malformed("the usage is too large for a guest.done part")
     chunks: list[str] = []
@@ -205,6 +210,8 @@ def done_parts(turn_id: str, first_n: int, text: str, usage: dict) -> list[dict]
         used += cost
     chunks.append(text[start:])
     total = len(chunks)
+    if first_n + total - 1 > _WIDEST_N:
+        raise _malformed("a guest.done part's n is past the widest counter")
     parts = []
     for part, chunk in enumerate(chunks):
         body = {"turn": turn_id, "n": first_n + part, "part": part, "parts": total, "text": chunk}

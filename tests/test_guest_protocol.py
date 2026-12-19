@@ -157,6 +157,17 @@ def test_escape_heavy_done_parts_fit(tmp_path_factory):
         _check_parts(tmp_path_factory, text, {"total_tokens": 9})
 
 
+def test_done_parts_split_the_same_whatever_n_they_start_at():
+    usage = {"input_tokens": 3, "output_tokens": 2}
+    budget = len(protocol.done_parts("turn-0001", 0, "x" * 400_000, usage)[0]["text"])
+    for length in (budget - 1, budget, budget + 1, 2 * budget - 1, 2 * budget, 2 * budget + 1):
+        text = "x" * length
+        at_zero = [p["text"] for p in protocol.done_parts("turn-0001", 0, text, usage)]
+        for first_n in (1, 5, 10, 12_345, 10**9):
+            assert [p["text"] for p in protocol.done_parts("turn-0001", first_n, text, usage)] == at_zero, (
+                length, first_n)
+
+
 def test_a_short_done_is_one_part():
     assert protocol.done_parts("turn-0001", 5, "Hi", {"total_tokens": 4}) == [
         {"turn": "turn-0001", "n": 5, "part": 0, "parts": 1, "text": "Hi", "usage": {"total_tokens": 4}}]

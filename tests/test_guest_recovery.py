@@ -5,7 +5,8 @@ import time
 import pytest
 
 from test_guest_loop import (KEY, FakeApi, FakeLane, _crash, _frame, add_guest, api, handlers, ledger_module,  # noqa: F401
-                             lane, loop, loop_module, make_loop, peer, protocol, records, replies, reply_frames,
+                             lane, loop, loop_module, make_loop, peer, protocol, records, records_module, replies,
+                             reply_frames,
                              root, send, settle, turns)
 
 
@@ -476,3 +477,176 @@ def test_a_worker_without_the_lease_ends_its_turn_lost_and_sends_no_close(loop, 
     assert lane.to(peer("dev-a"), protocol.FAILED) == []
     turn = ledger_module.Ledger(root).get("turn-0142")
     assert (turn.state, turn.last_n) == ("lost", 1)
+
+
+# --- Fix round 1 ------------------------------------------------------------------------
+
+
+def _second_device(records, guest, device_id):
+    invite, secret = records.invite(guest.name, guest.mode, guest.bots, guest_id=guest.id)
+    return records.add_device(records.take_invite(invite.id, secret),
+                              records_module.Device(id=device_id, name="laptop", joined_at=0, last_seen=0))
+
+
+def test_recover_after_stream_batches_resends_the_first_close_exactly(loop, lane, api, records, root, fast):
+    add_guest(records, "dev-a")
+    device = peer("dev-a")
+    usage = {"input_tokens": 3, "output_tokens": 2}
+    budget = len(protocol.done_parts("turn-0150", 0, "x" * 400_000, usage)[0]["text"])
+    for number, length in enumerate((2 * budget - 1, 2 * budget, 2 * budget + 1)):
+        turn_id = f"turn-015{number}"
+        text = "z" * length
+        frames = Paced([_frame("run.started", {"run_id": "run_1"}) + _delta("b0"),
+                        _delta("b1"), _delta("b2"), _delta("b3"), _delta("b4"),
+                        _frame("assistant.completed", {"content": text})
+                        + _frame("run.completed", {"usage": usage}) + _frame("done", {})])
+        api.stream = lambda session_id, body, frames=frames: frames
+        lane.deliver(device, protocol.SEND, send(turn_id, req=f"q-{turn_id}"))
+        try:
+            loop.poll_once(wait=0)
+            for n in range(5):
+                assert _until(lambda: len([s for s in streams_sent(lane, device) if s[3]["turn"] == turn_id])
+                              == n + 1), f"batch {n} didn't go"
+                frames.go.release()
+            settle(loop)
+        finally:
+            frames.release_all()
+        first = [(s[2], s[3]) for s in lane.to(device, protocol.DONE) if s[3]["turn"] == turn_id]
+        assert first[0][1]["n"] == 5 and "".join(b["text"] for _, b in first) == text
+
+        lane.deliver(device, protocol.SYNC, sync(turn_id, after=-1, req=f"s-{turn_id}"))
+        loop.poll_once(wait=0)
+        lane.deliver(device, protocol.SEND, send(turn_id, req=f"again-{turn_id}"))  # answer_existing
+        loop.poll_once(wait=0)
+
+        every = [(s[2], s[3]) for s in lane.to(device, protocol.DONE) if s[3]["turn"] == turn_id]
+        assert every == first * 3, length
+
+
+def test_a_reconnect_from_the_guests_other_device_gets_the_rest_and_the_close(loop, lane, api, records, root, fast):
+    guest = add_guest(records, "dev-a")
+    _second_device(records, guest, "dev-b")
+    frames = Paced([_frame("run.started", {"run_id": "run_1"}) + _delta("b0"),
+                    _delta("b1"), _delta("b2"),
+                    _frame("assistant.completed", {"content": "b0b1b2"})
+                    + _frame("run.completed", {"usage": {}}) + _frame("done", {})])
+    api.stream = lambda session_id, body: frames
+    lane.deliver(peer("dev-a"), protocol.SEND, send("turn-0160"))
+    try:
+        loop.poll_once(wait=0)
+        assert _until(lambda: len(streams_sent(lane, peer("dev-a"))) == 1)
+        frames.go.release()
+        assert _until(lambda: len(streams_sent(lane, peer("dev-a"))) == 2)
+
+        lane.deliver(peer("dev-b"), protocol.SYNC, sync("turn-0160", after=-1))
+        loop.poll_once(wait=0)
+        assert [s[3]["n"] for s in streams_sent(lane, peer("dev-b"))] == [0, 1]
+
+        frames.go.release()
+        frames.go.release()
+        settle(loop)
+    finally:
+        frames.release_all()
+    for device in ("dev-a", "dev-b"):
+        assert sorted({s[2] for s in streams_sent(lane, peer(device))}) == [
+            protocol.message_id("turn-0160", n) for n in (0, 1, 2)], device
+        done, = lane.to(peer(device), protocol.DONE)
+        assert done[3]["n"] == 3 and done[3]["text"] == "b0b1b2"
+    assert lane.to(peer("dev-a"), protocol.DONE)[0][1:] == lane.to(peer("dev-b"), protocol.DONE)[0][1:]
+    assert len(api.streams()) == 1
+
+
+def _ended(root, guest_id, turn_id, chat_id, started_by=None, state="done"):
+    ledger = ledger_module.Ledger(root)
+    if ledger.chat(chat_id) is None:
+        ledger.add_chat(ledger_module.Chat(chat_id, "laifu", started_by or guest_id, "shared", 1))
+    ledger.begin(turn_id, guest_id, chat_id, "laifu")
+    if state == "done":
+        ledger.end(turn_id, "done", text="Booked.", last_n=0)
+    else:
+        ledger.end_lost(turn_id)
+    return ledger
+
+
+def test_a_turn_on_a_bot_the_guest_lost_is_not_theirs_any_more(loop, lane, api, records, root):
+    guest = add_guest(records, "dev-a", bots=("laifu", "kumo"))
+    _ended(root, guest.id, "turn-0170", "api_170_chat")
+    _ended(root, guest.id, "turn-0171", "api_171_chat", state="lost")
+    records.update(guest.id, bots=("kumo",))
+
+    lane.deliver(peer("dev-a"), protocol.SYNC, sync("turn-0170", req="sync0170"))
+    lane.deliver(peer("dev-a"), protocol.SEND, send("turn-0170", req="send0170"))
+    lane.deliver(peer("dev-a"), protocol.SEND,
+                 send("turn-0172", chat="api_171_chat", bot=None, retry_of="turn-0171", req="retry0171"))
+    loop.poll_once(wait=0)
+
+    assert lane.to(peer("dev-a")) == [
+        ("dev-a", protocol.REPLY, protocol.reply_id(req), protocol.reply_body(req, code="not_yours"))
+        for req in ("sync0170", "send0170", "retry0171")]
+    assert api.requests == []
+
+
+def test_a_turn_in_a_chat_the_guest_cant_see_any_more_is_not_theirs(loop, lane, api, records, root):
+    a = add_guest(records, "dev-a")
+    b = add_guest(records, "dev-b", name="Ben")
+    _ended(root, a.id, "turn-0173", "api_173_chat", started_by=b.id)  # Ben's Shared chat
+    _ended(root, a.id, "turn-0174", "api_173_chat", started_by=b.id, state="lost")
+    records.update(a.id, mode="private")  # Ayaka is Private now: Ben's chat isn't hers to see
+
+    lane.deliver(peer("dev-a"), protocol.SYNC, sync("turn-0173", req="sync0173"))
+    lane.deliver(peer("dev-a"), protocol.SEND, send("turn-0173", req="send0173"))
+    lane.deliver(peer("dev-a"), protocol.SEND,
+                 send("turn-0175", chat="new", retry_of="turn-0174", req="retry0174"))
+    loop.poll_once(wait=0)
+
+    assert lane.to(peer("dev-a")) == [
+        ("dev-a", protocol.REPLY, protocol.reply_id(req), protocol.reply_body(req, code="not_yours"))
+        for req in ("sync0173", "send0173", "retry0174")]
+    assert api.requests == []
+
+
+def test_a_second_retry_of_one_turn_is_refused_already_retried(loop, lane, api, records, root):
+    guest = add_guest(records, "dev-a")
+    ledger = _crash(root, guest.id, "turn-0180", "api_180_chat", [])
+    loop.poll_once(wait=0)  # ends it lost
+    first = send("turn-0181", chat="api_180_chat", bot=None, retry_of="turn-0180", req="retry0181")
+    lane.deliver(peer("dev-a"), protocol.SEND, first)
+    loop.poll_once(wait=0)
+    settle(loop)
+
+    lane.deliver(peer("dev-a"), protocol.SEND,
+                 send("turn-0182", chat="api_180_chat", bot=None, retry_of="turn-0180", req="retry0182"))
+    lane.deliver(peer("dev-a"), protocol.SEND, {**first, "req": "retry0181-again"})  # the first, redelivered
+    loop.poll_once(wait=0)
+    settle(loop)
+    lane.deliver(peer("dev-a"), protocol.SEND,
+                 send("turn-0182", chat="api_180_chat", bot=None, retry_of="turn-0180", req="retry0182"))
+    loop.poll_once(wait=0)
+
+    refusal = protocol.reply_body("retry0182", code="already_retried")
+    assert replies(lane, "dev-a") == [refusal, refusal]
+    assert ledger.get("turn-0182") is None
+    assert ledger.reply(guest.id, "retry0182") == refusal  # kept, like any other refusal
+    done = lane.to(peer("dev-a"), protocol.DONE)
+    assert len(done) == 2 and done[0] == done[1] and done[0][3]["turn"] == "turn-0181"
+    assert len(api.streams()) == 1
+
+
+def test_a_retry_of_a_retry_names_every_attempts_tools(loop, lane, api, records, root):
+    guest = add_guest(records, "dev-a")
+    ledger = _crash(root, guest.id, "turn-0190", "api_190_chat", [(None, "book_table", "started")])
+    ledger.end_lost("turn-0190")
+    ledger.begin("turn-0191", guest.id, "api_190_chat", "laifu", retry_of="turn-0190")  # ran no tools
+    loop.poll_once(wait=0)  # ends the second attempt lost
+    lane.deliver(peer("dev-a"), protocol.SEND,
+                 send("turn-0192", "Book it", chat="api_190_chat", bot=None, retry_of="turn-0191"))
+    loop.poll_once(wait=0)
+    settle(loop)
+
+    stream_request, = api.streams()
+    assert stream_request["body"]["message"] == (
+        "[Ayaka is writing.]\n"
+        "[An earlier attempt at this message stopped before it finished."
+        " It started these, and whether they went through is unknown: book_table."
+        " Check whether each happened before doing it again.]\n"
+        "Book it")

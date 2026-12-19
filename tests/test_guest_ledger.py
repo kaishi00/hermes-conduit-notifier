@@ -401,3 +401,17 @@ def test_end_lost_takes_the_n_after_the_last_kept_batch(ledger):
     assert ledger.batches_after("t1", -1) == []
     assert ledger.end_lost("t1") is False and ledger.end_lost("missing") is False
     assert ledger.get("t1").last_n == 3
+
+
+def test_a_turn_is_retried_once(ledger):
+    ledger.begin("turn-0001", "g1", "c1", "laifu")
+    ledger.end_lost("turn-0001")
+    first, made = ledger.begin("turn-0002", "g1", "c1", "laifu", retry_of="turn-0001")
+    assert made and first.retry_of == "turn-0001"
+    with pytest.raises(ledger_module.AlreadyRetried):
+        ledger.begin("turn-0003", "g1", "c1", "laifu", retry_of="turn-0001")
+    assert ledger.get("turn-0003") is None
+    again, made = ledger.begin("turn-0002", "g1", "c1", "laifu", retry_of="turn-0001")  # its redelivery
+    assert not made and again == first
+    ledger.end_lost("turn-0002")
+    assert ledger.begin("turn-0004", "g1", "c1", "laifu", retry_of="turn-0002")[1]  # a retry of the retry

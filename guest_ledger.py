@@ -39,6 +39,11 @@ class LedgerReadError(Exception):
     """The ledger exists but can't be read (corrupt, locked, unreadable). It is
     not "no turns": a caller that guards on it treats it as unknown."""
 
+class AlreadyRetried(Exception):
+    """``begin`` of a retry whose earlier turn already has a retry (another
+    turn id): nothing is written, and the guest is refused ``already_retried``."""
+
+
 STATES = ("running", "waiting", "done", "failed", "lost")
 TOOL_STATES = ("started", "done", "failed")
 KEEP_DAYS = 30
@@ -226,6 +231,11 @@ class Ledger:
             row = connection.execute(f"SELECT {_TURN_COLUMNS} FROM turns WHERE id=?", (turn_id,)).fetchone()
             if row is not None:
                 return _turn(connection, row), False
+            # One retry per turn, checked in the same write as the insert, so two retries of one attempt
+            # can't both start. A retry's own redelivery found its row above and is the same turn.
+            if retry_of is not None and connection.execute(
+                    "SELECT 1 FROM turns WHERE retry_of=? LIMIT 1", (retry_of,)).fetchone() is not None:
+                raise AlreadyRetried()
             connection.execute(
                 "INSERT INTO turns (id, guest_id, chat_id, profile, state, retry_of, started_at, prompt_sha) "
                 "VALUES (?,?,?,?,?,?,?,?)",

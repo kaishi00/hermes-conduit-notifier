@@ -39,6 +39,12 @@ Each envelope is handled in this order:
 4. The handler. A record or ledger that can't be read, or any other slip,
    refuses the request ``unavailable`` (not kept, so it can be asked again).
 
+A turn's envelopes go to its audience (``live_audience``): the device that
+sent it, and each of the guest's devices that reconnected to it since. A
+Reconnect reads the kept batches and joins under the audience's lock, which
+the worker holds while it keeps a batch or ends the turn, so the joining
+device misses nothing between its backlog and the live sends.
+
 A send's turn runs on a worker thread, at most ``MAX_CONCURRENT_TURNS`` at once
 across all guests; the rest wait in order. The ledger records the run and each
 tool before the tool's item goes to the guest. When a tool can't be recorded
@@ -123,6 +129,28 @@ class _TurnPool:
                 self._cond.notify_all()
 
 
+class _Audience:
+    """The devices a live turn's envelopes go to: the one that sent it, then
+    each device of the guest's that reconnected to it (``guest.sync``, or a
+    repeated send). ``lock`` is held while the pump keeps a batch or ends the
+    turn, and while a sync reads the kept batches and joins, so a joining
+    device gets every batch either from the ledger or live."""
+
+    def __init__(self, first: guest_lane.GuestPeer) -> None:
+        self.lock = threading.Lock()
+        self._peers = [first]
+        self._guard = threading.Lock()
+
+    def add(self, peer: guest_lane.GuestPeer) -> None:
+        with self._guard:
+            if all(p.id != peer.id for p in self._peers):
+                self._peers.append(peer)
+
+    def peers(self) -> list[guest_lane.GuestPeer]:
+        with self._guard:
+            return list(self._peers)
+
+
 def _kind_for_log(kind: Any) -> str:
     """A guest chooses its envelopes' kind: only the protocol's own go in a log line."""
     return kind if kind in guest_protocol.KINDS_FROM_GUEST else "other"
@@ -152,6 +180,8 @@ class GuestLoop:
         self.ledger = ledger if ledger is not None else guest_ledger.Ledger(self.root, clock=clock)
         # The pumps of the turns this process is running, by turn id (Task 7's Reconnect).
         self.live: dict[str, guest_stream.StreamPump] = {}
+        # Who each of those turns' envelopes go to (``live_audience``), from when the turn is queued.
+        self._audiences: dict[str, _Audience] = {}
         self._pool = _TurnPool(max_turns)
         self._lock = threading.Lock()
         self._lease: Any = None
@@ -328,6 +358,12 @@ class GuestLoop:
         except (guest_records.GuestRecordError, OSError) as exc:
             logger.info("Guest device's last seen not noted (%s)", getattr(exc, "code", type(exc).__name__))
 
+    def live_audience(self, turn_id: str) -> Optional[_Audience]:
+        """The devices a turn this process runs sends to, None for a turn it
+        doesn't run. A Reconnect joins it (``guest_handlers.sync_turn``)."""
+        with self._lock:
+            return self._audiences.get(turn_id)
+
     def profile_home(self, profile: str) -> Path:
         return guest_chats._profile_home(self.home, profile)
 
@@ -380,10 +416,23 @@ class GuestLoop:
         if not self.holding():
             logger.info("Guest turn not started: the lane stopped reading")
             return
-        self._pool.submit(turn.id, lambda: self._serve_turn(guest, peer, turn, endpoint, text))
+        audience = _Audience(peer)
+        with self._lock:
+            self._audiences[turn.id] = audience
+        self._pool.submit(turn.id, lambda: self._serve_turn(guest, peer, turn, endpoint, text, audience))
 
     def _serve_turn(self, guest: guest_records.Guest, peer: guest_lane.GuestPeer, turn: guest_ledger.Turn,
-                    endpoint: tuple[str, str], message: str) -> None:
+                    endpoint: tuple[str, str], message: str, audience: Optional[_Audience] = None) -> None:
+        audience = audience or _Audience(peer)
+        try:
+            self._serve(guest, turn, endpoint, message, audience)
+        finally:
+            with self._lock:
+                if self._audiences.get(turn.id) is audience:
+                    del self._audiences[turn.id]
+
+    def _serve(self, guest: guest_records.Guest, turn: guest_ledger.Turn, endpoint: tuple[str, str],
+               message: str, audience: _Audience) -> None:
         api_url, api_key = endpoint
         ledger = self.ledger
         outcome: dict = {}
@@ -423,7 +472,9 @@ class GuestLoop:
                 return None
 
         def on_close(kind: str, bodies: list) -> bool:
-            if end(bodies[-1]["n"]) is False:
+            with audience.lock:  # a Reconnect sees the turn running and joins, or sees it ended
+                ended_here = end(bodies[-1]["n"])
+            if ended_here is False:
                 logger.info("Guest turn had already ended elsewhere: its close isn't sent")
                 return False
             return True
@@ -453,7 +504,8 @@ class GuestLoop:
                 let_go()
                 raise guest_stream.HookRefused("lost")
             try:
-                kept = ledger.batch(turn_id, n, kind, body)
+                with audience.lock:  # a Reconnect reads this batch from the ledger, or gets it live
+                    kept = ledger.batch(turn_id, n, kind, body)
             except Exception as exc:  # noqa: BLE001 - a batch that isn't kept never goes
                 logger.warning("Guest turn's batch not kept (%s): its run is stopped", type(exc).__name__)
                 refusal["code"] = "ledger_unavailable"
@@ -464,7 +516,14 @@ class GuestLoop:
                 raise guest_stream.HookRefused("lost")
 
         def send(kind: str, message_id: str, body: dict) -> None:
-            self.lane.send(peer, kind, message_id, body)
+            first, *others = audience.peers()
+            self.lane.send(first, kind, message_id, body)  # its failures are the pump's, retried with the id
+            for other in others:
+                try:
+                    self.lane.send(other, kind, message_id, body)
+                except Exception as exc:  # noqa: BLE001 - a reconnected device that misses one syncs again
+                    logger.info("A guest's other device missed a turn's envelope (%s)",
+                                getattr(exc, "code", type(exc).__name__))
 
         pump = guest_stream.StreamPump(turn.id, send, interval_s=BATCH_INTERVAL_S, on_batch=on_batch,
                                        on_close=on_close)
