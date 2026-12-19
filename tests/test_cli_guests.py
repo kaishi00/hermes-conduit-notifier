@@ -80,6 +80,12 @@ def test_cli_list_and_revoke_by_name(root, records, revokes, capsys):
     assert cli.dispatch(_args("list")) == 0
     printed = capsys.readouterr().out
     assert "Mei" in printed and "Ben" in printed and mei.id in printed and "laifu" in printed
+    assert "can run commands" not in printed
+    records.update(mei.id, commands=True)
+    assert cli.dispatch(_args("list")) == 0
+    lines = capsys.readouterr().out.splitlines()
+    mei_line = lines[[i for i, line in enumerate(lines) if mei.id in line][0] + 1]
+    assert mei_line.endswith("; can run commands") and sum("can run commands" in line for line in lines) == 1
 
     assert cli.dispatch(_args("list", json=True)) == 0
     listed = json.loads(capsys.readouterr().out)

@@ -6428,7 +6428,7 @@ daily limit of messages, and see how many they've sent today and this month.
 
 A guest's turns keep the bot's own Hermes tools (files, web search, images
 and the rest), with the bot's permissions. Running things on this computer is
-the exception: the terminal, code, scheduled jobs and desktop control are off
+the exception: the terminal and its processes, code, scheduled jobs and desktop control are off
 for a guest until you turn on **Can run commands and schedule jobs** for them
 (`PATCH /guests/<id>` with `commands`), because a command can read your own
 chats and keys and a scheduled job later runs as you, with none of the guest's

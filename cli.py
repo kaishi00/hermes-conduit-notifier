@@ -1219,7 +1219,7 @@ def _guests_list(as_json: bool) -> int:
         print(f"{_printable(guest['name'])} [{guest['id']}]{state}")
         print(f"  {guest['mode'].capitalize()}, bots: {', '.join(guest['bots'])}; "
               f"{devices} device{'s' if devices != 1 else ''}; {today['turns']}{cap} messages today"
-              f"{'; can run commands' if guest.get('commands') else ''}")
+              f"{'; can run commands' if guest.get('commands') and not guest['revoked'] else ''}")
     return 0
 
 
