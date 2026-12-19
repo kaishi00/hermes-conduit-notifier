@@ -412,6 +412,24 @@ def test_a_poll_that_cant_point_is_never_handed_a_confirmed_click(store):
     assert [r["id"] for r in store.claim(PC, ["point"])] == [again["id"]]
 
 
+def test_a_poll_without_can_takes_the_feature_back(store):
+    store.note_computer(PC, "Mac", "mac", "point")
+    store.note_computer(PC, "Mac", "mac")
+    assert "can" not in store.online()[PC]
+    result, _ = run_tool(store, {"action": "click", "element": 1, "confirm": True})
+    assert json.loads(result)["error"] == "update_needed"
+
+
+def test_a_first_confirmed_click_waits_for_both_asks(store, monkeypatch):
+    store.note_computer(PC, "Mac", "mac", "point")
+    waits = []
+    monkeypatch.setattr(store, "take_result", lambda request_id: None)
+    result = tool.handle({"action": "click", "element": 1, "confirm": True}, session_id=SESSION, store=store,
+                         sleep=lambda s: waits.append(s))
+    assert sum(waits) >= 2 * tool.ASK_WAIT_S - 1
+    assert "isn't known whether" in json.loads(result)["note"]
+
+
 def test_update_needed_from_the_computer_tells_the_bot_nothing_ran(store):
     store.note_computer(PC, "Mac", "mac", "point")
     store.record_grant(PC, SESSION, "allowed", "A")
@@ -442,6 +460,8 @@ def test_an_older_conduit_gets_no_point_and_no_confirmed_click(store):
     ({"action": "capture", "delivery_mode": "foreground"}, "delivery_mode is for type and key"),
     ({"action": "click", "element": 1, "raise_window": True}, "raise_window is for focus_app"),
     ({"action": "point"}, "point needs element"),
+    ({"action": "point", "element": True}, "point needs element"),
+    ({"action": "point", "coordinate": [True, False]}, "point needs element"),
     ({"action": "point", "element": 1, "label": "x" * 81}, "label is text of at most 80"),
     ({"action": "click", "element": 1, "label": "Send"}, "label is for point"),
     ({"action": "type", "text": "hi", "confirm": True}, "confirm is for click"),
