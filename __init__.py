@@ -603,11 +603,15 @@ def _guest_decide(home: Any, ids: list[str], kwargs: dict[str, Any], private_cha
     """_guest_sandbox's answer from one try at the reads; raises what they raise."""
     from . import guest_ledger
 
+    spawned = _guest_child_turn(ids)
+    if spawned is guest_rules.UNKNOWN:
+        return guest_rules.UNKNOWN
     live, private = guest_ledger.live_for_hooks(home)
-    if not live and not (private_chat and private):
+    if spawned is None and not live and not (private_chat and private):
         return None
     session_id = _text(kwargs.get("session_id"))
-    turn, lineage = (_guest_lookup(home, ids, session_id, _text(kwargs.get("session_key")), strict=True)
+    turn, lineage = ((spawned, None) if spawned is not None
+                     else _guest_lookup(home, ids, session_id, _text(kwargs.get("session_key")), strict=True)
                      if live else (None, None))
     if turn is not None:
         chat = guest_ledger.chat_for_hooks(home, turn.chat_id)
@@ -1735,6 +1739,10 @@ def _compaction_ancestors(session_id: str, *, home: Any = None, strict: bool = F
 
 # Each running delegated child's parent session, as subagent_start reported it (the guest rules).
 _child_parents: dict[str, str] = {}
+# Each running delegated child a guest's turn started: the ledger turn it was started in, or
+# guest_rules.UNKNOWN when that couldn't be read. A background child outlives its parent's turn,
+# so it is held to that guest's rules until it stops, never to the owner's next turn.
+_child_guest_turns: dict[str, Any] = {}
 _CHILD_PARENTS_MAX = 1024
 
 
@@ -2184,11 +2192,51 @@ def _quietly(function: Any, *args: Any) -> None:
         logger.debug("conduit_push: Live Activity update failed", exc_info=True)
 
 
+def _note_guest_child(child: str, parent: str) -> None:
+    """Remember the guest turn a delegated child starts in (its parent's, or
+    the one its parent was started in), so its calls keep that guest's
+    rules after the parent's turn ends. A lookup that fails is UNKNOWN. With
+    no guest ledger nothing is read."""
+    if not parent or parent == child:
+        return
+    with _children_lock:
+        inherited = _child_guest_turns.get(parent)
+    if inherited is None:
+        try:
+            home = get_hermes_home()
+            if not _guest_ledger_exists(home):
+                return
+            inherited = _find_guest_turn(home, [parent], parent, strict=True)
+        except Exception:  # noqa: BLE001 — can't tell whose: held as strictly as a guest's
+            inherited = guest_rules.UNKNOWN
+        if inherited is None:
+            return
+    with _children_lock:
+        if len(_child_guest_turns) >= _CHILD_PARENTS_MAX:
+            _child_guest_turns.clear()
+        _child_guest_turns[child] = inherited
+
+
+def _guest_child_turn(ids: list[str]) -> Any:
+    """The guest turn one of ``ids`` (a running delegated child, or its
+    compacted continuation) was started in, as _note_guest_child kept it;
+    None when none was."""
+    with _children_lock:
+        if not _child_guest_turns:
+            return None
+        for value in ids:
+            found = _child_guest_turns.get(_compacted_children.get(value, value))
+            if found is not None:
+                return found
+    return None
+
+
 def _subagent_start(**kwargs: Any) -> None:
     child = _text(kwargs.get("child_session_id"))
     # A child's computer_use is its parent's turn on the screen.
     _quietly(screen_lock.child_started, child, _text(kwargs.get("parent_session_id")))
     if child:
+        _note_guest_child(child, _text(kwargs.get("parent_session_id")))
         with _children_lock:
             _child_sessions.add(child)
             parent = _text(kwargs.get("parent_session_id"))
@@ -2226,6 +2274,8 @@ def _subagent_stop(**kwargs: Any) -> None:
             _child_sessions.discard(reported)
             _child_parents.pop(reported, None)
             _child_parents.pop(child, None)
+            _child_guest_turns.pop(reported, None)
+            _child_guest_turns.pop(child, None)
             for learned in [key for key, root in _compacted_children.items() if root == reported]:
                 del _compacted_children[learned]
     parent = _text(kwargs.get("parent_session_id"))

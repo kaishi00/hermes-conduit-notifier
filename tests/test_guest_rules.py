@@ -213,6 +213,40 @@ def test_a_guest_runs_no_commands_code_or_jobs_unless_the_owner_turns_it_on(ledg
         assert not _blocked(_tool("api_priv_a", name, {"command": "ls"})), name
 
 
+def test_a_guests_background_child_keeps_their_rules_after_the_turn_ends(ledger, home, tmp_path):
+    ledger.begin("turn-0914", "g-a", "api_priv_a", "laifu")
+    plugin._subagent_start(parent_session_id="api_priv_a", child_session_id="bg_child", child_goal="g")
+    plugin._subagent_start(parent_session_id="bg_child", child_session_id="bg_grandchild", child_goal="g")
+    try:
+        ledger.end("turn-0914", "done", text="ok", last_n=1)
+        # The child (and its own child) outlives the turn and still runs no commands.
+        for session in ("bg_child", "bg_grandchild"):
+            result = _tool(session, "terminal", {"command": "ls"}, task_id=session)
+            assert _blocked(result) and result["message"] == f"terminal {COMMANDS_OFF}", session
+            assert _blocked(_tool(session, "read_file", {"path": str(home / "config.yaml")}, task_id=session))
+        # The owner's next turn in that chat is the owner's.
+        assert not _blocked(_tool("api_priv_a", "terminal", {"command": "ls"}))
+        # The guest's switch is read as it is now.
+        sys.modules["conduit_push.guest_records"].GuestRecords(tmp_path, profile_names=set).update(
+            "g-a", commands=True)
+        assert not _blocked(_tool("bg_child", "terminal", {"command": "ls"}, task_id="bg_child"))
+    finally:
+        plugin._subagent_stop(child_session_id="bg_grandchild", parent_session_id="bg_child")
+        plugin._subagent_stop(child_session_id="bg_child", parent_session_id="api_priv_a")
+    # Once it stops, the id is nobody's.
+    assert not plugin._child_guest_turns
+
+
+def test_a_child_whose_turn_cant_be_read_runs_no_commands(ledger, home, monkeypatch):
+    ledger.begin("turn-0915", "g-a", "api_priv_a", "laifu")
+    monkeypatch.setattr(plugin, "_find_guest_turn", lambda *a, **k: (_ for _ in ()).throw(OSError("busy")))
+    plugin._subagent_start(parent_session_id="owner_chat", child_session_id="odd_child", child_goal="g")
+    try:
+        assert _blocked(_tool("odd_child", "terminal", {"command": "ls"}, task_id="odd_child"))
+    finally:
+        plugin._subagent_stop(child_session_id="odd_child", parent_session_id="owner_chat")
+
+
 def test_with_commands_off_files_stay_out_of_the_hermes_root(ledger, home, tmp_path):
     ledger.begin("turn-0912", "g-a", "api_priv_a", "laifu")
     elsewhere = tmp_path.parent / "elsewhere"
