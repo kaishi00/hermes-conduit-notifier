@@ -63,7 +63,7 @@ from typing import TYPE_CHECKING, Any, Optional
 import json
 from pathlib import Path
 
-from . import (guest_chats, guest_lane, guest_ledger, guest_protocol, guest_records, guest_turns, room_mailbox,
+from . import (guest_chats, guest_files, guest_lane, guest_ledger, guest_protocol, guest_records, guest_turns, room_mailbox,
                sealing, session_titles)
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -847,6 +847,27 @@ def find_guests(records: guest_records.GuestRecords, target: str) -> list[guest_
     return [guest for guest in guests if guest.name.casefold() == wanted]
 
 
+# --- Files (stage 3) ---------------------------------------------------------------
+
+
+def on_upload(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    """One chunk of an upload: nothing comes back when it's kept (the guest asks
+    ``guest.attach`` once it has sent them all), a refusal when it isn't."""
+    try:
+        loop.files.take_chunk(guest.id, request)
+    except guest_files.GuestFileError as exc:
+        return refused(request, exc.code)
+    return None
+
+
+def on_attach(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    """Whether an upload is whole: ``stored``, or the chunks still ``missing``."""
+    try:
+        return guest_protocol.reply_body(request["req"], loop.files.status(guest.id, request["upload"]))
+    except guest_files.GuestFileError as exc:
+        return refused(request, exc.code)
+
+
 HANDLERS: dict[str, Any] = {
     guest_protocol.BOTS: on_bots,
     guest_protocol.LEAVE: on_leave,
@@ -856,4 +877,6 @@ HANDLERS: dict[str, Any] = {
     guest_protocol.SYNC: on_sync,
     guest_protocol.ANSWER: on_answer,
     guest_protocol.STOP: on_stop,
+    guest_protocol.UPLOAD: on_upload,
+    guest_protocol.ATTACH: on_attach,
 }

@@ -111,7 +111,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from . import (guest_chats, guest_handlers, guest_lane, guest_ledger, guest_protocol, guest_records,
+from . import (guest_chats, guest_files, guest_handlers, guest_lane, guest_ledger, guest_protocol, guest_records,
                guest_stream, guest_turns, room_envelope, room_links, room_mailbox)
 
 logger = logging.getLogger(__name__)
@@ -256,6 +256,8 @@ class GuestLoop:
             self.root, profile_names=profile_names or (lambda: _profile_names(self.root)), clock=clock,
             on_pruned=self._invites_pruned)
         self.ledger = ledger if ledger is not None else guest_ledger.Ledger(self.root, clock=clock)
+        # Guests' uploads, in chunks, and the files they've finished (stage 3).
+        self.files = guest_files.GuestFiles(self.root, self.ledger, clock=clock)
         # The pumps of the turns this process is running, by turn id (Task 7's Reconnect).
         self.live: dict[str, guest_stream.StreamPump] = {}
         # Who each of those turns' envelopes go to (``live_audience``), from when the turn is queued.

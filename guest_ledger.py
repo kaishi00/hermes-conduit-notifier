@@ -54,7 +54,7 @@ KEEP_DAYS = 30
 REPLY_KEEP_DAYS = 7
 HOOK_BUSY_MS = 1000
 FILE_NAME = "turns.db"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 _DAY = 86400
 
 
@@ -131,6 +131,17 @@ CREATE TABLE allows (
 );
 """
 
+# v5: the files guests uploaded (guest_files), each by its folder under guest-files; ``chat`` is the chat
+# a send first named it in.
+_SCHEMA_V5 = """
+CREATE TABLE uploads (
+    folder TEXT PRIMARY KEY, guest TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL, at INTEGER NOT NULL, chat TEXT
+);
+CREATE INDEX uploads_by ON uploads (guest, at);
+CREATE INDEX uploads_chat ON uploads (chat);
+"""
+
 _TURN_COLUMNS = ("id, guest_id, chat_id, profile, run_id, state, last_n, text, failure, "
                  "retry_of, started_at, ended_at, usage, prompt_sha")
 
@@ -160,6 +171,11 @@ def _migrate(connection: sqlite3.Connection) -> None:
         # v4: a Retry's "already retried" check finds the earlier turn's retry by index.
         connection.execute("CREATE INDEX IF NOT EXISTS turns_retry ON turns (retry_of)")
         connection.execute("PRAGMA user_version=4")
+    if version < 5:
+        for statement in _SCHEMA_V5.split(";"):
+            if statement.strip():
+                connection.execute(statement)
+        connection.execute("PRAGMA user_version=5")
 
 
 def _turn(connection: sqlite3.Connection, row: tuple) -> Turn:
@@ -570,6 +586,37 @@ class Ledger:
             total["input_tokens"] += _tokens(usage, "input_tokens", "prompt_tokens")
             total["output_tokens"] += _tokens(usage, "output_tokens", "completion_tokens")
         return total
+
+    # Uploads ------------------------------------------------------------------------
+
+    def add_upload(self, folder: str, guest_id: str, name: str, size: int, sha256: str) -> None:
+        with self._write() as connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO uploads (folder, guest, name, size, sha256, at) VALUES (?,?,?,?,?,?)",
+                (folder, guest_id, name, int(size), sha256, self._now()))
+
+    def upload(self, folder: str) -> Optional[dict]:
+        with self._read() as connection:
+            row = connection.execute(
+                "SELECT folder, guest, name, size, sha256, at, chat FROM uploads WHERE folder=?",
+                (folder,)).fetchone() if connection is not None else None
+        if row is None:
+            return None
+        return dict(zip(("folder", "guest", "name", "size", "sha256", "at", "chat"), row))
+
+    def set_upload_chat(self, folder: str, chat_id: str) -> None:
+        """The chat a send named the upload in, kept from its first send only."""
+        with self._write() as connection:
+            connection.execute("UPDATE uploads SET chat=? WHERE folder=? AND chat IS NULL", (chat_id, folder))
+
+    def uploaded_since(self, guest_id: str, since: int) -> int:
+        """The bytes ``guest_id`` uploaded at or after ``since``."""
+        with self._read() as connection:
+            if connection is None:
+                return 0
+            row = connection.execute("SELECT COALESCE(SUM(size), 0) FROM uploads WHERE guest=? AND at>=?",
+                                     (guest_id, int(since))).fetchone()
+        return int(row[0] or 0)
 
     def forget_guest(self, guest_id: str, *, chats: bool) -> None:
         """Drops a guest's turns, replies and (with ``chats``) the chats they started."""

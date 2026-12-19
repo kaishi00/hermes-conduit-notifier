@@ -1,0 +1,253 @@
+"""Files guests send and are shown (guest access, stage 3).
+
+A guest sends a file as ``guest.upload`` chunks of ``guest_protocol.CHUNK_BYTES``.
+They wait in ``conduit-guests/incoming/<guest>/<upload>/`` until the file is
+whole. Then the file is checked against its digest and kept as
+``<hermes root>/conduit/guest-files/<upload>/<name>``, beside room files. Its
+row in the turn ledger's ``uploads`` names the guest it came from, and a send
+names it by folder and name (``stored_path``). The folder is a date and 32
+random hex the guest's app makes, as room files' are, so no one finds it by
+guessing.
+
+Limits per guest: GUEST_INCOMING_BYTES of unfinished uploads and
+GUEST_DAY_BYTES uploaded in a day. Unfinished uploads go after INCOMING_TTL_S.
+Kept files stay until the guest's chats are deleted.
+"""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import hashlib
+import json
+import logging
+import os
+import shutil
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from . import guest_lane, guest_ledger, guest_protocol, room_files_link
+
+logger = logging.getLogger(__name__)
+
+GUEST_FILES = ("conduit", "guest-files")
+INCOMING = "incoming"
+GUEST_INCOMING_BYTES = 64 * 1024 * 1024
+GUEST_DAY_BYTES = 256 * 1024 * 1024
+INCOMING_TTL_S = 24 * 3600
+# Leave this much of the disk free, as room files do.
+FREE_FLOOR_BYTES = room_files_link.FREE_FLOOR_BYTES
+_META = "meta.json"
+_DAY = 86_400
+
+
+class GuestFileError(Exception):
+    """A guest file request refused; ``code`` is what the guest is told."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def files_root(root: Any) -> Path:
+    """Where guests' files are kept: the Hermes root's ``conduit/guest-files``."""
+    return Path(root).joinpath(*GUEST_FILES)
+
+
+class GuestFiles:
+    def __init__(self, root: Any, ledger: guest_ledger.Ledger, *, clock: Callable[[], float] = time.time) -> None:
+        self.root = Path(root)
+        self.ledger = ledger
+        self.clock = clock
+        self._lock = threading.RLock()
+        self._swept_at = 0.0
+
+    # --- paths ----------------------------------------------------------------------
+
+    def _incoming(self, guest_id: str) -> Path:
+        return self.root / guest_lane.DIRECTORY / INCOMING / guest_id
+
+    def _upload_dir(self, guest_id: str, upload: str) -> Path:
+        return self._incoming(guest_id) / upload
+
+    def _meta(self, folder: Path) -> Optional[dict]:
+        try:
+            meta = json.loads((folder / _META).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return meta if isinstance(meta, dict) else None
+
+    def _held(self, folder: Path, of: int) -> list[int]:
+        return [i for i in range(of) if (folder / str(i)).is_file()]
+
+    # --- uploads --------------------------------------------------------------------
+
+    def take_chunk(self, guest_id: str, chunk: dict) -> None:
+        """Keeps one chunk of an upload (a repeated one changes nothing) and
+        stores the file once every chunk is held. Raises GuestFileError
+        ``not_yours``, ``bad_name``, ``bad_upload``, ``too_large``,
+        ``upload_budget`` or ``no_space``."""
+        upload, name = chunk["upload"], chunk["name"]
+        if not room_files_link._name_ok(name):
+            raise GuestFileError("bad_name")
+        if chunk["size"] > guest_protocol.MAX_FILE_BYTES:
+            raise GuestFileError("too_large")
+        with self._lock:
+            self._sweep_if_due()
+            stored = self.ledger.upload(upload)
+            if stored is not None:
+                if stored["guest"] != guest_id:
+                    raise GuestFileError("not_yours")
+                return  # already whole
+            if any(other != guest_id and (self._incoming(other) / upload).exists()
+                   for other in self._guests_holding()):
+                raise GuestFileError("not_yours")
+            folder = self._upload_dir(guest_id, upload)
+            meta = self._meta(folder)
+            wanted = {"name": name, "size": chunk["size"], "sha256": chunk["sha256"], "of": chunk["of"]}
+            if meta is None:
+                self._check_budgets(guest_id, chunk["size"])
+                folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+                self._write_atomic(folder / _META,
+                                   json.dumps({**wanted, "at": int(self.clock())}).encode("utf-8"))
+            elif any(meta.get(key) != value for key, value in wanted.items()):
+                raise GuestFileError("bad_upload")
+            part = folder / str(chunk["i"])
+            if not part.exists():
+                data = base64.b64decode(chunk["data"])
+                expected = min(guest_protocol.CHUNK_BYTES, chunk["size"] - chunk["i"] * guest_protocol.CHUNK_BYTES)
+                if len(data) != expected:
+                    self._discard(folder)
+                    raise GuestFileError("bad_upload")
+                self._write_atomic(part, data)
+            if len(self._held(folder, chunk["of"])) == chunk["of"]:
+                self._finish(guest_id, upload, folder, wanted)
+
+    def status(self, guest_id: str, upload: str) -> dict:
+        """``{"stored": True, "size", "name"}`` for a whole upload, else
+        ``{"missing": [i…]}``. Raises GuestFileError ``not_yours`` (another
+        guest's) or ``no_upload`` (no chunk of it has come)."""
+        with self._lock:
+            stored = self.ledger.upload(upload)
+            if stored is not None:
+                if stored["guest"] != guest_id:
+                    raise GuestFileError("not_yours")
+                return {"stored": True, "size": stored["size"], "name": stored["name"]}
+            folder = self._upload_dir(guest_id, upload)
+            meta = self._meta(folder)
+            if meta is None:
+                if any(other != guest_id and (self._incoming(other) / upload).exists()
+                       for other in self._guests_holding()):
+                    raise GuestFileError("not_yours")
+                raise GuestFileError("no_upload")
+            held = set(self._held(folder, int(meta["of"])))
+            return {"missing": [i for i in range(int(meta["of"])) if i not in held]}
+
+    def stored_path(self, guest_id: str, upload: str, name: str) -> Path:
+        """The kept file a send names. Raises GuestFileError ``not_yours`` (no
+        such upload of this guest's) or ``upload_incomplete`` (still coming)."""
+        stored = self.ledger.upload(upload)
+        if stored is None:
+            if self._meta(self._upload_dir(guest_id, upload)) is not None:
+                raise GuestFileError("upload_incomplete")
+            raise GuestFileError("not_yours")
+        if stored["guest"] != guest_id or stored["name"] != name:
+            raise GuestFileError("not_yours")
+        path = files_root(self.root) / upload / name
+        if not path.is_file():
+            raise GuestFileError("not_yours")
+        return path
+
+    # --- housekeeping ---------------------------------------------------------------
+
+    def sweep(self) -> None:
+        """Drops unfinished uploads older than INCOMING_TTL_S."""
+        base = self.root / guest_lane.DIRECTORY / INCOMING
+        cutoff = self.clock() - INCOMING_TTL_S
+        with self._lock:
+            self._swept_at = self.clock()
+            if not base.is_dir():
+                return
+            for guest_dir in base.iterdir():
+                if not guest_dir.is_dir():
+                    continue
+                for folder in guest_dir.iterdir():
+                    meta = self._meta(folder)
+                    if meta is None or int(meta.get("at") or 0) < cutoff:
+                        self._discard(folder)
+
+    def _sweep_if_due(self) -> None:
+        if self.clock() - self._swept_at >= 3600:
+            with contextlib.suppress(OSError):
+                self.sweep()
+
+    def _guests_holding(self) -> list[str]:
+        base = self.root / guest_lane.DIRECTORY / INCOMING
+        try:
+            return [entry.name for entry in base.iterdir() if entry.is_dir()]
+        except OSError:
+            return []
+
+    def _check_budgets(self, guest_id: str, size: int) -> None:
+        unfinished = 0
+        incoming = self._incoming(guest_id)
+        if incoming.is_dir():
+            for folder in incoming.iterdir():
+                meta = self._meta(folder)
+                if meta is not None:
+                    unfinished += int(meta.get("size") or 0)
+        if unfinished + size > GUEST_INCOMING_BYTES:
+            raise GuestFileError("upload_budget")
+        day_start = int(self.clock()) // _DAY * _DAY
+        if self.ledger.uploaded_since(guest_id, day_start) + unfinished + size > GUEST_DAY_BYTES:
+            raise GuestFileError("upload_budget")
+        target = files_root(self.root)
+        target.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if shutil.disk_usage(target).free - size < FREE_FLOOR_BYTES:
+            raise GuestFileError("no_space")
+
+    def _finish(self, guest_id: str, upload: str, folder: Path, meta: dict) -> None:
+        digest = hashlib.sha256()
+        target_dir = files_root(self.root) / upload
+        with room_files_link.disk_lock(self.root):
+            target_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fd, temp = tempfile.mkstemp(dir=target_dir, prefix=".upload-")
+            try:
+                with os.fdopen(fd, "wb") as out:
+                    for i in range(meta["of"]):
+                        data = (folder / str(i)).read_bytes()
+                        digest.update(data)
+                        out.write(data)
+                if digest.hexdigest() != meta["sha256"]:
+                    raise GuestFileError("bad_upload")
+                os.chmod(temp, 0o600)
+                os.replace(temp, target_dir / meta["name"])
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(temp)
+                with contextlib.suppress(OSError):
+                    target_dir.rmdir()
+                self._discard(folder)
+                raise
+        self.ledger.add_upload(upload, guest_id, meta["name"], meta["size"], meta["sha256"])
+        self._discard(folder)
+        logger.info("A guest upload was stored (%d bytes)", meta["size"])
+
+    def _discard(self, folder: Path) -> None:
+        shutil.rmtree(folder, ignore_errors=True)
+
+    @staticmethod
+    def _write_atomic(path: Path, data: bytes) -> None:
+        fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".part-")
+        try:
+            with os.fdopen(fd, "wb") as out:
+                out.write(data)
+            os.chmod(temp, 0o600)
+            os.replace(temp, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temp)
+            raise

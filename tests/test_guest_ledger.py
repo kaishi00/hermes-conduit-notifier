@@ -484,7 +484,7 @@ def test_a_version_2_ledger_is_read_fail_closed_until_migrated(tmp_path, clock):
     ledger.allow("g1", "rei", "x")
     assert len(ledger.allowed("g1", "rei")) == 1
     with sqlite3.connect(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == ledger_module.SCHEMA_VERSION == 4
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == ledger_module.SCHEMA_VERSION == 5
 
 
 def _indexes(path):
@@ -513,7 +513,7 @@ def test_a_version_3_ledger_gains_the_retry_index(tmp_path, clock):
     with pytest.raises(ledger_module.AlreadyRetried):
         ledger.begin("t3", "g1", "c1", "rei", retry_of="old")
     with sqlite3.connect(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
         plan = " ".join(str(row) for row in connection.execute(
             "EXPLAIN QUERY PLAN SELECT 1 FROM turns WHERE retry_of=? LIMIT 1", ("old",)))
     assert "turns_retry" in plan
@@ -531,3 +531,18 @@ def test_a_ledger_on_an_empty_root_creates_no_file(tmp_path, clock):
     assert not ledger.path.exists()
     ledger.begin("t1", "g1", "c1", "laifu")  # the first turn makes it
     assert ledger.path.exists()
+
+
+def test_a_version_4_ledger_gains_the_uploads_table(tmp_path, clock):
+    import sqlite3
+    ledger = Ledger(tmp_path, clock=clock)
+    ledger.begin("t1", "g1", "c1", "rei")
+    path = tmp_path / lane.DIRECTORY / ledger_module.FILE_NAME
+    with sqlite3.connect(path) as connection:
+        connection.execute("DROP TABLE uploads")
+        connection.execute("PRAGMA user_version=4")
+    again = Ledger(tmp_path, clock=clock)
+    again.add_upload("20261219-" + "a" * 32, "g1", "cat.jpg", 3, "b" * 64)  # the next write migrates it
+    assert again.upload("20261219-" + "a" * 32)["name"] == "cat.jpg"
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
