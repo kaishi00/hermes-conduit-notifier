@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.303.6 (2026-12-19)
+
+### Fixes
+
+- When you allowed a bot's first action but your computer didn't answer in time, the bot was told you hadn't
+  answered and to ask you again. It's now told the computer didn't answer.
+
 ## 0.303.5 (2026-12-19)
 
 ### Fixes
