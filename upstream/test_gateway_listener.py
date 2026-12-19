@@ -564,13 +564,19 @@ def test_dashboard_shapes_are_refused_before_anything_runs(listener):
         # `gui` (hermes-agent 6147d02961), so the frame makes the same gui chat
         # the authority's shape does and nothing is sent again. Either answer
         # is safe; what isn't is a chat made and then refused.
+        before = len((await sock.result("session.list", {"limit": 200})).get("sessions") or [])
         dashboard_create = await sock.call("session.create", {"cols": 96, "source": "desktop"})
         if "result" in dashboard_create:
-            made = dashboard_create["result"]["session_id"]
+            taken = dashboard_create["result"]
+            # Conduit keeps this answer as the create's receipt.
+            assert isinstance(taken["revision"], int) and isinstance(taken["execution_generation"], int), taken
+            made = taken["session_id"]
             fresh = await sock.result("session.resume", _resume(made, omit_messages=True))
             assert fresh["message_count"] == 0 and fresh["running"] is False, fresh
         else:
             assert _refusal(dashboard_create) == "invalid_params", dashboard_create
+            after = len((await sock.result("session.list", {"limit": 200})).get("sessions") or [])
+            assert after == before, (before, after)
             made = None
 
         sid = (await sock.result("session.create", _create()))["session_id"]

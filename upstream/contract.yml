@@ -598,7 +598,8 @@ notes:
     hermes dashboard (feature map: "Two Hermes servers"). gateway.ready's session_authority tells
     them apart; the authority takes its own shapes for the same verbs (submission_id,
     execution_generation, session.mutate for renames, branches, compression and model picks) and
-    refuses the dashboard's before running anything, which Conduit's one resend relies on.
+    refuses the dashboard's before running anything, which Conduit's one resend relies on (the create
+    excepted from the 2026-12-19 canary: it takes the dashboard's frame as its own gui create).
     The plugin's capabilities route and its signed speech-server socket answer there (checked). The
     plugin's chat features find the authority's chats there (gateway_chats.py): the gateway is
     gateway.run_api._ACTIVE_RUNNER, a chat is authority.sessions[id] (all_authorities), its agent
