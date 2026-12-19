@@ -1,4 +1,5 @@
-"""Boards: the ticks on conduit_show's checklist cards, the taps on its cards'
+"""Boards: the ticks on conduit_show's checklist cards, interactive cards'
+state, the taps on its cards'
 buttons, the boards agents showed in group rooms, the boards Hermes Desktop draws, the diffs too long
 for a card to carry, and the rounds of review cards, kept on the host."""
 
@@ -98,6 +99,72 @@ async def post_board_checklists(request: Request, response: Response,
         raise
     except Exception as exc:
         raise core._unexpected("board-checklists", exc, feature="Checklist ticks")
+
+
+# --- Interactive cards' state ---------------------------------------------------
+#
+# An interactive card (a composed card with state and code) runs on the
+# device; Conduit saves its state here once the user stops changing it, so
+# every one of their Conduits draws it the same, and Hermes hears what
+# changed at the chat's next turn (card_state_store.note, from the
+# pre_llm_call hook).
+
+CARD_STATE_MAX_BODY_BYTES = 64 * 1024
+
+_card_state_limiter = core._MintLimiter(240, 60.0, message="Too many card changes; try again shortly")
+
+
+def read_card_states(sessions: List[str]) -> Dict[str, Any]:
+    module = core._plugin_package_module("card_state_store")
+    try:
+        return {"states": module.CardStateStore(core._calls_home()).states(sessions)}
+    except module.CardStateError as exc:
+        raise core.TokenError(400, str(exc))
+
+
+def save_card_state(body: Any) -> Dict[str, Any]:
+    module = core._plugin_package_module("card_state_store")
+    try:
+        return {"states": module.CardStateStore(core._calls_home()).save(body)}
+    except module.CardStateError as exc:
+        raise core.TokenError(400, str(exc))
+    except OSError:
+        raise core.TokenError(503, "The card can't be saved right now")
+
+
+@router.get("/boards/card-state")
+async def get_board_card_state(request: Request, response: Response, profile: Optional[str] = None,
+                               session: List[str] = Query(default=[])) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    profile = await core._conduit_route_profile_no_store(request, profile)
+    try:
+        return await core._run_scoped(profile, core._limited(_card_state_limiter, profile,
+                                                             lambda: read_card_states(session)))
+    except core.TokenError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc), headers=NO_STORE)
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **NO_STORE}
+        raise
+    except Exception as exc:
+        raise core._unexpected("card-state", exc, feature="Interactive cards")
+
+
+@router.post("/boards/card-state")
+async def post_board_card_state(request: Request, response: Response,
+                                profile: Optional[str] = None) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    profile = await core._conduit_route_profile_no_store(request, profile)
+    body = await core._read_json_body(request, CARD_STATE_MAX_BODY_BYTES)
+    try:
+        return await core._run_scoped(profile, core._limited(_card_state_limiter, profile,
+                                                             lambda: save_card_state(body)))
+    except core.TokenError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc), headers=NO_STORE)
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **NO_STORE}
+        raise
+    except Exception as exc:
+        raise core._unexpected("card-state", exc, feature="Interactive cards")
 
 
 # --- Taps on a card's buttons ---------------------------------------------------

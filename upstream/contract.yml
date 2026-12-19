@@ -1274,6 +1274,8 @@ routes:
   - DELETE /artifacts/pins
   - GET /artifacts/pins
   - POST /artifacts/pins
+  - GET /boards/card-state
+  - POST /boards/card-state
   - GET /boards/checklists
   - POST /boards/checklists
   - GET /boards/desktop

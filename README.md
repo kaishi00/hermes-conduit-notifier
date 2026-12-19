@@ -4208,6 +4208,14 @@ the schema's `board` section.
   and `change`: the item and whether it's ticked), which the host applies to
   the newest ticks any device saved; a body with `ticked` instead sets them
   all. Hermes hears a changed checklist once, at the chat's next turn.
+- **Interactive cards' state** is kept in the profile's
+  `conduit-card-state.json` (200 cards, forgotten after 90 days untouched):
+  Conduit reads a chat's with `GET /boards/card-state?session=<id>` and,
+  once the user stops changing a card (never a save per slider frame),
+  sends its whole state with `POST /boards/card-state` (`sessions`, `key`:
+  its live name, else its title, else `card`, `title`, `state`: the card's
+  list of named values). The newest save wins. Hermes hears a changed card
+  once, at the chat's next turn, with its values.
 - **Recipes.** The `conduit_push:drawing-boards` skill holds the plans for a
   trip, a comparison, a dashboard from the user's data and a tracker. On a
   turn from a Conduit that draws boards, Hermes gets a short rule on when to

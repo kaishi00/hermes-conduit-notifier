@@ -1342,6 +1342,17 @@ def test_the_next_turn_hears_a_changed_checklist_once(home, monkeypatch):
     assert plugin._pre_llm_call(session_id="st-1", conversation_history=[]) is None
 
 
+def test_the_next_turn_hears_a_changed_interactive_card_once(home, monkeypatch):
+    from conduit_push import card_state_store
+
+    monkeypatch.setattr(plugin, "get_hermes_home", lambda: home)
+    card_state_store.CardStateStore(home).save({"sessions": ["st-1", "rt-1"], "key": "bagels", "title": "Bagels",
+                                                "state": [{"name": "servings", "number": 10}]})
+    assert plugin._pre_llm_call(session_id="rt-1", conversation_history=[]) == {"context": (
+        '[Conduit: the user changed the card "Bagels" in this chat. Now: servings 10.]')}
+    assert plugin._pre_llm_call(session_id="st-1", conversation_history=[]) is None
+
+
 @pytest.mark.parametrize("entry, ago, says", [
     ({"outcome": "missed", "title": "Deploy"}, 30, 'the phone call you placed just now went unanswered (about "Deploy")'),
     ({"outcome": "missed", "kind": "approval"}, 5 * 60, "the phone call you placed 5 minutes ago went unanswered "
