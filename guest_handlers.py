@@ -763,12 +763,14 @@ def remove_device(root: Any, guest_id: str, device_id: str, *, loop: Optional["G
     closed (the ledger doesn't say which device a turn streams to, so the
     guest's turns on their other devices stop too), the device is told, and
     its sender goes with what it left. A removal whose sender delete failed
-    is finished by asking again: a device no guest has that the lane still
-    keeps only has its sender deleted."""
+    or whose run stops didn't all go through (``run_still_going``) is
+    finished by asking again: for a device no guest has that the lane still
+    keeps, the guest's turns are stopped again and its sender deleted."""
     loop = _loop_for(root, loop)
     guest = loop.records.get(guest_id)
     if guest is None or all(d.id != device_id for d in guest.devices):
         if guest is not None and loop.records.by_device(device_id) is None and loop.lane.peer(device_id) is not None:
+            loop.end_guest_turns(guest_id)  # a removal whose stops didn't all go through tries them again
             loop.lane.forget(device_id)
             logger.info("A removed guest device's sender was deleted")
             return

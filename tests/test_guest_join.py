@@ -910,3 +910,23 @@ def test_a_removal_whose_sender_delete_failed_finishes_when_asked_again(root, mo
             handlers.remove_device(root, guest.id, "dev-a", loop=loop)  # nothing left to finish
     finally:
         loop.stop()
+
+
+@pytest.mark.usefixtures("api")
+def test_a_removal_whose_run_wouldnt_stop_stops_it_when_asked_again(root, monkeypatch):
+    loop, guest = _revocable(root)
+    monkeypatch.setattr(turns, "stop_run", lambda url, key, run_id: False)
+    try:
+        loop.ledger.begin("turn-2103", guest.id, "chat_1", "laifu")
+        loop.ledger.set_run("turn-2103", "run_8")
+        with pytest.raises(records_module.GuestRecordError) as refused:
+            handlers.remove_device(root, guest.id, "dev-a", loop=loop)
+        assert refused.value.code == "run_still_going"
+        assert loop.ledger.get("turn-2103").state == "running"
+
+        monkeypatch.setattr(turns, "stop_run", lambda url, key, run_id: True)
+        handlers.remove_device(root, guest.id, "dev-a", loop=loop)
+        assert loop.ledger.get("turn-2103").state == "lost"
+        assert loop.lane.peer("dev-a") is None
+    finally:
+        loop.stop()

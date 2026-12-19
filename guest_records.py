@@ -292,6 +292,7 @@ class GuestRecords:
         (``guest_handlers.finish_join``)."""
         pair = self._read().invites.get(invite_id) if isinstance(invite_id, str) else None
         if pair is None or not isinstance(secret, str):
+            hmac.compare_digest(_hash(str(secret)), _hash(""))  # as _checked: a missing id costs a compare
             return None
         invite, used = pair
         if not used or not hmac.compare_digest(_hash(secret), invite.secret_hash):
