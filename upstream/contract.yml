@@ -767,6 +767,61 @@ notes:
     /api/sessions/{id}). The deltas and tools are what the guest's reply streams as; a renamed event
     or a stream that ends without done reaches the guest as guest.failed. upstream/test_guest_turns_upstream.py
     holds it.
+  guest lane chats: >-
+    guest lane: chat lists and pages. A guest's chat list and pages (guest access, stage 2) read the same API server:
+    guest_turns.list_sessions (GET /api/sessions, no include_children, rows id, title, last_active or
+    started_at, source), get_session (GET /api/sessions/{id}: parent_session_id, hidden, archived,
+    is_internal_child, source, title) and read_messages (GET /api/sessions/{id}/messages?order=latest
+    with limit and offset; data rows id, role, content, tool_calls, timestamp, display_kind and
+    pagination.has_more). guest_chats decides from those marks which sessions a guest may see; a
+    renamed field would show a guest the owner's cron, child or hidden chat or an empty page.
+  guest lane stop: >-
+    guest lane: Stop. The guest loop (guest_loop.py, guest access stage 2) stops a guest's run with
+    guest_turns.stop_run (POST /v1/runs/{run_id}/stop on the profile's API server, with its
+    API_SERVER_KEY), the run_id read from the chat stream's run.started; it does so when a tool's
+    ledger record can't be written, and later stages for Stop and Revoke. It also reads the turn's
+    tool calls and results (GET /api/sessions/{id}/messages: assistant tool_calls ids and names, tool
+    rows' tool_call_id) after a restart. A renamed route or field leaves a guest's run going after
+    Stop, or a finished tool reported unknown.
+  guest lane approvals: >-
+    guest lane: approvals. An approval in a guest's turn (guest access, stage 2) arrives on the session
+    stream as approval.request (request_id, pattern_key, pattern_keys, command and description
+    redacted, choices, session_id), and guest_turns.answer_approval answers it with POST
+    /v1/runs/{run_id}/approval {choice once or deny, request_id} on the profile's API server, a 400,
+    404 or 409 read as the prompt closed. A guest's Always allow is offered, and a kept one answers,
+    only when the request's choices include always; it is kept by the plugin and sent as once,
+    never as session or always, so Hermes' allowlist never changes. The gateway's
+    pre_approval_request and post_approval_response hooks find the guest turn by the session_key
+    alone when it is a session-stream run id (run_...), else by session_id; every event's session_id (assistant.completed's and
+    run.completed's after a compression) is noted on the turn. A renamed field or route leaves a
+    guest's turn waiting until Hermes' approval timeout, or sends the owner a guest's approval.
+  guest lane sandbox: >-
+    guest lane: the guest-turn sandbox (guest_rules.py, guest access stage 2). The gateway's
+    pre_tool_call and transform_tool_result hooks find a guest's turn by the call's session_id,
+    task_id (an API server run's session) and conversation_id (Hermes' compression-stable root,
+    a delegated child's or fork's being its parent's), then by state.db's compression lineage, and
+    block Conduit's own tools off GUEST_CONDUIT_TOOLS, memory and skill_manage in a Private guest's
+    chat, and session_search hits of Private chats (their session_id, parent_session_id and lineage).
+    The tools are named by the plugin context's register_tool calls. A renamed hook kwarg or search
+    field lets a guest's turn run an owner's tool, or shows a Private guest's chat in search; any
+    read that fails holds the call to the guest rules.
+  guest lane sandbox lineage and memory: >-
+    guest lane: a delegated child of a guest's turn is that turn's, found through state.db's
+    parent_session_id with model_config _delegate_from or the subagent source, and through
+    subagent_start's parent_session_id and child_session_id before the child's row is written. A
+    guest's session_search keeps what guest_chats.can_see shows them, read from state.db's sessions
+    (source, parent_session_id, title, hidden, archived) and the search's profile argument. A
+    Private guest's chat reaches no memory provider: room_memory also guards MemoryManager's
+    handle_tool_call, on_delegation and on_memory_write where Hermes has them, and the review
+    fence (review_notices) skips Hermes' background review of one.
+  guest lane owner routes: >-
+    guest lane: the owner's routes (dashboard/api/guests.py, guest access stage 2) are the plugin's
+    own, behind the dashboard's sign-in like every Conduit route: invites, the guest list, changes,
+    revoke, removing a device and chat authors. The guest loop starts when that module loads in the
+    process serving the dashboard (hermes_cli.web_server in sys.modules, as Linked Rooms' loop does);
+    a Hermes that serves its dashboard from a module of another name leaves guests unanswered until
+    a guest route runs. The CLI's revoke is handed to that loop as a file, never through the routes,
+    since the dashboard's session token lives in its own process.
   sqlite journal: >-
     sqlite_journal.py hands every Conduit store's journal mode to
     apply_wal_with_fallback (sqlite_support since v0.23.6, hermes_state_wal
@@ -1276,6 +1331,13 @@ routes:
   - GET /gpt-live/status
   - WS /grok-live/socket
   - GET /grok-live/status
+  - GET /guests
+  - GET /guests/chat-authors
+  - POST /guests/invites
+  - DELETE /guests/{guest_id}
+  - PATCH /guests/{guest_id}
+  - DELETE /guests/{guest_id}/allowed
+  - DELETE /guests/{guest_id}/devices/{device_id}
   - POST /health/ingest
   - POST /health/key
   - GET /health/status

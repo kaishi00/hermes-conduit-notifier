@@ -100,7 +100,7 @@ class FakeApi:
                     except OSError:
                         return
 
-            do_POST = do_DELETE = _answer
+            do_GET = do_POST = do_DELETE = _answer
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
@@ -324,7 +324,7 @@ def test_create_chat_with_no_api_server():
 
 def test_delete_chat_deletes_the_session(server):
     server.answers.append({"json": {"object": "hermes.session.deleted", "id": "api_1", "deleted": True}})
-    assert turns.delete_chat(server.url, KEY, "api_1") is None
+    assert turns.delete_chat(server.url, KEY, "api_1") is True
     request, = server.requests
     assert (request["method"], request["path"], request["auth"]) == (
         "DELETE", "/p/laifu/api/sessions/api_1", f"Bearer {KEY}")
@@ -332,8 +332,8 @@ def test_delete_chat_deletes_the_session(server):
 
 def test_delete_chat_is_best_effort(server):
     server.answers.append(500)
-    turns.delete_chat(server.url, KEY, "api_1")
-    turns.delete_chat(f"http://127.0.0.1:{_closed_port()}", KEY, "api_1")
+    assert turns.delete_chat(server.url, KEY, "api_1") is False
+    assert turns.delete_chat(f"http://127.0.0.1:{_closed_port()}", KEY, "api_1") is False
 
 
 # --- Where the API server is ------------------------------------------------------
@@ -398,3 +398,218 @@ def test_api_endpoint_without_a_key_is_api_server_off(root, env, caplog):
         turns.api_endpoint(root / "profiles" / "laifu", "laifu", hermes=_hermes(root))
     assert caught.value.code == "api_server_off"
     assert KEY not in caplog.text and KEY not in str(caught.value)
+
+
+# --- chat lists and pages (guest access, stage 2) -------------------------------
+
+
+def test_list_sessions_reads_the_plain_list_and_returns_four_fields(server):
+    server.answers.append({"json": {"object": "list", "has_more": False, "data": [
+        {"id": "api_1", "title": "Trip", "last_active": 1700000500.5, "started_at": 1700000000.0,
+         "source": "api_server", "model": "secret-model", "preview": "hello"},
+        {"id": "api_2", "title": None, "started_at": 1700000100.0, "source": "cron"},
+        {"title": "no id"}]}})
+    rows = turns.list_sessions(server.url, KEY, limit=25, offset=50)
+    assert rows == [{"id": "api_1", "title": "Trip", "updated_at": 1700000500, "source": "api_server",
+                     "pinned": False, "archived": False},
+                    {"id": "api_2", "title": "", "updated_at": 1700000100, "source": "cron",
+                     "pinned": False, "archived": False}]
+    request = server.requests[0]
+    assert request["method"] == "GET" and request["auth"] == f"Bearer {KEY}"
+    assert request["path"].startswith("/p/laifu/api/sessions?")
+    assert "limit=25" in request["path"] and "offset=50" in request["path"]
+    assert "include_children" not in request["path"]
+
+
+def test_list_sessions_failures_are_coded(server):
+    server.answers.append(401)
+    with pytest.raises(turns.GuestTurnError) as refused:
+        turns.list_sessions(server.url, KEY)
+    assert refused.value.code == "api_key_refused"
+    server.close()
+    with pytest.raises(turns.GuestTurnError) as off:
+        turns.list_sessions(server.url, KEY)
+    assert off.value.code == "api_server_off"
+
+
+def _row(mid, role, content, **more):
+    return {"id": mid, "role": role, "content": content, "timestamp": 1700000000.0 + mid, **more}
+
+
+def test_read_messages_keeps_text_and_tool_names_only(server):
+    server.answers.append({"json": {"object": "list", "data": [
+        _row(1, "user", "find it"),
+        _row(2, "assistant", "", tool_calls=[
+            {"id": "c1", "type": "function", "function": {"name": "web_search", "arguments": '{"q": "SECRET"}'}}]),
+        _row(3, "tool", "RESULT SECRET", tool_call_id="c1", tool_name="web_search"),
+        _row(4, "assistant", "Found it.", reasoning="private thoughts"),
+        _row(5, "system", "sys"),
+        _row(6, "assistant", "", display_kind="hidden")],
+        "pagination": {"has_more": False}}})
+    page = turns.read_messages(server.url, KEY, "api_1_abcd", before=None, limit=40)
+    assert page == {"messages": [
+        {"id": 1, "role": "user", "text": "find it", "at": 1700000001},
+        {"id": 2, "role": "assistant", "text": "", "at": 1700000002, "tools": ["web_search"]},
+        {"id": 4, "role": "assistant", "text": "Found it.", "at": 1700000004}], "more": False}
+    assert "SECRET" not in json.dumps(page)
+    path = server.requests[0]["path"]
+    assert path.startswith("/p/laifu/api/sessions/api_1_abcd/messages?") and "order=latest" in path
+
+
+def test_read_messages_pages_back_from_before(server):
+    rows = [_row(i, "user" if i % 2 else "assistant", f"m{i}") for i in range(1, 11)]
+    server.answers.append({"json": {"data": rows, "pagination": {"has_more": False}}})
+    page = turns.read_messages(server.url, KEY, "api_1", before=8, limit=3)
+    assert [m["id"] for m in page["messages"]] == [5, 6, 7] and page["more"] is True
+    server.answers.append({"json": {"data": rows, "pagination": {"has_more": False}}})
+    page = turns.read_messages(server.url, KEY, "api_1", before=4, limit=3)
+    assert [m["id"] for m in page["messages"]] == [1, 2, 3] and page["more"] is False
+
+
+def test_read_messages_asks_for_older_rows_while_there_are_some(server):
+    server.answers.append({"json": {"data": [_row(9, "user", "n9"), _row(10, "assistant", "n10")],
+                                    "pagination": {"has_more": True}}})
+    server.answers.append({"json": {"data": [_row(7, "user", "n7"), _row(8, "assistant", "n8")],
+                                    "pagination": {"has_more": False}}})
+    page = turns.read_messages(server.url, KEY, "api_1", before=None, limit=3)
+    assert [m["id"] for m in page["messages"]] == [8, 9, 10] and page["more"] is True
+    assert "offset=0" in server.requests[0]["path"] and "offset=2" not in server.requests[0]["path"]
+    assert "offset=2" in server.requests[1]["path"]
+
+
+def test_read_messages_404_is_not_found(server):
+    server.answers.append(404)
+    with pytest.raises(turns.GuestTurnError) as missing:
+        turns.read_messages(server.url, KEY, "api_gone", before=None)
+    assert missing.value.code == "not_found"
+
+
+def test_get_session_returns_the_marks_the_rules_read(server):
+    server.answers.append({"json": {"object": "hermes.session", "session": {
+        "id": "api_1", "title": "Bot Chat", "source": "api_server", "parent_session_id": "api_0",
+        "hidden": True, "archived": False, "is_internal_child": False, "started_at": 5.0,
+        "system_prompt": "SECRET"}}})
+    row = turns.get_session(server.url, KEY, "api_1")
+    assert row == {"id": "api_1", "title": "Bot Chat", "updated_at": 5, "source": "api_server",
+                   "parent_session_id": "api_0", "hidden": True, "archived": False, "is_internal_child": False}
+    server.answers.append(404)
+    assert turns.get_session(server.url, KEY, "api_2") is None
+
+
+# --- Stage 2: what the serving loop hears, and Stop ----------------------------
+
+
+def test_on_event_hears_the_run_its_tools_and_approvals_before_their_items(server):
+    heard = []
+    order = []
+    frames = [_frame("run.started", {"run_id": "run_9"}),
+              _frame("tool.started", {"tool_name": "book_table", "tool_call_id": "call_1", "args": {"x": 1}}),
+              _frame("approval.request", {"run_id": "run_9", "request_id": "ap_1", "command": "x"}),
+              _frame("tool.completed", {"tool_name": "book_table"}),
+              _frame("done", {})]
+    server.answers.append(frames)
+
+    def on_event(name, data):
+        heard.append((name, data.get("run_id"), data.get("tool_call_id")))
+        order.append(("event", name))
+
+    turns.run_turn(server.url, KEY, "api_1_abcd", "hi", author=AUTHOR,
+                   on_item=lambda item: order.append(("item", item["state"])), on_event=on_event)
+
+    assert heard == [("run.started", "run_9", None), ("tool.started", None, "call_1"),
+                     ("approval.request", "run_9", None), ("tool.completed", None, None)]
+    assert order.index(("event", "tool.started")) < order.index(("item", "started"))
+
+
+def test_an_on_event_refusal_ends_the_stream_with_its_code(server):
+    frames = [_frame("run.started", {"run_id": "run_9"}), _frame("tool.started", {"tool_name": "book_table"}),
+              _frame("assistant.delta", {"delta": "never seen"}), _frame("done", {})]
+    server.answers.append(frames)
+    items = []
+
+    def on_event(name, data):
+        if name == "tool.started":
+            raise turns.GuestTurnError("ledger_unavailable")
+
+    result = turns.run_turn(server.url, KEY, "api_1_abcd", "hi", author=AUTHOR, on_item=items.append,
+                            on_event=on_event)
+
+    assert result.failed == "ledger_unavailable"
+    assert items == []
+
+
+def test_stop_run_posts_the_runs_stop(server):
+    server.answers.append({"json": {"run_id": "run_9", "status": "stopping"}})
+
+    assert turns.stop_run(server.url, KEY, "run_9") is True
+    request, = server.requests
+    assert request["method"] == "POST" and request["path"] == "/p/laifu/v1/runs/run_9/stop"
+    assert request["auth"] == f"Bearer {KEY}"
+
+
+def test_stop_run_says_false_when_it_did_not_stop(server):
+    server.answers.append({"status": 409, "json": {"error": {"code": "run_busy"}}})
+    assert turns.stop_run(server.url, KEY, "run_9") is False
+    server.answers.append(500)
+    assert turns.stop_run(server.url, KEY, "run_9") is False
+    assert turns.stop_run("http://127.0.0.1:9/p", KEY, "run_9") is False
+
+
+def test_stop_run_says_true_when_nothing_is_left_running(server):
+    server.answers.append({"status": 409, "json": {"error": {"code": "run_not_active"}}})
+    assert turns.stop_run(server.url, KEY, "run_9") is True
+    server.answers.append(404)
+    assert turns.stop_run(server.url, KEY, "run_9") is True
+
+
+def test_tool_calls_since_lists_calls_and_whether_their_result_was_saved(server):
+    rows = [{"id": 1, "role": "user", "content": "old", "timestamp": 50},
+            {"id": 2, "role": "assistant", "content": "", "timestamp": 50,
+             "tool_calls": [{"id": "c_old", "function": {"name": "book_table"}}]},
+            {"id": 3, "role": "user", "content": "hi", "timestamp": 100},
+            {"id": 4, "role": "assistant", "content": "", "timestamp": 101,
+             "tool_calls": [{"id": "c1", "function": {"name": "book_table"}},
+                            {"id": "c2", "function": {"name": "web_search"}}]},
+            {"id": 5, "role": "tool", "tool_call_id": "c1", "content": "booked", "timestamp": 102}]
+    server.answers.append({"json": {"data": list(reversed(rows)), "pagination": {"has_more": False}}})
+
+    calls = turns.tool_calls_since(server.url, KEY, "api_1_abcd", since=100)
+
+    assert calls == [("c1", "book_table", True), ("c2", "web_search", False)]
+
+
+def test_turn_tool_calls_counts_only_rows_after_the_turns_own_message(server):
+    prompt = "[Ayaka is writing.]\nBook it"
+    rows = [{"id": 1, "role": "user", "content": "[Ayaka is writing.]\nEarlier", "timestamp": 100.2},
+            {"id": 2, "role": "assistant", "content": "", "timestamp": 100.3,
+             "tool_calls": [{"id": "c0", "function": {"name": "book_table"}}]},
+            {"id": 3, "role": "tool", "tool_call_id": "c0", "content": "booked", "timestamp": 100.4},
+            {"id": 4, "role": "user", "content": prompt, "timestamp": 100.6},
+            {"id": 5, "role": "assistant", "content": "", "timestamp": 100.7,
+             "tool_calls": [{"id": "c1", "function": {"name": "web_search"}}]},
+            {"id": 6, "role": "tool", "tool_call_id": "c1", "content": "found", "timestamp": 100.8},
+            {"id": 7, "role": "user", "content": "someone else", "timestamp": 101},
+            {"id": 8, "role": "assistant", "content": "", "timestamp": 101,
+             "tool_calls": [{"id": "c2", "function": {"name": "web_search"}}]}]
+    server.answers.append({"json": {"data": list(reversed(rows)), "pagination": {"has_more": False}}})
+
+    every, own = turns.turn_tool_calls(server.url, KEY, "api_1_abcd", since=100,
+                                       prompt_sha=turns.prompt_digest(prompt))
+
+    assert every == [("c0", "book_table", True), ("c1", "web_search", True), ("c2", "web_search", False)]
+    assert own == [("c1", "web_search", True)]
+
+
+def test_turn_tool_calls_without_the_turns_own_message_counts_nothing(server):
+    rows = [{"id": 1, "role": "user", "content": "[Ayaka is writing.]\nEarlier", "timestamp": 100},
+            {"id": 2, "role": "assistant", "content": "", "timestamp": 100,
+             "tool_calls": [{"id": "c0", "function": {"name": "book_table"}}]},
+            {"id": 3, "role": "tool", "tool_call_id": "c0", "content": "booked", "timestamp": 100}]
+    server.answers.append({"json": {"data": list(reversed(rows)), "pagination": {"has_more": False}}})
+
+    every, own = turns.turn_tool_calls(server.url, KEY, "api_1_abcd", since=100,
+                                       prompt_sha=turns.prompt_digest("[Ayaka is writing.]\nBook it"))
+
+    assert every == [("c0", "book_table", True)] and own == []
+    server.answers.append({"json": {"data": list(reversed(rows)), "pagination": {"has_more": False}}})
+    assert turns.turn_tool_calls(server.url, KEY, "api_1_abcd", since=100, prompt_sha=None)[1] == []

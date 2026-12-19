@@ -8,6 +8,7 @@ import functools
 import json
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -17,7 +18,7 @@ from typing import Any, Iterator
 from hermes_constants import get_hermes_home
 
 from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, call_tool, carried_display, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, conduit_here, cron_bot_chat, cron_push_outcomes, cron_recovery_scope, cron_runs, goal_continuations,
-               desktop_selected, dictation_vocabulary, event_routes, event_routes_tool, feed_tool, forks, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
+               desktop_selected, dictation_vocabulary, event_routes, event_routes_tool, feed_tool, forks, guest_rules, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notify_tool, page_tool, pc_control_tool, pet_say_tool, phone_tool, present_tool, profile_copies, project_pins, pulse, pulse_tag,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
@@ -107,6 +108,9 @@ def _tool_execution(**kwargs: Any) -> Any:
 
 def register(ctx: Any) -> None:
     global _profile
+    # Every tool the plugin registers is noted on its way to Hermes, so a guest's turn runs only the ones
+    # guest_rules allows: a new tool is out until it's named there.
+    ctx = guest_rules.naming(ctx)
     _profile = ctx.profile_name
     # Every profile that turns the plugin on runs this copy from its next
     # load (profile_copies, hermes-conduit#1538).
@@ -413,6 +417,11 @@ def _pre_tool_call(**kwargs: Any) -> dict[str, str] | None:
     block = _room_tool_block(kwargs)
     if block is not None:
         return block
+    # A guest's turn (guest access) runs only the Conduit tools guest_rules allows, and a Private guest's
+    # writes no memory or skills. Fails closed once there is a guest ledger, so outside _quietly too.
+    block = _guest_tool_block(kwargs)
+    if block is not None:
+        return block
     child = _is_child(kwargs.get("session_id"))
     fork = forks.inside()
     if child and not fork:
@@ -508,6 +517,124 @@ def _room_tool_block(kwargs: dict[str, Any]) -> dict[str, str] | None:
         return {"action": "block", "message": room_rules.UNREADABLE_CHOICES_BLOCK}
     message = room_rules.tool_block(kwargs.get("tool_name"), choices, kwargs.get("args"), home)
     return {"action": "block", "message": message} if message else None
+
+
+def _guest_tool_block(kwargs: dict[str, Any]) -> dict[str, str] | None:
+    """A block for a Conduit tool off guest_rules' list in a guest's turn,
+    and for a memory or skill write in a Private guest's turn or chat; else
+    None. Only a call that could be refused looks the turn up, and with no
+    guest ledger nothing is read. Fails closed: a turn that can't be told
+    apart is held as a Private guest's would be (guest_rules.UNKNOWN)."""
+    name, args = kwargs.get("tool_name"), kwargs.get("args")
+    if not guest_rules.may_block(name, args):
+        return None
+    turn = _guest_sandbox(kwargs, private_chat=guest_rules.may_learn(name, args))
+    message = guest_rules.tool_block(name, turn, args) or guest_rules.learning_block(name, turn, args)
+    return {"action": "block", "message": message} if message else None
+
+
+def _guest_ids(kwargs: dict[str, Any]) -> list[str]:
+    """The sessions a hook's call names, as the guest ledger may know them:
+    its session (an execute_code script's chat, as _pre_tool_call reads it),
+    the task's (an API server run's session) and Hermes' compression-stable
+    conversation id (a delegated child's or a fork's is its parent's)."""
+    values = (kwargs.get("session_id"), kwargs.get("task_id"), kwargs.get("conversation_id"))
+    return [value for value in dict.fromkeys(_text(value) for value in values) if value]
+
+
+def _guest_sandbox(kwargs: dict[str, Any], *, private_chat: bool = False, home: Any = None) -> Any:
+    """What guest_rules holds this call to: None (the owner's, or no guest
+    ledger: one stat), a guest_rules.GuestTurn, guest_rules.PRIVATE_CHAT (a
+    Private guest's chat with no turn of theirs running, with
+    ``private_chat``), or guest_rules.UNKNOWN when a read still fails after
+    its retries or a guest turn's chat has no ledger row and its guest isn't
+    an active Shared guest (only one reaches the owner's chats, which have
+    none). One ledger read first: with no guest turn running or waiting (and
+    no Private chat, with ``private_chat``) it is the owner's, and no session
+    store is walked. Otherwise the turn is found as the push hooks find it
+    (_find_guest_turn), fresh every call, and a delegated child's as its
+    parent's: a guest's turn that ended never holds the owner's next one. A
+    locked or busy read is tried again (room_memory's READ_RETRIES), so the
+    owner's tools and memory aren't held by a moment's contention.
+    ``home`` is this profile's when None."""
+    import sqlite3
+
+    from . import guest_ledger
+
+    ids = _guest_ids(kwargs)
+    if not ids:
+        return None
+    if home is None:
+        try:
+            home = get_hermes_home()
+        except Exception:  # noqa: BLE001 — no home, no ledger to read
+            return None
+    for attempt in range(room_memory.READ_RETRIES + 1):
+        try:
+            if not _guest_ledger_exists(home):
+                return None
+            return _guest_decide(home, ids, kwargs, private_chat)
+        except (guest_ledger.LedgerReadError, sqlite3.OperationalError) as exc:
+            if attempt < room_memory.READ_RETRIES:
+                time.sleep(room_memory.READ_RETRY_PAUSE)
+                continue
+            failure: Exception = exc
+        except Exception as exc:  # noqa: BLE001 — can't tell: held as strictly as a guest's turn
+            failure = exc
+        # A LedgerReadError's text is its sqlite error's code; nothing else of an error is logged.
+        code = str(failure) if isinstance(failure, guest_ledger.LedgerReadError) else type(failure).__name__
+        room_rules.warn_often("guest turn", "conduit_push: couldn't tell whether a call is in a guest's turn "
+                              "(%s); it's held to the guest rules", code[:64], exc_info=False)
+        return guest_rules.UNKNOWN
+    return guest_rules.UNKNOWN
+
+
+def _guest_decide(home: Any, ids: list[str], kwargs: dict[str, Any], private_chat: bool) -> Any:
+    """_guest_sandbox's answer from one try at the reads; raises what they raise."""
+    from . import guest_ledger
+
+    live, private = guest_ledger.live_for_hooks(home)
+    if not live and not (private_chat and private):
+        return None
+    session_id = _text(kwargs.get("session_id"))
+    turn, lineage = (_guest_lookup(home, ids, session_id, _text(kwargs.get("session_key")), strict=True)
+                     if live else (None, None))
+    if turn is not None:
+        chat = guest_ledger.chat_for_hooks(home, turn.chat_id)
+        if chat is None:
+            # No row: the owner's chat, which only an active Shared guest of this bot reaches.
+            guest = guest_rules.guest_record(home, turn.guest_id)
+            if guest is None or not guest.active or guest.mode != "shared" or turn.profile not in guest.bots:
+                return guest_rules.UNKNOWN
+            return guest_rules.GuestTurn(turn, private=False)
+        return guest_rules.GuestTurn(turn, private=chat.mode == "private")
+    if private_chat and private:
+        hidden = guest_ledger.private_sessions_for_hooks(home)
+        if hidden and any(value in hidden for value in ids):
+            return guest_rules.PRIVATE_CHAT
+        if hidden and session_id:
+            if lineage is None:  # the lookup stopped at a run id before walking it, or never ran
+                lineage = _compaction_ancestors(session_id, home=home, strict=True, delegated=True)
+            if any(value in hidden for value in lineage):
+                return guest_rules.PRIVATE_CHAT
+    return None
+
+
+def _private_guest_memory(home: Any, session_id: Any) -> bool:
+    """Whether a memory provider must get nothing of this session
+    (room_memory.private_guest): a Private guest's turn or chat, or one that
+    can't be told apart from one once a guest ledger exists (_guest_sandbox's
+    lookup, so it fails closed the same way). With no guest ever, one stat."""
+    value = _text(session_id)
+    if not value:
+        return False
+    turn = _guest_sandbox({"session_id": value}, private_chat=True, home=home)
+    return (turn is guest_rules.UNKNOWN or turn is guest_rules.PRIVATE_CHAT
+            or (isinstance(turn, guest_rules.GuestTurn) and turn.private))
+
+
+# A Private guest's turns and chats reach no memory provider (room_memory guards Hermes' MemoryManager).
+room_memory.private_guest = _private_guest_memory
 
 
 _ledger_warned = False
@@ -824,7 +951,9 @@ def _post_llm_call(**kwargs: Any) -> None:
              or _waits_only_turn(kwargs.get("turn_id"))
              or (not headline and _peer_turn(kwargs.get("turn_id")))
              or (automation and not headline)
-             or (not headline and _progress_quiet(session_id, kwargs.get("turn_id"))))
+             or (not headline and _progress_quiet(session_id, kwargs.get("turn_id")))
+             # A guest's turn (guest access): the guest hears its reply, not the owner.
+             or _guest_turn(session_id))
     # Conduit for desktop notifies from the gateway's own events: it reads
     # this decision, so a reply the phone hears nothing about stays quiet
     # there too (quiet_turns.py).
@@ -1449,43 +1578,171 @@ def _chat_muted(session_id: str) -> bool:
         return False
 
 
-def _compaction_ancestors(session_id: str) -> list[str]:
+# A Hermes run's id (``run_<hex>``): the session key the approval hooks get in a session-stream run.
+_RUN_ID = re.compile(r"run_[A-Za-z0-9_-]{1,128}")
+
+
+def _guest_turn(session_id: str, session_key: str = "") -> bool:
+    """Whether this is a guest's turn (guest access): the guest lane's turn
+    ledger has a running or waiting turn under the session, the approval's
+    session key (a guest run's id), or a session the chat continues through
+    compaction (Hermes can move a turn to a new session mid-turn, before the
+    stream reports it). A ledger that can't be read counts as the owner's
+    turn, so the owner still hears it: the safe direction for a push. Only
+    the error's code is logged. (The tool rules, guest_rules, fail the other
+    way: _guest_sandbox.)
+
+    An approval hook's session key that is a session-stream run's id decides
+    alone: the run is the guest's or it isn't, so the owner's own run in a
+    guest's Shared chat (same session) keeps its push and alert. The ledger
+    is read fresh, so the owner's turn just after a guest's in that chat
+    isn't taken for the guest's."""
+    ids = [value for value in dict.fromkeys((session_id, session_key)) if value]
+    if not ids:
+        return False
+    from . import guest_ledger
+
+    try:
+        home = get_hermes_home()
+        if not _guest_ledger_exists(home):
+            return False
+        return _find_guest_turn(home, ids, session_id, session_key) is not None
+    except guest_ledger.LedgerReadError as exc:
+        logger.warning("conduit_push: guest ledger unreadable (%s): the turn counts as the owner's", exc)
+        return False
+    except Exception as exc:  # noqa: BLE001 — a hook must never break the turn
+        logger.warning("conduit_push: guest turn check failed (%s): the turn counts as the owner's",
+                       type(exc).__name__)
+        return False
+
+
+def _guest_ledger_exists(home: Any) -> bool:
+    """Whether the guest lane's turn ledger exists (one stat): with no guest
+    ever, no hook reads anything more. Raises OSError when it can't be told."""
+    from . import guest_lane, guest_ledger
+
+    return (guest_ledger.ledger_root(home) / guest_lane.DIRECTORY / guest_ledger.FILE_NAME).exists()
+
+
+def _find_guest_turn(home: Any, ids: list[str], session_id: str, session_key: str = "", *,
+                     strict: bool = False) -> Any:
+    """The running or waiting guest turn these ids name, read fresh: a run id
+    as the session key decides alone, else any of ``ids``, else a session
+    ``session_id`` continues through compaction (and with ``strict``, one
+    that delegated it: a subagent's turn is its parent's). Raises
+    guest_ledger.LedgerReadError when the ledger can't be read, and with
+    ``strict`` sqlite3.Error when the session store can't be (without it,
+    an unreadable store has no ancestors)."""
+    return _guest_lookup(home, ids, session_id, session_key, strict=strict)[0]
+
+
+def _guest_lookup(home: Any, ids: list[str], session_id: str, session_key: str = "", *,
+                  strict: bool = False) -> tuple[Any, list[str] | None]:
+    """_find_guest_turn's turn, and the sessions it walked back through from
+    ``session_id`` (None when it never walked them), so a caller needs no
+    second walk."""
+    from . import guest_ledger
+
+    if _RUN_ID.fullmatch(session_key or ""):
+        return guest_ledger.guest_turn_for_session(home, session_key, by_run=True), None
+    for value in ids:
+        turn = guest_ledger.guest_turn_for_session(home, value)
+        if turn is not None:
+            return turn, None
+    if not session_id:
+        return None, []
+    ancestors = (_compaction_ancestors(session_id, home=home, strict=True, delegated=True) if strict
+                 else _compaction_ancestors(session_id))
+    for value in ancestors:
+        turn = guest_ledger.guest_turn_for_session(home, value)
+        if turn is not None:
+            return turn, ancestors
+    return None, ancestors
+
+
+def _compaction_ancestors(session_id: str, *, home: Any = None, strict: bool = False,
+                          delegated: bool = False) -> list[str]:
     """The sessions ``session_id`` continues through compaction, nearest
-    first, read from Hermes' session store. Only a compression's continuation
-    counts, by the rule chat usage keeps (dashboard/api/session_usage.py
-    _continues, after hermes_state's _COMPRESSION_CHILD_SQL): a branch, a
-    reset, a subagent's run or a tool's session is a chat of its own, so the
-    walk stops there. Empty when the store can't be read."""
+    first, read from Hermes' session store (``home``'s, this profile's when
+    None). Only a compression's continuation counts, by the rule chat usage
+    keeps (dashboard/api/session_usage.py _continues, after hermes_state's
+    _COMPRESSION_CHILD_SQL): a branch, a reset, a subagent's run or a tool's
+    session is a chat of its own, so the walk stops there. With
+    ``delegated`` (the guest rules) a delegated child's hop to the session
+    that delegated it counts too, by its row's marks or by what
+    subagent_start reported (a child Hermes hasn't written a row for yet).
+    Empty when the store can't be read, or with ``strict`` the sqlite3.Error
+    (the guest rules fail closed on it). No store at all has no ancestors
+    (but those subagent_start reported)."""
     import sqlite3
 
-    path = Path(get_hermes_home()) / "state.db"
-    if not path.exists():
+    path = Path(get_hermes_home() if home is None else home) / "state.db"
+    if not path.exists() and not delegated:
         return []
     columns = "id, source, parent_session_id, started_at, ended_at, end_reason, model_config"
-    try:
-        db = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=1.0)
-    except sqlite3.Error:
-        return []
-    db.row_factory = sqlite3.Row
+    db = None
+    if path.exists():
+        try:
+            db = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=1.0)
+        except sqlite3.Error:
+            if strict:
+                raise
+            return []
+        db.row_factory = sqlite3.Row
+
+    def row_of(value: str) -> dict | None:
+        if db is None:
+            return None
+        found_row = db.execute(f"SELECT {columns} FROM sessions WHERE id = ?", (value,)).fetchone()
+        return dict(found_row) if found_row else None
+
     try:
         found: list[str] = []
-        row = db.execute(f"SELECT {columns} FROM sessions WHERE id = ?", (session_id,)).fetchone()
-        child = dict(row) if row else None
+        current = session_id
+        child = row_of(session_id)
         for _ in range(_LINEAGE_HOPS):
-            parent_id = child and child.get("parent_session_id")
+            spawned = _spawned_by(current) if delegated else ""
+            parent_id = (child and child.get("parent_session_id")) or spawned
             if not parent_id or parent_id in found or parent_id == session_id:
                 break
-            row = db.execute(f"SELECT {columns} FROM sessions WHERE id = ?", (parent_id,)).fetchone()
-            parent = dict(row) if row else None
-            if parent is None or not _continues_compaction(child, parent):
-                break
+            parent = row_of(parent_id)
+            if not (parent_id == spawned or (delegated and child is not None and _delegated_by(child, parent_id))):
+                if parent is None or not _continues_compaction(child, parent):
+                    break
             found.append(parent_id)
-            child = parent
+            current, child = parent_id, parent
         return found
     except sqlite3.Error:
+        if strict:
+            raise
         return []
     finally:
-        db.close()
+        if db is not None:
+            db.close()
+
+
+# Each running delegated child's parent session, as subagent_start reported it (the guest rules).
+_child_parents: dict[str, str] = {}
+_CHILD_PARENTS_MAX = 1024
+
+
+def _spawned_by(session_id: str) -> str:
+    with _children_lock:
+        return _child_parents.get(session_id, "")
+
+
+def _delegated_by(child: dict, parent_id: str) -> bool:
+    """Whether ``child``'s row is a delegated child of ``parent_id``: Hermes
+    marks one in its model_config (_delegate_from) or gives it its subagent
+    source; a branch is a chat of its own."""
+    try:
+        config = json.loads(child.get("model_config") or "{}")
+    except (TypeError, ValueError, RecursionError):
+        config = {}
+    config = config if isinstance(config, dict) else {}
+    if config.get("_branched_from"):
+        return False
+    return config.get("_delegate_from") == parent_id or (child.get("source") or "").strip().lower() == "subagent"
 
 
 def _continues_compaction(child: dict, parent: dict) -> bool:
@@ -1634,7 +1891,8 @@ def _on_session_end(**kwargs: Any) -> None:
         calls.turn_ended(session_id, "failed", profile=_current_profile(), fallback=None)
         return
     if (cron_runs.quiet(session_id, kwargs.get("task_id"), delivered=True, failure=True)
-            or _member_room_turn(session_id) or routing or automation or _chat_muted(session_id)):
+            or _member_room_turn(session_id) or routing or automation or _chat_muted(session_id)
+            or _guest_turn(session_id)):
         _note_run_push(session_id, kwargs.get("task_id"), None,
                        _run_quiet_reason(session_id, kwargs.get("task_id"), failure=True))
         # A muted cron job's failed run or a muted chat's, an agent's in a room someone else
@@ -1719,6 +1977,10 @@ def _pre_approval_request(**kwargs: Any) -> None:
     _quietly(live_activity.reporter.waiting,
              _text(kwargs.get("session_id")) or session_id, "approval")
     _quietly(live_steps.step, _text(kwargs.get("session_id")) or session_id, "approval")
+    if _guest_turn(_text(kwargs.get("session_id")), session_id):
+        # A guest's turn: the guest lane puts the approval to that guest (guest_loop.py), never to the
+        # owner's push, alert call or Needs you list.
+        return
     wait_session = _text(kwargs.get("session_id")) or session_id
     _quietly(work_tool.needs_you, wait_session, description)
     _quietly(work_tool.steps_wait, wait_session, _approval_named(kwargs))
@@ -1801,7 +2063,8 @@ def _post_approval_response(**kwargs: Any) -> None:
     if forks.inside():
         return  # a fork's answer is no answer to the chat's approval (_pre_approval_request)
     session_key = _text(kwargs.get("session_key"))
-    calls.cancel_alerts(session_key or _text(kwargs.get("session_id")), "approval")
+    if not _guest_turn(_text(kwargs.get("session_id")), session_key):  # a guest's approval rang nobody
+        calls.cancel_alerts(session_key or _text(kwargs.get("session_id")), "approval")
     _quietly(live_activity.reporter.thinking, _text(kwargs.get("session_id")) or session_key)
     _quietly(live_steps.step, _text(kwargs.get("session_id")) or session_key, "thinking")
     _quietly(work_tool.answered, _text(kwargs.get("session_id")) or session_key)
@@ -1916,6 +2179,11 @@ def _subagent_start(**kwargs: Any) -> None:
     if child:
         with _children_lock:
             _child_sessions.add(child)
+            parent = _text(kwargs.get("parent_session_id"))
+            if parent and parent != child:
+                if len(_child_parents) >= _CHILD_PARENTS_MAX:
+                    _child_parents.clear()
+                _child_parents[child] = parent
     # It shows under its parent's running turn, for a chat opened in another app (live_steps).
     _quietly(live_steps.agent_started, _text(kwargs.get("parent_session_id")), child, kwargs.get("child_goal"))
     # One a workstream started keeps it working past its own turn's end.
@@ -1944,6 +2212,8 @@ def _subagent_stop(**kwargs: Any) -> None:
                 reported = found
         with _children_lock:
             _child_sessions.discard(reported)
+            _child_parents.pop(reported, None)
+            _child_parents.pop(child, None)
             for learned in [key for key, root in _compacted_children.items() if root == reported]:
                 del _compacted_children[learned]
     parent = _text(kwargs.get("parent_session_id"))
@@ -2413,12 +2683,37 @@ def _transform_tool_result(**kwargs: Any) -> str | None:
     except Exception:  # noqa: BLE001
         home = None
     try:
-        return room_rules.filter_search(result, home, profile)
+        filtered = room_rules.filter_search(result, home, profile)
     except Exception:  # noqa: BLE001 — never let a room's session through unchecked
         room_rules.warn_often("search check", "conduit_push: couldn't check a past-chat search for group rooms")
         if room_rules.mentions_rooms(result):
             return json.dumps({"success": False, "error": room_rules.SEARCH_FAILED})
-        return None
+        filtered = None
+    # Then a Private guest's chats (guest_rules), on what the room rules kept.
+    guest = _guest_search(kwargs, filtered if filtered is not None else result, home, profile)
+    return guest if guest is not None else filtered
+
+
+def _guest_search(kwargs: dict[str, Any], result: Any, home: Any, profile: Any) -> str | None:
+    """guest_rules.filter_search for this search's turn; None with no guest
+    ledger (one stat). Fails closed: a turn that can't be told apart keeps
+    nothing."""
+    try:
+        # An execute_code script's search is its chat's (_pre_tool_call).
+        session_id, turn_id = work_tool.code_chat(kwargs.get("session_id"), kwargs.get("turn_id"),
+                                                  kwargs.get("task_id"))
+        kwargs = {**kwargs, "session_id": session_id, "turn_id": turn_id}
+    except Exception:  # noqa: BLE001 — as the hook named it; the task id is still one of its ids
+        pass
+    turn = _guest_sandbox(kwargs)
+    if turn is None:
+        try:
+            if home is None or not _guest_ledger_exists(home):
+                return None
+        except Exception:  # noqa: BLE001 — it may exist: checked as an unknown turn's
+            turn = guest_rules.UNKNOWN
+    return guest_rules.filter_search(result, home, turn, profile=profile, lineage=lambda session_id, searched:
+                                     _compaction_ancestors(session_id, home=searched, strict=True))
 
 
 def _transform_llm_output(**kwargs: Any) -> str | None:

@@ -6399,6 +6399,67 @@ A route that waits on the mailbox answers within 50 s, or with `timed_out`
 (504) while the call finishes on its own. The routes answer 60 requests a
 minute between them, one still waiting for a thread included.
 
+## Guests
+
+Share a bot with family or friends who don't have Hermes. You invite them
+from Conduit (a Conduit update is needed): they scan the code, or open the
+link, in Conduit on their own phone or computer, and from then on they can
+chat with the bots you chose for them. An invite is good for one join within
+24 hours. A guest stays until you revoke them or they leave; to add another
+of their devices, make them a new invite for the same guest.
+
+Each guest is **Shared** or **Private**, and it applies to the chats they
+start from then on:
+
+- Shared: their chats are the bot's ordinary chats, and you see them in your
+  chat list, marked with who started them. They see the bot's chats too.
+- Private: their chats are theirs alone. You don't see them in your chat list,
+  the bot doesn't learn from them (no memory or skills), and the bot's other
+  chats never see them.
+
+A guest can't change the bot's model or settings, and can't use its slash
+commands. In a guest's chat the bot can't use Conduit's tools that act for you
+(your phone, calls, notifications, rooms); it can still show cards and mark
+the chat done. When the bot asks before doing
+something in a guest's chat, the guest is asked, not you: Allow once, Always
+allow or Deny. Always allow is kept for that guest on that bot only, never
+added to the bot's own list, and you can clear it. You can give a guest a
+daily limit of messages, and see how many they've sent today and this month.
+
+A guest's turns keep the bot's own Hermes tools (terminal, files, scheduled
+jobs, web search and the rest), with the bot's permissions: what the bot can
+do on this host in your chats, it can do in theirs. When one of those tools
+needs approval, the guest is the one asked, and they can choose Always allow.
+So share a bot only if you're comfortable with a guest using its tools.
+
+Revoking a guest ends them on every device at once: a reply they're waiting
+on stops, and nothing they send is answered after. Their Private chats stay
+(still Private) unless you ask for them to go too. Removing one of their
+devices keeps the guest, but stops any reply they're waiting on, on their
+other devices too. Leaving, from the guest's side, is the same as a revoke
+that keeps their chats.
+
+```bash
+hermes conduit-push guests list                          # your guests: their bots, devices and today's messages
+hermes conduit-push guests list --json                   # the same, as JSON
+hermes conduit-push guests revoke <id or name>           # ends a guest on every device
+hermes conduit-push guests revoke <id or name> --delete-chats   # and deletes their Private chats
+```
+
+A revoke from the command line while Hermes' dashboard runs is handed to the
+dashboard, which stops their replies where they run. If a revoke can't finish
+(the mailbox didn't answer, say), the guest stays revoked and can't send, and
+running it again, or the dashboard's next start, finishes it.
+
+Guests reach your Hermes through the rooms mailbox (above), with keys of their
+own: they never learn the inbox your Links use, and the mailbox only ever
+sees sealed envelopes. Conduit manages guests with these routes:
+`POST /guests/invites`, `GET /guests`, `PATCH /guests/{id}`,
+`DELETE /guests/{id}` (`?delete_chats=1` deletes their Private chats),
+`DELETE /guests/{id}/devices/{device}`, `DELETE /guests/{id}/allowed`
+(`?bot=&pattern=`) and `GET /guests/chat-authors?ids=`. Each refusal names
+its reason (`unknown_bot`, `unknown_guest`, `invalid`…).
+
 ## Setting this Hermes up for rooms (plugin 0.85+)
 
 A room reaches a member's agent through Hermes' API server, which runs the

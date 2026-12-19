@@ -10,8 +10,13 @@ stores one in ``conduit-guests/peers.json`` (owner only, file-locked like
 
 ``read_once`` reads the inbox once and opens only what a guest this lane
 admitted signed. Whatever else is there (an unknown link, a forged sender,
-another kind) is dropped, never read further or answered, and acked with the
-rest so it can't come again. The lane starts no threads: the loop that serves
+a kind a guest may not send) is dropped, never read further or answered, and
+acked with the rest so it can't come again. The one exception is a join: an
+invite puts a one-time sender ``gi-{invite id}`` on the inbox
+(``put_invite_sender``), and what that sender leaves is opened with the key
+inside it and handed out as a ``Joining`` peer, only when it's a join the
+lane could answer. Nothing else comes from an invite's sender, and no join
+from anyone else. The lane starts no threads: the loop that serves
 turns is stage 2's, and the probe drives ``read_once`` itself. ``read_once``
 keeps no record of what it handed out, so a mailbox replaying a signed
 ``guest.send`` inside the envelope's freshness window hands it out again: the
@@ -39,8 +44,10 @@ logger = logging.getLogger(__name__)
 DIRECTORY = "conduit-guests"
 PEERS_NAME = "peers.json"
 VERSION = 1
-# What a guest may send the owner; stream, done and failed go the other way.
-KINDS = frozenset({guest_protocol.SEND})
+# What an admitted guest may send the owner; JOIN is the invite sender's alone, and the rest go the other way.
+KINDS = guest_protocol.KINDS_FROM_GUEST - {guest_protocol.JOIN}
+# An invite's one-time sender is "gi-{invite id}": the guest leaves its join as that sender, and nothing else.
+INVITE_SENDER_PREFIX = "gi-"
 # Envelopes a read takes; whatever is left comes on the next.
 READ_LIMIT = 50
 # The statuses of an answer worth waiting out: a busy mailbox, or a proxy's gateway errors. A read that
@@ -67,6 +74,23 @@ class GuestPeer:
     seal_public: bytes
     mailbox_url: str
     send_token: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class Joining(GuestPeer):
+    """A device that left a join as invite ``invite``'s one-time sender: how
+    to answer it, built from its envelope (``id`` is the link it chose, the
+    device's id from then on). Not admitted: ``peer`` is what ``admit`` takes."""
+
+    invite: str = ""
+
+    def peer(self) -> GuestPeer:
+        return GuestPeer(id=self.id, inbox=self.inbox, sign_public=self.sign_public, seal_public=self.seal_public,
+                         mailbox_url=self.mailbox_url, send_token=self.send_token)
+
+
+def invite_sender(invite_id: str) -> str:
+    return INVITE_SENDER_PREFIX + invite_id
 
 
 class GuestLane:
@@ -112,6 +136,23 @@ class GuestLane:
         mailbox.put_sender(peer.id, token)
         return token
 
+    def put_invite_sender(self, invite_id: str, token: str) -> None:
+        """Lets whoever holds ``token`` leave a join in this lane's inbox as the invite's sender."""
+        self.mailbox().put_sender(invite_sender(invite_id), token)
+
+    def forget_invite_sender(self, invite_id: str) -> bool:
+        """Deletes the invite's sender, with what it left. False when there was none."""
+        return self.mailbox().delete_sender(invite_sender(invite_id))
+
+    def invite_senders(self) -> set[str]:
+        """The invite ids whose senders the lane's inbox has (``gi-{id}``)."""
+        return {row["sender"][len(INVITE_SENDER_PREFIX):] for row in self.mailbox().senders()
+                if isinstance(row.get("sender"), str) and row["sender"].startswith(INVITE_SENDER_PREFIX)}
+
+    def peer(self, peer_id: str) -> Optional[GuestPeer]:
+        """The admitted guest device ``peer_id``, or None."""
+        return self._store.read().get(peer_id)
+
     def forget(self, guest_id: str) -> None:
         """Deletes the guest's sender, with what it left, and the guest.
         An unknown id is nothing to do."""
@@ -156,6 +197,8 @@ class GuestLane:
         except room_envelope.EnvelopeError as exc:
             logger.info("The guest lane dropped something in its inbox that isn't an envelope (%s)", exc.code)
             return None
+        if delivered.sender.startswith(INVITE_SENDER_PREFIX):
+            return self._open_join(identity, peers, delivered, header)
         peer = peers.get(header.link)
         if peer is None or delivered.sender != peer.id or header.sender != peer.inbox or header.kind not in KINDS:
             logger.info("The guest lane dropped an envelope that isn't from a guest it admitted")
@@ -167,6 +210,43 @@ class GuestLane:
             logger.info("The guest lane dropped an envelope that didn't check (%s)", exc.code)
             return None
         return peer, opened
+
+    def _open_join(self, identity: room_identity.Identity, peers: dict[str, GuestPeer],
+                   delivered: room_mailbox.Delivered, header: room_envelope.Header
+                   ) -> Optional[tuple[GuestPeer, room_envelope.Opened]]:
+        """A join left by an invite's sender: opened with the key inside it,
+        and answerable (the device's keys, an inbox named after its key, a
+        mailbox this lane may call, a send token). Whether the invite is good
+        is the loop's to say; whatever can't be answered is dropped here, with
+        no invite used. A link that is an admitted device's opens only with
+        that device's own key, so nobody's join takes another's device id."""
+        invite_id = delivered.sender[len(INVITE_SENDER_PREFIX):]
+        if header.kind != guest_protocol.JOIN or header.link.startswith(INVITE_SENDER_PREFIX):
+            logger.info("The guest lane dropped something an invite's sender left that isn't a join")
+            return None
+        try:
+            opened = room_envelope.open_envelope(identity, delivered.body, None, now=int(self.clock()))
+            request = guest_protocol.parse_request(guest_protocol.JOIN, opened.body)
+        except room_envelope.EnvelopeError as exc:
+            logger.info("The guest lane dropped a join that didn't check (%s)", exc.code)
+            return None
+        known = peers.get(header.link)
+        if request["invite"] != invite_id or request["inbox"] != header.sender \
+                or (known is not None and known.sign_public != opened.sender_sign):
+            logger.info("The guest lane dropped a join that isn't its sender's or names another's device")
+            return None
+        mailbox_url = room_links._peer_mailbox(request["mailbox"], self.mailbox().url)
+        try:
+            seal_public = sealing.unb64u(request["seal"], GuestLaneError)
+        except GuestLaneError:
+            seal_public = b""
+        if mailbox_url is None or len(seal_public) != room_identity.KEY_BYTES:
+            logger.info("The guest lane dropped a join it couldn't answer")
+            return None
+        joining = Joining(id=header.link, inbox=header.sender, sign_public=opened.sender_sign,
+                          seal_public=seal_public, mailbox_url=mailbox_url, send_token=request["token"],
+                          invite=invite_id)
+        return joining, opened
 
 
 @contextmanager

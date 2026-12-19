@@ -10,40 +10,48 @@ repeated with the same message id, which the mailbox takes as its
 Idempotency-Key, so nothing is lost or doubled. Anything else stops the pump
 and sends nothing further. Nothing here logs text; ``stats`` has timings and
 sizes only.
+
+Stage 2's loop gives it two hooks: ``on_batch(turn_id, n, kind, body)`` hears
+each ``guest.stream`` body before it goes (the ledger keeps it for Reconnect;
+a hook that raises is logged and the stream goes on, except ``HookRefused``:
+that batch isn't sent, and the turn closes failed with the refusal's code at
+the batch's n), and ``on_close(kind, bodies)`` hears the close before its first
+envelope goes (the ledger ends the turn there, so Recover has it before the
+guest does; an ``on_close`` that returns False sends no close). ``finish(..., parts=True)``
+closes with ``guest_protocol.done_parts`` instead of one done that has to fit.
+
+``prompt(...)`` puts a ``guest.prompt`` (an approval) in the stream's order:
+what was fed before it goes first, then the prompt with the next n, through
+``on_batch`` too (kind ``guest.prompt``), so Reconnect can send it again.
 """
 
 from __future__ import annotations
 
-import json
+import logging
 import threading
 import time
 from typing import Any, Callable, Optional
 
 from . import guest_protocol, room_envelope, room_mailbox
 
+logger = logging.getLogger(__name__)
+
 _BACKOFF_S = (0.25, 0.5, 1.0, 2.0)
-_SHORT_ESCAPES = frozenset('"\\\b\f\n\r\t')
+# A pending entry that is a guest.prompt, never a stream item.
+_PROMPT = "_prompt"
 
 
-def _encoded_len(body: dict) -> int:
-    """The bytes ``room_envelope.seal`` makes of a body, before sealing."""
-    return len(json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8", "replace"))
+_encoded_len = guest_protocol.encoded_len
+_char_cost = guest_protocol.char_cost
 
 
-def _char_cost(char: str) -> int:
-    """The bytes one character takes inside a JSON string, as seal encodes it."""
-    if char in _SHORT_ESCAPES:
-        return 2
-    code = ord(char)
-    if code < 0x20:
-        return 6
-    if code < 0x80:
-        return 1
-    if code < 0x800:
-        return 2
-    if code < 0x10000:
-        return 3
-    return 4
+class HookRefused(Exception):
+    """Raised by ``on_batch`` when a batch must not go (it couldn't be kept):
+    the pump sends a ``guest.failed`` with ``code`` at that batch's n instead."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
 
 
 class StreamPump:
@@ -57,7 +65,9 @@ class StreamPump:
 
     def __init__(self, turn_id: str, send: Callable[[str, str, dict], None], *, interval_s: float = 0.25,
                  max_item_bytes: int = 180_000, clock: Callable[[], float] = time.monotonic,
-                 sleep: Callable[[float], None] = time.sleep, retries: int = 4) -> None:
+                 sleep: Callable[[float], None] = time.sleep, retries: int = 4,
+                 on_batch: Optional[Callable[[str, int, str, dict], None]] = None,
+                 on_close: Optional[Callable[[str, list], None]] = None) -> None:
         self._turn = turn_id
         self._send = send
         self._interval = interval_s
@@ -65,6 +75,8 @@ class StreamPump:
         self._clock = clock
         self._sleep = sleep
         self._retries = retries
+        self._on_batch = on_batch
+        self._on_close = on_close
         self._cond = threading.Condition()
         self._pending: list[dict] = []
         self._closing: Optional[tuple[str, tuple]] = None
@@ -91,8 +103,19 @@ class StreamPump:
             self._pending.append(item)
             self._cond.notify_all()
 
-    def finish(self, text: str, usage: dict) -> None:
-        self._close(guest_protocol.DONE, (text, usage))
+    def prompt(self, prompt: str, kind: str, text: str, choices: list[str]) -> None:
+        """Sends a ``guest.prompt`` after everything fed so far, with the next n."""
+        body = guest_protocol.prompt_body(self._turn, 0, prompt, kind, text, choices)  # refuses a bad one now
+        with self._cond:
+            if self._closing is not None or self._stats["failed"]:
+                return
+            self._pending.append({"t": _PROMPT, "body": body})
+            self._cond.notify_all()
+
+    def finish(self, text: str, usage: dict, *, parts: bool = False) -> None:
+        """Closes with ``guest.done``: one envelope (an empty text if it can't
+        fit), or with ``parts`` the whole text in ``done_parts``."""
+        self._close(guest_protocol.DONE, (text, usage, parts))
 
     def fail(self, code: str) -> None:
         self._close(guest_protocol.FAILED, (code,))
@@ -100,6 +123,12 @@ class StreamPump:
     def join(self, timeout: float) -> bool:
         self._thread.join(timeout)
         return not self._thread.is_alive()
+
+    @property
+    def next_n(self) -> int:
+        """The n the next envelope would take."""
+        with self._cond:
+            return self._n
 
     def stats(self) -> dict:
         with self._cond:
@@ -127,8 +156,17 @@ class StreamPump:
                     if batch is None and closing is None:
                         continue
                 if batch is not None:
-                    n, body = batch
-                    if not self._deliver(guest_protocol.STREAM, n, body):
+                    n, kind, body = batch
+                    try:
+                        self._hook(self._on_batch, self._turn, n, kind, body)
+                    except HookRefused as refusal:
+                        with self._cond:
+                            self._n = n  # the batch never went: the close takes its n
+                            self._pending.clear()
+                            self._closing = (guest_protocol.FAILED, (refusal.code,))
+                        self._deliver_closing(guest_protocol.FAILED, (refusal.code,))
+                        return
+                    if not self._deliver(kind, n, body):
                         return
                     with self._cond:
                         self._stats["batches"] += 1
@@ -146,16 +184,22 @@ class StreamPump:
             self._stats["failed"] = True
             self._pending.clear()
 
-    def _take_batch(self) -> Optional[tuple[int, dict]]:
-        """Called with the lock held: the next stream body and its ``n``, or None."""
+    def _take_batch(self) -> Optional[tuple[int, str, dict]]:
+        """Called with the lock held: the next envelope's ``n``, kind and body
+        (a stream batch, or a prompt once what came before it went), or None."""
         if not self._pending:
             return None
         n = self._n
+        if self._pending[0]["t"] == _PROMPT:
+            self._n += 1
+            return n, guest_protocol.PROMPT, {**self._pending.pop(0)["body"], "n": n}
         base = _encoded_len({"turn": self._turn, "n": n, "items": []})
         budget = self._max - base
         items: list[dict] = []
         while self._pending:
             item = self._pending[0]
+            if item["t"] == _PROMPT:
+                break  # it goes in an envelope of its own, after this batch
             if item["t"] == "delta":
                 fixed = _encoded_len({"t": "delta", "text": ""}) + (1 if items else 0)
                 room = budget - fixed
@@ -185,20 +229,40 @@ class StreamPump:
                 budget -= cost
                 self._pending.pop(0)
         self._n += 1
-        return n, guest_protocol.stream_body(self._turn, n, items)
+        return n, guest_protocol.STREAM, guest_protocol.stream_body(self._turn, n, items)
 
     def _deliver_closing(self, kind: str, args: tuple) -> None:
         with self._cond:
             n = self._n
-            self._n += 1
-        if kind == guest_protocol.DONE:
-            text, usage = args
-            body = guest_protocol.done_body(self._turn, n, text, usage)
-            if _encoded_len(body) > self._max:
-                body = guest_protocol.done_body(self._turn, n, "", usage)
-        else:
-            body = guest_protocol.failed_body(self._turn, n, args[0])
-        self._deliver(kind, n, body)
+            if kind == guest_protocol.DONE:
+                text, usage, parts = args
+                if parts:
+                    bodies = guest_protocol.done_parts(self._turn, n, text, usage)
+                else:
+                    body = guest_protocol.done_body(self._turn, n, text, usage)
+                    if _encoded_len(body) > self._max:
+                        body = guest_protocol.done_body(self._turn, n, "", usage)
+                    bodies = [body]
+            else:
+                bodies = [guest_protocol.failed_body(self._turn, n, args[0])]
+            self._n += len(bodies)
+        if self._hook(self._on_close, kind, bodies) is False:
+            return  # the turn is no longer this pump's to close
+        for body in bodies:
+            if not self._deliver(kind, body["n"], body):
+                return
+
+    @staticmethod
+    def _hook(hook: Optional[Callable[..., Any]], *args: Any) -> Any:
+        if hook is None:
+            return None
+        try:
+            return hook(*args)
+        except HookRefused:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the guest's stream outlives a hook that slipped
+            logger.warning("Guest stream hook failed (%s)", type(exc).__name__)
+            return None
 
     def _deliver(self, kind: str, n: int, body: dict) -> bool:
         """Send one envelope, repeating it with the same id while the failure may pass."""

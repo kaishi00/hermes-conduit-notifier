@@ -1,0 +1,491 @@
+"""The owner's guest routes (guest access, stage 2): invites, the list, changes,
+Always allows, revoke and removing a device, chat authors, and the guest loop
+the dashboard starts."""
+import importlib.util
+import json
+import pathlib
+import sys
+import types
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from test_guest_loop import FakeLane, peer  # noqa: F401 - loads the plugin's guest modules too
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+BASE = "/api/plugins/conduit_push"
+URL_PREFIX = "conduit://guest#"
+
+
+def _load_plugin_api():
+    spec = importlib.util.spec_from_file_location("conduit_plugin_api_guests", ROOT / "dashboard" / "plugin_api.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+api = _load_plugin_api()
+# The dashboard's own copies of the plugin's modules: what its routes use.
+handlers = api.core._plugin_package_module("guest_handlers")
+loop_module = api.core._plugin_package_module("guest_loop")
+records_module = api.core._plugin_package_module("guest_records")
+ledger_module = api.core._plugin_package_module("guest_ledger")
+sealing = api.core._plugin_package_module("sealing")
+links_module = api.core._plugin_package_module("room_links")
+
+
+class Clock:
+    def __init__(self, now=1_800_000_000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+class InviteLane(FakeLane):
+    """The lane without a mailbox: invite senders, device peers and forgets kept here."""
+
+    def __init__(self):
+        super().__init__()
+        self.senders = {}
+        self.peers = {}
+        self.forgotten = []
+
+    def identity(self):
+        return types.SimpleNamespace(inbox="i" * 43, signing_public=b"\1" * 32, sealing_public=b"\2" * 32)
+
+    def mailbox(self):
+        return types.SimpleNamespace(url="https://mailbox.example")
+
+    def put_invite_sender(self, invite_id, token):
+        self.senders[invite_id] = token
+
+    def forget_invite_sender(self, invite_id):
+        return self.senders.pop(invite_id, None) is not None
+
+    def invite_senders(self):
+        return set(self.senders)
+
+    def peer(self, peer_id):
+        return self.peers.get(peer_id)
+
+    def forget(self, peer_id):
+        self.forgotten.append(peer_id)
+        self.peers.pop(peer_id, None)
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    root = tmp_path / "hermes"
+    for profile, name in (("laifu", "Laifu"), ("kumo", "Kumo the Cloud")):
+        (root / "profiles" / profile).mkdir(parents=True)
+        (root / "profiles" / profile / "profile.yaml").write_text(f"display_name: {name}\n")
+    clock = Clock()
+    lane = InviteLane()
+    loop = loop_module.GuestLoop(root, home=root, lane=lane, clock=clock)
+    monkeypatch.setattr(api.guests, "_loop", lambda: loop)
+    yield types.SimpleNamespace(root=root, loop=loop, lane=lane, clock=clock, records=loop.records,
+                                ledger=loop.ledger)
+    loop.stop()
+    assert loop.wait_idle(10)
+
+
+def _client():
+    app = FastAPI()
+    app.include_router(api.router, prefix=BASE)
+    return TestClient(app)
+
+
+def _payload(url):
+    assert url.startswith(URL_PREFIX)
+    return json.loads(sealing.unb64u(url[len(URL_PREFIX):], ValueError))
+
+
+def add_guest(records, device_id, name="Ayaka", mode="shared", bots=("laifu",)):
+    invite, secret = records.invite(name, mode, bots)
+    return records.join(invite.id, secret, records_module.Device(id=device_id, name="Pixel", joined_at=0, last_seen=0))
+
+
+# --- Invites ---------------------------------------------------------------------
+
+
+def test_invite_route_returns_a_guest_url(host, caplog):
+    caplog.set_level("DEBUG")
+    response = _client().post(f"{BASE}/guests/invites",
+                              json={"name": "Mei", "mode": "private", "bots": ["laifu"], "owner": "Eric"})
+
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    answer = response.json()
+    invite = _payload(answer["url"])
+    assert invite["owner"] == "Eric" and invite["bots"] == [{"id": "laifu", "name": "Laifu"}]
+    assert answer["invite"] == {"id": invite["invite"], "name": "Mei", "bots": ["laifu"], "mode": "private",
+                                "expires_at": invite["exp"]}
+    assert set(answer) == {"url", "invite"}
+    assert host.lane.senders == {invite["invite"]: invite["token"]}
+    # Nothing secret in the log, and no names.
+    for secret in (invite["secret"], invite["token"], "Mei", "Eric"):
+        assert secret not in caplog.text
+
+
+def test_an_invite_with_no_owner_is_from_your_host(host):
+    answer = _client().post(f"{BASE}/guests/invites", json={"name": "Mei", "mode": "shared", "bots": ["laifu"]})
+
+    assert answer.status_code == 200, answer.text
+    assert _payload(answer.json()["url"])["owner"] == handlers.OWNER_FALLBACK
+
+
+@pytest.mark.parametrize("body, status, code", [
+    ({"name": "Mei", "mode": "shared", "bots": ["nobody"]}, 400, "unknown_bot"),
+    ({"name": "Mei", "mode": "public", "bots": ["laifu"]}, 400, "invalid"),
+    ({"name": "", "mode": "shared", "bots": ["laifu"]}, 400, "invalid"),
+    ({"name": "Mei", "mode": "shared", "bots": []}, 400, "invalid"),
+    ({"name": "Mei", "mode": "shared", "bots": "laifu"}, 400, "invalid"),
+    ({"name": "Mei", "mode": "shared", "bots": ["laifu"], "owner": 7}, 400, "invalid"),
+    ({"name": "Mei", "mode": "shared", "bots": ["laifu"], "guest_id": "nobody"}, 404, "unknown_guest"),
+    (["not", "an", "object"], 400, "invalid"),
+])
+def test_an_invite_route_refuses_bad_input_with_a_code(host, body, status, code):
+    response = _client().post(f"{BASE}/guests/invites", json=body)
+
+    assert response.status_code == status, response.text
+    assert response.json()["code"] == code
+    assert host.lane.senders == {}
+
+
+def test_an_invite_for_another_device_names_the_guest(host):
+    guest = add_guest(host.records, "dev-a")
+
+    answer = _client().post(f"{BASE}/guests/invites",
+                            json={"name": "Ayaka", "mode": "shared", "bots": ["laifu"], "guest_id": guest.id})
+
+    assert answer.status_code == 200, answer.text
+    made = host.records._read().invites[answer.json()["invite"]["id"]][0]
+    assert made.guest_id == guest.id
+
+
+# --- The list --------------------------------------------------------------------
+
+
+def test_list_shows_usage_and_private_sessions(host):
+    shared = add_guest(host.records, "dev-a", name="Ayaka", bots=("laifu", "kumo"))
+    private = add_guest(host.records, "dev-b", name="Ben", mode="private")
+    ledger = host.ledger
+    ledger.add_chat(ledger_module.Chat("chat_ben", "laifu", private.id, "private", 1))
+    ledger.add_chat(ledger_module.Chat("chat_aya", "laifu", shared.id, "shared", 1))
+    for n, chat in enumerate(("chat_aya", "chat_aya")):
+        ledger.begin(f"turn-{n}", shared.id, chat, "laifu")
+        ledger.end(f"turn-{n}", "done", text="Hi", usage={"input_tokens": 10, "output_tokens": 4}, last_n=1)
+    ledger.allow(shared.id, "kumo", "recursive delete")
+
+    response = _client().get(f"{BASE}/guests")
+
+    assert response.status_code == 200, response.text
+    answer = response.json()
+    assert answer["private_sessions"] == ["chat_ben"]
+    by_name = {row["name"]: row for row in answer["guests"]}
+    assert by_name["Ayaka"] == {
+        "id": shared.id, "name": "Ayaka", "mode": "shared", "bots": ["laifu", "kumo"], "cap_per_day": None,
+        "devices": [{"id": "dev-a", "name": "Pixel", "last_seen": int(host.clock.now)}],
+        "usage": {"today": {"turns": 2, "input_tokens": 20, "output_tokens": 8},
+                  "month": {"turns": 2, "input_tokens": 20, "output_tokens": 8}},
+        "allowed": [{"bot": "kumo", "pattern": "recursive delete", "at": int(host.clock.now)}],
+        "revoked": False}
+    assert by_name["Ben"]["usage"]["today"]["turns"] == 0 and by_name["Ben"]["mode"] == "private"
+
+
+def test_an_empty_host_lists_no_guests(host):
+    assert _client().get(f"{BASE}/guests").json() == {"guests": [], "private_sessions": []}
+
+
+def test_chat_authors_name_the_guest_who_started_a_shared_chat(host):
+    guest = add_guest(host.records, "dev-a", name="Mei")
+    other = add_guest(host.records, "dev-b", name="Ben", mode="private")
+    host.ledger.add_chat(ledger_module.Chat("chat_mei", "laifu", guest.id, "shared", 1))
+    host.ledger.add_chat(ledger_module.Chat("chat_ben", "laifu", other.id, "private", 1))
+
+    response = _client().get(f"{BASE}/guests/chat-authors", params={"ids": "chat_mei,chat_ben,chat_owner"})
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"chat_mei": {"guest": guest.id, "name": "Mei"}}
+
+
+@pytest.mark.parametrize("ids", ["", ",".join(f"c{n}" for n in range(201)), "a" * 300])
+def test_chat_authors_refuses_a_bad_list(host, ids):
+    response = _client().get(f"{BASE}/guests/chat-authors", params={"ids": ids})
+
+    assert response.status_code == 400 and response.json()["code"] == "invalid"
+
+
+# --- Changes ---------------------------------------------------------------------
+
+
+def test_patch_changes_a_guest(host):
+    guest = add_guest(host.records, "dev-a")
+    client = _client()
+
+    response = client.patch(f"{BASE}/guests/{guest.id}",
+                            json={"name": "Aya", "mode": "private", "bots": ["kumo"], "cap_per_day": 20})
+
+    assert response.status_code == 200, response.text
+    row = response.json()["guest"]
+    assert (row["name"], row["mode"], row["bots"], row["cap_per_day"]) == ("Aya", "private", ["kumo"], 20)
+    # A null cap means no cap; leaving it out leaves it.
+    assert client.patch(f"{BASE}/guests/{guest.id}", json={"name": "Ayaka"}).json()["guest"]["cap_per_day"] == 20
+    assert client.patch(f"{BASE}/guests/{guest.id}", json={"cap_per_day": None}).json()["guest"]["cap_per_day"] is None
+
+
+@pytest.mark.parametrize("body, status, code", [
+    ({"bots": ["nobody"]}, 400, "unknown_bot"),
+    ({"mode": "public"}, 400, "invalid"),
+    ({"cap_per_day": -1}, 400, "invalid"),
+    ({"cap_per_day": True}, 400, "invalid"),
+    ({"name": 5}, 400, "invalid"),
+    ({"colour": "blue"}, 400, "invalid"),
+])
+def test_patch_refuses_bad_input_with_a_code(host, body, status, code):
+    guest = add_guest(host.records, "dev-a")
+
+    response = _client().patch(f"{BASE}/guests/{guest.id}", json=body)
+
+    assert response.status_code == status, response.text
+    assert response.json()["code"] == code
+    assert host.records.get(guest.id) == guest
+
+
+def test_routes_for_an_unknown_guest_answer_unknown_guest(host):
+    client = _client()
+    for response in (client.patch(f"{BASE}/guests/nobody", json={"name": "X"}),
+                     client.delete(f"{BASE}/guests/nobody"),
+                     client.delete(f"{BASE}/guests/nobody/devices/dev-a"),
+                     client.delete(f"{BASE}/guests/nobody/allowed", params={"bot": "laifu", "pattern": "x"})):
+        assert response.status_code == 404, response.text
+        assert response.json()["code"] == "unknown_guest"
+
+
+def test_deleting_an_always_allow_clears_only_that_one(host):
+    guest = add_guest(host.records, "dev-a", bots=("laifu", "kumo"))
+    host.ledger.allow(guest.id, "laifu", "recursive delete")
+    host.ledger.allow(guest.id, "kumo", "recursive delete")
+
+    response = _client().delete(f"{BASE}/guests/{guest.id}/allowed",
+                                params={"bot": "laifu", "pattern": "recursive delete"})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["guest"]["allowed"] == [{"bot": "kumo", "pattern": "recursive delete",
+                                                    "at": int(host.clock.now)}]
+    assert host.ledger.allowed(guest.id, "laifu") == []
+    missing = _client().delete(f"{BASE}/guests/{guest.id}/allowed", params={"bot": "laifu"})
+    assert missing.status_code == 400 and missing.json()["code"] == "invalid"
+
+
+# --- Revoke and devices ----------------------------------------------------------
+
+
+def test_revoke_route_revokes(host, monkeypatch):
+    guest = add_guest(host.records, "dev-a", mode="private")
+    host.lane.peers["dev-a"] = peer("dev-a")
+    host.ledger.add_chat(ledger_module.Chat("chat_aya", "laifu", guest.id, "private", 1))
+    host.ledger.allow(guest.id, "laifu", "recursive delete")
+    deleted = []
+    turns = api.core._plugin_package_module("guest_turns")
+    monkeypatch.setattr(turns, "api_endpoint", lambda home, profile: ("http://api.invalid", "key"))
+    monkeypatch.setattr(turns, "delete_chat", lambda url, key, chat_id: deleted.append(chat_id) or True)
+
+    response = _client().delete(f"{BASE}/guests/{guest.id}", params={"delete_chats": "1"})
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"ok": True}
+    assert host.records.all() == [] and host.lane.forgotten == ["dev-a"]
+    assert deleted == ["chat_aya"] and host.ledger.chat("chat_aya") is None
+    assert host.ledger.allowed(guest.id, "laifu") == []
+
+
+def test_revoke_route_keeps_private_chats_by_default_and_checks_delete_chats(host):
+    guest = add_guest(host.records, "dev-a", mode="private")
+    host.ledger.add_chat(ledger_module.Chat("chat_aya", "laifu", guest.id, "private", 1))
+    client = _client()
+
+    bad = client.delete(f"{BASE}/guests/{guest.id}", params={"delete_chats": "yes"})
+    assert bad.status_code == 400 and bad.json()["code"] == "invalid"
+    assert host.records.get(guest.id).active
+
+    assert client.delete(f"{BASE}/guests/{guest.id}").status_code == 200
+    assert host.ledger.chat("chat_aya").mode == "private"
+
+
+def test_removing_a_device_keeps_the_guest(host):
+    guest = add_guest(host.records, "dev-a")
+    invite, secret = host.records.invite("Ayaka", "shared", ("laifu",), guest_id=guest.id)
+    host.records.join(invite.id, secret, records_module.Device(id="dev-b", name="iPad", joined_at=0, last_seen=0))
+    host.lane.peers["dev-a"] = peer("dev-a")
+    client = _client()
+
+    response = client.delete(f"{BASE}/guests/{guest.id}/devices/dev-a")
+
+    assert response.status_code == 200, response.text
+    assert [d.id for d in host.records.get(guest.id).devices] == ["dev-b"]
+    assert host.lane.forgotten == ["dev-a"]
+    unknown = client.delete(f"{BASE}/guests/{guest.id}/devices/dev-z")
+    assert unknown.status_code == 404 and unknown.json()["code"] == "unknown_device"
+
+
+def test_a_device_id_is_checked_as_a_link_id(host):
+    # A device's id is its envelope link id (room_envelope.LINK_ID, up to 48), longer than a guest id.
+    device_id = "d" * 48
+    guest = add_guest(host.records, device_id)
+    host.lane.peers[device_id] = peer(device_id)
+    client = _client()
+    response = client.delete(f"{BASE}/guests/{guest.id}/devices/{device_id}")
+    assert response.status_code == 200, response.text
+    assert host.records.get(guest.id).devices == ()
+    assert host.lane.forgotten == [device_id]
+    for bad in ("d" * 49, "bad.id"):
+        refused = client.delete(f"{BASE}/guests/{guest.id}/devices/{bad}")
+        assert refused.status_code == 400 and refused.json()["code"] == "invalid", bad
+    # A guest id is still held to the guest id pattern.
+    refused = client.delete(f"{BASE}/guests/{'g' * 48}/devices/dev-a")
+    assert refused.status_code == 400 and refused.json()["code"] == "invalid"
+
+
+@pytest.mark.parametrize("path", ["/guests/bad.id", "/guests/" + "x" * 80])
+def test_a_malformed_guest_id_is_refused(host, path):
+    response = _client().delete(BASE + path)
+
+    assert response.status_code in (400, 404)
+    if response.status_code == 400:
+        assert response.json()["code"] == "invalid"
+
+
+# --- The loop in the dashboard ---------------------------------------------------
+
+
+def test_the_guest_loop_starts_only_in_the_dashboard(host, monkeypatch):
+    started = []
+    monkeypatch.setattr(loop_module, "start", lambda root, home: started.append((root, home)))
+    monkeypatch.setattr(api.guests, "_root", lambda: host.root)
+
+    monkeypatch.delitem(sys.modules, "hermes_cli.web_server", raising=False)
+    api.guests._start_guest_loop()
+    assert started == []
+
+    monkeypatch.setitem(sys.modules, "hermes_cli.web_server", types.ModuleType("hermes_cli.web_server"))
+    api.guests._start_guest_loop()
+    assert started == [(host.root, host.root)]
+
+
+def test_a_loop_with_no_guests_never_reads_the_mailbox(host):
+    assert host.loop.poll_once(wait=0) == 0
+    assert host.lane.reads == 0
+
+
+def test_expired_invites_lose_their_senders_when_the_loop_starts(host):
+    old, _ = host.records.invite("Mei", "shared", ("laifu",))
+    host.lane.senders[old.id] = "token-old"
+    host.lane.senders["stray"] = "token-stray"  # an invite another process already dropped
+    host.clock.now += links_module.INVITE_TTL_S + 1
+    fresh, _ = host.records.invite("Ben", "shared", ("laifu",))
+    host.lane.senders[fresh.id] = "token-fresh"
+
+    host.loop.poll_once(wait=0)
+    assert host.loop.wait_idle(10)
+
+    assert set(host.lane.senders) == {fresh.id}
+
+
+def test_a_pruned_invite_loses_its_sender(host):
+    host.loop.poll_once(wait=0)  # the start's sweep, with nothing to sweep
+    old, _ = host.records.invite("Mei", "shared", ("laifu",))
+    host.lane.senders[old.id] = "token-old"
+    host.clock.now += links_module.INVITE_TTL_S + 1
+
+    fresh, _ = host.records.invite("Ben", "shared", ("laifu",))  # this write drops the expired invite
+    host.lane.senders[fresh.id] = "token-fresh"
+    assert host.loop.wait_idle(10)
+
+    assert set(host.lane.senders) == {fresh.id}
+
+
+def test_a_revoke_left_half_done_finishes_when_the_loop_starts(host):
+    guest = add_guest(host.records, "dev-a")
+    host.lane.peers["dev-a"] = peer("dev-a")
+    host.ledger.allow(guest.id, "laifu", "recursive delete")
+    host.records.revoke(guest.id)  # and then the process went away
+
+    host.loop.poll_once(wait=0)
+    assert host.loop.wait_idle(10)
+
+    assert host.records.all() == []
+    assert host.lane.forgotten == ["dev-a"]
+    assert host.ledger.allowed(guest.id, "laifu") == []
+
+
+def test_the_revoke_handoff_and_the_routes_accept_the_same_ids(host):
+    for guest_id, ok in (("a" * 32, True), ("a" * 33, False), ("a-b_C9", True), ("a.b", False), ("", False)):
+        route_ok = _client().delete(f"{BASE}/guests/{guest_id}").status_code == 404 if guest_id else False
+        try:
+            loop_module.ask_revoke(host.root, guest_id, delete_chats=False)
+            handoff_ok = True
+        except ValueError:
+            handoff_ok = False
+        assert route_ok == ok == handoff_ok, guest_id
+        assert records_module.ID.fullmatch(guest_id) is not None if ok else True
+        if ok:
+            loop_module.withdraw_revoke(host.root, guest_id)
+
+
+def test_finishing_a_revoke_a_dead_process_claimed_leaves_no_files(host):
+    guest = add_guest(host.records, "dev-a")
+    host.lane.peers["dev-a"] = peer("dev-a")
+    host.records.revoke(guest.id)
+    requests = host.root / "conduit-guests" / "requests"
+    requests.mkdir(parents=True, mode=0o700)
+    (requests / f"revoke-{guest.id}.taken").write_text('{"delete_chats": false}')
+
+    host.loop.poll_once(wait=0)
+    assert host.loop.wait_idle(10)
+
+    assert host.records.all() == []
+    assert sorted(path.name for path in requests.iterdir()) == []  # no unread .answer, no .taken
+
+
+def test_a_claim_whose_guest_is_gone_is_removed(host):
+    add_guest(host.records, "dev-a")  # some work, so the loop recovers
+    requests = host.root / "conduit-guests" / "requests"
+    requests.mkdir(parents=True, mode=0o700)
+    (requests / "revoke-gone.taken").write_text('{"delete_chats": true}')
+
+    host.loop.poll_once(wait=0)
+    assert host.loop.wait_idle(10)
+
+    assert not (requests / "revoke-gone.taken").exists()
+
+
+# --- A host that never uses guests ------------------------------------------------------
+
+
+def test_a_host_with_no_guests_gets_no_ledger_file(tmp_path, monkeypatch):
+    root = tmp_path / "hermes"
+    (root / "profiles" / "laifu").mkdir(parents=True)
+    monkeypatch.setattr(api.guests, "_root", lambda: root)
+    monkeypatch.setitem(sys.modules, "hermes_cli.web_server", types.ModuleType("hermes_cli.web_server"))
+    try:
+        api.guests._start_guest_loop()
+        answer = _client().get(f"{BASE}/guests")
+        assert answer.status_code == 200 and answer.json()["guests"] == []
+    finally:
+        loop = loop_module._loops.pop(str(root), None)
+        if loop is not None:
+            loop.stop()
+    assert not (root / "conduit-guests" / ledger_module.FILE_NAME).exists()
+
+
+def test_a_local_file_error_is_storage_unavailable_not_the_mailbox(host, monkeypatch):
+    def broken(_loop):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(handlers, "owner_view", lambda *_a, **_k: broken(None))
+    answer = _client().get(f"{BASE}/guests")
+    assert answer.status_code == 500
+    assert answer.json()["code"] == "storage_unavailable"

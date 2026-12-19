@@ -229,19 +229,23 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
     links.add_argument("--text", help="for answer: your answer, in your words")
     links.add_argument("--share", action="store_true", help="for answer: say what the calendar shows")
     links.add_argument("--decline", action="store_true", help="for answer: don't answer it")
-    # Guest access, stage 1: hidden until stage 2 lets an owner make guests. Added without help=, so argparse
-    # neither lists it nor prints ==SUPPRESS== for it, and kept out of the commands' {...} below.
-    guests = commands.add_parser("guests")
-    guests.add_argument("guests_action", choices=["probe"])
-    # Hermes takes a --profile before the plugin sees it and makes that profile
-    # the active one, so the probe runs in the active profile unless told again.
-    guests.add_argument("--profile", default=None,
-                        help="the bot's profile to run the turns in (default: the active profile)")
-    guests.add_argument("--message", default=None, help="what the guest sends each turn")
-    guests.add_argument("--interval", type=_positive_seconds, default=0.25, help="seconds between stream batches")
-    guests.add_argument("--turns", type=int, default=3, help="how many turns to time")
-    guests.add_argument("--json", action="store_true", help="print the report as JSON")
-    commands.metavar = "{" + ",".join(name for name in commands.choices if name != "guests") + "}"
+    guests = commands.add_parser(
+        "guests",
+        help="Guests: family and friends who reach your bots without a Hermes of their own. List them, or revoke "
+             "one (by id or name); invite them from Conduit",
+    )
+    # The stage 1 probe stays out of the help: no choices= (argparse would list it), checked in _guests.
+    guests.add_argument("guests_action", metavar="{list,revoke}", help="list, or revoke <guest id or name>")
+    guests.add_argument("target", nargs="?", default="", help="for revoke: the guest's id or name")
+    guests.add_argument("--delete-chats", dest="delete_chats", action="store_true",
+                        help="for revoke: also delete their Private chats (otherwise they stay, still Private)")
+    guests.add_argument("--json", action="store_true", help="for list: print the guests as JSON")
+    # The probe's own flags, hidden with it. Hermes takes a --profile before the plugin sees it and makes that
+    # profile the active one, so the probe runs in the active profile unless told again.
+    guests.add_argument("--profile", default=None, help=argparse.SUPPRESS)
+    guests.add_argument("--message", default=None, help=argparse.SUPPRESS)
+    guests.add_argument("--interval", type=_positive_seconds, default=0.25, help=argparse.SUPPRESS)
+    guests.add_argument("--turns", type=int, default=3, help=argparse.SUPPRESS)
     parser.set_defaults(func=dispatch)
 
 
@@ -463,7 +467,7 @@ def dispatch(args: argparse.Namespace) -> int:
         return _links(args)
     if action == "guests":
         return _guests(args)
-    print("Usage: hermes conduit-push {pair|status|test|test-call|redact|e2e|unpair|pulse|prefs|rooms|links}")
+    print("Usage: hermes conduit-push {pair|status|test|test-call|redact|e2e|unpair|pulse|prefs|rooms|links|guests}")
     return 2
 
 
@@ -1155,19 +1159,143 @@ _LINKS_USAGE = {
 }
 
 
+# How long `guests revoke` waits for the dashboard's guest loop to finish a
+# revoke handed to it: its turns get up to 15 s to close, and each device's
+# sender a mailbox call of up to 15 s.
+GUEST_REVOKE_WAIT_S = 60.0
+_GUESTS_USAGE = "Usage: hermes conduit-push guests list [--json] | guests revoke <guest id or name> [--delete-chats]"
+
+
+def _guests_root() -> Path:
+    from hermes_constants import get_hermes_home
+
+    from . import room_identity
+
+    return room_identity.root_home(get_hermes_home())
+
+
 def _guests(args: argparse.Namespace) -> int:
-    """Guest access (stage 1 has only the probe): a throwaway guest's turns
-    through the guest lane and the rooms mailbox, timed."""
+    """Guests: ``list`` and ``revoke``, and the stage 1 probe (hidden): a
+    throwaway guest's turns through the guest lane and the rooms mailbox, timed."""
+    action = getattr(args, "guests_action", None)
+    if action == "list":
+        return _guests_list(bool(getattr(args, "json", False)))
+    if action == "revoke":
+        return _guests_revoke(str(getattr(args, "target", "") or "").strip(), bool(getattr(args, "delete_chats", False)))
+    if action != "probe":
+        print(_GUESTS_USAGE)
+        return 2
+    return _guests_probe(args)
+
+
+def _guest_stores(root: Path) -> tuple:
+    from . import guest_ledger, guest_loop, guest_records
+
+    return (guest_records.GuestRecords(root, profile_names=lambda: guest_loop._profile_names(root)),
+            guest_ledger.Ledger(root))
+
+
+def _guests_list(as_json: bool) -> int:
+    from . import guest_handlers, guest_records
+
+    root = _guests_root()
+    records, ledger = _guest_stores(root)
+    try:
+        view = guest_handlers.owner_view(records, ledger)
+    except guest_records.GuestRecordError as exc:
+        print(f"Guests not read: {exc.message}")
+        return 1
+    if as_json:
+        print(json.dumps(view, indent=2, sort_keys=True))
+        return 0
+    if not view["guests"]:
+        print("No guests. Invite one from Conduit.")
+        return 0
+    for guest in view["guests"]:
+        today = guest["usage"]["today"]
+        cap = f" of {guest['cap_per_day']}" if guest["cap_per_day"] is not None else ""
+        devices = len(guest["devices"])
+        state = " (being revoked; `guests revoke` finishes it)" if guest["revoked"] else ""
+        print(f"{_printable(guest['name'])} [{guest['id']}]{state}")
+        print(f"  {guest['mode'].capitalize()}, bots: {', '.join(guest['bots'])}; "
+              f"{devices} device{'s' if devices != 1 else ''}; {today['turns']}{cap} messages today")
+    return 0
+
+
+def _guests_revoke(target: str, delete_chats: bool) -> int:
+    """Revokes a guest. While the dashboard runs the guest lane, the revoke is
+    handed to its loop, which stops the guest's turns where they run; the
+    guest is marked revoked here first, so nothing they send is served
+    after. Without the dashboard (or if it stops before taking it), it
+    runs here."""
+    from . import guest_handlers, guest_loop, guest_records
+
+    if not target:
+        print(_GUESTS_USAGE)
+        return 2
+    root = _guests_root()
+    records, _ = _guest_stores(root)
+    try:
+        found = guest_handlers.find_guests(records, target)
+    except guest_records.GuestRecordError as exc:
+        print(f"Guests not read: {exc.message}")
+        return 1
+    if not found:
+        print("No guest has that id or name; see `hermes conduit-push guests list`.")
+        return 1
+    if len(found) > 1:
+        print("More than one guest has that name; revoke one by its id:")
+        for guest in found:
+            print(f"  {guest.id}  {_printable(guest.name)}")
+        return 2
+    guest = found[0]
+    name = _printable(guest.name)
+    try:
+        if guest_loop.lease_held(root):
+            records.revoke(guest.id)
+            guest_loop.ask_revoke(root, guest.id, delete_chats=delete_chats)
+            deadline = time.monotonic() + GUEST_REVOKE_WAIT_S
+            while True:
+                answer = guest_loop.revoke_answer(root, guest.id)
+                if answer is not None:
+                    return _guest_revoked(name, answer)
+                if not guest_loop.lease_held(root):
+                    guest_loop.withdraw_revoke(root, guest.id)
+                    break  # the dashboard stopped: it's finished here (again, if it had begun)
+                if time.monotonic() >= deadline:
+                    if guest_loop.withdraw_revoke(root, guest.id):
+                        break  # never taken: it's done here
+                    print(f"{name} is revoked: nothing they send reaches your bots. The dashboard is still "
+                          "finishing it; `hermes conduit-push guests list` shows them until it's done.")
+                    return 0
+                time.sleep(0.25)
+        guest_handlers.revoke(root, guest.id, delete_chats=delete_chats)
+    except guest_records.GuestRecordError as exc:
+        return _guest_revoked(name, {"ok": False, "code": exc.code})
+    except Exception as exc:  # noqa: BLE001 - the record stays revoked: running this again finishes it
+        return _guest_revoked(name, {"ok": False, "code": getattr(exc, "code", None) or type(exc).__name__})
+    return _guest_revoked(name, {"ok": True})
+
+
+def _guest_revoked(name: str, answer: dict) -> int:
+    if answer.get("ok"):
+        print(f"Revoked {name}: their devices can't reach your bots any more.")
+        return 0
+    code = answer.get("code") if isinstance(answer.get("code"), str) else "unknown"
+    if code == "unknown_guest":
+        print(f"{name} was already gone.")
+        return 0
+    print(f"{name} is revoked, but it didn't finish ({_printable(code)}). Run it again to finish it.")
+    return 1
+
+
+def _guests_probe(args: argparse.Namespace) -> int:
     import io
 
     from hermes_constants import get_hermes_home
 
     from . import guest_probe, room_identity
 
-    if getattr(args, "guests_action", None) != "probe":
-        print("Usage: hermes conduit-push guests probe [--profile P] [--message M] [--interval S] [--turns N] "
-              "[--json]")
-        return 2
     profile = str(getattr(args, "profile", None) or _profile_name() or guest_probe.DEFAULT_PROFILE).strip().lower()
     message = getattr(args, "message", None) or guest_probe.DEFAULT_MESSAGE
     as_json = bool(getattr(args, "json", False))

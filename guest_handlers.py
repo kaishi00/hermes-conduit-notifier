@@ -1,0 +1,840 @@
+"""What the guest loop does with each request a guest sends (guest access, stage 2).
+
+``guest_loop.GuestLoop`` opens an envelope, checks the guest's record and the
+reply cache, then calls the handler for its kind with the loop, the guest, the
+device (``GuestPeer``) and the parsed request. A handler returns the
+``guest.reply`` body to answer with, or None when its answer is a turn's own
+envelopes. The loop sends the reply and keeps it for ``req``'s redeliveries,
+except for codes that may pass (``TRANSIENT_CODES``).
+
+A send (``on_send``) is checked in this order: a turn id the ledger already
+has (one still the guest's is answered as a sync from the start; another
+guest's, or one on a bot or in a chat they can't reach any more, is
+``not_yours``), text starting with ``/`` (``slash_refused``), the daily cap
+(``cap_reached``), a retry's earlier attempt, the bot and the chat
+(``not_yours``), and a guest turn running in the chat (``busy``). Then a
+``"new"`` chat is made, the turn goes into the ledger, and the loop runs it.
+A second retry of one attempt is refused ``already_retried`` in the same
+ledger write that would begin it.
+
+A dropped connection is answered from the ledger, never by running a turn
+again (``on_sync``, and a repeated send):
+
+- Reconnect: a running or waiting turn's kept batches after ``after`` go
+  again with their own ids (the mailbox and the guest drop a repeat), and the
+  live pump carries on, to the device that asked too (one of the guest's
+  other devices included). A waiting turn's open ``guest.prompt`` goes again too.
+
+An approval in a guest's turn is the guest's (``guest_loop``): it comes as a
+``guest.prompt``, and ``on_answer`` takes once, always or deny for an open
+prompt of the guest's own turn (``prompt_closed`` otherwise, ``bad_choice``
+for any other choice). Always allow reaches Hermes as once and is kept by the
+ledger for that guest on that bot, never in Hermes' allowlist. ``on_stop``
+stops the guest's own running turn, which then closes failed ``stopped``.
+- Recover: an ended turn's close goes again with the ids it first went with:
+  a done turn's parts, a failed turn's ``guest.failed``, and a lost turn's
+  ``guest.failed`` with code ``lost`` and its tools, each done, failed or
+  unknown.
+- An unknown turn is answered ``unknown``; the app may resend its send.
+
+Only a guest's explicit Retry (a send with ``retry_of``) runs a message
+again, as a turn of its own, only after an attempt that failed or was lost,
+and once per attempt. Its framing tells the bot what the attempts before it
+(the whole retry_of chain) finished, what failed, and what they started with
+an outcome nobody can know, so the bot checks before doing any of it again. The owner never re-runs a turn by itself.
+
+A guest joins with a one-time invite (``invite_link``): the join comes from
+the invite's own sender, and ``on_join`` checks the invite, admits the device
+and records it, using the invite in the same write, so a join that fails
+leaves the invite usable and is answered with a code. ``guest.bots`` lists
+the guest's bots by id and name. ``revoke`` ends a guest on every device at
+once, and Leave (``on_leave``) is the same from the guest's side;
+``remove_device`` ends one device. Each stops the guest's running turns first.
+
+Only codes and sizes are logged, never a name, a token or a message.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+from typing import TYPE_CHECKING, Any, Optional
+
+import json
+from pathlib import Path
+
+from . import (guest_chats, guest_lane, guest_ledger, guest_protocol, guest_records, guest_turns, room_mailbox,
+               sealing, session_titles)
+
+if TYPE_CHECKING:  # pragma: no cover
+    from .guest_lane import GuestPeer
+    from .guest_loop import GuestLoop
+
+logger = logging.getLogger(__name__)
+
+# Refusals worth asking again about: they aren't kept for the request's redeliveries.
+# cap_reached passes at midnight: a send refused then and asked again tomorrow runs.
+# unknown and not_ended pass too: a turn the ledger lacks may arrive with a resent send, and a
+# running attempt ends.
+# approval_failed: Hermes answered an approval with an error that may pass; the prompt stays open.
+TRANSIENT_CODES = frozenset({"unavailable", "busy", "cap_reached", "api_server_off", "api_key_refused",
+                             "create_failed", "list_failed", "read_failed", "get_failed", "too_large",
+                             "unknown", "not_ended", "approval_failed"})
+_LIVE = ("running", "waiting")
+_LOST_STATE = {"done": "done", "failed": "failed", "started": "unknown"}
+
+
+def refused(request: dict, code: str) -> dict:
+    return guest_protocol.reply_body(request["req"], code=code)
+
+
+def framed_message(name: str, text: str, note: Optional[str] = None) -> str:
+    """What a guest's turn sends Hermes: the framing line, a retry's note
+    (``retry_note``) when there is one, then their text."""
+    if note:
+        return f"[{name} is writing.]\n{note}\n{text}"
+    return f"[{name} is writing.]\n{text}"
+
+
+def retry_note(earlier: guest_ledger.Turn, ledger: Optional[guest_ledger.Ledger] = None) -> str:
+    """What a retry tells the bot about the attempts it repeats: the tools
+    they finished, those that failed, and those they started whose outcome
+    nobody knows (an action can succeed before its result is saved). With
+    ``ledger``, every attempt of the retry_of chain counts, oldest first, so a
+    tool left unknown by one attempt stays named after a later one ran none."""
+    groups: dict[str, list[str]] = {"done": [], "failed": [], "unknown": []}
+    for attempt in reversed(_attempts(earlier, ledger)):
+        for tool in lost_tools(attempt):
+            groups[tool["state"]].append(tool["name"])
+    if not any(groups.values()):
+        return "[An earlier attempt at this message stopped before it finished, before running any tools.]"
+    note = "[An earlier attempt at this message stopped before it finished."
+    if groups["done"]:
+        note += f" It finished: {', '.join(groups['done'])}."
+    if groups["failed"]:
+        note += f" It failed: {', '.join(groups['failed'])}."
+    if groups["unknown"]:
+        note += (f" It started these, and whether they went through is unknown: {', '.join(groups['unknown'])}."
+                 " Check whether each happened before doing it again.")
+    return note + "]"
+
+
+def _attempts(earlier: guest_ledger.Turn, ledger: Optional[guest_ledger.Ledger]) -> list[guest_ledger.Turn]:
+    """``earlier`` and the attempts it retried in turn, newest first: the
+    same guest's, each read once, until one the ledger no longer has."""
+    attempts, seen = [earlier], {earlier.id}
+    while ledger is not None and attempts[-1].retry_of and attempts[-1].retry_of not in seen:
+        prior = ledger.get(attempts[-1].retry_of)
+        if prior is None or prior.guest_id != earlier.guest_id:
+            break
+        seen.add(prior.id)
+        attempts.append(prior)
+    return attempts
+
+
+def names(loop: "GuestLoop") -> dict[str, str]:
+    """Guest id to display name, for the chats' ``started_by`` and authors."""
+    return {guest.id: guest.name for guest in loop.records.all()}
+
+
+# --- Ended turns ------------------------------------------------------------------
+
+
+def lost_tools(turn: guest_ledger.Turn) -> list[dict]:
+    """A lost turn's tools as the guest hears them: done and failed as
+    recorded, a call that started and never ended ``unknown``."""
+    return [{"name": name, "state": _LOST_STATE.get(state, "unknown")} for _, name, state in turn.tools]
+
+
+def failed_tools(turn: guest_ledger.Turn) -> Optional[list[dict]]:
+    """A failed turn's tools for its ``guest.failed`` (as ``lost_tools``), or
+    None when no call was left started: then every outcome is known and the
+    close names none. The live close (GuestLoop's) and Recover's both use it."""
+    if any(state == "started" for _, _, state in turn.tools):
+        return lost_tools(turn)
+    return None
+
+
+def close_bodies(turn: guest_ledger.Turn) -> list[tuple[str, dict]]:
+    """The envelopes that closed an ended turn, with the ids they first went
+    with (none for a turn still running). A done turn's parts end at
+    ``last_n``; a failed or lost turn's ``guest.failed`` is ``last_n``, a
+    failed one's with its tools when one was left started (``failed_tools``)."""
+    if turn.state == "done":
+        text, usage = turn.text or "", turn.usage or {}
+        count = len(guest_protocol.done_parts(turn.id, 0, text, usage))
+        first_n = max(0, turn.last_n - count + 1)
+        return [(guest_protocol.DONE, body) for body in guest_protocol.done_parts(turn.id, first_n, text, usage)]
+    if turn.state == "failed":
+        return [(guest_protocol.FAILED, guest_protocol.failed_body(turn.id, turn.last_n,
+                                                                    turn.failure or "turn_failed",
+                                                                    tools=failed_tools(turn)))]
+    if turn.state == "lost":
+        return [(guest_protocol.FAILED, guest_protocol.failed_body(turn.id, turn.last_n, "lost",
+                                                                    tools=lost_tools(turn)))]
+    return []
+
+
+def sync_turn(loop: "GuestLoop", peer: "GuestPeer", turn: guest_ledger.Turn, after: int) -> None:
+    """Sends the guest what it lacks of one of its turns, from the ledger,
+    with the ids each envelope first went with.
+
+    A running or waiting turn (Reconnect): its kept batches after ``after``,
+    and a waiting turn's ``guest.prompt`` batches still open (unanswered),
+    whatever their n. The device
+    that asked joins the live pump's audience (``GuestLoop.live_audience``),
+    so the rest and the close go to it too, the guest's other devices
+    included. The batches and the turn's state are read, and the device
+    joins, under the audience's lock, which the pump holds while it keeps a
+    batch or ends the turn: a batch is either among those read here or goes
+    to this device live, so none falls between (one may go twice, with its
+    own id, which the mailbox drops). If the turn has ended, its close goes
+    from here instead.
+
+    An ended turn (Recover): its close's envelopes after ``after``, or its
+    last one when the guest has them all, so a sync is never left silent.
+
+    A Reconnect that races the turn's end (the turn ended between the sync's
+    first read and this one) resends only the close: the end deletes the
+    kept batches. A done turn's close carries its whole text, but a failed
+    turn's partial streamed text, which was never saved, is not resent."""
+    ledger = loop.ledger
+    if turn.state in _LIVE:
+        audience = loop.live_audience(turn.id)
+        with audience.lock if audience is not None else contextlib.nullcontext():
+            batches = ledger.batches_after(turn.id, -1)
+            now = ledger.get(turn.id)
+            live = now is not None and now.state in _LIVE
+            if live and audience is not None:
+                audience.add(peer)
+            asking: set = set()
+            if live and now.state == "waiting":
+                asking = set(ledger.open_prompts(turn.id))
+            for n, kind, body in batches:
+                if n > after or (kind == guest_protocol.PROMPT and body.get("prompt") in asking):
+                    loop.lane.send(peer, kind, guest_protocol.message_id(turn.id, n), body)
+        if now is None or live:
+            return
+        turn = now  # it ended (and its batches went) before this read them: its close carries the rest
+    closes = close_bodies(turn)
+    for kind, body in [close for close in closes if close[1]["n"] > after] or closes[-1:]:
+        loop.lane.send(peer, kind, guest_protocol.message_id(turn.id, body["n"]), body)
+
+
+def refusal_for(loop: "GuestLoop", guest: guest_records.Guest, turn: guest_ledger.Turn) -> Optional[str]:
+    """None when ``turn`` is still the guest's to read or retry: theirs, on
+    one of their bots, in a chat they may still see. Otherwise the refusal's
+    code. Reads the ledger's chat row, or for an owner's chat Hermes'
+    metadata for it, and never anything of the turn itself."""
+    if turn.guest_id != guest.id or turn.profile not in guest.bots:
+        return "not_yours"
+    chat = loop.ledger.chat(turn.chat_id)
+    if chat is not None:
+        if chat.profile != turn.profile or not guest_chats.can_see(guest, chat, None, loop.ledger):
+            return "not_yours"
+        return None
+    if guest.mode == "private":
+        return "not_yours"
+    try:
+        profile, _ = guest_chats._find_owner_chat(guest, turn.chat_id, loop.ledger, loop.home)
+    except (guest_chats.GuestRefused, guest_turns.GuestTurnError) as exc:
+        return exc.code
+    return None if profile == turn.profile else "not_yours"
+
+
+def answer_existing(loop: "GuestLoop", peer: "GuestPeer", turn: guest_ledger.Turn) -> None:
+    """A send whose turn the ledger already has (a redelivery, a double tap):
+    answered as a sync from the start, and nothing runs again."""
+    sync_turn(loop, peer, turn, -1)
+
+
+# --- Handlers ---------------------------------------------------------------------
+
+
+def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    ledger = loop.ledger
+    turn_id, chat_id = request["turn"], request["chat"]
+    existing = ledger.get(turn_id)
+    if existing is not None:
+        code = refusal_for(loop, guest, existing)
+        if code is not None:
+            return refused(request, code)
+        answer_existing(loop, peer, existing)
+        return None
+    if request["text"].startswith("/"):
+        return refused(request, "slash_refused")
+    if guest.cap_per_day is not None and ledger.usage_today(guest.id)["turns"] >= guest.cap_per_day:
+        return refused(request, "cap_reached")
+    note = None
+    if request.get("retry_of") is not None:
+        earlier = ledger.get(request["retry_of"])
+        if earlier is None:
+            return refused(request, "not_yours")
+        code = refusal_for(loop, guest, earlier)
+        if code is not None:
+            return refused(request, code)
+        if chat_id == "new":
+            # The app can't know the chat a first message made: the retry goes where its attempt ran.
+            if request["bot"] != earlier.profile:
+                return refused(request, "not_yours")
+            chat_id = earlier.chat_id
+        elif earlier.chat_id != chat_id:
+            return refused(request, "not_yours")
+        if earlier.state not in ("failed", "lost"):
+            return refused(request, "not_ended")
+        note = retry_note(earlier, ledger)
+    try:
+        if chat_id == "new":
+            profile = request["bot"]
+            if profile not in guest.bots:
+                return refused(request, "not_yours")
+            endpoint = guest_turns.api_endpoint(loop.profile_home(profile), profile)
+        else:
+            chat = ledger.chat(chat_id)
+            if chat is not None:
+                if not guest_chats.can_see(guest, chat, None, ledger) or request.get("bot") not in (None, chat.profile):
+                    return refused(request, "not_yours")
+                profile = chat.profile
+                endpoint = guest_turns.api_endpoint(loop.profile_home(profile), profile)
+            elif guest.mode == "private":
+                return refused(request, "not_yours")
+            else:
+                profile, endpoint = guest_chats._find_owner_chat(guest, chat_id, ledger, loop.home)
+                if request.get("bot") not in (None, profile):
+                    return refused(request, "not_yours")
+            if ledger.active_guest_turn(chat_id) is not None:
+                return refused(request, "busy")
+        if not loop.holding():
+            return refused(request, "unavailable")  # the lease went while this was checked: nothing starts
+        if chat_id == "new":
+            chat_id = guest_turns.create_chat(*endpoint, guest_id=guest.id)
+            try:
+                ledger.add_chat(guest_ledger.Chat(chat_id, profile, guest.id, guest.mode, int(loop.clock())))
+            except Exception:
+                guest_turns.delete_chat(*endpoint, chat_id)
+                raise
+    except guest_chats.GuestRefused as exc:
+        return refused(request, exc.code)
+    except guest_turns.GuestTurnError as exc:
+        return refused(request, exc.code)
+    message = framed_message(guest.name, request["text"], note)
+    try:
+        turn, made = ledger.begin(turn_id, guest.id, chat_id, profile, retry_of=request.get("retry_of"),
+                                  prompt_sha=guest_turns.prompt_digest(message))
+    except guest_ledger.AlreadyRetried:
+        return refused(request, "already_retried")
+    if not made:
+        code = refusal_for(loop, guest, turn)
+        if code is not None:
+            return refused(request, code)
+        answer_existing(loop, peer, turn)
+        return None
+    # The record is read again after the begin, not before: a revoke marks the guest before it
+    # looks for their turns, so either it finds this row (and stops it) or this read sees it.
+    try:
+        current = loop.records.get(guest.id)
+    except Exception:
+        _drop_begun(loop, turn, "unavailable", forgotten=False)
+        raise
+    # The device too: a removal records it gone before it looks for the guest's turns, so either
+    # it finds this row or this read sees the device gone.
+    if current is None or not current.active or all(d.id != peer.id for d in current.devices):
+        _drop_begun(loop, turn, "revoked", forgotten=current is None)
+        loop.lane.send(peer, guest_protocol.REVOKED, f"v.{request['req']}", guest_protocol.revoked_body())
+        return None
+    loop.start_turn(guest, peer, turn, endpoint, message)
+    return None
+
+
+def _drop_begun(loop: "GuestLoop", turn: guest_ledger.Turn, code: str, *, forgotten: bool) -> None:
+    """Ends a turn the ledger has just begun and nothing will run, so no row
+    is left running. A guest already forgotten (their revoke has finished)
+    has the row deleted too, as the revoke would have."""
+    try:
+        loop.ledger.end(turn.id, "failed", failure=code, last_n=turn.last_n)
+        if forgotten:
+            loop.ledger.forget_guest(turn.guest_id, chats=False)
+    except Exception as exc:  # noqa: BLE001 - the next holder's recovery ends a row left running
+        logger.warning("A guest turn that won't run not ended (%s)", type(exc).__name__)
+
+
+def on_sync(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    """Reconnect or Recover one of the guest's turns (``sync_turn``); a turn
+    the ledger doesn't have is ``unknown``. One that isn't the guest's any
+    more (another guest's, on a bot they lost, in a chat they can't see) is
+    ``not_yours``, with nothing of it read (``refusal_for``)."""
+    turn = loop.ledger.get(request["turn"])
+    if turn is None:
+        return refused(request, "unknown")
+    code = refusal_for(loop, guest, turn)
+    if code is not None:
+        return refused(request, code)
+    sync_turn(loop, peer, turn, request["after"])
+    return None
+
+
+def on_answer(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    """A guest's answer to a prompt of their own turn. Hermes hears it once
+    (``POST /v1/runs/{run_id}/approval``); a repeat of the same request is
+    answered from the reply cache, and another answer to a prompt that's
+    answered is ``prompt_closed``. Always allow reaches Hermes as once, and
+    the plugin keeps the approval's patterns for this guest on this bot."""
+    ledger = loop.ledger
+    turn = ledger.get(request["turn"])
+    if turn is None:
+        return refused(request, "unknown")
+    code = refusal_for(loop, guest, turn)
+    if code is not None:
+        return refused(request, code)
+    prompt = ledger.prompt(turn.id, request["prompt"]) if turn.state in _LIVE else None
+    if prompt is None or not turn.run_id:
+        return refused(request, "prompt_closed")
+    choice = request["choice"]
+    if prompt["kind"] != "approval" or choice not in prompt["choices"]:
+        return refused(request, "bad_choice")
+    if not ledger.close_prompt(turn.id, prompt["prompt"]):
+        return refused(request, "prompt_closed")
+    try:
+        endpoint = guest_turns.api_endpoint(loop.profile_home(turn.profile), turn.profile)
+        guest_turns.answer_approval(*endpoint, turn.run_id, "deny" if choice == "deny" else "once",
+                                    prompt["prompt"])
+    except guest_turns.GuestTurnError as exc:
+        if exc.code != "prompt_closed":
+            ledger.reopen_prompt(turn.id, prompt["prompt"])  # Hermes never heard it: it can be answered again
+        elif not ledger.open_prompts(turn.id):
+            ledger.resumed(turn.id)
+        logger.info("Guest's approval answer not taken (%s)", exc.code)
+        return refused(request, exc.code)
+    except Exception:
+        ledger.reopen_prompt(turn.id, prompt["prompt"])
+        raise
+    if choice == "always":
+        try:
+            for pattern in prompt["patterns"]:
+                ledger.allow(guest.id, turn.profile, pattern)
+        except Exception as exc:  # noqa: BLE001 - Hermes took the answer: the turn goes on, unkept
+            # The next such approval asks again (the safe side). Only the error's type is logged.
+            logger.warning("Guest's Always allow not kept (%s): the next one asks again", type(exc).__name__)
+    if not ledger.open_prompts(turn.id):
+        ledger.resumed(turn.id)
+    logger.info("Guest answered an approval (%s)", choice)
+    return guest_protocol.reply_body(request["req"], {"choice": choice})
+
+
+def on_stop(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    """A guest's Stop of their own turn: its run is stopped (now, or as soon
+    as it starts), and the turn closes through its stream failed ``stopped``.
+    A turn that already ended is answered with its state, nothing stopped."""
+    ledger = loop.ledger
+    turn = ledger.get(request["turn"])
+    if turn is None:
+        return refused(request, "unknown")
+    code = refusal_for(loop, guest, turn)
+    if code is not None:
+        return refused(request, code)
+    if turn.state not in _LIVE:
+        return guest_protocol.reply_body(request["req"], {"state": turn.state})
+    if not loop.stop_turn(turn.id) and turn.run_id:
+        # Not a turn this process runs (a restart's orphan, ended lost on the next pass): stop its run anyway.
+        try:
+            stopped = guest_turns.stop_run(*guest_turns.api_endpoint(loop.profile_home(turn.profile), turn.profile),
+                                           turn.run_id)
+        except guest_turns.GuestTurnError as exc:
+            return refused(request, exc.code)
+        if not stopped:
+            return refused(request, "unavailable")  # Hermes didn't say it stopped: the Stop can be sent again
+    return guest_protocol.reply_body(request["req"], {"state": "stopping"})
+
+
+def on_chats(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    try:
+        rows = guest_chats.list_for(guest, request["bot"], loop.ledger, loop.home, names=names(loop))
+    except (guest_chats.GuestRefused, guest_turns.GuestTurnError) as exc:
+        return refused(request, exc.code)
+    return guest_protocol.reply_body(request["req"], {"chats": rows})
+
+
+def on_page(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    try:
+        page = guest_chats.page_for(guest, request["chat"], request.get("before"), loop.ledger, loop.home,
+                                    names=names(loop))
+    except (guest_chats.GuestRefused, guest_turns.GuestTurnError) as exc:
+        return refused(request, exc.code)
+    return _fitted(request["req"], page)
+
+
+def _fitted(req: str, page: dict) -> dict:
+    """A page reply that fits one envelope: the oldest messages go first, and
+    ``more`` then says they're there. A message too big for an envelope on
+    its own goes alone with its text cut to fit (``truncated: true``; its id,
+    role and time kept), so the guest can still page past it."""
+    messages = list(page.get("messages") or [])
+    more = bool(page.get("more"))
+    while True:
+        body = guest_protocol.reply_body(req, {**page, "messages": messages, "more": more})
+        if guest_protocol.encoded_len(body) <= guest_protocol.DONE_PART_BYTES:
+            return body
+        if len(messages) > 1:
+            messages, more = messages[1:], True
+            continue
+        cut = _cut_to_fit(req, page, messages[0], more) if messages else None
+        return cut if cut is not None else guest_protocol.reply_body(req, code="too_large")
+
+
+def _cut_to_fit(req: str, page: dict, message: dict, more: bool) -> Optional[dict]:
+    """The page with ``message`` alone, its text cut to the longest start that
+    fits; None when not even an empty text does."""
+    text = str(message.get("text") or "")
+
+    def body_of(length: int) -> dict:
+        kept = {**message, "text": text[:length], "truncated": True}
+        return guest_protocol.reply_body(req, {**page, "messages": [kept], "more": more})
+
+    if guest_protocol.encoded_len(body_of(0)) > guest_protocol.DONE_PART_BYTES:
+        return None
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if guest_protocol.encoded_len(body_of(middle)) <= guest_protocol.DONE_PART_BYTES:
+            low = middle
+        else:
+            high = middle - 1
+    logger.info("Guest page message cut to fit an envelope (%d of %d chars)", low, len(text))
+    return body_of(low)
+
+
+# --- Join, Leave, Revoke ---------------------------------------------------------
+
+URL_PREFIX = "conduit://guest#"
+URL_VERSION = 1
+# Who an invite says it's from when the owner gave no name.
+OWNER_FALLBACK = "Your host"
+# The id revoke's guest.revoked goes with (the loop's own answers to a request go as ``v.{req}``).
+REVOKED_ID = "v.revoked"
+
+
+def join_key(req: str) -> str:
+    """Where the ledger's reply cache keeps a join's welcome (apart from guest.reply bodies)."""
+    return f"join.{req}"
+
+
+def welcome_id(req: str) -> str:
+    """The envelope id of a join's welcome: its own, so a refused try and a later welcome don't share one."""
+    return f"w.{req}"
+
+
+def bot_list(home: Any, bots: tuple[str, ...]) -> list[dict]:
+    """The guest's bots on the wire: each profile id and the name Conduit
+    shows for it (``session_titles``). No pictures yet: the guest has no way
+    to fetch one over the lane."""
+    listed = []
+    for bot in bots:
+        try:
+            listed.append(guest_protocol.bot_body(bot, session_titles._bot_name(guest_chats._profile_home(home, bot))))
+        except Exception as exc:  # noqa: BLE001 - one bot's unreadable profile never hides the rest
+            logger.info("A guest's bot left out of their list (%s)", type(exc).__name__)
+    return listed
+
+
+def _loop_for(root: Any, loop: Optional["GuestLoop"]) -> "GuestLoop":
+    """The given loop, else this process's for ``root`` (it runs the turns), else one that only does the work."""
+    if loop is not None:
+        return loop
+    from . import guest_loop  # the loop imports this module
+
+    with guest_loop._loops_lock:
+        found = guest_loop._loops.get(str(Path(root)))
+    return found if found is not None else guest_loop.GuestLoop(root, home=root)
+
+
+def invite_link(root: Any, name: str, mode: str, bots: tuple[str, ...], *, guest_id: Optional[str] = None,
+                owner: Optional[str] = None, loop: Optional["GuestLoop"] = None) -> dict:
+    """A one-time invite for a guest (or another device of ``guest_id``'s):
+    ``{url, invite: {id, name, bots, mode, expires_at}}``. The lane's inbox
+    gets the invite's sender (``gi-{id}``) with a fresh token, which the URL
+    carries with the secret; only the secret's hash is kept. ``owner`` is who
+    the guest sees it's from."""
+    loop = _loop_for(root, loop)
+    owner = " ".join(owner.split())[:guest_records.MAX_NAME] if isinstance(owner, str) else ""
+    owner = owner or OWNER_FALLBACK
+    invite, secret = loop.records.invite(name, mode, tuple(bots), guest_id=guest_id, owner=owner)
+    token = room_mailbox.new_token()
+    lane = loop.lane
+    try:
+        identity = lane.identity()
+        lane.put_invite_sender(invite.id, token)
+        mailbox_url = lane.mailbox().url
+    except BaseException:
+        loop.records.cancel_invite(invite.id)
+        with contextlib.suppress(Exception):
+            lane.forget_invite_sender(invite.id)  # it may have been put without an answer
+        raise
+    payload = {"v": URL_VERSION, "owner": owner, "mailbox": mailbox_url, "inbox": identity.inbox,
+               "sign": sealing.b64u(identity.signing_public), "seal": sealing.b64u(identity.sealing_public),
+               "invite": invite.id, "token": token, "secret": secret, "exp": invite.expires_at,
+               "bots": bot_list(loop.home, invite.bots)}
+    encoded = sealing.b64u(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+    return {"url": URL_PREFIX + encoded,
+            "invite": {"id": invite.id, "name": invite.name, "bots": list(invite.bots), "mode": invite.mode,
+                       "expires_at": invite.expires_at}}
+
+
+def on_join(loop: "GuestLoop", peer: "guest_lane.Joining", request: dict) -> None:
+    """A device's join (``GuestLoop._handle_join`` has found no guest has
+    it). The invite is checked, the device admitted, then the invite used
+    and the device recorded in one write (``GuestRecords.join``): a join
+    that fails anywhere leaves the invite unused and is answered with a
+    code (``unavailable`` when it may pass), never left silent. The welcome
+    is kept for the join's redeliveries before it goes, and the invite's
+    sender is deleted only after it went, so a guest whose welcome didn't
+    arrive can ask again."""
+    records, lane = loop.records, loop.lane
+
+    def refuse(code: str) -> None:
+        logger.info("A guest's join refused (%s)", code)
+        lane.send(peer, guest_protocol.REPLY, guest_protocol.reply_id(request["req"]), refused(request, code))
+
+    try:
+        invite = records.check_invite(request["invite"], request["secret"])
+    except guest_records.GuestRecordError as exc:
+        return refuse(exc.code if exc.code.startswith("invite_") else "unavailable")
+    try:
+        token = lane.admit(peer.peer())
+    except Exception as exc:  # noqa: BLE001 - a mailbox that didn't answer: the join can be sent again
+        logger.info("A guest's device not admitted (%s)", getattr(exc, "code", type(exc).__name__))
+        return refuse("unavailable")
+    device = guest_records.Device(id=peer.id, name=request["device"]["name"], joined_at=0, last_seen=0)
+    try:
+        guest = records.join(invite.id, request["secret"], device)
+    except Exception as exc:  # noqa: BLE001 - undo the admit, whatever stopped the record
+        try:
+            lane.forget(peer.id)
+        except Exception as undo:  # noqa: BLE001 - its sender can only send what the lane drops as no guest's
+            logger.warning("A refused join's device not forgotten (%s)", getattr(undo, "code", type(undo).__name__))
+        code = exc.code if isinstance(exc, guest_records.GuestRecordError) else "unavailable"
+        return refuse("unavailable" if code in ("unreadable", "invalid") else code)
+    _welcome(loop, peer, request, guest, invite, token)
+    logger.info("A guest joined")
+
+
+def finish_join(loop: "GuestLoop", peer: "guest_lane.Joining", request: dict, guest: guest_records.Guest) -> None:
+    """A join again from a device an active guest already has, under the key
+    the lane keeps for it, with no welcome kept for it: the join was
+    recorded but its welcome was never kept or sent (a crash between the
+    two, or both failing). The same device finishes it through the invite it
+    used (its secret checked again): it's admitted again, with a new token,
+    and welcomed. Anything else is refused ``already_joined``."""
+    try:
+        invite = loop.records.used_invite(request["invite"], request["secret"])
+    except Exception as exc:  # noqa: BLE001 - unreadable is never "this device's invite"
+        logger.warning("Guest records unreadable (%s): a join refused", getattr(exc, "code", type(exc).__name__))
+        invite = None
+        code = "unavailable"
+    else:
+        code = "already_joined"
+    if invite is None:
+        loop.lane.send(peer, guest_protocol.REPLY, guest_protocol.reply_id(request["req"]), refused(request, code))
+        return
+    try:
+        token = loop.lane.admit(peer.peer())
+    except Exception as exc:  # noqa: BLE001 - a mailbox that didn't answer: the join can be sent again
+        logger.info("A guest's device not admitted again (%s)", getattr(exc, "code", type(exc).__name__))
+        loop.lane.send(peer, guest_protocol.REPLY, guest_protocol.reply_id(request["req"]),
+                       refused(request, "unavailable"))
+        return
+    _welcome(loop, peer, request, guest, invite, token)
+    logger.info("A guest's interrupted join finished")
+
+
+def _welcome(loop: "GuestLoop", peer: "guest_lane.Joining", request: dict, guest: guest_records.Guest,
+             invite: guest_records.Invite, token: str) -> None:
+    """Keeps the join's welcome for its redeliveries, sends it, then deletes
+    the invite's sender."""
+    welcome = guest_protocol.welcome_body(request["req"], guest.id, invite.owner or OWNER_FALLBACK, token,
+                                          bot_list(loop.home, guest.bots))
+    try:
+        loop.ledger.remember_reply(guest.id, join_key(request["req"]), welcome)
+    except Exception as exc:  # noqa: BLE001 - the guest still gets its welcome
+        logger.warning("A guest's welcome not kept (%s)", type(exc).__name__)
+    loop.lane.send(peer, guest_protocol.WELCOME, welcome_id(request["req"]), welcome)
+    try:
+        loop.lane.forget_invite_sender(invite.id)
+    except Exception as exc:  # noqa: BLE001 - the invite is used: a join through it is refused invite_used
+        logger.info("A used invite's sender not deleted (%s)", getattr(exc, "code", type(exc).__name__))
+
+
+def on_bots(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    """The guest's bots: each id and name, in one envelope."""
+    body = guest_protocol.reply_body(request["req"], {"bots": bot_list(loop.home, guest.bots)})
+    if guest_protocol.encoded_len(body) > guest_protocol.DONE_PART_BYTES:
+        return refused(request, "too_large")
+    return body
+
+
+def on_leave(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    """The guest's Leave: ``revoke`` from their side, Private chats kept.
+    Its answer is the ``guest.revoked`` each device gets. The guest is marked
+    revoked here, so whatever they sent after it is answered revoked; the
+    rest of the revoke, which waits for their turns to close, runs off the
+    reading thread (``GuestLoop.run_chore``), so other guests' requests
+    aren't held up."""
+    loop.records.revoke(guest.id)
+
+    def leave() -> None:
+        try:
+            revoke(loop.root, guest.id, loop=loop)
+        except Exception as exc:  # noqa: BLE001 - the record stays revoked: the owner's Revoke finishes it
+            logger.warning("A guest's Leave didn't finish (%s)", getattr(exc, "code", type(exc).__name__))
+
+    loop.run_chore(f"leave-{guest.id}", leave)
+    return None
+
+
+def _tell_revoked(loop: "GuestLoop", device_id: str) -> None:
+    try:
+        peer = loop.lane.peer(device_id)
+        if peer is not None:
+            loop.lane.send(peer, guest_protocol.REVOKED, REVOKED_ID, guest_protocol.revoked_body())
+    except Exception as exc:  # noqa: BLE001 - best effort: its sender goes next either way
+        logger.info("A guest's device not told it was revoked (%s)", getattr(exc, "code", type(exc).__name__))
+
+
+def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Optional["GuestLoop"] = None) -> None:
+    """Ends a guest, every device at once, in this order, so a crash midway
+    leaves a guest who is revoked and can't send: the record is marked
+    revoked (every envelope after is answered ``guest.revoked``), their
+    turns are stopped and closed, each device is told, each device's sender
+    is deleted with what it left, the ledger forgets them (turns, replies,
+    Always allows; with ``delete_chats`` their Private chats too, each
+    deleted in Hermes first, and the ledger rows of the Shared chats they
+    started, which stay in Hermes as ordinary chats of the bot), and the
+    record goes. A Private chat Hermes didn't delete (or whose delete
+    raised) keeps its row, so it stays Private. A device whose sender
+    couldn't be deleted raises after the rest were tried, the record kept
+    revoked, so revoking again finishes it.
+
+    A send racing the revoke never leaves a run going: the send reads the
+    record after its turn's begin, and the worker reads the row and the
+    record again right before the run is made and once it's made
+    (``GuestLoop.still_theirs``)."""
+    loop = _loop_for(root, loop)
+    guest = loop.records.revoke(guest_id)
+    loop.end_guest_turns(guest_id)
+    for device in guest.devices:
+        _tell_revoked(loop, device.id)
+    failed: Optional[Exception] = None
+    for device in guest.devices:
+        try:
+            loop.lane.forget(device.id)
+        except Exception as exc:  # noqa: BLE001 - the others still go
+            failed = exc
+            logger.warning("A revoked guest's device sender not deleted (%s)", getattr(exc, "code", type(exc).__name__))
+    if failed is not None:
+        raise failed
+    kept: list[str] = []
+    if delete_chats:
+        for chat in loop.ledger.chats_of(guest_id):
+            if chat.mode != "private":
+                continue
+            try:
+                deleted = guest_turns.delete_chat(*guest_turns.api_endpoint(loop.profile_home(chat.profile),
+                                                                            chat.profile), chat.id)
+            except guest_turns.API_ERRORS as exc:
+                logger.info("A revoked guest's Private chat not deleted (%s)", getattr(exc, "code", type(exc).__name__))
+                deleted = False
+            if not deleted:
+                kept.append(chat.id)  # still in Hermes: it stays Private
+    loop.ledger.forget_guest(guest_id, chats=delete_chats and not kept)
+    if delete_chats and kept:
+        for chat in loop.ledger.chats_of(guest_id):
+            if chat.id not in kept:
+                loop.ledger.forget_chat(chat.id)
+    loop.records.forget(guest_id)
+    # A send that began its turn after the ledger forgot the guest, and read the record (revoked)
+    # before it went, ended that turn without running it: its row goes too.
+    loop.ledger.forget_guest(guest_id, chats=False)
+    logger.info("A guest was revoked")
+
+
+def remove_device(root: Any, guest_id: str, device_id: str, *, loop: Optional["GuestLoop"] = None) -> None:
+    """Ends one of a guest's devices; the guest and their others stay. The
+    device leaves the record first (its envelopes are answered
+    ``guest.revoked`` from then), the guest's running turns are stopped and
+    closed (the ledger doesn't say which device a turn streams to, so the
+    guest's turns on their other devices stop too), the device is told, and
+    its sender goes with what it left. A removal whose sender delete failed
+    or whose run stops didn't all go through (``run_still_going``) is
+    finished by asking again: for a device no guest has that the lane still
+    keeps, the guest's turns are stopped again and its sender deleted."""
+    loop = _loop_for(root, loop)
+    guest = loop.records.get(guest_id)
+    if guest is None or all(d.id != device_id for d in guest.devices):
+        if guest is not None and loop.records.by_device(device_id) is None and loop.lane.peer(device_id) is not None:
+            loop.end_guest_turns(guest_id)  # a removal whose stops didn't all go through tries them again
+            _tell_revoked(loop, device_id)
+            loop.lane.forget(device_id)
+            logger.info("A removed guest device's sender was deleted")
+            return
+        raise guest_records.GuestRecordError("unknown_device", "That device isn't this guest's")
+    loop.records.remove_device(guest_id, device_id)
+    loop.end_guest_turns(guest_id)
+    _tell_revoked(loop, device_id)
+    loop.lane.forget(device_id)
+    logger.info("A guest's device was removed")
+
+
+# --- The owner's view ------------------------------------------------------------
+
+
+def guest_row(guest: guest_records.Guest, ledger: guest_ledger.Ledger) -> dict:
+    """One guest as the owner's routes and the CLI show them: no secret, no
+    token, no message, only what the owner set and counts."""
+    return {"id": guest.id, "name": guest.name, "mode": guest.mode, "bots": list(guest.bots),
+            "cap_per_day": guest.cap_per_day,
+            "devices": [{"id": d.id, "name": d.name, "last_seen": d.last_seen} for d in guest.devices],
+            "usage": {"today": ledger.usage_today(guest.id), "month": ledger.usage_month(guest.id)},
+            "allowed": [{"bot": bot, **row} for bot in guest.bots for row in ledger.allowed(guest.id, bot)],
+            "revoked": not guest.active}
+
+
+def owner_view(records: guest_records.GuestRecords, ledger: guest_ledger.Ledger) -> dict:
+    """The owner's guests, and the Private guest chats the owner's apps leave
+    out of their chat lists (``private_sessions``)."""
+    return {"guests": [guest_row(guest, ledger) for guest in records.all()],
+            "private_sessions": sorted(ledger.private_chat_ids())}
+
+
+def chat_authors(records: guest_records.GuestRecords, ledger: guest_ledger.Ledger, chat_ids: list[str]) -> dict:
+    """Which of ``chat_ids`` are Shared chats a guest started, and who: ``{id:
+    {guest, name}}``. Owner chats, Private chats and chats of a guest no
+    longer here are left out."""
+    known = {guest.id: guest for guest in records.all()}
+    authors = {}
+    for chat_id in dict.fromkeys(chat_ids):
+        chat = ledger.chat(chat_id)
+        if chat is None or chat.mode != "shared" or chat.started_by not in known:
+            continue
+        authors[chat_id] = {"guest": chat.started_by, "name": known[chat.started_by].name}
+    return authors
+
+
+def find_guests(records: guest_records.GuestRecords, target: str) -> list[guest_records.Guest]:
+    """The guest whose id is ``target``, else every guest named it (case aside)."""
+    guests = records.all()
+    by_id = [guest for guest in guests if guest.id == target]
+    if by_id:
+        return by_id
+    wanted = " ".join(target.split()).casefold()
+    return [guest for guest in guests if guest.name.casefold() == wanted]
+
+
+HANDLERS: dict[str, Any] = {
+    guest_protocol.BOTS: on_bots,
+    guest_protocol.LEAVE: on_leave,
+    guest_protocol.SEND: on_send,
+    guest_protocol.CHATS: on_chats,
+    guest_protocol.PAGE: on_page,
+    guest_protocol.SYNC: on_sync,
+    guest_protocol.ANSWER: on_answer,
+    guest_protocol.STOP: on_stop,
+}

@@ -1,0 +1,356 @@
+"""Guests: the owner's family and friends who reach the owner's bots through
+the guest lane without a Hermes of their own (guest access, stage 2).
+
+The routes are the owner's, for Conduit on the iPhone and the desktop:
+invites, the guest list with each guest's usage and Always allows, changing
+a guest, revoking one or removing one of their devices, and which Shared
+chats a guest started. The guest loop (guest_loop.py) runs in the process
+serving the dashboard: it starts when this module loads there, and from any
+guest route, as Linked Rooms' loop does.
+
+Every refusal carries a ``code`` (``unknown_bot``, ``unknown_guest``,
+``unknown_device``, ``invalid``…). Nothing a route answers carries a secret
+or a token, except the invite's own URL the owner asked for, and nothing is
+logged but codes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import sqlite3
+import sys
+import urllib.error
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Callable, Dict, Optional
+
+from fastapi import HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+
+from . import core
+
+logger = core.logger
+router = core.router
+
+NO_STORE = {"Cache-Control": "no-store"}
+GUESTS_LIMIT = 60
+GUESTS_WINDOW_S = 60.0
+GUESTS_MAX_BODY_BYTES = 8 * 1024
+# An invite, a revoke and removing a device wait on the rooms mailbox (up to
+# 15 s a call), and a revoke on the guest's turns closing (up to 15 s more).
+# They get a small pool of their own, as Linked Rooms' calls do.
+GUESTS_WORKERS = 4
+GUESTS_TIMEOUT_S = 50.0
+MAX_CHAT_IDS = 200
+MAX_CHAT_ID = 128
+# A records or mailbox refusal's code, as an HTTP status.
+_STATUS = {"invalid": 400, "unknown_bot": 400, "unknown_guest": 404, "unknown_device": 404, "revoked": 409,
+           "too_many_invites": 409, "too_many_guests": 409, "unreadable": 503, "mailbox_unavailable": 502,
+           "run_still_going": 503}
+_PATCH_FIELDS = {"name", "mode", "bots", "cap_per_day"}
+
+_guests_limiter = core._MintLimiter(GUESTS_LIMIT, GUESTS_WINDOW_S, message="Too many guest requests; try again shortly")
+_guests_executor = ThreadPoolExecutor(max_workers=GUESTS_WORKERS, thread_name_prefix="conduit-guests")
+
+
+class _Refused(Exception):
+    def __init__(self, code: str, message: str, status: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.status = status or _STATUS.get(code, 400)
+
+
+def _module(name: str) -> Any:
+    return core._plugin_package_module(name)
+
+
+def _root() -> Path:
+    return _module("room_identity").root_home(core._calls_home())
+
+
+def _start_guest_loop() -> None:
+    """Starts this process's guest loop when it serves the dashboard."""
+    if "hermes_cli.web_server" not in sys.modules:
+        return  # not the dashboard (tests, a plugin host process): a guest route starts it
+    try:
+        root = _root()
+        _module("guest_loop").start(root, root)
+    except Exception:  # noqa: BLE001 - the guests only, never the routes
+        logger.warning("Conduit plugin: couldn't start the guest lane's loop; a guest route tries again",
+                       exc_info=True)
+
+
+def _loop() -> Any:
+    """The loop the routes act through: this process's own (started) in the
+    dashboard, so a revoke stops the turns where they run; elsewhere one that
+    only does the work."""
+    _start_guest_loop()
+    return _module("guest_handlers")._loop_for(_root(), None)
+
+
+def _refusal(exc: _Refused) -> JSONResponse:
+    return JSONResponse({"detail": str(exc), "code": exc.code}, status_code=exc.status, headers=NO_STORE)
+
+
+async def _route(action: Callable[[Any], Any], route: str, *, mailbox: bool = False) -> Any:
+    """Runs ``action(loop)`` off the event loop, behind the limit. A records
+    refusal answers with its code; a mailbox that didn't answer, 502."""
+    records = _module("guest_records")
+    # Network failures are OSErrors too (URLError, timeouts, resets): the mailbox's, unlike a local file's.
+    mailbox_errors = (_module("room_mailbox").MailboxError, _module("guest_lane").GuestLaneError,
+                      urllib.error.URLError, TimeoutError, ConnectionError)
+    ledger_errors = (sqlite3.Error, _module("guest_ledger").LedgerReadError)
+
+    def run() -> Any:
+        try:
+            return action(_loop())
+        except records.GuestRecordError as exc:
+            raise _Refused(exc.code, exc.message) from None
+        except ledger_errors as exc:
+            logger.warning("Guest ledger unavailable for a %s (%s)", route, type(exc).__name__)
+            raise _Refused("unavailable", "The guests' turn ledger can't be read right now; try again shortly",
+                           503) from None
+        except mailbox_errors as exc:
+            logger.info("A guest %s's mailbox call failed (%s)", route, getattr(exc, "code", type(exc).__name__))
+            raise _Refused("mailbox_unavailable", "The rooms mailbox didn't answer; try again in a minute") from None
+        except OSError as exc:
+            # A local file (records, ledger, requests): not the mailbox, which has its own errors above.
+            logger.warning("Guest %s couldn't use its local files (%s)", route, type(exc).__name__)
+            raise _Refused("storage_unavailable", "The guests' files on this host can't be read or written",
+                           500) from None
+
+    try:
+        await core._run_scoped(None, lambda: _guests_limiter.acquire(core._limiter_key(None)))
+        if mailbox:
+            return await asyncio.wait_for(core._run_scoped(None, run, _guests_executor), timeout=GUESTS_TIMEOUT_S)
+        return await core._run_scoped(None, run)
+    except _Refused as exc:
+        return _refusal(exc)
+    except asyncio.TimeoutError:
+        logger.warning("A guest %s for Conduit timed out after %ss", route, GUESTS_TIMEOUT_S)
+        return _refusal(_Refused("timed_out", "It's taking longer than it should; it finishes on its own, so look "
+                                              "at the guests again in a minute", 504))
+    except core.TokenError as exc:
+        return _refusal(_Refused(exc.code or "refused", str(exc), exc.status))
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **NO_STORE}
+        raise
+    except Exception as exc:
+        raise core._unexpected(route, exc, feature="Guests")
+
+
+def _object(body: Any) -> Dict[str, Any]:
+    if not isinstance(body, dict):
+        raise _Refused("invalid", "Expected a JSON object")
+    return body
+
+
+def _text(value: Any, field: str, *, optional: bool = False) -> Optional[str]:
+    if value is None and optional:
+        return None
+    if not isinstance(value, str):
+        raise _Refused("invalid", f"{field} is text")
+    return value
+
+
+def _bots(value: Any) -> tuple:
+    if not isinstance(value, list) or not value or not all(isinstance(bot, str) for bot in value):
+        raise _Refused("invalid", "bots is a list of the bots' profile names")
+    return tuple(value)
+
+
+def _id(value: str, field: str = "guest") -> str:
+    # A device's id is its envelope link id (room_envelope.LINK_ID), longer than a guest's.
+    pattern = _module("room_envelope").LINK_ID if field == "device" else _module("guest_records").ID
+    if not pattern.fullmatch(value):
+        raise _Refused("invalid", f"That isn't a {field} id")
+    return value
+
+
+async def _checked(build: Callable[[], Any]) -> Any:
+    """``build()``'s checks before the route runs: a refusal answers here."""
+    try:
+        return build()
+    except _Refused as exc:
+        return _refusal(exc)
+
+
+def _guest(loop: Any, guest_id: str) -> Any:
+    guest = loop.records.get(guest_id)
+    if guest is None:
+        raise _Refused("unknown_guest", "That guest isn't here")
+    return guest
+
+
+# --- Routes ----------------------------------------------------------------------
+
+
+@router.post("/guests/invites")
+async def post_guest_invite(request: Request, response: Response) -> Any:
+    """A one-time invite for a new guest, or another device of ``guest_id``'s:
+    ``{url, invite: {id, name, bots, mode, expires_at}}``. The URL (also the
+    QR code's payload) is good for one join within 24 hours. ``owner`` is who
+    the guest sees it's from (``Your host`` when left out)."""
+    response.headers["Cache-Control"] = "no-store"
+    body = await core._read_json_body(request, GUESTS_MAX_BODY_BYTES)
+
+    def build() -> tuple:
+        fields = _object(body)
+        guest_id = _text(fields.get("guest_id"), "guest_id", optional=True)
+        return (_text(fields.get("name"), "name"), fields.get("mode"), _bots(fields.get("bots")),
+                guest_id if guest_id is None else _id(guest_id), _text(fields.get("owner"), "owner", optional=True))
+
+    checked = await _checked(build)
+    if isinstance(checked, JSONResponse):
+        return checked
+    name, mode, bots, guest_id, owner = checked
+    handlers = _module("guest_handlers")
+    return await _route(lambda loop: handlers.invite_link(loop.root, name, mode, bots, guest_id=guest_id,
+                                                          owner=owner, loop=loop), "invite", mailbox=True)
+
+
+@router.get("/guests")
+async def get_guests(response: Response) -> Any:
+    """Every guest with their devices, usage today and this month (turns, and
+    tokens where Hermes reported them), Always allows and whether they're
+    revoked (a revoke still finishing), and ``private_sessions``: the
+    Private guest chats the owner's chat lists leave out."""
+    response.headers["Cache-Control"] = "no-store"
+    handlers = _module("guest_handlers")
+    return await _route(lambda loop: handlers.owner_view(loop.records, loop.ledger), "list")
+
+
+@router.get("/guests/chat-authors")
+async def get_guest_chat_authors(response: Response, ids: str = "") -> Any:
+    """``{chat id: {guest, name}}`` for the Shared chats among ``ids`` (comma
+    separated) that a guest started, so the owner's chat shows who."""
+    response.headers["Cache-Control"] = "no-store"
+
+    def build() -> list:
+        chat_ids = [part.strip() for part in ids.split(",") if part.strip()]
+        if not chat_ids or len(chat_ids) > MAX_CHAT_IDS or any(len(c) > MAX_CHAT_ID for c in chat_ids):
+            raise _Refused("invalid", f"ids is 1 to {MAX_CHAT_IDS} chat ids, comma separated")
+        return chat_ids
+
+    checked = await _checked(build)
+    if isinstance(checked, JSONResponse):
+        return checked
+    handlers = _module("guest_handlers")
+    return await _route(lambda loop: handlers.chat_authors(loop.records, loop.ledger, checked), "chat-authors")
+
+
+@router.patch("/guests/{guest_id}")
+async def patch_guest(guest_id: str, request: Request, response: Response) -> Any:
+    """Changes a guest's ``name``, ``mode`` (their new chats only), ``bots``
+    or ``cap_per_day`` (turns a day; null for no cap). A field left out stays."""
+    response.headers["Cache-Control"] = "no-store"
+    body = await core._read_json_body(request, GUESTS_MAX_BODY_BYTES)
+
+    def build() -> dict:
+        _id(guest_id)
+        fields = _object(body)
+        if not fields or set(fields) - _PATCH_FIELDS:
+            raise _Refused("invalid", "Change name, mode, bots or cap_per_day")
+        changes: dict = {}
+        if "name" in fields:
+            changes["name"] = _text(fields["name"], "name")
+        if "mode" in fields:
+            changes["mode"] = _text(fields["mode"], "mode")
+        if "bots" in fields:
+            changes["bots"] = _bots(fields["bots"])
+        if "cap_per_day" in fields:
+            changes["cap_per_day"] = fields["cap_per_day"]
+        return changes
+
+    checked = await _checked(build)
+    if isinstance(checked, JSONResponse):
+        return checked
+    handlers = _module("guest_handlers")
+
+    def change(loop: Any) -> dict:
+        if not _guest(loop, guest_id).active:
+            raise _Refused("revoked", "That guest is being revoked")
+        guest = loop.records.update(guest_id, **checked)
+        return {"ok": True, "guest": handlers.guest_row(guest, loop.ledger)}
+
+    return await _route(change, "change")
+
+
+@router.delete("/guests/{guest_id}/allowed")
+async def delete_guest_allowed(guest_id: str, response: Response, bot: str = "", pattern: str = "") -> Any:
+    """Clears one of a guest's Always allows on one bot: the next such
+    approval asks them again."""
+    response.headers["Cache-Control"] = "no-store"
+
+    def build() -> None:
+        _id(guest_id)
+        if not bot or not pattern:
+            raise _Refused("invalid", "Name the bot and the pattern")
+
+    checked = await _checked(build)
+    if isinstance(checked, JSONResponse):
+        return checked
+    handlers = _module("guest_handlers")
+
+    def clear(loop: Any) -> dict:
+        _guest(loop, guest_id)
+        loop.ledger.disallow(guest_id, bot, pattern)
+        return {"ok": True, "guest": handlers.guest_row(_guest(loop, guest_id), loop.ledger)}
+
+    return await _route(clear, "allowed")
+
+
+@router.delete("/guests/{guest_id}")
+async def delete_guest(guest_id: str, response: Response, delete_chats: str = "0") -> Any:
+    """Revokes a guest on every device at once: their running turns stop,
+    each device is told, and they're forgotten. ``delete_chats=1`` also
+    deletes their Private chats; otherwise those stay, still Private. A
+    revoke that can't finish leaves the guest revoked (they can't send), and
+    revoking again, or the next start of the dashboard, finishes it."""
+    response.headers["Cache-Control"] = "no-store"
+
+    def build() -> bool:
+        _id(guest_id)
+        if delete_chats not in ("0", "1"):
+            raise _Refused("invalid", "delete_chats is 0 or 1")
+        return delete_chats == "1"
+
+    checked = await _checked(build)
+    if isinstance(checked, JSONResponse):
+        return checked
+    handlers = _module("guest_handlers")
+
+    def revoke(loop: Any) -> dict:
+        _guest(loop, guest_id)
+        handlers.revoke(loop.root, guest_id, delete_chats=checked, loop=loop)
+        return {"ok": True}
+
+    return await _route(revoke, "revoke", mailbox=True)
+
+
+@router.delete("/guests/{guest_id}/devices/{device_id}")
+async def delete_guest_device(guest_id: str, device_id: str, response: Response) -> Any:
+    """Ends one of a guest's devices; the guest and their other devices
+    stay. The ledger doesn't say which device a turn streams to, so every
+    running turn of the guest's stops, on their other devices too."""
+    response.headers["Cache-Control"] = "no-store"
+
+    def build() -> None:
+        _id(guest_id)
+        _id(device_id, "device")
+
+    checked = await _checked(build)
+    if isinstance(checked, JSONResponse):
+        return checked
+    handlers = _module("guest_handlers")
+
+    def remove(loop: Any) -> dict:
+        _guest(loop, guest_id)
+        handlers.remove_device(loop.root, guest_id, device_id, loop=loop)
+        return {"ok": True}
+
+    return await _route(remove, "device", mailbox=True)
+
+
+_start_guest_loop()

@@ -537,11 +537,13 @@ def test_cli_guests_probe_exits_1_when_it_fails(hermes_root, api, monkeypatch, c
     assert api.requests == []
 
 
-def test_the_guests_command_is_hidden_from_help():
+def test_the_guests_probe_is_hidden_from_help():
+    # Stage 2 shows `guests list|revoke`; the probe stays out of the help.
     cli = _load("conduit_push.cli", ROOT / "cli.py")
     parser = argparse.ArgumentParser(prog="hermes conduit-push")
     cli.register_cli(parser)
 
-    assert "guests" not in parser.format_help()
+    guests = parser._subparsers._group_actions[0].choices["guests"]
+    assert "probe" not in guests.format_help() and "guests probe" not in parser.format_help()
     args = parser.parse_args(["guests", "probe", "--profile", "laifu", "--turns", "2", "--json"])
     assert (args.guests_action, args.profile, args.turns, args.json) == ("probe", "laifu", 2, True)

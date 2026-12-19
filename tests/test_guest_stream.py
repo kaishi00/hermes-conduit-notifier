@@ -5,6 +5,7 @@ import os
 import pathlib
 import sys
 import threading
+import time
 import types
 
 import pytest
@@ -333,3 +334,106 @@ def test_finish_during_the_pacing_wait_sends_done_at_once():
     assert pump.join(10), "finish waited out the interval"
 
     assert [c[0] for c in recorder.sent()] == [protocol.STREAM, protocol.DONE]
+
+
+# --- Stage 2: hooks for the ledger, and done in parts ---------------------------
+
+
+def test_on_batch_hears_each_stream_body_before_it_goes():
+    fake, recorder = FakeTime(), Recorder()
+    fake.hold.set()
+    heard = []
+
+    def on_batch(turn_id, n, kind, body):
+        heard.append((turn_id, n, kind, body, len(recorder.sent())))
+
+    pump = make(recorder, fake, interval_s=0.0, on_batch=on_batch)
+    pump.feed(delta("one"))
+    pump.feed({"t": "tool", "name": "search", "state": "started"})
+    finish_and_join(pump, fake, "one")
+
+    streams = recorder.sent(protocol.STREAM)
+    assert [(h[0], h[1], h[2], h[3]) for h in heard] == [(TURN, c[2]["n"], protocol.STREAM, c[2]) for c in streams]
+    assert all(h[4] == index for index, h in enumerate(heard))  # heard before its own send
+
+
+def test_a_failing_on_batch_does_not_stop_the_stream():
+    fake, recorder = FakeTime(), Recorder()
+    fake.hold.set()
+
+    def on_batch(*args):
+        raise RuntimeError("ledger down")
+
+    pump = make(recorder, fake, on_batch=on_batch)
+    pump.feed(delta("hi"))
+    finish_and_join(pump, fake, "hi")
+
+    assert [c[0] for c in recorder.sent()] == [protocol.STREAM, protocol.DONE]
+
+
+def test_finish_in_parts_sends_every_part_after_on_close():
+    fake, recorder = FakeTime(), Recorder()
+    fake.hold.set()
+    closes = []
+    pump = make(recorder, fake, on_close=lambda kind, bodies: closes.append((kind, bodies, len(recorder.sent()))))
+    pump.feed(delta("x"))
+    text = "é" * 200_000
+    pump.finish(text, {"total_tokens": 2}, parts=True)
+    assert pump.join(10)
+
+    done = recorder.sent(protocol.DONE)
+    assert len(done) >= 3
+    assert "".join(c[2]["text"] for c in done) == text
+    assert [c[2]["n"] for c in recorder.sent()] == list(range(len(recorder.sent())))
+    (kind, bodies, sent_before), = closes
+    assert kind == protocol.DONE and bodies == [c[2] for c in done] and sent_before == 1
+
+
+def test_on_close_hears_a_failed_close():
+    fake, recorder = FakeTime(), Recorder()
+    fake.hold.set()
+    closes = []
+    pump = make(recorder, fake, on_close=lambda kind, bodies: closes.append((kind, bodies)))
+    pump.fail("turn_failed")
+    assert pump.join(10)
+
+    assert closes == [(protocol.FAILED, [recorder.sent()[0][2]])]
+    assert pump.next_n == 1
+
+
+def test_a_refused_batch_is_not_sent_and_the_turn_fails_at_its_n():
+    fake, recorder = FakeTime(), Recorder()
+    fake.hold.set()
+    closes = []
+    calls = []
+
+    def on_batch(turn_id, n, kind, body):
+        calls.append(n)
+        if n == 1:
+            raise stream.HookRefused("ledger_unavailable")
+
+    pump = make(recorder, fake, interval_s=0.0, on_batch=on_batch,
+                on_close=lambda kind, bodies: closes.append((kind, bodies)))
+    pump.feed(delta("one"))
+    deadline = time.monotonic() + 5
+    while not recorder.sent(protocol.STREAM) and time.monotonic() < deadline:
+        time.sleep(0.005)
+    pump.feed(delta("two"))
+    assert pump.join(10)
+    pump.finish("one two", {})  # the run ends later: nothing more goes
+
+    sent = recorder.sent()
+    assert [(c[0], c[2]["n"]) for c in sent] == [(protocol.STREAM, 0), (protocol.FAILED, 1)]
+    assert sent[1][2]["code"] == "ledger_unavailable"
+    assert closes == [(protocol.FAILED, [sent[1][2]])]
+    assert pump.next_n == 2
+
+
+def test_an_on_close_that_declines_sends_no_close():
+    fake, recorder = FakeTime(), Recorder()
+    fake.hold.set()
+    pump = make(recorder, fake, on_close=lambda kind, bodies: False)
+    pump.finish("hi", {})
+    assert pump.join(10)
+
+    assert recorder.sent() == []
