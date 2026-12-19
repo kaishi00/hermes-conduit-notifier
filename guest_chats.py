@@ -37,7 +37,10 @@ logger = logging.getLogger(__name__)
 
 UNKNOWN_GUEST_NAME = "Guest"
 # Hermes sources that are never a person's chat.
-_NOT_CHAT_SOURCES = frozenset({"cron", "subagent", "tool", room_rules.ROOM_SOURCE})
+# The guest lane's own source is one too: a session of it the ledger doesn't know
+# (no turns.db, or the ledger write after create_chat failed) isn't the owner's
+# chat, and may be a Private guest's.
+_NOT_CHAT_SOURCES = frozenset({"cron", "subagent", "tool", room_rules.ROOM_SOURCE, guest_turns.SOURCE})
 # The most rows a list reads from Hermes to fill one page of the guest's list.
 LIST_LIMIT = 50
 _READ_ROWS = 200
@@ -52,12 +55,12 @@ class GuestRefused(Exception):
 
 def can_see(guest: guest_records.Guest, chat: Optional[guest_ledger.Chat], session: Optional[dict],
             ledger: guest_ledger.Ledger, *, home: Any = None,
-            workstreams: Optional[frozenset] = None) -> bool:
+            workstreams: Optional[frozenset] = None, private_ids: Optional[frozenset] = None) -> bool:
     """Whether ``guest`` may see this chat. ``chat`` is the ledger's row for it
     (None when the ledger doesn't know it) and ``session`` Hermes' metadata (None
     when not read; a Private guest's answer never needs it). ``home`` and
-    ``workstreams`` (the workstream session ids, read when None) are for the
-    owner's own chats."""
+    ``workstreams`` (the workstream session ids) and ``private_ids`` (the Private
+    chats' ids), both read when None, are for the owner's own chats."""
     if not guest.active:
         return False
     if chat is not None:
@@ -72,7 +75,7 @@ def can_see(guest: guest_records.Guest, chat: Optional[guest_ledger.Chat], sessi
     if not isinstance(session_id, str) or not session_id:
         return False
     try:
-        if session_id in ledger.private_chat_ids():
+        if session_id in (ledger.private_chat_ids() if private_ids is None else private_ids):
             return False
         return _plain_chat(session, home, workstreams)
     except Exception as exc:  # noqa: BLE001 — what can't be checked isn't visible
@@ -81,37 +84,54 @@ def can_see(guest: guest_records.Guest, chat: Optional[guest_ledger.Chat], sessi
 
 
 def list_for(guest: guest_records.Guest, profile: str, ledger: guest_ledger.Ledger, home: Any, *,
-             names: Mapping[str, str] = {}) -> list[dict]:
+             names: Optional[Mapping[str, str]] = None) -> list[dict]:
     """The chats of ``profile`` the guest may see, newest first (up to LIST_LIMIT):
     ``{id, title, updated_at, started_by: {id, name} | "owner", mine}``. Raises
-    GuestRefused ``not_yours`` for a bot that isn't the guest's, and what
-    ``guest_turns`` raises when the API server can't answer."""
+    GuestRefused ``not_yours`` for a bot that isn't the guest's, ``unavailable``
+    when the ledger or the workstream registry can't be read (never a partial
+    list), and what ``guest_turns`` raises when the API server can't answer."""
     if not guest.active or profile not in guest.bots:
         raise GuestRefused("not_yours")
-    api_url, api_key = guest_turns.api_endpoint(_profile_home(home, profile), profile)
+    profile_home = _profile_home(home, profile)
+    api_url, api_key = guest_turns.api_endpoint(profile_home, profile)
     workstreams: Optional[frozenset] = None
     shown: list[dict] = []
-    offset = 0
-    for _ in range(_READ_PAGES):
-        rows = guest_turns.list_sessions(api_url, api_key, limit=_READ_ROWS, offset=offset)
-        for row in rows:
-            chat = ledger.chat(row["id"])
-            if chat is not None and chat.profile != profile:
-                continue  # the same id on another bot's list isn't this chat
-            if chat is None and workstreams is None and guest.mode != "private":
-                workstreams = _workstream_ids(_profile_home(home, profile))
-            if can_see(guest, chat, row, ledger, home=_profile_home(home, profile), workstreams=workstreams):
-                shown.append(_list_row(guest, row, chat, names))
-                if len(shown) >= LIST_LIMIT:
-                    return shown
-        if len(rows) < _READ_ROWS:
-            break
-        offset += len(rows)
+    seen: set[str] = set()
+    try:
+        private_ids = ledger.private_chat_ids()
+        offset = 0
+        for _ in range(_READ_PAGES):
+            rows = guest_turns.list_sessions(api_url, api_key, limit=_READ_ROWS, offset=offset)
+            # Hermes back-fills every pinned session onto every page past the limit:
+            # the window moves by the page size, and a page of only repeats is the end.
+            fresh = [row for row in rows if row["id"] not in seen]
+            seen.update(row["id"] for row in fresh)
+            for row in fresh:
+                if row.get("archived"):
+                    continue
+                chat = ledger.chat(row["id"])
+                if chat is not None and chat.profile != profile:
+                    continue  # the same id on another bot's list isn't this chat
+                if chat is None and workstreams is None and guest.mode != "private":
+                    workstreams = _workstream_ids(profile_home)
+                if can_see(guest, chat, row, ledger, home=profile_home, workstreams=workstreams,
+                           private_ids=private_ids):
+                    shown.append(_list_row(guest, row, chat, names or {}))
+                    if len(shown) >= LIST_LIMIT:
+                        return shown
+            if len(rows) < _READ_ROWS or not fresh:
+                break
+            offset += _READ_ROWS
+    except guest_turns.GuestTurnError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — a failed ledger or registry read never gives a partial list
+        logger.info("Guest chat list unreadable (%s): refused", type(exc).__name__)
+        raise GuestRefused("unavailable") from None
     return shown
 
 
 def page_for(guest: guest_records.Guest, chat_id: str, before: Optional[int], ledger: guest_ledger.Ledger,
-             home: Any, *, names: Mapping[str, str] = {}) -> dict:
+             home: Any, *, names: Optional[Mapping[str, str]] = None) -> dict:
     """One page of the chat's messages (``guest_turns.read_messages``), older than
     message ``before``. Raises GuestRefused ``not_yours``, before any Hermes read
     when the ledger's view alone refuses it. A chat the ledger doesn't know is
@@ -137,7 +157,7 @@ def page_for(guest: guest_records.Guest, chat_id: str, before: Optional[int], le
         if exc.code == "not_found":
             raise GuestRefused("not_yours") from None
         raise
-    return _with_authors(page, chat, names)
+    return _with_authors(page, chat, names or {})
 
 
 def _find_owner_chat(guest: guest_records.Guest, chat_id: str, ledger: guest_ledger.Ledger,

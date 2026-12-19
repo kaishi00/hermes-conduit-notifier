@@ -410,8 +410,10 @@ def test_list_sessions_reads_the_plain_list_and_returns_four_fields(server):
         {"id": "api_2", "title": None, "started_at": 1700000100.0, "source": "cron"},
         {"title": "no id"}]}})
     rows = turns.list_sessions(server.url, KEY, limit=25, offset=50)
-    assert rows == [{"id": "api_1", "title": "Trip", "updated_at": 1700000500, "source": "api_server"},
-                    {"id": "api_2", "title": "", "updated_at": 1700000100, "source": "cron"}]
+    assert rows == [{"id": "api_1", "title": "Trip", "updated_at": 1700000500, "source": "api_server",
+                     "pinned": False, "archived": False},
+                    {"id": "api_2", "title": "", "updated_at": 1700000100, "source": "cron",
+                     "pinned": False, "archived": False}]
     request = server.requests[0]
     assert request["method"] == "GET" and request["auth"] == f"Bearer {KEY}"
     assert request["path"].startswith("/p/laifu/api/sessions?")

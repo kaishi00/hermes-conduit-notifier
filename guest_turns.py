@@ -123,14 +123,18 @@ def delete_chat(api_url: str, api_key: str, session_id: str) -> None:
 def list_sessions(api_url: str, api_key: str, *, limit: int = 50, offset: int = 0) -> list[dict]:
     """One page of the bot's chat list (``GET /api/sessions``, no
     ``include_children``, so Hermes leaves out the child sessions and the hidden
-    ones). Each row is ``{id, title, updated_at, source}``. Raises
+    ones). Each row is ``{id, title, updated_at, source, pinned, archived}``. Hermes
+    back-fills every pinned session onto every page (archived ones too), past
+    ``limit``, so a page can hold more than ``limit`` rows and repeat rows of an
+    earlier page. Raises
     GuestTurnError ``api_server_off`` / ``api_key_refused`` / ``list_failed``."""
     query = urlencode({"limit": int(limit), "offset": int(offset)})
     body = _get_json(api_url, api_key, f"/api/sessions?{query}")
     rows = body.get("data") if isinstance(body, dict) else None
     if body is None or not isinstance(rows, list):
         raise GuestTurnError("list_failed", "the API server's chat list wasn't readable")
-    return [_session_summary(row) for row in rows if isinstance(row, dict) and _text(row.get("id"))]
+    return [{**_session_summary(row), "pinned": row.get("pinned") is True, "archived": row.get("archived") is True}
+            for row in rows if isinstance(row, dict) and _text(row.get("id"))]
 
 
 def get_session(api_url: str, api_key: str, session_id: str) -> Optional[dict]:

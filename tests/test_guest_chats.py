@@ -8,7 +8,7 @@ import secrets
 import sys
 import threading
 import types
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -63,6 +63,8 @@ class FakeApi:
                 parts = urlsplit(self.path)
                 api.requests.append({"path": parts.path, "query": parts.query})
                 answer = api.routes.get(parts.path, 404)
+                if callable(answer):
+                    answer = answer({k: v[0] for k, v in parse_qs(parts.query).items()})
                 if isinstance(answer, int):
                     self.send_response(answer)
                     self.send_header("Content-Length", "0")
@@ -288,3 +290,89 @@ def test_the_api_being_off_is_not_a_refusal(ledger, home, monkeypatch):
     with pytest.raises(turns.GuestTurnError) as error:
         chats.page_for(guest(), "c1", None, ledger, home)
     assert error.value.code == "api_server_off"
+
+
+# --- fix round 1 ---------------------------------------------------------------
+
+
+def test_a_guest_lane_session_the_ledger_doesnt_know_is_never_visible(api, ledger, home):
+    api.routes["/api/sessions"] = {"data": [
+        list_row("lane_orphan", "Someone's chat", source=turns.SOURCE), list_row("plain_owner")],
+        "has_more": False}
+    rows = chats.list_for(guest(), "laifu", ledger, home)
+    assert [r["id"] for r in rows] == ["plain_owner"]
+    api.routes["/api/sessions/lane_orphan"] = {"session": {"id": "lane_orphan", "title": "T",
+                                                          "source": turns.SOURCE}}
+    api.routes["/api/sessions/lane_orphan/messages"] = {"data": [_msg(1, "user", "secret")], "pagination": {}}
+    api.requests.clear()
+    with pytest.raises(chats.GuestRefused) as refused:
+        chats.page_for(guest(), "lane_orphan", None, ledger, home)
+    assert refused.value.code == "not_yours"
+    assert all(not r["path"].endswith("/messages") for r in api.requests)
+
+
+def test_list_for_pages_past_pinned_back_fills_without_duplicates_or_skips(api, ledger, home, monkeypatch):
+    monkeypatch.setattr(chats, "_READ_ROWS", 3)
+    pinned = list_row("pin", "Pinned", pinned=True)
+    window = [list_row(f"c{i}", f"Chat {i}") for i in range(8)]
+
+    def answer(query):
+        limit, offset = int(query["limit"]), int(query["offset"])
+        rows = window[offset:offset + limit]
+        if not any(r["id"] == "pin" for r in rows):
+            rows = rows + [pinned]  # back-filled on every page
+        return {"data": rows, "has_more": len(window[offset:offset + limit]) >= limit}
+    api.routes["/api/sessions"] = answer
+    ids = [r["id"] for r in chats.list_for(guest(), "laifu", ledger, home)]
+    assert sorted(ids) == sorted(["pin"] + [f"c{i}" for i in range(8)])
+    assert len(ids) == len(set(ids))
+
+
+def test_list_for_drops_archived_rows(api, ledger, home):
+    add(ledger, "mine_archived", "g-ayaka")
+    api.routes["/api/sessions"] = {"data": [
+        list_row("mine_archived", archived=True), list_row("old_pin", pinned=True, archived=True),
+        list_row("ok")], "has_more": False}
+    assert [r["id"] for r in chats.list_for(guest(), "laifu", ledger, home)] == ["ok"]
+
+
+def test_list_for_refuses_when_the_ledger_cant_be_read(api, ledger, home, monkeypatch):
+    api.routes["/api/sessions"] = {"data": [list_row("a")], "has_more": False}
+
+    def broken(*args):
+        raise ledger_module.LedgerReadError("locked")
+    monkeypatch.setattr(ledger, "chat", broken)
+    with pytest.raises(chats.GuestRefused) as refused:
+        chats.list_for(guest(), "laifu", ledger, home)
+    assert refused.value.code == "unavailable"
+
+
+def test_list_for_refuses_when_private_chat_ids_cant_be_read(api, ledger, home, monkeypatch):
+    api.routes["/api/sessions"] = {"data": [list_row("a")], "has_more": False}
+
+    def broken():
+        raise ledger_module.LedgerReadError("locked")
+    monkeypatch.setattr(ledger, "private_chat_ids", broken)
+    with pytest.raises(chats.GuestRefused) as refused:
+        chats.list_for(guest(), "laifu", ledger, home)
+    assert refused.value.code == "unavailable"
+
+
+def test_list_for_refuses_when_the_workstream_registry_cant_be_read(api, ledger, home, monkeypatch):
+    api.routes["/api/sessions"] = {"data": [list_row("a")], "has_more": False}
+
+    def broken(home):
+        raise OSError("unreadable")
+    monkeypatch.setattr(chats, "_workstream_ids", broken)
+    with pytest.raises(chats.GuestRefused) as refused:
+        chats.list_for(guest(), "laifu", ledger, home)
+    assert refused.value.code == "unavailable"
+
+
+def test_list_for_reads_private_chat_ids_once(api, ledger, home, monkeypatch):
+    api.routes["/api/sessions"] = {"data": [list_row(f"c{i}") for i in range(5)], "has_more": False}
+    calls = []
+    real = ledger.private_chat_ids
+    monkeypatch.setattr(ledger, "private_chat_ids", lambda: calls.append(1) or real())
+    assert len(chats.list_for(guest(), "laifu", ledger, home)) == 5
+    assert len(calls) == 1
