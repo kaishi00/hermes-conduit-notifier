@@ -377,3 +377,33 @@ def test_list_for_reads_private_chat_ids_once(api, ledger, home, monkeypatch):
     monkeypatch.setattr(ledger, "private_chat_ids", lambda: calls.append(1) or real())
     assert len(chats.list_for(guest(), "laifu", ledger, home)) == 5
     assert len(calls) == 1
+
+
+def test_a_shared_chats_page_names_each_user_messages_author_and_drops_the_framing(api, ledger, home):
+    add(ledger, "by_bo", "g-bo")
+    api.routes["/api/sessions/by_bo/messages"] = {"data": [
+        {"id": 1, "role": "user", "content": "[Bo is writing.]\nDinner Friday?", "timestamp": 1.0},
+        {"id": 2, "role": "assistant", "content": "Sure.", "timestamp": 2.0},
+        {"id": 3, "role": "user", "content": "Book Luca's", "timestamp": 3.0},
+        {"id": 4, "role": "user", "content": "[Ayaka is writing.]\n[An earlier attempt at this message stopped "
+                                              "before it finished, before running any tools.]\nTry again", "timestamp": 4.0},
+        {"id": 5, "role": "user", "content": "[Kai is writing.]\nHi", "timestamp": 5.0}],
+        "pagination": {"has_more": False}}
+    page = chats.page_for(guest(), "by_bo", None, ledger, home,
+                          names={"g-bo": "Bo", "g-ayaka": "Ayaka", "g-kai1": "Kai", "g-kai2": "Kai"})
+    by_id = {m["id"]: m for m in page["messages"]}
+    assert by_id[1]["text"] == "Dinner Friday?" and by_id[1]["author"] == {"id": "g-bo", "name": "Bo"}
+    assert "author" not in by_id[2] and by_id[2]["text"] == "Sure."
+    assert by_id[3]["author"] == "owner" and by_id[3]["text"] == "Book Luca's"
+    assert by_id[4]["text"] == "Try again" and by_id[4]["author"] == {"id": "g-ayaka", "name": "Ayaka"}
+    assert by_id[5]["author"] == {"name": "Kai"}  # two guests have that name: no id
+
+
+def test_a_private_chats_framed_messages_lose_the_framing_and_keep_their_guest(api, ledger, home):
+    add(ledger, "mine", "g-ayaka", mode="private")
+    api.routes["/api/sessions/mine/messages"] = {"data": [
+        {"id": 1, "role": "user", "content": "[Ayaka is writing.]\nhi", "timestamp": 1.0}],
+        "pagination": {"has_more": False}}
+    page = chats.page_for(guest(mode="private"), "mine", None, ledger, home, names={"g-ayaka": "Ayaka"})
+    assert page["messages"][0]["text"] == "hi"
+    assert page["messages"][0]["author"] == {"id": "g-ayaka", "name": "Ayaka"}
