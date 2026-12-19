@@ -220,3 +220,88 @@ def test_an_invite_for_a_missing_guest_is_refused(records):
     with pytest.raises(Error) as raised:
         records.invite("Ann", "private", ("rei",), guest_id="nosuchguest")
     assert raised.value.code == "unknown_guest"
+
+
+@pytest.mark.parametrize("content", [b"{not json", b'{"v":2,"guests":{},"invites":{}}'])
+def test_a_corrupt_file_is_unreadable_and_left_alone(records, content):
+    _join(records)
+    records.path.write_bytes(content)
+    for call in (lambda: records.get("x"), records.all, lambda: records.invite("Bo", "shared", ("rei",))):
+        with pytest.raises(Error) as raised:
+            call()
+        assert raised.value.code == "unreadable"
+    assert records.path.read_bytes() == content
+
+
+def test_two_threads_taking_one_invite_one_wins(records):
+    import threading
+    invite, secret = records.invite("Ann", "private", ("rei",))
+    barrier = threading.Barrier(2)
+    results = []
+
+    def take():
+        barrier.wait()
+        try:
+            results.append(records.take_invite(invite.id, secret).id)
+        except Error as exc:
+            results.append(exc.code)
+
+    threads = [threading.Thread(target=take) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(results, key=str) == sorted([invite.id, "invite_used"], key=str)
+
+
+def test_a_revoked_guest_gets_no_more_devices(records):
+    guest = _join(records)
+    invite, secret = records.invite("Ann", "private", ("rei",), guest_id=guest.id)
+    taken = records.take_invite(invite.id, secret)
+    records.revoke(guest.id)
+    with pytest.raises(Error) as raised:
+        records.add_device(taken, _device("Tablet", "dev-bbbb2222"))
+    assert raised.value.code == "unknown_guest"
+    assert len(records.get(guest.id).devices) == 1
+
+
+def test_a_device_id_already_owned_is_refused(records):
+    _join(records)
+    invite, secret = records.invite("Bo", "shared", ("rei",))
+    taken = records.take_invite(invite.id, secret)
+    with pytest.raises(Error) as raised:
+        records.add_device(taken, _device("Other", "dev-aaaa1111"))
+    assert raised.value.code == "invalid"
+    assert len(records.all()) == 1
+
+
+@pytest.mark.parametrize("secret", [None, 5, b"x", ["x"]])
+def test_a_non_string_secret_is_unknown(records, secret):
+    invite, good = records.invite("Ann", "private", ("rei",))
+    for invite_id in (invite.id, "nope"):
+        with pytest.raises(Error) as raised:
+            records.take_invite(invite_id, secret)
+        assert raised.value.code == "invite_unknown"
+    assert records.take_invite(invite.id, good).id == invite.id
+
+
+def test_ids_start_with_a_letter_or_digit(monkeypatch):
+    values = iter(["-abcdefghijk", "_abcdefghijk", "Zabcdefghijk"])
+    monkeypatch.setattr(records_module.secrets, "token_urlsafe", lambda n: next(values))
+    assert records_module._new_id() == "Zabcdefghijk"
+    monkeypatch.undo()
+    for _ in range(300):
+        assert records_module._new_id()[0].isalnum()
+
+
+def test_a_stored_mode_outside_shared_and_private_is_unreadable(records):
+    _join(records)
+    stored = json.loads(records.path.read_text())
+    gid = next(iter(stored["guests"]))
+    stored["guests"][gid]["mode"] = "admin"
+    content = json.dumps(stored).encode()
+    records.path.write_bytes(content)
+    with pytest.raises(Error) as raised:
+        records.all()
+    assert raised.value.code == "unreadable"
+    assert records.path.read_bytes() == content

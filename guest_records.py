@@ -87,7 +87,11 @@ def _hash(secret: str) -> str:
 
 def _new_id() -> str:
     # 12 base64url characters, no dots: the invite's sender id is "gi-{id}".
-    return secrets.token_urlsafe(9)
+    # It starts with a letter or digit, so `guests revoke <id>` never parses as a flag.
+    while True:
+        candidate = secrets.token_urlsafe(9)
+        if candidate[0].isalnum():
+            return candidate
 
 
 def _encode_guest(guest: Guest) -> dict[str, Any]:
@@ -98,6 +102,8 @@ def _encode_guest(guest: Guest) -> dict[str, Any]:
 
 
 def _decode_guest(guest_id: str, row: dict[str, Any]) -> Guest:
+    if row["mode"] not in MODES:
+        raise ValueError("mode")
     return Guest(id=guest_id, name=row["name"], mode=row["mode"], bots=tuple(row["bots"]), cap_per_day=row["cap"],
                  created_at=row["created"], revoked_at=row["revoked"],
                  devices=tuple(Device(id=d["id"], name=d["name"], joined_at=d["joined"], last_seen=d["seen"])
