@@ -7326,11 +7326,16 @@ def _answer_for_another_chat(home: Path, args: dict, session_id: Any, chat: str)
         # Someone other than the user may have written it (#1727's review).
         return {"ok": False, "id": wanted, "error": "shared_chat", "note": ELSEWHERE_SHARED_ANSWER.format(
             platform=platform, id=wanted)}
-    status, choice = work_coord.answer_given(asked, " ".join(str(args.get("answer") or "").split()))
-    if not status:
-        return None
+    own = " ".join(str(args.get("words") or "").split())
+    given = " ".join(str(args.get("answer") or "").split())
+    status, choice = work_coord.answer_given(asked, given or own)
     words = " ".join(str(args.get("note") or "").split())
-    if status == "answered":
+    if own and not given and not work_coord.free_answer(asked):
+        # Their own words, none of what it offered (issue 4965).
+        done = _app_answer(home, wanted, work_coord.APP_WORDS, {"text": own})
+    elif not status:
+        return None
+    elif status == "answered":
         done = _app_answer(home, wanted, work_coord.APP_PICK, {"choice": choice}, note=words)
     else:
         done = _app_answer(home, wanted, next(key for key, value in work_coord.APP_ANSWERS.items() if value == status),
@@ -7346,14 +7351,21 @@ def _answer_for_another_chat(home: Path, args: dict, session_id: Any, chat: str)
 
 def _app_answer(home: Path, item: str, action: str, body: Optional[dict] = None, note: str = "") -> dict:
     """The user's answer on a question the bot asked them (work_propose),
-    tapped on its card: Approve or Decline, ``dismiss`` (no answer), or ``answer`` with the body's
-    ``choice``, recorded as their own. It goes to the chat that asked as a
+    tapped on its card: Approve or Decline, ``dismiss`` (no answer), ``answer`` with the body's
+    ``choice``, or ``words`` with the body's ``text``, their own answer past its choices or its yes
+    or no (issue 4965), recorded as their own. It goes to the chat that asked as a
     work update that is theirs, so it acts on it under Ask Me First too: the
     Bot Chat, or the other chat the question was asked in. A Bot Chat's no
     to a question it waited on only stays on its board."""
     body = body if isinstance(body, dict) else {}
+    words = ""
     if action == work_coord.APP_PICK:
         answer, choice = "answered", " ".join(str(body.get("choice") or "").split())
+    elif action == work_coord.APP_WORDS:
+        answer, choice = "answered", ""
+        words = " ".join(str(body.get("text") or "").split())
+        if not words:
+            return {"ok": False, "error": "missing", "note": "Say the answer in text."}
     elif action == work_coord.APP_DISMISS:
         answer, choice = "dismissed", ""
     else:
@@ -7375,7 +7387,7 @@ def _app_answer(home: Path, item: str, action: str, body: Optional[dict] = None,
         work_coord.open_questions(store)
         # One answer: a second tap finds it answered. The answer and its line
         # for the chat are one write (the outbox row).
-        done = work_coord.answer_tapped(store, item, answer, coordinator, choice, note)
+        done = work_coord.answer_tapped(store, item, answer, coordinator, choice, note, words)
     line, kept = done.pop("line", ""), done.pop("outbox", "")
     if line:
         _queue_wake(home, coordinator, line, kind="answer", item=kept)
