@@ -187,7 +187,7 @@ def test_list_shows_usage_and_private_sessions(host):
     by_name = {row["name"]: row for row in answer["guests"]}
     assert by_name["Ayaka"] == {
         "id": shared.id, "name": "Ayaka", "mode": "shared", "bots": ["laifu", "kumo"], "cap_per_day": None,
-        "devices": [{"id": "dev-a", "name": "Pixel", "last_seen": int(host.clock.now)}],
+        "commands": False, "devices": [{"id": "dev-a", "name": "Pixel", "last_seen": int(host.clock.now)}],
         "usage": {"today": {"turns": 2, "input_tokens": 20, "output_tokens": 8},
                   "month": {"turns": 2, "input_tokens": 20, "output_tokens": 8}},
         "allowed": [{"bot": "kumo", "pattern": "recursive delete", "at": int(host.clock.now)}],
@@ -234,6 +234,11 @@ def test_patch_changes_a_guest(host):
     # A null cap means no cap; leaving it out leaves it.
     assert client.patch(f"{BASE}/guests/{guest.id}", json={"name": "Ayaka"}).json()["guest"]["cap_per_day"] == 20
     assert client.patch(f"{BASE}/guests/{guest.id}", json={"cap_per_day": None}).json()["guest"]["cap_per_day"] is None
+    # The commands switch: off unless turned on, and only true or false.
+    assert row["commands"] is False
+    assert client.patch(f"{BASE}/guests/{guest.id}", json={"commands": True}).json()["guest"]["commands"] is True
+    assert host.records.get(guest.id).commands is True
+    assert client.patch(f"{BASE}/guests/{guest.id}", json={"commands": "yes"}).status_code == 400
 
 
 @pytest.mark.parametrize("body, status, code", [

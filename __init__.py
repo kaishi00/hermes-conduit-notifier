@@ -529,8 +529,18 @@ def _guest_tool_block(kwargs: dict[str, Any]) -> dict[str, str] | None:
     if not guest_rules.may_block(name, args):
         return None
     turn = _guest_sandbox(kwargs, private_chat=guest_rules.may_learn(name, args))
-    message = guest_rules.tool_block(name, turn, args) or guest_rules.learning_block(name, turn, args)
+    if turn is None:
+        return None
+    message = (guest_rules.tool_block(name, turn, args) or guest_rules.learning_block(name, turn, args)
+               or guest_rules.commands_block(name, turn, args, _hermes_home_or_none()))
     return {"action": "block", "message": message} if message else None
+
+
+def _hermes_home_or_none() -> Any:
+    try:
+        return get_hermes_home()
+    except Exception:  # noqa: BLE001 — no home: a file call is taken to reach the root
+        return None
 
 
 def _guest_ids(kwargs: dict[str, Any]) -> list[str]:
@@ -601,13 +611,15 @@ def _guest_decide(home: Any, ids: list[str], kwargs: dict[str, Any], private_cha
                      if live else (None, None))
     if turn is not None:
         chat = guest_ledger.chat_for_hooks(home, turn.chat_id)
+        # The guest's record, for their commands switch: one that can't be read raises (UNKNOWN).
+        guest = guest_rules.guest_record(home, turn.guest_id)
+        commands = guest is not None and guest.active and guest.commands
         if chat is None:
             # No row: the owner's chat, which only an active Shared guest of this bot reaches.
-            guest = guest_rules.guest_record(home, turn.guest_id)
             if guest is None or not guest.active or guest.mode != "shared" or turn.profile not in guest.bots:
                 return guest_rules.UNKNOWN
-            return guest_rules.GuestTurn(turn, private=False)
-        return guest_rules.GuestTurn(turn, private=chat.mode == "private")
+            return guest_rules.GuestTurn(turn, private=False, commands=commands)
+        return guest_rules.GuestTurn(turn, private=chat.mode == "private", commands=commands)
     if private_chat and private:
         hidden = guest_ledger.private_sessions_for_hooks(home)
         if hidden and any(value in hidden for value in ids):

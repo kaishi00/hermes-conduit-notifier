@@ -1,10 +1,15 @@
 """The guest-turn sandbox (guest access): what a guest's turn may do on the
 owner's bot.
 
+- Hermes' tools that run things on the host (``COMMAND_TOOLS``: the
+  terminal, code, scheduled jobs, desktop control) run in a guest's turn
+  only when the owner turned the guest's ``commands`` switch on. With it
+  off, the file tools also keep out of the Hermes root (``files_block``):
+  its config, keys, chats and the guest records are the owner's.
 - Conduit's own tools run in a guest turn only if they're on
   ``GUEST_CONDUIT_TOOLS``. Every other tool the plugin registers is blocked,
   by the names ``register`` collected (``naming``), so a new Conduit tool is
-  out until it's named here. Hermes' own tools follow the bot's permissions.
+  out until it's named here. Hermes' other tools follow the bot's permissions.
 - A Private guest's turn writes no memory or skills (the tools room_rules
   keeps a room with other people's agents from), and neither does anything
   else in their chat once the turn is over (Hermes' self-improvement review).
@@ -27,6 +32,8 @@ Only codes and tool names are logged, never arguments, results or text.
 from __future__ import annotations
 
 import json
+import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -35,6 +42,16 @@ from . import chat_done_tool, guest_chats, guest_ledger, guest_records, room_rul
 
 # Stage 2: cards in the reply and the reply's own marks. Later stages add theirs.
 GUEST_CONDUIT_TOOLS: frozenset[str] = frozenset({show_tool.TOOL_NAME, chat_done_tool.TOOL_NAME})
+# Hermes' tools that run things on the host: a guest's turn has them only with the owner's ``commands`` switch on.
+# A scheduled job runs later as the owner, with none of the guest's rules.
+COMMAND_TOOLS: frozenset[str] = frozenset({"terminal", "process_manage", "execute_code", "cronjob_manage",
+                                           "computer_use"})
+# Hermes' file tools: with the switch off, kept out of the Hermes root.
+FILE_TOOLS: frozenset[str] = frozenset({"read_file", "write_file", "patch", "search_files"})
+COMMANDS_BLOCK = ("{tool} isn't available in this chat: running commands, code and scheduled jobs on this "
+                  "computer is off for you. The person who shared this bot can turn it on.")
+FILES_BLOCK = ("{tool} can't reach that folder in this chat: it holds the host's own settings and chats. "
+               "Other files can be read and written as usual.")
 # Every Conduit tool's name starts so; a name register didn't see is still taken for one.
 CONDUIT_PREFIX = "conduit_"
 
@@ -74,6 +91,7 @@ PRIVATE_CHAT: Any = _PrivateChat()
 class GuestTurn:
     turn: guest_ledger.Turn
     private: bool  # its chat is Private (fixed when the chat started)
+    commands: bool = False  # the guest's commands switch, read with the turn
 
     @property
     def guest_id(self) -> str:
@@ -148,7 +166,72 @@ def may_block(tool_name: Any, args: Any = None) -> bool:
     """Whether a guest turn could be refused this call: only then is the turn looked up."""
     if str(tool_name or "") == room_rules.BRIDGE_CALL:
         return True
-    return (is_conduit_tool(tool_name) and tool_name not in GUEST_CONDUIT_TOOLS) or tool_name in LEARNING_TOOLS
+    return ((is_conduit_tool(tool_name) and tool_name not in GUEST_CONDUIT_TOOLS) or tool_name in LEARNING_TOOLS
+            or tool_name in COMMAND_TOOLS or tool_name in FILE_TOOLS)
+
+
+def commands_block(tool_name: Any, turn: Any, args: Any = None, home: Any = None) -> Optional[str]:
+    """``COMMANDS_BLOCK`` for a command tool, and ``FILES_BLOCK`` for a file
+    tool reaching into the Hermes root (``home``'s), in a guest's turn whose
+    ``commands`` switch is off (``UNKNOWN_BLOCK`` in one that can't be told
+    apart); else None."""
+    if turn is UNKNOWN:
+        message = UNKNOWN_BLOCK
+    elif isinstance(turn, GuestTurn) and not turn.commands:
+        message = None
+    else:
+        return None
+    if str(tool_name or "") == room_rules.BRIDGE_CALL:
+        calls = room_rules._called_calls(args)
+        if not calls:
+            return (message or COMMANDS_BLOCK).format(tool=str(tool_name))  # its tools can't be read
+    else:
+        calls = [(str(tool_name or ""), args)]
+    for name, called_args in calls:
+        if name in COMMAND_TOOLS:
+            return (message or COMMANDS_BLOCK).format(tool=name)
+        if name in FILE_TOOLS and _reaches_root(name, called_args, home):
+            return (message or FILES_BLOCK).format(tool=name)
+    return None
+
+
+_PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.M)
+_PATCH_MOVE = re.compile(r"^\*\*\* Move to: (.+)$", re.M)
+
+
+def _reaches_root(name: str, args: Any, home: Any) -> bool:
+    """Whether a file tool's call could touch the Hermes root: a path in it, or
+    (a search) a folder holding it. A call whose paths can't be read is taken
+    to reach it. A relative path is checked from every folder it could start
+    in (this process's, the user's home, the terminal's)."""
+    if home is None or not isinstance(args, dict):
+        return True
+    paths: list[str] = []
+    if name == "patch" and isinstance(args.get("patch"), str):
+        paths += _PATCH_FILE.findall(args["patch"]) + _PATCH_MOVE.findall(args["patch"])
+    path = args.get("path", "." if name == "search_files" else None)
+    if path is not None:
+        paths.append(path)
+    if not paths or not all(isinstance(p, str) and p.strip() for p in paths):
+        return True
+    root = _real(guest_ledger.ledger_root(Path(home)))
+    starts = {os.getcwd(), str(Path.home()), os.environ.get("TERMINAL_CWD") or os.getcwd()}
+    for raw in paths:
+        expanded = os.path.expanduser(raw.strip())
+        for start in starts:
+            target = _real(Path(start, expanded))
+            if target == root or root in target.parents:
+                return True
+            if name == "search_files" and target in root.parents:
+                return True  # a search over a folder holding the root searches it too
+    return False
+
+
+def _real(path: Path) -> Path:
+    try:
+        return Path(os.path.realpath(path))
+    except (OSError, ValueError):
+        return Path(os.path.abspath(path))
 
 
 def may_learn(tool_name: Any, args: Any = None) -> bool:

@@ -48,7 +48,7 @@ MAX_CHAT_ID = 128
 _STATUS = {"invalid": 400, "unknown_bot": 400, "unknown_guest": 404, "unknown_device": 404, "revoked": 409,
            "too_many_invites": 409, "too_many_guests": 409, "unreadable": 503, "mailbox_unavailable": 502,
            "run_still_going": 503}
-_PATCH_FIELDS = {"name", "mode", "bots", "cap_per_day"}
+_PATCH_FIELDS = {"name", "mode", "bots", "cap_per_day", "commands"}
 
 _guests_limiter = core._MintLimiter(GUESTS_LIMIT, GUESTS_WINDOW_S, message="Too many guest requests; try again shortly")
 _guests_executor = ThreadPoolExecutor(max_workers=GUESTS_WORKERS, thread_name_prefix="conduit-guests")
@@ -243,7 +243,9 @@ async def get_guest_chat_authors(response: Response, ids: str = "") -> Any:
 @router.patch("/guests/{guest_id}")
 async def patch_guest(guest_id: str, request: Request, response: Response) -> Any:
     """Changes a guest's ``name``, ``mode`` (their new chats only), ``bots``
-    or ``cap_per_day`` (turns a day; null for no cap). A field left out stays."""
+    ``cap_per_day`` (turns a day; null for no cap) or ``commands`` (whether
+    their turns may run commands, code and scheduled jobs on this host; off
+    unless turned on). A field left out stays."""
     response.headers["Cache-Control"] = "no-store"
     body = await core._read_json_body(request, GUESTS_MAX_BODY_BYTES)
 
@@ -251,7 +253,7 @@ async def patch_guest(guest_id: str, request: Request, response: Response) -> An
         _id(guest_id)
         fields = _object(body)
         if not fields or set(fields) - _PATCH_FIELDS:
-            raise _Refused("invalid", "Change name, mode, bots or cap_per_day")
+            raise _Refused("invalid", "Change name, mode, bots, cap_per_day or commands")
         changes: dict = {}
         if "name" in fields:
             changes["name"] = _text(fields["name"], "name")
@@ -261,6 +263,10 @@ async def patch_guest(guest_id: str, request: Request, response: Response) -> An
             changes["bots"] = _bots(fields["bots"])
         if "cap_per_day" in fields:
             changes["cap_per_day"] = fields["cap_per_day"]
+        if "commands" in fields:
+            if not isinstance(fields["commands"], bool):
+                raise _Refused("invalid", "commands is true or false")
+            changes["commands"] = fields["commands"]
         return changes
 
     checked = await _checked(build)

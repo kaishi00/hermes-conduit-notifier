@@ -185,8 +185,68 @@ def test_the_allowed_conduit_tools_run_in_a_guest_turn(ledger):
 def test_hermes_tools_follow_the_bot(ledger):
     ledger.begin("turn-0905", "g-a", "api_priv_a", "laifu")
     assert guest_rules.tool_block("terminal", guest_rules.UNKNOWN) is None
-    for name in ("terminal", "web_search"):
+    for name in ("web_search", "vision_analyze", "image_generate"):
         assert not _blocked(_tool("api_priv_a", name)), name
+
+
+# --- The commands switch -----------------------------------------------------------------
+
+
+COMMANDS_OFF = ("isn't available in this chat: running commands, code and scheduled jobs on this computer is "
+                "off for you. The person who shared this bot can turn it on.")
+
+
+def test_a_guest_runs_no_commands_code_or_jobs_unless_the_owner_turns_it_on(ledger, home, tmp_path):
+    ledger.begin("turn-0911", "g-a", "api_priv_a", "laifu")
+    for name in ("terminal", "process_manage", "execute_code", "cronjob_manage", "computer_use"):
+        result = _tool("api_priv_a", name, {"command": "ls"})
+        assert _blocked(result) and result["message"] == f"{name} {COMMANDS_OFF}", name
+    # Through the Tool Search bridge too.
+    bridged = _tool("api_priv_a", "tool_call", {"name": "cronjob_manage", "arguments": {"action": "create"}})
+    assert _blocked(bridged) and "cronjob_manage" in bridged["message"]
+    # The owner's turn alongside is never held.
+    assert not _blocked(_tool("owner_chat", "terminal", {"command": "ls"}))
+
+    records = sys.modules["conduit_push.guest_records"].GuestRecords(tmp_path, profile_names=set)
+    records.update("g-a", commands=True)
+    for name in ("terminal", "execute_code", "cronjob_manage"):
+        assert not _blocked(_tool("api_priv_a", name, {"command": "ls"})), name
+
+
+def test_with_commands_off_files_stay_out_of_the_hermes_root(ledger, home, tmp_path):
+    ledger.begin("turn-0912", "g-a", "api_priv_a", "laifu")
+    elsewhere = tmp_path.parent / "elsewhere"
+    elsewhere.mkdir(exist_ok=True)
+    for args in ({"path": str(tmp_path / "conduit-guests" / "guests.json")}, {"path": str(home / "state.db")},
+                 {"path": str(tmp_path / ".env")}, {"path": str(tmp_path)}):
+        result = _tool("api_priv_a", "read_file", args)
+        assert _blocked(result) and result["message"].startswith("read_file can't reach that folder"), args
+    assert _blocked(_tool("api_priv_a", "write_file", {"path": str(home / "config.yaml"), "content": "x"}))
+    # A search over a folder holding the root searches it too; one with no path starts where it is.
+    assert _blocked(_tool("api_priv_a", "search_files", {"pattern": "key", "path": str(tmp_path.parent)}))
+    v4a = f"*** Begin Patch\n*** Update File: {home / 'config.yaml'}\n@@\n-a\n+b\n*** End Patch"
+    assert _blocked(_tool("api_priv_a", "patch", {"mode": "patch", "patch": v4a}))
+    assert _blocked(_tool("api_priv_a", "read_file", {}))  # a path that can't be read is held back
+    # Files anywhere else work as usual.
+    assert not _blocked(_tool("api_priv_a", "read_file", {"path": str(elsewhere / "notes.pdf")}))
+    assert not _blocked(_tool("api_priv_a", "search_files", {"pattern": "x", "path": str(elsewhere)}))
+    # The owner's turn reads its own config.
+    assert not _blocked(_tool("owner_chat", "read_file", {"path": str(home / "config.yaml")}))
+
+
+def test_a_relative_path_is_checked_from_where_it_could_start(ledger, home, tmp_path, monkeypatch):
+    ledger.begin("turn-0913", "g-a", "api_priv_a", "laifu")
+    monkeypatch.chdir(tmp_path.parent)
+    name = tmp_path.name
+    assert _blocked(_tool("api_priv_a", "read_file", {"path": f"{name}/conduit-guests/guests.json"}))
+    assert _blocked(_tool("api_priv_a", "search_files", {"pattern": "key"}))  # "." holds the root
+
+
+def test_a_turn_that_cant_be_told_apart_runs_no_commands(home, caplog):
+    turn = guest_rules.UNKNOWN
+    assert guest_rules.commands_block("terminal", turn, {}, home).startswith("terminal is paused")
+    assert guest_rules.commands_block("web_search", turn, {}, home) is None
+    assert guest_rules.commands_block("terminal", None, {}, home) is None
 
 
 def test_the_owners_own_conduit_tools_still_run(ledger):
@@ -247,7 +307,9 @@ def test_a_ledger_read_error_blocks_conduit_tools(home, caplog):
         assert _blocked(result)
         assert _blocked(_tool("owner_chat", "memory", {"action": "add", "content": "secret plan"}))
         assert not _blocked(_tool("owner_chat", plugin.show_tool.TOOL_NAME))  # the allowlist still runs
-        assert not _blocked(_tool("owner_chat", "terminal"))  # Hermes' own tools follow the bot
+        assert not _blocked(_tool("owner_chat", "web_search"))  # Hermes' own tools follow the bot
+        # but not those that run things on this computer: a guest's turn would need its switch read.
+        assert _blocked(_tool("owner_chat", "terminal"))
     logged = " ".join(r.getMessage() for r in caplog.records)
     assert "DatabaseError" in logged and "secret plan" not in logged
 
