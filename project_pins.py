@@ -298,10 +298,13 @@ def read_index(path: str) -> dict[str, Any]:
         raise PinError(500, f"The project's pinboard couldn't be read: {exc}")
     raw = raw if isinstance(raw, dict) else {}
     board = raw.get("board") if isinstance(raw.get("board"), str) and re.fullmatch(r"[0-9a-f]{8,32}", raw["board"]) else ""
+    if not board or not _sealed(board, raw.get("seal")):
+        # Not a board this host made (a clone's, a download's): none of the user's.
+        return {"version": VERSION, "board": "", "rev": 0, "items": [], "changes": []}
     rev = raw.get("rev") if isinstance(raw.get("rev"), int) and not isinstance(raw.get("rev"), bool) else 0
     items = []
     seen = set()
-    for value in raw.get("items") or []:
+    for value in _listed(raw.get("items")):
         if not isinstance(value, dict) or value.get("kind") not in KINDS:
             continue
         key = value.get("id")
@@ -325,12 +328,13 @@ def read_index(path: str) -> dict[str, Any]:
         else:
             item["path"] = rel
         items.append(item)
-    changes = [{"rev": change["rev"], "what": change["what"]} for change in raw.get("changes") or []
+    changes = [{"rev": change["rev"], "what": change["what"]} for change in _listed(raw.get("changes"))
                if isinstance(change, dict) and isinstance(change.get("rev"), int) and isinstance(change.get("what"), str)]
-    if not board or not _sealed(board, raw.get("seal")):
-        # Not a board this host made (a clone's, a download's): none of the user's.
-        return {"version": VERSION, "board": "", "rev": 0, "items": [], "changes": []}
     return {"version": VERSION, "board": board, "rev": rev, "items": items, "changes": changes[-KEEP_CHANGES:]}
+
+
+def _listed(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
 
 
 def _key() -> bytes:
@@ -338,27 +342,40 @@ def _key() -> bytes:
     path = os.environ.get("CONDUIT_PINBOARD_KEY") or os.path.join(os.path.expanduser("~"), ".conduit", "pinboard.key")
     if path in _keys:
         return _keys[path]
-    try:
-        with open(path, "rb") as handle:
-            key = handle.read()
-    except FileNotFoundError:
-        key = b""
-    if len(key) < 32:
+    key = _read_key(path)
+    if key is None:
         try:
             os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
             descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(descriptor, "wb") as handle:
                 handle.write(secrets.token_bytes(32))
         except FileExistsError:
-            pass  # another process made it first
+            pass  # another process is making it
         except OSError as exc:
             raise PinError(500, f"Couldn't keep the pinboard's key in your home folder: {exc.strerror or exc}")
-        with open(path, "rb") as handle:
-            key = handle.read()
-        if len(key) < 32:
-            raise PinError(500, "The pinboard's key in your home folder is damaged; remove ~/.conduit/pinboard.key")
+        # A key another process is still writing reads short for a moment.
+        for _ in range(20):
+            key = _read_key(path)
+            if key is not None:
+                break
+            time.sleep(0.05)
+        else:
+            raise PinError(500, "The pinboard's key (~/.conduit/pinboard.key) can't be read. Removing it makes "
+                                "a new one, and the boards it sealed then read as empty, to pin again")
     _keys[path] = key
     return key
+
+
+def _read_key(path: str) -> Optional[bytes]:
+    """The key at ``path``, or None while there is none whole to read."""
+    try:
+        with open(path, "rb") as handle:
+            key = handle.read()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise PinError(500, f"The pinboard's key (~/.conduit/pinboard.key) can't be read: {exc.strerror or exc}")
+    return key if len(key) >= 32 else None
 
 
 def _seal(board: str) -> str:
@@ -366,7 +383,7 @@ def _seal(board: str) -> str:
 
 
 def _sealed(board: str, seal: Any) -> bool:
-    if not isinstance(seal, str):
+    if not isinstance(seal, str) or not re.fullmatch(r"[0-9a-f]{64}", seal):
         return False
     try:
         return hmac.compare_digest(_seal(board), seal)
