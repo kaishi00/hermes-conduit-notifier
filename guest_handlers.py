@@ -178,9 +178,11 @@ def close_bodies(turn: guest_ledger.Turn) -> list[tuple[str, dict]]:
     failed one's with its tools when one was left started (``failed_tools``)."""
     if turn.state == "done":
         text, usage = turn.text or "", turn.usage or {}
-        count = len(guest_protocol.done_parts(turn.id, 0, text, usage))
+        files, cards = turn.extras.get("files") or (), turn.extras.get("cards")
+        count = len(guest_protocol.done_parts(turn.id, 0, text, usage, files, cards))
         first_n = max(0, turn.last_n - count + 1)
-        return [(guest_protocol.DONE, body) for body in guest_protocol.done_parts(turn.id, first_n, text, usage)]
+        return [(guest_protocol.DONE, body)
+                for body in guest_protocol.done_parts(turn.id, first_n, text, usage, files, cards)]
     if turn.state == "failed":
         return [(guest_protocol.FAILED, guest_protocol.failed_body(turn.id, turn.last_n,
                                                                     turn.failure or "turn_failed",
@@ -379,6 +381,41 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
     return None
 
 
+def close_of(loop: "GuestLoop", guest: guest_records.Guest, turn: guest_ledger.Turn,
+             result: guest_turns.TurnResult) -> tuple[str, dict]:
+    """A done turn's close as the guest gets it: the reply's text without its
+    file tags or inlined pictures (from the raw reply Hermes saved, which still
+    names its files), an offer for each file it names that the guest may fetch,
+    and the cards conduit_show put up in the turn."""
+    rows = result.messages or []
+    raw = next((guest_turns._content_text(row.get("content")) for row in reversed(rows)
+                if row.get("role") == "assistant" and guest_turns._content_text(row.get("content"))), None)
+    raw = result.text if raw is None else raw
+    extras: dict = {}
+    offered: list[dict] = []
+    paths = guest_files.references_in(raw)
+    if paths:
+        try:
+            chat = loop.ledger.chat(turn.chat_id)
+        except Exception as exc:  # noqa: BLE001 - offers in the guest's chat only, then
+            logger.info("A guest turn's chat unreadable for its files (%s)", type(exc).__name__)
+            chat = None
+        for path in paths:
+            try:
+                entry = loop.files.offer(guest, path, chat=chat)
+            except Exception as exc:  # noqa: BLE001 - a file that can't be offered shows as its name
+                logger.info("A guest turn's file not offered (%s)", type(exc).__name__)
+                entry = None
+            if entry is not None and all(entry["file"] != seen["file"] for seen in offered):
+                offered.append(entry)
+    if offered:
+        extras["files"] = offered
+    cards = guest_files.cards_of(guest_turns.show_answers(rows))
+    if cards is not None:
+        extras["cards"] = cards
+    return guest_files.shown_text(raw), extras
+
+
 def accept(loop: "GuestLoop", peer: "GuestPeer", request: dict, turn: guest_ledger.Turn) -> None:
     """Tells the device its send is in the ledger: ``{turn, chat}``, which
     for a ``new`` chat is the guest's first word of the chat's id. Sent
@@ -507,7 +544,7 @@ def on_chats(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", r
 def on_page(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
     try:
         page = guest_chats.page_for(guest, request["chat"], request.get("before"), loop.ledger, loop.home,
-                                    names=names(loop))
+                                    names=names(loop), files=loop.files)
     except (guest_chats.GuestRefused, guest_turns.GuestTurnError) as exc:
         return refused(request, exc.code)
     return _fitted(request["req"], page)
@@ -526,6 +563,12 @@ def _fitted(req: str, page: dict) -> dict:
             return body
         if len(messages) > 1:
             messages, more = messages[1:], True
+            continue
+        if messages and messages[0].get("cards") and set(messages[0]["cards"]) != {"markdown"}:
+            # Alone and too big: its cards go as their Markdown before its text is cut.
+            first = {key: value for key, value in messages[0].items() if key != "cards"}
+            markdown = guest_files.markdown_only(messages[0]["cards"])
+            messages = [{**first, **({"cards": markdown} if markdown else {})}]
             continue
         cut = _cut_to_fit(req, page, messages[0], more) if messages else None
         return cut if cut is not None else guest_protocol.reply_body(req, code="too_large")
@@ -571,14 +614,23 @@ def join_key(req: str) -> str:
 welcome_id = guest_protocol.welcome_id
 
 
-def bot_list(home: Any, bots: tuple[str, ...]) -> list[dict]:
+def bot_list(home: Any, bots: tuple[str, ...], *, guest: Optional[guest_records.Guest] = None,
+             files: Any = None) -> list[dict]:
     """The guest's bots on the wire: each profile id and the name Conduit
-    shows for it (``session_titles``). No pictures yet: the guest has no way
-    to fetch one over the lane."""
+    shows for it (``session_titles``), and, for a guest with ``files`` (their
+    GuestFiles), the bot's picture as an offer and its revision. An invite's
+    link carries no pictures: nobody can fetch one before they've joined."""
     listed = []
     for bot in bots:
         try:
-            listed.append(guest_protocol.bot_body(bot, session_titles._bot_name(guest_chats._profile_home(home, bot))))
+            profile_home = guest_chats._profile_home(home, bot)
+            avatar = None
+            if guest is not None and files is not None:
+                entry = files.offer_picture(guest, bot, profile_home)
+                revision = guest_files.picture_revision(profile_home)
+                if entry is not None and revision is not None:
+                    avatar = {"file": entry["file"], "revision": revision}
+            listed.append(guest_protocol.bot_body(bot, session_titles._bot_name(profile_home), avatar))
         except Exception as exc:  # noqa: BLE001 - one bot's unreadable profile never hides the rest
             logger.info("A guest's bot left out of their list (%s)", type(exc).__name__)
     return listed
@@ -699,7 +751,7 @@ def _welcome(loop: "GuestLoop", peer: "guest_lane.Joining", request: dict, guest
     """Keeps the join's welcome for its redeliveries, sends it, then deletes
     the invite's sender."""
     welcome = guest_protocol.welcome_body(request["req"], guest.id, invite.owner or OWNER_FALLBACK, token,
-                                          bot_list(loop.home, guest.bots))
+                                          bot_list(loop.home, guest.bots, guest=guest, files=loop.files))
     try:
         loop.ledger.remember_reply(guest.id, join_key(request["req"]), welcome)
     except Exception as exc:  # noqa: BLE001 - the guest still gets its welcome
@@ -713,7 +765,7 @@ def _welcome(loop: "GuestLoop", peer: "guest_lane.Joining", request: dict, guest
 
 def on_bots(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
     """The guest's bots: each id and name, in one envelope."""
-    body = guest_protocol.reply_body(request["req"], {"bots": bot_list(loop.home, guest.bots),
+    body = guest_protocol.reply_body(request["req"], {"bots": bot_list(loop.home, guest.bots, guest=guest, files=loop.files),
                                                       "features": list(guest_protocol.FEATURES)})
     if guest_protocol.encoded_len(body) > guest_protocol.DONE_PART_BYTES:
         return refused(request, "too_large")

@@ -131,7 +131,7 @@ def list_for(guest: guest_records.Guest, profile: str, ledger: guest_ledger.Ledg
 
 
 def page_for(guest: guest_records.Guest, chat_id: str, before: Optional[int], ledger: guest_ledger.Ledger,
-             home: Any, *, names: Optional[Mapping[str, str]] = None) -> dict:
+             home: Any, *, names: Optional[Mapping[str, str]] = None, files: Any = None) -> dict:
     """One page of the chat's messages (``guest_turns.read_messages``), older than
     message ``before``. Raises GuestRefused ``not_yours``, before any Hermes read
     when the ledger's view alone refuses it. A chat the ledger doesn't know is
@@ -160,7 +160,46 @@ def page_for(guest: guest_records.Guest, chat_id: str, before: Optional[int], le
         if exc.code == "not_found":
             raise GuestRefused("not_yours") from None
         raise
-    return _with_authors(page, chat, names or {})
+    return _with_authors(with_media(page, guest, chat, files, chat_id), chat, names or {})
+
+
+def with_media(page: dict, guest: guest_records.Guest, chat: Optional[guest_ledger.Chat], files: Any,
+               chat_id: str) -> dict:
+    """Each message as a guest reads it (``guest_files.shown_text``), with an offer
+    for each file it names or picture it sent that the guest may fetch
+    (``files``, a GuestFiles; none without it) and its conduit_show cards."""
+    from . import guest_files  # guest_files' offers check chats with this module
+
+    messages = []
+    for message in page["messages"]:
+        raw = message.get("text") or ""
+        out = {key: value for key, value in message.items() if key not in ("show", "pictures")}
+        out["text"] = guest_files.shown_text(raw)
+        offered: list[dict] = []
+        if files is not None:
+            paths = guest_files.references_in(raw)
+            for digest in message.get("pictures") or ():
+                upload = ledger_upload = None
+                try:
+                    ledger_upload = files.ledger.upload_in_chat(chat_id, digest)
+                except Exception as exc:  # noqa: BLE001 - a picture that can't be found isn't offered
+                    logger.info("A guest picture's upload unreadable (%s)", type(exc).__name__)
+                if ledger_upload is not None:
+                    upload = str(guest_files.files_root(files.root) / ledger_upload["folder"] / ledger_upload["name"])
+                if upload is not None and upload not in paths:
+                    paths.append(upload)
+            for path in paths:
+                entry = files.offer(guest, path, chat=chat)
+                if entry is not None and all(entry["file"] != seen["file"] for seen in offered):
+                    offered.append(entry)
+        if offered:
+            out["files"] = offered
+        cards = guest_files.cards_of(message.get("show"))
+        if cards is not None:
+            out["cards"] = cards
+        if out["text"] or offered or cards is not None or out.get("tools"):
+            messages.append(out)
+    return {**page, "messages": messages}
 
 
 def _find_owner_chat(guest: guest_records.Guest, chat_id: str, ledger: guest_ledger.Ledger,

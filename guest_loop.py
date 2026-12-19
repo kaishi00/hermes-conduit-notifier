@@ -860,7 +860,8 @@ class GuestLoop:
                 state, fields = "failed", {"failure": refusal["code"]}
             else:
                 state = outcome["state"]
-                fields = {"text": outcome.get("text"), "failure": outcome.get("failure"), "usage": outcome.get("usage")}
+                fields = {"text": outcome.get("text"), "failure": outcome.get("failure"), "usage": outcome.get("usage"),
+                          "extras": outcome.get("extras")}
             try:
                 return ledger.end(turn.id, state, last_n=last_n, **fields)
             except _LEDGER_ERRORS as exc:
@@ -1057,15 +1058,19 @@ class GuestLoop:
                 outcome.update(state="failed", failure=result.failed)
                 pump.fail(result.failed)
             else:
-                outcome.update(state="done", text=result.text, usage=result.usage)
-                pump.finish(result.text, result.usage, parts=True)
+                # What the guest reads: the reply without its file tags, with an offer for each file and its cards.
+                text, extras = guest_handlers.close_of(self, guest, turn, result)
+                outcome.update(state="done", text=text, usage=result.usage, extras=extras)
+                pump.finish(text, result.usage, parts=True, files=extras.get("files", ()), cards=extras.get("cards"))
             if not pump.join(CLOSE_GRACE_S):
                 logger.warning("Guest turn's close still sending after %.0f s", CLOSE_GRACE_S)
             if not ended.is_set():
                 # The pump gave up before the close: the ledger ends with the n the close would have taken.
                 next_n = pump.next_n
                 if outcome["state"] == "done":
-                    next_n += len(guest_protocol.done_parts(turn.id, 0, result.text, result.usage)) - 1
+                    next_n += len(guest_protocol.done_parts(turn.id, 0, outcome["text"], result.usage,
+                                                            outcome["extras"].get("files", ()),
+                                                            outcome["extras"].get("cards"))) - 1
                 end(next_n)
         finally:
             self.live.pop(turn.id, None)

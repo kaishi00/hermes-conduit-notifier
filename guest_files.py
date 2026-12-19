@@ -32,6 +32,7 @@ import json
 import logging
 import mimetypes
 import os
+import re
 import stat
 import shutil
 import tempfile
@@ -118,6 +119,114 @@ def turn_message(framed_text: str, files: list[Path], voice: Optional[Path] = No
     if not images:
         return text
     return [{"type": "text", "text": text}, *images]
+
+
+# A file a reply names: Hermes' MEDIA: tag, an @file: reference (room files' quotings) or an @image: one.
+_QUOTED = r"(?:`([^`\r\n]+)`|\"([^\"\r\n]+)\"|'([^'\r\n]+)'|([^\s`\"'<>]+))"
+_REFERENCES = re.compile(r"MEDIA:[ \t]*" + _QUOTED + r"|@(?:file|image):" + _QUOTED)
+_DATA_IMAGE = re.compile(r"!\[[^\]\n]*\]\(data:[^)\s]+\)")
+_BOARD_LINE = re.compile(r"^[ \t]*::conduit-board\{[^}\n]*\}[ \t]*$", re.M)
+_TRAILING = ".,;:!?)]}*_"
+# Hermes' picture of a bot: its profile's assets/avatar.<ext>, in profiles.get_asset's order.
+AVATAR_EXTS = ("png", "jpg", "webp")
+
+
+def references_in(text: Any) -> list[str]:
+    """The paths a message's text names as files (MEDIA:, @file:, @image:), in order, once each."""
+    if not isinstance(text, str) or not any(tag in text for tag in ("MEDIA:", "@file:", "@image:")):
+        return []
+    found: list[str] = []
+    for match in _REFERENCES.finditer(text):
+        groups = [g for g in match.groups() if g is not None]
+        path = groups[0] if groups else ""
+        if match.group(4) is not None or match.group(8) is not None:  # unquoted: a sentence's end isn't the path's
+            path = path.rstrip(_TRAILING)
+        if path and path not in found:
+            found.append(path)
+    return found
+
+
+def shown_text(text: Any) -> str:
+    """A message's text as a guest reads it: without the file references (they
+    come as offers), inlined data-URL pictures or board lines."""
+    if not isinstance(text, str):
+        return ""
+    cleaned = _DATA_IMAGE.sub("", _BOARD_LINE.sub("", _REFERENCES.sub("", text)))
+    if cleaned == text:
+        return text
+    lines = [line.rstrip() for line in cleaned.split("\n")]
+    out: list[str] = []
+    for line in lines:
+        if not line and out and not out[-1]:
+            continue  # one blank line where a reference stood on its own
+        out.append(line)
+    return "\n".join(out).strip("\n")
+
+
+CARD_BYTES = 64 * 1024
+
+
+def cards_of(answers: Any) -> Optional[dict]:
+    """One message's cards from its conduit_show answers (``guest_protocol.cards_entry`` of each, joined):
+    every card, the boards' Markdown, the last board's layout and follow-ups. Past CARD_BYTES encoded,
+    only the Markdown goes (None without any)."""
+    cards: list = []
+    markdown: list[str] = []
+    layout = follow_ups = None
+    for answer in answers if isinstance(answers, list) else []:
+        entry = guest_protocol.cards_entry(answer)
+        if entry is None:
+            continue
+        cards.extend(entry.get("cards") or [])
+        if entry.get("markdown"):
+            markdown.append(entry["markdown"])
+        layout = entry.get("layout", layout)
+        follow_ups = entry.get("next", follow_ups)
+    out: dict = {}
+    if cards:
+        out["cards"] = cards
+    if layout is not None and cards:
+        out["layout"] = layout
+    if follow_ups:
+        out["next"] = follow_ups
+    if markdown:
+        out["markdown"] = "\n\n".join(markdown)
+    if not out.get("cards") and not out.get("markdown"):
+        return None
+    if len(json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > CARD_BYTES:
+        return markdown_only(out)
+    return out
+
+
+def markdown_only(cards: Optional[dict]) -> Optional[dict]:
+    """A message's cards cut to their Markdown, None without any."""
+    if isinstance(cards, dict) and cards.get("markdown"):
+        return {"markdown": cards["markdown"]}
+    return None
+
+
+def picture_path(home: Any) -> Optional[Path]:
+    """A profile's picture file (any file, an empty one too, as Hermes' has_avatar counts it), None without one."""
+    for ext in AVATAR_EXTS:
+        path = Path(home) / "assets" / f"avatar.{ext}"
+        try:
+            if path.is_file():
+                return path
+        except OSError:
+            continue
+    return None
+
+
+def picture_revision(home: Any) -> Optional[str]:
+    """``<ext>:<mtime ns>:<size>`` of the profile's picture, None without one."""
+    path = picture_path(home)
+    if path is None:
+        return None
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return f"{path.suffix[1:]}:{info.st_mtime_ns}:{info.st_size}"
 
 
 def _validator() -> Optional[Callable[[str], Optional[str]]]:
@@ -268,6 +377,25 @@ class GuestFiles:
             return guest_protocol.file_entry(offer, name, info.st_size, mime_of(name), kind_of(name))
         except room_envelope.EnvelopeError:  # a name no guest message could carry
             return None
+
+    def offer_picture(self, guest: Any, bot: str, profile_home: Any) -> Optional[dict]:
+        """A guest's bot's picture (its profile's assets/avatar file) as an offer, None without one."""
+        if bot not in tuple(getattr(guest, "bots", ())):
+            return None
+        path = picture_path(profile_home)
+        if path is None:
+            return None
+        try:
+            real = os.path.realpath(path)
+            info = os.stat(real)
+        except OSError:
+            return None
+        if (not stat.S_ISREG(info.st_mode) or info.st_size > guest_protocol.MAX_FILE_BYTES
+                or not _within(real, os.path.realpath(Path(profile_home) / "assets"))):
+            return None  # a link out of the profile's assets is no picture of the bot's
+        name = os.path.basename(real)
+        offer = self.ledger.put_offer(guest.id, real, info.st_size, info.st_mtime_ns, name, mime_of(name))
+        return guest_protocol.file_entry(offer, name, info.st_size, mime_of(name), "image")
 
     def _upload_offerable(self, guest: Any, relative: str, chat: Optional[guest_ledger.Chat]) -> bool:
         """A guest's upload: theirs, or one sent in a Shared chat this guest can see."""

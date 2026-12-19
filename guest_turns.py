@@ -38,6 +38,8 @@ message.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import http.client
 import json
@@ -82,6 +84,9 @@ class TurnResult:
     failed: Optional[str] = None
     # The clock's reading when the first delta came, or None.
     first_delta_at: Optional[float] = None
+    # run.completed's messages (the turn's rows as Hermes saved them: the reply's raw text, with its
+    # MEDIA: tags, and conduit_show's answers), [] when none came.
+    messages: list = field(default_factory=list)
 
 
 def api_endpoint(home: Any, profile: str, *, hermes: Optional[room_setup.Hermes] = None) -> tuple[str, str]:
@@ -196,6 +201,7 @@ def read_messages(api_url: str, api_key: str, session_id: str, *, before: Option
     _check_target(api_url, api_key)
     limit = max(1, int(limit))
     kept: dict[int, dict] = {}
+    rows_by_id: dict[int, dict] = {}
     raw_rows = 0
     for _ in range(_MAX_PAGES):
         query = urlencode({"order": "latest", "limit": _PAGE_ROWS, "offset": raw_rows})
@@ -208,6 +214,8 @@ def read_messages(api_url: str, api_key: str, session_id: str, *, before: Option
             raise GuestTurnError("read_failed", "the API server's messages weren't readable")
         raw_rows += len(rows)
         for row in rows:
+            if isinstance(row, dict) and type(row.get("id")) is int:
+                rows_by_id[row["id"]] = row
             message = _message(row)
             if message is not None and (before is None or message["id"] < before):
                 kept[message["id"]] = message
@@ -217,8 +225,57 @@ def read_messages(api_url: str, api_key: str, session_id: str, *, before: Option
             break
     else:
         exhausted = True  # paged as far as it goes: say there may be more
+    _pair_shows(rows_by_id, kept)
     ordered = sorted(kept.values(), key=lambda m: m["id"])
     return {"messages": ordered[-limit:], "more": exhausted or len(ordered) > limit}
+
+
+SHOW_TOOL = "conduit_show"
+
+
+def show_answers(rows: list[dict]) -> list[dict]:
+    """conduit_show's answers among a turn's rows (its tool rows' JSON), oldest first. Only that
+    tool's: no other tool's result, nor any call's arguments, is read."""
+    answers: list[dict] = []
+    show_calls: set[str] = set()
+    for row in rows:
+        if row.get("role") == "assistant":
+            for call in row.get("tool_calls") or []:
+                if isinstance(call, dict) and isinstance(call.get("id"), str) and SHOW_TOOL in _tool_names([call]):
+                    show_calls.add(call["id"])
+        elif row.get("role") == "tool" and (row.get("tool_call_id") in show_calls
+                                            or row.get("tool_name") == SHOW_TOOL or row.get("name") == SHOW_TOOL):
+            answer = _show_answer(row.get("content"))
+            if answer is not None:
+                answers.append(answer)
+    return answers
+
+
+def _show_answer(content: Any) -> Optional[dict]:
+    text = _content_text(content)
+    try:
+        answer = json.loads(text) if text else None
+    except ValueError:
+        return None
+    return answer if isinstance(answer, dict) and answer.get("ok") is True else None
+
+
+def _pair_shows(rows_by_id: dict[int, dict], kept: dict[int, dict]) -> None:
+    """Puts each turn's conduit_show answers (``show``) on the assistant message that follows them."""
+    pending: list[dict] = []
+    turn_rows: list[dict] = []
+    for mid in sorted(rows_by_id):
+        row = rows_by_id[mid]
+        role = row.get("role")
+        if role == "user":
+            pending, turn_rows = [], []
+            continue
+        turn_rows.append(row)
+        if role == "tool":
+            pending = show_answers(turn_rows)
+        elif role == "assistant" and pending and mid in kept and kept[mid].get("text"):
+            kept[mid]["show"] = pending
+            pending, turn_rows = [], []
 
 
 def _message(row: Any) -> Optional[dict]:
@@ -231,14 +288,35 @@ def _message(row: Any) -> Optional[dict]:
         return None
     text = _content_text(row.get("content"))
     tools = _tool_names(row.get("tool_calls")) if row["role"] == "assistant" else []
-    if not text and not tools:
+    pictures = _picture_digests(row.get("content")) if row["role"] == "user" else []
+    if not text and not tools and not pictures:
         return None
     stamp = row.get("timestamp")
     message = {"id": mid, "role": row["role"], "text": text,
                "at": int(stamp) if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) else 0}
     if tools:
         message["tools"] = tools
+    if pictures:
+        message["pictures"] = pictures
     return message
+
+
+def _picture_digests(content: Any) -> list[str]:
+    """The sha-256 of each picture a user message sent as a data-URL image part (a guest's upload,
+    found again by its digest); never the picture itself."""
+    digests: list[str] = []
+    for part in content if isinstance(content, list) else []:
+        if not isinstance(part, dict) or part.get("type") not in ("image_url", "input_image"):
+            continue
+        url = part.get("image_url")
+        url = url.get("url") if isinstance(url, dict) else url
+        if not isinstance(url, str) or not url.startswith("data:") or ";base64," not in url:
+            continue
+        try:
+            digests.append(hashlib.sha256(base64.b64decode(url.split(";base64,", 1)[1], validate=True)).hexdigest())
+        except (ValueError, binascii.Error):
+            continue
+    return digests
 
 
 def _content_text(content: Any) -> str:
@@ -489,6 +567,7 @@ class _Turn:
         self.clock = clock
         self.deltas: list[str] = []
         self.completed: Optional[str] = None
+        self.messages: list[dict] = []
         self.usage: dict = {}
         self.failed: Optional[str] = None
         self.first_delta_at: Optional[float] = None
@@ -520,6 +599,8 @@ class _Turn:
         elif name == "run.completed":
             if isinstance(data.get("usage"), dict):
                 self.usage = dict(data["usage"])
+            if isinstance(data.get("messages"), list):
+                self.messages = [row for row in data["messages"] if isinstance(row, dict)]
         elif name in _FAILED_EVENTS:
             self.failed = "turn_failed"
         elif name == "approval.request":
@@ -534,7 +615,7 @@ class _Turn:
         streamed = "".join(self.deltas)
         text = self.completed if self.completed is not None and self.failed is None else streamed
         return TurnResult(text=text, usage=self.usage if self.failed is None else {}, failed=self.failed,
-                          first_delta_at=self.first_delta_at)
+                          first_delta_at=self.first_delta_at, messages=self.messages if self.failed is None else [])
 
 
 def _stream(turn: _Turn, api_url: str, api_key: str, path: str, body: dict, deadline: float) -> Optional[str]:
