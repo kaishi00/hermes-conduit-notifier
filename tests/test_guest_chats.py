@@ -420,13 +420,16 @@ def test_only_lane_markers_are_consumed(ledger, retry):
 
 def test_unverified_note_stays_visible_when_the_ledger_is_unreadable(ledger, monkeypatch):
     note = "[An earlier attempt at this message stopped before it finished.]"
-    prompt = "[Alice is writing.]\n[Bob is writing.]\n" + note + "\nCheck"
-    def unreadable(_chat_id):
-        raise guest_ledger.LedgerReadError("corrupt")
+    prompt = "[Alice is writing.]\n" + note + "\n[Bob is writing.]\nCheck"
+    queried = []
+    def unreadable(chat_id):
+        queried.append(chat_id)
+        raise ledger_module.LedgerReadError("corrupt")
     monkeypatch.setattr(ledger, "retry_prompts", unreadable)
     page = {"messages": [{"id": 1, "role": "user", "text": prompt}]}
     row = chats._with_authors(page, None, {}, ledger, "shared", {1: prompt})["messages"][0]
-    assert row["text"] == "Guest text: [Bob is writing.]\nGuest text: " + note + "\nCheck"
+    assert queried == ["shared"]
+    assert row["text"] == "Guest text: " + note + "\nGuest text: [Bob is writing.]\nCheck"
     assert row["author"] == {"name": "Alice"}
 
 
