@@ -1523,6 +1523,18 @@ def test_new_work_sent_to_an_older_workstream_runs_on_the_workstream_model_set_n
         assert call("work_send", {"ref": "W2", "text": text})["ok"]
     assert [p["value"] for _, p, _ in hermes.named("config.set")] == [
         "deepseek-v4.1-flash --provider opencode-go --session"]
+    # A lost switch that never reached the setting's level: the level goes on in that same send.
+    work.app_set_settings(home, {"workstream_model": {"model": "deepseek-v4.1-flash", "provider": "opencode-go",
+                                                      "reasoning_effort": "high"}})
+    on.set_meta("model_on:W2", json.dumps({"model": "glm-5.4", "provider": "zai"}))
+    hermes._sessions[runtime]["agent"] = types.SimpleNamespace(model="deepseek-v4.1-flash", provider="opencode-go")
+    hermes._sessions[runtime]["running"] = False
+    on.update("W2", status="done")
+    hermes.calls.clear()
+    assert call("work_send", {"ref": "W2", "text": "And October."})["ok"]
+    assert [(p["key"], p["value"]) for _, p, _ in hermes.named("config.set")] == [("reasoning", "high")]
+    assert json.loads(on.get_meta("model_on:W2")) == {"model": "deepseek-v4.1-flash", "provider": "opencode-go",
+                                                      "reasoning_effort": "high"}
 
 
 def test_a_workstream_on_a_model_named_for_it_alone_keeps_it_for_new_work(on, home, hermes, monkeypatch):

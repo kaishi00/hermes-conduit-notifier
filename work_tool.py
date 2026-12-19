@@ -7872,8 +7872,10 @@ def _model_follow(store: work_store.Store, work: work_store.Work) -> dict:
         if not work_models.same(on, {key: put[key] for key in ("model", "provider") if put.get(key)}):
             if wanted.get("model") and work_models.same(on, {key: wanted[key] for key in ("model", "provider")
                                                              if wanted.get(key)}):
-                # On the setting's model after all (a switch whose answer was lost): kept as the plugin's.
+                # On the setting's model after all (a switch whose answer was lost): kept as the plugin's,
+                # and its level put on in this same send when that's what the lost switch didn't reach.
                 model_set({key: on[key] for key in ("model", "provider") if on.get(key)})
+                return None if work_models.same(on, wanted) else wanted
             return None  # else the user picked another model in its chat: theirs stands
         if not wanted.get("model") or work_models.same(on, wanted):
             return None
