@@ -91,7 +91,7 @@ def refused(request: dict, code: str) -> dict:
 def framed_message(name: str, text: str, note: Optional[str] = None) -> str:
     """What a guest's turn sends Hermes: the framing line, a retry's note
     (``retry_note``) when there is one, then their text."""
-    name = guest_records.GuestRecords._check_name(name)
+    name = guest_records.check_guest_name(name)
     text = guest_chats.quote_guest_markers(text)
     if note:
         return f"[{name} is writing.]\n{note}\n{text}"
@@ -305,7 +305,7 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
             return refused(request, "not_ended")
         note = retry_note(earlier, ledger)
     try:
-        guest_records.GuestRecords._check_name(guest.name)
+        guest_records.check_guest_name(guest.name)
         attached, voice = _send_files(loop, guest, request)  # before anything starts: a refusal makes nothing
     except guest_records.GuestRecordError:  # Pre-validation records need an owner rename.
         return refused(request, "unavailable")

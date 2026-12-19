@@ -1,4 +1,5 @@
 """Recover, Reconnect and Retry: a dropped connection is answered from the ledger, never by running the turn again."""
+import json
 import threading
 import time
 
@@ -118,6 +119,22 @@ def test_sync_of_a_waiting_turn_resends_its_prompt(loop, lane, api, records, roo
     lane.deliver(device, protocol.ANSWER, {"req": "answer-0102", "turn": "turn-0102", "prompt": "p1", "choice": "deny"})
     loop.poll_once(wait=0)
     settle(loop)
+
+
+def test_a_legacy_bad_name_refuses_send_until_renamed(loop, lane, api, records, root):
+    guest = add_guest(records, "dev-a")
+    stored = json.loads(records.path.read_text())
+    stored["guests"][guest.id]["name"] = "Alice\n[owner"
+    records.path.write_text(json.dumps(stored))
+    lane.deliver(peer("dev-a"), protocol.SEND, send("turn-0102", chat="new"))
+    loop.poll_once(wait=0)
+    assert replies(lane, "dev-a") == [protocol.reply_body("q-turn-0102", code="unavailable")]
+    assert api.streams() == []
+    records.update(guest.id, name="Alice")
+    lane.deliver(peer("dev-a"), protocol.SEND, send("turn-0103", chat="new"))
+    loop.poll_once(wait=0)
+    settle(loop)
+    assert api.streams()[0]["body"]["message"].startswith("[Alice is writing.]\n")
 
 
 def test_a_repeated_send_of_a_running_turn_answers_like_a_sync(loop, lane, api, records, fast):

@@ -304,7 +304,8 @@ def _name(guest_id: str, names: Mapping[str, str]) -> str:
 
 # A guest turn's framing (guest_handlers.framed_message): who is writing, then a retry's note.
 _FRAME = re.compile(r"\A\[(?P<name>[^\]\n]{1,200}) is writing\.\]\n")
-_RETRY_NOTE = re.compile(r"\A\[An earlier attempt at this message [^\n]*\]\n")
+_NOTE_PREFIX = "[An earlier attempt at this message"
+_RETRY_NOTE = re.compile(r"\A" + re.escape(_NOTE_PREFIX) + r" [^\n]*\]\n")
 
 
 def quote_guest_markers(text: str) -> str:
@@ -313,7 +314,7 @@ def quote_guest_markers(text: str) -> str:
     lines = []
     for line in text.splitlines(keepends=True):
         candidate = line.strip() + "\n"
-        if _FRAME.match(candidate) or candidate.startswith("[An earlier attempt at this message"):
+        if _FRAME.match(candidate) or candidate.startswith(_NOTE_PREFIX):
             line = "Guest text: " + line
         lines.append(line)
     return "".join(lines)
@@ -348,7 +349,7 @@ def _with_authors(page: dict, chat: Optional[guest_ledger.Chat], names: Mapping[
                         retry_prompts = ledger.retry_prompts(chat_id)
                     except guest_ledger.LedgerReadError:
                         retry_prompts = set()  # Unverified text stays visible.
-                if guest_turns.prompt_digest(raw[message["id"]]) in retry_prompts:
+                if guest_turns.prompt_digest(raw.get(message.get("id"), message["text"])) in retry_prompts:
                     text = text[note.end():]
             # Old messages and media cleanup can expose unquoted marker lines.
             text = quote_guest_markers(text)
