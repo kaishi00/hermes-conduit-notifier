@@ -35,7 +35,7 @@ def test_guest_vectors_are_current():
 def test_every_vector_envelope_opens():
     script = _vectors_module()
     envelope = script.room_envelope
-    vectors = json.loads(FIXTURE.read_text())
+    vectors = json.loads(FIXTURE.read_text(encoding="utf-8"))
     identities = {name: script.identity_from(keys) for name, keys in vectors["identities"].items()}
     assert vectors["envelopes"]
     for case in vectors["envelopes"]:
@@ -49,16 +49,17 @@ def test_every_vector_envelope_opens():
 def test_every_refusal_vector_is_refused_with_its_code():
     script = _vectors_module()
     envelope = script.room_envelope
-    vectors = json.loads(FIXTURE.read_text())
+    vectors = json.loads(FIXTURE.read_text(encoding="utf-8"))
     identities = {name: script.identity_from(keys) for name, keys in vectors["identities"].items()}
     codes = set()
     for case in vectors["open_only"]:
         sender_sign = _b(case["sender_sign"]) if case["sender_sign"] else None
         try:
-            envelope.open_envelope(identities[case["as"]], case["data"].encode("ascii"), sender_sign)
+            envelope.open_envelope(identities[case["as"]], case["data"].encode("ascii"), sender_sign,
+                                   now=case.get("now"))
         except envelope.EnvelopeError as exc:
             assert exc.code == case["code"]
             codes.add(exc.code)
         else:
             raise AssertionError(f"{case['code']} opened")
-    assert codes == {"bad_signature", "bad_seal", "not_for_me", "wrong_sender", "malformed"}
+    assert codes == {"bad_signature", "bad_seal", "not_for_me", "wrong_sender", "malformed", "stale"}

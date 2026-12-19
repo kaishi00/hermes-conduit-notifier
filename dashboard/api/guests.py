@@ -90,7 +90,11 @@ def _loop() -> Any:
 
 
 def _refusal(exc: _Refused) -> JSONResponse:
-    return JSONResponse({"detail": str(exc), "code": exc.code}, status_code=exc.status, headers=NO_STORE)
+    """``code`` at the top, as the plugin's other routes answer, and in
+    ``detail`` too, which is what Conduit's dashboard bridge passes on: the
+    app's guest screens word each code themselves."""
+    return JSONResponse({"detail": {"code": exc.code, "message": str(exc)}, "code": exc.code},
+                        status_code=exc.status, headers=NO_STORE)
 
 
 async def _route(action: Callable[[Any], Any], route: str, *, mailbox: bool = False) -> Any:

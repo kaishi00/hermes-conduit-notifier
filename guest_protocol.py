@@ -196,6 +196,21 @@ def reply_id(req: str) -> str:
     return f"r.{_turn_id(req)}"
 
 
+def accept_id(req: str) -> str:
+    """The envelope id of a send's accept (``{turn, chat}``): apart from ``reply_id``, so an
+    earlier try's refusal still waiting in the device's inbox doesn't take its place."""
+    return f"a.{_turn_id(req)}"
+
+
+def welcome_id(req: str) -> str:
+    """The envelope id of a join's welcome: its own, so a refused try and a later welcome don't share one."""
+    return f"w.{req}"
+
+
+# The envelope id of the revoked notice a guest's device is sent.
+REVOKED_ID = "v.revoked"
+
+
 # The widest counter a done part is sized for (JSON's largest safe integer).
 _WIDEST_N = 2**53 - 1
 

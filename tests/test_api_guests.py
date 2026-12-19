@@ -151,6 +151,8 @@ def test_an_invite_route_refuses_bad_input_with_a_code(host, body, status, code)
 
     assert response.status_code == status, response.text
     assert response.json()["code"] == code
+    # Conduit's dashboard bridge passes on `detail`: the code rides there too.
+    assert response.json()["detail"]["code"] == code and response.json()["detail"]["message"]
     assert host.lane.senders == {}
 
 
