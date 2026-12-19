@@ -515,3 +515,40 @@ def test_a_second_file_with_a_long_extension_gets_a_name_that_fits(tmp_path):
     board.add({"kind": "file", "name": name}, b"1")
     second = board.add({"kind": "file", "name": name}, b"2")["item"]
     assert len(os.path.basename(second["path"]).encode()) <= 255
+
+
+@pytest.mark.parametrize("raw", [
+    {"board": "abcdef12", "seal": "é", "items": []},
+    {"board": "abcdef12", "seal": "0" * 64, "items": 5, "changes": 5},
+    {"board": "abcdef12", "items": 5},
+    [1, 2],
+])
+def test_a_malformed_committed_index_reads_as_no_board(tmp_path, raw):
+    board, folder = _board(tmp_path)
+    index = folder / ".conduit" / "pinned" / "index.json"
+    index.parent.mkdir(parents=True)
+    index.write_text(json.dumps(raw))
+    assert board.view()["items"] == []
+    assert pins.note(str(folder), []) is None
+    board.add({"kind": "note", "text": "mine"})
+    assert len(board.view()["items"]) == 1
+
+
+def test_a_sealed_board_with_broken_lists_keeps_what_it_can(tmp_path):
+    board, folder = _board(tmp_path)
+    board.add({"kind": "note", "text": "x"})
+    index = folder / ".conduit" / "pinned" / "index.json"
+    raw = json.loads(index.read_text())
+    raw["changes"] = 7
+    index.write_text(json.dumps(raw))
+    assert len(board.view()["items"]) == 1
+
+
+def test_an_unreadable_key_is_the_keys_error(tmp_path, monkeypatch):
+    key = tmp_path / "keydir"
+    key.mkdir()
+    monkeypatch.setenv("CONDUIT_PINBOARD_KEY", str(key))
+    board, _ = _board(tmp_path)
+    with pytest.raises(pins.PinError) as caught:
+        board.add({"kind": "note", "text": "x"})
+    assert caught.value.status == 500 and "pinboard.key" in str(caught.value)
