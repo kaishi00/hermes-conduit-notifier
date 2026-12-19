@@ -3514,6 +3514,50 @@ one (`subagent`): it hands the HTML back to the conversation that asked.
   version served.
 - Conduit shows Pages only on a plugin that reports the `pages` capability.
 
+## Project pinboard
+
+A project's page in Conduit (the phone and the desktop) has a Pinned section:
+notes, files and links every chat in the project draws on, whichever profile
+or app started it. They're kept with the project, in a hidden folder inside
+its folder, `.conduit/pinned/` (`index.json` lists each item and who pinned
+it, a note is `notes/<id>.md`, a file is `files/<name>`), so the bot reads
+them as ordinary files and the Folder tab browses them. In a git repository
+the folder is listed in `.git/info/exclude`, so the project's `.gitignore`
+never changes (a hosted or locked install leaves the repository's folder
+alone). Home, the host's home folder, has no pinboard, and a profile whose
+files are on its SSH machine has none yet.
+
+A new chat working in the project's folder (or a folder inside it) starts
+with the pinboard: each note's text, about 2,000 characters in all (a longer
+one is named with where to read the rest), and each file and link by name
+with its one line. A chat already open gets one line on its next turn when
+something is pinned, changed or removed, naming what. The block carries a
+`[pinboard <id> rev <n>]` mark, read back from what Hermes replays of earlier
+turns, so a chat that holds the current revision is told nothing more.
+
+Only a board this host made is the user's: `index.json` carries a seal made
+with a key kept in `~/.conduit/pinboard.key`. A pinboard that came with a
+clone or a download has none this host can check, so no chat is told it and
+the Pinned section shows it empty; pinning there starts the user's own.
+
+- `GET /api/plugins/conduit_push/project-pins?folder=…`: the items, the one
+  pinned last first (`id`, `kind` note, file or link, `title`, `line`, `by`,
+  `pinned_at`, `updated_at`; a note's `text` and `path`, a file's `path`,
+  `size` and `exists`, a link's `url`), with the board's `rev`.
+- `POST …/project-pins/add` with `folder` and `kind`: a note (`text`, up to
+  8,000 characters, and `title`, else its first line), a link (`url`, http or
+  https, `title`, `line`) or a file (`name`, base64 `data` up to 25 MB,
+  `title`, `line`; a name already pinned gets a number). `by` names who
+  pinned it. Up to 100 items a project.
+- `POST …/project-pins/edit` with `folder` and `id`: `title`, `line`, a
+  note's `text`, a link's `url`; with `expected_updated_at`, a change made
+  meanwhile is refused with 409.
+- `POST …/project-pins/remove` with `folder` and `id`: takes it off and
+  deletes its note or file.
+- The folder is checked as the Folder tab checks a root: on a hosted or
+  locked install it stays inside the folder Hermes keeps files in. Conduit
+  shows Pinned only on a plugin that reports the `project-pins` capability.
+
 ## Workspace files (plugin 0.109+)
 
 Conduit's Folder tab, beside Artifacts, browses one folder at a time: the

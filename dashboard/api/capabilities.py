@@ -376,6 +376,10 @@ ROUTE_CAPABILITIES = (
     # POST /workspace/duplicate with "to": a copy pasted into another folder,
     # keeping its name there when free (hermes-conduit#1438).
     "workspace-copy",
+    # /project-pins: a project's pinboard, notes, files and links kept in
+    # <folder>/.conduit/pinned/ that every chat in the folder starts with
+    # (project_pins.py, FEATURE_MAP "Project pinboard").
+    "project-pins",
     # /workspace/git/*: Git in a Folder root (status, diffs, history, branches,
     # stage, commit, switch, pull, push), for the desktop's Changes view.
     "workspace-git",
