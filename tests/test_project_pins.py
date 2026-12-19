@@ -345,10 +345,10 @@ def test_a_link_inside_the_board_never_reads_or_writes_outside(tmp_path):
     view = board.view()["items"][0]
     assert "text" not in view and view["exists"] is False
     assert "TOKEN" not in pins.note(str(folder), [])
-    with pytest.raises(pins.PinError) as caught:
-        board.edit({"id": item["id"], "text": "overwrite"})
-    assert caught.value.status == 403
+    # An edit writes a new file of its own, never through the link.
+    board.edit({"id": item["id"], "text": "overwrite"})
     assert secret.read_text() == "TOKEN=abc"
+    assert board.view()["items"][0]["text"] == "overwrite"
 
 
 def test_a_linked_files_folder_is_refused(tmp_path):
@@ -389,3 +389,33 @@ def test_a_pin_that_cant_be_kept_out_of_git_is_refused(tmp_path, monkeypatch):
     with pytest.raises(pins.PinError) as caught:
         board.add({"kind": "note", "text": "hi"})
     assert caught.value.status == 500
+
+
+def test_an_edit_whose_save_fails_keeps_the_old_text(tmp_path, monkeypatch):
+    board, folder = _board(tmp_path)
+    item = board.add({"kind": "note", "text": "old"})["item"]
+    rev = board.view()["rev"]
+    real = pins._write_file
+
+    def failing(path, data):
+        if path.endswith("index.json"):
+            raise PinError(500, "disk full")
+        real(path, data)
+
+    PinError = pins.PinError
+    monkeypatch.setattr(pins, "_write_file", failing)
+    with pytest.raises(pins.PinError):
+        board.edit({"id": item["id"], "text": "new"})
+    monkeypatch.setattr(pins, "_write_file", real)
+    view = board.view()
+    assert view["rev"] == rev and view["items"][0]["text"] == "old"
+    notes = list((folder / ".conduit" / "pinned" / "notes").iterdir())
+    assert len(notes) == 1
+
+
+def test_an_edit_replaces_the_note_file(tmp_path):
+    board, folder = _board(tmp_path)
+    item = board.add({"kind": "note", "text": "old"})["item"]
+    board.edit({"id": item["id"], "text": "new"})
+    notes = list((folder / ".conduit" / "pinned" / "notes").iterdir())
+    assert len(notes) == 1 and notes[0].read_text().strip() == "new"

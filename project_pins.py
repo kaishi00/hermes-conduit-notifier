@@ -176,35 +176,49 @@ class Pinboard:
         return {"item": self._shown(item), "rev": state["rev"]}
 
     def edit(self, body: dict[str, Any]) -> dict[str, Any]:
-        with self._locked() as state:
-            item = _find(state, body.get("id"))
-            expected = body.get("expected_updated_at")
-            if isinstance(expected, (int, float)) and not isinstance(expected, bool) \
-                    and abs(float(expected) - float(item.get("updated_at") or 0)) > 1e-6:
-                raise PinError(409, "This item changed on another device; reload it before saving")
-            before = item["title"]
-            if "title" in body:
-                title = _clean_line(body.get("title"), MAX_TITLE)
-                if not title:
-                    raise PinError(400, "A pinned item needs a title")
-                item["title"] = title
-            if "line" in body:
-                line = _clean_line(body.get("line"), MAX_LINE)
-                if line:
-                    item["line"] = line
-                else:
-                    item.pop("line", None)
-            if "url" in body:
-                if item["kind"] != "link":
-                    raise PinError(400, "Only a link has an address")
-                item["url"] = _url(body.get("url"))
-            if "text" in body:
-                if item["kind"] != "note":
-                    raise PinError(400, "Only a note has text")
-                _write_file(self._inside(item["path"]), _note_text(body.get("text")).encode("utf-8"))
-            item["updated_at"] = max(self._clock(), float(item.get("updated_at") or 0) + 0.001)
-            named = before if before == item["title"] else f"{before}” (now “{item['title']}"
-            _changed(state, f"changed {item['kind']} “{named}”")
+        replaced = written = ""
+        try:
+            with self._locked() as state:
+                item = _find(state, body.get("id"))
+                expected = body.get("expected_updated_at")
+                if isinstance(expected, (int, float)) and not isinstance(expected, bool) \
+                        and abs(float(expected) - float(item.get("updated_at") or 0)) > 1e-6:
+                    raise PinError(409, "This item changed on another device; reload it before saving")
+                before = item["title"]
+                if "title" in body:
+                    title = _clean_line(body.get("title"), MAX_TITLE)
+                    if not title:
+                        raise PinError(400, "A pinned item needs a title")
+                    item["title"] = title
+                if "line" in body:
+                    line = _clean_line(body.get("line"), MAX_LINE)
+                    if line:
+                        item["line"] = line
+                    else:
+                        item.pop("line", None)
+                if "url" in body:
+                    if item["kind"] != "link":
+                        raise PinError(400, "Only a link has an address")
+                    item["url"] = _url(body.get("url"))
+                if "text" in body:
+                    if item["kind"] != "note":
+                        raise PinError(400, "Only a note has text")
+                    # New text goes in a new file that the index names once
+                    # it's saved, so a save that fails leaves the old text
+                    # with its revision.
+                    path = f"{NOTES}/{item['id']}-{secrets.token_hex(3)}.md"
+                    _write_file(self._inside(path), _note_text(body.get("text")).encode("utf-8"))
+                    written, replaced = path, item["path"]
+                    item["path"] = path
+                item["updated_at"] = max(self._clock(), float(item.get("updated_at") or 0) + 0.001)
+                named = before if before == item["title"] else f"{before}” (now “{item['title']}"
+                _changed(state, f"changed {item['kind']} “{named}”")
+        except BaseException:
+            if written:
+                self._discard(written)
+            raise
+        if replaced:
+            self._discard(replaced)
         return {"item": self._shown(item), "rev": state["rev"]}
 
     def remove(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -215,13 +229,15 @@ class Pinboard:
         # Deleted once the index no longer lists it: a save that failed
         # leaves the item and its file as they were.
         if item.get("path"):
-            try:
-                os.remove(self._inside(item["path"]))
-            except FileNotFoundError:
-                pass
-            except (OSError, PinError):
-                pass  # an orphan file in the pinned folder lists nothing
+            self._discard(item["path"])
         return {"id": item["id"], "rev": state["rev"]}
+
+    def _discard(self, rel: str) -> None:
+        """Deletes a file the index no longer names; one left behind lists nothing."""
+        try:
+            os.remove(self._inside(rel))
+        except (OSError, PinError):
+            pass
 
     def _check_dir(self) -> None:
         """The pinned folder is the project's own: none of .conduit,
