@@ -1,7 +1,14 @@
 """pre_llm_call tells a chat its project's pinboard (project_pins.note)."""
 import os
 
+import pytest
+
 from test_turn_surface import plugin  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def _pinboard_key(tmp_path_factory, monkeypatch):
+    monkeypatch.setenv("CONDUIT_PINBOARD_KEY", str(tmp_path_factory.mktemp("key") / "pinboard.key"))
 
 
 def _history(*contexts):

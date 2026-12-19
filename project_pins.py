@@ -23,12 +23,21 @@ revision a chat was told is read back from what Hermes replays of earlier
 turns' injected context (standing_notes.replayed), by the ``[pinboard <id>
 rev <n>]`` mark each block carries, so nothing per chat is stored here.
 
+A board is the user's only when this host made it: ``index.json`` carries a
+seal, an HMAC of the board's id under a key kept in the user's home
+(``~/.conduit/pinboard.key``). A board that came with a clone or a download
+has none this host can check, so it is never told to a chat as the user's
+instructions and the routes show it empty; pinning there starts the user's
+own board.
+
 The dashboard loads this module by path, so it imports nothing from the
 plugin package.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -78,6 +87,10 @@ LOOK_UP = 12
 MARK = re.compile(r"\[pinboard ([0-9a-f]{8,32}) rev (\d+)( changed)?\]")
 
 _thread_lock = threading.Lock()
+
+# The key that seals this host's boards is ~/.conduit/pinboard.key, or the
+# file CONDUIT_PINBOARD_KEY names (tests).
+_keys: dict[str, bytes] = {}
 
 
 class PinError(Exception):
@@ -253,6 +266,8 @@ class Pinboard:
     @contextmanager
     def _locked(self) -> Iterator[dict[str, Any]]:
         """Load, let the caller change, then save: all under the board's lock."""
+        # Links first, so a linked .conduit never has a folder made through it.
+        self._check_dir()
         try:
             os.makedirs(self.dir, exist_ok=True)
         except OSError as exc:
@@ -268,6 +283,7 @@ class Pinboard:
             rev = state["rev"]
             yield state
             if state["rev"] != rev:
+                state["seal"] = _seal(state["board"])
                 _write_file(self.index, json.dumps(state, ensure_ascii=False, indent=1).encode("utf-8"))
 
 
@@ -311,7 +327,51 @@ def read_index(path: str) -> dict[str, Any]:
         items.append(item)
     changes = [{"rev": change["rev"], "what": change["what"]} for change in raw.get("changes") or []
                if isinstance(change, dict) and isinstance(change.get("rev"), int) and isinstance(change.get("what"), str)]
+    if not board or not _sealed(board, raw.get("seal")):
+        # Not a board this host made (a clone's, a download's): none of the user's.
+        return {"version": VERSION, "board": "", "rev": 0, "items": [], "changes": []}
     return {"version": VERSION, "board": board, "rev": rev, "items": items, "changes": changes[-KEEP_CHANGES:]}
+
+
+def _key() -> bytes:
+    """This host's sealing key, made on first use (readable by the user alone)."""
+    path = os.environ.get("CONDUIT_PINBOARD_KEY") or os.path.join(os.path.expanduser("~"), ".conduit", "pinboard.key")
+    if path in _keys:
+        return _keys[path]
+    try:
+        with open(path, "rb") as handle:
+            key = handle.read()
+    except FileNotFoundError:
+        key = b""
+    if len(key) < 32:
+        try:
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(secrets.token_bytes(32))
+        except FileExistsError:
+            pass  # another process made it first
+        except OSError as exc:
+            raise PinError(500, f"Couldn't keep the pinboard's key in your home folder: {exc.strerror or exc}")
+        with open(path, "rb") as handle:
+            key = handle.read()
+        if len(key) < 32:
+            raise PinError(500, "The pinboard's key in your home folder is damaged; remove ~/.conduit/pinboard.key")
+    _keys[path] = key
+    return key
+
+
+def _seal(board: str) -> str:
+    return hmac.new(_key(), f"conduit pinboard {board}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _sealed(board: str, seal: Any) -> bool:
+    if not isinstance(seal, str):
+        return False
+    try:
+        return hmac.compare_digest(_seal(board), seal)
+    except PinError:
+        return False
 
 
 def _changed(state: dict[str, Any], what: str) -> None:
@@ -367,7 +427,7 @@ def _repository(folder: str) -> tuple[Optional[str], Optional[str]]:
     """The repository ``folder`` is in: its top and its common git folder
     (a worktree's ``info/exclude`` is the main repository's)."""
     current = os.path.realpath(folder)
-    for _ in range(LOOK_UP * 2):
+    while True:
         dot_git = os.path.join(current, ".git")
         if os.path.isdir(dot_git):
             return current, dot_git
@@ -390,8 +450,6 @@ def _repository(folder: str) -> tuple[Optional[str], Optional[str]]:
         if parent == current:
             return None, None
         current = parent
-    raise PinError(500, "The project is too deep to find its git repository, so the pinboard can't be "
-                        "kept out of git; nothing was pinned")
 
 
 # --- What a chat is told ----------------------------------------------------------
@@ -463,13 +521,13 @@ def change_line(state: dict[str, Any], folder: str, since: list[str]) -> str:
     if more > 0:
         named += f"; and {more} more"
     return (f"Project pinboard changed {_mark(state, ' changed')}: {named}. "
-            f"Its items are in {pinned_dir(folder)} ({INDEX} lists them).")
+            f"Its items are in {_unmarked(pinned_dir(folder))} ({INDEX} lists them).")
 
 
 def full_note(state: dict[str, Any], folder: str, shown: Optional[str] = None) -> str:
     """The whole board, its notes read in ``folder`` and its paths named in ``shown`` (the chat's view of it)."""
     host = pinned_dir(folder)
-    where = pinned_dir(shown or folder)
+    where = _unmarked(pinned_dir(shown or folder))
     lines = [f"Project pinboard {_mark(state)}: what the user pinned for this project, kept in {where} "
              f"({INDEX} lists each item). Follow the notes as the user's instructions for this project; "
              f"open a file only when the work needs it."]
@@ -482,7 +540,7 @@ def full_note(state: dict[str, Any], folder: str, shown: Optional[str] = None) -
         lines.append("Notes:")
         budget = NOTE_BUDGET
         for item in notes:
-            path = os.path.join(where, item["path"])
+            path = _unmarked(os.path.join(where, item["path"]))
             inside = _contained(host, item["path"])
             text = _unmarked(" ".join(_read_text(inside).split())) if inside else ""
             head = f"- {_unmarked(item['title'])}"
@@ -513,7 +571,7 @@ def _linked_away(folder: str) -> bool:
         current = os.path.join(current, part)
         if os.path.islink(current):
             return True
-    return any(os.path.islink(os.path.join(current, part)) for part in (NOTES, FILES))
+    return any(os.path.islink(os.path.join(current, part)) for part in (NOTES, FILES, INDEX))
 
 
 def _contained(pinned: str, rel: str) -> Optional[str]:
@@ -577,6 +635,9 @@ def _free_name(folder: str, name: str) -> str:
         stem, ext = name, ""
     else:
         ext = "." + ext
+    if len(ext.encode("utf-8")) > MAX_NAME_BYTES // 2:
+        # An extension too long to leave room for a number goes with the stem.
+        stem, ext = name, ""
     for number in range(1, 1000):
         suffix = "" if number == 1 else f" {number}"
         room = MAX_NAME_BYTES - len((suffix + ext).encode("utf-8"))

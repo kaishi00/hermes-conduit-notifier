@@ -3516,6 +3516,11 @@ something is pinned, changed or removed, naming what. The block carries a
 `[pinboard <id> rev <n>]` mark, read back from what Hermes replays of earlier
 turns, so a chat that holds the current revision is told nothing more.
 
+Only a board this host made is the user's: `index.json` carries a seal made
+with a key kept in `~/.conduit/pinboard.key`. A pinboard that came with a
+clone or a download has none this host can check, so no chat is told it and
+the Pinned section shows it empty; pinning there starts the user's own.
+
 - `GET /api/plugins/conduit_push/project-pins?folder=…`: the items, the one
   pinned last first (`id`, `kind` note, file or link, `title`, `line`, `by`,
   `pinned_at`, `updated_at`; a note's `text` and `path`, a file's `path`,
