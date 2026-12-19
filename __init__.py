@@ -8,6 +8,7 @@ import functools
 import json
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -1451,6 +1452,10 @@ def _chat_muted(session_id: str) -> bool:
         return False
 
 
+# A Hermes run's id (``run_<hex>``): the session key the approval hooks get in a session-stream run.
+_RUN_ID = re.compile(r"run_[A-Za-z0-9_-]{1,128}")
+
+
 def _guest_turn(session_id: str, session_key: str = "") -> bool:
     """Whether this is a guest's turn (guest access): the guest lane's turn
     ledger has a running or waiting turn under the session, the approval's
@@ -1458,7 +1463,13 @@ def _guest_turn(session_id: str, session_key: str = "") -> bool:
     compaction (Hermes can move a turn to a new session mid-turn, before the
     stream reports it). A ledger that can't be read counts as the owner's
     turn, so the owner still hears it: the safe direction for a push. Only
-    the error's code is logged."""
+    the error's code is logged.
+
+    An approval hook's session key that is a session-stream run's id decides
+    alone: the run is the guest's or it isn't, so the owner's own run in a
+    guest's Shared chat (same session) keeps its push and alert. The ledger
+    is read fresh, never from the tool block's cache, so the owner's turn
+    just after a guest's in that chat isn't taken for the guest's."""
     ids = [value for value in dict.fromkeys((session_id, session_key)) if value]
     if not ids:
         return False
@@ -1468,9 +1479,11 @@ def _guest_turn(session_id: str, session_key: str = "") -> bool:
         home = get_hermes_home()
         if not (guest_ledger.ledger_root(home) / guest_lane.DIRECTORY / guest_ledger.FILE_NAME).exists():
             return False
-        if any(guest_ledger.guest_turn_for_session(home, value) is not None for value in ids):
+        if _RUN_ID.fullmatch(session_key or ""):
+            return guest_ledger.guest_turn_for_session(home, session_key, cache=False, by_run=True) is not None
+        if any(guest_ledger.guest_turn_for_session(home, value, cache=False) is not None for value in ids):
             return True
-        return bool(session_id) and any(guest_ledger.guest_turn_for_session(home, value) is not None
+        return bool(session_id) and any(guest_ledger.guest_turn_for_session(home, value, cache=False) is not None
                                          for value in _compaction_ancestors(session_id))
     except guest_ledger.LedgerReadError as exc:
         logger.warning("conduit_push: guest ledger unreadable (%s): the turn counts as the owner's", exc)

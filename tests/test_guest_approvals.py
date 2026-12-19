@@ -1,5 +1,6 @@
 """Approvals in a guest's turn go to that guest, Always allow is kept per guest per bot, and Stop."""
 import logging
+import sqlite3
 import time
 
 import pytest
@@ -121,6 +122,7 @@ def test_an_approval_reaches_the_guest_not_the_owner(pushed, tmp_path, monkeypat
 def test_a_guest_approval_answered_cancels_no_owner_alert(pushed, tmp_path, monkeypatch):
     ledger = ledger_module.Ledger(tmp_path)
     ledger.begin("turn-0804", "g1", "api_g_chat", "laifu")
+    ledger.set_run("turn-0804", "run_g")
     cancelled, steps = [], []
     monkeypatch.setattr(plugin.calls, "cancel_alerts", lambda *args: cancelled.append(args))
     monkeypatch.setattr(plugin.live_steps, "step", lambda *args: steps.append(args))
@@ -376,6 +378,8 @@ def test_a_stop_before_the_run_started_stops_it_when_it_does(loop, lane, api, re
 
     api.stream = late_start
     lane.deliver(device, protocol.SEND, send("turn-0817"))
+    loop.poll_once(wait=0)
+    assert _until(lambda: api.streams())  # the run is asked for; Hermes hasn't said run.started yet
     lane.deliver(device, protocol.STOP, {"req": "stop-0817", "turn": "turn-0817"})
     loop.poll_once(wait=0)
     settle(loop)
@@ -452,8 +456,7 @@ def test_a_guest_reply_sends_the_owner_no_push(pushed, tmp_path, monkeypatch):
     assert [e for e in pushed if e["type"] == "response.ready"] == []
     assert noted == [True]  # the desktop's notification stays quiet too
 
-    ledger.end("turn-0821", "done", text="Booked for 7.", last_n=1)
-    ledger_module._hook_cache.clear()
+    ledger.end("turn-0821", "done", text="Booked for 7.", last_n=1)  # the owner writes next, at once
     plugin._post_llm_call(session_id="api_shared_chat", turn_id="t2", assistant_response="Moved it to 8.")
     plugin._on_session_end(session_id="api_shared_chat", turn_id="t2", completed=True, failed=False,
                            interrupted=False)
@@ -493,3 +496,188 @@ def test_an_unreadable_ledger_counts_as_the_owners_turn(pushed, tmp_path, monkey
     assert "DatabaseError" in logged
     for secret in ("secret folder", "rm -rf secret", "Private words"):
         assert secret not in logged
+
+
+# --- Fix round 1 --------------------------------------------------------------------------
+
+
+def test_an_approval_hermes_offers_no_always_for_offers_none(loop, lane, api, records, root, fast):
+    # Hermes' choices without "always" (allow_permanent False: a memory-write consent, a codex approval):
+    # the guest gets no lasting grant either, even with session on offer.
+    guest = add_guest(records, "dev-a")
+    device = peer("dev-a")
+    api.stream = lambda session_id, body: asking(api, "req_1", choices=("once", "session", "deny"))
+    lane.deliver(device, protocol.SEND, send("turn-0830"))
+    loop.poll_once(wait=0)
+    assert _until(lambda: prompts(lane, device))
+    assert prompts(lane, device)[0][3]["choices"] == ["once", "deny"]
+
+    lane.deliver(device, protocol.ANSWER, answer("turn-0830", "req_1", "always"))
+    loop.poll_once(wait=0)
+    assert replies(lane, device) == [protocol.reply_body("a-turn-0830-always", code="bad_choice")]
+    assert approvals(api) == []
+    lane.deliver(device, protocol.ANSWER, answer("turn-0830", "req_1", "once"))
+    loop.poll_once(wait=0)
+    settle(loop)
+    assert ledger_module.Ledger(root).allowed(guest.id, "laifu") == []
+
+
+def test_an_approval_with_no_choices_offers_no_always(loop, lane, api, records, fast):
+    add_guest(records, "dev-a")
+    device = peer("dev-a")
+
+    def no_choices(session_id, body):
+        frame = _frame("approval.request", {"run_id": "run_1", "request_id": "req_1", "pattern_key": "delete",
+                                            "command": "rm x", "description": "Delete it"})
+        return Waits(api, [_frame("run.started", {"run_id": "run_1"}), frame, WAIT,
+                           _frame("assistant.completed", {"content": "ok"}), _frame("done", {})])
+
+    api.stream = no_choices
+    lane.deliver(device, protocol.SEND, send("turn-0831"))
+    loop.poll_once(wait=0)
+    assert _until(lambda: prompts(lane, device))
+    assert prompts(lane, device)[0][3]["choices"] == ["once", "deny"]
+    lane.deliver(device, protocol.ANSWER, answer("turn-0831", "req_1", "deny"))
+    loop.poll_once(wait=0)
+    settle(loop)
+
+
+def test_an_allowed_pattern_is_still_asked_when_hermes_offers_no_always(loop, lane, api, records, root, fast):
+    guest = add_guest(records, "dev-a")
+    device = peer("dev-a")
+    ledger_module.Ledger(root).allow(guest.id, "laifu", "recursive delete")
+    api.stream = lambda session_id, body: asking(api, "req_1", choices=("once", "session", "deny"))
+    lane.deliver(device, protocol.SEND, send("turn-0832"))
+    loop.poll_once(wait=0)
+    assert _until(lambda: prompts(lane, device)), "Hermes offered no always: the guest's grant doesn't answer it"
+    assert approvals(api) == []
+    lane.deliver(device, protocol.ANSWER, answer("turn-0832", "req_1", "once"))
+    loop.poll_once(wait=0)
+    settle(loop)
+
+
+def test_an_allow_on_one_bot_isnt_used_on_another(loop, lane, api, records, root, fast):
+    guest = add_guest(records, "dev-a", bots=("laifu", "kumo"))
+    device = peer("dev-a")
+    ledger_module.Ledger(root).allow(guest.id, "laifu", "recursive delete")
+    api.stream = lambda session_id, body: asking(api, "req_1")
+    lane.deliver(device, protocol.SEND, send("turn-0833", bot="kumo"))
+    loop.poll_once(wait=0)
+    assert _until(lambda: prompts(lane, device)), "the allow is laifu's: kumo asks"
+    assert approvals(api) == []
+    lane.deliver(device, protocol.ANSWER, answer("turn-0833", "req_1", "deny"))
+    loop.poll_once(wait=0)
+    settle(loop)
+    assert ledger_module.Ledger(root).get("turn-0833").profile == "kumo"
+
+
+def test_a_failed_allow_write_still_resumes_the_turn(loop, lane, api, records, root, fast, monkeypatch, caplog):
+    add_guest(records, "dev-a")
+    device = peer("dev-a")
+    api.stream = lambda session_id, body: asking(api, "req_1")
+    lane.deliver(device, protocol.SEND, send("turn-0834"))
+    loop.poll_once(wait=0)
+    assert _until(lambda: prompts(lane, device))
+
+    def broken(*args):
+        raise sqlite3.OperationalError("disk I/O error near recursive delete")
+
+    monkeypatch.setattr(loop.ledger, "allow", broken)
+    with caplog.at_level(logging.DEBUG):
+        lane.deliver(device, protocol.ANSWER, answer("turn-0834", "req_1", "always"))
+        loop.poll_once(wait=0)
+        settle(loop)
+    # Hermes took the answer: the guest hears it was, and the turn carries on and ends.
+    assert replies(lane, device) == [protocol.reply_body("a-turn-0834-always", {"choice": "always"})]
+    assert len(approvals(api)) == 1
+    ledger = ledger_module.Ledger(root)
+    assert ledger.get("turn-0834").state == "done"
+    assert ledger.open_prompts("turn-0834") == []
+    logged = " ".join(r.getMessage() for r in caplog.records)
+    assert "OperationalError" in logged
+    for secret in ("recursive delete", "rm -rf build", "Delete the build folder", "disk I/O"):
+        assert secret not in logged
+
+
+def test_hermes_refusing_the_answer_as_malformed_closes_the_prompt(loop, lane, api, records, root, fast):
+    add_guest(records, "dev-a")
+    device = peer("dev-a")
+    api.stream = lambda session_id, body: asking(api, "req_1")
+    lane.deliver(device, protocol.SEND, send("turn-0835"))
+    loop.poll_once(wait=0)
+    assert _until(lambda: prompts(lane, device))
+    api.approval_status = 400
+
+    lane.deliver(device, protocol.ANSWER, answer("turn-0835", "req_1", "once"))
+    loop.poll_once(wait=0)
+    assert replies(lane, device) == [protocol.reply_body("a-turn-0835-once", code="prompt_closed")]
+    assert "prompt_closed" not in handlers.TRANSIENT_CODES
+    settle(loop)
+    assert ledger_module.Ledger(root).open_prompts("turn-0835") == []
+    lane.deliver(device, protocol.ANSWER, answer("turn-0835", "req_1", "once", req="again-0835"))
+    loop.poll_once(wait=0)
+    assert replies(lane, device)[-1] == protocol.reply_body("again-0835", code="prompt_closed")
+    assert len(approvals(api)) == 1
+
+
+def test_a_stop_while_the_turn_is_queued_starts_no_run(root, lane, api, records, fast):
+    loop = make_loop(root, lane, max_turns=1)
+    try:
+        add_guest(records, "dev-a")
+        device = peer("dev-a")
+        api.stream = lambda session_id, body: Waits(api, [
+            _frame("run.started", {"run_id": "run_1"}), WAIT, _frame("run.cancelled", {}), _frame("done", {})])
+        lane.deliver(device, protocol.SEND, send("turn-0836"))
+        loop.poll_once(wait=0)
+        assert _until(lambda: api.streams())
+        lane.deliver(device, protocol.SEND, send("turn-0837", req="send-0837"))  # queued behind the first
+        lane.deliver(device, protocol.STOP, {"req": "stop-0837", "turn": "turn-0837"})
+        loop.poll_once(wait=0)
+        assert protocol.reply_body("stop-0837", {"state": "stopping"}) in replies(lane, device)
+        lane.deliver(device, protocol.STOP, {"req": "stop-0836", "turn": "turn-0836"})
+        loop.poll_once(wait=0)
+        settle(loop)
+        assert len(api.streams()) == 1  # the queued turn never reached Hermes
+        assert [r["path"] for r in api.requests if r["path"].endswith("/stop")] == ["/v1/runs/run_1/stop"]
+        turn = ledger_module.Ledger(root).get("turn-0837")
+        assert (turn.state, turn.failure, turn.run_id) == ("failed", "stopped", None)
+        assert [f[3]["code"] for f in lane.to(device, protocol.FAILED) if f[3]["turn"] == "turn-0837"] == ["stopped"]
+    finally:
+        loop.stop()
+
+
+def test_an_owners_run_in_a_shared_chat_keeps_its_approval_push(pushed, tmp_path, monkeypatch):
+    ledger = ledger_module.Ledger(tmp_path)
+    ledger.begin("turn-0838", "g1", "api_shared_chat", "laifu")
+    ledger.set_run("turn-0838", "run_guest")
+    alerts, cancelled = [], []
+    monkeypatch.setattr(plugin.calls, "alert", lambda *args, **kwargs: alerts.append(args))
+    monkeypatch.setattr(plugin.calls, "cancel_alerts", lambda *args: cancelled.append(args))
+
+    # The owner's own run in the same Shared chat, while the guest's runs: the run id says whose it is.
+    plugin._pre_approval_request(session_key="run_owner", session_id="api_shared_chat", turn_id="t",
+                                 description="Delete the build folder", command="rm -rf build",
+                                 pattern_key="recursive delete")
+    assert [e["type"] for e in pushed if e.get("type") == "approval.needed"] == ["approval.needed"]
+    assert len(alerts) == 1
+    plugin._post_approval_response(session_key="run_owner", session_id="api_shared_chat", choice="once")
+    assert [c[0] for c in cancelled] == ["run_owner"]
+
+    # The guest's run in that chat still goes to the guest alone.
+    plugin._pre_approval_request(session_key="run_guest", session_id="api_shared_chat", turn_id="t2",
+                                 description="Delete the build folder", command="rm -rf build",
+                                 pattern_key="recursive delete")
+    plugin._post_approval_response(session_key="run_guest", session_id="api_shared_chat", choice="once")
+    assert len([e for e in pushed if e.get("type") == "approval.needed"]) == 1
+    assert len(alerts) == 1 and len(cancelled) == 1
+
+
+def test_the_owner_hooks_read_the_ledger_fresh(tmp_path):
+    ledger = ledger_module.Ledger(tmp_path)
+    ledger.begin("turn-0839", "g1", "api_chat", "laifu")
+    assert ledger_module.guest_turn_for_session(tmp_path, "api_chat", cache=False).id == "turn-0839"
+    at = lambda: 1000.0  # noqa: E731
+    assert ledger_module.guest_turn_for_session(tmp_path, "api_chat", clock=at).id == "turn-0839"  # cached
+    ledger.end("turn-0839", "done", text="ok", last_n=1)
+    assert ledger_module.guest_turn_for_session(tmp_path, "api_chat", cache=False, clock=at) is None
+    assert ledger_module.guest_turn_for_session(tmp_path, "api_chat", clock=at) is not None  # the tool block's cache

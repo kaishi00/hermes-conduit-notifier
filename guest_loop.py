@@ -66,6 +66,11 @@ a compression moved is still found by the hooks.
 
 A guest's Stop (``stop_turn``) stops the run, at once or as soon as the run
 starts, and the turn closes through its stream failed with code ``stopped``.
+A turn stopped while still queued never reaches Hermes.
+
+Always allow is offered, and a kept one answers, only for an approval whose
+own ``choices`` Hermes gave ``always``: a guest's grant is never broader than
+what Hermes itself would let last.
 
 Only codes, sizes and timings are logged; a kind the protocol doesn't know is
 logged as ``other``.
@@ -594,7 +599,9 @@ class GuestLoop:
                 return
             patterns = _approval_patterns(data)
             run_id = run["id"]
-            if run_id is not None and ledger.is_allowed(guest.id, turn.profile, patterns):
+            # A grant answers only an approval Hermes itself offers Always for: never broader than Hermes.
+            if (run_id is not None and _offers_always(data)
+                    and ledger.is_allowed(guest.id, turn.profile, patterns)):
                 try:
                     guest_turns.answer_approval(api_url, api_key, run_id, "once", request_id)
                 except guest_turns.GuestTurnError as exc:
@@ -649,12 +656,17 @@ class GuestLoop:
             stop_the_run()
         author = {"id": guest.id, "name": guest.name, "kind": "guest"}
         try:
-            try:
-                result = guest_turns.run_turn(api_url, api_key, turn.chat_id, message,
-                                              author=author, on_item=on_item, on_event=on_event)
-            except Exception as exc:  # noqa: BLE001 - the guest still hears the turn end
-                logger.warning("Guest turn's run raised (%s)", type(exc).__name__)
-                result = guest_turns.TurnResult(text="", failed="turn_failed")
+            if stop.asked.is_set():
+                # Stopped while queued: Hermes never hears of it, and it closes failed stopped.
+                logger.info("Guest turn stopped before it started: no run made")
+                result = guest_turns.TurnResult(text="", failed="stopped")
+            else:
+                try:
+                    result = guest_turns.run_turn(api_url, api_key, turn.chat_id, message,
+                                                  author=author, on_item=on_item, on_event=on_event)
+                except Exception as exc:  # noqa: BLE001 - the guest still hears the turn end
+                    logger.warning("Guest turn's run raised (%s)", type(exc).__name__)
+                    result = guest_turns.TurnResult(text="", failed="turn_failed")
             if result.failed and stop.asked.is_set() and refusal["code"] is None:
                 result.failed = "stopped"  # the guest's Stop: Hermes cancelled the run
             if result.failed:
@@ -692,12 +704,19 @@ def _approval_patterns(data: dict) -> list[str]:
     return list(dict.fromkeys(patterns))
 
 
+def _offers_always(data: dict) -> bool:
+    """Whether Hermes offers Always for this approval (its ``choices`` name
+    ``always``). Without it (a one-shot or smart-denied approval, or one with
+    ``allow_permanent`` off, such as a memory-write consent) Hermes allows no
+    lasting grant, so the guest gets none either. Missing choices offer none."""
+    offered = data.get("choices")
+    return isinstance(offered, list) and "always" in offered
+
+
 def _guest_choices(data: dict, patterns: list[str]) -> list[str]:
     """Allow once, Always allow and Deny; without Always allow when Hermes
-    offers only once or deny (a one-shot approval) or there's nothing to keep."""
-    offered = data.get("choices")
-    lasting = not isinstance(offered, list) or "session" in offered or "always" in offered
-    return ["once", "always", "deny"] if lasting and patterns else ["once", "deny"]
+    doesn't offer always or there's nothing to keep."""
+    return ["once", "always", "deny"] if _offers_always(data) and patterns else ["once", "deny"]
 
 
 def _approval_text(data: dict) -> str:

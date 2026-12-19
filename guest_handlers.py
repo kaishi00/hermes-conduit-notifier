@@ -361,8 +361,12 @@ def on_answer(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", 
         ledger.reopen_prompt(turn.id, prompt["prompt"])
         raise
     if choice == "always":
-        for pattern in prompt["patterns"]:
-            ledger.allow(guest.id, turn.profile, pattern)
+        try:
+            for pattern in prompt["patterns"]:
+                ledger.allow(guest.id, turn.profile, pattern)
+        except Exception as exc:  # noqa: BLE001 - Hermes took the answer: the turn goes on, unkept
+            # The next such approval asks again (the safe side). Only the error's type is logged.
+            logger.warning("Guest's Always allow not kept (%s): the next one asks again", type(exc).__name__)
     if not ledger.open_prompts(turn.id):
         ledger.resumed(turn.id)
     logger.info("Guest answered an approval (%s)", choice)

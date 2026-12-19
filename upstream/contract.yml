@@ -777,11 +777,12 @@ notes:
     guest lane: approvals. An approval in a guest's turn (guest access, stage 2) arrives on the session
     stream as approval.request (request_id, pattern_key, pattern_keys, command and description
     redacted, choices, session_id), and guest_turns.answer_approval answers it with POST
-    /v1/runs/{run_id}/approval {choice once or deny, request_id} on the profile's API server, a 404
-    or 409 read as the prompt closed. A guest's Always allow is kept by the plugin and sent as once,
+    /v1/runs/{run_id}/approval {choice once or deny, request_id} on the profile's API server, a 400,
+    404 or 409 read as the prompt closed. A guest's Always allow is offered, and a kept one answers,
+    only when the request's choices include always; it is kept by the plugin and sent as once,
     never as session or always, so Hermes' allowlist never changes. The gateway's
-    pre_approval_request and post_approval_response hooks find the guest turn by session_id or
-    session_key (the session stream's run id); every event's session_id (assistant.completed's and
+    pre_approval_request and post_approval_response hooks find the guest turn by the session_key
+    alone when it is a session-stream run id (run_...), else by session_id; every event's session_id (assistant.completed's and
     run.completed's after a compression) is noted on the turn. A renamed field or route leaves a
     guest's turn waiting until Hermes' approval timeout, or sends the owner a guest's approval.
   sqlite journal: >-

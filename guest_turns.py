@@ -314,8 +314,9 @@ def answer_approval(api_url: str, api_key: str, run_id: str, choice: str, reques
     """Answers one pending approval of a run (``POST /v1/runs/{run_id}/approval``
     with ``choice`` and ``request_id``). Raises GuestTurnError
     ``api_server_off`` / ``api_key_refused``, ``prompt_closed`` when Hermes has
-    no such approval pending (answered, withdrawn or timed out: 404, 409), or
-    ``approval_failed``."""
+    no such approval pending (answered, withdrawn or timed out: 404, 409) or
+    refuses this answer to it outright (400: a request id, choice or scope it
+    won't take, which asking again can't change), or ``approval_failed``."""
     _check_target(api_url, api_key)
     if not isinstance(run_id, str) or not run_id:
         raise ValueError("run_id is required")
@@ -329,8 +330,8 @@ def answer_approval(api_url: str, api_key: str, run_id: str, choice: str, reques
         raise GuestTurnError("api_server_off", "the API server didn't answer") from None
     if status in (401, 403):
         raise GuestTurnError("api_key_refused", f"the API server refused the key ({status})")
-    if status in (404, 409):
-        logger.info("Guest approval not answered: Hermes has none pending (%d)", status)
+    if status in (400, 404, 409):
+        logger.info("Guest approval not answered: Hermes has none pending or refused it (%d)", status)
         raise GuestTurnError("prompt_closed", "no such approval is pending")
     if not 200 <= status < 300:
         logger.info("Guest approval not answered: the API server answered %d (%d bytes)", status, len(raw))

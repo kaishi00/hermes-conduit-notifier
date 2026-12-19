@@ -594,8 +594,18 @@ def _active(connection: Optional[sqlite3.Connection], session_id: str) -> Option
     return _turn(connection, row) if row else None
 
 
-_hook_cache: dict[tuple[str, str], tuple[float, Optional[Turn]]] = {}
+_hook_cache: dict[tuple[str, str, bool], tuple[float, Optional[Turn]]] = {}
 _hook_lock = threading.Lock()
+
+
+def _active_run(connection: Optional[sqlite3.Connection], run_id: str) -> Optional[Turn]:
+    """The running or waiting turn whose Hermes run is ``run_id``."""
+    if connection is None:
+        return None
+    row = connection.execute(
+        f"SELECT {_TURN_COLUMNS} FROM turns WHERE state IN ('running','waiting') AND run_id=? "
+        "ORDER BY started_at DESC LIMIT 1", (run_id,)).fetchone()
+    return _turn(connection, row) if row else None
 
 
 def ledger_root(home: Path) -> Path:
@@ -611,8 +621,8 @@ def ledger_root(home: Path) -> Path:
     return home.parent.parent if home.parent.name == "profiles" else home
 
 
-def guest_turn_for_session(home: Path, session_id: str, *,
-                           clock: Callable[[], float] = time.time) -> Optional[Turn]:
+def guest_turn_for_session(home: Path, session_id: str, *, clock: Callable[[], float] = time.time,
+                           cache: bool = True, by_run: bool = False) -> Optional[Turn]:
     """The running or waiting guest turn in a Hermes session (its chat, a
     session it moved to, or its run id), for the gateway's hooks. Read-only
     and never creates the file.
@@ -621,15 +631,22 @@ def guest_turn_for_session(home: Path, session_id: str, *,
     failure to read raises ``LedgerReadError``; callers (the owner-tool block)
     treat that as "unknown" and block owner tools, never as "no guest turn".
     A found turn is cached 0.5 s per session; a None and an error never are, so
-    a turn that begins is seen at once.
+    a turn that begins is seen at once. ``cache=False`` neither reads nor
+    fills the cache: the owner's push hooks use it, so the owner's turn right
+    after a guest's in a Shared chat is never read as the guest's.
+
+    ``by_run`` matches ``session_id`` as a run id only (never a chat or a
+    noted session): an approval hook's session key in a session-stream run
+    names the run, so an owner's run in a guest's Shared chat stays the owner's.
     """
     path = ledger_root(home) / guest_lane.DIRECTORY / FILE_NAME
-    key = (str(path), session_id)
+    key = (str(path), session_id, by_run)
     now = clock()
-    with _hook_lock:
-        hit = _hook_cache.get(key)
-        if hit is not None and 0 <= now - hit[0] < HOOK_CACHE_S:
-            return hit[1]
+    if cache:
+        with _hook_lock:
+            hit = _hook_cache.get(key)
+            if hit is not None and 0 <= now - hit[0] < HOOK_CACHE_S:
+                return hit[1]
     try:
         exists = path.exists()
     except OSError as exc:
@@ -640,12 +657,12 @@ def guest_turn_for_session(home: Path, session_id: str, *,
     if connection is None:
         return None
     try:
-        turn = _active(connection, session_id)
+        turn = _active_run(connection, session_id) if by_run else _active(connection, session_id)
     except sqlite3.Error as exc:
         raise LedgerReadError(type(exc).__name__) from exc
     finally:
         connection.close()
-    if turn is not None:
+    if turn is not None and cache:
         with _hook_lock:
             if len(_hook_cache) > 1024:
                 _hook_cache.clear()
