@@ -52,6 +52,10 @@ PLUGIN = "conduit_push"
 # literal that looks like a token, and this folder ships with the plugin.
 TOKEN = secrets.token_hex(16)
 READY_TIMEOUT_S = 120
+# `hermes profile create` in a fresh HERMES_HOME (v1.0.7+) provisions the managed install
+# there first: a uv sync of every package and a clone of NousResearch/hermes-official-plugins.
+# That takes 15-60 s on a quiet machine and went past 120 s on a busy runner (notifier#1724).
+PROFILE_CREATE_TIMEOUT_S = 300
 # What a copy of the plugin leaves out: the relay and mailbox are not plugin code.
 COPY_IGNORE = shutil.ignore_patterns(".git", "node_modules", "relay", "mailbox", "tests", "upstream",
                                      "__pycache__", ".pytest_cache")
@@ -250,7 +254,8 @@ def dashboard(tmp_path_factory: pytest.TempPathFactory):
     env = {**os.environ, "HERMES_HOME": str(home), "HERMES_DASHBOARD_SESSION_TOKEN": TOKEN, "NO_COLOR": "1",
            **own_host(home)}
     for name in ("second", "disabled"):
-        subprocess.run([hermes, "profile", "create", name], env=env, check=True, capture_output=True, timeout=120)
+        subprocess.run([hermes, "profile", "create", name], env=env, check=True, capture_output=True,
+                       timeout=PROFILE_CREATE_TIMEOUT_S)
 
     speech = FakeSpeechServer()
     log_path = home / "dashboard.log"
