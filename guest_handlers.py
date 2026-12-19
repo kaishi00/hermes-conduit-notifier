@@ -996,7 +996,8 @@ def on_file(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
 
 def on_push(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
     """The device's notifications: its pairing code claimed at its relay and
-    kept on the device's record (``{"push": true}``). A pairing it had before
+    kept on the device's record (``{"push": true, "gateway_id"}``: the relay's
+    id for the pairing, which the device's key is bound to). A pairing it had before
     is deleted at the relay once the new one is kept."""
     try:
         push = guest_push.claim(request, owner="")
@@ -1008,7 +1009,7 @@ def on_push(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         return refused(request, "revoked")
     if before.push and before.push.get("credential") != push["credential"]:
         guest_push.forget(before)
-    return guest_protocol.reply_body(request["req"], {"push": True})
+    return guest_protocol.reply_body(request["req"], {"push": True, "gateway_id": push["gateway_id"]})
 
 
 def push_close(loop: "GuestLoop", guest_id: str, turn: guest_ledger.Turn, kind: str, text: str) -> None:
