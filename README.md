@@ -4909,7 +4909,8 @@ The user is in charge on that computer:
 The tool is listed whether or not a computer has offered control (one that has,
 in the last 30 days, can be named), and says when none is online, when more
 than one is (the bot names one with
-`computer`), when the user didn't answer the ask in two minutes, or when they
+`computer`), when the user didn't answer the ask in two minutes (for a chat's first click
+it was told to confirm, the allow ask's three minutes and then two for Click), or when they
 turned it down or stopped it. Subagents can't use it. The plugin logs each
 action's time, chat and outcome in `conduit-pc/log.jsonl` (never what was
 typed or seen); requests and answers are deleted once the tool reads them.

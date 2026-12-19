@@ -227,14 +227,15 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
         request = store.add_request(computer, session, chat, action,
                                     {key: args[key] for key in _ARG_KEYS if key in args}, request_id=request_id,
                                     ask=ask)
-        return _wait_for(store, request, computer, info, session, action, args, sleep)
+        return _wait_for(store, request, computer, info, session, action, args, sleep, present)
     finally:
         if ask:
             _withdraw(present, ask)
 
 
 def _wait_for(store: PcControlStore, request: dict[str, Any], computer: str, info: dict[str, Any], session: str,
-              action: str, args: dict[str, Any], sleep: Callable[[float], None]) -> Any:
+              action: str, args: dict[str, Any], sleep: Callable[[float], None],
+              present: PresentStore | None = None) -> Any:
     asks = request["needs_ok"]
     confirm = args.get("confirm") is True
     # A chat's first confirmed click waits for both asks: the allow ask for as long as it stays answerable, then
@@ -256,7 +257,18 @@ def _wait_for(store: PcControlStore, request: dict[str, Any], computer: str, inf
     if result is None:
         store.drop(request["id"])
         store.log(computer, session, action, "timeout")
-        if confirm:
+        # The phone copy of the ask says how it was answered, when the computer's answer never came.
+        phone = _phone_answer(present, request.get("ask")) if asks else None
+        if phone == "declined":
+            return _answer(ok=False, error="denied", computer=info["name"],
+                           note=f"The user didn't allow this chat to control {info['name']}. Don't try again unless "
+                                "they ask you to.")
+        if confirm and asks and phone is None:
+            return _answer(ok=False, error="no_answer", computer=info["name"],
+                           note=f"{info['name']} didn't answer in time: the user may not have allowed this chat "
+                                "there yet, or not answered the Click. Ask them in your reply, and don't click it "
+                                "again unless they say so.")
+        if confirm and (not asks or phone == "confirmed"):
             return _answer(ok=False, error="no_answer", computer=info["name"],
                            note=f"{info['name']} didn't answer in time, so it isn't known whether the user confirmed "
                                 "or the click ran. Capture to see, and don't click it again unless the user says "
@@ -344,6 +356,18 @@ def _withdraw(present: PresentStore | None, prompt_id: str) -> None:
         (present or PresentStore(get_hermes_home())).withdraw_pc(prompt_id)
     except Exception:  # noqa: BLE001
         logger.debug("conduit_push: couldn't withdraw a computer's ask", exc_info=True)
+
+
+def _phone_answer(present: PresentStore | None, ask: Any) -> str | None:
+    """How the phone copy of a chat's ask stands (the computer's own answer settles it too): ``waiting``,
+    ``confirmed``, ``declined``, ``expired`` or ``cancelled``; None when there's no copy to read."""
+    if not ask:
+        return None
+    try:
+        shown = (present or PresentStore(get_hermes_home())).pc_ask(ask)
+    except Exception:  # noqa: BLE001
+        return None
+    return None if shown is None else str(shown.get("status") or "") or None
 
 
 def _check_args(action: str, args: dict[str, Any]) -> str:

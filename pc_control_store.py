@@ -57,8 +57,10 @@ ONLINE_S = 45.0
 # Hermes caches a tool's availability per process, so it can't follow a
 # computer going on and offline. The tool says when it's offline.
 KNOWN_S = 30 * 86400.0
-# A claimed request whose computer never answered is dropped after this.
-STALE_S = 300.0
+# A claimed request whose computer never answered is dropped after this. Longer than the tool's
+# longest wait (a first confirmed click: the allow ask, the Click card and 30 s), so no sweep takes
+# a result the tool is still waiting for.
+STALE_S = 600.0
 # A chat counts as controlling a computer while it acted this recently: the
 # computer's bar stays a minute after the last action.
 CONTROLLING_S = 60.0

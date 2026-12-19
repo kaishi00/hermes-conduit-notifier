@@ -428,7 +428,38 @@ def test_a_first_confirmed_click_waits_for_both_asks(store, monkeypatch):
                          sleep=lambda s: waits.append(s))
     # Allowing at the last moment still leaves the Click card its whole wait.
     assert sum(waits) >= tool.PC_ASK_TTL_MINUTES * 60 + tool.ASK_WAIT_S - 1
-    assert "isn't known whether" in json.loads(result)["note"]
+    # No phone copy of the ask to read: it isn't known which ask went unanswered.
+    assert "may not have allowed this chat" in json.loads(result)["note"]
+    # And no sweep takes a result the tool still waits for.
+    assert tool.PC_ASK_TTL_MINUTES * 60 + tool.ASK_WAIT_S + 30 < store_mod.STALE_S
+
+
+@pytest.mark.parametrize("phone_answer, error, fragment", [
+    (None, "no_answer", "allow it on that computer or their phone"),
+    ("confirmed", "no_answer", "isn't known whether"),
+    # Turned down on the phone, and the computer's answer never came: a no, not another ask.
+    ("declined", "denied", "didn't allow this chat"),
+])
+def test_a_confirmed_click_that_timed_out_says_which_ask_went_unanswered(store, tmp_path, monkeypatch, phone_answer,
+                                                                         error, fragment):
+    present = present_mod.PresentStore(tmp_path)
+    _phone(present)
+    store.note_computer(PC, "Mac", "mac", "point")
+    monkeypatch.setattr(tool, "ASK_WAIT_S", 0.05)
+    monkeypatch.setattr(tool, "PC_ASK_TTL_MINUTES", 0.001)
+    if phone_answer:
+        real_take = store.take_result
+
+        def take(request_id):
+            # Allowed on the phone, then the Click card goes unanswered.
+            for prompt in _phone(present)["prompts"]:
+                _phone(present, results=[{"id": prompt["id"], "outcome": phone_answer}])
+            return real_take(request_id)
+        monkeypatch.setattr(store, "take_result", take)
+    result, _ = run_tool(store, {"action": "click", "element": 1, "confirm": True}, present=present,
+                         push=lambda e: None)
+    answer = json.loads(result)
+    assert answer["error"] == error and fragment in answer["note"]
 
 
 def test_update_needed_from_the_computer_tells_the_bot_nothing_ran(store):
