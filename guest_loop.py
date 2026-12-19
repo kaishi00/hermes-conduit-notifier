@@ -221,6 +221,9 @@ class _Stop:
     def __init__(self) -> None:
         self.asked = threading.Event()
         self.stop_run: Optional[Callable[[], None]] = None
+        # The worker's let_go, once it runs: a revoke whose run stop Hermes didn't confirm silences
+        # the worker (nothing more of the turn goes to any device) and leaves the row live.
+        self.let_go: Optional[Callable[[], None]] = None
 
 
 def _kind_for_log(kind: Any) -> str:
@@ -543,16 +546,28 @@ class GuestLoop:
                 unstopped.add(turn.id)
         if mine and not self._pool.wait_for(mine, timeout):
             logger.warning("A stopped guest turn didn't close in %.0f s", timeout)
+        still: set[str] = set()
         for turn in self.ledger.live_turns_of(guest_id):
             if turn.id in unstopped or (turn.id in mine and turn.run_id and not self._stop_run(turn)):
                 # Hermes didn't say the run stopped: its row stays live, so the hooks keep holding
-                # it to the guest's rules, and the revoke doesn't finish.
-                unstopped.add(turn.id)
+                # it to the guest's rules, its worker (if any) sends nothing more, and the revoke
+                # doesn't finish.
+                still.add(turn.id)
+                self._let_go(turn.id)
                 continue
             self.ledger.end_lost(turn.id)
+        unstopped = still
         if unstopped:
             raise guest_records.GuestRecordError(
                 "run_still_going", "A guest's run didn't stop; try again in a minute")
+
+    def _let_go(self, turn_id: str) -> None:
+        """Silences the worker running ``turn_id`` here, if any: nothing more of
+        it is sent, and its end leaves the row to recovery."""
+        with self._lock:
+            stop = self._stops.get(turn_id)
+        if stop is not None and stop.let_go is not None:
+            stop.let_go()
 
     def _stop_run(self, turn: guest_ledger.Turn) -> bool:
         """Asks Hermes to stop the turn's run: True when it's stopping or not running."""
@@ -826,7 +841,8 @@ class GuestLoop:
                     current = ledger.get(turn.id)
                     if current is not None and current.state in ("running", "waiting"):
                         self._end_lost(current)
-                except Exception as exc:  # noqa: BLE001 - the next holder's recovery ends it then
+                except Exception as exc:  # noqa: BLE001 - the next pass's recovery ends it then
+                    self._recovered = False
                     logger.warning("Guest turn not ended as lost (%s)", type(exc).__name__)
                 return False
             if refusal["code"] is not None:
@@ -991,6 +1007,7 @@ class GuestLoop:
                 raise guest_turns.GuestTurnError("lost")
 
         stop.stop_run = stop_the_run
+        stop.let_go = let_go
         if stop.asked.is_set():
             stop_the_run()
         author = {"id": guest.id, "name": guest.name, "kind": "guest"}
