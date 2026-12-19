@@ -135,13 +135,8 @@ class GuestLane:
         order. Every envelope read is acked, the ones dropped too."""
         mailbox = self.mailbox()
         identity = self.identity()
-        try:
+        with _naming_bad_answers():
             delivered, _ = mailbox.fetch(after=0, limit=READ_LIMIT, wait=wait)
-        except room_mailbox.MailboxError as exc:
-            # An answer that isn't a mailbox's, with a status that won't pass by waiting, is named, not waited out.
-            if exc.code == "bad_answer" and exc.status not in RETRYABLE_STATUSES:
-                raise GuestLaneError("mailbox_bad_answer", str(exc)) from None
-            raise
         if not delivered:
             return []
         peers = self._store.read()
@@ -150,7 +145,8 @@ class GuestLane:
             found = self._open(identity, peers, item)
             if found is not None:
                 opened.append(found)
-        mailbox.ack(through=delivered[-1].seq)
+        with _naming_bad_answers():
+            mailbox.ack(through=delivered[-1].seq)
         return opened
 
     def _open(self, identity: room_identity.Identity, peers: dict[str, GuestPeer],
@@ -171,6 +167,17 @@ class GuestLane:
             logger.info("The guest lane dropped an envelope that didn't check (%s)", exc.code)
             return None
         return peer, opened
+
+
+@contextmanager
+def _naming_bad_answers() -> Iterator[None]:
+    """An answer that isn't a mailbox's, with a status that won't pass by waiting, is named, not waited out."""
+    try:
+        yield
+    except room_mailbox.MailboxError as exc:
+        if exc.code == "bad_answer" and exc.status not in RETRYABLE_STATUSES:
+            raise GuestLaneError("mailbox_bad_answer", str(exc)) from None
+        raise
 
 
 # --- Peers -----------------------------------------------------------------------

@@ -318,7 +318,7 @@ def send(url: str, inbox: str, token: str, body: bytes, idempotency_key: Optiona
     if base != own:
         _check_public(base, host)
     expires_at = _request(f"{base}/v1/inboxes/{inbox}/envelopes", "POST", bytes(body), headers, timeout,
-                          host)[1].get("expires_at")
+                          host, once=idempotency_key is None)[1].get("expires_at")
     if not _whole(expires_at):
         raise MailboxError("bad_answer", f"The mailbox at {host} answered a send oddly")
     return expires_at
@@ -456,6 +456,7 @@ class _KeptConnections:
             else:
                 kept[0].close()
         reused = connection is not None
+        broken = False
         while True:
             if connection is None:
                 connection = self.connection_class(host, timeout=req.timeout)
@@ -468,20 +469,30 @@ class _KeptConnections:
                 except OSError as error:
                     raise urllib.error.URLError(error) from None
                 answer = connection.getresponse()
+                refused = not 200 <= answer.status < 300
+                limit = MAX_REFUSAL_BYTES if refused else MAX_ANSWER_BYTES
                 # Only a refusal's first bytes are read, so an error page can't cost a whole answer.
-                body = answer.read((MAX_REFUSAL_BYTES if answer.status >= 400 else MAX_ANSWER_BYTES) + 1)
+                try:
+                    body = answer.read(limit + 1)
+                except (OSError, http.client.HTTPException) as error:
+                    if not refused:
+                        raise
+                    # The refusal's status and headers came: a page cut short keeps them, and nothing is resent.
+                    body = getattr(error, "partial", b"")
+                    broken = True
             except BaseException as error:
                 connection.close()
                 cause = error.reason if isinstance(error, urllib.error.URLError) else error
                 if reused and isinstance(cause, _CLOSED):
                     if getattr(req, "conduit_resign", False):
                         raise _StaleConnection() from None
+                    if getattr(req, "conduit_once", False):
+                        raise  # a send with no Idempotency-Key may have been stored: the caller decides
                     connection, reused = None, False
                     continue
                 raise
             break
-        limit = MAX_REFUSAL_BYTES if answer.status >= 400 else MAX_ANSWER_BYTES
-        if answer.will_close or len(body) > limit:
+        if broken or answer.will_close or len(body) > limit or answer.length:
             connection.close()
         else:
             _kept.connections[key] = (connection, time.monotonic())
@@ -565,14 +576,16 @@ def _global(address: str) -> bool:
 
 
 def _request(url: str, method: str, data: Optional[bytes], headers: dict[str, str], timeout: float,
-             host: str, slot: str = "", resign: bool = False) -> tuple[int, dict, Optional[float]]:
+             host: str, slot: str = "", resign: bool = False, once: bool = False) -> tuple[int, dict, Optional[float]]:
     """The answer's status and JSON object, and its Date (None without one). Calls on one thread to one
     mailbox share a connection; a ``slot`` names a connection of its own (a long poll's). With ``resign``
     (an owner-signed request, which the mailbox refuses a second time) a kept connection found closed
-    raises _StaleConnection instead of resending."""
+    raises _StaleConnection instead of resending; with ``once`` (a send without an Idempotency-Key, which the
+    mailbox would store twice) it raises the connection's error."""
     request = urllib.request.Request(url, data=data, method=method, headers=headers)
     request.conduit_slot = slot
     request.conduit_resign = resign
+    request.conduit_once = once
     try:
         opener = _https_opener() if url.startswith("https:") else _opener
         with opener.open(request, timeout=timeout) as answer:
