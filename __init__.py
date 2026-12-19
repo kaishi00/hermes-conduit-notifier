@@ -542,36 +542,49 @@ def _guest_ids(kwargs: dict[str, Any]) -> list[str]:
     return [value for value in dict.fromkeys(_text(value) for value in values) if value]
 
 
-def _guest_sandbox(kwargs: dict[str, Any], *, private_chat: bool = False) -> Any:
+def _guest_sandbox(kwargs: dict[str, Any], *, private_chat: bool = False, home: Any = None) -> Any:
     """What guest_rules holds this call to: None (the owner's, or no guest
     ledger: one stat), a guest_rules.GuestTurn, guest_rules.PRIVATE_CHAT (a
     Private guest's chat with no turn of theirs running, with
-    ``private_chat``), or guest_rules.UNKNOWN when any read fails. The turn
-    is found as the push hooks find it (_find_guest_turn), fresh every call:
-    a guest's turn that ended never holds the owner's next one."""
+    ``private_chat``), or guest_rules.UNKNOWN when any read fails or a guest
+    turn's chat has no ledger row and its guest isn't an active Shared guest
+    (only one reaches the owner's chats, which have none). The turn is found
+    as the push hooks find it (_find_guest_turn), fresh every call, and a
+    delegated child's as its parent's: a guest's turn that ended never holds
+    the owner's next one. ``home`` is this profile's when None."""
     from . import guest_ledger
 
     session_id = _text(kwargs.get("session_id"))
     ids = _guest_ids(kwargs)
     if not ids:
         return None
-    try:
-        home = get_hermes_home()
-    except Exception:  # noqa: BLE001 — no home, no ledger to read
-        return None
+    if home is None:
+        try:
+            home = get_hermes_home()
+        except Exception:  # noqa: BLE001 — no home, no ledger to read
+            return None
     try:
         if not _guest_ledger_exists(home):
             return None
-        turn = _find_guest_turn(home, ids, session_id, _text(kwargs.get("session_key")), strict=True)
+        turn, lineage = _guest_lookup(home, ids, session_id, _text(kwargs.get("session_key")), strict=True)
         if turn is not None:
             chat = guest_ledger.chat_for_hooks(home, turn.chat_id)
-            # No row: an owner's chat, which only a Shared guest reaches.
-            return guest_rules.GuestTurn(turn, private=chat is not None and chat.mode == "private")
+            if chat is None:
+                # No row: the owner's chat, which only an active Shared guest of this bot reaches.
+                guest = guest_rules.guest_record(home, turn.guest_id)
+                if guest is None or not guest.active or guest.mode != "shared" or turn.profile not in guest.bots:
+                    return guest_rules.UNKNOWN
+                return guest_rules.GuestTurn(turn, private=False)
+            return guest_rules.GuestTurn(turn, private=chat.mode == "private")
         if private_chat:
             hidden = guest_ledger.private_sessions_for_hooks(home)
-            if hidden and (any(value in hidden for value in ids) or (session_id and any(
-                    value in hidden for value in _compaction_ancestors(session_id, strict=True)))):
+            if hidden and any(value in hidden for value in ids):
                 return guest_rules.PRIVATE_CHAT
+            if hidden and session_id:
+                if lineage is None:  # the lookup stopped at a run id before walking it
+                    lineage = _compaction_ancestors(session_id, home=home, strict=True, delegated=True)
+                if any(value in hidden for value in lineage):
+                    return guest_rules.PRIVATE_CHAT
         return None
     except Exception as exc:  # noqa: BLE001 — can't tell: held as strictly as a guest's turn
         # A LedgerReadError's text is its sqlite error's code; nothing else of an error is logged.
@@ -579,6 +592,23 @@ def _guest_sandbox(kwargs: dict[str, Any], *, private_chat: bool = False) -> Any
         room_rules.warn_often("guest turn", "conduit_push: couldn't tell whether a call is in a guest's turn "
                               "(%s); it's held to the guest rules", code[:64], exc_info=False)
         return guest_rules.UNKNOWN
+
+
+def _private_guest_memory(home: Any, session_id: Any) -> bool:
+    """Whether a memory provider must get nothing of this session
+    (room_memory.private_guest): a Private guest's turn or chat, or one that
+    can't be told apart from one once a guest ledger exists (_guest_sandbox's
+    lookup, so it fails closed the same way). With no guest ever, one stat."""
+    value = _text(session_id)
+    if not value:
+        return False
+    turn = _guest_sandbox({"session_id": value}, private_chat=True, home=home)
+    return (turn is guest_rules.UNKNOWN or turn is guest_rules.PRIVATE_CHAT
+            or (isinstance(turn, guest_rules.GuestTurn) and turn.private))
+
+
+# A Private guest's turns and chats reach no memory provider (room_memory guards Hermes' MemoryManager).
+room_memory.private_guest = _private_guest_memory
 
 
 _ledger_warned = False
@@ -1572,71 +1602,121 @@ def _find_guest_turn(home: Any, ids: list[str], session_id: str, session_key: st
                      strict: bool = False) -> Any:
     """The running or waiting guest turn these ids name, read fresh: a run id
     as the session key decides alone, else any of ``ids``, else a session
-    ``session_id`` continues through compaction. Raises
+    ``session_id`` continues through compaction (and with ``strict``, one
+    that delegated it: a subagent's turn is its parent's). Raises
     guest_ledger.LedgerReadError when the ledger can't be read, and with
     ``strict`` sqlite3.Error when the session store can't be (without it,
     an unreadable store has no ancestors)."""
+    return _guest_lookup(home, ids, session_id, session_key, strict=strict)[0]
+
+
+def _guest_lookup(home: Any, ids: list[str], session_id: str, session_key: str = "", *,
+                  strict: bool = False) -> tuple[Any, list[str] | None]:
+    """_find_guest_turn's turn, and the sessions it walked back through from
+    ``session_id`` (None when it never walked them), so a caller needs no
+    second walk."""
     from . import guest_ledger
 
     if _RUN_ID.fullmatch(session_key or ""):
-        return guest_ledger.guest_turn_for_session(home, session_key, cache=False, by_run=True)
+        return guest_ledger.guest_turn_for_session(home, session_key, cache=False, by_run=True), None
     for value in ids:
         turn = guest_ledger.guest_turn_for_session(home, value, cache=False)
         if turn is not None:
-            return turn
+            return turn, None
     if not session_id:
-        return None
-    ancestors = _compaction_ancestors(session_id, strict=True) if strict else _compaction_ancestors(session_id)
+        return None, []
+    ancestors = (_compaction_ancestors(session_id, home=home, strict=True, delegated=True) if strict
+                 else _compaction_ancestors(session_id))
     for value in ancestors:
         turn = guest_ledger.guest_turn_for_session(home, value, cache=False)
         if turn is not None:
-            return turn
-    return None
+            return turn, ancestors
+    return None, ancestors
 
 
-def _compaction_ancestors(session_id: str, *, home: Any = None, strict: bool = False) -> list[str]:
+def _compaction_ancestors(session_id: str, *, home: Any = None, strict: bool = False,
+                          delegated: bool = False) -> list[str]:
     """The sessions ``session_id`` continues through compaction, nearest
     first, read from Hermes' session store (``home``'s, this profile's when
     None). Only a compression's continuation counts, by the rule chat usage
     keeps (dashboard/api/session_usage.py _continues, after hermes_state's
     _COMPRESSION_CHILD_SQL): a branch, a reset, a subagent's run or a tool's
-    session is a chat of its own, so the walk stops there. Empty when the
-    store can't be read, or with ``strict`` the sqlite3.Error (the guest
-    rules fail closed on it). No store at all has no ancestors."""
+    session is a chat of its own, so the walk stops there. With
+    ``delegated`` (the guest rules) a delegated child's hop to the session
+    that delegated it counts too, by its row's marks or by what
+    subagent_start reported (a child Hermes hasn't written a row for yet).
+    Empty when the store can't be read, or with ``strict`` the sqlite3.Error
+    (the guest rules fail closed on it). No store at all has no ancestors
+    (but those subagent_start reported)."""
     import sqlite3
 
     path = Path(get_hermes_home() if home is None else home) / "state.db"
-    if not path.exists():
+    if not path.exists() and not delegated:
         return []
     columns = "id, source, parent_session_id, started_at, ended_at, end_reason, model_config"
-    try:
-        db = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=1.0)
-    except sqlite3.Error:
-        if strict:
-            raise
-        return []
-    db.row_factory = sqlite3.Row
+    db = None
+    if path.exists():
+        try:
+            db = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=1.0)
+        except sqlite3.Error:
+            if strict:
+                raise
+            return []
+        db.row_factory = sqlite3.Row
+
+    def row_of(value: str) -> dict | None:
+        if db is None:
+            return None
+        found_row = db.execute(f"SELECT {columns} FROM sessions WHERE id = ?", (value,)).fetchone()
+        return dict(found_row) if found_row else None
+
     try:
         found: list[str] = []
-        row = db.execute(f"SELECT {columns} FROM sessions WHERE id = ?", (session_id,)).fetchone()
-        child = dict(row) if row else None
+        current = session_id
+        child = row_of(session_id)
         for _ in range(_LINEAGE_HOPS):
-            parent_id = child and child.get("parent_session_id")
+            spawned = _spawned_by(current) if delegated else ""
+            parent_id = (child and child.get("parent_session_id")) or spawned
             if not parent_id or parent_id in found or parent_id == session_id:
                 break
-            row = db.execute(f"SELECT {columns} FROM sessions WHERE id = ?", (parent_id,)).fetchone()
-            parent = dict(row) if row else None
-            if parent is None or not _continues_compaction(child, parent):
-                break
+            parent = row_of(parent_id)
+            if not (parent_id == spawned or (delegated and child is not None and _delegated_by(child, parent_id))):
+                if parent is None or not _continues_compaction(child, parent):
+                    break
             found.append(parent_id)
-            child = parent
+            current, child = parent_id, parent
         return found
     except sqlite3.Error:
         if strict:
             raise
         return []
     finally:
-        db.close()
+        if db is not None:
+            db.close()
+
+
+# Each running delegated child's parent session, as subagent_start reported it (the guest rules).
+_child_parents: dict[str, str] = {}
+_CHILD_PARENTS_MAX = 1024
+
+
+def _spawned_by(session_id: str) -> str:
+    with _children_lock:
+        return _child_parents.get(session_id, "")
+
+
+def _delegated_by(child: dict, parent_id: str) -> bool:
+    """Whether ``child``'s row is a delegated child of ``parent_id``: Hermes
+    marks one in its model_config (_delegate_from) or gives it its subagent
+    source; a branch is a chat of its own."""
+    try:
+        config = json.loads(child.get("model_config") or "{}")
+    except (TypeError, ValueError, RecursionError):
+        config = {}
+    config = config if isinstance(config, dict) else {}
+    if config.get("_branched_from"):
+        return False
+    return config.get("_delegate_from") == parent_id or (child.get("source") or "").strip().lower() == "subagent"
 
 
 def _continues_compaction(child: dict, parent: dict) -> bool:
@@ -2073,6 +2153,11 @@ def _subagent_start(**kwargs: Any) -> None:
     if child:
         with _children_lock:
             _child_sessions.add(child)
+            parent = _text(kwargs.get("parent_session_id"))
+            if parent and parent != child:
+                if len(_child_parents) >= _CHILD_PARENTS_MAX:
+                    _child_parents.clear()
+                _child_parents[child] = parent
     # It shows under its parent's running turn, for a chat opened in another app (live_steps).
     _quietly(live_steps.agent_started, _text(kwargs.get("parent_session_id")), child, kwargs.get("child_goal"))
     # One a workstream started keeps it working past its own turn's end.
@@ -2101,6 +2186,8 @@ def _subagent_stop(**kwargs: Any) -> None:
                 reported = found
         with _children_lock:
             _child_sessions.discard(reported)
+            _child_parents.pop(reported, None)
+            _child_parents.pop(child, None)
             for learned in [key for key, root in _compacted_children.items() if root == reported]:
                 del _compacted_children[learned]
     parent = _text(kwargs.get("parent_session_id"))

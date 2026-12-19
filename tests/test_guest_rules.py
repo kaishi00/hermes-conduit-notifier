@@ -18,33 +18,63 @@ guest_rules = getattr(plugin, "guest_rules", None)
 room_rules = plugin.room_rules
 
 NOW = 1_800_000_000
+# What a search the guest rules can't check answers: nothing that invites the model to try again.
+FAILED = {"success": False, "error": "Past-chat search isn't available right now."}
 
 
-def _session(home, session_id, *, parent=None, end_reason=None, started_at=1.0, ended_at=None):
+def _session(home, session_id, *, parent=None, end_reason=None, started_at=1.0, ended_at=None, source="api_server",
+             title=None, hidden=0, archived=0, model_config=None):
     conn = sqlite3.connect(home / "state.db")
-    conn.execute("INSERT INTO sessions (id, source, parent_session_id, end_reason, started_at, ended_at) "
-                 "VALUES (?, 'api_server', ?, ?, ?, ?)", (session_id, parent, end_reason, started_at, ended_at))
+    conn.execute("INSERT INTO sessions (id, source, parent_session_id, end_reason, started_at, ended_at, title, hidden, "
+                 "archived, model_config) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 (session_id, source, parent, end_reason, started_at, ended_at, title, hidden, archived, model_config))
     conn.commit()
     conn.close()
+
+
+def _compress(home, old, new, *, started_at=10.0):
+    """``old`` ended in a compression that ``new`` continues."""
+    _session(home, new, parent=old, started_at=started_at)
+    conn = sqlite3.connect(home / "state.db")
+    conn.execute("UPDATE sessions SET end_reason='compression', ended_at=? WHERE id=?", (started_at - 1, old))
+    conn.commit()
+    conn.close()
+
+
+GUESTS = {"g-a": ("private", ["laifu"]), "g-b": ("private", ["laifu"]), "g-c": ("shared", ["laifu"])}
+
+
+def _write_guests(root, guests=None, *, revoked=()):
+    rows = {gid: {"name": gid, "mode": mode, "bots": list(bots), "cap": None, "created": NOW,
+                  "revoked": NOW if gid in revoked else None, "devices": []}
+            for gid, (mode, bots) in (GUESTS if guests is None else guests).items()}
+    directory = root / "conduit-guests"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "guests.json").write_text(json.dumps({"v": 1, "guests": rows, "invites": {}}), encoding="utf-8")
 
 
 @pytest.fixture
 def home(tmp_path, monkeypatch, pushed):  # noqa: F811
-    conn = sqlite3.connect(tmp_path / "state.db")
+    # The bot's own profile, as its gateway sees it; the guest lane lives at the Hermes root.
+    home = tmp_path / "profiles" / "laifu"
+    home.mkdir(parents=True)
+    conn = sqlite3.connect(home / "state.db")
     conn.executescript(SCHEMA)
     conn.commit()
     conn.close()
     for session_id in ("owner_chat", "api_priv_a", "api_priv_b", "api_shared_c"):
-        _session(tmp_path, session_id)
-    monkeypatch.setattr(plugin.work_tool, "_pinned_home", tmp_path)
+        _session(home, session_id)
+    monkeypatch.setattr(plugin, "get_hermes_home", lambda: home)
+    monkeypatch.setattr(plugin.work_tool, "_pinned_home", home)
+    _write_guests(tmp_path)
     room_rules.forget()
-    yield tmp_path
+    yield home
     room_rules.forget()
 
 
 @pytest.fixture
 def ledger(home):
-    ledger = ledger_module.Ledger(home)
+    ledger = ledger_module.Ledger(home.parent.parent)
     ledger.add_chat(ledger_module.Chat("api_priv_a", "laifu", "g-a", "private", NOW))
     ledger.add_chat(ledger_module.Chat("api_priv_b", "laifu", "g-b", "private", NOW))
     ledger.add_chat(ledger_module.Chat("api_shared_c", "laifu", "g-c", "shared", NOW))
@@ -183,11 +213,7 @@ def test_with_no_guest_ever_nothing_is_read(home, monkeypatch):
 def test_a_tool_call_after_a_compression_is_still_the_guests(ledger, home):
     ledger.begin("turn-0907", "g-a", "api_priv_a", "laifu")
     # Hermes compressed the chat mid-turn into a session the stream hasn't reported yet.
-    _session(home, "api_priv_a_2", parent="api_priv_a", started_at=10.0)
-    conn = sqlite3.connect(home / "state.db")
-    conn.execute("UPDATE sessions SET end_reason='compression', ended_at=9.0 WHERE id='api_priv_a'")
-    conn.commit()
-    conn.close()
+    _compress(home, "api_priv_a", "api_priv_a_2")
     assert _blocked(_tool("api_priv_a_2", plugin.call_tool.TOOL_NAME))
     assert _blocked(_tool("api_priv_a_2", "memory", {"action": "add"}))
     # One the stream did report, by the ledger's own record.
@@ -209,7 +235,7 @@ def test_the_owners_turn_right_after_a_guests_isnt_held(ledger):
 
 
 def _corrupt_ledger(home):
-    path = home / "conduit-guests" / ledger_module.FILE_NAME
+    path = home.parent.parent / "conduit-guests" / ledger_module.FILE_NAME
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"this is not a sqlite database" * 100)
 
@@ -285,18 +311,14 @@ def test_private_search_sees_only_the_guests_chats(ledger, home):
     assert _search("api_priv_a", mine) is None
     # A result in a shape this doesn't know keeps nothing.
     odd = {"success": True, "mode": "something new", "sessions": ["owner_chat"]}
-    assert json.loads(_search("api_priv_a", odd)) == {"success": False, "error": room_rules.SEARCH_FAILED}
+    assert json.loads(_search("api_priv_a", odd)) == FAILED
 
 
 def test_the_owners_search_never_sees_a_private_guests_chat(ledger, home):
     ledger.begin("turn-0914", "g-a", "api_priv_a", "laifu")
     ledger.add_session("turn-0914", "api_priv_a_2")
     # A continuation the ledger never heard of, found by the session store's compression lineage.
-    _session(home, "api_priv_b_2", parent="api_priv_b", started_at=10.0)
-    conn = sqlite3.connect(home / "state.db")
-    conn.execute("UPDATE sessions SET end_reason='compression', ended_at=9.0 WHERE id='api_priv_b'")
-    conn.commit()
-    conn.close()
+    _compress(home, "api_priv_b", "api_priv_b_2")
     sent = _found("owner_chat", "api_priv_a", "api_priv_a_2", "api_priv_b", "api_priv_b_2", "api_shared_c")
     sent["results"].append(_entry("owner_sub", parent_session_id="api_priv_b"))
     answer = _search("owner_chat", sent)
@@ -318,11 +340,11 @@ def test_a_search_that_cant_be_checked_keeps_nothing(home, ledger, monkeypatch, 
 
     with monkeypatch.context() as patch, caplog.at_level(logging.DEBUG):
         patch.setattr(ledger_module, "guest_turn_for_session", broken)
-        assert json.loads(_search("owner_chat", sent)) == {"success": False, "error": room_rules.SEARCH_FAILED}
+        assert json.loads(_search("owner_chat", sent)) == FAILED
     assert "otter" not in " ".join(r.getMessage() for r in caplog.records)
     # The private chats themselves unreadable: the same.
     monkeypatch.setattr(ledger_module, "private_sessions_for_hooks", broken)
-    assert json.loads(_search("owner_chat", sent)) == {"success": False, "error": room_rules.SEARCH_FAILED}
+    assert json.loads(_search("owner_chat", sent)) == FAILED
     # An empty result has nothing to leak.
     empty = {"success": True, "mode": "discover", "query": "otter", "results": [], "count": 0}
     assert _search("owner_chat", empty) is None
@@ -331,7 +353,7 @@ def test_a_search_that_cant_be_checked_keeps_nothing(home, ledger, monkeypatch, 
 def test_a_corrupt_ledger_fails_the_search(home):
     _corrupt_ledger(home)
     sent = _found("owner_chat")
-    assert json.loads(_search("owner_chat", sent)) == {"success": False, "error": room_rules.SEARCH_FAILED}
+    assert json.loads(_search("owner_chat", sent)) == FAILED
 
 
 def test_rooms_are_still_filtered_with_guests(ledger, monkeypatch):
@@ -342,3 +364,192 @@ def test_rooms_are_still_filtered_with_guests(ledger, monkeypatch):
     sent = _found("owner_chat", "room_s", "api_priv_a")
     assert _kept(_search("owner_chat", sent), sent) == ["owner_chat"]
 
+
+
+# --- Fix round 1: a guest's search keeps what guest_chats.can_see shows them ------------------
+
+
+def test_a_shared_guests_search_sees_only_what_their_chat_list_shows(ledger, home):
+    """A Shared guest's past-chat search keeps the chats guest_chats.can_see
+    lets them see, and nothing their chat list leaves out."""
+    _session(home, "owner_cron", source="cron")
+    _session(home, "owner_hidden", hidden=1)
+    _session(home, "owner_archived", archived=1)
+    _session(home, "owner_botchat", title=plugin.session_titles.BOT_CHAT_TITLE)
+    _session(home, "owner_room", source="bot_room", title="Group: trip")
+    _session(home, "owner_child", parent="owner_chat", source="subagent")
+    _session(home, "other_bot_chat")
+    ledger.add_chat(ledger_module.Chat("other_bot_chat", "other", "g-c", "shared", NOW))
+    ledger.begin("turn-0920", "g-c", "api_shared_c", "laifu")
+    sent = _found("owner_chat", "owner_cron", "owner_hidden", "owner_archived", "owner_botchat", "owner_room",
+                  "owner_child", "api_priv_a", "api_shared_c", "other_bot_chat", "nowhere")
+    assert _kept(_search("api_shared_c", sent), sent) == ["owner_chat", "api_shared_c"]
+    # Reading one it may not see is Hermes' own "not found".
+    read = {"success": True, "mode": "read", "session_id": "owner_cron", "messages": []}
+    assert json.loads(_search("api_shared_c", read)) == {"success": False, "error": "session_id not found: owner_cron"}
+    # The owner's own search is as before: only the Private chats are dropped.
+    owners = _kept(_search("owner_chat", sent), sent)
+    assert "api_priv_a" not in owners
+    assert {"owner_chat", "owner_cron", "owner_hidden", "owner_botchat", "owner_child", "other_bot_chat"} <= set(owners)
+
+
+def test_a_shared_guests_search_leaves_out_workstreams(ledger, home, monkeypatch):
+    monkeypatch.setattr(guest_rules.guest_chats, "_workstream_ids", lambda profile_home: frozenset({"owner_chat"}))
+    ledger.begin("turn-0921", "g-c", "api_shared_c", "laifu")
+    sent = _found("owner_chat", "api_shared_c")
+    assert _kept(_search("api_shared_c", sent), sent) == ["api_shared_c"]
+
+
+def test_a_guests_search_stays_on_their_own_bot(ledger, home):
+    ledger.begin("turn-0922", "g-c", "api_shared_c", "laifu")
+    sent = _found("owner_chat")
+    for profile in ("default", "other", "laifu/../x"):
+        answer = plugin._transform_tool_result(tool_name="session_search", args={"profile": profile},
+                                               result=json.dumps(sent), session_id="api_shared_c", task_id="",
+                                               tool_call_id="c1", turn_id="t1")
+        assert json.loads(answer) == FAILED, profile
+    # Its own bot, by name, is searched as usual.
+    answer = plugin._transform_tool_result(tool_name="session_search", args={"profile": "laifu"},
+                                           result=json.dumps(sent), session_id="api_shared_c", task_id="",
+                                           tool_call_id="c1", turn_id="t1")
+    assert _kept(answer, sent) == ["owner_chat"]
+
+
+def test_a_revoked_or_unreadable_guest_searches_nothing(ledger, home, tmp_path):
+    ledger.begin("turn-0923", "g-c", "api_shared_c", "laifu")
+    sent = _found("owner_chat", "api_shared_c")
+    _write_guests(tmp_path, revoked=("g-c",))
+    assert json.loads(_search("api_shared_c", sent)) == FAILED
+    _write_guests(tmp_path, {"g-a": ("private", ["laifu"])})  # no record of them at all
+    assert json.loads(_search("api_shared_c", sent)) == FAILED
+    (tmp_path / "conduit-guests" / "guests.json").write_text("{not json", encoding="utf-8")
+    assert json.loads(_search("api_shared_c", sent)) == FAILED
+    # A guest who no longer has the bot sees none of it.
+    _write_guests(tmp_path, {"g-c": ("shared", ["other"])})
+    assert json.loads(_search("api_shared_c", sent)) == FAILED
+
+
+def test_a_private_guest_in_an_old_shared_chat_sees_only_their_own(ledger, home):
+    """Their mode is Private now: the Shared chat they started before is still
+    theirs, but nobody else's chat is, the owner's included."""
+    _session(home, "api_shared_a")
+    ledger.add_chat(ledger_module.Chat("api_shared_a", "laifu", "g-a", "shared", NOW))
+    ledger.begin("turn-0924", "g-a", "api_shared_a", "laifu")
+    sent = _found("owner_chat", "api_shared_a", "api_priv_a", "api_priv_b", "api_shared_c")
+    assert _kept(_search("api_shared_a", sent), sent) == ["api_shared_a", "api_priv_a"]
+
+
+def test_a_private_guest_keeps_no_chat_on_a_bot_no_longer_theirs(ledger, home, tmp_path):
+    ledger.add_chat(ledger_module.Chat("api_priv_a_old", "other", "g-a", "private", NOW))
+    ledger.begin("turn-0925", "g-a", "api_priv_a", "laifu")
+    sent = _found("api_priv_a", "api_priv_a_old")
+    assert _kept(_search("api_priv_a", sent), sent) == ["api_priv_a"]
+
+
+# --- Fix round 1: a missing chat row, and the answer of a search that can't be checked ---------
+
+
+def test_a_guest_turn_with_no_chat_row_is_held_as_unknown(ledger, home, tmp_path):
+    # A Private guest's turn in a chat the ledger has no row for: no Shared guest's turn, so held as strictly as any.
+    ledger.begin("turn-0926", "g-a", "api_gone", "laifu")
+    assert _blocked(_tool("api_gone", "memory", {"action": "add"}))
+    assert json.loads(_search("api_gone", _found("owner_chat"))) == FAILED
+    # A Shared guest in the owner's chat (which has no row) is that guest's Shared turn.
+    ledger.begin("turn-0927", "g-c", "owner_chat", "laifu")
+    assert not _blocked(_tool("owner_chat", "memory", {"action": "add"}))
+    assert _blocked(_tool("owner_chat", plugin.call_tool.TOOL_NAME))
+    # Revoked mid-turn: the owner's chat is no longer theirs to be in.
+    _write_guests(tmp_path, revoked=("g-c",))
+    assert _blocked(_tool("owner_chat", "memory", {"action": "add"}))
+
+
+def test_a_search_that_cant_be_checked_doesnt_ask_for_a_retry(home):
+    _corrupt_ledger(home)
+    answer = json.loads(_search("owner_chat", _found("owner_chat")))
+    assert answer == FAILED and "try again" not in answer["error"].lower()
+    assert guest_rules.SEARCH_FAILED == "Past-chat search isn't available right now."
+
+
+# --- Fix round 1: a delegated child is its parent's turn ----------------------------------------
+
+
+def test_a_shared_guests_delegated_child_cant_call_the_owner(ledger, home):
+    # The owner's chat was compressed before the guest wrote in it: the guest's turn is in its tip.
+    _session(home, "owner_root")
+    _compress(home, "owner_root", "owner_tip")
+    ledger.begin("turn-0928", "g-c", "owner_tip", "laifu")
+    _session(home, "child_1", parent="owner_tip", started_at=20.0,
+             model_config=json.dumps({"_delegate_from": "owner_tip"}))
+    # The child reports its own session and task, and the parent's lineage root as its conversation.
+    for name in (plugin.call_tool.TOOL_NAME, plugin.phone_tool.PHONE_TOOL):
+        assert _blocked(_tool("child_1", name, task_id="child_1", conversation_id="owner_root")), name
+    # One Hermes hasn't written a row for yet is known by subagent_start.
+    plugin._subagent_start(parent_session_id="owner_tip", child_session_id="child_2", child_goal="g")
+    try:
+        assert _blocked(_tool("child_2", plugin.call_tool.TOOL_NAME, task_id="child_2",
+                              conversation_id="owner_root"))
+    finally:
+        plugin._subagent_stop(child_session_id="child_2")
+    # The owner's own child in another chat is the owner's.
+    _session(home, "child_3", parent="owner_chat", started_at=20.0,
+             model_config=json.dumps({"_delegate_from": "owner_chat"}))
+    assert not _blocked(_tool("child_3", plugin.call_tool.TOOL_NAME, task_id="child_3", conversation_id="owner_chat"))
+
+
+def test_a_private_guests_delegated_child_writes_no_memory(ledger, home):
+    _compress(home, "api_priv_a", "api_priv_a_2")
+    ledger.begin("turn-0929", "g-a", "api_priv_a", "laifu")
+    _session(home, "child_p", parent="api_priv_a_2", source="subagent", started_at=20.0)
+    for name, args in (("memory", {"action": "add"}), ("skill_manage", {"action": "create"})):
+        assert _blocked(_tool("child_p", name, args, task_id="child_p")), name
+    assert _blocked(_tool("child_p", plugin.call_tool.TOOL_NAME, task_id="child_p"))
+    # And once the turn is over, a child still running in that chat writes nothing either.
+    ledger.end("turn-0929", "done", text="ok", last_n=1)
+    assert _blocked(_tool("child_p", "memory", {"action": "add"}, task_id="child_p"))
+
+
+def test_a_learning_call_reads_the_lineage_once(ledger, home, monkeypatch):
+    walks = []
+    walk = plugin._compaction_ancestors
+    monkeypatch.setattr(plugin, "_compaction_ancestors", lambda *a, **k: walks.append(a) or walk(*a, **k))
+    assert not _blocked(_tool("owner_chat", "memory", {"action": "add"}))
+    assert len(walks) == 1
+
+
+# --- Fix round 1: memory providers never get a Private guest's words -----------------------------
+
+
+def test_a_private_guests_chat_is_kept_from_the_memory_provider(ledger, home):
+    check = plugin._private_guest_memory
+    ledger.begin("turn-0930", "g-a", "api_priv_a", "laifu")
+    assert check(home, "api_priv_a")
+    _compress(home, "api_priv_a", "api_priv_a_2")
+    assert check(home, "api_priv_a_2")  # a compression's continuation the ledger hasn't heard of
+    ledger.end("turn-0930", "done", text="ok", last_n=1)
+    assert check(home, "api_priv_a")  # the chat, not only its turn: the session end and review come after
+    ledger.begin("turn-0931", "g-c", "api_shared_c", "laifu")
+    assert not check(home, "api_shared_c")
+    assert not check(home, "owner_chat")
+    # Hermes' review of the chat doesn't run, even one asked for.
+    chat = [{"role": "user", "content": "my secret"}, {"role": "assistant", "content": "ok"}]
+    memory = plugin.room_memory
+    assert memory.private_guest is check
+    assert memory.review_snapshot(home, "api_priv_a", chat) is None
+    assert memory.review_snapshot(home, "api_priv_a", chat, explicit=True) is None
+    assert memory.review_snapshot(home, "owner_chat", chat) == chat
+
+
+def test_a_memory_check_that_cant_decide_keeps_the_turn_out(home, caplog):
+    assert not plugin._private_guest_memory(home, "owner_chat")  # no ledger: nothing kept out
+    _corrupt_ledger(home)
+    with caplog.at_level(logging.DEBUG):
+        assert plugin._private_guest_memory(home, "owner_chat")
+    assert "owner_chat" not in " ".join(r.getMessage() for r in caplog.records)
+
+
+def test_with_no_guest_ever_the_memory_check_reads_nothing(home, monkeypatch):
+    looked = []
+    monkeypatch.setattr(ledger_module, "guest_turn_for_session", lambda *a, **k: looked.append(a))
+    monkeypatch.setattr(ledger_module, "private_sessions_for_hooks", lambda *a, **k: looked.append(a))
+    assert not plugin._private_guest_memory(home, "owner_chat")
+    assert looked == []

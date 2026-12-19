@@ -805,6 +805,15 @@ notes:
     The tools are named by the plugin context's register_tool calls. A renamed hook kwarg or search
     field lets a guest's turn run an owner's tool, or shows a Private guest's chat in search; any
     read that fails holds the call to the guest rules.
+  guest lane sandbox lineage and memory: >-
+    guest lane: a delegated child of a guest's turn is that turn's, found through state.db's
+    parent_session_id with model_config _delegate_from or the subagent source, and through
+    subagent_start's parent_session_id and child_session_id before the child's row is written. A
+    guest's session_search keeps what guest_chats.can_see shows them, read from state.db's sessions
+    (source, parent_session_id, title, hidden, archived) and the search's profile argument. A
+    Private guest's chat reaches no memory provider: room_memory also guards MemoryManager's
+    handle_tool_call, on_delegation and on_memory_write where Hermes has them, and the review
+    fence (review_notices) skips Hermes' background review of one.
   sqlite journal: >-
     sqlite_journal.py hands every Conduit store's journal mode to
     apply_wal_with_fallback (sqlite_support since v0.23.6, hermes_state_wal

@@ -8,14 +8,17 @@ owner's bot.
 - A Private guest's turn writes no memory or skills (the tools room_rules
   keeps a room with other people's agents from), and neither does anything
   else in their chat once the turn is over (Hermes' self-improvement review).
-- Past-chat search in a Private guest's turn keeps only that guest's chats.
-  Every other search (the owner's, a Shared guest's) drops every Private
-  chat's sessions.
+- Past-chat search in a guest's turn keeps only the chats
+  ``guest_chats.can_see`` lets that guest see (the one rule: their record,
+  their bots, their mode now, and the owner's plain chats only for a Shared
+  guest), and only on the turn's own bot. The owner's search drops every
+  Private chat's sessions.
 
 Fails closed, the opposite of the owner's push hooks: a turn that can't be
 told apart (``UNKNOWN``: the ledger or the session store couldn't be read)
 gets no Conduit tool off the list, no memory or skill write, and a search
-that keeps nothing. ``__init__`` finds the turn the way its push hooks do
+that keeps nothing. So does a guest turn whose chat has no ledger row,
+unless its guest is an active Shared guest (the owner's chats have none). ``__init__`` finds the turn the way its push hooks do
 (``_guest_turn``'s lookup) and checks these right after the room rules.
 
 Only codes and tool names are logged, never arguments, results or text.
@@ -28,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from . import chat_done_tool, guest_ledger, room_rules, show_tool
+from . import chat_done_tool, guest_chats, guest_ledger, guest_records, room_rules, show_tool
 
 # Stage 2: cards in the reply and the reply's own marks. Later stages add theirs.
 GUEST_CONDUIT_TOOLS: frozenset[str] = frozenset({show_tool.TOOL_NAME, chat_done_tool.TOOL_NAME})
@@ -39,7 +42,8 @@ TOOL_BLOCK = "{tool} isn't available to guests."
 LEARNING_TOOLS = room_rules._LEARNING_TOOLS
 LEARNING_BLOCK = ("Blocked: nothing from a Private guest's chat is saved to memory or skills. "
                   "What's said here still counts within this chat.")
-SEARCH_FAILED = room_rules.SEARCH_FAILED
+# Says nothing of a retry, so the model doesn't search again and again in a turn that can't.
+SEARCH_FAILED = "Past-chat search isn't available right now."
 
 _registered: set[str] = set()
 
@@ -70,6 +74,13 @@ class GuestTurn:
     @property
     def guest_id(self) -> str:
         return self.turn.guest_id
+
+
+def guest_record(home: Any, guest_id: str) -> Optional[guest_records.Guest]:
+    """The guest's record, read fresh from the Hermes root's guest list (read
+    only); None when there is none. Raises when the list can't be read."""
+    records = guest_records.GuestRecords(guest_ledger.ledger_root(Path(home)), profile_names=set)
+    return records.get(guest_id)
 
 
 # --- The plugin's own tools ---------------------------------------------------------------
@@ -184,8 +195,10 @@ def filter_search(result: Any, home: Any, turn: Any, *, profile: Any = None,
     """A session_search result as this turn may see it, or None to leave it
     as it is.
 
-    - A Private guest's turn keeps only the sessions of chats they started.
-    - Any other turn drops every Private chat's sessions.
+    - A guest's turn keeps only what ``guest_chats.can_see`` lets that guest
+      see, on the turn's own bot: nothing when their record is gone, revoked
+      or unreadable, or the search names another profile.
+    - Any other turn (the owner's) drops every Private chat's sessions.
     - ``UNKNOWN`` (or a check that fails) keeps nothing: a failed search.
 
     A hit's sessions are its own id, its parent's (dropping only) and the
@@ -219,30 +232,32 @@ def filter_search(result: Any, home: Any, turn: Any, *, profile: Any = None,
         return _failed()
 
 
+class _Refused(Exception):
+    """The guest may see nothing of this search (gone, revoked, another bot)."""
+
+
 def _filtered(result: str, payload: Any, home: Path, turn: Any, profile: Any,
               lineage: Callable[[str, Path], list[str]]) -> Optional[str]:
-    private = isinstance(turn, GuestTurn) and turn.private
-    if private:
-        mine = guest_ledger.guest_sessions_for_hooks(home, turn.guest_id)
-        hidden: frozenset[str] = frozenset()
-    else:
-        mine = frozenset()
-        hidden = guest_ledger.private_sessions_for_hooks(home)
-        if not hidden:
-            return None
     searched = room_rules._profile_home(home, profile)
     if searched is None:
         raise ValueError("profile")
+    if isinstance(turn, GuestTurn):
+        shown = _guest_view(home, turn, searched, lineage)
+        guest = True
+        hidden: frozenset[str] = frozenset()
+    else:
+        guest = False
+        hidden = guest_ledger.private_sessions_for_hooks(home)
+        if not hidden:
+            return None
 
-    def shown(session_id: str, parent: str) -> bool:
-        if private:
-            return session_id in mine or any(hop in mine for hop in lineage(session_id, searched))
-        if session_id in hidden or parent in hidden:
-            return False
-        return not any(hop in hidden for hop in lineage(session_id, searched))
+        def shown(session_id: str, parent: str) -> bool:
+            if session_id in hidden or parent in hidden:
+                return False
+            return not any(hop in hidden for hop in lineage(session_id, searched))
 
     if not isinstance(payload, dict):
-        return _failed() if private or any(session in result for session in hidden) else None
+        return _failed() if guest or any(session in result for session in hidden) else None
     mode = payload.get("mode")
     if mode in ("read", "scroll"):
         session_id = payload.get("session_id")
@@ -255,7 +270,7 @@ def _filtered(result: str, payload: Any, home: Path, turn: Any, profile: Any,
     if not isinstance(results, list) or not all(
             isinstance(entry, dict) and isinstance(entry.get("session_id"), str) and entry["session_id"]
             for entry in results):
-        return _failed() if private or any(session in result for session in hidden) else None
+        return _failed() if guest or any(session in result for session in hidden) else None
     kept = [entry for entry in results
             if shown(entry["session_id"], str(entry.get("parent_session_id") or ""))]
     if len(kept) == len(results):
@@ -264,3 +279,68 @@ def _filtered(result: str, payload: Any, home: Path, turn: Any, profile: Any,
     if "count" in payload:
         payload["count"] = len(kept)
     return json.dumps(payload, ensure_ascii=False)
+
+
+def _guest_view(home: Path, turn: GuestTurn, searched: Path,
+                lineage: Callable[[str, Path], list[str]]) -> Callable[[str, str], bool]:
+    """Whether the turn's guest may see a hit, by ``guest_chats.can_see``.
+    Raises (a failed search) when they may see nothing of it: no record, a
+    revoked one, a bot that isn't theirs, or another bot's store searched."""
+    guest = guest_record(home, turn.guest_id)
+    bot = turn.turn.profile
+    if guest is None or not guest.active or bot not in guest.bots:
+        raise _Refused("guest")
+    if Path(searched).resolve() != guest_chats._profile_home(home, bot).resolve():
+        raise _Refused("profile")
+    chats, moved = guest_ledger.chats_for_hooks(home)
+    private_ids = guest_ledger.private_sessions_for_hooks(home)
+    workstreams: list[frozenset] = []
+
+    def plain_chats() -> frozenset:
+        if not workstreams:
+            workstreams.append(guest_chats._workstream_ids(searched))
+        return workstreams[0]
+
+    def shown(session_id: str, parent: str) -> bool:
+        chain = [session_id, *lineage(session_id, searched)]
+        for hop in chain:
+            chat = chats.get(hop) or chats.get(moved.get(hop, ""))
+            if chat is not None:
+                # The same id on another bot's list isn't this chat (guest_chats.list_for).
+                return chat.profile == bot and guest_chats.can_see(guest, chat, None, None)
+        # The owner's own chat, by its first session.
+        if guest.mode == "private" or parent in private_ids or any(hop in private_ids for hop in chain):
+            return False
+        row = _session_row(searched, chain[-1])
+        if row is None:
+            return False
+        return guest_chats.can_see(guest, None, row, None, home=searched, workstreams=plain_chats(),
+                                   private_ids=private_ids)
+
+    return shown
+
+
+_ROW_COLUMNS = ("source", "parent_session_id", "title", "hidden", "archived")
+
+
+def _session_row(home: Path, session_id: str) -> Optional[dict]:
+    """A session's row in ``home``'s store as guest_chats reads Hermes' metadata
+    (``{id, source, parent_session_id, title, hidden, archived}``), or None when
+    there is none. Raises when the store can't be read."""
+    import sqlite3
+
+    path = Path(home) / "state.db"
+    if not path.exists():
+        return None
+    db = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=1.0)
+    try:
+        columns = {str(row[1]) for row in db.execute("PRAGMA table_info(sessions)")}
+        select = ", ".join(column if column in columns else "NULL" for column in _ROW_COLUMNS)
+        row = db.execute(f"SELECT {select} FROM sessions WHERE id = ?", (session_id,)).fetchone()
+    finally:
+        db.close()
+    if row is None:
+        return None
+    source, parent, title, hidden_, archived = row
+    return {"id": session_id, "source": source, "parent_session_id": parent, "title": title,
+            "hidden": bool(hidden_), "archived": bool(archived)}

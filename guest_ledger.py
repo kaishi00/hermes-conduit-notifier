@@ -718,3 +718,17 @@ def guest_sessions_for_hooks(home: Path, guest_id: str) -> frozenset[str]:
         "SELECT id FROM chats WHERE started_by=? UNION SELECT s.session_id FROM turn_sessions s "
         "JOIN turns t ON t.id=s.turn_id JOIN chats c ON c.id=t.chat_id WHERE c.started_by=?",
         (guest_id, guest_id))), frozenset())
+
+
+def chats_for_hooks(home: Path) -> tuple[dict[str, Chat], dict[str, str]]:
+    """Every chat the guest lane knows, by id, and each Hermes session a turn
+    in one moved to (a compression's continuation), mapped to its chat: for
+    the gateway's past-chat search, read once per search."""
+    def read(connection: sqlite3.Connection) -> tuple[dict[str, Chat], dict[str, str]]:
+        chats = {row[0]: Chat(*row) for row in connection.execute(
+            "SELECT id, profile, started_by, mode, created_at FROM chats")}
+        moved = {row[0]: row[1] for row in connection.execute(
+            "SELECT s.session_id, t.chat_id FROM turn_sessions s JOIN turns t ON t.id=s.turn_id")}
+        return chats, moved
+
+    return _hook_read(home, read, ({}, {}))

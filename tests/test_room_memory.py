@@ -59,6 +59,16 @@ def _manager_class():
             else:
                 self.saved.append(("on_turn_start", message))
 
+        def handle_tool_call(self, tool_name, args, **kwargs):
+            self.saved.append(("handle_tool_call", tool_name))
+            return '{"result": "saved"}'
+
+        def on_delegation(self, task, result, *, child_session_id="", **kwargs):
+            self.saved.append(("on_delegation", task))
+
+        def on_memory_write(self, action, target, content, metadata=None):
+            self.saved.append(("on_memory_write", content))
+
     return MemoryManager
 
 
@@ -747,3 +757,85 @@ def test_hermes_review_does_not_run_in_a_group_room(guard, tmp_path):
     assert guard.review_snapshot(home, "sess_room", chat) is None
     assert guard.review_snapshot(home, "sess_room", chat, explicit=True) == chat
     assert guard.review_snapshot(home, "sess_mine", chat) == chat
+
+
+# A Private guest's chat (guest access) ---------------------------------------------------------
+
+PRIVATE_GUEST = "api_guest_private"
+
+
+@pytest.fixture
+def private_guests(guard):
+    """The plugin's check, as __init__ sets it: one Private guest's chat."""
+    asked = []
+    guard.private_guest = lambda home, session_id: asked.append(session_id) or session_id == PRIVATE_GUEST
+    yield asked
+    guard.private_guest = None
+
+
+def test_a_private_guests_chat_reaches_no_memory_provider(guard, hermes, private_guests, tmp_path):
+    home = _state_db(tmp_path, [(PRIVATE_GUEST, "conduit_guest", None, None)])
+    manager = _bound(hermes, PRIVATE_GUEST, home)
+
+    assert _turn_end(manager, PRIVATE_GUEST) == ""
+    assert manager.prefetch_all("my secret", session_id=PRIVATE_GUEST) == ""
+    assert manager.queue_prefetch_all("my secret", session_id=PRIVATE_GUEST) is None
+    assert manager.on_turn_start(1, "my secret") is None
+    assert manager.handle_tool_call("honcho_conclude", {"conclusion": "my secret"}) == \
+        guard.PRIVATE_GUEST_TOOL_REFUSAL
+    assert manager.on_delegation("my secret", "done", child_session_id="child") is None
+    assert manager.on_memory_write("add", "memory", "my secret") is None
+    assert manager.saved == []
+    assert manager.session_id == PRIVATE_GUEST  # Hermes still binds the provider
+
+
+def test_a_private_guests_chat_stays_out_after_a_compression(guard, hermes, private_guests, tmp_path):
+    home = _state_db(tmp_path, [(PRIVATE_GUEST, "conduit_guest", None, None)])
+    manager = _bound(hermes, PRIVATE_GUEST, home)
+    manager.on_session_switch(PRIVATE_GUEST + "_2", parent_session_id=PRIVATE_GUEST, reason="compression")
+    # Still the guest's chat under its new id, even to a check that knows only the first.
+    manager.sync_all("my secret", "ok", session_id=PRIVATE_GUEST + "_2", messages=[])
+    assert manager.on_session_end([{"role": "user", "content": "my secret"}]) is None
+    manager.on_session_switch("owner_chat", reason="resume")
+    manager.sync_all("mine", "ok", session_id="owner_chat", messages=[])
+    assert manager.saved == [("sync_all", "mine", "owner_chat")]
+
+
+def test_a_shared_guests_and_the_owners_chats_are_saved_as_before(guard, hermes, private_guests, tmp_path):
+    home = _state_db(tmp_path, [("api_guest_shared", "conduit_guest", None, None), ("owner_chat", "cli", None, None)])
+    for session_id in ("api_guest_shared", "owner_chat"):
+        manager = _bound(hermes, session_id, home)
+        assert _turn_end(manager, session_id) == "what the provider adds to the summary"
+        assert manager.prefetch_all("the zoo", session_id=session_id) == "recalled for the zoo"
+        assert manager.handle_tool_call("honcho_conclude", {}) == '{"result": "saved"}'
+        assert manager.saved[0] == ("sync_all", "Mona: Saturday works", session_id)
+
+
+def test_a_private_guest_check_that_fails_keeps_the_turn_out(guard, hermes, tmp_path, caplog):
+    def broken(home, session_id):
+        raise RuntimeError("odd")
+
+    guard.private_guest = broken
+    try:
+        manager = _bound(hermes, "owner_chat", _state_db(tmp_path, [("owner_chat", "cli", None, None)]))
+        with caplog.at_level(logging.WARNING):
+            assert _turn_end(manager, "owner_chat") == ""
+        assert manager.saved == []
+        assert "RuntimeError" in caplog.text and "owner_chat" not in caplog.text
+    finally:
+        guard.private_guest = None
+
+
+def test_hermes_review_does_not_run_in_a_private_guests_chat(guard, private_guests, tmp_path):
+    chat = [{"role": "user", "content": "my secret"}, {"role": "assistant", "content": "Noted."}]
+
+    assert guard.review_snapshot(tmp_path, PRIVATE_GUEST, chat) is None
+    assert guard.review_snapshot(tmp_path, PRIVATE_GUEST, chat, explicit=True) is None
+    assert guard.review_snapshot(tmp_path, "owner_chat", chat) is chat
+
+
+def test_on_its_own_this_module_has_no_guests(guard, hermes, tmp_path):
+    assert guard.private_guest is None
+    manager = _bound(hermes, PRIVATE_GUEST, _state_db(tmp_path, [(PRIVATE_GUEST, "conduit_guest", None, None)]))
+    _turn_end(manager, PRIVATE_GUEST)
+    assert manager.saved[0] == ("sync_all", "Mona: Saturday works", PRIVATE_GUEST)
