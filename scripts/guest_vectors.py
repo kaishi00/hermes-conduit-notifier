@@ -156,7 +156,7 @@ def _owner_bodies() -> list[tuple[str, str, dict]]:
         (guest_protocol.REPLY, "v.req_0000000c", guest_protocol.reply_body("req_0000000c", {"missing": [1, 2]})),
         (guest_protocol.REPLY, "v.req_0000000e", guest_protocol.reply_body("req_0000000e", {
             "file": OFFER, "name": "chart.png", "size": CHUNK_FILE_BYTES, "mime": "image/png",
-            "sha256": hashlib.sha256(CHUNK_FILE).hexdigest(), "of": 2, "from": 0, "count": 2})),
+            "sha256": hashlib.sha256(CHUNK_FILE).hexdigest(), "of": 2, "from": 0})),
         (guest_protocol.CHUNK, guest_protocol.chunk_id("req_0000000e", 0),
          guest_protocol.chunk_body("req_0000000e", 0, CHUNK_FILE[:guest_protocol.CHUNK_BYTES])),
         (guest_protocol.CHUNK, guest_protocol.chunk_id("req_0000000e", 1),

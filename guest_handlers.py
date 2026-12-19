@@ -863,8 +863,8 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
                 kept.append(chat.id)  # still in Hermes: it stays Private
     if delete_chats:
         # Their files go with their chats; those sent in a chat that stays (a Shared one, one Hermes kept) stay.
-        staying = frozenset(kept) | frozenset(c.id for c in loop.ledger.chats_of(guest_id) if c.mode != "private")
-        loop.files.drop_uploads(guest_id, keep_chats=staying)
+        gone = frozenset(c.id for c in loop.ledger.chats_of(guest_id) if c.mode == "private" and c.id not in kept)
+        loop.files.drop_uploads(guest_id, gone_chats=gone)
     loop.ledger.forget_guest(guest_id, chats=delete_chats and not kept)
     if delete_chats and kept:
         for chat in loop.ledger.chats_of(guest_id):

@@ -186,7 +186,7 @@ def with_media(page: dict, guest: guest_records.Guest, chat: Optional[guest_ledg
             if message.get("role") == "user":
                 # A user's message offers only the uploads it sent: a path a guest typed is no file of theirs.
                 kept_root = os.path.realpath(guest_files.files_root(files.root))
-                paths = [p for p in paths if os.path.realpath(p).startswith(kept_root + os.sep)]
+                paths = [p for p in paths if _real_or_none(p, kept_root)]
             picture_paths = []
             for digest in pictures:
                 upload = ledger_upload = None
@@ -218,6 +218,14 @@ def with_media(page: dict, guest: guest_records.Guest, chat: Optional[guest_ledg
         if out["text"] or offered or missing or cards is not None or out.get("tools"):
             messages.append(out)
     return {**page, "messages": messages}
+
+
+def _real_or_none(path: str, kept_root: str) -> bool:
+    """Whether ``path`` really leads into ``kept_root``; a path no file can have (a NUL) doesn't."""
+    try:
+        return os.path.realpath(path).startswith(kept_root + os.sep)
+    except (OSError, ValueError):
+        return False
 
 
 def _find_owner_chat(guest: guest_records.Guest, chat_id: str, ledger: guest_ledger.Ledger,

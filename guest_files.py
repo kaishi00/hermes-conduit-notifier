@@ -376,7 +376,7 @@ class GuestFiles:
         hermes_root = os.path.realpath(self.root)
         uploads = os.path.realpath(files_root(self.root))
         if _within(real, uploads):
-            if not self._upload_offerable(guest, os.path.relpath(real, uploads), chat):
+            if not self._upload_offerable(guest, os.path.relpath(real, uploads), chat, chat_id):
                 return None
         elif _within(real.casefold(), hermes_root.casefold()):
             # The Hermes root holds the owner's keys, pairings, memories and chats: only its caches
@@ -435,8 +435,10 @@ class GuestFiles:
         return (bool(getattr(guest, "active", False)) and guest.mode != "private"
                 and row["chat"] not in self.ledger.private_chat_ids())
 
-    def _upload_offerable(self, guest: Any, relative: str, chat: Optional[guest_ledger.Chat]) -> bool:
-        """A guest's upload: theirs, or one sent in a Shared chat this guest can see."""
+    def _upload_offerable(self, guest: Any, relative: str, chat: Optional[guest_ledger.Chat],
+                          chat_id: Optional[str] = None) -> bool:
+        """A guest's upload: theirs, or one sent in a Shared chat this guest can
+        see (a Shared guest chat, or the owner's chat ``chat_id`` for a Shared guest)."""
         parts = relative.split(os.sep)
         if len(parts) != 2:
             return False
@@ -445,7 +447,11 @@ class GuestFiles:
             return False
         if stored["guest"] == guest.id:
             return True
-        if chat is None or chat.mode != "shared" or chat.id not in stored["chats"]:
+        if chat is None:
+            # The owner's chat (the ledger has no row for it): the caller found it visible.
+            return (bool(chat_id) and chat_id in stored["chats"] and bool(getattr(guest, "active", False))
+                    and guest.mode != "private" and chat_id not in self.ledger.private_chat_ids())
+        if chat.mode != "shared" or chat.id not in stored["chats"]:
             return False
         from . import guest_chats  # here: guest_chats reads Hermes' API server
 
@@ -509,11 +515,12 @@ class GuestFiles:
         return ({"file": offer_id, "name": row["name"], "size": size, "mime": row["mime"], "sha256": digest,
                  "of": of, "from": start}, chunks)
 
-    def drop_uploads(self, guest_id: str, *, keep_chats: frozenset = frozenset()) -> None:
-        """Deletes the files ``guest_id`` sent, and their rows, except those sent in any of
-        ``keep_chats`` (chats that stay). A file that can't be deleted keeps its row, so a later revoke tries again."""
+    def drop_uploads(self, guest_id: str, *, gone_chats: frozenset = frozenset()) -> None:
+        """Deletes the files ``guest_id`` sent, and their rows, except those sent in a chat
+        that stays (any chat not in ``gone_chats``: the owner's, a Shared one, one Hermes kept).
+        A file that can't be deleted keeps its row, so a later revoke tries again."""
         for upload in self.ledger.uploads_of(guest_id):
-            if any(chat in keep_chats for chat in upload["chats"]):
+            if any(chat not in gone_chats for chat in upload["chats"]):
                 continue
             folder = files_root(self.root) / upload["folder"]
             shutil.rmtree(folder, ignore_errors=True)

@@ -255,3 +255,11 @@ def test_a_picture_that_cant_be_offered_keeps_its_message(loop, lane, api, recor
         {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png).decode()}}]}]
     message = _page(loop, lane, chat)["data"]["messages"][0]
     assert message["text"] == "" and "files" not in message and message["missing_pictures"] == 1
+
+
+def test_a_user_message_naming_an_impossible_path_still_pages(loop, lane, api, records):
+    guest = add_guest(records, "dev-a")
+    chat = _guest_chat(loop, guest)
+    api.messages[chat] = [{"id": 1, "role": "user", "timestamp": 1, "content": "@file:`/tmp/a\x00b`\nHello"}]
+    reply = _page(loop, lane, chat)
+    assert reply["ok"] and reply["data"]["messages"][0]["text"] == "Hello"

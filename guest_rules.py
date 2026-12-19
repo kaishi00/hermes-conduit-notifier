@@ -212,7 +212,7 @@ def _reads_a_file_sent_here(name: str, args: Any, home: Any, turn: Any) -> bool:
     if target.parent.parent != kept or not target.is_file():
         return False
     try:
-        upload = guest_ledger.Ledger(root).upload(target.parent.name)
+        upload = guest_ledger.upload_for_hook(Path(home), target.parent.name)
     except Exception:  # noqa: BLE001 - what can't be checked stays blocked
         return False
     return (upload is not None and upload["name"] == target.name

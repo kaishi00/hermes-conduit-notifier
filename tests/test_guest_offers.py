@@ -284,7 +284,25 @@ def test_an_upload_sent_in_two_chats_belongs_to_both(root, store):
     kai = _guest("g_kai", mode="shared")
     assert store.offer(kai, str(path), chat=_chat("c2", "g_mei", "shared")) is not None
     assert store.ledger.upload_in_chat("c2", hashlib.sha256(b"meow" * 100).hexdigest())["folder"] == FOLDER
-    store.drop_uploads("g_mei", keep_chats=frozenset({"c2"}))  # c1 deleted, c2 stays
+    store.drop_uploads("g_mei", gone_chats=frozenset({"c1"}))  # c1 deleted, c2 stays
     assert path.exists() and store.ledger.upload(FOLDER) is not None
-    store.drop_uploads("g_mei")
+    store.drop_uploads("g_mei", gone_chats=frozenset({"c1", "c2"}))
+    assert not path.exists() and store.ledger.upload(FOLDER) is None
+
+
+def test_another_guests_upload_in_the_owners_chat_is_offered_to_shared_guests(root, store):
+    path = _upload(root, store, "g_mei", chat="s_owner")
+    kai = _guest("g_kai", mode="shared")
+    assert store.offer(kai, str(path), chat=None, chat_id="s_owner", bot="rei") is not None
+    assert store.offer(kai, str(path), chat=None, chat_id="s_other", bot="rei") is None  # not where it was sent
+    assert store.offer(_guest("g_kai"), str(path), chat=None, chat_id="s_owner", bot="rei") is None  # Private
+
+
+def test_revoking_keeps_uploads_sent_in_chats_that_stay(root, store):
+    path = _upload(root, store, "g_mei", chat="s_owner")
+    store.drop_uploads("g_mei", gone_chats=frozenset({"c_private"}))
+    assert path.exists() and store.ledger.upload(FOLDER) is not None
+    store.ledger.forget_upload(FOLDER)
+    path = _upload(root, store, "g_mei", chat="c_private")
+    store.drop_uploads("g_mei", gone_chats=frozenset({"c_private"}))
     assert not path.exists() and store.ledger.upload(FOLDER) is None

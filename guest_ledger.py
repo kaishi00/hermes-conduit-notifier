@@ -803,6 +803,22 @@ def guest_turn_for_session(home: Path, session_id: str, *, by_run: bool = False)
                                                 else _active(connection, session_id)), None)
 
 
+def upload_for_hook(home: Path, folder: str) -> Optional[dict]:
+    """The upload kept in ``folder`` (``Ledger.upload``'s shape), for the
+    gateway's hooks: read-only, like ``guest_turn_for_session``. None when
+    there is none; ``LedgerReadError`` when it can't be read."""
+    def read(connection: sqlite3.Connection) -> Optional[dict]:
+        row = connection.execute("SELECT folder, guest, name, size, sha256, at FROM uploads WHERE folder=?",
+                                 (folder,)).fetchone()
+        if row is None:
+            return None
+        chats = [r[0] for r in connection.execute("SELECT chat FROM upload_chats WHERE folder=?",
+                                                  (folder,)).fetchall()]
+        return {**dict(zip(("folder", "guest", "name", "size", "sha256", "at"), row)), "chats": chats}
+
+    return _hook_read(home, read, None)
+
+
 def _hook_read(home: Path, read: Callable[[sqlite3.Connection], Any], empty: Any) -> Any:
     """``read`` on a read-only connection to the ledger, for the gateway's
     hooks: ``empty`` when there is no file or no schema yet, and
