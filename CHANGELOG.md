@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.305.0 (2026-12-19)
+
+### New and improved
+
+- When a bot asks to use your computer through Hermes' Execution on this computer (Hermes Desktop, or Run on
+  this computer in Conduit for desktop) and nobody answers there, your phone now gets an Input needed
+  notification saying which computer is waiting for your Allow and what the bot wants to do.
+
 ## 0.304.1 (2026-12-19)
 
 ### Security
