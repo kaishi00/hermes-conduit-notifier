@@ -4860,7 +4860,7 @@ reaches the same computer through the same driver, bar and Stop; the turn line
 and this tool's description say either works there. Its actions are `computer_use`'s (`capture` with `som`,
 `vision` or `ax`, `click`, `double_click`, `right_click`, `middle_click`,
 `drag`, `scroll`, `type`, `key`, `set_value`, `wait`, `list_apps`,
-`list_windows`, `focus_app`, plus `launch_app`), and Conduit runs each with
+`list_windows`, `focus_app`, plus `launch_app` and `point`), and Conduit runs each with
 trycua's cua-driver, which it downloads when the user turns the feature on.
 
 `type` and `key` go to the window the bot captured without bringing it to
@@ -4874,6 +4874,19 @@ Each input action's answer carries the driver's verdict:
 `effect` (`confirmed`, `unverifiable`, `suspected_noop`, `partial` or
 `refused`), `route`, `delivery`, and when it has one, `escalation`
 (`{target: pixel|foreground|..., reason}`) and a `hint` on what to try next.
+
+Show me where (with a Conduit for desktop that says it can, `can=point` on
+`/pc/next`): `point` outlines an
+element or coordinate from the last capture on the screen, with a short
+`label`, for `seconds` (8 by default, 30 at most), and presses nothing, so a
+bot asked where something is, or to walk the user through a task, shows them
+and lets them click. A click action with `confirm: true` outlines its target
+and asks the user on the computer (Click or Don't Click) before it clicks;
+the bot is told to use it for a click that sends, deletes, buys or can't be
+undone that the user didn't ask for in those words. Don't Click, or no answer
+in time, answers `declined`, and nothing is clicked. A Conduit that doesn't
+say it can gets neither: the tool answers `update_needed`, since an older one
+would click without asking.
 
 The user is in charge on that computer:
 
@@ -4902,8 +4915,8 @@ typed or seen); requests and answers are deleted once the tool reads them.
 
 | Method | Path | Body | Answer |
 | --- | --- | --- | --- |
-| GET | `/api/plugins/conduit_push/pc/next?computer=&name=&platform=&wait=&profile=` | | `{ok, requests: [{id, computer, session, chat, action, args, at, needs_ok, takes_over?}]}`: the actions waiting for this computer, held open up to `wait` seconds (25 at most) until one arrives; each call marks the computer online under `name` for 45 seconds |
-| POST | `/api/plugins/conduit_push/pc/result?profile=` | `{computer, id, result}` | `{ok, taken}`: `result` is `{ok, grant?: allowed\|denied, code?: denied\|stopped\|off\|..., message?, image?, mime?, width?, height?, window_title?, elements?: [{index, role, label, bounds}], apps?, windows?, effect?, route?, delivery?, escalation?: {target, reason}, hint?}`; at most 12 MB |
+| GET | `/api/plugins/conduit_push/pc/next?computer=&name=&platform=&wait=&can=&profile=` | | `{ok, requests: [{id, computer, session, chat, action, args, at, needs_ok, takes_over?}]}`: the actions waiting for this computer, held open up to `wait` seconds (25 at most) until one arrives; each call marks the computer online under `name` for 45 seconds, able to do what `can` lists (`point`: the point action and a click's `confirm`) |
+| POST | `/api/plugins/conduit_push/pc/result?profile=` | `{computer, id, result}` | `{ok, taken}`: `result` is `{ok, grant?: allowed\|denied, code?: denied\|stopped\|off\|declined\|..., message?, image?, mime?, width?, height?, window_title?, elements?: [{index, role, label, bounds}], apps?, windows?, effect?, route?, delivery?, escalation?: {target, reason}, hint?}`; at most 12 MB |
 | POST | `/api/plugins/conduit_push/pc/stop?profile=` | `{computer}` | `{ok, stopped}`: the user pressed Stop for that computer, there or on the phone; an open `/pc/next` then answers `stopped: true` |
 | DELETE | `/api/plugins/conduit_push/pc/computer?computer=&profile=` | | `{ok}`: control turned off there |
 | GET | `/api/plugins/conduit_push/pc/ask?computer=&id=&profile=` | | `{ok, status}`: the phone's copy of a request's ask (its `ask`): `waiting`, `allowed`, `denied`, `closed` or `gone` |

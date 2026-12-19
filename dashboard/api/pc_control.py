@@ -90,17 +90,20 @@ async def _pc_route(profile: Optional[str], response: Response, fn: Callable[[],
 
 @router.get("/pc/next")
 async def get_pc_next(response: Response, computer: str, name: str = "", platform: str = "",
-                      wait: float = PC_WAIT_MAX_S, profile: Optional[str] = None) -> Dict[str, Any]:
+                      wait: float = PC_WAIT_MAX_S, can: str = "", profile: Optional[str] = None) -> Dict[str, Any]:
     """The actions waiting for this computer, waiting up to ``wait`` seconds
-    for one. Each call also says the computer is online, under ``name``."""
+    for one. Each call also says the computer is online, under ``name``, and
+    what it can do (``can``: "point" from the Conduit with Show me where)."""
     def first() -> Dict[str, Any]:
         store = _store()
-        store.note_computer(computer, name, platform)
-        return {"store": store, "requests": store.claim(computer)}
+        store.note_computer(computer, name, platform, can)
+        # The poll's own word on what it can run, not the computer's last one (notifier#1752 review).
+        features = _pc_store_class().features_of(can)
+        return {"store": store, "features": features, "requests": store.claim(computer, features)}
 
     started = time.time()
     found = await _pc_route(profile, response, first, "next")
-    store, requests = found.pop("store"), found["requests"]
+    store, features, requests = found.pop("store"), found.pop("features"), found["requests"]
     remaining = max(0.0, min(PC_WAIT_MAX_S, float(wait or 0)))
 
     def stopped() -> bool:
@@ -115,7 +118,7 @@ async def get_pc_next(response: Response, computer: str, name: str = "", platfor
         remaining -= PC_POLL_S
         ticks += 1
         if await asyncio.to_thread(store.has_waiting, computer):
-            requests = await asyncio.to_thread(store.claim, computer)
+            requests = await asyncio.to_thread(store.claim, computer, features)
         elif ticks % 10 == 0 and await asyncio.to_thread(stopped):
             break
     return {"ok": True, "requests": requests, "stopped": await asyncio.to_thread(stopped)}

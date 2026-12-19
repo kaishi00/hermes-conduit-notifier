@@ -370,6 +370,66 @@ def test_delivery_mode_reaches_the_computer_and_its_verdict_reaches_the_bot(stor
     assert desktop.seen[0]["args"] == {"app": "Excel", "raise_window": True}
 
 
+def test_point_and_a_confirmed_click_reach_a_computer_that_can_do_them(store):
+    # Show me where: the bot outlines a control without pressing it, and a risky click asks first.
+    store.note_computer(PC, "Mac", "mac", "point,unknown")
+    assert store.online()[PC]["can"] == ["point"]
+    store.record_grant(PC, SESSION, "allowed", "A")
+    result, desktop = run_tool(store, {"action": "point", "element": 4, "label": "Spool settings", "seconds": 10},
+                               answer=lambda r: {"ok": True, "message": "Outlined Spool settings for 10 s."})
+    assert desktop.seen[0]["action"] == "point"
+    assert desktop.seen[0]["args"] == {"element": 4, "label": "Spool settings", "seconds": 10}
+    assert json.loads(result)["message"] == "Outlined Spool settings for 10 s."
+    result, desktop = run_tool(store, {"action": "click", "element": 9, "confirm": True},
+                               answer=lambda r: {"ok": False, "code": "declined", "message": "Not clicked."})
+    assert desktop.seen[0]["args"] == {"element": 9, "confirm": True}
+    answer = json.loads(result)
+    assert answer["error"] == "declined" and "Don't click it" in answer["note"]
+
+
+def test_a_confirmed_click_waits_as_long_as_an_ask(store, monkeypatch):
+    store.note_computer(PC, "Mac", "mac", "point")
+    store.record_grant(PC, SESSION, "allowed", "A")
+    waits = []
+    monkeypatch.setattr(store, "take_result", lambda request_id: None)
+    result = tool.handle({"action": "click", "element": 1, "confirm": True}, session_id=SESSION, store=store,
+                         sleep=lambda s: waits.append(s))
+    assert sum(waits) >= tool.ASK_WAIT_S - 1
+    answer = json.loads(result)
+    assert answer["error"] == "no_answer" and "don't click it again" in answer["note"]
+
+
+def test_a_poll_that_cant_point_is_never_handed_a_confirmed_click(store):
+    # The tool checked the computer's last poll; an older Conduit polling since under the same id
+    # gets update_needed for it, and the rest of its work as usual (notifier#1752 review).
+    risky = store.add_request(PC, SESSION, "A", "click", {"element": 1, "confirm": True})
+    point = store.add_request(PC, SESSION, "A", "point", {"element": 1})
+    plain = store.add_request(PC, SESSION, "A", "capture", {})
+    assert [r["id"] for r in store.claim(PC, [])] == [plain["id"]]
+    assert store.take_result(risky["id"]) == {"ok": False, "code": "update_needed"}
+    assert store.take_result(point["id"]) == {"ok": False, "code": "update_needed"}
+    again = store.add_request(PC, SESSION, "A", "click", {"element": 1, "confirm": True})
+    assert [r["id"] for r in store.claim(PC, ["point"])] == [again["id"]]
+
+
+def test_update_needed_from_the_computer_tells_the_bot_nothing_ran(store):
+    store.note_computer(PC, "Mac", "mac", "point")
+    store.record_grant(PC, SESSION, "allowed", "A")
+    result, _ = run_tool(store, {"action": "point", "element": 1}, answer=lambda r: {"ok": False, "code": "update_needed"})
+    assert json.loads(result)["error"] == "update_needed"
+
+
+def test_an_older_conduit_gets_no_point_and_no_confirmed_click(store):
+    # It would answer point as unsupported, and click without asking: neither reaches it.
+    store.note_computer(PC, "Asuka", "windows")
+    result, _ = run_tool(store, {"action": "point", "element": 2})
+    assert json.loads(result)["error"] == "update_needed"
+    result, _ = run_tool(store, {"action": "click", "element": 2, "confirm": True})
+    answer = json.loads(result)
+    assert answer["error"] == "update_needed" and "click only once they say so" in answer["note"]
+    assert not (store.root / "requests").exists() or not list((store.root / "requests").iterdir())
+
+
 @pytest.mark.parametrize("args, fragment", [
     ({"action": "click"}, "needs element"),
     ({"action": "type", "text": ""}, "needs text"),
@@ -381,6 +441,11 @@ def test_delivery_mode_reaches_the_computer_and_its_verdict_reaches_the_bot(stor
     ({"action": "type", "text": "hi", "delivery_mode": "sideways"}, "delivery_mode is background or foreground"),
     ({"action": "capture", "delivery_mode": "foreground"}, "delivery_mode is for type and key"),
     ({"action": "click", "element": 1, "raise_window": True}, "raise_window is for focus_app"),
+    ({"action": "point"}, "point needs element"),
+    ({"action": "point", "element": 1, "label": "x" * 81}, "label is text of at most 80"),
+    ({"action": "click", "element": 1, "label": "Send"}, "label is for point"),
+    ({"action": "type", "text": "hi", "confirm": True}, "confirm is for click"),
+    ({"action": "click", "element": 1, "confirm": "yes"}, "confirm is true or false"),
 ])
 def test_bad_args_never_reach_the_computer(store, args, fragment):
     store.note_computer(PC, "Asuka", "windows")
@@ -415,6 +480,14 @@ def test_next_marks_the_computer_online_and_hands_over_work(client):
     assert response.status_code == 200 and response.json()["requests"] == []
     assert response.headers["cache-control"] == "no-store"
     assert client.store.online()[PC]["name"] == "Asuka"
+    assert "can" not in client.store.online()[PC]
+    risky = client.store.add_request(PC, SESSION, "A", "click", {"element": 1, "confirm": True})
+    # A poll that doesn't say it can point is never handed a confirmed click.
+    assert client.get(f"{BASE}/pc/next", params={"computer": PC, "wait": 0}).json()["requests"] == []
+    assert client.store.take_result(risky["id"])["code"] == "update_needed"
+    client.get(f"{BASE}/pc/next", params={"computer": PC, "name": "Asuka", "platform": "windows", "wait": 0,
+                                          "can": "point"})
+    assert client.store.online()[PC]["can"] == ["point"]
     request = client.store.add_request(PC, SESSION, "A", "capture", {"mode": "som"})
     taken = client.get(f"{BASE}/pc/next", params={"computer": PC, "wait": 0}).json()["requests"]
     assert [item["id"] for item in taken] == [request["id"]]
