@@ -88,7 +88,10 @@ SCHEMA: dict[str, Any] = {
         "toward goals, a tip or warning (callout), or a diff of changes to code, a config or any text (give a patch, "
         "a patch_file for a long one, or before and after; put the pull request or commit in source), or a composed "
         "card you build from text, metrics, badges, icons, images, progress bars, fields and buttons for anything "
-        "else (an email ready to send, a day's agenda, an idea to act on). When a choice is easier to see than to "
+        "else (an email ready to send, a day's agenda, an idea to act on). A composed card can also carry state and "
+        "JavaScript that run on the device, so sliders, steppers and choices change it at once with no message to "
+        "you: a calculator, a recipe scaler, a unit converter, a time-zone or budget planner (the drawing-boards "
+        "skill's Interactive cards recipe). When a choice is easier to see than to "
         "describe (layouts, colours, charts, posters, before and after), show a review card: its options as HTML "
         "pages or pictures, one decision as a quick pick or several the user marks Approve, Change or Skip with "
         "notes; their marks come back as their message, and you show the next round with the review's id. Any card can carry up to three buttons "
@@ -208,6 +211,9 @@ DIFF_NOT_KEPT_NOTE = ("cards: a diff was too long to send whole and couldn't be 
 TEXT_NEXT_NOTE = "next: these messages show no follow-ups, left out: offer them in your reply if they matter"
 OLD_ACTIONS_NOTE = ("cards: this version of Conduit draws no buttons or fields, so they were left out: offer what they "
                     "did in your reply")
+OLD_CODE_NOTE = ("cards: this version of Conduit runs no card code, so state, code, bind, on and run buttons were left "
+                 "out, sliders and steppers became number fields, segmented a choice, and nested sections were put at "
+                 "the top: the card shows the values written in it")
 ROOM_ACTIONS_NOTE = ("cards: a tap in a room would speak for the user to everyone in it, so fields and send and tap "
                      "buttons were left out; open and copy buttons stay")
 SAVED_NOTE = "Saved. Show a template with a card of type template, its name and the values for its slots."
@@ -970,6 +976,7 @@ def _validate_local_media(cards: list[dict[str, Any]], problems: list[str],
             kept_cards.append({**card, "media": items})
         elif kind == "composed":
             sections = []
+            places = []
             for sec_index, section in enumerate(card["sections"]):
                 elements = []
                 for el_index, element in enumerate(section["items"]):
@@ -982,10 +989,12 @@ def _validate_local_media(cards: list[dict[str, Any]], problems: list[str],
                     if checked is not None:
                         resolved_url, mtime = checked
                         elements.append({**element, "url": resolved_url, "mtime": mtime})
-                if elements:
-                    sections.append({**section, "items": elements})
-                else:
-                    problems.append(f"cards[{index}].sections[{sec_index}]: no element is left, left out")
+                # A section that loses its last image goes, and a tab or grid
+                # whose children all went goes with them; one holding a
+                # surviving child stays though its own items are none.
+                sections.append({**section, "items": elements})
+                places.append(f"cards[{index}].sections[{sec_index}]")
+            sections = card_schema.pruned_sections(sections, places, problems)
             if not sections:
                 problems.append(f"cards[{index}]: dropped")
                 continue
@@ -1112,6 +1121,13 @@ def _handle_cards(args: dict[str, Any], session: str, cards: list[dict[str, Any]
             cards = [card for card in cards if card["type"] not in card_schema.COMPOSED_TYPES]
             if not cards:
                 return {"ok": False, "error": "unsupported_cards", "note": problems.pop(0), "problems": problems[:20]}
+        if any(card_schema.has_code(card) for card in cards) and \
+                store.has_feature_everywhere(ROOM_BOARDS_FEATURE) and \
+                not store.has_feature_everywhere(card_schema.CARD_CODE_FEATURE):
+            problems.insert(0, OLD_CODE_NOTE)
+            cards = [kept for kept in (card_schema.without_code(card) for card in cards) if kept is not None]
+            if not cards:
+                return {"ok": False, "error": "unsupported_cards", "note": problems.pop(0), "problems": problems[:20]}
         if any(card_schema.has_local_media(card) for card in cards) and \
                 store.has_feature_everywhere(ROOM_BOARDS_FEATURE) and \
                 not store.has_feature_everywhere(card_schema.LOCAL_MEDIA_FEATURE):
@@ -1179,6 +1195,14 @@ def _handle_cards(args: dict[str, Any], session: str, cards: list[dict[str, Any]
         # Hermes would wait for a tap that can't come.
         problems.insert(0, OLD_ACTIONS_NOTE)
         cards = [card_schema.without_actions(card) or card for card in cards]
+    if any(card_schema.has_code(card) for card in cards) and \
+            not store.has_feature_everywhere(card_schema.CARD_CODE_FEATURE):
+        # An older Conduit would drop the nested sections and new inputs it
+        # can't read; drawn plain, the card still shows its starting values.
+        problems.insert(0, OLD_CODE_NOTE)
+        cards = [kept for kept in (card_schema.without_code(card) for card in cards) if kept is not None]
+        if not cards and not given_markdown:
+            return {"ok": False, "error": "unsupported_cards", "note": problems.pop(0), "problems": problems[:20]}
     if any(card_schema.has_local_media(card) for card in cards) and \
             not store.has_feature_everywhere(card_schema.LOCAL_MEDIA_FEATURE):
         # An older Conduit only loads https URLs in cards and would drop local
