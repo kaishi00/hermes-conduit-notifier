@@ -254,7 +254,9 @@
             fail(at, bind.to + " must be text, a number or true or false");
           } else {
             text = text.slice(0, LIMITS[bind.to]);
-            if (bind.to === "target" && element.action === "send" && !plain(text)) {
+            // Checked as the host will read it: trimmed, and never empty.
+            var trimmed = text.trim();
+            if (bind.to === "target" && element.action === "send" && (!trimmed || !plain(trimmed))) {
               fail(at, "a send button's message can't start with / or !, mention anyone or hold a backtick");
             } else {
               out[bind.to] = text;

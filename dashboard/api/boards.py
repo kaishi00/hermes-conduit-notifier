@@ -109,7 +109,9 @@ async def post_board_checklists(request: Request, response: Response,
 # changed at the chat's next turn (card_state_store.note, from the
 # pre_llm_call hook).
 
-CARD_STATE_MAX_BODY_BYTES = 64 * 1024
+# The largest state a card holds (24 lists of 100 texts of 200 characters,
+# each up to 4 bytes) with its JSON, and the chat's ids around it.
+CARD_STATE_MAX_BODY_BYTES = 3 * 1024 * 1024
 
 _card_state_limiter = core._MintLimiter(240, 60.0, message="Too many card changes; try again shortly")
 

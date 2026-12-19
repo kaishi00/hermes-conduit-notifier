@@ -30,6 +30,8 @@ from .checklist_store import LOCK_WAIT_S, _exclusive, _held, _left, _sync_direct
 
 FILE_NAME = "conduit-card-state.json"
 MAX_CARDS = 200
+# What the whole file may hold: the oldest cards go first past it.
+MAX_FILE_CHARS = 8 * 1024 * 1024
 MAX_SESSIONS_PER_WRITE = 4
 MAX_SESSION_CHARS = 200
 MAX_KEY_CHARS = 80
@@ -149,8 +151,10 @@ class CardStateStore:
         if not isinstance(state, dict) or not isinstance(state.get("cards"), list):
             return {"cards": []}
         now = self.clock()
-        return {"cards": [entry for entry in state["cards"] if _well_formed(entry)
-                          and now - entry["updated_at"] < KEEP_S]}
+        kept = [entry for entry in state["cards"] if _well_formed(entry) and now - entry["updated_at"] < KEEP_S]
+        # Whether the file still holds what reading it left out, so the next
+        # locked change writes it without them.
+        return {"cards": kept, "stale": len(kept) != len(state["cards"])}
 
     @contextmanager
     def _locked(self, wait: float | None = None) -> Iterator[dict[str, Any]]:
@@ -166,9 +170,10 @@ class CardStateStore:
             except OSError:
                 pass
             state = self._load()
+            stale = state.pop("stale", False)
             before = json.dumps(state, sort_keys=True)
             yield state
-            if json.dumps(state, sort_keys=True) != before:
+            if stale or json.dumps(state, sort_keys=True) != before:
                 self._save(state)
 
     def _save(self, state: dict[str, Any]) -> None:
@@ -224,7 +229,10 @@ class CardStateStore:
                 kept.append({"session": session, "key": key, "title": title, "state": state_now,
                              "updated_at": now, "heard": heard, "write": write})
             kept.sort(key=lambda entry: entry["updated_at"])
-            state["cards"] = kept[-MAX_CARDS:]
+            kept = kept[-MAX_CARDS:]
+            while len(kept) > 1 and len(json.dumps(kept, ensure_ascii=False)) > MAX_FILE_CHARS:
+                kept.pop(0)
+            state["cards"] = kept
         return self.states(sessions)
 
     # --- what Hermes hears ---------------------------------------------------

@@ -119,6 +119,24 @@ def test_an_old_card_is_forgotten(store):
     assert store.states(["s1"]) == {}
 
 
+def test_a_forgotten_card_leaves_the_file_at_the_next_change(store):
+    _save(store, key="old")
+    store.clock.now += card_state_store.KEEP_S
+    assert store.note("s1") is None
+    assert json.loads(store.path.read_text(encoding="utf-8"))["cards"] == []
+
+
+def test_the_largest_state_a_card_holds_saves_and_the_file_stays_bounded(store, monkeypatch):
+    biggest = [{"name": f"v{index}", "texts": ["é" * 200] * 100} for index in range(card_state_store.MAX_STATE)]
+    body = {"sessions": ["s1"], "key": "big", "title": "Big", "state": biggest}
+    assert len(json.dumps(body).encode()) <= api.boards.CARD_STATE_MAX_BODY_BYTES
+    monkeypatch.setattr(card_state_store, "MAX_FILE_CHARS", 5 * len(json.dumps(biggest, ensure_ascii=False)) // 2)
+    for key in ("a", "b", "c"):
+        store.clock.now += 1
+        store.save({**body, "key": key})
+    assert sorted(store.states(["s1"])) == ["b", "c"], "the oldest goes past the cap"
+
+
 def test_a_turn_with_no_saved_card_writes_nothing(tmp_path):
     assert CardStateStore(tmp_path).note("s1") is None
     assert list(tmp_path.iterdir()) == []

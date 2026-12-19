@@ -218,3 +218,18 @@ test("code that returns before its functions are read runs nothing and the card 
   assert.equal(out.card.sections[0].items[1].value, "500 g");
   assert.ok(out.errors.some((error) => error.startsWith("code:")));
 });
+
+test("a bound message is checked as the host reads it, trimmed and never empty", () => {
+  const card = runtime().createCard({
+    type: "composed",
+    state: [{ name: "a", text: " /new" }, { name: "b", text: "   " }],
+    sections: [{ items: [{ kind: "text", text: "x" }] }],
+    actions: [
+      { label: "One", action: "send", target: "Hi", bind: [{ to: "target", expr: "a" }] },
+      { label: "Two", action: "send", target: "Hey", bind: [{ to: "target", expr: "b" }] },
+    ],
+  });
+  const out = card.render();
+  assert.deepEqual(out.card.actions.map((action) => action.target), ["Hi", "Hey"]);
+  assert.equal(out.errors.length, 2);
+});
