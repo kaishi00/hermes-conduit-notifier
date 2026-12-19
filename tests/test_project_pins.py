@@ -1,0 +1,313 @@
+"""The project pinboard (project_pins.py, /project-pins; FEATURE_MAP "Project pinboard")."""
+
+import base64
+import importlib.util
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import types
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+BASE = "/api/plugins/conduit_push"
+
+if "hermes_constants" not in sys.modules:
+    _hermes_constants = types.ModuleType("hermes_constants")
+    _hermes_constants.get_hermes_home = lambda: pathlib.Path(os.environ["HERMES_HOME"])
+    sys.modules["hermes_constants"] = _hermes_constants
+
+_spec = importlib.util.spec_from_file_location("conduit_push_project_pins_test", ROOT / "project_pins.py")
+pins = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(pins)
+_api_spec = importlib.util.spec_from_file_location("conduit_plugin_api_project_pins", ROOT / "dashboard" / "plugin_api.py")
+api = importlib.util.module_from_spec(_api_spec)
+_api_spec.loader.exec_module(api)
+
+
+class Clock:
+    def __init__(self, now=1_000.0):
+        self.now = now
+
+    def __call__(self):
+        self.now += 1
+        return self.now
+
+
+def _board(tmp_path, **kwargs):
+    folder = tmp_path / "game"
+    folder.mkdir(exist_ok=True)
+    return pins.Pinboard(str(folder), clock=Clock(), **kwargs), folder
+
+
+# --- The board ------------------------------------------------------------------
+
+
+def test_a_note_is_kept_as_a_file_and_listed_with_its_text(tmp_path):
+    board, folder = _board(tmp_path)
+    added = board.add({"kind": "note", "text": "# Shadows review\nDon't touch the save format.", "by": "iPhone"})
+    item = added["item"]
+    assert item["title"] == "Shadows review"
+    assert item["by"] == "iPhone"
+    assert pathlib.Path(item["path"]).read_text().startswith("# Shadows review")
+    assert pathlib.Path(item["path"]).parent == folder / ".conduit" / "pinned" / "notes"
+    view = board.view()
+    assert view["rev"] == 1 and view["board"]
+    assert view["items"][0]["text"] == "# Shadows review\nDon't touch the save format."
+
+
+def test_the_one_pinned_last_is_listed_first(tmp_path):
+    board, _ = _board(tmp_path)
+    board.add({"kind": "link", "url": "https://example.com/spec", "title": "Spec"})
+    board.add({"kind": "note", "title": "Now", "text": "this week"})
+    assert [item["title"] for item in board.view()["items"]] == ["Now", "Spec"]
+
+
+def test_a_file_is_copied_in_under_a_free_name(tmp_path):
+    board, folder = _board(tmp_path)
+    first = board.add({"kind": "file", "name": "capture.png", "line": "the broken shadow"}, b"one")["item"]
+    second = board.add({"kind": "file", "name": "capture.png"}, b"two")["item"]
+    assert first["path"].endswith("files/capture.png") and second["path"].endswith("files/capture 2.png")
+    assert first["size"] == 3 and first["exists"] is True and first["line"] == "the broken shadow"
+    assert (folder / ".conduit" / "pinned" / "files" / "capture 2.png").read_bytes() == b"two"
+
+
+@pytest.mark.parametrize("body,data,status", [
+    ({"kind": "nope"}, None, 400),
+    ({"kind": "note", "text": "  "}, None, 400),
+    ({"kind": "link", "url": "javascript:alert(1)"}, None, 400),
+    ({"kind": "file", "name": "../x"}, b"x", 400),
+    ({"kind": "file", "name": "x"}, None, 400),
+])
+def test_a_bad_item_is_refused(tmp_path, body, data, status):
+    board, _ = _board(tmp_path)
+    with pytest.raises(pins.PinError) as caught:
+        board.add(body, data)
+    assert caught.value.status == status
+
+
+def test_edit_changes_a_note_and_refuses_a_stale_one(tmp_path):
+    board, _ = _board(tmp_path)
+    item = board.add({"kind": "note", "title": "Rules", "text": "old"})["item"]
+    edited = board.edit({"id": item["id"], "text": "new", "title": "House rules",
+                         "expected_updated_at": item["updated_at"]})["item"]
+    assert edited["text"] == "new" and edited["title"] == "House rules"
+    with pytest.raises(pins.PinError) as caught:
+        board.edit({"id": item["id"], "text": "late", "expected_updated_at": item["updated_at"]})
+    assert caught.value.status == 409
+    with pytest.raises(pins.PinError):
+        board.edit({"id": item["id"], "url": "https://example.com"})
+
+
+def test_remove_deletes_the_items_file(tmp_path):
+    board, folder = _board(tmp_path)
+    item = board.add({"kind": "file", "name": "a.txt"}, b"a")["item"]
+    board.remove({"id": item["id"]})
+    assert board.view()["items"] == []
+    assert not (folder / ".conduit" / "pinned" / "files" / "a.txt").exists()
+    with pytest.raises(pins.PinError) as caught:
+        board.remove({"id": item["id"]})
+    assert caught.value.status == 404
+
+
+def test_an_index_that_names_a_path_outside_is_read_without_it(tmp_path):
+    board, folder = _board(tmp_path)
+    board.add({"kind": "note", "text": "kept"})
+    index = folder / ".conduit" / "pinned" / "index.json"
+    state = json.loads(index.read_text())
+    state["items"].append({"id": "abcdef", "kind": "file", "title": "x", "path": "../../../etc/passwd"})
+    index.write_text(json.dumps(state))
+    assert [item["title"] for item in board.view()["items"]] == ["kept"]
+
+
+# --- Git ------------------------------------------------------------------------
+
+
+def _git(*args, cwd):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def test_a_repository_keeps_the_pinned_folder_out_of_git(tmp_path):
+    board, folder = _board(tmp_path)
+    _git("init", "-q", cwd=folder)
+    (folder / ".gitignore").write_text("build/\n")
+    board.add({"kind": "note", "text": "hi"})
+    board.add({"kind": "note", "text": "again"})
+    exclude = (folder / ".git" / "info" / "exclude").read_text()
+    assert exclude.count("/.conduit/") == 1
+    assert (folder / ".gitignore").read_text() == "build/\n"
+    status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=folder,
+                            capture_output=True, text=True, check=True).stdout
+    assert ".conduit" not in status
+
+
+def test_a_project_inside_a_repository_is_excluded_by_its_own_path(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "apps" / "game").mkdir(parents=True)
+    _git("init", "-q", cwd=repo)
+    pins.Pinboard(str(repo / "apps" / "game")).add({"kind": "note", "text": "hi"})
+    assert "/apps/game/.conduit/" in (repo / ".git" / "info" / "exclude").read_text()
+
+
+def test_a_locked_install_leaves_the_repository_alone(tmp_path):
+    board, folder = _board(tmp_path, git_exclude=False)
+    (folder / ".git" / "info").mkdir(parents=True)
+    board.add({"kind": "note", "text": "hi"})
+    assert not (folder / ".git" / "info" / "exclude").exists()
+
+
+# --- What a chat is told ----------------------------------------------------------
+
+
+def _filled(tmp_path):
+    board, folder = _board(tmp_path)
+    board.add({"kind": "link", "url": "https://example.com/spec", "title": "Spec", "line": "the render spec"})
+    board.add({"kind": "file", "name": "capture.png", "line": "the broken shadow"}, b"png")
+    board.add({"kind": "note", "title": "This week", "text": "We're reviewing shadows."})
+    return board, folder
+
+
+def test_a_new_chat_is_told_the_notes_text_and_a_line_per_file_and_link(tmp_path):
+    board, folder = _filled(tmp_path)
+    told = pins.note(str(folder), [])
+    state = board.view()
+    assert f"[pinboard {state['board']} rev 3]" in told
+    assert "- This week: We're reviewing shadows." in told
+    assert "- capture.png: the broken shadow (" in told
+    assert "- Spec: the render spec (https://example.com/spec)" in told
+
+
+def test_a_chat_holding_this_revision_is_told_nothing(tmp_path):
+    _, folder = _filled(tmp_path)
+    told = pins.note(str(folder), [])
+    assert pins.note(str(folder), ["your message", "older\n\n" + told]) is None
+
+
+def test_an_open_chat_gets_one_line_naming_what_changed(tmp_path):
+    board, folder = _filled(tmp_path)
+    told = pins.note(str(folder), [])
+    item = board.view()["items"][0]
+    board.edit({"id": item["id"], "text": "We're reviewing lighting."})
+    board.add({"kind": "link", "url": "https://example.com/b", "title": "Bug"})
+    line = pins.note(str(folder), [told])
+    assert "\n" not in line
+    assert line.startswith("Project pinboard changed [pinboard ")
+    assert "rev 5]" in line
+    assert "pinned link “Bug”" in line and "changed note “This week”" in line
+    # Then that line is what the chat holds.
+    assert pins.note(str(folder), [line, told]) is None
+
+
+def test_a_chat_told_before_the_log_reaches_back_gets_the_whole_board(tmp_path):
+    board, folder = _filled(tmp_path)
+    told = pins.note(str(folder), [])
+    for number in range(pins.KEEP_CHANGES + 1):
+        board.add({"kind": "link", "url": f"https://example.com/{number}"})
+        board.remove({"id": board.view()["items"][0]["id"]})
+    assert pins.note(str(folder), [told]).startswith("Project pinboard [pinboard ")
+
+
+def test_a_board_made_again_is_told_whole(tmp_path):
+    board, folder = _filled(tmp_path)
+    told = pins.note(str(folder), [])
+    (folder / ".conduit" / "pinned" / "index.json").unlink()
+    board.add({"kind": "note", "text": "fresh start"})
+    assert "fresh start" in pins.note(str(folder), [told])
+
+
+def test_the_notes_stop_at_the_budget_and_name_where_the_rest_is(tmp_path):
+    board, folder = _board(tmp_path)
+    board.add({"kind": "note", "title": "Short", "text": "tiny"})
+    board.add({"kind": "note", "title": "Long", "text": "x" * (pins.NOTE_BUDGET + 500)})
+    told = pins.note(str(folder), [])
+    assert "- Long: " + "x" * 10 in told and "(the rest is in " in told
+    assert "- Short (read " in told
+    assert len(told) < pins.NOTE_BUDGET + 1000
+
+
+def test_an_empty_board_never_told_tells_nothing(tmp_path):
+    board, folder = _board(tmp_path)
+    item = board.add({"kind": "note", "text": "x"})["item"]
+    board.remove({"id": item["id"]})
+    assert pins.note(str(folder), []) is None
+
+
+def test_the_board_is_found_from_a_folder_inside_the_project_but_never_at_home(tmp_path):
+    board, folder = _filled(tmp_path)
+    inner = folder / "src" / "render"
+    inner.mkdir(parents=True)
+    assert pins.find_board(str(inner), home=str(tmp_path / "elsewhere")) == os.path.realpath(folder)
+    assert pins.find_board(str(inner), home=str(folder)) is None
+    assert pins.find_board("relative/path") is None
+
+
+# --- Routes ---------------------------------------------------------------------
+
+
+def _hermes_file_routes(monkeypatch, backend=None, locked_root=None):
+    files = types.ModuleType("hermes_cli.web_routers.files")
+    files._fs_backend = lambda profile: backend
+    files._fs_profile_home = lambda profile: None
+    files._is_sensitive_path = lambda path: False
+    monkeypatch.setitem(sys.modules, "hermes_cli.web_routers.files", files)
+    server_files = types.ModuleType("hermes_cli.web_server_files")
+    server_files._managed_files_policy = lambda *a, **k: types.SimpleNamespace(locked_root=locked_root)
+    monkeypatch.setitem(sys.modules, "hermes_cli.web_server_files", server_files)
+
+
+def _client():
+    app = FastAPI()
+    app.include_router(api.router, prefix=BASE)
+    return TestClient(app)
+
+
+def test_routes_add_list_edit_and_remove(tmp_path, monkeypatch):
+    _hermes_file_routes(monkeypatch)
+    client = _client()
+    folder = tmp_path / "game"
+    folder.mkdir()
+    added = client.post(f"{BASE}/project-pins/add", json={"folder": str(folder), "kind": "note", "text": "hi"})
+    assert added.status_code == 200, added.text
+    assert added.headers["cache-control"] == "no-store"
+    item = added.json()["item"]
+    picture = client.post(f"{BASE}/project-pins/add", json={
+        "folder": str(folder), "kind": "file", "name": "shot.png", "data": base64.b64encode(b"png").decode()})
+    assert picture.json()["item"]["size"] == 3
+    listed = client.get(f"{BASE}/project-pins", params={"folder": str(folder)}).json()
+    assert listed["ok"] is True and [row["kind"] for row in listed["items"]] == ["file", "note"]
+    edited = client.post(f"{BASE}/project-pins/edit", json={"folder": str(folder), "id": item["id"], "text": "bye"})
+    assert edited.json()["item"]["text"] == "bye"
+    stale = client.post(f"{BASE}/project-pins/edit", json={
+        "folder": str(folder), "id": item["id"], "text": "late", "expected_updated_at": item["updated_at"]})
+    assert stale.status_code == 409
+    removed = client.post(f"{BASE}/project-pins/remove", json={"folder": str(folder), "id": item["id"]})
+    assert removed.json()["ok"] is True
+    assert len(client.get(f"{BASE}/project-pins", params={"folder": str(folder)}).json()["items"]) == 1
+
+
+def test_routes_refuse_home_a_secret_file_an_ssh_profile_and_a_folder_past_a_locked_root(tmp_path, monkeypatch):
+    _hermes_file_routes(monkeypatch)
+    client = _client()
+    folder = tmp_path / "game"
+    folder.mkdir()
+    home = client.get(f"{BASE}/project-pins", params={"folder": os.path.expanduser("~")})
+    assert home.status_code == 400
+    secret = client.post(f"{BASE}/project-pins/add", json={
+        "folder": str(folder), "kind": "file", "name": ".env", "data": base64.b64encode(b"K=V").decode()})
+    assert secret.status_code == 403
+    assert client.post(f"{BASE}/project-pins/nope", json={"folder": str(folder)}).status_code == 404
+
+    _hermes_file_routes(monkeypatch, backend=object())
+    assert client.get(f"{BASE}/project-pins", params={"folder": str(folder)}).status_code == 501
+
+    _hermes_file_routes(monkeypatch, locked_root=str(tmp_path / "files"))
+    (tmp_path / "files").mkdir()
+    assert client.get(f"{BASE}/project-pins", params={"folder": str(folder)}).status_code == 403
+
+
+def test_capabilities_list_project_pins():
+    assert "project-pins" in api.capabilities.ROUTE_CAPABILITIES

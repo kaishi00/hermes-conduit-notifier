@@ -1344,6 +1344,8 @@ routes:
   - GET /profiles/avatars
   - GET /profiles/plugin
   - POST /profiles/plugin
+  - GET /project-pins
+  - POST /project-pins/{action}
   - GET /pulse
   - PUT /pulse
   - POST /pulse/acted

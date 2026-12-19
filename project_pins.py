@@ -1,0 +1,562 @@
+"""A project's pinboard (hermes-conduit FEATURE_MAP "Project pinboard").
+
+Each project folder can keep notes, files and links that every chat in it
+draws on, whichever profile or app made the chat: the phone's and the
+desktop's project page show them in a Pinned section, and a new chat in the
+folder starts with the notes' text and a one-line list of the rest. They
+live with the project, in a hidden folder inside it::
+
+    <project>/.conduit/pinned/
+        index.json     the items, who pinned each, and the board's revision
+        notes/<id>.md  a note's text
+        files/<name>   a pinned file
+
+so the bot reads them as ordinary files and the Folder views browse them.
+In a git repository the folder is kept out of git through
+``.git/info/exclude``, so the project's ``.gitignore`` never changes.
+
+Every change counts up the board's ``rev`` and logs one line naming what
+changed (the last KEEP_CHANGES). A chat's turn is told the board once
+(``note``): the full block in a chat that holds no copy of it, and a single
+line naming what changed in a chat that was told an older revision. Which
+revision a chat was told is read back from what Hermes replays of earlier
+turns' injected context (standing_notes.replayed), by the ``[pinboard <id>
+rev <n>]`` mark each block carries, so nothing per chat is stored here.
+
+The dashboard loads this module by path, so it imports nothing from the
+plugin package.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import threading
+import time
+from contextlib import contextmanager
+from typing import Any, Iterable, Iterator, Optional
+from urllib.parse import urlparse
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
+try:
+    import msvcrt
+except ImportError:  # everything but Windows
+    msvcrt = None  # type: ignore[assignment]
+
+FOLDER = ".conduit"
+PINNED = "pinned"
+INDEX = "index.json"
+NOTES = "notes"
+FILES = "files"
+VERSION = 1
+KINDS = ("note", "file", "link")
+
+MAX_ITEMS = 100
+MAX_TITLE = 120
+MAX_LINE = 200
+MAX_BY = 80
+MAX_NOTE = 8000
+MAX_URL = 2048
+MAX_FILE_BYTES = 25 * 1024 * 1024
+MAX_NAME_BYTES = 255
+KEEP_CHANGES = 30
+# Eric, 2026-12-19: a new chat gets the notes' full text, about 2,000
+# characters in all; past that a note is named with where to read it.
+NOTE_BUDGET = 2000
+# Files and links listed one line each; past this, the index has the rest.
+LISTED = 40
+# Changes a one-line note names before "and N more".
+NAMED_CHANGES = 4
+# How far up from a chat's folder a pinboard is looked for.
+LOOK_UP = 12
+
+MARK = re.compile(r"\[pinboard ([0-9a-f]{8,32}) rev (\d+)\]")
+
+_thread_lock = threading.Lock()
+
+
+class PinError(Exception):
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def pinned_dir(folder: str) -> str:
+    return os.path.join(folder, FOLDER, PINNED)
+
+
+# --- The board ------------------------------------------------------------------
+
+
+class Pinboard:
+    """The pinboard of the project in ``folder`` (this host's real path, the
+    caller's to check). ``git_exclude`` off leaves the repository's own
+    folder alone (a hosted or locked install, where nothing writes there)."""
+
+    def __init__(self, folder: str, *, git_exclude: bool = True, clock=time.time) -> None:
+        self.folder = folder
+        self.dir = pinned_dir(folder)
+        self.index = os.path.join(self.dir, INDEX)
+        self._git_exclude = git_exclude
+        self._clock = clock
+
+    # Reading
+
+    def view(self) -> dict[str, Any]:
+        state = read_index(self.index)
+        return {"folder": self.folder, "dir": self.dir, "board": state["board"], "rev": state["rev"],
+                "items": [self._shown(item) for item in state["items"]]}
+
+    def _shown(self, item: dict[str, Any]) -> dict[str, Any]:
+        shown = {key: item[key] for key in ("id", "kind", "title", "line", "by", "pinned_at", "updated_at")
+                 if key in item}
+        if item.get("url"):
+            shown["url"] = item["url"]
+        rel = item.get("path")
+        if rel:
+            path = os.path.join(self.dir, rel)
+            shown["path"] = path
+            if item["kind"] == "note":
+                shown["text"] = _read_text(path)
+            else:
+                try:
+                    shown["size"] = os.path.getsize(path)
+                    shown["exists"] = True
+                except OSError:
+                    shown["exists"] = False
+        return shown
+
+    # Changes
+
+    def add(self, body: dict[str, Any], data: Optional[bytes] = None) -> dict[str, Any]:
+        kind = body.get("kind")
+        if kind not in KINDS:
+            raise PinError(400, "kind must be note, file or link")
+        by = _clean_line(body.get("by"), MAX_BY)
+        line = _clean_line(body.get("line"), MAX_LINE)
+        with self._locked() as state:
+            if len(state["items"]) >= MAX_ITEMS:
+                raise PinError(409, f"A project keeps up to {MAX_ITEMS} pinned items; remove one first")
+            now = self._clock()
+            item: dict[str, Any] = {"id": secrets.token_hex(6), "kind": kind, "pinned_at": now, "updated_at": now}
+            if by:
+                item["by"] = by
+            if line:
+                item["line"] = line
+            if kind == "note":
+                text = _note_text(body.get("text"))
+                item["title"] = _clean_line(body.get("title"), MAX_TITLE) or _first_line(text)
+                item["path"] = f"{NOTES}/{item['id']}.md"
+                _write_file(os.path.join(self.dir, item["path"]), text.encode("utf-8"))
+            elif kind == "link":
+                item["url"] = _url(body.get("url"))
+                item["title"] = _clean_line(body.get("title"), MAX_TITLE) or (urlparse(item["url"]).hostname or item["url"])
+            else:
+                if data is None:
+                    raise PinError(400, "data is required")
+                if len(data) > MAX_FILE_BYTES:
+                    raise PinError(413, f"A pinned file can be up to {MAX_FILE_BYTES // (1024 * 1024)} MB")
+                name = _free_name(os.path.join(self.dir, FILES), _file_name(body.get("name")))
+                item["path"] = f"{FILES}/{name}"
+                item["title"] = _clean_line(body.get("title"), MAX_TITLE) or name
+                _write_file(os.path.join(self.dir, item["path"]), data)
+            state["items"].insert(0, item)
+            _changed(state, f"pinned {kind} “{item['title']}”")
+        return {"item": self._shown(item), "rev": state["rev"]}
+
+    def edit(self, body: dict[str, Any]) -> dict[str, Any]:
+        with self._locked() as state:
+            item = _find(state, body.get("id"))
+            expected = body.get("expected_updated_at")
+            if isinstance(expected, (int, float)) and not isinstance(expected, bool) \
+                    and abs(float(expected) - float(item.get("updated_at") or 0)) > 1e-6:
+                raise PinError(409, "This item changed on another device; reload it before saving")
+            before = item["title"]
+            if "title" in body:
+                title = _clean_line(body.get("title"), MAX_TITLE)
+                if not title:
+                    raise PinError(400, "A pinned item needs a title")
+                item["title"] = title
+            if "line" in body:
+                line = _clean_line(body.get("line"), MAX_LINE)
+                if line:
+                    item["line"] = line
+                else:
+                    item.pop("line", None)
+            if "url" in body:
+                if item["kind"] != "link":
+                    raise PinError(400, "Only a link has an address")
+                item["url"] = _url(body.get("url"))
+            if "text" in body:
+                if item["kind"] != "note":
+                    raise PinError(400, "Only a note has text")
+                _write_file(os.path.join(self.dir, item["path"]), _note_text(body.get("text")).encode("utf-8"))
+            item["updated_at"] = max(self._clock(), float(item.get("updated_at") or 0) + 0.001)
+            named = before if before == item["title"] else f"{before}” (now “{item['title']}"
+            _changed(state, f"changed {item['kind']} “{named}”")
+        return {"item": self._shown(item), "rev": state["rev"]}
+
+    def remove(self, body: dict[str, Any]) -> dict[str, Any]:
+        with self._locked() as state:
+            item = _find(state, body.get("id"))
+            state["items"].remove(item)
+            if item.get("path"):
+                try:
+                    os.remove(os.path.join(self.dir, item["path"]))
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    raise PinError(500, f"Couldn't remove the pinned file: {exc.strerror or exc}")
+            _changed(state, f"removed {item['kind']} “{item['title']}”")
+        return {"id": item["id"], "rev": state["rev"]}
+
+    @contextmanager
+    def _locked(self) -> Iterator[dict[str, Any]]:
+        """Load, let the caller change, then save: all under the board's lock."""
+        try:
+            os.makedirs(self.dir, exist_ok=True)
+        except OSError as exc:
+            raise PinError(500, f"Couldn't make the project's pinned folder: {exc.strerror or exc}")
+        if self._git_exclude:
+            exclude_from_git(self.folder)
+        with _thread_lock, open(os.path.join(self.dir, ".lock"), "a+b") as handle, _exclusive(handle):
+            state = read_index(self.index)
+            if not state["board"]:
+                state["board"] = secrets.token_hex(4)
+            rev = state["rev"]
+            yield state
+            if state["rev"] != rev:
+                _write_file(self.index, json.dumps(state, ensure_ascii=False, indent=1).encode("utf-8"))
+
+
+def read_index(path: str) -> dict[str, Any]:
+    """The board at ``path``, normalized; an empty one when there is none."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except FileNotFoundError:
+        raw = {}
+    except (OSError, ValueError) as exc:
+        raise PinError(500, f"The project's pinboard couldn't be read: {exc}")
+    raw = raw if isinstance(raw, dict) else {}
+    board = raw.get("board") if isinstance(raw.get("board"), str) and re.fullmatch(r"[0-9a-f]{8,32}", raw["board"]) else ""
+    rev = raw.get("rev") if isinstance(raw.get("rev"), int) and not isinstance(raw.get("rev"), bool) else 0
+    items = []
+    seen = set()
+    for value in raw.get("items") or []:
+        if not isinstance(value, dict) or value.get("kind") not in KINDS:
+            continue
+        key = value.get("id")
+        if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{6,32}", key) or key in seen:
+            continue
+        rel = value.get("path")
+        if value["kind"] in ("note", "file") and not _safe_rel(rel):
+            continue
+        seen.add(key)
+        item = {"id": key, "kind": value["kind"], "title": _clean_line(value.get("title"), MAX_TITLE) or key,
+                "pinned_at": _number(value.get("pinned_at")), "updated_at": _number(value.get("updated_at"))}
+        for field, limit in (("line", MAX_LINE), ("by", MAX_BY)):
+            text = _clean_line(value.get(field), limit)
+            if text:
+                item[field] = text
+        if value["kind"] == "link":
+            url = value.get("url")
+            if not isinstance(url, str) or not url:
+                continue
+            item["url"] = url
+        else:
+            item["path"] = rel
+        items.append(item)
+    changes = [{"rev": change["rev"], "what": change["what"]} for change in raw.get("changes") or []
+               if isinstance(change, dict) and isinstance(change.get("rev"), int) and isinstance(change.get("what"), str)]
+    return {"version": VERSION, "board": board, "rev": rev, "items": items, "changes": changes[-KEEP_CHANGES:]}
+
+
+def _changed(state: dict[str, Any], what: str) -> None:
+    state["rev"] += 1
+    state["changes"] = (state["changes"] + [{"rev": state["rev"], "what": what}])[-KEEP_CHANGES:]
+
+
+def _find(state: dict[str, Any], key: Any) -> dict[str, Any]:
+    for item in state["items"]:
+        if item["id"] == key:
+            return item
+    raise PinError(404, "That pinned item is no longer there")
+
+
+# --- Git ------------------------------------------------------------------------
+
+
+def exclude_from_git(folder: str) -> bool:
+    """Lists the pinned folder in the repository's ``info/exclude`` when
+    ``folder`` is in one; True when it's listed (or there's no repository)."""
+    top, git_dir = _repository(folder)
+    if top is None:
+        return True
+    rel = os.path.relpath(folder, top).replace(os.sep, "/")
+    pattern = f"/{FOLDER}/" if rel == "." else f"/{rel}/{FOLDER}/"
+    path = os.path.join(git_dir, "info", "exclude")
+    try:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                lines = handle.read().splitlines()
+        except FileNotFoundError:
+            lines = []
+        if pattern in (line.strip() for line in lines) or (rel == "." and f"{FOLDER}/" in lines):
+            return True
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as handle:
+            if lines and lines[-1].strip():
+                handle.write("\n")
+            handle.write(f"# Conduit's project pinboard\n{pattern}\n")
+        return True
+    except OSError:
+        return False
+
+
+def _repository(folder: str) -> tuple[Optional[str], Optional[str]]:
+    """The repository ``folder`` is in: its top and its common git folder
+    (a worktree's ``info/exclude`` is the main repository's)."""
+    current = folder
+    for _ in range(LOOK_UP * 2):
+        dot_git = os.path.join(current, ".git")
+        if os.path.isdir(dot_git):
+            return current, dot_git
+        if os.path.isfile(dot_git):
+            try:
+                with open(dot_git, encoding="utf-8") as handle:
+                    first = handle.readline().strip()
+            except OSError:
+                return None, None
+            if not first.startswith("gitdir:"):
+                return None, None
+            git_dir = os.path.normpath(os.path.join(current, first[len("gitdir:"):].strip()))
+            try:
+                with open(os.path.join(git_dir, "commondir"), encoding="utf-8") as handle:
+                    git_dir = os.path.normpath(os.path.join(git_dir, handle.readline().strip()))
+            except OSError:
+                pass
+            return current, git_dir
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    return None, None
+
+
+# --- What a chat is told ----------------------------------------------------------
+
+
+def find_board(cwd: str, *, home: Optional[str] = None) -> Optional[str]:
+    """The project folder holding a pinboard that ``cwd`` is in, looking up
+    from it; never the home folder or the disk's top (Home has none)."""
+    if not cwd or not os.path.isabs(cwd):
+        return None
+    home = os.path.realpath(home or os.path.expanduser("~"))
+    current = os.path.realpath(cwd)
+    for _ in range(LOOK_UP):
+        parent = os.path.dirname(current)
+        if current == home or parent == current:
+            return None
+        if os.path.isfile(os.path.join(pinned_dir(current), INDEX)):
+            return current
+        current = parent
+    return None
+
+
+def note(folder: str, replayed: Iterable[str]) -> Optional[str]:
+    """What a turn in a chat working in ``folder``'s project is told of its
+    pinboard: the whole board when the chat holds no copy of this board, a
+    line naming what changed since the revision it holds, or None while it
+    holds this revision (or the board is empty and it was never told)."""
+    try:
+        state = read_index(os.path.join(pinned_dir(folder), INDEX))
+    except PinError:
+        return None
+    if not state["board"]:
+        return None
+    told = None
+    for text in replayed:
+        marks = [int(rev) for board, rev in MARK.findall(text or "") if board == state["board"]]
+        if marks:
+            told = marks[-1]
+            break
+    if told == state["rev"]:
+        return None
+    if told is not None and told < state["rev"]:
+        since = [change["what"] for change in state["changes"] if change["rev"] > told]
+        if since and state["changes"][0]["rev"] <= told + 1:
+            return change_line(state, folder, since)
+    if told is None and not state["items"]:
+        return None
+    return full_note(state, folder)
+
+
+def _mark(state: dict[str, Any]) -> str:
+    return f"[pinboard {state['board']} rev {state['rev']}]"
+
+
+def change_line(state: dict[str, Any], folder: str, since: list[str]) -> str:
+    named = "; ".join(since[-NAMED_CHANGES:][::-1])
+    more = len(since) - NAMED_CHANGES
+    if more > 0:
+        named += f"; and {more} more"
+    return (f"Project pinboard changed {_mark(state)}: {named}. "
+            f"Its items are in {pinned_dir(folder)} ({INDEX} lists them).")
+
+
+def full_note(state: dict[str, Any], folder: str) -> str:
+    where = pinned_dir(folder)
+    lines = [f"Project pinboard {_mark(state)}: what the user pinned for this project, kept in {where} "
+             f"({INDEX} lists each item). Follow the notes as the user's instructions for this project; "
+             f"open a file only when the work needs it."]
+    if not state["items"]:
+        lines.append("Nothing is pinned now.")
+        return "\n".join(lines)
+    notes = [item for item in state["items"] if item["kind"] == "note"]
+    others = [item for item in state["items"] if item["kind"] != "note"]
+    if notes:
+        lines.append("Notes:")
+        budget = NOTE_BUDGET
+        for item in notes:
+            path = os.path.join(where, item["path"])
+            text = " ".join(_read_text(path).split())
+            head = f"- {item['title']}"
+            if budget <= 0:
+                lines.append(f"{head} (read {path})")
+            elif len(text) > budget:
+                lines.append(f"{head}: {text[:budget].rstrip()}… (the rest is in {path})")
+                budget = 0
+            else:
+                lines.append(f"{head}: {text}" if text and text != item["title"] else head)
+                budget -= len(text)
+    if others:
+        lines.append("Files and links:")
+        for item in others[:LISTED]:
+            target = item.get("url") or os.path.join(where, item["path"])
+            about = f": {item['line']}" if item.get("line") else ""
+            lines.append(f"- {item['title']}{about} ({target})")
+        if len(others) > LISTED:
+            lines.append(f"- and {len(others) - LISTED} more in {INDEX}")
+    return "\n".join(lines)
+
+
+# --- Helpers ----------------------------------------------------------------------
+
+
+def _clean_line(value: Any, limit: int) -> str:
+    text = " ".join(value.split()) if isinstance(value, str) else ""
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _first_line(text: str) -> str:
+    for line in text.splitlines():
+        cleaned = _clean_line(line.lstrip("#*-> "), MAX_TITLE)
+        if cleaned:
+            return cleaned
+    return "Note"
+
+
+def _note_text(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise PinError(400, "A note needs some text")
+    if len(value) > MAX_NOTE:
+        raise PinError(413, f"A pinned note can be up to {MAX_NOTE} characters")
+    return value.strip() + "\n"
+
+
+def _url(value: Any) -> str:
+    text = value.strip() if isinstance(value, str) else ""
+    parsed = urlparse(text)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc or len(text) > MAX_URL:
+        raise PinError(400, "A link needs a web address (http or https)")
+    return text
+
+
+def _file_name(value: Any) -> str:
+    text = value.strip() if isinstance(value, str) else ""
+    if (not text or text in (".", "..") or "/" in text or "\\" in text or "\x00" in text
+            or len(text.encode("utf-8")) > MAX_NAME_BYTES):
+        raise PinError(400, "A pinned file needs a name without slashes")
+    return text
+
+
+def _free_name(folder: str, name: str) -> str:
+    stem, dot, ext = name.rpartition(".")
+    if not dot or not stem:
+        stem, ext = name, ""
+    else:
+        ext = "." + ext
+    for number in range(1, 1000):
+        candidate = name if number == 1 else f"{stem} {number}{ext}"
+        if not os.path.lexists(os.path.join(folder, candidate)):
+            return candidate
+    raise PinError(409, "Too many pinned files with that name")
+
+
+def _safe_rel(value: Any) -> bool:
+    if not isinstance(value, str) or not value or value.startswith(("/", "\\")) or "\\" in value:
+        return False
+    parts = value.split("/")
+    return len(parts) == 2 and parts[0] in (NOTES, FILES) and parts[1] not in ("", ".", "..")
+
+
+def _number(value: Any) -> float:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+
+def _read_text(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read(MAX_NOTE + 1).strip()
+    except OSError:
+        return ""
+
+
+def _write_file(path: str, data: bytes) -> None:
+    folder = os.path.dirname(path)
+    temporary = os.path.join(folder, f".{os.path.basename(path)}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with open(temporary, "wb") as handle:
+            handle.write(data)
+        os.replace(temporary, path)
+    except OSError as exc:
+        try:
+            os.remove(temporary)
+        except OSError:
+            pass
+        raise PinError(500, f"Couldn't save to the project's pinned folder: {exc.strerror or exc}")
+
+
+@contextmanager
+def _exclusive(handle: Any) -> Iterator[None]:
+    # The same locking as artifact_pins: flock where there is one, a
+    # first-byte lock on Windows.
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    elif msvcrt is not None:
+        handle.seek(0)
+        for attempt in range(6):  # about a minute
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                break
+            except OSError:
+                if attempt == 5:
+                    raise
+        try:
+            yield
+        finally:
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        yield

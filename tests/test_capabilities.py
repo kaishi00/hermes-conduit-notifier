@@ -204,6 +204,7 @@ def test_every_capability_names_a_served_route_family():
         "workspace-resolve-folders": "/workspace/resolve",
         "review-changes": "/review-changes",
         "workspace-copy": "/workspace/",
+        "project-pins": "/project-pins",
         "workspace-git": "/workspace/git/", "terminals": "/terminals",
         "workspace-preview": "/workspace/preview/",
         "room-rules": "/rooms/",
