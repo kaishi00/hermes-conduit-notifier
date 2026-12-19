@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextvars
 import functools
 import logging
+import sys
 import threading
 import uuid
 from typing import Any, Callable
@@ -90,23 +91,34 @@ class _Wait:
 
     def end(self) -> None:
         self._timer.cancel()
+        # Under the notice's own lock: a notice that began as the computer answered finishes first, so the
+        # step put back here is the last word, never its "approval".
         with self._state:
             self._answered = True
             noticed = self._noticed
         if noticed and self.session_id:
-            # Back to the tool that asked: it runs now, or fails with the computer's no.
-            _quietly(live_activity.reporter.tool_started, self.session_id, self.tool)
-            _quietly(live_steps.step, self.session_id, "tool", live_activity.tool_category(self.tool))
+            # Back to the tool that asked, which runs now or fails with the computer's no; the tool was
+            # counted when it started, so this counts nothing.
+            category = _tool_category(self.tool)
+            for module in _loads("live_activity"):
+                _quietly(module.reporter._update, self.session_id, phase="tool", tool=category)
+            for module in _loads("live_steps"):
+                _quietly(module.step, self.session_id, "tool", category)
 
     def _notice(self) -> None:
         with self._state:
-            if self._answered:
+            if self._answered or not self.session_id:
                 return
             self._noticed = True
-        if not self.session_id:
-            return
-        _quietly(live_activity.reporter.waiting, self.session_id, "approval")
-        _quietly(live_steps.step, self.session_id, "approval")
+            # Every load's copy: in a gateway serving several profiles, this wrapper is the newest load's, and
+            # the chat's turn was noted by its own profile's load. A copy without the turn ignores it.
+            for module in _loads("live_activity"):
+                _quietly(module.reporter.waiting, self.session_id, "approval")
+            for module in _loads("live_steps"):
+                _quietly(module.step, self.session_id, "approval")
+            self._push()
+
+    def _push(self) -> None:
         try:
             profile = self.profile or session_titles.current_profile("default")
             self.push(push_event(
@@ -126,9 +138,26 @@ class _Wait:
                            self.computer or "the user's computer", exc_info=True)
 
 
-def _quietly(call: Callable[..., Any], *args: Any) -> None:
+def _tool_category(tool: str) -> Any:
     try:
-        call(*args)
+        return live_activity.tool_category(tool)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _loads(name: str) -> list[Any]:
+    """This load's module *name* and every other load's copy of it (``hermes_plugins.conduit_push…``)."""
+    found = [globals()[name]]
+    for key, module in list(sys.modules.items()):
+        if module is not None and "conduit_push" in key and key.rsplit(".", 1)[-1] == name \
+                and all(module is not seen for seen in found):
+            found.append(module)
+    return found
+
+
+def _quietly(call: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
+    try:
+        call(*args, **kwargs)
     except Exception:  # noqa: BLE001
         logger.debug("conduit_push: a device ask's step didn't update", exc_info=True)
 

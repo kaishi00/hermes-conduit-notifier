@@ -51,7 +51,8 @@ def steps(monkeypatch):
     seen = []
     monkeypatch.setattr(asks.live_steps, "step", lambda *a, **k: seen.append(("step",) + a))
     monkeypatch.setattr(asks.live_activity.reporter, "waiting", lambda *a: seen.append(("waiting",) + a))
-    monkeypatch.setattr(asks.live_activity.reporter, "tool_started", lambda *a: seen.append(("tool",) + a))
+    monkeypatch.setattr(asks.live_activity.reporter, "_update", lambda *a, **k: seen.append(("update",) + a + (k,)))
+    monkeypatch.setattr(asks, "_loads", lambda name: [getattr(asks, name)])
     monkeypatch.setattr(asks.session_titles, "bot_name", lambda: "Furina")
     monkeypatch.setattr(asks.session_titles, "title", lambda key: "Mac cleanup")
     monkeypatch.setattr(asks.push_place, "place", lambda *a, **k: "")
@@ -97,7 +98,10 @@ def test_an_ask_left_waiting_pushes_once_naming_the_computer_and_the_action(step
     assert "Waiting for your Allow on Agriass-Air: Run a command: ls ~/Desktop" in flat
     assert "furina" in flat and "sess-1" in flat
     # Answered: the step goes back to the tool that asked.
-    assert steps[-1] == ("step", "sess-1", "tool", asks.live_activity.tool_category("terminal"))
+    category = asks.live_activity.tool_category("terminal")
+    assert steps[-1] == ("step", "sess-1", "tool", category)
+    # The phase goes back without counting the tool a second time.
+    assert ("update", "sess-1", {"phase": "tool", "tool": category}) in steps
 
 
 def test_the_computers_refusal_still_reaches_hermes_and_puts_the_step_back(steps, monkeypatch):
@@ -169,3 +173,13 @@ def test_install_without_a_device_route_is_a_quiet_no(monkeypatch):
     monkeypatch.setitem(sys.modules, "gateway.user_device_bridge", None)
     monkeypatch.setattr(asks, "_wrapped_owner", None)
     assert asks.install() is False
+
+
+def test_every_loads_copy_hears_the_wait():
+    copy = types.ModuleType("hermes_plugins.conduit_push__home_abc.live_steps")
+    try:
+        sys.modules[copy.__name__] = copy
+        loads = asks._loads("live_steps")
+        assert loads[0] is asks.live_steps and copy in loads and len(loads) == len({id(m) for m in loads})
+    finally:
+        sys.modules.pop(copy.__name__, None)
