@@ -15,6 +15,17 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.309.2 (2026-12-19)
+
+### Fixes
+
+- An answer in your own words now stays within 2,000 characters together
+  with the note the bot adds to it. Before, the two together could reach
+  about 2,300 characters.
+- When the bot records your own words together with one of the question's
+  choices, it now keeps your words. Before, it kept the choice and dropped
+  your words.
+
 ## 0.309.1 (2026-12-19)
 
 ### Fixes
