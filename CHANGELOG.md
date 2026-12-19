@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.301.1 (2026-12-19)
+
+### Fixes
+
+- A Conduit Studio note steered into a chat's running turn is no longer passed to a workstream as the user's words.
+- On a host serving several profiles, a profile's Telegram, Slack or email chat is recognised as one, so it can't
+  send to or stop that bot's workstreams either.
+
 ## 0.301.0 (2026-12-19)
 
 ### New and improved
