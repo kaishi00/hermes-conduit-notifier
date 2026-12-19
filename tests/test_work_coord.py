@@ -68,6 +68,10 @@ def test_the_users_words_in_a_workstreams_chat_are_told_from_the_plugins(on, her
     on.outbox_add("W1", "send", WORKER, "Furina, who coordinates this work, passes on:\nThen write tests.")
     on.outbox_add("W1", "user_send", WORKER, "The user tapped Continue in Conduit for this work.")
     on.outbox_add("W1", "user_send", WORKER, "Use the staging key")  # typed on its Work panel card
+    # The Bot Chat passing on a Studio note: its whole send is the plugin's, Studio line and all (Greptile on
+    # #1743).
+    on.outbox_add("W1", "send", WORKER, "Furina, who coordinates this work, passes on:\nConduit Studio: the cut "
+                                        "of \"Pilot\" was approved in Studio (1 shot newly approved).")
     _chat_db(home, [
         (WORKER, "user", brief, None),
         (WORKER, "user", "[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once]\nKeep the CSV "
@@ -92,6 +96,12 @@ def test_the_users_words_in_a_workstreams_chat_are_told_from_the_plugins(on, her
         # A steer is the user's, even one that starts like Hermes' own rows.
         (WORKER, "user", "[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once]\n[System: "
                          "use the staging DB]\n[/OUT-OF-BAND USER MESSAGE]", "steer"),
+        (WORKER, "user", "[OUT-OF-BAND USER MESSAGE]\nFurina, who coordinates this work, passes on:\nConduit "
+                         "Studio: the cut of \"Pilot\" was approved in Studio (1 shot newly approved).\n"
+                         "[/OUT-OF-BAND USER MESSAGE]", "steer"),
+        # A Conduit Studio note steered into its chat is Studio's, never the user's (notifier #1739).
+        (WORKER, "user", "[OUT-OF-BAND USER MESSAGE]\nConduit Studio: the user left notes on \"Pilot\". Call "
+                         "studio_notes to get them.\n[/OUT-OF-BAND USER MESSAGE]", "steer"),
         (WORKER, "assistant", "On it.", None)])
     with sqlite3.connect(home / "state.db") as con:
         con.execute("INSERT INTO messages (session_id, role, content, active) VALUES (?, 'user', 'A queued copy', 0)",

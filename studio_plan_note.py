@@ -159,7 +159,8 @@ def steered_words(text: str) -> str:
     and any Studio note steered with them taken out, or '' when the row
     holds only Studio's note (work_tool quotes them, notifier #1727's
     review)."""
-    said = work_coord.unwrap_steer(text)
+    # Only the wrapper's markers go: a steer that opens with indented code keeps that line's indent
+    said = work_coord.STEER_OPEN_INLINE.sub("", text).replace(work_coord.STEER_CLOSE, "")
     # Studio quotes the person in its note ("…"), line breaks and all: those lines are its note's
     said = _QUOTING_NOTE.sub(STUDIO_SAYS[1], said)
     # The user's lines as they wrote them (code keeps its indent); stripped only to find Studio's
