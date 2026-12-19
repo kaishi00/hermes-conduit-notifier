@@ -38,6 +38,12 @@
   function plain(text) {
     return !(text.charAt(0) === "/" || text.charAt(0) === "!" || MENTION.test(text) || text.indexOf("`") >= 0);
   }
+  // card_schema.clean_text: control characters become spaces, the hidden
+  // ones (bidi controls, zero-width space, word joiner, BOM) are dropped.
+  var HIDDEN = /[\u202A-\u202E\u2066-\u2069\u200B\u2060\uFEFF]/g;
+  function clean(text) {
+    return text.replace(/[\u0000-\u001F\u007F-\u009F]/g, " ").replace(HIDDEN, "");
+  }
   function usable(name) {
     return typeof name === "string" && NAME.test(name) && RESERVED.indexOf(name) < 0;
   }
@@ -253,10 +259,12 @@
           if (text === undefined) {
             fail(at, bind.to + " must be text, a number or true or false");
           } else {
-            text = text.slice(0, LIMITS[bind.to]);
-            // Checked as the host will read it: trimmed, and never empty.
-            var trimmed = text.trim();
-            if (bind.to === "target" && element.action === "send" && (!trimmed || !plain(trimmed))) {
+            // As the host will read it, so its check never drops an element
+            // the runtime drew and the paths stay the same.
+            text = clean(text).slice(0, LIMITS[bind.to]).trim();
+            if (!text) {
+              fail(at, bind.to + " can't be empty");
+            } else if (bind.to === "target" && element.action === "send" && !plain(text)) {
               fail(at, "a send button's message can't start with / or !, mention anyone or hold a backtick");
             } else {
               out[bind.to] = text;
