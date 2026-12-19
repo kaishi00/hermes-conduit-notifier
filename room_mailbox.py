@@ -22,6 +22,7 @@ import binascii
 import email.utils
 import hashlib
 import http.client
+import io
 import ipaddress
 import json
 import logging
@@ -29,10 +30,13 @@ import math
 import re
 import secrets
 import socket
+import ssl
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import urllib.response
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Optional
 
@@ -54,6 +58,14 @@ TIMEOUT_S = 15.0
 MAX_ANSWER_BYTES = 4 * 1024 * 1024
 MAX_REFUSAL_BYTES = 4096
 ACK_MAX_SEQS = 100
+# How long a host name's addresses are kept: the mailbox costs about one lookup a host in this time, however
+# many guests stream through it (a lookup for each call once made a host's DNS server refuse everything).
+DNS_TTL_S = 300
+# A kept connection idle this long is closed rather than tried: the mailbox's Node server closes an idle one
+# after 5 s, and trying it only to find it closed would cost a call and a retry.
+KEPT_IDLE_S = 4.0
+# Connections a thread keeps at once (a link's mailbox is someone else's choice of host).
+MAX_KEPT = 8
 
 SENDER_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}\Z")
 INBOX_ID = re.compile(r"^[A-Za-z0-9_-]{43}\Z")
@@ -235,7 +247,8 @@ class Mailbox:
         target = f"{self._inbox_path}/envelopes?after={after}&limit={limit}"
         if wait:
             target += f"&wait={wait}"
-        _, answer, read_at = self._owner("GET", target, timeout=self.timeout + wait)
+        # A wait holds its connection for the whole wait, so it keeps one apart from the calls that follow it.
+        _, answer, read_at = self._owner("GET", target, timeout=self.timeout + wait, slot="poll" if wait else "")
         rows, following = answer.get("envelopes"), answer.get("next")
         if not isinstance(rows, list) or not _whole(following):
             raise MailboxError("bad_answer", f"The mailbox at {self.host} answered a read oddly")
@@ -261,22 +274,26 @@ class Mailbox:
         return deleted
 
     def _owner(self, method: str, target: str, payload: Optional[dict] = None, *,
-               headers: Optional[dict[str, str]] = None,
-               timeout: Optional[float] = None) -> tuple[int, dict, Optional[float]]:
+               headers: Optional[dict[str, str]] = None, timeout: Optional[float] = None,
+               slot: str = "") -> tuple[int, dict, Optional[float]]:
         body = b"" if payload is None else json.dumps(payload, separators=(",", ":")).encode("utf-8")
-        ts = int(self.clock())
-        request_headers = {"Authorization": owner_authorization(self.identity, method, self.host, target, body,
-                                                                ts=ts)}
-        if payload is not None:
-            request_headers["Content-Type"] = "application/json"
-        request_headers.update(headers or {})
-        try:
-            return _request(self.url + target, method, body if payload is not None else None, request_headers,
-                            self.timeout if timeout is None else timeout, self.host)
-        except MailboxError as exc:
-            if exc.status == 401 and exc.server_time is not None and abs(exc.server_time - ts) > CLOCK_SLACK_S:
-                raise MailboxError("clock_off", _clock_off(exc.server_time - ts), 401, exc.server_time) from None
-            raise
+        for attempt in range(2):
+            ts = int(self.clock())
+            request_headers = {"Authorization": owner_authorization(self.identity, method, self.host, target, body,
+                                                                    ts=ts)}
+            if payload is not None:
+                request_headers["Content-Type"] = "application/json"
+            request_headers.update(headers or {})
+            try:
+                return _request(self.url + target, method, body if payload is not None else None, request_headers,
+                                self.timeout if timeout is None else timeout, self.host, slot, resign=attempt == 0)
+            except _StaleConnection:
+                continue  # signed again, with a new time and nonce, on a fresh connection
+            except MailboxError as exc:
+                if exc.status == 401 and exc.server_time is not None and abs(exc.server_time - ts) > CLOCK_SLACK_S:
+                    raise MailboxError("clock_off", _clock_off(exc.server_time - ts), 401, exc.server_time) from None
+                raise
+        raise AssertionError("unreachable")  # the second attempt never raises _StaleConnection
 
 
 def send(url: str, inbox: str, token: str, body: bytes, idempotency_key: Optional[str] = None, *,
@@ -301,7 +318,7 @@ def send(url: str, inbox: str, token: str, body: bytes, idempotency_key: Optiona
     if base != own:
         _check_public(base, host)
     expires_at = _request(f"{base}/v1/inboxes/{inbox}/envelopes", "POST", bytes(body), headers, timeout,
-                          host)[1].get("expires_at")
+                          host, once=idempotency_key is None)[1].get("expires_at")
     if not _whole(expires_at):
         raise MailboxError("bad_answer", f"The mailbox at {host} answered a send oddly")
     return expires_at
@@ -315,33 +332,216 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_opener = urllib.request.build_opener(_NoRedirects)
+_lookup = socket.getaddrinfo
+_resolved: dict[tuple[str, int], tuple[float, list]] = {}
+_resolved_lock = threading.Lock()
+
+
+def _resolve(host: str, port: int) -> list:
+    """``host``'s addresses as getaddrinfo gives them, kept ``DNS_TTL_S``. An address given as a number needs no
+    lookup. A failed lookup is raised and not kept."""
+    try:
+        ip = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        ip = None
+    if ip is not None:
+        family = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
+        return [(family, socket.SOCK_STREAM, 6, "", (host, port, 0, 0) if ip.version == 6 else (host, port))]
+    now = time.monotonic()
+    with _resolved_lock:
+        kept = _resolved.get((host, port))
+        if kept is not None and kept[0] > now:
+            return kept[1]
+    found = _lookup(host, port, type=socket.SOCK_STREAM)
+    with _resolved_lock:
+        if len(_resolved) >= 64:
+            for key in [key for key, (expires, _) in _resolved.items() if expires <= now]:
+                del _resolved[key]
+        _resolved[(host, port)] = (now + DNS_TTL_S, found)
+    return found
+
+
+def _connect(address: tuple[str, int], timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,
+             source_address: Any = None) -> socket.socket:
+    host, port = address
+    failure: Optional[OSError] = None
+    for family, kind, proto, _, target in _resolve(host, port):
+        sock = None
+        try:
+            sock = socket.socket(family, kind, proto)
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(timeout)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(target)
+            return sock
+        except OSError as error:
+            failure = error
+            if sock is not None:
+                sock.close()
+    # None of what was kept worked: look the name up afresh next time.
+    with _resolved_lock:
+        _resolved.pop((host, port), None)
+    raise failure or OSError(f"no address for {host}")
+
+
+class _CachedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._create_connection = _connect
+
+
+class _CachedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._create_connection = _connect
+
+
+# What a closed kept connection raises: the call may go again on a new one. A timeout isn't one of these.
+_CLOSED = (ConnectionError, http.client.RemoteDisconnected, http.client.CannotSendRequest, ssl.SSLEOFError,
+           ssl.SSLZeroReturnError)
+
+
+class _Kept(threading.local):
+    def __init__(self) -> None:
+        # (scheme, host, tunnelled host, slot) -> (connection, when it was last used)
+        self.connections: dict[tuple, tuple[http.client.HTTPConnection, float]] = {}
+
+
+_kept = _Kept()
+
+
+def _forget_connections() -> None:
+    """Closes this thread's kept connections and drops the kept addresses."""
+    for connection, _ in _kept.connections.values():
+        connection.close()
+    _kept.connections.clear()
+    with _resolved_lock:
+        _resolved.clear()
+
+
+class _StaleConnection(Exception):
+    """A kept connection closed before it answered a request the mailbox won't take twice (an owner-signed one):
+    the caller signs it again rather than resending it."""
+
+
+class _KeptConnections:
+    """Opens a request on a connection this thread kept from its last call to the same host (through the same
+    proxy), as urllib does not: it makes a connection, with a lookup, for every call. The answer is read whole,
+    so the connection is free again at once; a long poll's ``conduit_slot`` keeps it a connection of its own.
+    A connection found closed when a kept one is used is replaced, once: the request goes again with its own
+    headers, an Idempotency-Key among them."""
+
+    connection_class: type = _CachedHTTPConnection
+
+    def _kept_open(self, req: urllib.request.Request) -> Any:
+        host = req.host
+        if not host:
+            raise urllib.error.URLError("no host given")
+        headers = dict(req.unredirected_hdrs)
+        headers.update({key: value for key, value in req.headers.items() if key not in headers})
+        headers = {name.title(): value for name, value in headers.items()}
+        tunnel_headers = {}
+        if req._tunnel_host and "Proxy-Authorization" in headers:
+            tunnel_headers["Proxy-Authorization"] = headers.pop("Proxy-Authorization")
+        key = (req.type, host, req._tunnel_host, getattr(req, "conduit_slot", ""))
+        kept = _kept.connections.pop(key, None)
+        connection = None
+        if kept is not None:
+            if time.monotonic() - kept[1] <= KEPT_IDLE_S:
+                connection = kept[0]
+                connection.timeout = req.timeout
+                if connection.sock is not None:
+                    connection.sock.settimeout(req.timeout)
+            else:
+                kept[0].close()
+        reused = connection is not None
+        broken = False
+        while True:
+            if connection is None:
+                connection = self.connection_class(host, timeout=req.timeout)
+                if req._tunnel_host:
+                    connection.set_tunnel(req._tunnel_host, headers=tunnel_headers)
+            try:
+                try:
+                    connection.request(req.get_method(), req.selector, req.data, headers,
+                                       encode_chunked=req.has_header("Transfer-encoding"))
+                except OSError as error:
+                    raise urllib.error.URLError(error) from None
+                answer = connection.getresponse()
+                refused = not 200 <= answer.status < 300
+                limit = MAX_REFUSAL_BYTES if refused else MAX_ANSWER_BYTES
+                # Only a refusal's first bytes are read, so an error page can't cost a whole answer.
+                try:
+                    body = answer.read(limit + 1)
+                except (OSError, http.client.HTTPException) as error:
+                    if not refused:
+                        raise
+                    # The refusal's status and headers came: a page cut short keeps them, and nothing is resent.
+                    body = getattr(error, "partial", b"")
+                    broken = True
+            except BaseException as error:
+                connection.close()
+                cause = error.reason if isinstance(error, urllib.error.URLError) else error
+                if reused and isinstance(cause, _CLOSED):
+                    if getattr(req, "conduit_resign", False):
+                        raise _StaleConnection() from None
+                    if getattr(req, "conduit_once", False):
+                        raise  # a send with no Idempotency-Key may have been stored: the caller decides
+                    connection, reused = None, False
+                    continue
+                raise
+            break
+        if broken or answer.will_close or len(body) > limit or answer.length:
+            connection.close()
+        else:
+            _kept.connections[key] = (connection, time.monotonic())
+            while len(_kept.connections) > MAX_KEPT:
+                _kept.connections.pop(next(iter(_kept.connections)))[0].close()
+        result = urllib.response.addinfourl(io.BytesIO(body), answer.headers, req.get_full_url(), answer.status)
+        result.msg = answer.reason
+        return result
+
+
+class _KeptHTTPHandler(_KeptConnections, urllib.request.HTTPHandler):
+    connection_class = _CachedHTTPConnection
+
+    def http_open(self, req: urllib.request.Request) -> Any:
+        return self._kept_open(req)
+
+
+class _KeptHTTPSHandler(_KeptConnections, urllib.request.HTTPSHandler):
+    connection_class = _CachedHTTPSConnection
+
+    def https_open(self, req: urllib.request.Request) -> Any:
+        return self._kept_open(req)
+
+
+_opener = urllib.request.build_opener(_NoRedirects, _KeptHTTPHandler(), _KeptHTTPSHandler())
 
 
 def _proxied_opener(proxy: urllib.request.ProxyHandler) -> Any:
-    return urllib.request.build_opener(_NoRedirects, proxy)
+    return urllib.request.build_opener(_NoRedirects, proxy, _KeptHTTPHandler(), _KeptHTTPSHandler())
 
 
 def _https_opener() -> Any:
     # _opener, or through CONDUIT_PUSH_PROXY when it's set (push_proxy.py).
     return push_proxy.opener(_opener, _proxied_opener)
-_lookup = socket.getaddrinfo
 
 
 def _check_public(url: str, host: str) -> None:
     """Refuses a mailbox whose host name points at this computer or a
     private network, as room_links refuses one named by such an address.
-    The name is looked up as the send goes, since what it points at can
-    change. urllib looks it up again to connect, so a name changed to point
-    there in between still meets TLS for that name and the mailbox's fixed
-    paths. Over http, which base_url allows only on this host, or through a
+    The name is looked up as the send goes, kept ``DNS_TTL_S`` since what it
+    points at changes rarely, and the connection is made to the addresses
+    checked here. Over http, which base_url allows only on this host, or through a
     proxy from the host's settings, which looks the name up itself, nothing
     is looked up here."""
     parts = urllib.parse.urlsplit(url)
     if parts.scheme != "https" or _proxied(parts.scheme, host):
         return
     try:
-        found = _lookup(parts.hostname, parts.port or 443, type=socket.SOCK_STREAM)
+        found = _resolve(parts.hostname, parts.port or 443)
     except (OSError, UnicodeError) as error:
         logger.info("Couldn't reach the rooms mailbox at %s (%s)", host, error)
         raise MailboxError("unreachable", f"Couldn't reach the mailbox at {host}") from None
@@ -376,9 +576,16 @@ def _global(address: str) -> bool:
 
 
 def _request(url: str, method: str, data: Optional[bytes], headers: dict[str, str], timeout: float,
-             host: str) -> tuple[int, dict, Optional[float]]:
-    """The answer's status and JSON object, and its Date (None without one)."""
+             host: str, slot: str = "", resign: bool = False, once: bool = False) -> tuple[int, dict, Optional[float]]:
+    """The answer's status and JSON object, and its Date (None without one). Calls on one thread to one
+    mailbox share a connection; a ``slot`` names a connection of its own (a long poll's). With ``resign``
+    (an owner-signed request, which the mailbox refuses a second time) a kept connection found closed
+    raises _StaleConnection instead of resending; with ``once`` (a send without an Idempotency-Key, which the
+    mailbox would store twice) it raises the connection's error."""
     request = urllib.request.Request(url, data=data, method=method, headers=headers)
+    request.conduit_slot = slot
+    request.conduit_resign = resign
+    request.conduit_once = once
     try:
         opener = _https_opener() if url.startswith("https:") else _opener
         with opener.open(request, timeout=timeout) as answer:

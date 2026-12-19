@@ -223,3 +223,76 @@ def test_a_guest_the_lane_cant_use_is_refused(lane, guest, mailbox_url):
                 lane_module.GuestPeer(**{**peer.__dict__, "inbox": "x" * 43})):
         with pytest.raises(lane_module.GuestLaneError):
             lane.admit(bad)
+
+
+class _Refusing:
+    """A mailbox whose every read raises ``error``."""
+
+    def __init__(self, error):
+        self.error = error
+        self.url = "http://127.0.0.1:1"
+
+    def fetch(self, after=0, limit=50, wait=0):
+        raise self.error
+
+
+def test_a_statusless_bad_answer_raises(tmp_path):
+    lane = lane_module.GuestLane(tmp_path / "owner")
+    lane._mailbox = _Refusing(mailbox_module.MailboxError("bad_answer", "odd", status=None))
+
+    with pytest.raises(lane_module.GuestLaneError) as refused:
+        lane.read_once(wait=0)
+    assert refused.value.code == "mailbox_bad_answer"
+
+
+@pytest.mark.parametrize("status", [400, 403, 500])
+def test_a_permanent_bad_answer_raises(tmp_path, status):
+    lane = lane_module.GuestLane(tmp_path / "owner")
+    lane._mailbox = _Refusing(mailbox_module.MailboxError("bad_answer", "odd", status=status))
+
+    with pytest.raises(lane_module.GuestLaneError) as refused:
+        lane.read_once(wait=0)
+    assert refused.value.code == "mailbox_bad_answer"
+
+
+def test_a_retryable_bad_answer_is_left_for_the_caller_to_wait_out(tmp_path):
+    assert lane_module.RETRYABLE_STATUSES == frozenset({429, 502, 503, 504, 507})
+    lane = lane_module.GuestLane(tmp_path / "owner")
+    lane._mailbox = _Refusing(mailbox_module.MailboxError("bad_answer", "down", status=503))
+
+    with pytest.raises(mailbox_module.MailboxError) as busy:
+        lane.read_once(wait=0)
+    assert busy.value.retryable and busy.value.status == 503
+
+
+class _AckRefusing:
+    """A mailbox that reads one envelope and raises ``error`` when it is acked."""
+
+    def __init__(self, error):
+        self.error = error
+        self.url = "http://127.0.0.1:1"
+
+    def fetch(self, after=0, limit=50, wait=0):
+        return [types.SimpleNamespace(seq=1, body=b"not an envelope", sender="x")], 1
+
+    def ack(self, through):
+        raise self.error
+
+
+@pytest.mark.parametrize("status", [None, 0, 400, 500])
+def test_a_permanent_bad_answer_from_an_ack_raises_as_from_a_read(tmp_path, status):
+    lane = lane_module.GuestLane(tmp_path / "owner")
+    lane._mailbox = _AckRefusing(mailbox_module.MailboxError("bad_answer", "odd", status=status))
+
+    with pytest.raises(lane_module.GuestLaneError) as refused:
+        lane.read_once(wait=0)
+    assert refused.value.code == "mailbox_bad_answer"
+
+
+def test_a_retryable_bad_answer_from_an_ack_is_left_for_the_caller_to_wait_out(tmp_path):
+    lane = lane_module.GuestLane(tmp_path / "owner")
+    lane._mailbox = _AckRefusing(mailbox_module.MailboxError("bad_answer", "down", status=503))
+
+    with pytest.raises(mailbox_module.MailboxError) as busy:
+        lane.read_once(wait=0)
+    assert busy.value.retryable and busy.value.status == 503

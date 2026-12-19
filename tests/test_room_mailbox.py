@@ -2,6 +2,7 @@
 import base64
 import email.message
 import email.utils
+import http.client
 import http.server
 import importlib.util
 import io
@@ -12,6 +13,7 @@ import pathlib
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -569,6 +571,7 @@ class _Opener:
 def _resolving(monkeypatch, *addresses):
     """Every host name resolves to ``addresses``: the names asked for."""
     asked = []
+    mailbox_module._forget_connections()  # an address kept by an earlier test isn't asked for again
 
     def lookup(name, port, *args, **kwargs):
         asked.append((name, port))
@@ -672,3 +675,440 @@ def test_a_send_through_a_proxy_leaves_the_lookup_to_the_proxy(monkeypatch):
         _send("https://rooms.example.net")
     assert refused.value.code == "bad_url"
     assert asked == [("rooms.example.net", 443)] and len(opener.reached) == 1
+
+
+# --- Connections and lookups kept ----------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _fresh_connections():
+    # Connections and looked-up addresses are kept per thread and process: one test's mustn't reach another's.
+    mailbox_module._forget_connections()
+    yield
+    mailbox_module._forget_connections()
+
+
+class _Counting:
+    """Counts the TCP connections made to ``port`` and the name lookups made."""
+
+    def __init__(self, monkeypatch, port):
+        self.connects = 0
+        self.lookups = []
+        real_connect = socket.socket.connect
+        real_lookup = socket.getaddrinfo
+        outer = self
+
+        def connect(sock, address):
+            if isinstance(address, tuple) and address[1] == port:
+                outer.connects += 1
+            return real_connect(sock, address)
+
+        def lookup(name, *args, **kwargs):
+            outer.lookups.append(name)
+            return real_lookup(name, *args, **kwargs)
+
+        monkeypatch.setattr(socket.socket, "connect", connect)
+        monkeypatch.setattr(socket, "getaddrinfo", lookup)
+        monkeypatch.setattr(mailbox_module, "_lookup", lookup)
+
+
+def _inbox_with_sender(mailbox_url, eric, sender="friend"):
+    inbox = mailbox_module.Mailbox(mailbox_url, eric)
+    inbox.register()
+    token = mailbox_module.new_token()
+    inbox.put_sender(sender, token)
+    return inbox, token
+
+
+@needs_node
+def test_mailbox_calls_reuse_one_connection(mailbox_url, eric, monkeypatch):
+    inbox, token = _inbox_with_sender(mailbox_url, eric)
+    port = int(mailbox_url.rsplit(":", 1)[1])
+    counted = _Counting(monkeypatch, port)
+    mailbox_module._forget_connections()
+
+    for number in range(50):
+        mailbox_module.send(mailbox_url, eric.inbox, token, b"{}", idempotency_key=f"reuse-{number}")
+    delivered, _ = inbox.fetch(after=0, limit=50)
+
+    assert len(delivered) == 50
+    assert counted.connects == 1
+
+
+@needs_node
+def test_a_long_poll_keeps_its_own_connection(mailbox_url, eric, monkeypatch):
+    inbox, token = _inbox_with_sender(mailbox_url, eric)
+    port = int(mailbox_url.rsplit(":", 1)[1])
+    counted = _Counting(monkeypatch, port)
+    mailbox_module._forget_connections()
+
+    mailbox_module.send(mailbox_url, eric.inbox, token, b"{}", idempotency_key="poll-1")
+    inbox.fetch(after=10_000, limit=1, wait=1)  # nothing after that seq: holds for the wait
+    mailbox_module.send(mailbox_url, eric.inbox, token, b"{}", idempotency_key="poll-2")
+    inbox.fetch(after=10_000, limit=1, wait=1)
+
+    assert counted.connects == 2  # the sends' one, and the polls' one
+
+
+def test_an_address_is_looked_up_once_a_while(monkeypatch):
+    clock = [1000.0]
+    asked = _resolving(monkeypatch, "93.184.216.34")
+    monkeypatch.setattr(mailbox_module.time, "monotonic", lambda: clock[0])
+
+    for _ in range(5):
+        mailbox_module._resolve("rooms.example.net", 443)
+    assert asked == [("rooms.example.net", 443)]
+
+    clock[0] += mailbox_module.DNS_TTL_S + 1
+    mailbox_module._resolve("rooms.example.net", 443)
+    assert len(asked) == 2
+
+    mailbox_module._resolve("rooms.example.net", 8443)  # another port is another lookup
+    assert len(asked) == 3
+
+
+def test_a_failed_lookup_is_not_kept(monkeypatch):
+    calls = []
+
+    def lookup(name, port, *args, **kwargs):
+        calls.append(name)
+        if len(calls) == 1:
+            raise socket.gaierror(socket.EAI_AGAIN, "try again")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    monkeypatch.setattr(mailbox_module, "_lookup", lookup)
+    with pytest.raises(socket.gaierror):
+        mailbox_module._resolve("rooms.example.net", 443)
+    assert mailbox_module._resolve("rooms.example.net", 443)[0][4][0] == "93.184.216.34"
+    assert len(calls) == 2
+
+
+class _Keepalive:
+    """An HTTP/1.1 server that answers each request {"expires_at": 1} and keeps what it was asked.
+    ``close_after`` closes the connection after that many requests on it, without saying so."""
+
+    def __init__(self, close_after=None, delay=0.0, tls=None, drop_requests=(), refuse_with=None,
+                 refuse_status=500, refuse_headers=None, truncate=False):
+        self.requests = []  # (connection number, method, Idempotency-Key)
+        self.authorizations = []  # the Authorization header of each request
+        self.connections = 0
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def setup(self):
+                super().setup()
+                outer.connections += 1
+                self.number = outer.connections
+                self.served = 0
+
+            def _answer(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                outer.requests.append((self.number, self.command, self.headers.get("Idempotency-Key")))
+                outer.authorizations.append(self.headers.get("Authorization"))
+                if len(outer.requests) in drop_requests:  # processed, but the answer never leaves
+                    self.close_connection = True
+                    return
+                time.sleep(delay)
+                body = b'{"expires_at": 1}'
+                if refuse_with is not None:
+                    body = refuse_with
+                self.send_response(refuse_status if refuse_with is not None else 201)
+                self.send_header("Content-Type", "application/json")
+                for name, value in (refuse_headers or {}).items():
+                    self.send_header(name, value)
+                # A truncated page promises more than it sends, then the connection drops.
+                self.send_header("Content-Length", str(len(body) + (1000 if truncate else 0)))
+                self.end_headers()
+                self.wfile.write(body)
+                if truncate:
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
+                self.served += 1
+                if close_after is not None and self.served >= close_after:
+                    self.close_connection = True
+
+            do_POST = do_GET = _answer
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        if tls is not None:
+            self.httpd.socket = tls.wrap_socket(self.httpd.socket, server_side=True)
+        self.port = self.httpd.server_address[1]
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def test_a_dropped_kept_connection_is_retried_once(monkeypatch):
+    server = _Keepalive(close_after=1)
+    url = f"http://127.0.0.1:{server.port}"
+    try:
+        for key in ("drop-1", "drop-2", "drop-3"):
+            assert mailbox_module.send(url, "A" * 43, "a-send-token", b"{}", idempotency_key=key) == 1
+    finally:
+        server.close()
+
+    # Each call after the first found its kept connection closed and went again, on a new one, with its own key.
+    assert [(number, key) for number, _, key in server.requests] == [(1, "drop-1"), (2, "drop-2"), (3, "drop-3")]
+
+
+def test_a_stale_owner_request_is_signed_again_not_resent(eric):
+    # The server takes the second request, then the connection drops before its answer: a mailbox refuses a
+    # signature it has seen, so the retry must carry a new nonce.
+    server = _Keepalive(drop_requests={2})
+    url = f"http://127.0.0.1:{server.port}"
+    inbox = mailbox_module.Mailbox(url, eric)
+    try:
+        inbox.info()
+        inbox.info()
+    finally:
+        server.close()
+
+    assert len(server.requests) == 3
+    assert [number for number, _, _ in server.requests] == [1, 1, 2]  # the retry is on a new connection
+    nonces = [auth.split("nonce=")[1].split(",")[0] for auth in server.authorizations]
+    assert len(set(nonces)) == 3
+
+
+def test_a_refusals_page_is_read_only_to_its_cap():
+    server = _Keepalive(refuse_with=b"x" * 1_000_000)
+    url = f"http://127.0.0.1:{server.port}"
+    try:
+        with pytest.raises(mailbox_module.MailboxError) as refused:
+            mailbox_module.send(url, "A" * 43, "a-send-token", b"{}", idempotency_key="big-1")
+        assert refused.value.status == 500
+        with pytest.raises(mailbox_module.MailboxError):
+            mailbox_module.send(url, "A" * 43, "a-send-token", b"{}", idempotency_key="big-2")
+    finally:
+        server.close()
+    assert server.connections == 2  # the unread rest of a big page closes the connection
+
+
+def test_a_connection_that_fails_on_a_fresh_try_is_not_retried_again(monkeypatch):
+    server = _Keepalive(close_after=1)
+    url = f"http://127.0.0.1:{server.port}"
+    mailbox_module.send(url, "A" * 43, "a-send-token", b"{}", idempotency_key="ok-1")
+    server.close()  # the kept connection is closed, and nothing answers on a new one
+
+    with pytest.raises(mailbox_module.MailboxError) as refused:
+        mailbox_module.send(url, "A" * 43, "a-send-token", b"{}", idempotency_key="ok-2")
+    assert refused.value.code == "unreachable" and refused.value.retryable
+
+
+def test_a_calls_own_timeout_is_kept_on_a_kept_connection():
+    server = _Keepalive(delay=1.0)
+    url = f"http://127.0.0.1:{server.port}"
+    try:
+        mailbox_module.send(url, "A" * 43, "a-send-token", b"{}", idempotency_key="slow-1", timeout=5)
+        started = time.monotonic()
+        with pytest.raises(mailbox_module.MailboxError) as refused:
+            mailbox_module.send(url, "A" * 43, "a-send-token", b"{}", idempotency_key="slow-2", timeout=0.2)
+        assert refused.value.code == "unreachable"
+        assert time.monotonic() - started < 0.9  # not retried past its timeout
+    finally:
+        server.close()
+
+
+def _certificate(tmp_path, name):
+    from datetime import datetime, timedelta, timezone
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    now = datetime.now(timezone.utc)
+    certificate = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject).public_key(key.public_key())
+                   .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(days=1))
+                   .not_valid_after(now + timedelta(days=1))
+                   .add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), critical=False)
+                   .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+                   .sign(key, hashes.SHA256()))
+    path = tmp_path / "cert.pem"
+    path.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    key_path = tmp_path / "key.pem"
+    key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                           serialization.NoEncryption()))
+    return path, key_path
+
+
+class _ConnectProxy:
+    """A loopback CONNECT proxy that tunnels every host to ``target``, counting tunnels."""
+
+    def __init__(self, target):
+        self.tunnels = []
+        self.lines = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_CONNECT(self):
+                outer.lines.append(self.path)
+                upstream = socket.create_connection(target)
+                outer.tunnels.append(upstream)
+                self.send_response(200, "Connection established")
+                self.end_headers()
+                self.wfile.flush()
+                client = self.connection
+
+                def pipe(source, sink):
+                    try:
+                        while chunk := source.recv(65536):
+                            sink.sendall(chunk)
+                    except OSError:
+                        pass
+                    finally:
+                        for end in (source, sink):
+                            try:
+                                end.shutdown(socket.SHUT_RDWR)
+                            except OSError:
+                                pass
+
+                threading.Thread(target=pipe, args=(upstream, client), daemon=True).start()
+                pipe(client, upstream)
+                self.close_connection = True
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def test_a_proxied_call_still_goes_through_the_proxy(tmp_path, monkeypatch):
+    for name in ("CONDUIT_PUSH_PROXY", "https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "no_proxy",
+                 "NO_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    cert, key = _certificate(tmp_path, "rooms.example.net")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    mailbox = _Keepalive(tls=context)
+    proxy = _ConnectProxy(("127.0.0.1", mailbox.port))
+    monkeypatch.setenv("SSL_CERT_FILE", str(cert))
+    monkeypatch.setenv("CONDUIT_PUSH_PROXY", proxy.url)
+    looked_up = []
+
+    def lookup(name, *args, **kwargs):
+        looked_up.append(name)
+        raise socket.gaierror(socket.EAI_NONAME, "no direct lookups here")
+
+    monkeypatch.setattr(mailbox_module, "_lookup", lookup)
+    real_getaddrinfo = socket.getaddrinfo
+    monkeypatch.setattr(socket, "getaddrinfo",
+                        lambda name, *args, **kwargs: looked_up.append(name) or real_getaddrinfo(name, *args, **kwargs))
+    try:
+        for number in range(5):
+            # Someone else's mailbox (own is None): the lookup is the proxy's to make.
+            mailbox_module.send("https://rooms.example.net", "A" * 43, "a-send-token", b"{}",
+                                idempotency_key=f"proxied-{number}")
+    finally:
+        proxy.close()
+        mailbox.close()
+
+    assert proxy.lines == ["rooms.example.net:443"]  # one tunnel, reused by all five
+    assert mailbox.connections == 1 and len(mailbox.requests) == 5
+    assert "rooms.example.net" not in looked_up
+
+
+def test_a_keyless_send_on_a_stale_connection_is_not_resent():
+    # The mailbox took the second send, then the connection dropped before its answer. With no Idempotency-Key a
+    # resend would store the envelope twice, so the failure goes to the caller.
+    server = _Keepalive(drop_requests={2})
+    url = f"http://127.0.0.1:{server.port}"
+    try:
+        assert mailbox_module.send(url, "A" * 43, "a-send-token", b"{}") == 1
+        with pytest.raises(mailbox_module.MailboxError) as failed:
+            mailbox_module.send(url, "A" * 43, "a-send-token", b"{}")
+    finally:
+        server.close()
+
+    assert failed.value.code == "unreachable" and failed.value.retryable
+    assert len(server.requests) == 2
+
+
+def test_a_keyed_send_on_a_stale_connection_is_resent_with_its_key():
+    server = _Keepalive(drop_requests={2})
+    url = f"http://127.0.0.1:{server.port}"
+    try:
+        for _ in range(2):
+            assert mailbox_module.send(url, "A" * 43, "a-send-token", b"{}", idempotency_key="same-key") == 1
+    finally:
+        server.close()
+
+    assert [(number, key) for number, _, key in server.requests] == [(1, "same-key"), (1, "same-key"),
+                                                                     (2, "same-key")]
+
+
+def test_a_truncated_refusal_keeps_its_status_and_headers():
+    date = email.utils.formatdate(time.time() + 3600, usegmt=True)  # an hour ahead: a clock the mailbox disagrees with
+    server = _Keepalive(refuse_with=b'{"error": "rate_limited"', refuse_status=429, truncate=True,
+                        refuse_headers={"Retry-After": "7", "Date": date})
+    url = f"http://127.0.0.1:{server.port}"
+    try:
+        with pytest.raises(mailbox_module.MailboxError) as refused:
+            mailbox_module.send(url, "A" * 43, "a-send-token", b"{}", idempotency_key="cut-1")
+    finally:
+        server.close()
+
+    assert refused.value.status == 429
+    assert refused.value.retry_after == 7.0
+    assert refused.value.server_time is not None
+    assert len(server.requests) == 1
+
+
+def test_a_truncated_refusal_on_a_kept_connection_is_not_resent():
+    server = _Keepalive(refuse_with=b"{", refuse_status=503, truncate=True)
+    url = f"http://127.0.0.1:{server.port}"
+    try:
+        with pytest.raises(mailbox_module.MailboxError) as refused:
+            mailbox_module.send(url, "A" * 43, "a-send-token", b"{}", idempotency_key="cut-2")
+        assert refused.value.status == 503
+    finally:
+        server.close()
+
+
+def test_a_redirects_page_is_read_only_to_the_refusal_cap():
+    server = _Keepalive(refuse_with=b"x" * 1_000_000, refuse_status=302, refuse_headers={"Location": "/elsewhere"})
+    url = f"http://127.0.0.1:{server.port}"
+    try:
+        for key in ("move-1", "move-2"):
+            with pytest.raises(mailbox_module.MailboxError):
+                mailbox_module.send(url, "A" * 43, "a-send-token", b"{}", idempotency_key=key)
+    finally:
+        server.close()
+    assert server.connections == 2  # the unread rest of a big page closes the connection
+
+
+def test_a_refusal_whose_page_fails_to_read_keeps_its_status_and_is_not_resent(monkeypatch):
+    server = _Keepalive(refuse_with=b"{}", refuse_status=401, refuse_headers={"Retry-After": "3"})
+    url = f"http://127.0.0.1:{server.port}"
+    real = http.client.HTTPResponse.read
+
+    def failing(self, amt=None):
+        if amt is not None and self.status >= 400:
+            raise ConnectionResetError("reset")
+        return real(self, amt)
+
+    monkeypatch.setattr(http.client.HTTPResponse, "read", failing)
+    try:
+        with pytest.raises(mailbox_module.MailboxError) as refused:
+            mailbox_module.send(url, "A" * 43, "a-send-token", b"{}", idempotency_key="reset-1")
+    finally:
+        server.close()
+
+    assert refused.value.status == 401 and refused.value.retry_after == 3.0
+    assert len(server.requests) == 1

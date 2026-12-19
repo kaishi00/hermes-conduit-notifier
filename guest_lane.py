@@ -43,6 +43,9 @@ VERSION = 1
 KINDS = frozenset({guest_protocol.SEND})
 # Envelopes a read takes; whatever is left comes on the next.
 READ_LIMIT = 50
+# The statuses of an answer worth waiting out: a busy mailbox, or a proxy's gateway errors. A read that
+# meets any other answer it can't read stops, and so does one with no status at all.
+RETRYABLE_STATUSES = frozenset({429, 502, 503, 504, 507})
 
 _thread_lock = threading.Lock()
 
@@ -132,7 +135,8 @@ class GuestLane:
         order. Every envelope read is acked, the ones dropped too."""
         mailbox = self.mailbox()
         identity = self.identity()
-        delivered, _ = mailbox.fetch(after=0, limit=READ_LIMIT, wait=wait)
+        with _naming_bad_answers():
+            delivered, _ = mailbox.fetch(after=0, limit=READ_LIMIT, wait=wait)
         if not delivered:
             return []
         peers = self._store.read()
@@ -141,7 +145,8 @@ class GuestLane:
             found = self._open(identity, peers, item)
             if found is not None:
                 opened.append(found)
-        mailbox.ack(through=delivered[-1].seq)
+        with _naming_bad_answers():
+            mailbox.ack(through=delivered[-1].seq)
         return opened
 
     def _open(self, identity: room_identity.Identity, peers: dict[str, GuestPeer],
@@ -162,6 +167,17 @@ class GuestLane:
             logger.info("The guest lane dropped an envelope that didn't check (%s)", exc.code)
             return None
         return peer, opened
+
+
+@contextmanager
+def _naming_bad_answers() -> Iterator[None]:
+    """An answer that isn't a mailbox's, with a status that won't pass by waiting, is named, not waited out."""
+    try:
+        yield
+    except room_mailbox.MailboxError as exc:
+        if exc.code == "bad_answer" and exc.status not in RETRYABLE_STATUSES:
+            raise GuestLaneError("mailbox_bad_answer", str(exc)) from None
+        raise
 
 
 # --- Peers -----------------------------------------------------------------------
