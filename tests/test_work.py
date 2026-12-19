@@ -9964,19 +9964,24 @@ def test_flush_wakes_waits_for_a_batch_timer_already_sending(monkeypatch):
     monkeypatch.setattr(work, "_wakes", {})
     took, release, sent = threading.Event(), threading.Event(), []
 
+    ours = set()
+
     def slow_send(home, coordinator):
-        if coordinator != BOT_CHAT:
-            return  # a batch timer an earlier test on this worker left running (another bot's Bot Chat)
+        if coordinator != BOT_CHAT or threading.current_thread() not in ours:
+            # A batch timer an earlier test on this worker left running, for
+            # another Bot Chat or for this one.
+            return
         took.set()
         release.wait(5)
         sent.append(coordinator)
 
     monkeypatch.setattr(work, "_send_wake", slow_send)
     timer = threading.Thread(target=work._timed_wake, args=(Path("/h"), BOT_CHAT))
-    timer.start()
-    assert took.wait(5)
     flushed = threading.Event()
     flush = threading.Thread(target=lambda: (work.flush_wakes(), flushed.set()))
+    ours.update((timer, flush))
+    timer.start()
+    assert took.wait(5)
     flush.start()
     assert not flushed.wait(0.3)
     release.set()
