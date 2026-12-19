@@ -415,3 +415,79 @@ def test_a_turn_is_retried_once(ledger):
     assert not made and again == first
     ledger.end_lost("turn-0002")
     assert ledger.begin("turn-0004", "g1", "c1", "laifu", retry_of="turn-0002")[1]  # a retry of the retry
+
+
+def test_always_allow_is_kept_per_guest_per_bot(ledger):
+    ledger.allow("g1", "rei", "recursive delete")
+    ledger.allow("g1", "rei", "recursive delete")  # once
+    ledger.allow("g1", "kumo", "pipe to shell")
+    assert [row["pattern"] for row in ledger.allowed("g1", "rei")] == ["recursive delete"]
+    assert ledger.allowed("g2", "rei") == [] and ledger.allowed("g1", "other") == []
+    assert ledger.is_allowed("g1", "rei", ["recursive delete"])
+    assert not ledger.is_allowed("g1", "rei", ["recursive delete", "pipe to shell"])
+    assert not ledger.is_allowed("g1", "rei", [])
+    assert not ledger.is_allowed("g2", "rei", ["recursive delete"])
+    ledger.disallow("g1", "rei", "recursive delete")
+    assert ledger.allowed("g1", "rei") == []
+    assert [row["pattern"] for row in ledger.allowed("g1", "kumo")] == ["pipe to shell"]
+
+
+def test_forget_guest_drops_their_always_allows(ledger):
+    ledger.allow("g1", "rei", "recursive delete")
+    ledger.allow("g2", "rei", "recursive delete")
+    ledger.forget_guest("g1", chats=False)
+    assert ledger.allowed("g1", "rei") == [] and len(ledger.allowed("g2", "rei")) == 1
+
+
+def test_a_prompt_is_open_until_answered_or_the_turn_ends(ledger):
+    ledger.begin("t1", "g1", "c1", "rei")
+    ledger.open_prompt("t1", "p1", "approval", ["recursive delete"], ["once", "always", "deny"])
+    ledger.waiting("t1")
+    assert ledger.prompt("t1", "p1") == {"prompt": "p1", "kind": "approval", "patterns": ["recursive delete"],
+                                         "choices": ["once", "always", "deny"]}
+    assert ledger.open_prompts("t1") == ["p1"]
+    assert ledger.prompt("t1", "p2") is None
+    assert ledger.close_prompt("t1", "p1") is True
+    assert ledger.close_prompt("t1", "p1") is False  # one answer per prompt
+    assert ledger.prompt("t1", "p1") is None and ledger.open_prompts("t1") == []
+    ledger.reopen_prompt("t1", "p1")
+    assert ledger.open_prompts("t1") == ["p1"]
+    ledger.end("t1", "failed", failure="stopped", last_n=2)
+    assert ledger.prompt("t1", "p1") is None and ledger.open_prompts("t1") == []
+
+
+def test_a_turn_is_found_by_every_session_it_ran_under(tmp_path, clock):
+    ledger = Ledger(tmp_path, clock=clock)
+    ledger.begin("t1", "g1", "sess1", "rei")
+    ledger.set_run("t1", "run_1")
+    ledger.add_session("t1", "sess1-child")
+    ledger.add_session("t1", "sess1-child")  # once
+    for session in ("sess1", "sess1-child", "run_1"):
+        assert ledger.active_guest_turn(session).id == "t1"
+        assert ledger_module.guest_turn_for_session(tmp_path, session, clock=clock).id == "t1"
+    ledger.end("t1", "done", text="x", last_n=1)
+    clock.now += 2.5
+    assert ledger_module.guest_turn_for_session(tmp_path, "sess1-child", clock=clock) is None
+    assert ledger.active_guest_turn("sess1-child") is None
+
+
+def test_a_version_2_ledger_is_read_fail_closed_until_migrated(tmp_path, clock):
+    import sqlite3
+    path = tmp_path / lane.DIRECTORY / ledger_module.FILE_NAME
+    path.parent.mkdir(parents=True)
+    with sqlite3.connect(path) as connection:
+        for statement in ledger_module._SCHEMA_V1.split(";"):
+            if statement.strip():
+                connection.execute(statement)
+        connection.execute("ALTER TABLE turns ADD COLUMN prompt_sha TEXT")
+        connection.execute("INSERT INTO turns (id, guest_id, chat_id, profile, state, started_at) "
+                           "VALUES ('old', 'g1', 'c1', 'rei', 'running', 1)")
+        connection.execute("PRAGMA user_version=2")
+    with pytest.raises(ledger_module.LedgerReadError):  # never "no guest turn"
+        ledger_module.guest_turn_for_session(tmp_path, "c1", clock=clock)
+    ledger = Ledger(tmp_path, clock=clock)  # the dashboard's open migrates it
+    assert ledger_module.guest_turn_for_session(tmp_path, "c1", clock=clock).id == "old"
+    ledger.allow("g1", "rei", "x")
+    assert len(ledger.allowed("g1", "rei")) == 1
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == ledger_module.SCHEMA_VERSION == 3

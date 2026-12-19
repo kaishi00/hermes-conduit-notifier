@@ -773,6 +773,17 @@ notes:
     tool calls and results (GET /api/sessions/{id}/messages: assistant tool_calls ids and names, tool
     rows' tool_call_id) after a restart. A renamed route or field leaves a guest's run going after
     Stop, or a finished tool reported unknown.
+  guest lane approvals: >-
+    guest lane: approvals. An approval in a guest's turn (guest access, stage 2) arrives on the session
+    stream as approval.request (request_id, pattern_key, pattern_keys, command and description
+    redacted, choices, session_id), and guest_turns.answer_approval answers it with POST
+    /v1/runs/{run_id}/approval {choice once or deny, request_id} on the profile's API server, a 404
+    or 409 read as the prompt closed. A guest's Always allow is kept by the plugin and sent as once,
+    never as session or always, so Hermes' allowlist never changes. The gateway's
+    pre_approval_request and post_approval_response hooks find the guest turn by session_id or
+    session_key (the session stream's run id); every event's session_id (assistant.completed's and
+    run.completed's after a compression) is noted on the turn. A renamed field or route leaves a
+    guest's turn waiting until Hermes' approval timeout, or sends the owner a guest's approval.
   sqlite journal: >-
     sqlite_journal.py hands every Conduit store's journal mode to
     apply_wal_with_fallback (sqlite_support since v0.23.6, hermes_state_wal

@@ -824,7 +824,9 @@ def _post_llm_call(**kwargs: Any) -> None:
              or _waits_only_turn(kwargs.get("turn_id"))
              or (not headline and _peer_turn(kwargs.get("turn_id")))
              or (automation and not headline)
-             or (not headline and _progress_quiet(session_id, kwargs.get("turn_id"))))
+             or (not headline and _progress_quiet(session_id, kwargs.get("turn_id")))
+             # A guest's turn (guest access): the guest hears its reply, not the owner.
+             or _guest_turn(session_id))
     # Conduit for desktop notifies from the gateway's own events: it reads
     # this decision, so a reply the phone hears nothing about stays quiet
     # there too (quiet_turns.py).
@@ -1449,6 +1451,36 @@ def _chat_muted(session_id: str) -> bool:
         return False
 
 
+def _guest_turn(session_id: str, session_key: str = "") -> bool:
+    """Whether this is a guest's turn (guest access): the guest lane's turn
+    ledger has a running or waiting turn under the session, the approval's
+    session key (a guest run's id), or a session the chat continues through
+    compaction (Hermes can move a turn to a new session mid-turn, before the
+    stream reports it). A ledger that can't be read counts as the owner's
+    turn, so the owner still hears it: the safe direction for a push. Only
+    the error's code is logged."""
+    ids = [value for value in dict.fromkeys((session_id, session_key)) if value]
+    if not ids:
+        return False
+    from . import guest_lane, guest_ledger
+
+    try:
+        home = get_hermes_home()
+        if not (guest_ledger.ledger_root(home) / guest_lane.DIRECTORY / guest_ledger.FILE_NAME).exists():
+            return False
+        if any(guest_ledger.guest_turn_for_session(home, value) is not None for value in ids):
+            return True
+        return bool(session_id) and any(guest_ledger.guest_turn_for_session(home, value) is not None
+                                         for value in _compaction_ancestors(session_id))
+    except guest_ledger.LedgerReadError as exc:
+        logger.warning("conduit_push: guest ledger unreadable (%s): the turn counts as the owner's", exc)
+        return False
+    except Exception as exc:  # noqa: BLE001 — a hook must never break the turn
+        logger.warning("conduit_push: guest turn check failed (%s): the turn counts as the owner's",
+                       type(exc).__name__)
+        return False
+
+
 def _compaction_ancestors(session_id: str) -> list[str]:
     """The sessions ``session_id`` continues through compaction, nearest
     first, read from Hermes' session store. Only a compression's continuation
@@ -1634,7 +1666,8 @@ def _on_session_end(**kwargs: Any) -> None:
         calls.turn_ended(session_id, "failed", profile=_current_profile(), fallback=None)
         return
     if (cron_runs.quiet(session_id, kwargs.get("task_id"), delivered=True, failure=True)
-            or _member_room_turn(session_id) or routing or automation or _chat_muted(session_id)):
+            or _member_room_turn(session_id) or routing or automation or _chat_muted(session_id)
+            or _guest_turn(session_id)):
         _note_run_push(session_id, kwargs.get("task_id"), None,
                        _run_quiet_reason(session_id, kwargs.get("task_id"), failure=True))
         # A muted cron job's failed run or a muted chat's, an agent's in a room someone else
@@ -1719,6 +1752,10 @@ def _pre_approval_request(**kwargs: Any) -> None:
     _quietly(live_activity.reporter.waiting,
              _text(kwargs.get("session_id")) or session_id, "approval")
     _quietly(live_steps.step, _text(kwargs.get("session_id")) or session_id, "approval")
+    if _guest_turn(_text(kwargs.get("session_id")), session_id):
+        # A guest's turn: the guest lane puts the approval to that guest (guest_loop.py), never to the
+        # owner's push, alert call or Needs you list.
+        return
     wait_session = _text(kwargs.get("session_id")) or session_id
     _quietly(work_tool.needs_you, wait_session, description)
     _quietly(work_tool.steps_wait, wait_session, _approval_named(kwargs))
@@ -1801,7 +1838,8 @@ def _post_approval_response(**kwargs: Any) -> None:
     if forks.inside():
         return  # a fork's answer is no answer to the chat's approval (_pre_approval_request)
     session_key = _text(kwargs.get("session_key"))
-    calls.cancel_alerts(session_key or _text(kwargs.get("session_id")), "approval")
+    if not _guest_turn(_text(kwargs.get("session_id")), session_key):  # a guest's approval rang nobody
+        calls.cancel_alerts(session_key or _text(kwargs.get("session_id")), "approval")
     _quietly(live_activity.reporter.thinking, _text(kwargs.get("session_id")) or session_key)
     _quietly(live_steps.step, _text(kwargs.get("session_id")) or session_key, "thinking")
     _quietly(work_tool.answered, _text(kwargs.get("session_id")) or session_key)

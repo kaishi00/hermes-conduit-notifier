@@ -66,6 +66,39 @@ def reply_frames(text="Hello there.", run_id="run_1", tools=()):
     return frames
 
 
+WAIT = object()  # a stream waits here for the next approval or stop POST
+
+
+class Waits(list):
+    """A stream's frames that hold at each WAIT until the API server gets an approval or a stop."""
+
+    def __init__(self, api, frames):
+        super().__init__(frames)
+        self.api = api
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return self._go(list.__getitem__(self, index))
+        return list.__getitem__(self, index)
+
+    def _go(self, frames):
+        for frame in frames:
+            if frame is WAIT:
+                if not self.api.posted.acquire(timeout=10):
+                    return
+                continue
+            yield frame
+
+
+def approval_frame(request_id, pattern="recursive delete", description="Delete the build folder",
+                   command="rm -rf build", choices=("once", "session", "always", "deny"), session_id=None):
+    data = {"event": "approval.request", "run_id": "run_1", "request_id": request_id, "pattern_key": pattern,
+            "pattern_keys": [pattern], "command": command, "description": description, "choices": list(choices)}
+    if session_id is not None:
+        data["session_id"] = session_id
+    return _frame("approval.request", data)
+
+
 class FakeApi:
     """A stand-in API server: sessions, the chat stream, the runs' stop, the
     chat list and messages. ``stream`` makes a turn's frames; a ``gate`` holds
@@ -79,6 +112,10 @@ class FakeApi:
         self.messages = {}
         self.open = 0
         self.max_open = 0
+        # Answers to POST /v1/runs/{id}/approval: a status and body, and a release of ``posted``
+        # (as a stop does) for a stream that waits on one.
+        self.approval_status = 200
+        self.posted = threading.Semaphore(0)
         self._lock = threading.Lock()
         self._made = 0
         api = self
@@ -109,7 +146,15 @@ class FakeApi:
                     return self._json({"session": {"id": made}})
                 stop = re.fullmatch(r"/v1/runs/([^/]+)/stop", path)
                 if self.command == "POST" and stop:
+                    api.posted.release()
                     return self._json({"run_id": stop.group(1), "status": "stopping"})
+                approval = re.fullmatch(r"/v1/runs/([^/]+)/approval", path)
+                if self.command == "POST" and approval:
+                    api.posted.release()
+                    if api.approval_status != 200:
+                        return self._json({"error": {"code": "approval_not_pending"}}, api.approval_status)
+                    return self._json({"run_id": approval.group(1), "choice": (body or {}).get("choice"),
+                                       "resolved": 1})
                 chat = re.fullmatch(r"/api/sessions/([^/]+)/chat/stream", path)
                 if self.command == "POST" and chat:
                     return self._stream(chat.group(1), body)

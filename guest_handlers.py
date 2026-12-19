@@ -23,7 +23,14 @@ again (``on_sync``, and a repeated send):
 - Reconnect: a running or waiting turn's kept batches after ``after`` go
   again with their own ids (the mailbox and the guest drop a repeat), and the
   live pump carries on, to the device that asked too (one of the guest's
-  other devices included). A waiting turn's ``guest.prompt`` goes again too.
+  other devices included). A waiting turn's open ``guest.prompt`` goes again too.
+
+An approval in a guest's turn is the guest's (``guest_loop``): it comes as a
+``guest.prompt``, and ``on_answer`` takes once, always or deny for an open
+prompt of the guest's own turn (``prompt_closed`` otherwise, ``bad_choice``
+for any other choice). Always allow reaches Hermes as once and is kept by the
+ledger for that guest on that bot, never in Hermes' allowlist. ``on_stop``
+stops the guest's own running turn, which then closes failed ``stopped``.
 - Recover: an ended turn's close goes again with the ids it first went with:
   a done turn's parts, a failed turn's ``guest.failed``, and a lost turn's
   ``guest.failed`` with code ``lost`` and its tools, each done, failed or
@@ -57,9 +64,10 @@ logger = logging.getLogger(__name__)
 # cap_reached passes at midnight: a send refused then and asked again tomorrow runs.
 # unknown and not_ended pass too: a turn the ledger lacks may arrive with a resent send, and a
 # running attempt ends.
+# approval_failed: Hermes answered an approval with an error that may pass; the prompt stays open.
 TRANSIENT_CODES = frozenset({"unavailable", "busy", "cap_reached", "api_server_off", "api_key_refused",
                              "create_failed", "list_failed", "read_failed", "get_failed", "too_large",
-                             "unknown", "not_ended"})
+                             "unknown", "not_ended", "approval_failed"})
 _LIVE = ("running", "waiting")
 _LOST_STATE = {"done": "done", "failed": "failed", "started": "unknown"}
 
@@ -149,7 +157,8 @@ def sync_turn(loop: "GuestLoop", peer: "GuestPeer", turn: guest_ledger.Turn, aft
     with the ids each envelope first went with.
 
     A running or waiting turn (Reconnect): its kept batches after ``after``,
-    and a waiting turn's latest ``guest.prompt`` whatever its n. The device
+    and a waiting turn's ``guest.prompt`` batches still open (unanswered),
+    whatever their n. The device
     that asked joins the live pump's audience (``GuestLoop.live_audience``),
     so the rest and the close go to it too, the guest's other devices
     included. The batches and the turn's state are read, and the device
@@ -175,12 +184,11 @@ def sync_turn(loop: "GuestLoop", peer: "GuestPeer", turn: guest_ledger.Turn, aft
             live = now is not None and now.state in _LIVE
             if live and audience is not None:
                 audience.add(peer)
-            prompt_n = None
+            asking: set = set()
             if live and now.state == "waiting":
-                prompts = [n for n, kind, _ in batches if kind == guest_protocol.PROMPT]
-                prompt_n = prompts[-1] if prompts else None
+                asking = set(ledger.open_prompts(turn.id))
             for n, kind, body in batches:
-                if n > after or n == prompt_n:
+                if n > after or (kind == guest_protocol.PROMPT and body.get("prompt") in asking):
                     loop.lane.send(peer, kind, guest_protocol.message_id(turn.id, n), body)
         if now is None or live:
             return
@@ -317,6 +325,73 @@ def on_sync(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
     return None
 
 
+def on_answer(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    """A guest's answer to a prompt of their own turn. Hermes hears it once
+    (``POST /v1/runs/{run_id}/approval``); a repeat of the same request is
+    answered from the reply cache, and another answer to a prompt that's
+    answered is ``prompt_closed``. Always allow reaches Hermes as once, and
+    the plugin keeps the approval's patterns for this guest on this bot."""
+    ledger = loop.ledger
+    turn = ledger.get(request["turn"])
+    if turn is None:
+        return refused(request, "unknown")
+    code = refusal_for(loop, guest, turn)
+    if code is not None:
+        return refused(request, code)
+    prompt = ledger.prompt(turn.id, request["prompt"]) if turn.state in _LIVE else None
+    if prompt is None or not turn.run_id:
+        return refused(request, "prompt_closed")
+    choice = request["choice"]
+    if prompt["kind"] != "approval" or choice not in prompt["choices"]:
+        return refused(request, "bad_choice")
+    if not ledger.close_prompt(turn.id, prompt["prompt"]):
+        return refused(request, "prompt_closed")
+    try:
+        endpoint = guest_turns.api_endpoint(loop.profile_home(turn.profile), turn.profile)
+        guest_turns.answer_approval(*endpoint, turn.run_id, "deny" if choice == "deny" else "once",
+                                    prompt["prompt"])
+    except guest_turns.GuestTurnError as exc:
+        if exc.code != "prompt_closed":
+            ledger.reopen_prompt(turn.id, prompt["prompt"])  # Hermes never heard it: it can be answered again
+        elif not ledger.open_prompts(turn.id):
+            ledger.resumed(turn.id)
+        logger.info("Guest's approval answer not taken (%s)", exc.code)
+        return refused(request, exc.code)
+    except Exception:
+        ledger.reopen_prompt(turn.id, prompt["prompt"])
+        raise
+    if choice == "always":
+        for pattern in prompt["patterns"]:
+            ledger.allow(guest.id, turn.profile, pattern)
+    if not ledger.open_prompts(turn.id):
+        ledger.resumed(turn.id)
+    logger.info("Guest answered an approval (%s)", choice)
+    return guest_protocol.reply_body(request["req"], {"choice": choice})
+
+
+def on_stop(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    """A guest's Stop of their own turn: its run is stopped (now, or as soon
+    as it starts), and the turn closes through its stream failed ``stopped``.
+    A turn that already ended is answered with its state, nothing stopped."""
+    ledger = loop.ledger
+    turn = ledger.get(request["turn"])
+    if turn is None:
+        return refused(request, "unknown")
+    code = refusal_for(loop, guest, turn)
+    if code is not None:
+        return refused(request, code)
+    if turn.state not in _LIVE:
+        return guest_protocol.reply_body(request["req"], {"state": turn.state})
+    if not loop.stop_turn(turn.id) and turn.run_id:
+        # Not a turn this process runs (a restart's orphan, ended lost on the next pass): stop its run anyway.
+        try:
+            guest_turns.stop_run(*guest_turns.api_endpoint(loop.profile_home(turn.profile), turn.profile),
+                                 turn.run_id)
+        except guest_turns.GuestTurnError as exc:
+            return refused(request, exc.code)
+    return guest_protocol.reply_body(request["req"], {"state": "stopping"})
+
+
 def on_chats(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
     try:
         rows = guest_chats.list_for(guest, request["bot"], loop.ledger, loop.home, names=names(loop))
@@ -353,4 +428,6 @@ HANDLERS: dict[str, Any] = {
     guest_protocol.CHATS: on_chats,
     guest_protocol.PAGE: on_page,
     guest_protocol.SYNC: on_sync,
+    guest_protocol.ANSWER: on_answer,
+    guest_protocol.STOP: on_stop,
 }

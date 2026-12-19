@@ -19,6 +19,10 @@ the batch's n), and ``on_close(kind, bodies)`` hears the close before its first
 envelope goes (the ledger ends the turn there, so Recover has it before the
 guest does; an ``on_close`` that returns False sends no close). ``finish(..., parts=True)``
 closes with ``guest_protocol.done_parts`` instead of one done that has to fit.
+
+``prompt(...)`` puts a ``guest.prompt`` (an approval) in the stream's order:
+what was fed before it goes first, then the prompt with the next n, through
+``on_batch`` too (kind ``guest.prompt``), so Reconnect can send it again.
 """
 
 from __future__ import annotations
@@ -33,6 +37,8 @@ from . import guest_protocol, room_envelope, room_mailbox
 logger = logging.getLogger(__name__)
 
 _BACKOFF_S = (0.25, 0.5, 1.0, 2.0)
+# A pending entry that is a guest.prompt, never a stream item.
+_PROMPT = "_prompt"
 
 
 _encoded_len = guest_protocol.encoded_len
@@ -97,6 +103,15 @@ class StreamPump:
             self._pending.append(item)
             self._cond.notify_all()
 
+    def prompt(self, prompt: str, kind: str, text: str, choices: list[str]) -> None:
+        """Sends a ``guest.prompt`` after everything fed so far, with the next n."""
+        body = guest_protocol.prompt_body(self._turn, 0, prompt, kind, text, choices)  # refuses a bad one now
+        with self._cond:
+            if self._closing is not None or self._stats["failed"]:
+                return
+            self._pending.append({"t": _PROMPT, "body": body})
+            self._cond.notify_all()
+
     def finish(self, text: str, usage: dict, *, parts: bool = False) -> None:
         """Closes with ``guest.done``: one envelope (an empty text if it can't
         fit), or with ``parts`` the whole text in ``done_parts``."""
@@ -141,9 +156,9 @@ class StreamPump:
                     if batch is None and closing is None:
                         continue
                 if batch is not None:
-                    n, body = batch
+                    n, kind, body = batch
                     try:
-                        self._hook(self._on_batch, self._turn, n, guest_protocol.STREAM, body)
+                        self._hook(self._on_batch, self._turn, n, kind, body)
                     except HookRefused as refusal:
                         with self._cond:
                             self._n = n  # the batch never went: the close takes its n
@@ -151,7 +166,7 @@ class StreamPump:
                             self._closing = (guest_protocol.FAILED, (refusal.code,))
                         self._deliver_closing(guest_protocol.FAILED, (refusal.code,))
                         return
-                    if not self._deliver(guest_protocol.STREAM, n, body):
+                    if not self._deliver(kind, n, body):
                         return
                     with self._cond:
                         self._stats["batches"] += 1
@@ -169,16 +184,22 @@ class StreamPump:
             self._stats["failed"] = True
             self._pending.clear()
 
-    def _take_batch(self) -> Optional[tuple[int, dict]]:
-        """Called with the lock held: the next stream body and its ``n``, or None."""
+    def _take_batch(self) -> Optional[tuple[int, str, dict]]:
+        """Called with the lock held: the next envelope's ``n``, kind and body
+        (a stream batch, or a prompt once what came before it went), or None."""
         if not self._pending:
             return None
         n = self._n
+        if self._pending[0]["t"] == _PROMPT:
+            self._n += 1
+            return n, guest_protocol.PROMPT, {**self._pending.pop(0)["body"], "n": n}
         base = _encoded_len({"turn": self._turn, "n": n, "items": []})
         budget = self._max - base
         items: list[dict] = []
         while self._pending:
             item = self._pending[0]
+            if item["t"] == _PROMPT:
+                break  # it goes in an envelope of its own, after this batch
             if item["t"] == "delta":
                 fixed = _encoded_len({"t": "delta", "text": ""}) + (1 if items else 0)
                 room = budget - fixed
@@ -208,7 +229,7 @@ class StreamPump:
                 budget -= cost
                 self._pending.pop(0)
         self._n += 1
-        return n, guest_protocol.stream_body(self._turn, n, items)
+        return n, guest_protocol.STREAM, guest_protocol.stream_body(self._turn, n, items)
 
     def _deliver_closing(self, kind: str, args: tuple) -> None:
         with self._cond:

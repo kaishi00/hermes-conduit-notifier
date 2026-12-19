@@ -53,6 +53,20 @@ record would leave an outcome nobody could report. A stream batch that can't be
 kept does the same, and isn't sent, so a restart never gives a sent n again. The turn is ended in the
 ledger before its close goes out, so Recover has what the guest gets.
 
+An approval Hermes asks in a guest's turn (``approval.request``) is that
+guest's, never the owner's (the gateway's hooks read the ledger and send the
+owner no push, call or Needs you item for it). When the guest always allows
+every pattern it's for on this bot (``Ledger.is_allowed``), the loop answers
+it ``once`` at once and the stream says so with an ``approval`` tool item.
+Otherwise the turn goes ``waiting``, the prompt is noted open in the ledger,
+and a ``guest.prompt`` goes in the stream's order with the next n, kept like
+a batch so a Reconnect sends it again. ``guest_handlers.on_answer`` answers
+Hermes. Every session id the stream reports is noted on the turn, so a turn
+a compression moved is still found by the hooks.
+
+A guest's Stop (``stop_turn``) stops the run, at once or as soon as the run
+starts, and the turn closes through its stream failed with code ``stopped``.
+
 Only codes, sizes and timings are logged; a kind the protocol doesn't know is
 logged as ``other``.
 """
@@ -151,6 +165,17 @@ class _Audience:
             return list(self._peers)
 
 
+class _Stop:
+    """A guest's Stop of one turn. ``asked`` is set by ``stop_turn``; the
+    worker gives ``stop_run`` once it knows the run, and reads ``asked`` after
+    it learns the run id, so a Stop that comes before the run started stops
+    it as soon as it does."""
+
+    def __init__(self) -> None:
+        self.asked = threading.Event()
+        self.stop_run: Optional[Callable[[], None]] = None
+
+
 def _kind_for_log(kind: Any) -> str:
     """A guest chooses its envelopes' kind: only the protocol's own go in a log line."""
     return kind if kind in guest_protocol.KINDS_FROM_GUEST else "other"
@@ -182,6 +207,8 @@ class GuestLoop:
         self.live: dict[str, guest_stream.StreamPump] = {}
         # Who each of those turns' envelopes go to (``live_audience``), from when the turn is queued.
         self._audiences: dict[str, _Audience] = {}
+        # Each queued or running turn's Stop (``stop_turn``), from when the turn is queued.
+        self._stops: dict[str, _Stop] = {}
         self._pool = _TurnPool(max_turns)
         self._lock = threading.Lock()
         self._lease: Any = None
@@ -364,6 +391,20 @@ class GuestLoop:
         with self._lock:
             return self._audiences.get(turn_id)
 
+    def stop_turn(self, turn_id: str) -> bool:
+        """A guest's Stop: stops a turn this process has queued or runs (its
+        run now, or as soon as it starts). The turn then closes through its
+        stream, failed with code ``stopped``. False for a turn it doesn't run."""
+        with self._lock:
+            stop = self._stops.get(turn_id)
+        if stop is None:
+            return False
+        stop.asked.set()
+        if stop.stop_run is not None:
+            stop.stop_run()
+        logger.info("A guest stopped their turn")
+        return True
+
     def profile_home(self, profile: str) -> Path:
         return guest_chats._profile_home(self.home, profile)
 
@@ -417,22 +458,29 @@ class GuestLoop:
             logger.info("Guest turn not started: the lane stopped reading")
             return
         audience = _Audience(peer)
+        stop = _Stop()
         with self._lock:
             self._audiences[turn.id] = audience
-        self._pool.submit(turn.id, lambda: self._serve_turn(guest, peer, turn, endpoint, text, audience))
+            self._stops[turn.id] = stop
+        self._pool.submit(turn.id, lambda: self._serve_turn(guest, peer, turn, endpoint, text, audience, stop))
 
     def _serve_turn(self, guest: guest_records.Guest, peer: guest_lane.GuestPeer, turn: guest_ledger.Turn,
-                    endpoint: tuple[str, str], message: str, audience: Optional[_Audience] = None) -> None:
+                    endpoint: tuple[str, str], message: str, audience: Optional[_Audience] = None,
+                    stop: Optional[_Stop] = None) -> None:
         audience = audience or _Audience(peer)
+        stop = stop or _Stop()
         try:
-            self._serve(guest, turn, endpoint, message, audience)
+            self._serve(guest, turn, endpoint, message, audience, stop)
         finally:
             with self._lock:
                 if self._audiences.get(turn.id) is audience:
                     del self._audiences[turn.id]
+                if self._stops.get(turn.id) is stop:
+                    del self._stops[turn.id]
 
     def _serve(self, guest: guest_records.Guest, turn: guest_ledger.Turn, endpoint: tuple[str, str],
-               message: str, audience: _Audience) -> None:
+               message: str, audience: _Audience, stop: Optional[_Stop] = None) -> None:
+        stop = stop or _Stop()
         api_url, api_key = endpoint
         ledger = self.ledger
         outcome: dict = {}
@@ -478,6 +526,8 @@ class GuestLoop:
                 logger.info("Guest turn had already ended elsewhere: its close isn't sent")
                 return False
             return True
+
+        sessions: set[str] = {turn.chat_id}
 
         def stop_the_run() -> None:
             if run["id"] is not None:
@@ -534,15 +584,50 @@ class GuestLoop:
                 raise guest_turns.GuestTurnError("lost")  # ends the stream: nothing more of it goes
             pump.feed(item)
 
+        def on_approval(data: dict) -> None:
+            """An approval in the guest's turn goes to the guest, never the
+            owner: answered at once when the guest always allows every
+            pattern it's for on this bot, else put to them as a prompt."""
+            request_id = data.get("request_id")
+            if not isinstance(request_id, str) or not guest_protocol.PROMPT_ID.match(request_id):
+                logger.warning("Guest turn's approval has no usable request id: it waits for Hermes' timeout")
+                return
+            patterns = _approval_patterns(data)
+            run_id = run["id"]
+            if run_id is not None and ledger.is_allowed(guest.id, turn.profile, patterns):
+                try:
+                    guest_turns.answer_approval(api_url, api_key, run_id, "once", request_id)
+                except guest_turns.GuestTurnError as exc:
+                    logger.info("Guest's Always allow not answered (%s): the guest is asked", exc.code)
+                    if exc.code == "prompt_closed":
+                        return
+                else:
+                    logger.info("Guest turn's approval answered by the guest's Always allow")
+                    pump.feed({"t": "tool", "name": "approval", "state": "completed"})
+                    return
+            choices = _guest_choices(data, patterns)
+            ledger.open_prompt(turn.id, request_id, "approval", patterns, choices)
+            ledger.waiting(turn.id)
+            pump.prompt(request_id, "approval", _approval_text(data), choices)
+            logger.info("Guest turn waits on its guest's answer to an approval")
+
         def on_event(name: str, data: dict) -> None:
             if refusal["code"] is not None:
                 raise guest_turns.GuestTurnError(refusal["code"])
             try:
+                session_id = data.get("session_id")
+                if (isinstance(session_id, str) and 0 < len(session_id) <= _MAX_SESSION_ID
+                        and session_id not in sessions):
+                    # Hermes moved the turn to a new session (a compression): the hooks find it there too.
+                    ledger.add_session(turn.id, session_id)
+                    sessions.add(session_id)
                 if name == "run.started":
                     run_id = data.get("run_id")
                     if isinstance(run_id, str) and run_id and run["id"] is None:
                         run["id"] = run_id
                         ledger.set_run(turn.id, run_id)
+                        if stop.asked.is_set():  # a Stop that came before the run started
+                            stop_the_run()
                 elif name in _TOOL_STATES:
                     tool = data.get("tool_name")
                     if isinstance(tool, str) and tool:
@@ -550,7 +635,7 @@ class GuestLoop:
                         ledger.tool(turn.id, call_id if isinstance(call_id, str) and call_id else None, tool,
                                     _TOOL_STATES[name])
                 elif name == "approval.request":
-                    logger.info("Guest turn asked for an approval; it waits (approvals are routed in a later stage)")
+                    on_approval(data)
             except _LEDGER_ERRORS as exc:
                 logger.warning("Guest turn's ledger write failed (%s): its run is stopped", type(exc).__name__)
                 stop_the_run()
@@ -559,6 +644,9 @@ class GuestLoop:
                 let_go()
                 raise guest_turns.GuestTurnError("lost")
 
+        stop.stop_run = stop_the_run
+        if stop.asked.is_set():
+            stop_the_run()
         author = {"id": guest.id, "name": guest.name, "kind": "guest"}
         try:
             try:
@@ -567,6 +655,8 @@ class GuestLoop:
             except Exception as exc:  # noqa: BLE001 - the guest still hears the turn end
                 logger.warning("Guest turn's run raised (%s)", type(exc).__name__)
                 result = guest_turns.TurnResult(text="", failed="turn_failed")
+            if result.failed and stop.asked.is_set() and refusal["code"] is None:
+                result.failed = "stopped"  # the guest's Stop: Hermes cancelled the run
             if result.failed:
                 outcome.update(state="failed", failure=result.failed)
                 pump.fail(result.failed)
@@ -583,6 +673,39 @@ class GuestLoop:
                 end(next_n)
         finally:
             self.live.pop(turn.id, None)
+
+
+_MAX_SESSION_ID = 256
+# The longest approval text a guest.prompt carries (Hermes' description, already redacted).
+MAX_PROMPT_TEXT = 2000
+
+
+def _approval_patterns(data: dict) -> list[str]:
+    """What an Always allow of this approval keeps, and what a later one must
+    match: every pattern Hermes flagged, or with none its redacted command."""
+    keys = data.get("pattern_keys")
+    patterns = [k for k in keys if isinstance(k, str) and k] if isinstance(keys, list) else []
+    if not patterns and isinstance(data.get("pattern_key"), str) and data["pattern_key"]:
+        patterns = [data["pattern_key"]]
+    if not patterns and isinstance(data.get("command"), str) and data["command"]:
+        patterns = [data["command"]]
+    return list(dict.fromkeys(patterns))
+
+
+def _guest_choices(data: dict, patterns: list[str]) -> list[str]:
+    """Allow once, Always allow and Deny; without Always allow when Hermes
+    offers only once or deny (a one-shot approval) or there's nothing to keep."""
+    offered = data.get("choices")
+    lasting = not isinstance(offered, list) or "session" in offered or "always" in offered
+    return ["once", "always", "deny"] if lasting and patterns else ["once", "deny"]
+
+
+def _approval_text(data: dict) -> str:
+    for key in ("description", "command"):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            return value[:MAX_PROMPT_TEXT]
+    return ""
 
 
 def _saved_results(tools: tuple[tuple[str, str, str], ...], every: list[tuple[str, str, bool]],

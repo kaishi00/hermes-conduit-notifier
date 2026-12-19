@@ -20,16 +20,19 @@ left out. ``delete_chat`` takes the session away again.
 
 ``on_event`` (stage 2) hears ``run.started`` (its ``run_id``), each tool
 event (``tool_name``, and ``tool_call_id`` where Hermes sends one: v1.0.4
-doesn't) before its item goes to ``on_item``, and ``approval.request``. An
+doesn't) before its item goes to ``on_item``, ``approval.request``, and
+``assistant.completed`` and ``run.completed``. Every event carries the
+``session_id`` it ran in, a compression's new one included. An
 ``on_event`` that raises GuestTurnError ends the stream with its code: the
 turn loop does that when it can't record a tool. ``stop_run`` stops a run
-(``POST /v1/runs/{run_id}/stop``), and ``tool_calls_since`` and
+(``POST /v1/runs/{run_id}/stop``), ``answer_approval`` answers one of its
+approvals (``POST /v1/runs/{run_id}/approval``), and ``tool_calls_since`` and
 ``turn_tool_calls`` read which of a turn's tool calls have a result saved in
 the transcript (the second also finds the turn's own user row by
 ``prompt_digest``, so only that turn's calls are counted by name).
 
-An approval the turn asks for (``approval.request``) is logged and the turn
-waits for it. Only timings, sizes and codes are logged, never the key or a
+An approval the turn asks for (``approval.request``) holds the run until
+``answer_approval`` answers it. Only timings, sizes and codes are logged, never the key or a
 message.
 """
 
@@ -56,8 +59,8 @@ FRAME_TIMEOUT_S = 30.0
 REQUEST_TIMEOUT_S = 30.0
 _TOOL_EVENTS = {"tool.started": "started", "tool.completed": "completed", "tool.failed": "failed"}
 _FAILED_EVENTS = frozenset({"run.failed", "run.cancelled", "error"})
-# What on_event hears.
-_HEARD_EVENTS = frozenset({"run.started", "approval.request", *_TOOL_EVENTS})
+# What on_event hears. The two completions carry the session the turn ended in (a compression's new one).
+_HEARD_EVENTS = frozenset({"run.started", "approval.request", "assistant.completed", "run.completed", *_TOOL_EVENTS})
 
 
 class GuestTurnError(Exception):
@@ -307,6 +310,33 @@ def stop_run(api_url: str, api_key: str, run_id: str) -> bool:
     return True
 
 
+def answer_approval(api_url: str, api_key: str, run_id: str, choice: str, request_id: str) -> None:
+    """Answers one pending approval of a run (``POST /v1/runs/{run_id}/approval``
+    with ``choice`` and ``request_id``). Raises GuestTurnError
+    ``api_server_off`` / ``api_key_refused``, ``prompt_closed`` when Hermes has
+    no such approval pending (answered, withdrawn or timed out: 404, 409), or
+    ``approval_failed``."""
+    _check_target(api_url, api_key)
+    if not isinstance(run_id, str) or not run_id:
+        raise ValueError("run_id is required")
+    if choice not in ("once", "deny"):
+        raise ValueError("a guest's approval reaches Hermes as once or deny")
+    try:
+        status, raw = _request(api_url, api_key, "POST", f"/v1/runs/{quote(run_id, safe='')}/approval",
+                               {"choice": choice, "request_id": request_id})
+    except (OSError, http.client.HTTPException) as exc:
+        logger.info("Guest approval not answered: the API server didn't answer (%s)", type(exc).__name__)
+        raise GuestTurnError("api_server_off", "the API server didn't answer") from None
+    if status in (401, 403):
+        raise GuestTurnError("api_key_refused", f"the API server refused the key ({status})")
+    if status in (404, 409):
+        logger.info("Guest approval not answered: Hermes has none pending (%d)", status)
+        raise GuestTurnError("prompt_closed", "no such approval is pending")
+    if not 200 <= status < 300:
+        logger.info("Guest approval not answered: the API server answered %d (%d bytes)", status, len(raw))
+        raise GuestTurnError("approval_failed", f"the API server answered {status}")
+
+
 def prompt_digest(message: str) -> str:
     """The sha-256 of the message a turn sent, as the ledger keeps it: how a
     restart finds the turn's own user row without keeping its text."""
@@ -467,7 +497,7 @@ class _Turn:
         elif name in _FAILED_EVENTS:
             self.failed = "turn_failed"
         elif name == "approval.request":
-            logger.info("Guest turn asked for an approval; stage 1 leaves it waiting")
+            logger.info("Guest turn asked for an approval; the run waits for its answer")
         return False
 
     def _item(self, item: dict) -> None:

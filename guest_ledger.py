@@ -1,8 +1,12 @@
 """The guest turn ledger: every guest turn, written to disk before it starts.
 
 ``conduit-guests/turns.db`` (SQLite, owner only) holds the turns, the chats
-guests started, the batches a running turn keeps for Reconnect, the tool calls
-of each turn and the request replies. Recover, Reconnect, Retry, duplicate
+guests started, the batches a running turn keeps for Reconnect (its
+``guest.prompt`` ones included), the tool calls of each turn, the request
+replies, every Hermes session a turn ran under (a compression can move a turn
+to a new session mid-turn), each turn's approval prompts, and each guest's
+Always allow per bot. Always allow lives only here, never in Hermes'
+allowlist, so it never widens the owner's turns or another guest's. Recover, Reconnect, Retry, duplicate
 protection and the hooks' "is this a guest turn" check all read it.
 
 The dashboard process writes. The gateway's tool hooks only read, through
@@ -51,7 +55,7 @@ REPLY_KEEP_DAYS = 7
 HOOK_CACHE_S = 0.5
 HOOK_BUSY_MS = 1000
 FILE_NAME = "turns.db"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 _DAY = 86400
 
 
@@ -112,8 +116,28 @@ CREATE TABLE replies (
 );
 """
 
+# v3: the sessions a turn ran under, its approval prompts, and each guest's Always allow per bot.
+_SCHEMA_V3 = """
+CREATE TABLE turn_sessions (
+    turn_id TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (turn_id, session_id)
+);
+CREATE INDEX turn_sessions_by ON turn_sessions (session_id);
+CREATE TABLE prompts (
+    turn_id TEXT NOT NULL, prompt TEXT NOT NULL, kind TEXT NOT NULL, patterns TEXT NOT NULL,
+    choices TEXT NOT NULL, open INTEGER NOT NULL, PRIMARY KEY (turn_id, prompt)
+);
+CREATE TABLE allows (
+    guest_id TEXT NOT NULL, profile TEXT NOT NULL, pattern TEXT NOT NULL, at INTEGER NOT NULL,
+    PRIMARY KEY (guest_id, profile, pattern)
+);
+"""
+
 _TURN_COLUMNS = ("id, guest_id, chat_id, profile, run_id, state, last_n, text, failure, "
                  "retry_of, started_at, ended_at, usage, prompt_sha")
+
+
+# The rows that belong to one turn, dropped with it.
+_TURN_TABLES = ("tools", "batches", "turn_sessions", "prompts")
 
 
 def _migrate(connection: sqlite3.Connection) -> None:
@@ -128,6 +152,11 @@ def _migrate(connection: sqlite3.Connection) -> None:
     if version < 2:
         connection.execute("ALTER TABLE turns ADD COLUMN prompt_sha TEXT")
         connection.execute("PRAGMA user_version=2")
+    if version < 3:
+        for statement in _SCHEMA_V3.split(";"):
+            if statement.strip():
+                connection.execute(statement)
+        connection.execute("PRAGMA user_version=3")
 
 
 def _turn(connection: sqlite3.Connection, row: tuple) -> Turn:
@@ -216,7 +245,7 @@ class Ledger:
                     "SELECT id FROM turns WHERE ended_at IS NOT NULL AND ended_at<?",
                     (now - KEEP_DAYS * _DAY,))]
                 for turn_id in old:
-                    for table in ("tools", "batches"):
+                    for table in _TURN_TABLES:
                         connection.execute(f"DELETE FROM {table} WHERE turn_id=?", (turn_id,))
                     connection.execute("DELETE FROM turns WHERE id=?", (turn_id,))
                 connection.execute("DELETE FROM replies WHERE at<?", (now - REPLY_KEEP_DAYS * _DAY,))
@@ -275,6 +304,7 @@ class Ledger:
                 "WHERE id=? AND state IN ('running','waiting')",
                 (state, text, failure, json.dumps(usage or {}), int(last_n), self._now(), turn_id)).rowcount
             connection.execute("DELETE FROM batches WHERE turn_id=?", (turn_id,))
+            connection.execute("UPDATE prompts SET open=0 WHERE turn_id=?", (turn_id,))
             return changed > 0
 
     def end_lost(self, turn_id: str) -> bool:
@@ -293,6 +323,7 @@ class Ledger:
                 "UPDATE turns SET state='lost', text=NULL, failure=NULL, usage='{}', last_n=?, ended_at=? WHERE id=?",
                 (top + 1 if top is not None else row[0], self._now(), turn_id))
             connection.execute("DELETE FROM batches WHERE turn_id=?", (turn_id,))
+            connection.execute("UPDATE prompts SET open=0 WHERE turn_id=?", (turn_id,))
             return True
 
     def tool(self, turn_id: str, call_id: Optional[str], name: str, state: str) -> None:
@@ -321,8 +352,18 @@ class Ledger:
             connection.execute("INSERT INTO tools (turn_id, seq, call_id, name, state) VALUES (?,?,?,?,?)",
                                (turn_id, seq, call_id if call_id is not None else str(seq), name, state))
 
+    def add_session(self, turn_id: str, session_id: str) -> None:
+        """Notes a Hermes session the turn runs under besides its chat (a
+        compression's new session, which the stream reports), so the hooks
+        find the turn by it too."""
+        with self._write() as connection:
+            connection.execute("INSERT OR IGNORE INTO turn_sessions (turn_id, session_id) VALUES (?,?)",
+                               (turn_id, session_id))
+
     def active_guest_turn(self, session_id: str) -> Optional[Turn]:
-        """The running or waiting turn in a Hermes session (its chat id)."""
+        """The running or waiting turn in a Hermes session: its chat, any
+        session it was noted under (``add_session``), or its run id (which
+        Hermes passes the approval hooks as their session key)."""
         with self._read() as connection:
             return _active(connection, session_id)
 
@@ -389,6 +430,79 @@ class Ledger:
                 return frozenset()
             return frozenset(r[0] for r in connection.execute("SELECT id FROM chats WHERE mode='private'"))
 
+    # Approval prompts -----------------------------------------------------------
+
+    def open_prompt(self, turn_id: str, prompt: str, kind: str, patterns: list[str], choices: list[str]) -> None:
+        """Notes a prompt the turn put to its guest, open until answered or
+        the turn ends. ``patterns`` are what Always allow would keep."""
+        with self._write() as connection:
+            connection.execute(
+                "INSERT OR REPLACE INTO prompts (turn_id, prompt, kind, patterns, choices, open) VALUES (?,?,?,?,?,1)",
+                (turn_id, prompt, kind, json.dumps(list(patterns)), json.dumps(list(choices))))
+
+    def prompt(self, turn_id: str, prompt: str) -> Optional[dict]:
+        """An open prompt of the turn, or None (never asked, answered, or the turn ended)."""
+        with self._read() as connection:
+            if connection is None:
+                return None
+            row = connection.execute("SELECT prompt, kind, patterns, choices FROM prompts "
+                                     "WHERE turn_id=? AND prompt=? AND open=1", (turn_id, prompt)).fetchone()
+            if row is None:
+                return None
+            return {"prompt": row[0], "kind": row[1], "patterns": json.loads(row[2]), "choices": json.loads(row[3])}
+
+    def open_prompts(self, turn_id: str) -> list[str]:
+        with self._read() as connection:
+            if connection is None:
+                return []
+            return [r[0] for r in connection.execute(
+                "SELECT prompt FROM prompts WHERE turn_id=? AND open=1 ORDER BY rowid", (turn_id,))]
+
+    def close_prompt(self, turn_id: str, prompt: str) -> bool:
+        """Closes an open prompt: True for the one call that closed it."""
+        with self._write() as connection:
+            return connection.execute("UPDATE prompts SET open=0 WHERE turn_id=? AND prompt=? AND open=1",
+                                      (turn_id, prompt)).rowcount > 0
+
+    def reopen_prompt(self, turn_id: str, prompt: str) -> None:
+        """Opens a prompt an answer closed and Hermes never heard (its POST
+        failed in a way that may pass), while the turn still runs."""
+        with self._write() as connection:
+            if connection.execute("SELECT 1 FROM turns WHERE id=? AND state IN ('running','waiting')",
+                                  (turn_id,)).fetchone() is not None:
+                connection.execute("UPDATE prompts SET open=1 WHERE turn_id=? AND prompt=?", (turn_id, prompt))
+
+    # Always allow ---------------------------------------------------------------
+
+    def allow(self, guest_id: str, profile: str, pattern: str) -> None:
+        """Keeps a guest's Always allow of one approval pattern on one bot.
+        Only the guest lane reads it: Hermes' own allowlist never changes."""
+        with self._write() as connection:
+            connection.execute("INSERT OR IGNORE INTO allows (guest_id, profile, pattern, at) VALUES (?,?,?,?)",
+                               (guest_id, profile, pattern, self._now()))
+
+    def allowed(self, guest_id: str, profile: str) -> list[dict]:
+        """A guest's Always allows on a bot, oldest first: ``{pattern, at}``."""
+        with self._read() as connection:
+            if connection is None:
+                return []
+            return [{"pattern": r[0], "at": r[1]} for r in connection.execute(
+                "SELECT pattern, at FROM allows WHERE guest_id=? AND profile=? ORDER BY at, pattern",
+                (guest_id, profile))]
+
+    def is_allowed(self, guest_id: str, profile: str, patterns: list[str]) -> bool:
+        """True when the guest always allows every one of ``patterns`` on the
+        bot (an approval Hermes flagged for two patterns needs both)."""
+        if not patterns:
+            return False
+        kept = {row["pattern"] for row in self.allowed(guest_id, profile)}
+        return all(pattern in kept for pattern in patterns)
+
+    def disallow(self, guest_id: str, profile: str, pattern: str) -> None:
+        with self._write() as connection:
+            connection.execute("DELETE FROM allows WHERE guest_id=? AND profile=? AND pattern=?",
+                               (guest_id, profile, pattern))
+
     # Request replies --------------------------------------------------------------
 
     def reply(self, guest_id: str, req: str) -> Optional[dict]:
@@ -439,10 +553,11 @@ class Ledger:
         with self._write() as connection:
             ids = [r[0] for r in connection.execute("SELECT id FROM turns WHERE guest_id=?", (guest_id,))]
             for turn_id in ids:
-                for table in ("tools", "batches"):
+                for table in _TURN_TABLES:
                     connection.execute(f"DELETE FROM {table} WHERE turn_id=?", (turn_id,))
             connection.execute("DELETE FROM turns WHERE guest_id=?", (guest_id,))
             connection.execute("DELETE FROM replies WHERE guest_id=?", (guest_id,))
+            connection.execute("DELETE FROM allows WHERE guest_id=?", (guest_id,))
             if chats:
                 connection.execute("DELETE FROM chats WHERE started_by=?", (guest_id,))
 
@@ -467,11 +582,15 @@ def _open_readonly(path: Path, busy_ms: int = 5000) -> Optional[sqlite3.Connecti
 
 
 def _active(connection: Optional[sqlite3.Connection], session_id: str) -> Optional[Turn]:
+    """The newest running or waiting turn whose chat, noted session or run id
+    is ``session_id``. A file from before v3 has no ``turn_sessions``: the
+    read fails (``LedgerReadError`` to the hooks), never "no guest turn"."""
     if connection is None:
         return None
     row = connection.execute(
-        f"SELECT {_TURN_COLUMNS} FROM turns WHERE chat_id=? AND state IN ('running','waiting') "
-        "ORDER BY started_at DESC LIMIT 1", (session_id,)).fetchone()
+        f"SELECT {_TURN_COLUMNS} FROM turns WHERE state IN ('running','waiting') AND (chat_id=? OR run_id=? "
+        "OR id IN (SELECT turn_id FROM turn_sessions WHERE session_id=?)) "
+        "ORDER BY started_at DESC LIMIT 1", (session_id, session_id, session_id)).fetchone()
     return _turn(connection, row) if row else None
 
 
@@ -494,8 +613,9 @@ def ledger_root(home: Path) -> Path:
 
 def guest_turn_for_session(home: Path, session_id: str, *,
                            clock: Callable[[], float] = time.time) -> Optional[Turn]:
-    """The running or waiting guest turn in a Hermes session, for the gateway's
-    tool hooks. Read-only and never creates the file.
+    """The running or waiting guest turn in a Hermes session (its chat, a
+    session it moved to, or its run id), for the gateway's hooks. Read-only
+    and never creates the file.
 
     None means there is no guest turn: no file yet, or no schema yet. Any other
     failure to read raises ``LedgerReadError``; callers (the owner-tool block)

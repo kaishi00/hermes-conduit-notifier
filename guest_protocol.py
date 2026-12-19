@@ -51,6 +51,7 @@ DONE_PART_BYTES = 150_000
 MAX_ANSWER = 2_000
 _BOT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 _PROMPT_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}\Z")
+PROMPT_ID = _PROMPT_ID
 _APPROVAL_CHOICES = ("once", "always", "deny")
 _SHORT_ESCAPES = frozenset('"\\\b\f\n\r\t')
 

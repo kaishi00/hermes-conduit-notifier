@@ -4,8 +4,8 @@ import time
 
 import pytest
 
-from test_guest_loop import (KEY, FakeApi, FakeLane, _crash, _frame, add_guest, api, handlers, ledger_module,  # noqa: F401
-                             lane, loop, loop_module, make_loop, peer, protocol, records, records_module, replies,
+from test_guest_loop import (KEY, WAIT, FakeApi, FakeLane, Waits, _crash, _frame, add_guest, api,  # noqa: F401
+                             approval_frame, handlers, ledger_module, lane, loop, loop_module, make_loop, peer, protocol, records, records_module, replies,
                              reply_frames,
                              root, send, settle, turns)
 
@@ -95,24 +95,29 @@ def test_sync_of_a_running_turn_resends_what_came_after(loop, lane, api, records
     assert len(api.streams()) == 1
 
 
-def test_sync_of_a_waiting_turn_resends_its_prompt(loop, lane, api, records, root):
-    guest = add_guest(records, "dev-a")
-    ledger = ledger_module.Ledger(root)
-    ledger.add_chat(ledger_module.Chat("api_w_chat", "laifu", guest.id, "shared", 1))
-    ledger.begin("turn-0102", guest.id, "api_w_chat", "laifu")
-    stream = protocol.stream_body("turn-0102", 0, [{"t": "delta", "text": "Let me check."}])
-    prompt = protocol.prompt_body("turn-0102", 1, "p1", "approval", "Book it?", ["once", "always", "deny"])
-    ledger.batch("turn-0102", 0, protocol.STREAM, stream)
-    ledger.batch("turn-0102", 1, protocol.PROMPT, prompt)
-    ledger.waiting("turn-0102")
-    assert loop.lease()
-    loop._recovered = True  # the turn is this process's own, waiting on the guest
+def test_sync_of_a_waiting_turn_resends_its_prompt(loop, lane, api, records, root, fast):
+    add_guest(records, "dev-a")
+    device = peer("dev-a")
+    api.stream = lambda session_id, body: Waits(api, [
+        _frame("run.started", {"run_id": "run_1"}) + _delta("Let me check."),
+        approval_frame("p1", description="Book it?"), WAIT, _frame("assistant.completed", {"content": "Booked."}), _frame("done", {})])
+    lane.deliver(device, protocol.SEND, send("turn-0102"))
+    loop.poll_once(wait=0)
+    assert _until(lambda: lane.to(device, protocol.PROMPT)), "no prompt"
+    stream, prompt = lane.to(device)
+    assert stream[1] == protocol.STREAM and stream[3]["n"] == 0
+    assert prompt[1:] == (protocol.PROMPT, protocol.message_id("turn-0102", 1), protocol.prompt_body(
+        "turn-0102", 1, "p1", "approval", "Book it?", ["once", "always", "deny"]))
+    assert ledger_module.Ledger(root).get("turn-0102").state == "waiting"
 
-    lane.deliver(peer("dev-a"), protocol.SYNC, sync("turn-0102", after=1))
+    lane.deliver(device, protocol.SYNC, sync("turn-0102", after=1))
     loop.poll_once(wait=0)
 
-    assert [(s[1], s[2], s[3]) for s in lane.to(peer("dev-a"))] == [
-        (protocol.PROMPT, protocol.message_id("turn-0102", 1), prompt)]
+    # The guest has n 0 and 1, and the turn still waits on the prompt: it goes again, nothing else does.
+    assert lane.to(device)[2:] == [prompt]
+    lane.deliver(device, protocol.ANSWER, {"req": "answer-0102", "turn": "turn-0102", "prompt": "p1", "choice": "deny"})
+    loop.poll_once(wait=0)
+    settle(loop)
 
 
 def test_a_repeated_send_of_a_running_turn_answers_like_a_sync(loop, lane, api, records, fast):
