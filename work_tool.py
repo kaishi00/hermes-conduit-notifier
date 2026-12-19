@@ -2140,7 +2140,7 @@ def _users_words(home: Path, coordinator: str) -> str:
             if words:
                 return words
             continue  # only Studio's note: the user's prompt is older in this turn
-        if content.startswith("Work update from "):
+        if content.startswith(work_coord._WAKE_STARTS):
             return ""  # a work update stored without its hidden mark
         if content.strip():
             return content.strip()
