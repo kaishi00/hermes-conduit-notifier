@@ -20,6 +20,7 @@ import asyncio
 import re
 import sqlite3
 import sys
+import urllib.error
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
@@ -43,7 +44,6 @@ GUESTS_WORKERS = 4
 GUESTS_TIMEOUT_S = 50.0
 MAX_CHAT_IDS = 200
 MAX_CHAT_ID = 128
-_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 # A records or mailbox refusal's code, as an HTTP status.
 _STATUS = {"invalid": 400, "unknown_bot": 400, "unknown_guest": 404, "unknown_device": 404, "revoked": 409,
            "too_many_invites": 409, "too_many_guests": 409, "unreadable": 503, "mailbox_unavailable": 502}
@@ -96,7 +96,9 @@ async def _route(action: Callable[[Any], Any], route: str, *, mailbox: bool = Fa
     """Runs ``action(loop)`` off the event loop, behind the limit. A records
     refusal answers with its code; a mailbox that didn't answer, 502."""
     records = _module("guest_records")
-    mailbox_errors = (_module("room_mailbox").MailboxError, _module("guest_lane").GuestLaneError, OSError)
+    # Network failures are OSErrors too (URLError, timeouts, resets): the mailbox's, unlike a local file's.
+    mailbox_errors = (_module("room_mailbox").MailboxError, _module("guest_lane").GuestLaneError,
+                      urllib.error.URLError, TimeoutError, ConnectionError)
     ledger_errors = (sqlite3.Error, _module("guest_ledger").LedgerReadError)
 
     def run() -> Any:
@@ -111,6 +113,11 @@ async def _route(action: Callable[[Any], Any], route: str, *, mailbox: bool = Fa
         except mailbox_errors as exc:
             logger.info("A guest %s's mailbox call failed (%s)", route, getattr(exc, "code", type(exc).__name__))
             raise _Refused("mailbox_unavailable", "The rooms mailbox didn't answer; try again in a minute") from None
+        except OSError as exc:
+            # A local file (records, ledger, requests): not the mailbox, which has its own errors above.
+            logger.warning("Guest %s couldn't use its local files (%s)", route, type(exc).__name__)
+            raise _Refused("storage_unavailable", "The guests' files on this host can't be read or written",
+                           500) from None
 
     try:
         await core._run_scoped(None, lambda: _guests_limiter.acquire(core._limiter_key(None)))
@@ -153,7 +160,7 @@ def _bots(value: Any) -> tuple:
 
 
 def _id(value: str, field: str = "guest") -> str:
-    if not _ID.fullmatch(value):
+    if not _module("guest_records").ID.fullmatch(value):
         raise _Refused("invalid", f"That isn't a {field} id")
     return value
 

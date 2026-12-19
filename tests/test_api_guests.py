@@ -401,3 +401,73 @@ def test_a_revoke_left_half_done_finishes_when_the_loop_starts(host):
     assert host.records.all() == []
     assert host.lane.forgotten == ["dev-a"]
     assert host.ledger.allowed(guest.id, "laifu") == []
+
+
+def test_the_revoke_handoff_and_the_routes_accept_the_same_ids(host):
+    for guest_id, ok in (("a" * 32, True), ("a" * 33, False), ("a-b_C9", True), ("a.b", False), ("", False)):
+        route_ok = _client().delete(f"{BASE}/guests/{guest_id}").status_code == 404 if guest_id else False
+        try:
+            loop_module.ask_revoke(host.root, guest_id, delete_chats=False)
+            handoff_ok = True
+        except ValueError:
+            handoff_ok = False
+        assert route_ok == ok == handoff_ok, guest_id
+        assert records_module.ID.fullmatch(guest_id) is not None if ok else True
+        if ok:
+            loop_module.withdraw_revoke(host.root, guest_id)
+
+
+def test_finishing_a_revoke_a_dead_process_claimed_leaves_no_files(host):
+    guest = add_guest(host.records, "dev-a")
+    host.lane.peers["dev-a"] = peer("dev-a")
+    host.records.revoke(guest.id)
+    requests = host.root / "conduit-guests" / "requests"
+    requests.mkdir(parents=True, mode=0o700)
+    (requests / f"revoke-{guest.id}.taken").write_text('{"delete_chats": false}')
+
+    host.loop.poll_once(wait=0)
+    assert host.loop.wait_idle(10)
+
+    assert host.records.all() == []
+    assert sorted(path.name for path in requests.iterdir()) == []  # no unread .answer, no .taken
+
+
+def test_a_claim_whose_guest_is_gone_is_removed(host):
+    add_guest(host.records, "dev-a")  # some work, so the loop recovers
+    requests = host.root / "conduit-guests" / "requests"
+    requests.mkdir(parents=True, mode=0o700)
+    (requests / "revoke-gone.taken").write_text('{"delete_chats": true}')
+
+    host.loop.poll_once(wait=0)
+    assert host.loop.wait_idle(10)
+
+    assert not (requests / "revoke-gone.taken").exists()
+
+
+# --- A host that never uses guests ------------------------------------------------------
+
+
+def test_a_host_with_no_guests_gets_no_ledger_file(tmp_path, monkeypatch):
+    root = tmp_path / "hermes"
+    (root / "profiles" / "laifu").mkdir(parents=True)
+    monkeypatch.setattr(api.guests, "_root", lambda: root)
+    monkeypatch.setitem(sys.modules, "hermes_cli.web_server", types.ModuleType("hermes_cli.web_server"))
+    try:
+        api.guests._start_guest_loop()
+        answer = _client().get(f"{BASE}/guests")
+        assert answer.status_code == 200 and answer.json()["guests"] == []
+    finally:
+        loop = loop_module._loops.pop(str(root), None)
+        if loop is not None:
+            loop.stop()
+    assert not (root / "conduit-guests" / ledger_module.FILE_NAME).exists()
+
+
+def test_a_local_file_error_is_storage_unavailable_not_the_mailbox(host, monkeypatch):
+    def broken(_loop):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(handlers, "owner_view", lambda *_a, **_k: broken(None))
+    answer = _client().get(f"{BASE}/guests")
+    assert answer.status_code == 500
+    assert answer.json()["code"] == "storage_unavailable"

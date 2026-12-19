@@ -252,6 +252,20 @@ def test_a_ledger_read_error_blocks_conduit_tools(home, caplog):
     assert "DatabaseError" in logged and "secret plan" not in logged
 
 
+def test_a_host_with_no_ledger_file_pays_one_stat(home, monkeypatch):
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("the guest ledger was read")
+
+    for name in ("guest_turn_for_session", "chat_for_hooks", "guest_turn_for_ids"):
+        if hasattr(ledger_module, name):
+            monkeypatch.setattr(ledger_module, name, forbidden)
+    monkeypatch.setattr(plugin, "_find_guest_turn", forbidden)
+    assert not (home.parent.parent / "conduit-guests" / ledger_module.FILE_NAME).exists()
+    assert not _blocked(_tool("owner_chat", plugin.call_tool.TOOL_NAME))
+    assert not _blocked(_tool("owner_chat", "memory", {"action": "add", "content": "x"}))
+    assert not plugin._guest_turn("owner_chat")
+
+
 def test_a_session_store_read_error_blocks_conduit_tools(ledger, home, monkeypatch):
     ledger.begin("turn-0909", "g-a", "api_priv_a", "laifu")
     monkeypatch.setattr(plugin, "_room_tool_block", lambda kwargs: None)  # room rules read state.db too

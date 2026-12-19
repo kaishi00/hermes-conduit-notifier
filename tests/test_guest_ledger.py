@@ -75,6 +75,7 @@ def test_begin_twice_returns_the_same_turn(ledger):
 
 
 def test_the_file_is_owner_only(ledger):
+    ledger.begin("t1", "g1", "c1", "rei")
     assert stat.S_IMODE(ledger.path.stat().st_mode) == 0o600
     assert ledger.path.parent.name == lane.DIRECTORY
 
@@ -191,6 +192,7 @@ def test_the_hook_read_of_a_locked_database_raises_within_a_couple_of_seconds(tm
 
 def test_ledger_reads_of_a_corrupt_database_raise(tmp_path, clock):
     ledger = Ledger(tmp_path, clock=clock)
+    ledger.path.parent.mkdir(parents=True, exist_ok=True)
     ledger.path.write_bytes(b"this is not a sqlite database" * 100)
     with pytest.raises(ledger_module.LedgerReadError):
         ledger.get("t1")
@@ -202,7 +204,7 @@ def test_ledger_reads_of_a_corrupt_database_raise(tmp_path, clock):
 
 def test_ledger_reads_of_a_missing_file_are_empty(tmp_path, clock):
     ledger = Ledger(tmp_path, clock=clock)
-    ledger.path.unlink()
+    assert not ledger.path.exists()
     assert ledger.get("t1") is None
     assert ledger.reply("g1", "r1") is None
 
@@ -341,6 +343,7 @@ def test_forget_guest(ledger):
 
 def test_user_version_is_set(ledger):
     import sqlite3
+    ledger.begin("t1", "g1", "c1", "rei")
     with sqlite3.connect(ledger.path) as connection:
         assert connection.execute("PRAGMA user_version").fetchone()[0] == ledger_module.SCHEMA_VERSION
 
@@ -491,3 +494,12 @@ def test_a_version_2_ledger_is_read_fail_closed_until_migrated(tmp_path, clock):
     assert len(ledger.allowed("g1", "rei")) == 1
     with sqlite3.connect(path) as connection:
         assert connection.execute("PRAGMA user_version").fetchone()[0] == ledger_module.SCHEMA_VERSION == 3
+
+
+def test_a_ledger_on_an_empty_root_creates_no_file(tmp_path, clock):
+    ledger = Ledger(tmp_path, clock=clock)
+    assert not ledger.path.exists()
+    assert ledger.get("t1") is None
+    assert not ledger.path.exists()
+    ledger.begin("t1", "g1", "c1", "laifu")  # the first turn makes it
+    assert ledger.path.exists()

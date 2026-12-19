@@ -1218,7 +1218,7 @@ def _guests_list(as_json: bool) -> int:
         state = " (being revoked; `guests revoke` finishes it)" if guest["revoked"] else ""
         print(f"{_printable(guest['name'])} [{guest['id']}]{state}")
         print(f"  {guest['mode'].capitalize()}, bots: {', '.join(guest['bots'])}; "
-              f"{devices} device{'s' if devices != 1 else ''}; {today['turns']}{cap} turns today")
+              f"{devices} device{'s' if devices != 1 else ''}; {today['turns']}{cap} messages today")
     return 0
 
 

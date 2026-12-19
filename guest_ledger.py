@@ -238,6 +238,8 @@ class Ledger:
                 connection.close()
 
     def _prune(self) -> None:
+        if not self.path.exists():
+            return  # no guest has had a turn: nothing to prune, and nothing to create
         now = self._now()
         try:
             with self._write() as connection:

@@ -17,6 +17,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import tempfile
 import threading
@@ -85,6 +86,10 @@ class Invite:
 
 def _hash(secret: str) -> str:
     return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+
+
+# The ids this module makes (12 characters); what every route and file name that takes one accepts.
+ID = re.compile(r"[A-Za-z0-9_-]{1,32}")
 
 
 def _new_id() -> str:

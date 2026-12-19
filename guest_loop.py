@@ -131,7 +131,7 @@ REQUESTS = "requests"
 REQUEST_POLL_S = 1.0
 # How often the inbox's invite senders are checked against the invites still kept (``sweep_invite_senders``).
 INVITE_SWEEP_S = 3600.0
-_GUEST_ID = re.compile(r"[A-Za-z0-9_-]{1,32}")
+_GUEST_ID = guest_records.ID
 _TOOL_STATES = {"tool.started": "started", "tool.completed": "done", "tool.failed": "failed"}
 _LEDGER_ERRORS = (sqlite3.Error, guest_ledger.LedgerReadError)
 
@@ -646,24 +646,44 @@ class GuestLoop:
                            getattr(exc, "code", type(exc).__name__))
             return
         busy = self._chores.alive()
+        self._clear_stale_claims(busy)
         for guest in guests:
             if f"leave-{guest.id}" in busy or f"revoke-{guest.id}" in busy:
                 continue
             claimed = _requests_dir(self.root) / f"revoke-{guest.id}.taken"
-            self._revoke_chore(guest.id, _delete_chats(claimed) if claimed.exists() else False)
+            # A claim left by a process that stopped: its asker is gone, so nobody reads an answer.
+            self._revoke_chore(guest.id, _delete_chats(claimed) if claimed.exists() else False, answer=False)
         if guests:
             logger.info("Guest lane finishing %d revokes left half-done", len(guests))
 
-    def _revoke_chore(self, guest_id: str, delete_chats: bool) -> None:
+    def _clear_stale_claims(self, busy: Any) -> None:
+        """Removes the ``.taken`` claim of a guest no record names any more
+        (its revoke finished, and the process that claimed it stopped before
+        removing it)."""
+        directory = _requests_dir(self.root)
+        try:
+            claims = list(directory.glob("revoke-*.taken"))
+            known = {guest.id for guest in self.records.all()}
+        except Exception:  # noqa: BLE001 - the next pass tries again
+            return
+        for path in claims:
+            guest_id = path.name[len("revoke-"):-len(".taken")]
+            if guest_id not in known and f"revoke-{guest_id}" not in busy:
+                path.unlink(missing_ok=True)
+
+    def _revoke_chore(self, guest_id: str, delete_chats: bool, *, answer: bool = True) -> None:
         def job() -> None:
-            answer: dict = {"ok": True}
+            result: dict = {"ok": True}
             try:
                 guest_handlers.revoke(self.root, guest_id, delete_chats=delete_chats, loop=self)
             except Exception as exc:  # noqa: BLE001 - the record stays revoked: the next lease finishes it
                 code = getattr(exc, "code", None) or type(exc).__name__
-                answer = {"ok": False, "code": code if isinstance(code, str) else type(exc).__name__}
-                logger.warning("A guest's revoke didn't finish (%s)", answer["code"])
-            _answer_revoke(self.root, guest_id, answer)
+                result = {"ok": False, "code": code if isinstance(code, str) else type(exc).__name__}
+                logger.warning("A guest's revoke didn't finish (%s)", result["code"])
+            if answer:
+                _answer_revoke(self.root, guest_id, result)
+            elif result["ok"]:
+                (_requests_dir(self.root) / f"revoke-{guest_id}.taken").unlink(missing_ok=True)
 
         self.run_chore(f"revoke-{guest_id}", job)
 

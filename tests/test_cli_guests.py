@@ -193,3 +193,11 @@ def test_the_guests_command_shows_list_and_revoke_and_hides_probe():
     assert (args.guests_action, args.target, args.delete_chats) == ("revoke", "Mei", True)
     args = parser.parse_args(["guests", "probe", "--profile", "laifu", "--turns", "2", "--json"])
     assert (args.guests_action, args.profile, args.turns, args.json) == ("probe", "laifu", 2, True)
+
+
+def test_cli_on_a_host_with_no_guests_creates_no_ledger_file(root, capsys):
+    assert cli.dispatch(_args("list")) == 0
+    assert cli.dispatch(_args("list", json=True)) == 0
+    assert cli.dispatch(_args("revoke", "Nobody")) == 1
+    capsys.readouterr()
+    assert not (root / "conduit-guests" / ledger_module.FILE_NAME).exists()
