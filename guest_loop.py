@@ -999,7 +999,11 @@ class GuestLoop:
                         run["id"] = run_id
                         ledger.set_run(turn.id, run_id)
                         if stop.asked.is_set():  # a Stop that came before the run started
-                            stop_the_run()
+                            if stop_the_run() is False:
+                                # Hermes refused it: as a refused stop_turn, nothing more of it goes.
+                                stop.refused = True
+                                let_go()
+                                raise guest_turns.GuestTurnError("lost")
                         elif not self.still_theirs(guest, turn.id):
                             # Ended or revoked while Hermes made the run (a revoke in another process).
                             let_go()
