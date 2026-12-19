@@ -928,6 +928,7 @@ def test_a_removal_whose_run_wouldnt_stop_stops_it_when_asked_again(root, monkey
         handlers.remove_device(root, guest.id, "dev-a", loop=loop)
         assert loop.ledger.get("turn-2103").state == "lost"
         assert loop.lane.peer("dev-a") is None
+        assert [s[1] for s in loop.lane.to(peer("dev-a"))] == [protocol.REVOKED]  # told on the retry
     finally:
         loop.stop()
 

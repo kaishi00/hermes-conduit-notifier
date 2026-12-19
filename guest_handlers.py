@@ -771,6 +771,7 @@ def remove_device(root: Any, guest_id: str, device_id: str, *, loop: Optional["G
     if guest is None or all(d.id != device_id for d in guest.devices):
         if guest is not None and loop.records.by_device(device_id) is None and loop.lane.peer(device_id) is not None:
             loop.end_guest_turns(guest_id)  # a removal whose stops didn't all go through tries them again
+            _tell_revoked(loop, device_id)
             loop.lane.forget(device_id)
             logger.info("A removed guest device's sender was deleted")
             return

@@ -922,6 +922,8 @@ class GuestLoop:
                 raise guest_stream.HookRefused("lost")
 
         def send(kind: str, message_id: str, body: dict) -> None:
+            if gone.is_set():
+                return  # silenced after its batch was kept (a revoke's let_go): it doesn't go
             first, *others = audience.peers()
             self.lane.send(first, kind, message_id, body)  # its failures are the pump's, retried with the id
             for other in others:
