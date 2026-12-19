@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.301.5 (2026-12-19)
+
+### Fixes
+
+- A Conduit Studio note steered into a workstream's chat no longer shows on the board as something you said.
+- When a Studio note lands right after your message in a Bot Chat, a work send still carries your words, and a
+  steered message that opens with indented code keeps its indent.
+
 ## 0.301.4 (2026-12-19)
 
 ### Fixes
