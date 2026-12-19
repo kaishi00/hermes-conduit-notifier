@@ -2120,40 +2120,31 @@ def _users_message_at(home: Path, coordinator: str) -> float:
 def _users_words(home: Path, coordinator: str) -> str:
     """The user's message that started the Bot Chat's current turn, or ''.
 
-    Hermes stores the turn's prompt before any tool runs, so the newest user
-    row is this turn's. When that's a hidden one (a work update), the user
-    didn't start this turn and nothing is quoted: an older message would
-    pass for a go-ahead the user never gave for this work."""
-    import sqlite3
+    Hermes stores the turn's prompt before any tool runs, and keeps what
+    is steered or queued into the running turn in its rows too, so the
+    turn's prompts are read newest first and the newest with the user's
+    words is quoted: a Conduit Studio note steered in after the user's
+    prompt holds none, and is passed over (notifier #1739). When a hidden
+    one (a work update) is newer than any of the user's, the user didn't
+    start this turn and nothing is quoted: an older message would pass for
+    a go-ahead the user never gave for this work."""
+    for content, shown in work_coord._turn_prompts(home, coordinator) or ():
+        if shown not in (None, "steer") or not isinstance(content, str):
+            return ""  # a hidden turn, or another kind of row: not the user's words
+        if shown == "steer":
+            # A follow-up steered into a busy chat (the Watch, CarPlay, a call):
+            # the user's, whatever it starts with, inside Hermes' wrapper.
+            from . import studio_plan_note
 
-    path = Path(home) / "state.db"
-    if not coordinator or not path.exists():
-        return ""
-    try:
-        db = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=1.0)
-    except sqlite3.Error:
-        return ""
-    try:
-        columns = {row[1] for row in db.execute("PRAGMA table_info(messages)")}
-        active = " AND active = 1" if "active" in columns else ""
-        kind = "display_kind" if "display_kind" in columns else "NULL"
-        row = db.execute(f"SELECT content, {kind} FROM messages WHERE session_id = ? AND role = 'user'{active} "
-                         "ORDER BY id DESC LIMIT 1", (coordinator,)).fetchone()
-    except sqlite3.Error:
-        return ""
-    finally:
-        db.close()
-    if not row or row[1] not in (None, "steer") or not isinstance(row[0], str):
-        return ""  # a hidden turn, or another kind of row: not the user's words
-    if row[1] == "steer":
-        # A follow-up steered into a busy chat (the Watch, CarPlay, a call):
-        # the user's, whatever it starts with, inside Hermes' wrapper.
-        from . import studio_plan_note
-
-        return studio_plan_note.steered_words(row[0])  # never a Studio note steered with them
-    if row[0].startswith("Work update from ") or work_coord.hermes_own(row[0]):
-        return ""  # a work update stored without its hidden mark, or a row Hermes wrote
-    return row[0].strip()
+            words = studio_plan_note.steered_words(content)  # never a Studio note steered with them
+            if words:
+                return words
+            continue  # only Studio's note: the user's prompt is older in this turn
+        if content.startswith(work_coord._WAKE_STARTS):
+            return ""  # a work update stored without its hidden mark
+        if content.strip():
+            return content.strip()
+    return ""
 
 
 def _notes_path(home: Path) -> Path:
@@ -6930,7 +6921,8 @@ def sessions_revision(session_ids: list[str]) -> str:
     """What a list of workstream chats is, in a few characters: the same ids,
     in any order, give the same revision, so a client that holds a list with
     this revision holds this list, whichever Hermes it read it from."""
-    return hashlib.sha256("\n".join(sorted(session_ids)).encode()).hexdigest()[:16]
+    # JSON, so no two lists encode alike (an adopted id may hold a newline).
+    return hashlib.sha256(json.dumps(sorted(session_ids)).encode()).hexdigest()[:16]
 
 
 def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = None,
@@ -6951,7 +6943,7 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
            "bot_chat_agents": bot_chat_agents(home), "work": [],
            "counts": {"working": 0, "needs_you": 0, "ready": 0, "waiting": 0, "questions": 0, "background": 0},
            "max_running": work_store.DEFAULT_MAX_RUNNING, "resolved_count": 0,
-           "workstream_sessions": []}
+           "workstream_sessions": [], "workstream_sessions_rev": sessions_revision([])}
     # Who drives the bot's screen now, apart from who used it last
     # (screen_lock; Eric 2026-11-05): any of its chats may hold it.
     out["screen"] = _screen_snapshot(home)
@@ -7872,8 +7864,10 @@ def _model_follow(store: work_store.Store, work: work_store.Work) -> dict:
         if not work_models.same(on, {key: put[key] for key in ("model", "provider") if put.get(key)}):
             if wanted.get("model") and work_models.same(on, {key: wanted[key] for key in ("model", "provider")
                                                              if wanted.get(key)}):
-                # On the setting's model after all (a switch whose answer was lost): kept as the plugin's.
+                # On the setting's model after all (a switch whose answer was lost): kept as the plugin's,
+                # and its level put on in this same send when that's what the lost switch didn't reach.
                 model_set({key: on[key] for key in ("model", "provider") if on.get(key)})
+                return None if work_models.same(on, wanted) else wanted
             return None  # else the user picked another model in its chat: theirs stands
         if not wanted.get("model") or work_models.same(on, wanted):
             return None

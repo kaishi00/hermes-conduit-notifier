@@ -180,6 +180,8 @@ def bot_chat(home: Path, profile: str, chat_id: str, *, strict: bool = False) ->
     workstream already running keeps its model rather than going onto the
     profile's for a chat whose pick it couldn't read."""
     unknown = None if strict else {}
+    outcome = ("a workstream it runs keeps its own model" if strict
+               else "the workstream starts on the profile's model")
     if not chat_id:
         return {}
     # Where a gateway's session authority hosts the chat (the Webapp), the pick is in the session's
@@ -188,8 +190,8 @@ def bot_chat(home: Path, profile: str, chat_id: str, *, strict: bool = False) ->
         from . import gateway_chats
         hosted = gateway_chats.chat_model(chat_id)
     except Exception:  # noqa: BLE001 — the workstream starts on the profile's model, as before
-        logger.warning("conduit_push: couldn't read the Bot Chat's model from the gateway's session authority; "
-                       "the workstream starts on the profile's model", exc_info=True)
+        logger.warning("conduit_push: couldn't read the Bot Chat's model from the gateway's session authority; %s",
+                       outcome, exc_info=True)
         return unknown
     if hosted is not None:
         if not hosted["own"]:
@@ -200,8 +202,7 @@ def bot_chat(home: Path, profile: str, chat_id: str, *, strict: bool = False) ->
     if not callable(read_back):
         # Not silent: on a Webapp whose TUI gateway module isn't loaded, Same as Bot Chat runs the profile's model.
         logger.info("conduit_push: this process can't read the Bot Chat's model (no session authority here has the "
-                    "chat open, and no dashboard session host is loaded); the workstream starts on the profile's "
-                    "model")
+                    "chat open, and no dashboard session host is loaded); %s", outcome)
         return unknown
     from . import pulse_hermes, room_setup
 
@@ -213,8 +214,7 @@ def bot_chat(home: Path, profile: str, chat_id: str, *, strict: bool = False) ->
             target = own() if callable(own) else None
             profile_model = tuple(target)[:2] if isinstance(target, (tuple, list)) else ()
     except Exception:  # noqa: BLE001 — the workstream starts on the profile's model, as before
-        logger.warning("conduit_push: couldn't read the Bot Chat's model; the workstream starts on the "
-                       "profile's model", exc_info=True)
+        logger.warning("conduit_push: couldn't read the Bot Chat's model; %s", outcome, exc_info=True)
         return unknown
     picked = overrides.get("model_override") if isinstance(overrides, dict) else None
     if not isinstance(picked, dict):

@@ -140,6 +140,8 @@ they run:
     dictation             Dictation words: the names, terms and corrections
                           speech to text and Conduit's calls expect, one list
                           per Hermes
+    project_pins          The project pinboard: notes, files and links pinned
+                          to a project's folder, for every chat working in it
 
 A module takes what it uses from another by module (``core.TokenError``), never
 by name, so a test that replaces ``plugin_api.core._calls_home`` replaces it

@@ -1198,6 +1198,15 @@ plugin or xAI refuses a call, the socket closes with a reason Conduit shows:
 | 4502 | xAI unreachable, the connection to xAI dropped, or the host timed out reading its xAI sign-in (retryable) |
 | 4500 | Grok Live failed on the host, e.g. it can't scope the profile (see the dashboard log) |
 
+A call idle for 60 seconds closes with 1000 "Idle for too long", so a phone
+gone without a close lets go of its slot. Idle means nothing from Conduit,
+nothing from xAI but its `ping` events (every 10 s), and Grok's audio played
+out: xAI sends a long reply 10-20 times faster than it plays while Conduit
+holds its microphone back on the speaker, so the relay sizes each audio delta
+from the session's output format (24 kHz PCM16 unless named) and waits for it.
+A barge-in ends the wait. Earlier plugins counted only Conduit's frames, and an
+answer longer than a minute was cut off (issue 1737).
+
 Frames from Conduit over 256 KiB close the socket with 1009. The dashboard's
 server reads a whole frame before the plugin sees it, so its own WebSocket size
 limit (uvicorn's `ws_max_size`, 16 MiB by default) is what bounds memory per
@@ -1269,7 +1278,11 @@ The socket takes the dashboard's WebSocket credential (`?ticket=`) and an
 optional `?profile=`. Close codes: 4503 not configured or invalid URL, 4401
 dashboard sign-in required, 4429 rate limited, 4400 the server refused, 4502
 unreachable or dropped (retryable), 4500 the relay failed on the host, 1009 a
-frame over 256 KB. A socket that sends nothing for 60 seconds is closed.
+frame over 256 KB. A call idle for 60 seconds is closed with 1000 "Idle for
+too long", as the Grok Live socket's is: idle means nothing from Conduit, nothing
+from the server but its `ping` events, and the audio the server sent already
+played out (the server sends a long reply faster than it plays, while Conduit
+holds its microphone back).
 
 ## Local Live: live calls through your own voice server (plugin 0.42+)
 
@@ -3501,6 +3514,50 @@ one (`subagent`): it hands the HTML back to the conversation that asked.
   version served.
 - Conduit shows Pages only on a plugin that reports the `pages` capability.
 
+## Project pinboard
+
+A project's page in Conduit (the phone and the desktop) has a Pinned section:
+notes, files and links every chat in the project draws on, whichever profile
+or app started it. They're kept with the project, in a hidden folder inside
+its folder, `.conduit/pinned/` (`index.json` lists each item and who pinned
+it, a note is `notes/<id>.md`, a file is `files/<name>`), so the bot reads
+them as ordinary files and the Folder tab browses them. In a git repository
+the folder is listed in `.git/info/exclude`, so the project's `.gitignore`
+never changes (a hosted or locked install leaves the repository's folder
+alone). Home, the host's home folder, has no pinboard, and a profile whose
+files are on its SSH machine has none yet.
+
+A new chat working in the project's folder (or a folder inside it) starts
+with the pinboard: each note's text, about 2,000 characters in all (a longer
+one is named with where to read the rest), and each file and link by name
+with its one line. A chat already open gets one line on its next turn when
+something is pinned, changed or removed, naming what. The block carries a
+`[pinboard <id> rev <n>]` mark, read back from what Hermes replays of earlier
+turns, so a chat that holds the current revision is told nothing more.
+
+Only a board this host made is the user's: `index.json` carries a seal made
+with a key kept in `~/.conduit/pinboard.key`. A pinboard that came with a
+clone or a download has none this host can check, so no chat is told it and
+the Pinned section shows it empty; pinning there starts the user's own.
+
+- `GET /api/plugins/conduit_push/project-pins?folder=…`: the items, the one
+  pinned last first (`id`, `kind` note, file or link, `title`, `line`, `by`,
+  `pinned_at`, `updated_at`; a note's `text` and `path`, a file's `path`,
+  `size` and `exists`, a link's `url`), with the board's `rev`.
+- `POST …/project-pins/add` with `folder` and `kind`: a note (`text`, up to
+  8,000 characters, and `title`, else its first line), a link (`url`, http or
+  https, `title`, `line`) or a file (`name`, base64 `data` up to 25 MB,
+  `title`, `line`; a name already pinned gets a number). `by` names who
+  pinned it. Up to 100 items a project.
+- `POST …/project-pins/edit` with `folder` and `id`: `title`, `line`, a
+  note's `text`, a link's `url`; with `expected_updated_at`, a change made
+  meanwhile is refused with 409.
+- `POST …/project-pins/remove` with `folder` and `id`: takes it off and
+  deletes its note or file.
+- The folder is checked as the Folder tab checks a root: on a hosted or
+  locked install it stays inside the folder Hermes keeps files in. Conduit
+  shows Pinned only on a plugin that reports the `project-pins` capability.
+
 ## Workspace files (plugin 0.109+)
 
 Conduit's Folder tab, beside Artifacts, browses one folder at a time: the
@@ -4803,7 +4860,7 @@ reaches the same computer through the same driver, bar and Stop; the turn line
 and this tool's description say either works there. Its actions are `computer_use`'s (`capture` with `som`,
 `vision` or `ax`, `click`, `double_click`, `right_click`, `middle_click`,
 `drag`, `scroll`, `type`, `key`, `set_value`, `wait`, `list_apps`,
-`list_windows`, `focus_app`, plus `launch_app`), and Conduit runs each with
+`list_windows`, `focus_app`, plus `launch_app` and `point`), and Conduit runs each with
 trycua's cua-driver, which it downloads when the user turns the feature on.
 
 `type` and `key` go to the window the bot captured without bringing it to
@@ -4817,6 +4874,20 @@ Each input action's answer carries the driver's verdict:
 `effect` (`confirmed`, `unverifiable`, `suspected_noop`, `partial` or
 `refused`), `route`, `delivery`, and when it has one, `escalation`
 (`{target: pixel|foreground|..., reason}`) and a `hint` on what to try next.
+
+Show me where (with a Conduit for desktop that says it can, `can=point` on
+`/pc/next`): `point` outlines an
+element or coordinate from the last capture on the screen, with a short
+`label`, for `seconds` (8 by default, 30 at most), and presses nothing, so a
+bot asked where something is, or to walk the user through a task, shows them
+and lets them click. A click action with `confirm: true` outlines its target
+and asks the user on the computer (Click or Don't Click) before it clicks;
+the bot is told to use it for a click that sends, deletes, buys or can't be
+undone that the user didn't ask for in those words. Don't Click answers
+`declined`, and nothing is clicked; no answer in time answers `no_answer`, and
+the bot is told it isn't known whether the click ran. A Conduit that doesn't
+say it can gets neither: the tool answers `update_needed`, since an older one
+would click without asking.
 
 The user is in charge on that computer:
 
@@ -4838,15 +4909,16 @@ The user is in charge on that computer:
 The tool is listed whether or not a computer has offered control (one that has,
 in the last 30 days, can be named), and says when none is online, when more
 than one is (the bot names one with
-`computer`), when the user didn't answer the ask in two minutes, or when they
+`computer`), when the user didn't answer the ask in two minutes (for a chat's first click
+it was told to confirm, the allow ask's three minutes and then two for Click), or when they
 turned it down or stopped it. Subagents can't use it. The plugin logs each
 action's time, chat and outcome in `conduit-pc/log.jsonl` (never what was
 typed or seen); requests and answers are deleted once the tool reads them.
 
 | Method | Path | Body | Answer |
 | --- | --- | --- | --- |
-| GET | `/api/plugins/conduit_push/pc/next?computer=&name=&platform=&wait=&profile=` | | `{ok, requests: [{id, computer, session, chat, action, args, at, needs_ok, takes_over?}]}`: the actions waiting for this computer, held open up to `wait` seconds (25 at most) until one arrives; each call marks the computer online under `name` for 45 seconds |
-| POST | `/api/plugins/conduit_push/pc/result?profile=` | `{computer, id, result}` | `{ok, taken}`: `result` is `{ok, grant?: allowed\|denied, code?: denied\|stopped\|off\|..., message?, image?, mime?, width?, height?, window_title?, elements?: [{index, role, label, bounds}], apps?, windows?, effect?, route?, delivery?, escalation?: {target, reason}, hint?}`; at most 12 MB |
+| GET | `/api/plugins/conduit_push/pc/next?computer=&name=&platform=&wait=&can=&profile=` | | `{ok, requests: [{id, computer, session, chat, action, args, at, needs_ok, takes_over?}]}`: the actions waiting for this computer, held open up to `wait` seconds (25 at most) until one arrives; each call marks the computer online under `name` for 45 seconds, able to do what `can` lists (`point`: the point action and a click's `confirm`) |
+| POST | `/api/plugins/conduit_push/pc/result?profile=` | `{computer, id, result}` | `{ok, taken}`: `result` is `{ok, grant?: allowed\|denied, code?: denied\|stopped\|off\|declined\|..., message?, image?, mime?, width?, height?, window_title?, elements?: [{index, role, label, bounds}], apps?, windows?, effect?, route?, delivery?, escalation?: {target, reason}, hint?}`; at most 12 MB |
 | POST | `/api/plugins/conduit_push/pc/stop?profile=` | `{computer}` | `{ok, stopped}`: the user pressed Stop for that computer, there or on the phone; an open `/pc/next` then answers `stopped: true` |
 | DELETE | `/api/plugins/conduit_push/pc/computer?computer=&profile=` | | `{ok}`: control turned off there |
 | GET | `/api/plugins/conduit_push/pc/ask?computer=&id=&profile=` | | `{ok, status}`: the phone's copy of a request's ask (its `ask`): `waiting`, `allowed`, `denied`, `closed` or `gone` |

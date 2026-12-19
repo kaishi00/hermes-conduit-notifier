@@ -15,6 +15,96 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.303.5 (2026-12-19)
+
+### Fixes
+
+- When nobody answered the allow ask before a bot's first click it was told to confirm, the bot was told it
+  wasn't known whether the click ran, and captured to check, which asked again. It's now told to have you
+  allow it, as for any first action, and an allow ask turned down on the phone is a no, not another ask.
+
+## 0.303.4 (2026-12-19)
+
+### Fixes
+
+- A true or false where an element number or [x, y] goes is refused with a note, instead of being sent to
+  your computer.
+- A bot's first click it was told to confirm now waits for the whole allow ask, and then the whole Click ask.
+
+## 0.303.3 (2026-12-19)
+
+### Fixes
+
+- A pin whose save fails no longer leaves its file behind, so pinning the same file again keeps its name.
+
+## 0.303.2 (2026-12-19)
+
+### Fixes
+
+- A bot's first click it was told to confirm on your computer now waits for both of your answers (allow
+  the chat, then Click), instead of giving up partway.
+
+## 0.303.1 (2026-12-19)
+
+### Fixes
+
+- When the pinboard's key can't be read, every pinboard action now says the key is the problem
+  (naming the key file in use) instead of showing an empty board or saying an item is gone, and a
+  pin that fails for it leaves no stray file behind.
+
+## 0.303.0 (2026-12-19)
+
+### New and improved
+
+- A bot driving your computer through Control from Hermes can show you where something is: it outlines
+  the control on the screen without pressing it, so you can do the clicking yourself.
+- Before a click that sends, deletes or buys something, a bot can outline the target and ask you on the
+  computer before it clicks.
+
+## 0.302.1 (2026-12-19)
+
+### Fixes
+
+- A project pinboard with a damaged index.json reads as empty instead of failing,
+  and a pinboard key that can't be read says so.
+
+## 0.302.0 (2026-12-19)
+
+### New and improved
+
+- Projects have a pinboard: notes, files and links pinned on a project's page in Conduit are kept in a hidden
+  folder inside the project (out of git), and every new chat there starts with the notes and a list of the rest.
+  A chat already open hears in one line when something is pinned or changed.
+
+## 0.301.6 (2026-12-19)
+
+### Fixes
+
+- A Grok Live or Local Live call on the speaker no longer hangs up when an
+  answer runs past a minute: the host now waits for the answer to finish
+  playing before it counts the call as idle.
+
+## 0.301.5 (2026-12-19)
+
+### Fixes
+
+- A Conduit Studio note steered into a workstream's chat no longer shows on the board as something you said.
+- When a Studio note lands right after your message in a Bot Chat, a work send still carries your words, and a
+  steered message that opens with indented code keeps its indent.
+
+## 0.301.4 (2026-12-19)
+
+### Fixes
+
+- When a switch of a workstream's model went through but its answer was lost, the next new work now also sets the Workstream Model's reasoning level in the same send, instead of one send later.
+
+## 0.301.3 (2026-12-19)
+
+### Fixes
+
+- Linked Rooms and Links make far fewer connections and DNS lookups to the rooms mailbox.
+- A send with no Idempotency-Key that finds its kept connection closed is no longer sent again, so a mailbox can't store it twice.
+
 ## 0.301.2 (2026-12-19)
 
 ### Fixes

@@ -57,8 +57,10 @@ ONLINE_S = 45.0
 # Hermes caches a tool's availability per process, so it can't follow a
 # computer going on and offline. The tool says when it's offline.
 KNOWN_S = 30 * 86400.0
-# A claimed request whose computer never answered is dropped after this.
-STALE_S = 300.0
+# A claimed request whose computer never answered is dropped after this. Longer than the tool's
+# longest wait (a first confirmed click: the allow ask, the Click card and 30 s), so no sweep takes
+# a result the tool is still waiting for.
+STALE_S = 600.0
 # A chat counts as controlling a computer while it acted this recently: the
 # computer's bar stays a minute after the last action.
 CONTROLLING_S = 60.0
@@ -67,6 +69,10 @@ MAX_NAME_CHARS = 64
 MAX_TITLE_CHARS = 120
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 PLATFORMS = ("windows", "mac", "linux")
+# What a computer's Conduit says it can do beyond the first actions, so the tool never hands
+# an action to one that would run it without the part that keeps it safe: "point" is the
+# point action and a click's confirm (Show me where), which an older Conduit would click without.
+FEATURES = ("point",)
 GRANT_STATES = ("allowed", "denied")
 
 
@@ -74,6 +80,17 @@ class PcControlError(Exception):
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
         self.status = status
+
+
+def features_of(can: Any) -> list[str]:
+    """The FEATURES a poll's comma-separated ``can`` names."""
+    return sorted({part.strip() for part in can.split(",")} & set(FEATURES)) if isinstance(can, str) else []
+
+
+def needs_feature(request: dict[str, Any]) -> str | None:
+    """The feature a request needs the computer to have, if any."""
+    args = request.get("args") if isinstance(request.get("args"), dict) else {}
+    return "point" if request.get("action") == "point" or args.get("confirm") is True else None
 
 
 def clean_id(value: Any, what: str = "id") -> str:
@@ -94,10 +111,12 @@ class PcControlStore:
 
     # --- computers ------------------------------------------------------------
 
-    def note_computer(self, computer: str, name: Any, platform: Any) -> dict[str, Any]:
-        """A computer asked for work: it's online, under the name it gave."""
+    def note_computer(self, computer: str, name: Any, platform: Any, can: Any = "") -> dict[str, Any]:
+        """A computer asked for work: it's online, under the name it gave, able to do what ``can`` lists
+        (comma-separated FEATURES; anything else is dropped)."""
         computer = clean_id(computer, "computer")
         platform = platform if platform in PLATFORMS else "windows"
+        features = features_of(can)
         now = self.clock()
         with self._json("computers.json") as state:
             computers = state.setdefault("computers", {})
@@ -105,8 +124,9 @@ class PcControlStore:
             # A write each time would rewrite the file every long poll; the
             # online window is far longer than this.
             if entry.get("name") != clean_name(name) or entry.get("platform") != platform \
-                    or now - float(entry.get("seen") or 0) > 10.0:
-                computers[computer] = {"name": clean_name(name), "platform": platform, "seen": now}
+                    or (entry.get("can") or []) != features or now - float(entry.get("seen") or 0) > 10.0:
+                computers[computer] = {"name": clean_name(name), "platform": platform, "seen": now,
+                                       **({"can": features} if features else {})}
             return dict(computers[computer])
 
     def computers(self) -> dict[str, dict[str, Any]]:
@@ -250,9 +270,13 @@ class PcControlStore:
             self._write_file(folder / f"{request['id']}.json", request)
         return request
 
-    def claim(self, computer: str) -> list[dict[str, Any]]:
+    def claim(self, computer: str, can: list[str] | None = None) -> list[dict[str, Any]]:
         """The requests waiting for this computer, oldest first, marked taken
-        so a second poll doesn't run them again."""
+        so a second poll doesn't run them again. ``can``: what the polling
+        Conduit said it can do (None: anything). A request it can't run safely
+        (point, a confirmed click) is answered update_needed instead, never
+        handed over: the tool checked the computer's last poll, and an older
+        Conduit polling under the same id since would click without asking."""
         computer = clean_id(computer, "computer")
         taken = []
         # Stop holds the same lock while it answers (stop()).
@@ -262,6 +286,10 @@ class PcControlStore:
                     continue
                 if (self._dir("results") / f"{request['id']}.json").exists():
                     continue  # answered already (stopped): never run it
+                if can is not None and needs_feature(request) not in (None, *can):
+                    self._write_file(self._dir("results") / f"{request['id']}.json",
+                                     {"ok": False, "code": "update_needed"})
+                    continue
                 path = self._dir("requests") / f"{request['id']}.json"
                 try:
                     os.replace(path, path.with_suffix(".claimed"))

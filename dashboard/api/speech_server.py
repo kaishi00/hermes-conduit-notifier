@@ -47,8 +47,8 @@ SPEECH_SERVER_CONNECT_TIMEOUT_S = 5.0
 SPEECH_SERVER_SETUP_TIMEOUT_S = 10.0
 # The test waits this long for the server's first event (session.created).
 SPEECH_SERVER_TEST_FIRST_EVENT_S = 5.0
-# Conduit streams audio for the whole utterance, so a quiet client is gone;
-# closing it frees its open-relay slot.
+# A relay whose Conduit is gone (no FIN) frees its open-relay slot after this
+# long idle: grok_live.RealtimeIdleWatch says what counts as in use.
 SPEECH_SERVER_IDLE_S = 60.0
 SPEECH_SERVER_LIMIT = 30
 SPEECH_SERVER_WINDOW_S = 60.0
@@ -885,15 +885,18 @@ async def _speech_server_relay(ws: WebSocket, refuse: Callable[[int, str], Any],
     if read_back is not None:
         read_back.attach(upstream.send, upstream.close)
 
+    idle = grok_live.RealtimeIdleWatch(SPEECH_SERVER_IDLE_S)
+
     async def client_to_server() -> None:
         while True:
-            message = await asyncio.wait_for(ws.receive(), timeout=SPEECH_SERVER_IDLE_S)
+            message = await ws.receive()
             if message.get("type") == "websocket.disconnect":
                 return
             text, data = message.get("text"), message.get("bytes")
             size = len(text.encode("utf-8")) if text is not None else len(data or b"")
             if size > SPEECH_SERVER_MAX_CLIENT_FRAME_BYTES:
                 raise ValueError("frame too large")
+            idle.from_client(text)
             if text is not None:
                 if intercept is not None and await intercept(text):
                     continue
@@ -914,9 +917,14 @@ async def _speech_server_relay(ws: WebSocket, refuse: Callable[[int, str], Any],
             if isinstance(frame, str) and not dialect.keeps(frame):
                 continue
             if read_back is not None and isinstance(frame, str):
-                frame = await read_back.from_server(frame)
-                if frame is None:
+                passed = await read_back.from_server(frame)
+                # Audio the read-back drops never plays (issue 1737's #1740 review).
+                idle.from_server(frame, plays=passed is not None)
+                if passed is None:
                     continue
+                frame = passed
+            else:
+                idle.from_server(frame if isinstance(frame, str) else None)
             async with send_lock:
                 if isinstance(frame, str):
                     await ws.send_text(frame)
@@ -930,23 +938,25 @@ async def _speech_server_relay(ws: WebSocket, refuse: Callable[[int, str], Any],
 
     outbound = asyncio.create_task(client_to_server())
     inbound = asyncio.create_task(server_to_client())
+    watchdog = asyncio.create_task(idle.wait_idle())
     try:
-        done, _ = await asyncio.wait({outbound, inbound}, return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait({outbound, inbound, watchdog}, return_when=asyncio.FIRST_COMPLETED)
     finally:
         if read_back is not None:
             read_back.close()
-        for task in (outbound, inbound):
+        for task in (outbound, inbound, watchdog):
             task.cancel()
         with contextlib.suppress(Exception):
             await upstream.close()
-        await asyncio.gather(outbound, inbound, return_exceptions=True)
+        await asyncio.gather(outbound, inbound, watchdog, return_exceptions=True)
+    if watchdog in done and outbound not in done and inbound not in done:
+        await refuse(1000, "Idle for too long")
+        return
     outbound_failure = None if outbound.cancelled() else outbound.exception()
     inbound_failure = None if inbound.cancelled() else inbound.exception()
     if outbound in done and not isinstance(outbound_failure, ConnectionClosed):
         if isinstance(outbound_failure, ValueError):
             await refuse(1009, "Frame too large")
-        elif isinstance(outbound_failure, asyncio.TimeoutError):
-            await refuse(1000, "Idle for too long")
         return
     if inbound_failure is not None and not isinstance(inbound_failure, ConnectionClosed):
         logger.warning("Speech server relay failed: %s", type(inbound_failure).__name__)

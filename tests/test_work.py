@@ -1523,6 +1523,18 @@ def test_new_work_sent_to_an_older_workstream_runs_on_the_workstream_model_set_n
         assert call("work_send", {"ref": "W2", "text": text})["ok"]
     assert [p["value"] for _, p, _ in hermes.named("config.set")] == [
         "deepseek-v4.1-flash --provider opencode-go --session"]
+    # A lost switch that never reached the setting's level: the level goes on in that same send.
+    work.app_set_settings(home, {"workstream_model": {"model": "deepseek-v4.1-flash", "provider": "opencode-go",
+                                                      "reasoning_effort": "high"}})
+    on.set_meta("model_on:W2", json.dumps({"model": "glm-5.4", "provider": "zai"}))
+    hermes._sessions[runtime]["agent"] = types.SimpleNamespace(model="deepseek-v4.1-flash", provider="opencode-go")
+    hermes._sessions[runtime]["running"] = False
+    on.update("W2", status="done")
+    hermes.calls.clear()
+    assert call("work_send", {"ref": "W2", "text": "And October."})["ok"]
+    assert [(p["key"], p["value"]) for _, p, _ in hermes.named("config.set")] == [("reasoning", "high")]
+    assert json.loads(on.get_meta("model_on:W2")) == {"model": "deepseek-v4.1-flash", "provider": "opencode-go",
+                                                      "reasoning_effort": "high"}
 
 
 def test_a_workstream_on_a_model_named_for_it_alone_keeps_it_for_new_work(on, home, hermes, monkeypatch):
@@ -7290,8 +7302,15 @@ def test_the_workstream_chats_list_is_left_out_while_the_client_holds_it(on, her
     again = work.app_list(on.home, sessions_rev=rev)
     assert len(again["workstream_sessions"]) == 2 and again["workstream_sessions_rev"] != rev
     assert again["workstream_sessions_rev"] == work.sessions_revision(list(reversed(again["workstream_sessions"])))
+    # No two lists share a revision, ids with a newline included.
+    assert work.sessions_revision(["a\nb"]) != work.sessions_revision(["a", "b"])
     # The Resolved list is answered the same way.
     assert "workstream_sessions" not in work.app_list(on.home, resolved=True, sessions_rev=again["workstream_sessions_rev"])
+
+
+def test_a_bot_with_no_work_yet_names_its_empty_list_too(home):
+    listed = work.app_list(home)
+    assert listed["workstream_sessions"] == [] and listed["workstream_sessions_rev"] == work.sessions_revision([])
 
 
 def test_a_calls_job_settles_with_its_turn_without_waking_the_bot_chat(on, hermes):
@@ -7379,6 +7398,32 @@ def test_another_chat_sends_the_users_words_to_a_workstream_and_stops_one(on, he
     refused = call("work_send", {"ref": ref, "text": "Carry on."}, session_id=chat)
     assert refused["error"] == "not_users_turn" and refused["note"] == work.ELSEWHERE_NOT_USERS
     assert call("work_stop", {"ref": ref}, session_id=chat)["error"] == "not_users_turn"
+
+
+def test_a_steered_send_from_another_chat_quotes_the_users_words_from_its_rows(on, hermes):
+    # Notifier #1739: the send reads the user's words from the chat's own saved rows, end to end: a follow-up
+    # steered in from the Watch, then a Studio note steered after it in the same turn.
+    start(title="Estimate", instructions="Draft the kitchen estimate.")
+    chat = "20261218_plain_chat"
+    import sqlite3
+
+    db = sqlite3.connect(on.home / "state.db")
+    db.execute("CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, "
+               "content TEXT, display_kind TEXT, tool_calls TEXT)")
+    db.executemany("INSERT INTO messages (session_id, role, content, display_kind) VALUES (?, 'user', ?, 'steer')",
+                   [(chat, "[OUT-OF-BAND USER MESSAGE from the Watch]\nUse the revised numbers for the estimate\n"
+                           "[/OUT-OF-BAND USER MESSAGE]"),
+                    (chat, '[OUT-OF-BAND USER MESSAGE]\nConduit Studio: the user left notes on "Pilot". Call '
+                           "studio_notes to get them.\n[/OUT-OF-BAND USER MESSAGE]")])
+    db.commit()
+    db.close()
+    hermes.calls.clear()
+    sent = call("work_send", {"ref": "W1", "text": "Use the revised numbers."}, session_id=chat)
+    assert sent["ok"], sent
+    submitted = [entry[1] for entry in hermes.calls if entry[0] in ("prompt.submit", "session.steer",
+                                                                     "session.redirect")]
+    assert submitted and "Use the revised numbers for the estimate" in submitted[-1]["text"]
+    assert "Conduit Studio" not in submitted[-1]["text"]
 
 
 def test_a_turn_only_a_background_notice_began_passes_nothing_on(home):
@@ -7470,7 +7515,9 @@ def test_a_steered_follow_up_is_quoted_as_the_users_words(home):
                ("chat", "user", f"[OUT-OF-BAND USER MESSAGE]\n{note}\n[/OUT-OF-BAND USER MESSAGE]", "steer"))
     db.commit()
     db.close()
-    assert work._users_words(home, "chat") == ""
+    # Only Studio's note steered in after the user's words in the same turn: theirs are still this turn's
+    # (notifier #1739).
+    assert work._users_words(home, "chat") == "Stop the estimate."
     assert not work.work_coord._users_own((f"[OUT-OF-BAND USER MESSAGE]\n{note}\n[/OUT-OF-BAND USER MESSAGE]",
                                            "steer"))
     db = sqlite3.connect(home / "state.db")
@@ -7478,6 +7525,30 @@ def test_a_steered_follow_up_is_quoted_as_the_users_words(home):
     db.commit()
     db.close()
     assert work._users_words(home, "chat") == ""
+
+
+def test_a_studio_note_alone_in_a_new_turn_quotes_nothing_and_code_keeps_its_indent(home):
+    # Notifier #1739: the turn's prompts are walked, but only since the reply that ended the last turn, so a
+    # Studio note steered alone into a new turn never quotes the user's words from before.
+    import sqlite3
+
+    home.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(home / "state.db")
+    db.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, "
+               "display_kind TEXT, tool_calls TEXT)")
+    note = 'Conduit Studio: the user left notes on "Pilot". Call studio_notes to get them.'
+    db.executemany("INSERT INTO messages (session_id, role, content, display_kind, tool_calls) VALUES (?, ?, ?, ?, ?)",
+                   [("chat", "user", "Draft the estimate.", None, None), ("chat", "assistant", "Done.", None, None),
+                    ("chat", "user", f"[OUT-OF-BAND USER MESSAGE]\n{note}\n[/OUT-OF-BAND USER MESSAGE]", "steer",
+                     None)])
+    db.commit()
+    db.close()
+    assert work._users_words(home, "chat") == ""
+    # A steer that opens with indented code keeps that first line's indent; a marker with words after it on
+    # its own line gives them without the blank between.
+    steered = sys.modules["conduit_push.studio_plan_note"].steered_words
+    assert steered("[OUT-OF-BAND USER MESSAGE]\n    x = 1\ny = 2\n[/OUT-OF-BAND USER MESSAGE]") == "    x = 1\ny = 2"
+    assert steered("[OUT-OF-BAND USER MESSAGE from the Watch] Stop.[/OUT-OF-BAND USER MESSAGE]") == "Stop."
 
 
 def test_another_chat_changes_only_the_bot_chats_workstreams(on, hermes):

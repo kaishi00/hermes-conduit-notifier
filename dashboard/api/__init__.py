@@ -82,6 +82,7 @@ MODULES = (
     "feeds",
     "event_routes",
     "dictation",
+    "project_pins",
 )
 
 

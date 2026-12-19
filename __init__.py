@@ -19,7 +19,7 @@ from hermes_constants import get_hermes_home
 
 from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, call_tool, carried_display, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, conduit_here, cron_bot_chat, cron_push_outcomes, cron_recovery_scope, cron_runs, goal_continuations,
                desktop_selected, dictation_vocabulary, event_routes, event_routes_tool, feed_tool, forks, guest_rules, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
-               location_tool, maps_tool, memory_scan, notify_tool, page_tool, pc_control_tool, pet_say_tool, phone_tool, present_tool, profile_copies, pulse, pulse_tag,
+               location_tool, maps_tool, memory_scan, notify_tool, page_tool, pc_control_tool, pet_say_tool, phone_tool, present_tool, profile_copies, project_pins, pulse, pulse_tag,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
                room_memory, room_planner, room_posts, room_rules, room_tool, standing_notes,
@@ -2392,6 +2392,8 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         # A film's chat in Conduit Studio: what goes on its Plan's pages, and a nudge every few messages (studio_plan_note).
         ("studio_plan", None if child else (lambda: _studio_plan_note(session_id, kwargs.get("conversation_history"), told,
                                                                      kwargs.get("user_message")))),
+        # What the user pinned to the chat's project: the whole board once, then a line per change (project_pins).
+        ("project_pins", None if child else (lambda: _project_pins_note(session_id, kwargs.get("conversation_history")))),
         # A room's private chat is told which room it's about (room_chats).
         ("room_chat", None if child else (lambda: _room_chat_note(session_id))),
         # A room of only the owner's own Hermes runs as at home, which its turn is told (room_rules.OWN_FRAMING).
@@ -2455,6 +2457,39 @@ def _run_notes(steps: list[Any], started: float) -> list[str | None]:
         logger.warning("conduit_push: pre_llm_call took %.1f s, over %g s; skipped %s this turn",
                        _monotonic() - started, HOOK_BUDGET_S, ", ".join(skipped))
     return [notes.get(name) for name, _ in live]
+
+
+def _project_pins_note(session_id: str, history: Any) -> str | None:
+    """The chat's project pinboard, as project_pins.note tells it: the folder
+    is the chat's own (Hermes' session row), mapped to this host for a Docker
+    profile, and the board the nearest one above it."""
+    try:
+        home = get_hermes_home()
+        cwd = str(push_place._session_row(home, session_id).get("cwd") or "").strip()
+        if not cwd:
+            return None
+        seen = cwd
+        try:
+            from hermes_cli.web_server_files import _agent_fs_path
+
+            cwd = str(_agent_fs_path(cwd, profile_home=home))
+        except Exception:  # noqa: BLE001 — an older Hermes: the chat's paths are this host's
+            pass
+        folder = project_pins.find_board(cwd)
+        if not folder:
+            return None
+        # Read on this host, named as the chat sees it (a Docker profile's
+        # container path), so the paths it's told open in its terminal.
+        shown = None
+        if seen != cwd:
+            shown = os.path.normpath(os.path.join(seen, os.path.relpath(folder, os.path.realpath(cwd))))
+            # A board above what the container mounts isn't the chat's to open.
+            if os.path.realpath(str(_agent_fs_path(shown, profile_home=home))) != folder:
+                return None
+        return project_pins.note(folder, standing_notes.replayed(history), shown=shown)
+    except Exception:  # noqa: BLE001 — a hook must never break the turn
+        logger.debug("conduit_push: project pinboard note failed", exc_info=True)
+        return None
 
 
 def _computer_note() -> str | None:
