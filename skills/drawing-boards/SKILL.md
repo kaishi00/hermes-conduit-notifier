@@ -233,7 +233,8 @@ so it answers on the device as they move it, with no message to you:
   in a sandbox.
 - `bind` on an element makes a value follow: `{"to": "value", "expr":
   "flour"}` or `` {"to": "label", "expr": "`Servings: ${servings}`"} ``. A
-  field's value binds to one state name, which it reads and writes. Write
+  field's value binds to one state name, which it reads and writes; its
+  label stays as you wrote it. A `run` button needs `code` on the card. Write
   every element's starting value too (`"value": "500 g"`): it shows before
   the code runs and wherever it can't.
 - Inputs: `slider` and `stepper` (`min`, `max`, `step`) and `segmented`
@@ -241,6 +242,9 @@ so it answers on the device as they move it, with no message to you:
   (`on`) on the device; a `send` button's target can bind to state, so
   "Scale to 6 servings" goes as the user's message when they want you to
   carry on.
+- What the user leaves on the card is saved for every one of their
+  devices, and you hear its values at the chat's next turn: give a card
+  you'll show again a `live` name so it keeps them.
 - Nest sections: give one an `id` and later ones `in` it, with `layout`
   `grid` (`columns` 2 to 4) or `tabs` (each section inside it gets a
   `label`), three levels deep at most.

@@ -528,6 +528,10 @@ ROUTE_CAPABILITIES = (
     # for every Conduit, and heard by Hermes at the chat's next turn (Cards
     # Hermes shows).
     "board-checklists",
+    # GET/POST /boards/card-state: an interactive card's state, saved once the
+    # user stops changing it, for every Conduit, and heard by Hermes at the
+    # chat's next turn (Cards Hermes shows).
+    "card-state",
     # GET /boards/rooms: the boards agents showed in a room this host runs,
     # which Conduit draws under their messages (Cards Hermes shows).
     "room-boards",

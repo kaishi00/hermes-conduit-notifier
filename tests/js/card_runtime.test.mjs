@@ -195,3 +195,41 @@ test("a state value named __proto__ is ignored and can't be set", () => {
   assert.deepEqual(out.state, { n: 5 });
   assert.equal(({}).polluted, undefined);
 });
+
+test("a send button's bound message that isn't plain keeps its starting value", () => {
+  const card = runtime().createCard({
+    type: "composed",
+    state: [{ name: "who", text: "@mom hi" }],
+    sections: [{ items: [{ kind: "text", text: "x" }] }],
+    actions: [
+      { label: "Send", action: "send", target: "Say hi", bind: [{ to: "target", expr: "who" }] },
+      { label: "Copy", action: "copy", target: "start", bind: [{ to: "target", expr: "who" }] },
+    ],
+  });
+  const out = card.render();
+  assert.equal(out.card.actions[0].target, "Say hi");
+  assert.equal(out.card.actions[1].target, "@mom hi", "a copy isn't a message");
+  assert.equal(out.errors.length, 1);
+});
+
+test("code that returns before its functions are read runs nothing and the card still draws", () => {
+  const card = runtime().createCard({ ...bagels, code: "return 1;" });
+  const out = card.dispatch({ path: "sections.0.items.3" });
+  assert.equal(out.card.sections[0].items[1].value, "500 g");
+  assert.ok(out.errors.some((error) => error.startsWith("code:")));
+});
+
+test("a bound message is checked as the host reads it, trimmed and never empty", () => {
+  const card = runtime().createCard({
+    type: "composed",
+    state: [{ name: "a", text: " /new" }, { name: "b", text: "   " }],
+    sections: [{ items: [{ kind: "text", text: "x" }] }],
+    actions: [
+      { label: "One", action: "send", target: "Hi", bind: [{ to: "target", expr: "a" }] },
+      { label: "Two", action: "send", target: "Hey", bind: [{ to: "target", expr: "b" }] },
+    ],
+  });
+  const out = card.render();
+  assert.deepEqual(out.card.actions.map((action) => action.target), ["Hi", "Hey"]);
+  assert.equal(out.errors.length, 2);
+});

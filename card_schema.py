@@ -495,6 +495,13 @@ def _apply_rules(card: dict[str, Any], raw: dict[str, Any], notes: list[str] | N
     # Buttons and fields are checked over the whole card (ids, the one
     # primary), sections first, then the foot's actions.
     controls = _Controls()
+    # State first, so a field's value bind can name only a value the card has.
+    if "state" in card:
+        card["state"] = _state_rules(card["state"], f"{path}.state", notes)
+        if not card["state"]:
+            del card["state"]
+    controls.states = {entry["name"] for entry in card.get("state", [])}
+    controls.has_code = "code" in card
     if kind == "composed":
         sections = _composed_rules(card["sections"], controls, f"{path}.sections", notes)
         if not sections:
@@ -508,10 +515,6 @@ def _apply_rules(card: dict[str, Any], raw: dict[str, Any], notes: list[str] | N
             card["actions"] = actions
         else:
             del card["actions"]
-    if "state" in card:
-        card["state"] = _state_rules(card["state"], f"{path}.state", notes)
-        if not card["state"]:
-            del card["state"]
     if controls.code and "code" not in card:
         # With no code, no function runs: an on and a run button go, and a
         # bind stays only when there is state for it to read.
@@ -680,7 +683,7 @@ _ELEMENT_FIELDS = {"text": ("text", "role", "tone", "bind"), "metric": ("value",
 # button's target never follow state, so nothing typed can leave in a link.
 _BIND_TARGETS = {"text": ("text", "tone"), "metric": ("value", "label", "change", "tone"), "badge": ("text", "tone"),
                  "icon": ("tone",), "image": ("label",), "progress": ("progress", "label", "tone"),
-                 "field": ("value", "label"), "button": ("label", "target")}
+                 "field": ("value",), "button": ("label", "target")}
 _ELEMENT_NEEDS = {"text": ("text",), "metric": ("value",), "badge": ("text",), "icon": ("symbol",), "image": ("url",),
                   "progress": ("progress",), "divider": (), "field": ("id", "input"), "button": ("label", "action")}
 # Which field fits which input.
@@ -741,6 +744,10 @@ class _Controls:
         self.primary = False
         # Whether a bind, an on or a run button is there, for the code check.
         self.code = False
+        # Whether the card has code a run button can call, and the names of
+        # its state values a field's value can bind to.
+        self.has_code = False
+        self.states: set[str] = set()
 
 
 def _a(word: str) -> str:
@@ -864,8 +871,8 @@ def _bind_rules(element: dict[str, Any], targets: tuple[str, ...], controls: _Co
             _note(notes, f"{path}.bind[{index}].to: {bind['to']} doesn't follow state here, left out")
         elif any(kept["to"] == bind["to"] for kept in binds):
             _note(notes, f"{path}.bind[{index}].to: {bind['to']} is bound already, left out")
-        elif element.get("kind") == "field" and bind["to"] == "value" and not _js_name(bind["expr"]):
-            _note(notes, f"{path}.bind[{index}].expr: a field's value names one state value, left out")
+        elif element.get("kind") == "field" and bind["to"] == "value" and bind["expr"] not in controls.states:
+            _note(notes, f"{path}.bind[{index}].expr: a field's value names one of the card's state values, left out")
         else:
             binds.append(bind)
     if binds:
@@ -986,6 +993,11 @@ def _button_rules(button: dict[str, Any], controls: _Controls, path: str, notes:
         if not _js_name(button.get("on")):
             _note(notes, f"{path}.on: a run button needs the name of a function in the card's code, dropped")
             return False
+        if not controls.has_code:
+            # Before the primary is counted, so a run button that goes
+            # never makes a later one plain.
+            _note(notes, f"{path}: a run button needs code on the card, dropped")
+            return False
         for key in ("target", "id", "confirm"):
             if button.pop(key, None) is not None:
                 _note(notes, f"{path}.{key}: a run button has none, left out")
@@ -1050,12 +1062,9 @@ def without_actions(card: dict[str, Any], keep: tuple[str, ...] = ()) -> dict[st
         else:
             del card["actions"]
     if "sections" in card:
-        sections = []
-        for section in card["sections"]:
-            items = [element for element in section["items"] if element["kind"] != "field"
-                     and (element["kind"] != "button" or element["action"] in keep)]
-            if items:
-                sections.append({**section, "items": items})
+        sections = pruned_sections([{**section, "items": [
+            element for element in section["items"] if element["kind"] != "field"
+            and (element["kind"] != "button" or element["action"] in keep)]} for section in card["sections"]])
         if not sections:
             return None
         card["sections"] = sections
