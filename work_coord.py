@@ -60,7 +60,7 @@ _OURS = ("start", "send", "answer", "continue", "screen")
 _APP_TAPPED = "The user tapped "
 _WORDS_AT = "words_at:"
 _STEER_OPEN = re.compile(r"\[OUT-OF-BAND USER MESSAGE[^\]\n]*\]")
-_STEER_CLOSE = STEER_CLOSE = "[/OUT-OF-BAND USER MESSAGE]"
+STEER_CLOSE = "[/OUT-OF-BAND USER MESSAGE]"
 # The opening marker with the blanks after it on its own line, the words' own indent left alone.
 STEER_OPEN_INLINE = re.compile(_STEER_OPEN.pattern + r"[ \t]*(?=[^\s])|" + _STEER_OPEN.pattern)
 # User rows Hermes writes itself, nobody's message: its summary of the chat
@@ -361,11 +361,6 @@ def ended_on_notice(home: Path, session_id: Any) -> bool:
     # "[System: ..." nudges) start no turn of their own: left out.
     said = [content for content in said if not (hermes_own(content) and not content.startswith(_DONE_NOTICES))]
     return bool(said) and all(content.startswith(BACKGROUND_NOTICE_HEAD) for content in said)
-
-
-def unwrap_steer(content: str) -> str:
-    """A steered prompt's words without Hermes' out-of-band wrapper."""
-    return _STEER_OPEN.sub("", content).replace(_STEER_CLOSE, "").strip()
 
 
 def _users_own(prompt: tuple[str, Any]) -> bool:
