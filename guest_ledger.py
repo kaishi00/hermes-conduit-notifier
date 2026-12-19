@@ -1,0 +1,458 @@
+"""The guest turn ledger: every guest turn, written to disk before it starts.
+
+``conduit-guests/turns.db`` (SQLite, owner only) holds the turns, the chats
+guests started, the batches a running turn keeps for Reconnect, the tool calls
+of each turn and the request replies. Recover, Reconnect, Retry, duplicate
+protection and the hooks' "is this a guest turn" check all read it.
+
+The dashboard process writes. The gateway's tool hooks only read, through
+``guest_turn_for_session``: a read-only connection that never creates the file,
+cached 2 s per session so a tool call pays at most one query in 2 s.
+
+The journal mode goes through ``sqlite_journal`` like Conduit's other stores
+(WAL crashes the gateway with SIGBUS across VM file systems). ``user_version``
+is the schema version; later tasks add tables in ``_migrate``.
+
+Only ids, states, sizes and codes are logged, never message text.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import os
+import sqlite3
+import threading
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable, Iterator, Optional
+
+from . import guest_lane, sqlite_journal
+
+logger = logging.getLogger(__name__)
+
+STATES = ("running", "waiting", "done", "failed", "lost")
+TOOL_STATES = ("started", "done", "failed")
+KEEP_DAYS = 30
+REPLY_KEEP_DAYS = 7
+HOOK_CACHE_S = 2.0
+FILE_NAME = "turns.db"
+SCHEMA_VERSION = 1
+_DAY = 86400
+
+
+@dataclass(frozen=True)
+class Turn:
+    id: str
+    guest_id: str
+    chat_id: str
+    profile: str
+    run_id: Optional[str]
+    state: str
+    last_n: int
+    text: Optional[str]
+    failure: Optional[str]
+    tools: tuple[tuple[str, str, str], ...]
+    retry_of: Optional[str]
+    started_at: int
+    ended_at: Optional[int]
+    usage: dict
+
+
+@dataclass(frozen=True)
+class Chat:
+    id: str
+    profile: str
+    started_by: str  # a guest id, or "owner"
+    mode: str  # "shared" / "private", fixed at start
+    created_at: int
+
+
+_SCHEMA_V1 = """
+CREATE TABLE turns (
+    id TEXT PRIMARY KEY, guest_id TEXT NOT NULL, chat_id TEXT NOT NULL, profile TEXT NOT NULL,
+    run_id TEXT, state TEXT NOT NULL, last_n INTEGER NOT NULL DEFAULT 0, text TEXT, failure TEXT,
+    retry_of TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, usage TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX turns_chat ON turns (chat_id, state);
+CREATE INDEX turns_guest ON turns (guest_id, started_at);
+CREATE TABLE tools (
+    turn_id TEXT NOT NULL, seq INTEGER NOT NULL, call_id TEXT NOT NULL, name TEXT NOT NULL,
+    state TEXT NOT NULL, PRIMARY KEY (turn_id, seq)
+);
+CREATE TABLE batches (
+    turn_id TEXT NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL,
+    PRIMARY KEY (turn_id, n)
+);
+CREATE TABLE chats (
+    id TEXT PRIMARY KEY, profile TEXT NOT NULL, started_by TEXT NOT NULL, mode TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX chats_by ON chats (started_by);
+CREATE TABLE replies (
+    guest_id TEXT NOT NULL, req TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL,
+    PRIMARY KEY (guest_id, req)
+);
+"""
+
+_TURN_COLUMNS = ("id, guest_id, chat_id, profile, run_id, state, last_n, text, failure, "
+                 "retry_of, started_at, ended_at, usage")
+
+
+def _migrate(connection: sqlite3.Connection) -> None:
+    """Brings the schema to SCHEMA_VERSION. A later version adds its tables
+    here under ``if version < N``, then raises ``user_version``."""
+    version = connection.execute("PRAGMA user_version").fetchone()[0]
+    if version < 1:
+        for statement in _SCHEMA_V1.split(";"):
+            if statement.strip():
+                connection.execute(statement)
+        connection.execute("PRAGMA user_version=1")
+
+
+def _turn(connection: sqlite3.Connection, row: tuple) -> Turn:
+    tools = connection.execute(
+        "SELECT call_id, name, state FROM tools WHERE turn_id=? ORDER BY seq", (row[0],)
+    ).fetchall()
+    try:
+        usage = json.loads(row[12] or "{}")
+    except ValueError:
+        usage = {}
+    return Turn(
+        id=row[0], guest_id=row[1], chat_id=row[2], profile=row[3], run_id=row[4], state=row[5],
+        last_n=row[6], text=row[7], failure=row[8], tools=tuple((t[0], t[1], t[2]) for t in tools),
+        retry_of=row[9], started_at=row[10], ended_at=row[11],
+        usage=usage if isinstance(usage, dict) else {},
+    )
+
+
+def _int(value: Any) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _tokens(usage: dict, *keys: str) -> int:
+    for key in keys:
+        if key in usage:
+            return _int(usage[key])
+    return 0
+
+
+class Ledger:
+    def __init__(self, root: Any, *, clock: Callable[[], float] = time.time) -> None:
+        self.root = Path(root)
+        self.clock = clock
+        self.path = self.root / guest_lane.DIRECTORY / FILE_NAME
+        self._lock = threading.RLock()
+        self._prune()
+
+    def _now(self) -> int:
+        return int(self.clock())
+
+    @contextlib.contextmanager
+    def _write(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if not self.path.exists():
+                os.close(os.open(self.path, os.O_WRONLY | os.O_CREAT, 0o600))
+            with contextlib.suppress(OSError):
+                os.chmod(self.path, 0o600)
+            connection = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+            try:
+                connection.execute("PRAGMA busy_timeout=5000")
+                sqlite_journal.apply(connection, self.path)
+                connection.execute("BEGIN IMMEDIATE")
+                try:
+                    _migrate(connection)
+                    yield connection
+                except BaseException:
+                    connection.execute("ROLLBACK")
+                    raise
+                connection.execute("COMMIT")
+            finally:
+                connection.close()
+
+    @contextlib.contextmanager
+    def _read(self) -> Iterator[Optional[sqlite3.Connection]]:
+        if not self.path.exists():
+            yield None
+            return
+        connection = _open_readonly(self.path)
+        try:
+            yield connection
+        finally:
+            if connection is not None:
+                connection.close()
+
+    def _prune(self) -> None:
+        now = self._now()
+        try:
+            with self._write() as connection:
+                old = [r[0] for r in connection.execute(
+                    "SELECT id FROM turns WHERE ended_at IS NOT NULL AND ended_at<?",
+                    (now - KEEP_DAYS * _DAY,))]
+                for turn_id in old:
+                    for table in ("tools", "batches"):
+                        connection.execute(f"DELETE FROM {table} WHERE turn_id=?", (turn_id,))
+                    connection.execute("DELETE FROM turns WHERE id=?", (turn_id,))
+                connection.execute("DELETE FROM replies WHERE at<?", (now - REPLY_KEEP_DAYS * _DAY,))
+        except sqlite3.Error as exc:
+            logger.warning("conduit_push: guest ledger prune failed (%s)", type(exc).__name__)
+
+    # Turns ------------------------------------------------------------------------
+
+    def begin(self, turn_id: str, guest_id: str, chat_id: str, profile: str, *,
+              retry_of: Optional[str] = None) -> tuple[Turn, bool]:
+        with self._write() as connection:
+            row = connection.execute(f"SELECT {_TURN_COLUMNS} FROM turns WHERE id=?", (turn_id,)).fetchone()
+            if row is not None:
+                return _turn(connection, row), False
+            connection.execute(
+                "INSERT INTO turns (id, guest_id, chat_id, profile, state, retry_of, started_at) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (turn_id, guest_id, chat_id, profile, "running", retry_of, self._now()))
+            row = connection.execute(f"SELECT {_TURN_COLUMNS} FROM turns WHERE id=?", (turn_id,)).fetchone()
+            return _turn(connection, row), True
+
+    def get(self, turn_id: str) -> Optional[Turn]:
+        with self._read() as connection:
+            if connection is None:
+                return None
+            row = connection.execute(f"SELECT {_TURN_COLUMNS} FROM turns WHERE id=?", (turn_id,)).fetchone()
+            return _turn(connection, row) if row else None
+
+    def set_run(self, turn_id: str, run_id: str) -> None:
+        with self._write() as connection:
+            connection.execute("UPDATE turns SET run_id=? WHERE id=?", (run_id, turn_id))
+
+    def waiting(self, turn_id: str) -> None:
+        with self._write() as connection:
+            connection.execute("UPDATE turns SET state='waiting' WHERE id=? AND state='running'", (turn_id,))
+
+    def resumed(self, turn_id: str) -> None:
+        with self._write() as connection:
+            connection.execute("UPDATE turns SET state='running' WHERE id=? AND state='waiting'", (turn_id,))
+
+    def end(self, turn_id: str, state: str, *, text: Optional[str] = None, failure: Optional[str] = None,
+            usage: Optional[dict] = None, last_n: int) -> None:
+        if state not in ("done", "failed", "lost"):
+            raise ValueError("an ended turn is done, failed or lost")
+        with self._write() as connection:
+            connection.execute(
+                "UPDATE turns SET state=?, text=?, failure=?, usage=?, last_n=?, ended_at=? WHERE id=?",
+                (state, text, failure, json.dumps(usage or {}), int(last_n), self._now(), turn_id))
+            connection.execute("DELETE FROM batches WHERE turn_id=?", (turn_id,))
+
+    def tool(self, turn_id: str, call_id: Optional[str], name: str, state: str) -> None:
+        """One record per call. A call with no id is keyed by its index in the
+        turn, and its ended event matches the oldest started call of that name."""
+        if state not in TOOL_STATES:
+            raise ValueError("a tool is started, done or failed")
+        with self._write() as connection:
+            if call_id is not None:
+                row = connection.execute(
+                    "SELECT seq FROM tools WHERE turn_id=? AND call_id=?", (turn_id, call_id)).fetchone()
+                if row is not None:
+                    connection.execute("UPDATE tools SET state=? WHERE turn_id=? AND seq=?",
+                                       (state, turn_id, row[0]))
+                    return
+            elif state != "started":
+                row = connection.execute(
+                    "SELECT seq FROM tools WHERE turn_id=? AND name=? AND state='started' "
+                    "ORDER BY seq LIMIT 1", (turn_id, name)).fetchone()
+                if row is not None:
+                    connection.execute("UPDATE tools SET state=? WHERE turn_id=? AND seq=?",
+                                       (state, turn_id, row[0]))
+                    return
+            seq = connection.execute(
+                "SELECT COALESCE(MAX(seq)+1, 0) FROM tools WHERE turn_id=?", (turn_id,)).fetchone()[0]
+            connection.execute("INSERT INTO tools (turn_id, seq, call_id, name, state) VALUES (?,?,?,?,?)",
+                               (turn_id, seq, call_id if call_id is not None else str(seq), name, state))
+
+    def active_guest_turn(self, session_id: str) -> Optional[Turn]:
+        """The running or waiting turn in a Hermes session (its chat id)."""
+        with self._read() as connection:
+            return _active(connection, session_id)
+
+    def orphaned(self, alive: set[str]) -> list[Turn]:
+        with self._read() as connection:
+            if connection is None:
+                return []
+            rows = connection.execute(
+                f"SELECT {_TURN_COLUMNS} FROM turns WHERE state IN ('running','waiting') "
+                "ORDER BY started_at, id").fetchall()
+            return [t for t in (_turn(connection, r) for r in rows) if t.id not in alive]
+
+    # Batches ----------------------------------------------------------------------
+
+    def batch(self, turn_id: str, n: int, kind: str, body: dict) -> None:
+        with self._write() as connection:
+            connection.execute("INSERT OR REPLACE INTO batches (turn_id, n, kind, body) VALUES (?,?,?,?)",
+                               (turn_id, int(n), kind, json.dumps(body)))
+
+    def batches_after(self, turn_id: str, n: int) -> list[tuple[int, str, dict]]:
+        with self._read() as connection:
+            if connection is None:
+                return []
+            rows = connection.execute(
+                "SELECT n, kind, body FROM batches WHERE turn_id=? AND n>? ORDER BY n", (turn_id, int(n))
+            ).fetchall()
+            return [(r[0], r[1], json.loads(r[2])) for r in rows]
+
+    # Chats ------------------------------------------------------------------------
+
+    def add_chat(self, chat: Chat) -> None:
+        with self._write() as connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO chats (id, profile, started_by, mode, created_at) VALUES (?,?,?,?,?)",
+                (chat.id, chat.profile, chat.started_by, chat.mode, int(chat.created_at)))
+
+    def chat(self, chat_id: str) -> Optional[Chat]:
+        with self._read() as connection:
+            if connection is None:
+                return None
+            row = connection.execute(
+                "SELECT id, profile, started_by, mode, created_at FROM chats WHERE id=?", (chat_id,)).fetchone()
+            return Chat(*row) if row else None
+
+    def chats_of(self, guest_id: str) -> list[Chat]:
+        with self._read() as connection:
+            if connection is None:
+                return []
+            rows = connection.execute(
+                "SELECT id, profile, started_by, mode, created_at FROM chats WHERE started_by=? "
+                "ORDER BY created_at, id", (guest_id,)).fetchall()
+            return [Chat(*r) for r in rows]
+
+    def private_chat_ids(self) -> frozenset[str]:
+        with self._read() as connection:
+            if connection is None:
+                return frozenset()
+            return frozenset(r[0] for r in connection.execute("SELECT id FROM chats WHERE mode='private'"))
+
+    # Request replies --------------------------------------------------------------
+
+    def reply(self, guest_id: str, req: str) -> Optional[dict]:
+        with self._read() as connection:
+            if connection is None:
+                return None
+            row = connection.execute(
+                "SELECT body FROM replies WHERE guest_id=? AND req=? AND at>=?",
+                (guest_id, req, self._now() - REPLY_KEEP_DAYS * _DAY)).fetchone()
+            return json.loads(row[0]) if row else None
+
+    def remember_reply(self, guest_id: str, req: str, body: dict) -> None:
+        with self._write() as connection:
+            connection.execute("INSERT OR REPLACE INTO replies (guest_id, req, body, at) VALUES (?,?,?,?)",
+                               (guest_id, req, json.dumps(body), self._now()))
+
+    # Usage ------------------------------------------------------------------------
+
+    def usage_today(self, guest_id: str) -> dict:
+        now = datetime.fromtimestamp(self.clock())
+        return self._usage(guest_id, now.replace(hour=0, minute=0, second=0, microsecond=0))
+
+    def usage_month(self, guest_id: str) -> dict:
+        now = datetime.fromtimestamp(self.clock())
+        return self._usage(guest_id, now.replace(day=1, hour=0, minute=0, second=0, microsecond=0))
+
+    def _usage(self, guest_id: str, since: datetime) -> dict:
+        total = {"turns": 0, "input_tokens": 0, "output_tokens": 0}
+        with self._read() as connection:
+            if connection is None:
+                return total
+            rows = connection.execute("SELECT usage FROM turns WHERE guest_id=? AND started_at>=?",
+                                      (guest_id, int(since.timestamp()))).fetchall()
+        for (raw,) in rows:
+            try:
+                usage = json.loads(raw or "{}")
+            except ValueError:
+                usage = {}
+            if not isinstance(usage, dict):
+                usage = {}
+            total["turns"] += 1
+            total["input_tokens"] += _tokens(usage, "input_tokens", "prompt_tokens")
+            total["output_tokens"] += _tokens(usage, "output_tokens", "completion_tokens")
+        return total
+
+    def forget_guest(self, guest_id: str, *, chats: bool) -> None:
+        """Drops a guest's turns, replies and (with ``chats``) the chats they started."""
+        with self._write() as connection:
+            ids = [r[0] for r in connection.execute("SELECT id FROM turns WHERE guest_id=?", (guest_id,))]
+            for turn_id in ids:
+                for table in ("tools", "batches"):
+                    connection.execute(f"DELETE FROM {table} WHERE turn_id=?", (turn_id,))
+            connection.execute("DELETE FROM turns WHERE guest_id=?", (guest_id,))
+            connection.execute("DELETE FROM replies WHERE guest_id=?", (guest_id,))
+            if chats:
+                connection.execute("DELETE FROM chats WHERE started_by=?", (guest_id,))
+
+
+def _open_readonly(path: Path) -> Optional[sqlite3.Connection]:
+    try:
+        connection = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=5)
+        connection.execute("PRAGMA busy_timeout=5000")
+        connection.execute("PRAGMA query_only=ON")
+        # A file this version doesn't know (or a half-made one) reads as nothing.
+        if connection.execute("PRAGMA user_version").fetchone()[0] < 1:
+            connection.close()
+            return None
+        return connection
+    except sqlite3.Error:
+        return None
+
+
+def _active(connection: Optional[sqlite3.Connection], session_id: str) -> Optional[Turn]:
+    if connection is None:
+        return None
+    try:
+        row = connection.execute(
+            f"SELECT {_TURN_COLUMNS} FROM turns WHERE chat_id=? AND state IN ('running','waiting') "
+            "ORDER BY started_at DESC LIMIT 1", (session_id,)).fetchone()
+        return _turn(connection, row) if row else None
+    except sqlite3.Error:
+        return None
+
+
+_hook_cache: dict[tuple[str, str], tuple[float, Optional[Turn]]] = {}
+_hook_lock = threading.Lock()
+
+
+def ledger_root(home: Path) -> Path:
+    """The Hermes root the guest lane lives under. The hook's ``home`` is the
+    root for the default profile and ``<root>/profiles/<name>`` for another."""
+    home = Path(home)
+    if home.parent.name == "profiles":
+        return home.parent.parent
+    return home
+
+
+def guest_turn_for_session(home: Path, session_id: str, *,
+                           clock: Callable[[], float] = time.time) -> Optional[Turn]:
+    """The running or waiting guest turn in a Hermes session, for the gateway's
+    tool hooks. Read-only and never creates the file; cached 2 s per session."""
+    path = ledger_root(home) / guest_lane.DIRECTORY / FILE_NAME
+    key = (str(path), session_id)
+    now = clock()
+    with _hook_lock:
+        hit = _hook_cache.get(key)
+        if hit is not None and 0 <= now - hit[0] < HOOK_CACHE_S:
+            return hit[1]
+    turn: Optional[Turn] = None
+    if path.exists():
+        connection = _open_readonly(path)
+        if connection is not None:
+            try:
+                turn = _active(connection, session_id)
+            finally:
+                connection.close()
+    with _hook_lock:
+        if len(_hook_cache) > 1024:
+            _hook_cache.clear()
+        _hook_cache[key] = (now, turn)
+    return turn
