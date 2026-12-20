@@ -4,12 +4,15 @@ so every Conduit signed in to this profile shares them.
 Conduit decides what a draft and a star mean: this file keeps, per chat, the
 newest draft (its text and the messages it quotes) and whether the chat is
 starred. Each entry carries the device's own ``updated_at`` (epoch
-milliseconds) and the installation that sent it: the newest ``updated_at``
-wins, ties broken by the installation id, so devices with skewed clocks settle
-on one copy. A cleared draft stays as a tombstone for 30 days so an offline
-device learns it was sent or cleared; tombstones age out by the host's own
-clock when the file is read or written. Drafts are capped at 200 and stars at
-2,000, and the whole file stays within 512 KB by dropping the oldest entries.
+milliseconds) and the installation that sent it, with the device's name
+beside it (``by_name``, echoing the request's optional ``device``): the
+newest ``updated_at`` wins, ties broken by the installation id, so devices
+with skewed clocks settle on one copy. A cleared draft stays as a tombstone
+for 30 days so an offline device learns it was sent or cleared; tombstones
+age out by the host's own clock when the file is read, and a sync persists
+that pruning even when the request changes nothing. Drafts are capped at 200
+and stars at 2,000, and the whole file stays within 512 KB by dropping the
+oldest entries.
 
 State lives in the profile's ``conduit-chat-sync.json``. The dashboard loads
 this module by path, so it imports nothing from the plugin package.
@@ -47,9 +50,15 @@ MAX_CHAT_ID_CHARS = 200
 MAX_TEXT_CHARS = 20_000
 MAX_AUTHOR_CHARS = 300
 MAX_COMMENT_CHARS = 4_000
+# A device's name in an entry's ``by_name``, as prefs_store's.
+MAX_DEVICE_NAME_CHARS = 60
 TOMBSTONE_TTL_S = 30 * 24 * 60 * 60
 # The whole file, encoded.
 MAX_TOTAL_BYTES = 512 * 1024
+# The revision the single-draft fit check counts: room for the digits a
+# revision gains over the store's life, so a draft that fits alone today
+# can't outgrow the file as uploads mount up.
+_REVISION_SLACK = 999_999_999
 # 2100-01-01 in epoch milliseconds: later (or infinite) is a corrupt time.
 MAX_AT_MS = 4_102_444_800_000
 
@@ -79,9 +88,9 @@ class ChatSyncStore:
     def sync(self, body: Any) -> dict[str, Any]:
         """Applies a device's drafts and stars, the newest ``updated_at``
         winning per chat and kind, and returns the snapshot afterwards."""
-        installation, drafts, stars = _request(body)
+        now = self.clock()
+        installation, device, drafts, stars = _request(body, now)
         with self._locked() as state:
-            now = self.clock()
             changed = False
             for kind, entries in (("drafts", drafts), ("stars", stars)):
                 for key, entry in entries.items():
@@ -89,7 +98,7 @@ class ChatSyncStore:
                     if existing is not None and (entry["updated_at"], installation) < (
                             existing["updated_at"], existing["by"]):
                         continue
-                    candidate = {**entry, "by": installation, "received": now}
+                    candidate = {**entry, "by": installation, "by_name": device, "received": now}
                     if existing is not None and _same(existing, candidate):
                         continue
                     state[kind][key] = candidate
@@ -107,6 +116,13 @@ class ChatSyncStore:
     # --- Storage -------------------------------------------------------------
 
     def _load(self, *, for_write: bool = False, now: Any = None) -> dict[str, Any]:
+        state, _ = self._load_pruned(for_write=for_write, now=now)
+        return state
+
+    def _load_pruned(self, *, for_write: bool = False, now: Any = None) -> tuple[dict[str, Any], bool]:
+        """The kept state and whether reading it dropped anything (expired
+        tombstones, entries over a cap or the size limit), so a write can
+        persist that pruning even when its request changes nothing."""
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except (FileNotFoundError, ValueError, RecursionError):
@@ -120,11 +136,11 @@ class ChatSyncStore:
             raise ChatSyncError("unavailable", "The saved drafts and stars are unreadable right now")
         state = _normalized(raw)
         now = self.clock() if now is None else now
-        _prune_expired(state, now)
-        _prune_cap(state["drafts"], MAX_DRAFTS)
-        _prune_cap(state["stars"], MAX_STARS)
-        _prune_size(state)
-        return state
+        pruned = _prune_expired(state, now)
+        pruned = _prune_cap(state["drafts"], MAX_DRAFTS) or pruned
+        pruned = _prune_cap(state["stars"], MAX_STARS) or pruned
+        pruned = _prune_size(state) or pruned
+        return state, pruned
 
     @contextmanager
     def _locked(self) -> Iterator[dict[str, Any]]:
@@ -136,8 +152,9 @@ class ChatSyncStore:
                 os.chmod(lock_path, 0o600)
             except OSError:
                 pass
-            state = self._load(for_write=True)
-            before = _encoded(state)
+            state, pruned = self._load_pruned(for_write=True)
+            # Pruning on the way in is a change to save too.
+            before = None if pruned else _encoded(state)
             yield state
             after = _encoded(state)
             if after != before:
@@ -165,8 +182,9 @@ class ChatSyncStore:
 # --- Helpers ---------------------------------------------------------------------
 
 
-def _request(body: Any) -> tuple[str, dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
-    """Validated installation, draft changes and star changes, or ChatSyncError."""
+def _request(body: Any, now: float) -> tuple[str, str, dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Validated installation, device name, draft changes and star changes,
+    or ChatSyncError."""
     if not isinstance(body, dict):
         raise ChatSyncError("invalid", "Expected a JSON object")
     installation = body.get("installation_id")
@@ -175,23 +193,42 @@ def _request(body: Any) -> tuple[str, dict[str, dict[str, Any]], dict[str, dict[
     device = body.get("device")
     if device is not None and not isinstance(device, str):
         raise ChatSyncError("invalid", "device must be text")
-    drafts = _draft_changes(body.get("drafts", {}))
+    device_name = _line(device, MAX_DEVICE_NAME_CHARS) or "Conduit"
+    drafts = _draft_changes(body.get("drafts", {}), installation, device_name, now)
     stars = _star_changes(body.get("stars", {}))
-    return installation, drafts, stars
+    return installation, device_name, drafts, stars
 
 
-def _draft_changes(value: Any) -> dict[str, dict[str, Any]]:
+def _line(value: Any, limit: int) -> str:
+    """One line of printable text, trimmed, as prefs_store's; empty when
+    ``value`` isn't text."""
+    if not isinstance(value, str):
+        return ""
+    text = " ".join("".join(char if char.isprintable() else " " for char in value).split())
+    return text[:limit]
+
+
+def _draft_changes(value: Any, installation: str, device: str,
+                   now: float) -> dict[str, dict[str, Any]]:
     if not isinstance(value, dict):
         raise ChatSyncError("invalid", "drafts must be an object keyed by chat id")
     drafts: dict[str, dict[str, Any]] = {}
     for key, entry in value.items():
         chat_id = _chat_id(key)
         parsed = _draft_entry(entry)
-        # A single draft (with its key) must fit the file by itself, or
-        # accepting it would evict every other draft and then drop it on the
-        # same write. The key can be up to 200 multi-byte characters.
-        reserve = _encoded_size({"by": "x" * 64, "received": 0.0}) + 64
-        if _encoded_size(chat_id) + _encoded_size(parsed) > MAX_TOTAL_BYTES - reserve:
+        # A single draft (with its key and the entry's own metadata, as it is
+        # stored) must fit the file by itself, or accepting it would evict
+        # every other draft and then drop it on the same write. Measured on
+        # the whole file holding only this draft: the key can be up to 200
+        # multi-byte characters, the installation id 64, and the revision
+        # counts its digits' slack.
+        single = {
+            "version": VERSION,
+            "revision": _REVISION_SLACK,
+            "drafts": {chat_id: {**parsed, "by": installation, "by_name": device, "received": now}},
+            "stars": {},
+        }
+        if len(_encoded(single).encode("utf-8")) > MAX_TOTAL_BYTES:
             raise ChatSyncError("too_large", "A draft is too large to keep")
         drafts[chat_id] = parsed
     return drafts
@@ -289,7 +326,8 @@ def _stored_meta(entry: dict[str, Any]) -> dict[str, Any] | None:
         return None
     if not math.isfinite(received) or received < 0:
         return None
-    return {"by": by, "received": received}
+    return {"by": by, "by_name": _line(entry.get("by_name"), MAX_DEVICE_NAME_CHARS),
+            "received": received}
 
 
 def _stored_draft(key: Any, raw: Any) -> dict[str, Any] | None:
@@ -408,15 +446,18 @@ def _public(state: dict[str, Any], now: float) -> dict[str, Any]:
     drafts = {}
     for key, entry in state["drafts"].items():
         if entry.get("cleared"):
-            drafts[key] = {"cleared": True, "updated_at": entry["updated_at"], "by": entry["by"]}
+            drafts[key] = {"cleared": True, "updated_at": entry["updated_at"], "by": entry["by"],
+                           "by_name": entry.get("by_name", "")}
         else:
             drafts[key] = {
                 "text": entry["text"],
                 "quotes": [dict(quote) for quote in entry["quotes"]],
                 "updated_at": entry["updated_at"],
                 "by": entry["by"],
+                "by_name": entry.get("by_name", ""),
             }
-    stars = {key: {"starred": entry["starred"], "updated_at": entry["updated_at"], "by": entry["by"]}
+    stars = {key: {"starred": entry["starred"], "updated_at": entry["updated_at"], "by": entry["by"],
+                   "by_name": entry.get("by_name", "")}
              for key, entry in state["stars"].items()}
     return {"revision": state["revision"], "server_time": float(now), "drafts": drafts, "stars": stars}
 

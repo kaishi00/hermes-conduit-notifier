@@ -4157,6 +4157,9 @@ drafts and starred chats through this plugin:
   no-store`); `POST /api/plugins/conduit_push/chats/sync` takes
   `{installation_id, device?, drafts?, stars?}` and answers the merged
   snapshot. Both take `?profile=` like `conduit-prefs` and need no pairing.
+  Each record names the installation that sent it (`by`) and its device's
+  name (`by_name`, the request's `device` as one printable line of up to 60
+  characters, `Conduit` when it sends none; older records read ``""``).
 - **What's kept.** One record per chat id and kind: a draft's words and quoted
   passages (`text`, `quotes` with `author`, `text`, optional `comment`) or a
   cleared tombstone, and a star's `starred` flag. Attachments and workspace
@@ -4164,8 +4167,10 @@ drafts and starred chats through this plugin:
   profile's `conduit-chat-sync.json` (private to the host user).
 - **Conflicts and limits.** The newest `updated_at` (epoch ms) wins; ties and
   simultaneous uploads break by installation id, and cleared-draft tombstones
-  are kept 30 days. Caps: 200 drafts, 2,000 stars, 50 quotes per draft, a
-  512 KB file and a 600 KB request; a draft too large to fit is refused.
+  are kept 30 days (a sync that changes nothing still writes the file when it
+  dropped expired tombstones). Caps: 200 drafts, 2,000 stars, 50 quotes per
+  draft, a 512 KB file and a 600 KB request; a draft too large to fit is
+  refused.
 
 ## Hermes asks you to confirm (plugin 0.34+)
 

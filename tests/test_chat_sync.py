@@ -102,9 +102,10 @@ def test_a_draft_and_a_star_reach_another_device_and_persist(store, clock):
     seen = ChatSyncStore(store.path.parent, clock=clock).snapshot()
     assert seen["revision"] == 1
     assert seen["drafts"]["chat-1"] == {"text": "hello", "quotes": [], "updated_at": 1700000000000.0,
-                                        "by": PHONE}
+                                        "by": PHONE, "by_name": "Conduit"}
     assert "cleared" not in seen["drafts"]["chat-1"]
-    assert seen["stars"]["chat-1"] == {"starred": True, "updated_at": 1700000000000.0, "by": PHONE}
+    assert seen["stars"]["chat-1"] == {"starred": True, "updated_at": 1700000000000.0, "by": PHONE,
+                                       "by_name": "Conduit"}
 
 
 def test_quotes_round_trip_with_their_optional_comment(store):
@@ -138,7 +139,8 @@ def test_a_tie_breaks_by_installation_id_and_the_same_device_may_replace(store):
 def test_a_cleared_draft_is_a_tombstone_until_a_newer_edit(store):
     store.sync(_body(PHONE, drafts={"c": _draft("draft", 2000)}))
     cleared = store.sync(_body(PHONE, drafts={"c": {"cleared": True, "updated_at": 3000}}))
-    assert cleared["drafts"]["c"] == {"cleared": True, "updated_at": 3000.0, "by": PHONE}
+    assert cleared["drafts"]["c"] == {"cleared": True, "updated_at": 3000.0, "by": PHONE,
+                                      "by_name": "Conduit"}
     assert cleared["revision"] == 2
     older = store.sync(_body(IPAD, drafts={"c": _draft("older", 2500)}))
     assert older["drafts"]["c"]["cleared"] is True and older["revision"] == 2
@@ -157,9 +159,11 @@ def test_a_cleared_draft_with_cleared_false_is_a_normal_draft(store):
 
 def test_stars_toggle_both_ways_and_older_toggles_are_ignored(store):
     seen = store.sync(_body(PHONE, stars={"c": _star(True, 1000)}))
-    assert seen["stars"]["c"] == {"starred": True, "updated_at": 1000.0, "by": PHONE}
+    assert seen["stars"]["c"] == {"starred": True, "updated_at": 1000.0, "by": PHONE,
+                                  "by_name": "Conduit"}
     seen = store.sync(_body(IPAD, stars={"c": _star(False, 2000)}))
-    assert seen["stars"]["c"] == {"starred": False, "updated_at": 2000.0, "by": IPAD}
+    assert seen["stars"]["c"] == {"starred": False, "updated_at": 2000.0, "by": IPAD,
+                                  "by_name": "Conduit"}
     ignored = store.sync(_body(PHONE, stars={"c": _star(True, 1500)}))
     assert ignored["stars"]["c"]["starred"] is False and ignored["revision"] == 2
 
@@ -242,6 +246,18 @@ def test_tombstones_prune_after_thirty_days_and_stay_pruned(store, clock):
     store.sync(_body(PHONE, drafts={"c": _draft("later", 4000)}))
     raw = json.loads(store.path.read_text(encoding="utf-8"))
     assert set(raw["drafts"]) == {"a", "c"}
+
+
+def test_a_no_op_sync_persists_expired_tombstone_pruning(store, clock):
+    store.sync(_body(PHONE, drafts={"a": _draft("keep", 1000), "b": _draft("gone", 2000)}))
+    store.sync(_body(PHONE, drafts={"b": {"cleared": True, "updated_at": 3000}}))
+    clock.now += sync_store.TOMBSTONE_TTL_S + 1
+    # A read ages the tombstone out in memory; the file still holds it until a write.
+    assert "b" not in store.snapshot()["drafts"]
+    assert "b" in json.loads(store.path.read_text(encoding="utf-8"))["drafts"]
+    seen = store.sync(_body(IPAD))  # changes nothing
+    assert seen["revision"] == 2 and "b" not in seen["drafts"]
+    assert set(json.loads(store.path.read_text(encoding="utf-8"))["drafts"]) == {"a"}
 
 
 def test_drafts_and_stars_are_capped_dropping_the_oldest(store, monkeypatch):
@@ -351,8 +367,9 @@ def test_the_routes_read_and_save_drafts_and_stars(route_home):
     assert saved["ok"] is True and saved["revision"] == 1
     assert saved["drafts"]["chat-1"] == {
         "text": "hi", "quotes": [{"author": "Sam", "text": "there"}],
-        "updated_at": 1700000000000.0, "by": PHONE}
-    assert saved["stars"]["chat-1"] == {"starred": True, "updated_at": 1700000000000.0, "by": PHONE}
+        "updated_at": 1700000000000.0, "by": PHONE, "by_name": "iPhone"}
+    assert saved["stars"]["chat-1"] == {"starred": True, "updated_at": 1700000000000.0, "by": PHONE,
+                                        "by_name": "iPhone"}
 
     read = http.get(f"{BASE}/chats/sync")
     assert read.status_code == 200 and read.headers["cache-control"] == "no-store"
@@ -412,6 +429,52 @@ def test_a_single_draft_too_large_for_the_file_is_refused_not_evicting_others(st
         store.sync(_body(IPAD, drafts={"huge": _draft("x" * 590, 200)}))
     assert exc.value.code == "too_large"
     assert set(store.snapshot()["drafts"]) == {"keep"}
+
+
+def test_a_single_draft_is_measured_as_the_whole_file_it_needs(store, monkeypatch):
+    # The old reserve was a byte short of the stored entry's own metadata
+    # (by, by_name, received), the file's wrapper and the revision's digits:
+    # a draft at the boundary was accepted and then dropped by _prune_size.
+    monkeypatch.setattr(sync_store, "MAX_TOTAL_BYTES", 600)
+    chat_id = "chat-" + "\U0001f600" * 20  # a multi-byte key, up to 200 characters
+    device = "Eric's iPhone 15 Pro"
+    installation = "ipad-installation-2-abcd"
+
+    def single_file_bytes(text_len):
+        stored = {"text": "x" * text_len, "quotes": [], "updated_at": 1000.0,
+                  "by": installation, "by_name": device, "received": 1_000_000.0}
+        state = {"version": 1, "revision": sync_store._REVISION_SLACK,
+                 "drafts": {chat_id: stored}, "stars": {}}
+        return len(sync_store._encoded(state).encode("utf-8"))
+
+    fit = 600 - single_file_bytes(0)
+    assert single_file_bytes(fit) == 600
+    body = {"installation_id": installation, "device": device,
+            "drafts": {chat_id: _draft("x" * fit, 1000)}}
+    seen = store.sync(body)
+    assert seen["drafts"][chat_id]["text"] == "x" * fit
+    assert len(store.path.read_bytes()) <= 600
+    too_big = {"installation_id": installation, "device": device,
+               "drafts": {chat_id: _draft("x" * (fit + 1), 2000)}}
+    with pytest.raises(sync_store.ChatSyncError) as exc:
+        store.sync(too_big)
+    assert exc.value.code == "too_large"
+    assert store.snapshot()["drafts"][chat_id]["text"] == "x" * fit
+
+
+def test_the_device_name_is_kept_and_echoed_as_by_name(store):
+    seen = store.sync(_body(PHONE, drafts={"c": _draft("hi", 1000)},
+                            device="  Eric's \n iPhone 10  "))
+    assert seen["drafts"]["c"]["by_name"] == "Eric's iPhone 10"
+    stored = json.loads(store.path.read_text(encoding="utf-8"))
+    assert stored["drafts"]["c"]["by_name"] == "Eric's iPhone 10"
+    long = store.sync(_body(IPAD, stars={"s": _star(True, 2000)}, device="D" * 80))
+    assert long["stars"]["s"]["by_name"] == "D" * 60
+    assert long["drafts"]["c"]["by_name"] == "Eric's iPhone 10"
+    bare = store.sync(_body(IPAD, stars={"s2": _star(True, 3000)}))
+    assert bare["stars"]["s2"]["by_name"] == "Conduit"
+    assert store.sync(_body(PHONE, drafts={"c": {"cleared": True, "updated_at": 4000}},
+                            device="Phone"))["drafts"]["c"]["by_name"] == "Phone"
 
 
 def test_an_unreadable_file_is_not_read_as_an_empty_store(store, monkeypatch):
