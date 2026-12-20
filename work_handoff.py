@@ -46,6 +46,7 @@ AUTO_DEDUPE_S = 300.0
 # the ones still queued).
 HANDOFF_RETRY_S = 20.0
 HANDOFF_RETRY_MAX = 180
+HANDOFF_RECEIPT_RETRY_S = 5.0
 HANDOFF_KEEP_S = 24 * 3600.0
 
 # The first line of the visible note in the recipient's Bot Chat, and of the
@@ -99,6 +100,7 @@ NOTE_ACKNOWLEDGED = ("{bot}'s Bot Chat read handoff {id} from {origin}: {link}")
 NOTE_FAILED = ("Handoff {id} from {origin} couldn't reach {bot}'s Bot Chat before the retries ran out: {link}")
 
 _timers: dict[tuple[str, str], Any] = {}
+_receipt_timers: dict[tuple[str, str, str], Any] = {}
 _timers_lock = threading.Lock()
 
 
@@ -218,12 +220,60 @@ def _receipt_text(h: dict, status: str) -> str:
     return f"{RECEIPT_HEAD.format(ref=h['id'], status=status, bot=h['target_name'])}\n{body}"
 
 
-def _source_receipt(origin_home: Path, h: dict, status: str) -> None:
-    """Writes a visible receipt note into the source chat (no turn), once per
-    handoff and status. A chat that has gone missing keeps the durable record."""
-    _write_note(origin_home, h["source_chat"], _receipt_text(h, status),
-                f"conduit-handoff-receipt:{h['id']}:{status}",
-                {"conduit_handoff_receipt": True, "handoff_ref": h["id"]})
+def _source_receipt(origin_home: Path, store: work_store.Store, h: dict, status: str) -> None:
+    """Tries once to write a visible receipt note into the source chat (no
+    turn); a busy or unwritable source chat keeps it pending on the handoff
+    row and a timer (and a restart) retries until it lands."""
+    store.handoff_receipt_waiting(h["id"], status, waiting=True)
+    _try_receipt(origin_home, store, h["id"], status)
+
+
+def _try_receipt(origin_home: Path, store: work_store.Store, ref: str, status: str) -> None:
+    h = store.handoff_get(ref)
+    if h is None or status not in str(h.get("receipt_pending") or "").split(","):
+        return
+    if time.time() - float(h.get("created_at") or 0) > HANDOFF_KEEP_S:
+        store.handoff_receipt_waiting(ref, status, waiting=False)
+        return
+    error = _write_note(origin_home, h["source_chat"], _receipt_text(h, status),
+                        f"conduit-handoff-receipt:{ref}:{status}",
+                        {"conduit_handoff_receipt": True, "handoff_ref": ref})
+    if error is None:
+        store.handoff_receipt_waiting(ref, status, waiting=False)
+    else:
+        store.handoff_receipt_waiting(ref, status, waiting=True)
+        _receipt_later(origin_home, ref, status)
+
+
+def _receipt_later(origin_home: Path, ref: str, status: str) -> None:
+    key = (str(origin_home), ref, status)
+
+    def again() -> None:
+        with _timers_lock:
+            _receipt_timers.pop(key, None)
+        try:
+            store = work_store.Store(origin_home)
+            _try_receipt(origin_home, store, ref, status)
+        except Exception:  # noqa: BLE001 — the next tick or a restart retries
+            logger.debug("conduit_push: retrying handoff %s's %s receipt failed", ref, status, exc_info=True)
+
+    with _timers_lock:
+        if key in _receipt_timers:
+            return
+        timer = threading.Timer(HANDOFF_RECEIPT_RETRY_S, again)
+        timer.daemon = True
+        _receipt_timers[key] = timer
+        timer.start()
+
+
+def retry_pending_receipts(origin_home: Path, store: Optional[work_store.Store] = None) -> None:
+    """Attempts every pending source-chat receipt on this profile's handoffs
+    (a restart or a source turn's end can free a chat that was busy)."""
+    store = store or work_store.Store(origin_home)
+    for h in store.handoffs_receipt_pending():
+        for status in str(h.get("receipt_pending") or "").split(","):
+            if status in ("delivered", "acknowledged", "failed"):
+                _try_receipt(origin_home, store, h["id"], status)
 
 
 def _receipt(h: dict, duplicate: bool = False) -> dict:
@@ -259,13 +309,20 @@ def _receipt(h: dict, duplicate: bool = False) -> dict:
     return out
 
 
+def _auto_prefix(chat: str, target_profile: str, text: str, attachment: str) -> str:
+    raw = json.dumps([chat, target_profile, text, attachment], separators=(",", ":"))
+    return "a:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def _bucket() -> int:
+    return int(time.time() // AUTO_DEDUPE_S)
+
+
 def _idem_key(store: work_store.Store, explicit: str, chat: str, target_profile: str, text: str,
               attachment: str) -> str:
     if explicit:
         return "k:" + explicit
-    raw = json.dumps([chat, target_profile, text, attachment], separators=(",", ":"))
-    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
-    return f"a:{digest}:{int(time.time() // AUTO_DEDUPE_S)}"
+    return f"{_auto_prefix(chat, target_profile, text, attachment)}:{_bucket()}"
 
 
 def _deliver(home: Path, store: work_store.Store, ref: str, *, receipt_note: bool = False) -> dict:
@@ -280,6 +337,14 @@ def _deliver(home: Path, store: work_store.Store, ref: str, *, receipt_note: boo
     if target_home is None:
         return store.handoff_update(ref, only_if=("queued",), status="failed", tries=tries,
                                     note=f"{h['target_name']}'s profile is gone") or h
+    try:
+        target_policy = work_store.Store(target_home).policy(raise_unreadable=True)
+    except Exception:  # noqa: BLE001 — unreadable holds to the cached policy, still strict or on
+        target_policy = _wt().policy(target_home)
+    if target_policy == "off":
+        return store.handoff_update(
+            ref, tries=tries,
+            note=f"{h['target_name']}'s workstreams are off; holding the handoff until they're on again") or h
     if not h.get("note_written"):
         error = _write_note(target_home, h["target_chat"], _entry_text(h),
                             f"conduit-handoff:{h['origin_profile']}:{h['id']}",
@@ -298,7 +363,7 @@ def _deliver(home: Path, store: work_store.Store, ref: str, *, receipt_note: boo
                                      tries=tries, note="visible entry written; this Hermes couldn't wake the Bot "
                                                        "Chat, so it reads it on its next turn") or h
             if receipt_note and h.get("status") == "delivered":
-                _source_receipt(home, h, "delivered")
+                _source_receipt(home, store, h, "delivered")
             return h
         if error.uncertain and error.submitted:
             return store.handoff_update(ref, uncertain=1, tries=tries,
@@ -313,7 +378,7 @@ def _deliver(home: Path, store: work_store.Store, ref: str, *, receipt_note: boo
         h = store.handoff_update(ref, only_if=("queued",), status="delivered", delivered_at=time.time(),
                                  tries=tries, note="visible entry written and Hermes took the wake") or h
         if receipt_note and h.get("status") == "delivered":
-            _source_receipt(home, h, "delivered")
+            _source_receipt(home, store, h, "delivered")
         return h
     return store.handoff_update(ref, tries=tries,
                                 note=f"Hermes refused the wake ({_cut(str(status or 'refused'), 80)}); will try "
@@ -345,7 +410,7 @@ def _give_up(home: Path, store: work_store.Store, ref: str) -> dict:
     h = store.handoff_update(ref, only_if=("queued",), status="failed",
                              note="delivery retries ran out; the user can send it again") or store.handoff_get(ref) or {}
     if h:
-        _source_receipt(home, h, "failed")
+        _source_receipt(home, store, h, "failed")
     return h
 
 
@@ -382,12 +447,14 @@ def replay(home: Path, store: work_store.Store, process_started: float = 0.0) ->
         h = _deliver(home, store, ref, receipt_note=True)
         if h.get("status") == "queued" and not h.get("uncertain"):
             _retry_later(home, ref)
+    retry_pending_receipts(home, store)
 
 
 def stop() -> None:
     with _timers_lock:
-        timers = list(_timers.values())
+        timers = list(_timers.values()) + list(_receipt_timers.values())
         _timers.clear()
+        _receipt_timers.clear()
     for timer in timers:
         timer.cancel()
 
@@ -501,6 +568,13 @@ def tell(home: Path, args: dict, chat: str) -> dict:
     if target is None:
         return refused or _refuse("unavailable", "Nothing was sent.")
     profile, target_home, target_name, target_chat = target
+    if not explicit:
+        # Same content inside AUTO_DEDUPE_S of the first submission is the
+        # same handoff, wherever a five-minute clock bucket happens to end.
+        existing = store.handoff_recent_auto(_auto_prefix(chat, profile, text, attachment),
+                                             time.time() - AUTO_DEDUPE_S)
+        if existing is not None:
+            return _receipt(existing, duplicate=True)
     idem = _idem_key(store, explicit, chat, profile, text, attachment)
     existing = store.handoff_by_key(idem)
     if existing is not None:
@@ -569,7 +643,7 @@ def turn_ended(home: Optional[Path], session_id: Any) -> bool:
                 updated = store.handoff_update(ref, status="acknowledged", acknowledged_at=time.time(),
                                                uncertain=0, note="the Bot Chat's turn read the handoff")
                 if updated is not None:
-                    _source_receipt(origin_home, updated, "acknowledged")
+                    _source_receipt(origin_home, store, updated, "acknowledged")
                     marked = True
             except Exception:  # noqa: BLE001 — the next marker or the turn still goes on
                 logger.debug("conduit_push: couldn't acknowledge handoff %s", ref, exc_info=True)

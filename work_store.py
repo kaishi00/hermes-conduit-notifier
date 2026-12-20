@@ -178,7 +178,7 @@ _REQUEST_FIELDS = ("receipt", "status", "ref", "note", "words", "data", "admissi
 HANDOFF_REF = re.compile(r"^H(\d{1,6})$")
 HANDOFF_STATES = ("queued", "delivered", "acknowledged", "failed")
 _HANDOFF_FIELDS = ("status", "note", "submission_id", "outbox_id", "note_written", "uncertain", "tries",
-                   "delivered_at", "acknowledged_at")
+                   "delivered_at", "acknowledged_at", "receipt_pending")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -302,7 +302,8 @@ CREATE TABLE IF NOT EXISTS handoffs (
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
     delivered_at REAL NOT NULL DEFAULT 0,
-    acknowledged_at REAL NOT NULL DEFAULT 0
+    acknowledged_at REAL NOT NULL DEFAULT 0,
+    receipt_pending TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS handoffs_status ON handoffs (status, created_at);
 CREATE INDEX IF NOT EXISTS handoffs_target ON handoffs (target_profile, target_chat, status);
@@ -321,6 +322,7 @@ _ADDED_OUTBOX_COLUMNS = (("delivered_at", "REAL NOT NULL DEFAULT 0"), ("own", "I
 # A question about several workstreams names the rest in ``also`` (space
 # apart), ``ref`` keeping the first for older apps; ``new`` is what a
 # question asked again after a decline says came up since (Eric 2026-11-10).
+_ADDED_HANDOFF_COLUMNS = (("receipt_pending", "TEXT NOT NULL DEFAULT ''"),)
 _ADDED_PROPOSAL_COLUMNS = (("also", "TEXT NOT NULL DEFAULT ''"), ("new", "TEXT NOT NULL DEFAULT ''"),
                            # The chat it was asked in, when not the Bot Chat (its answer goes there).
                            ("chat", "TEXT NOT NULL DEFAULT ''"),
@@ -1492,6 +1494,43 @@ class Store:
                           (target_profile, since))
         return int(rows[0]["n"]) if rows else 0
 
+    def handoff_recent_auto(self, prefix: str, since: float) -> Optional[dict]:
+        """The newest automatic handoff under ``prefix`` (content digest)
+        created since ``since``: a repeat inside the window keeps it even
+        across a clock-bucket boundary."""
+        if not isinstance(prefix, str) or not prefix or not self.path.is_file():
+            return None
+        rows = self._read(
+            "SELECT * FROM handoffs WHERE idem_key LIKE ? AND created_at >= ? ORDER BY created_at DESC LIMIT 1",
+            (prefix + ":%", since))
+        return dict(rows[0]) if rows else None
+
+    def handoff_receipt_waiting(self, ref_id: str, status: str, waiting: bool = True) -> Optional[dict]:
+        """Marks a source-chat receipt note as waiting to be written (or
+        clears it once written), atomically, so a busy source chat doesn't
+        lose it."""
+        if status not in HANDOFF_STATES:
+            raise ValueError(f"unknown handoff status {status}")
+        now = time.time()
+        with self._db() as con:
+            if waiting:
+                con.execute(
+                    "UPDATE handoffs SET receipt_pending = CASE WHEN receipt_pending = '' THEN ? "
+                    "WHEN instr(',' || receipt_pending || ',', ',' || ? || ',') > 0 THEN receipt_pending "
+                    "ELSE receipt_pending || ',' || ? END, updated_at = ? WHERE id = ?",
+                    (status, status, status, now, ref_id))
+            else:
+                con.execute(
+                    "UPDATE handoffs SET receipt_pending = TRIM(REPLACE(',' || receipt_pending || ',', "
+                    "',' || ? || ',', ','), ','), updated_at = ? WHERE id = ?",
+                    (status, now, ref_id))
+        return self.handoff_get(ref_id)
+
+    def handoffs_receipt_pending(self) -> "list[dict]":
+        """Handoffs whose source-chat receipt notes still need writing."""
+        return [dict(row) for row in self._read(
+            "SELECT * FROM handoffs WHERE receipt_pending != '' ORDER BY created_at, id")]
+
     def outbox_done(self, item: str, outcome: str) -> None:
         with self._db() as con:
             con.execute("UPDATE outbox SET accepted_at = ?, outcome = ? WHERE id = ?",
@@ -1538,7 +1577,7 @@ def _add_columns(con: sqlite3.Connection) -> None:
     """A registry from before a column was added gets it (a write opens the
     file this way first, so reads after any write see it)."""
     for table, added in (("work", _ADDED_COLUMNS), ("outbox", _ADDED_OUTBOX_COLUMNS),
-                         ("proposals", _ADDED_PROPOSAL_COLUMNS)):
+                         ("proposals", _ADDED_PROPOSAL_COLUMNS), ("handoffs", _ADDED_HANDOFF_COLUMNS)):
         have = {row[1] for row in con.execute(f"PRAGMA table_info({table})")}
         for name, definition in added:
             if name not in have:
