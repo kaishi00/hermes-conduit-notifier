@@ -1183,6 +1183,8 @@ def _handle(name: str, args: dict, session_id: Any) -> dict:
         request, refused_request = _request_for_turn(home, store, name, args, chat)
         if refused_request is not None:
             return refused_request
+        if request is not None:
+            args = _request_defaults(store, chat, name, args)
     if name == "work_propose":
         return _answer_for_another_chat(home, args, session_id, "") or work_coord.propose(home, store, args, session_id)
     if name == "work_list":
@@ -1366,6 +1368,44 @@ def _request_reuse(store: work_store.Store, req: dict) -> dict:
     became = f"{ref} ({title})" if title else ref
     return {"ok": True, "ref": ref, "title": title, "request": req["id"], "request_done": True,
             "note": REQUEST_DONE.format(id=req["id"], ref=became)}
+
+
+def _request_user_words(store: work_store.Store, coordinator: str, args: dict) -> str:
+    """The user's own words a call's chat said for the request ``args`` names, when it is this chat's and
+    open ('' when none)."""
+    rid = str(args.get("request") or "").strip().upper()
+    req = store.request_get(rid) if rid else None
+    if req is None or req["coordinator"] != coordinator or req["status"] in ("rejected", "clarification"):
+        return ""
+    return str(req.get("words") or "")
+
+
+def _request_defaults(store: work_store.Store, coordinator: str, name: str, args: dict) -> dict:
+    """The coordinator's tool call for a request, filled in from what the
+    request saved the call's chat asked for (folder, model, worktree…) where
+    the coordinator's own call left it out; anything the coordinator gave
+    itself wins. Never the coordinator, chat or session: those aren't saved."""
+    rid = str(args.get("request") or "").strip().upper()
+    req = store.request_get(rid) if rid else None
+    if req is None or req["coordinator"] != coordinator:
+        return args
+    data = req.get("data") or {}
+    out = dict(args)
+    if name == "work_start" and req["kind"] == "work_start":
+        keys = ("title", "instructions", "cwd", "model", "reasoning_effort", "worktree", "new")
+    elif name == "work_send" and req["kind"] == "work_start":
+        keys = ("text",)
+    elif name == "work_close" and req["kind"] == "work_close":
+        keys = ("ref",)
+    elif name in ("work_ask", "work_tell") and req["kind"] == name:
+        keys = ("bot", "text", "for")
+    else:
+        keys = ()
+    for key in keys:
+        if not out.get(key) and data.get(key):
+            out[key] = data["instructions"] if (key == "text" and name == "work_send" and not data.get("text")) \
+                else data[key]
+    return out
 
 
 def _requested(home: Path, store: work_store.Store, request: Optional[dict], result: dict) -> dict:
@@ -1580,20 +1620,24 @@ def _deliver_request(home: Path, store: work_store.Store, req_id: str) -> dict:
         marked_before = work_coord.ask_wake_sent(store, item)
         status, admission = work_broker.Broker(home).wake_admission(coordinator, text, req["submission_id"])
     except work_broker.BrokerError as error:
+        if error.unsupported:
+            if item:
+                if marked_before is not None:
+                    work_coord.ask_wake_unsent(store, item, marked_before)
+                store.outbox_done(item, "refused")
+            return store.request_update(req_id, status="rejected", receipt="rejected", tries=tries,
+                                        note=f"Hermes doesn't take the request turn: {_cut(str(error), 160)}") or req
+        if error.uncertain and error.submitted:
+            # The submit itself was tried and Hermes' answer didn't come back: it may have taken it. Kept queued
+            # and uncertain, never sent again on its own; its wake row and mark stay, so the turn, if it came,
+            # still counts as one the coordinator was woken with.
+            return store.request_update(req_id, uncertain=1, tries=tries,
+                                        note=f"Hermes didn't confirm it took it: {_cut(str(error), 160)}") or req
+        # Nothing went out (a reopen that failed, a refusal): sent again later, not uncertain.
         if item:
             if marked_before is not None:
                 work_coord.ask_wake_unsent(store, item, marked_before)
-            if error.unsupported:
-                store.outbox_done(item, "refused")
-            else:
-                store.outbox_drop(item)
-        if error.unsupported:
-            return store.request_update(req_id, status="rejected", tries=tries,
-                                        note=f"Hermes doesn't take the request turn: {_cut(str(error), 160)}") or req
-        if error.uncertain:
-            # Hermes may have taken it: kept queued, and never sent again on its own.
-            return store.request_update(req_id, uncertain=1, tries=tries,
-                                        note=f"Hermes didn't confirm it took it: {_cut(str(error), 160)}") or req
+            store.outbox_drop(item)
         return store.request_update(req_id, tries=tries,
                                     note=f"Hermes couldn't take it yet: {_cut(str(error), 160)}") or req
     except Exception as error:  # noqa: BLE001 — kept queued: a later try or the restart's sweep sends it
@@ -1611,10 +1655,13 @@ def _deliver_request(home: Path, store: work_store.Store, req_id: str) -> dict:
             if marked_before is not None:
                 work_coord.ask_wake_unsent(store, item, marked_before)
             store.outbox_done(item, "refused")
-        return store.request_update(req_id, status="rejected", tries=tries,
-                                    note=f"Hermes answered {_cut(str(status) or 'refused', 80)}") or req
+        return store.request_update(req_id, status="rejected", receipt="rejected", tries=tries,
+                                    note=f"Hermes refused the request turn ({_cut(str(status) or 'refused', 80)})") or req
     if item:
         store.outbox_done(item, "accepted" if status in ("queued", "accepted") else "queued")
+    current = store.request_get(req_id)
+    if current is not None and current["status"] == "done":
+        return current  # the coordinator already did it while the submit's answer was on its way back
     updated = store.request_update(req_id, status="accepted", receipt="accepted", tries=tries, outbox_id=item,
                                    admission_id=str(admission or ""))
     return updated or req
@@ -1636,12 +1683,23 @@ def _request_line(req: dict) -> str:
     """The line of a request's wake that names it and the work tool it is for."""
     kind, data, rid = req["kind"], req.get("data") or {}, req["id"]
     if kind == "work_start":
-        fields = ", ".join(key for key in ("title", "instructions", "cwd", "worktree", "new", "model",
-                                           "reasoning_effort") if data.get(key))
-        return (f'- {rid}: start a workstream: “{data.get("title", "")}” — {data.get("instructions", "")} '
-                f'(fields: {fields}). Do it here with work_start (title and instructions as given, the other fields '
-                f'if they were given, request "{rid}"); if work that is open or just finished already does it, send '
-                f'it there with work_send and request "{rid}" instead, never a second one.')
+        optional = []
+        if data.get("cwd"):
+            optional.append(f'cwd "{data["cwd"]}"')
+        if data.get("worktree"):
+            optional.append("worktree true")
+        if data.get("new"):
+            optional.append("new true")
+        if data.get("model"):
+            optional.append(f'model "{data["model"]}"')
+        if data.get("reasoning_effort"):
+            optional.append(f'reasoning_effort "{data["reasoning_effort"]}"')
+        more = (", " + ", ".join(optional)) if optional else ""
+        return (f'- {rid}: start a workstream: “{data.get("title", "")}” — {data.get("instructions", "")}'
+                f'{f" (with {", ".join(optional)})" if optional else ""}. Do it here with work_start '
+                f'(title "{data.get("title", "")}", instructions as given{more}, request "{rid}"); if work that is '
+                f'open or just finished already does it, send it there with work_send and request "{rid}" '
+                f'instead, never a second one.')
     if kind == "work_close":
         return (f'- {rid}: close {data.get("ref", "")}, which the user asked to. Do it here with work_close '
                 f'(ref "{data.get("ref", "")}", request "{rid}").')
@@ -1685,6 +1743,9 @@ def _retry_request(home: Path, request_id: str) -> None:
         if req is None or req["status"] != "queued" or req["uncertain"]:
             return
         if int(req.get("tries") or 0) >= REQUEST_RETRY_MAX or time.time() - req["created_at"] > REQUEST_KEEP_S:
+            # Giving up: the receipt tells the truth (nothing goes on its own any more).
+            store.request_update(request_id, status="rejected", receipt="rejected",
+                                 note="The Bot Chat's coordinator never took the request turn; the user can ask again.")
             return
         req = _deliver_request(home, store, request_id)
         if req.get("status") == "queued" and not req.get("uncertain"):
@@ -1699,9 +1760,14 @@ def _replay_requests(home: Path, store: work_store.Store) -> None:
     and submission id, so one that did go out isn't run twice. A submit
     whose outcome was uncertain is left alone (never resent blind)."""
     oldest = time.time() - REQUEST_KEEP_S
-    for req in store.requests_queued(since=oldest):
+    for req in store.requests_queued():
         if req["created_at"] >= _PROCESS_STARTED:
             continue  # this process's own: its retry timer has it
+        if req["created_at"] < oldest or int(req.get("tries") or 0) >= REQUEST_RETRY_MAX:
+            store.request_update(req["id"], status="rejected", receipt="rejected",
+                                 note="The Bot Chat's coordinator never took the request turn before the request "
+                                      "expired; the user can ask again.")
+            continue
         again = _deliver_request(home, store, req["id"])
         if again.get("status") == "queued" and not again.get("uncertain"):
             _retry_request_later(home, req["id"])
@@ -2940,8 +3006,9 @@ def _ask(home: Path, store: work_store.Store, args: dict, coordinator: str) -> d
     # The user's own words go along, quoted as theirs, so a go-ahead given in
     # the asking Bot Chat reaches the bot asked (notifier issue 857), as
     # work_send's do for a workstream. Read from the state.db, never from the
-    # ask: '' when the user didn't start this turn (a work update's).
-    words = _users_words(home, coordinator)
+    # ask: '' when the user didn't start this turn (a work update's) — unless the turn is the coordinator doing
+    # what a call's chat asked for, which carries the user's words from that call (notifier issue 1785).
+    words = _users_words(home, coordinator) or _request_user_words(store, coordinator, args)
     if far is not None:
         return _ask_far(home, store, far, asked, text, words, chain, theirs_about, needs, about)
     target_store = work_store.Store(target_home)

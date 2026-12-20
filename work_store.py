@@ -1348,23 +1348,29 @@ class Store:
         """Requests kept for the coordinator that were never delivered: not
         the ones whose uncertain delivery is never resent blind, and not the
         ones a restart's sweep is too late for. Oldest first."""
-        where, args = "status = 'queued' AND uncertain = 0 AND created_at >= ?", [since]
+        where, args = ["status = 'queued' AND uncertain = 0"], []
+        if since:
+            where.append("created_at >= ?")
+            args.append(since)
         if coordinator is not None:
-            where, args = where + " AND coordinator = ?", [since, coordinator]
+            where.append("coordinator = ?")
+            args.append(coordinator)
         return [_request(row) for row in self._read(
-            f"SELECT * FROM requests WHERE {where} ORDER BY created_at, id", tuple(args))]
+            f"SELECT * FROM requests WHERE {' AND '.join(where)} ORDER BY created_at, id", tuple(args))]
 
     def requests(self, *, chat: Optional[str] = None, coordinator: Optional[str] = None,
                  since: float = 0.0, limit: int = 50) -> "list[dict]":
         """Requests newest last, optionally one chat's or one coordinator's
         and since then, at most ``limit``."""
-        where, args = "created_at >= ?", [since]
+        where, args = ["created_at >= ?"], [since]
         if chat is not None:
-            where, args = where + " AND chat = ?", [since, chat]
+            where.append("chat = ?")
+            args.append(chat)
         if coordinator is not None:
-            where, args = where + " AND coordinator = ?", [since, coordinator]
-        rows = self._read(f"SELECT * FROM requests WHERE {where} ORDER BY created_at DESC, id DESC LIMIT ?",
-                          (*args, max(1, min(int(limit), 200))))
+            where.append("coordinator = ?")
+            args.append(coordinator)
+        rows = self._read(f"SELECT * FROM requests WHERE {' AND '.join(where)} ORDER BY created_at DESC, id DESC "
+                          "LIMIT ?", (*args, max(1, min(int(limit), 200))))
         return [_request(row) for row in reversed(rows)]
 
     def outbox_done(self, item: str, outcome: str) -> None:

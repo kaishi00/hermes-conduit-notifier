@@ -742,6 +742,8 @@ class Broker:
             answer = self._unbound("prompt.submit", submit)
             status = str(answer.get("status") or "")
         except BrokerError as error:
+            # The submit itself was tried (not a reopen before it), so a timeout here leaves its outcome unknown.
+            error.submitted = True
             # A submit that timed out may still queue the turn (its thread
             # runs on): the mark stays so that turn counts as the plugin's,
             # as gateway_chats keeps its surface line (notifier#659). It

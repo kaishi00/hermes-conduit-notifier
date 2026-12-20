@@ -8291,6 +8291,9 @@ def test_a_side_chat_asks_and_tells_another_bot_through_the_coordinator(bots, he
     assert done["ok"] and done["ref"] == "A1" and done["request_done"] is True, done
     req = store_mod.Store(bots["hermes"]).request_get("RQ1")
     assert req["status"] == "done" and req["ref"] == "A1"
+    # The bot asked gets the user's own words from the call quoted as theirs, as for work started for a request.
+    theirs = store_mod.Store(bots["nahida"]).get("A1")
+    assert (theirs.requested_by or {}).get("user_words") == SIDE_WORDS
     # A note to another bot is passed on the same way, and recorded done with no ref.
     told = call("work_tell", {"bot": "nahida", "text": "The landings are on the list."}, session_id=SIDE_CHAT)
     assert told["ok"] and told["request_id"] == "RQ2"
@@ -8436,7 +8439,12 @@ def test_a_side_chats_uncertain_request_is_not_sent_again_on_its_own(bots, herme
     assert out["ok"] and out["receipt"] == "queued" and out["status"] == "queued", out
     assert "may already be with the coordinator" in out["note"] and "won't be sent again" in out["note"]
     req = store_mod.Store(bots["hermes"]).request_get("RQ1")
-    assert req["status"] == "queued" and req["uncertain"] == 1
+    assert req["status"] == "queued" and req["uncertain"] == 1 and req["receipt"] == "queued"
+    # Its wake row and ask-wake mark stay, so the turn, if it did reach the coordinator, is still one it was
+    # woken with under Coordination: Ask.
+    store = store_mod.Store(bots["hermes"])
+    kept = json.loads(store.get_meta(work.work_coord._ASK_WAKES) or "[]")
+    assert len(kept) == 1 and store.outbox_rows("", "wake")
     # Neither a retry nor a restart sends it again; the coordinator's turn, if it came, can still record it.
     hermes.calls.clear()
     work._retry_request(bots["hermes"], "RQ1")
@@ -8492,6 +8500,86 @@ def test_a_wake_send_names_its_submission_id(bots, hermes):
     req = store_mod.Store(bots["hermes"]).request_get("RQ1")
     assert wake["submission_id"] == req["submission_id"]
     assert wake["submission_id"].startswith("conduit-plugin-request-")
+
+
+def test_a_request_hermes_refuses_as_a_turn_is_rejected_not_left_queued(bots, hermes, monkeypatch):
+    _side_chat(bots, hermes)
+    monkeypatch.setattr(work, "REQUEST_RETRY_S", 3600)
+    hermes.live(BOT_CHAT, transport=object())
+    monkeypatch.setattr(hermes, "prompt_submit", lambda params: {"status": "refused"}, raising=False)
+    out = call("work_start", {"title": "Moon landings", "instructions": "Research the moon landings."},
+               session_id=SIDE_CHAT)
+    assert not out["ok"] and out["receipt"] == "rejected" and out["status"] == "rejected", out
+    assert out["error"] == "rejected" and "refused the request turn" in out["note"]
+    req = store_mod.Store(bots["hermes"]).request_get("RQ1")
+    assert req["status"] == "rejected" and req["receipt"] == "rejected" and not req["uncertain"]
+
+
+def test_a_timeout_before_the_submit_stays_retryable_and_is_not_called_uncertain(bots, hermes, monkeypatch):
+    _side_chat(bots, hermes)
+    monkeypatch.setattr(work, "REQUEST_RETRY_S", 3600)
+    hermes._sessions.clear()
+    resume = hermes.session_resume
+
+    def timed_out_resume(params):
+        raise broker_mod.BrokerError("Hermes didn't answer in time", timed_out=True)
+
+    monkeypatch.setattr(hermes, "session_resume", timed_out_resume, raising=False)
+    out = call("work_start", {"title": "Moon landings", "instructions": "Research the moon landings."},
+               session_id=SIDE_CHAT)
+    assert out["ok"] and out["receipt"] == "queued" and out["status"] == "queued", out
+    req = store_mod.Store(bots["hermes"]).request_get("RQ1")
+    assert req["status"] == "queued" and req["uncertain"] == 0 and req["tries"] == 1
+    # Nothing went out, so the reopen working again sends it, under the same submission id.
+    hermes.calls.clear()
+    monkeypatch.setattr(hermes, "session_resume", resume, raising=False)
+    work._retry_request(bots["hermes"], "RQ1")
+    req = store_mod.Store(bots["hermes"]).request_get("RQ1")
+    assert req["status"] == "accepted" and req["receipt"] == "accepted" and req["tries"] == 2
+    wake, = submitted_to(hermes, BOT_CHAT)
+    assert wake["submission_id"] == req["submission_id"]
+
+
+def test_a_request_for_work_with_a_folder_keeps_it_for_the_coordinators_start(bots, hermes, tmp_path):
+    folder = tmp_path / "repo" / "x"
+    folder.mkdir(parents=True)
+    _side_chat(bots, hermes)
+    out = call("work_start", {"title": "Moon landings", "instructions": "Research the moon landings.",
+                              "cwd": str(folder), "new": True}, session_id=SIDE_CHAT)
+    assert out["ok"] and out["receipt"] == "accepted", out
+    wake = submitted_to(hermes, BOT_CHAT)[0]
+    assert f'cwd "{folder}"' in wake["text"] and "new true" in wake["text"]
+    hermes.calls.clear()
+    # The coordinator's call leaves the folder out: the start still gets it from the request.
+    done = call("work_start", {"title": "Moon landings", "instructions": "Research the moon landings.",
+                               "request": "RQ1"}, session_id=BOT_CHAT)
+    assert done["ok"] and done["ref"] == "W2", done
+    assert store_mod.Store(bots["hermes"]).get("W2").cwd == str(folder)
+
+
+def test_a_queue_given_up_on_says_rejected_and_expired_ones_do_too(bots, hermes, monkeypatch):
+    _side_chat(bots, hermes)
+    monkeypatch.setattr(work, "REQUEST_RETRY_S", 3600)
+    hermes.refuse["session.resume"] = {"code": -32000, "message": "not ready"}
+    hermes._sessions.clear()
+    queued = call("work_tell", {"bot": "nahida", "text": "The landings are on the list."}, session_id=SIDE_CHAT)
+    assert queued["receipt"] == "queued", queued
+    monkeypatch.setattr(work, "REQUEST_RETRY_MAX", 1)
+    work._retry_request(bots["hermes"], "RQ1")
+    req = store_mod.Store(bots["hermes"]).request_get("RQ1")
+    assert req["status"] == "rejected" and req["receipt"] == "rejected"
+    assert "never took the request turn" in req["note"]
+    # An expired one still queued from before the restart is closed the same way by the sweep.
+    store = store_mod.Store(bots["hermes"])
+    store.request_add("work_close", coordinator=BOT_CHAT, chat=SIDE_CHAT, receipt="queued",
+                      data={"ref": "W2"}, submission_id="conduit-plugin-request-old")
+    monkeypatch.setattr(work, "_PROCESS_STARTED", __import__("time").time() + 1)
+    monkeypatch.setattr(work, "REQUEST_KEEP_S", 0.001)
+    work._replay_requests(bots["hermes"], store)
+    old = store.request_get("RQ2")
+    assert old["status"] == "rejected" and old["receipt"] == "rejected" and "expired" in old["note"]
+    # The store's two filters together work (one binding each).
+    assert [r["id"] for r in store.requests(chat=SIDE_CHAT, coordinator=BOT_CHAT)] == ["RQ1", "RQ2"]
 
 
 def test_a_link_carries_desktops_reference_only_when_desktop_reads_it_whole():
