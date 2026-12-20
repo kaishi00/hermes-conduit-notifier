@@ -639,12 +639,13 @@ test('relay decision clears thread like the question alert and coalesce with the
       dashboard_id: e2eDash,
       clear: { kind: 'waiting', thread: e2eAlertThread, session_ids: [], request_id: e2eRequest },
     });
-    // The plugin's own waiting clear for the same request id coalesces even
-    // when its thread differs, spending no second push or rate-limit unit.
+    // The plugin's own waiting clear for the same request id and the same
+    // alert thread (the pairing's E2E token) coalesces, spending no second
+    // push or rate-limit unit.
     const e2ePluginClear = await api(relay.base, '/v1/events', {
       method: 'POST', credential: e2eTarget.gatewayCredential,
       body: clearEvent('e2e2', {
-        kind: 'waiting', session_ids: ['other-session'], request_id: e2eRequest, token: 'f'.repeat(16),
+        kind: 'waiting', session_ids: ['other-session'], request_id: e2eRequest, token: e2eTok,
       }),
     });
     assert.deepEqual(e2ePluginClear,
@@ -696,7 +697,7 @@ test('relay decision clears thread like the question alert and coalesce with the
     const plainPluginClear = await api(relay.base, '/v1/events', {
       method: 'POST', credential: plainTarget.gatewayCredential,
       body: clearEvent('plain2', {
-        kind: 'waiting', session_ids: ['another-session'], request_id: plainRequest, chat: 'other-root',
+        kind: 'waiting', session_ids: ['another-session'], request_id: plainRequest, chat: 'root-plain',
       }),
     });
     assert.deepEqual(plainPluginClear,
@@ -755,6 +756,26 @@ test('a computer can settle a ring declined, stopping the phone and Watch withou
     });
     assert.deepEqual(computerLate,
       { status: 409, json: { error: 'already_settled', settled: { by: 'computer', outcome: 'declined' } } });
+  } finally {
+    await stopRelay(relay.child);
+  }
+});
+
+
+test('request-id clears with different threads or gateways do not swallow each other', async () => {
+  const relay = await startRelay();
+  try {
+    const target = await registerAndPair(relay.base, { dashboardId: '55555555-6666-4777-8888-999999999999' });
+    const send = (id, clear) => api(relay.base, '/v1/events', {
+      method: 'POST', credential: target.gatewayCredential, body: clearEvent(id, clear),
+    });
+    const first = await send('g1', { kind: 'waiting', session_ids: ['s-1'], request_id: 'req-gateway' });
+    assert.deepEqual(first, { status: 202, json: { accepted: true, delivered: true, background: true } });
+    // A different thread for the same request id (e.g. a pre-upgrade parked
+    // decision clear beside the plugin's alert-threaded clear) is still sent.
+    const second = await send('g2', { kind: 'waiting', session_ids: ['s-2'], request_id: 'req-gateway', chat: 'other-root' });
+    assert.deepEqual(second, { status: 202, json: { accepted: true, delivered: true, background: true } });
+    await waitFor(() => captured(relay.capturePath).length === 2, 'both request-id clears delivered');
   } finally {
     await stopRelay(relay.child);
   }

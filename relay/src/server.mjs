@@ -1767,10 +1767,16 @@ function noteNotificationsClear(key, now) {
 // (possibly with a different session/chat/token or chunking) share it and
 // produce one background push and spend one hourly unit; clears without a
 // request id coalesce on their scoped thread.
-function notificationsClearKey(installationId, clear) {
+function notificationsClearKey(installationId, clear, gatewayId = '') {
+  // The gateway scopes one installation's pairings: two gateways can mint the
+  // same request id, and their alerts thread under different gateway tokens.
+  // The clear's own thread also stays in the key: a pre-upgrade parked
+  // decision's relay clear threads by request id while the plugin's clear
+  // carries the alert's thread, so those two must not swallow each other.
+  const scope = `${installationId}|${gatewayId}|${clear.kind}`
   return clear.request_id
-    ? `${installationId}|${clear.kind}|request:${clear.request_id}`
-    : `${installationId}|${clear.kind}|thread:${clear.thread}`;
+    ? `${scope}|request:${clear.request_id}|${clear.thread ?? ''}`
+    : `${scope}|thread:${clear.thread ?? ''}`;
 }
 
 // Shared sender for plugin events and decision-settle clears. Coalescing and
@@ -1782,7 +1788,7 @@ async function sendNotificationsClearPush(installation, event, gateway) {
   const sentToken = installation.deviceToken;
   if (!sentToken || !installation.active) return { status: 401, body: { error: 'unauthorized' } };
   const now = Date.now();
-  const key = notificationsClearKey(installation.id, clear);
+  const key = notificationsClearKey(installation.id, clear, pushes[0].payload.conduit.gateway_id ?? '');
   if (notificationsClearCoalesced(key, now) || notificationsClearPending.has(key)) {
     return { status: 202, body: { accepted: true, delivered: true, background: true, coalesced: true } };
   }
