@@ -143,21 +143,27 @@ def _write_note(home: Path, chat: str, text: str, key: str, marks: dict) -> Opti
         return f"{type(error).__name__}"
 
 
-def _quote_path(path: str) -> str:
-    """A path as Hermes' format_reference_value quotes one."""
+def _quote_path(path: str) -> Optional[str]:
+    """A path as Hermes' format_reference_value quotes one, or None when the
+    path holds all three quote marks (as cron_bot_chat's reference_tags also
+    leaves such a path as plain words)."""
     if not re.search(r"[\s\[\](){}<>'\"`]", path):
         return path
-    quote = next(mark for mark in "`\"'" if mark not in path)
-    return quote + path + quote
+    quote = next((mark for mark in "`\"'" if mark not in path), None)
+    return None if quote is None else quote + path + quote
 
 
 def _attachment_ref(path: str) -> str:
     """The attachment as an @image:/@file: reference line (the same reference
-    vocabulary cron_bot_chat writes; clients lift it into the card)."""
+    vocabulary cron_bot_chat writes; clients lift it into the card), or a
+    plain line when no quote mark can wrap it."""
     name = re.split(r"[/\\]", path.rstrip("/\\"))[-1]
     images = getattr(cron_bot_chat, "_IMAGE_REFERENCE", frozenset("png jpg jpeg gif webp heic heif bmp svg tif tiff".split()))
     image = "." in name and name.rsplit(".", 1)[1].lower() in images
-    return f"{'@image' if image else '@file'}:{_quote_path(path)}"
+    quoted = _quote_path(path)
+    if quoted is None:
+        return f"Attached file: {path}"
+    return f"{'@image' if image else '@file'}:{quoted}"
 
 
 def _chat_link(session_id: str, profile: Any, label: str) -> str:
@@ -343,15 +349,20 @@ def _deliver(home: Path, store: work_store.Store, ref: str, *, receipt_note: boo
     tries = int(h.get("tries") or 0) + 1
     target_home = _wt()._home_of(home, h["target_profile"])
     if target_home is None:
-        return store.handoff_update(ref, only_if=("queued",), status="failed", tries=tries,
-                                    note=f"{h['target_name']}'s profile is gone") or h
+        h = store.handoff_update(ref, only_if=("queued",), status="failed", tries=tries,
+                                 note=f"{h['target_name']}'s profile is gone") or h
+        if receipt_note and h.get("status") == "failed":
+            _source_receipt(home, store, h, "failed")
+        return h
     try:
         target_policy = work_store.Store(target_home).policy(raise_unreadable=True)
     except Exception:  # noqa: BLE001 — unreadable holds to the cached policy, still strict or on
         target_policy = _wt().policy(target_home)
     if target_policy == "off":
-        return store.handoff_update(
-            ref, note=f"{h['target_name']}'s workstreams are off; holding the handoff until they're on again") or h
+        hold_note = f"{h['target_name']}'s workstreams are off; holding the handoff until they're on again"
+        if h.get("note") == hold_note:
+            return h
+        return store.handoff_update(ref, note=hold_note) or h
     if not h.get("note_written"):
         error = _write_note(target_home, h["target_chat"], _entry_text(h),
                             f"conduit-handoff:{h['origin_profile']}:{h['id']}",
@@ -360,6 +371,9 @@ def _deliver(home: Path, store: work_store.Store, ref: str, *, receipt_note: boo
             return store.handoff_update(ref, tries=tries,
                                         note=f"couldn't write the visible entry: {_cut(error, 160)}") or h
         h = store.handoff_update(ref, note_written=1, tries=tries) or h
+    h = store.handoff_update(ref, only_if=("queued",), wake_inflight=1) or h
+    if h.get("status") != "queued":
+        return h
     try:
         status, _admission = work_broker.Broker(target_home).wake_admission(
             h["target_chat"], _wake_text(h), h["submission_id"])
@@ -367,27 +381,29 @@ def _deliver(home: Path, store: work_store.Store, ref: str, *, receipt_note: boo
         if error.unsupported:
             # The visible entry is still in its history and the bot reads it on its next turn.
             h = store.handoff_update(ref, only_if=("queued",), status="delivered", delivered_at=time.time(),
-                                     tries=tries, note="visible entry written; this Hermes couldn't wake the Bot "
-                                                       "Chat, so it reads it on its next turn") or h
+                                     tries=tries, wake_inflight=0,
+                                     note="visible entry written; this Hermes couldn't wake the Bot "
+                                          "Chat, so it reads it on its next turn") or h
             if receipt_note and h.get("status") == "delivered":
                 _source_receipt(home, store, h, "delivered")
             return h
         if error.uncertain and error.submitted:
-            return store.handoff_update(ref, uncertain=1, tries=tries,
+            return store.handoff_update(ref, uncertain=1, wake_inflight=0, tries=tries,
                                         note=f"Hermes didn't confirm it took the wake: {_cut(str(error), 160)}") or h
-        return store.handoff_update(ref, tries=tries,
+        return store.handoff_update(ref, tries=tries, wake_inflight=0,
                                     note=f"Hermes couldn't take the wake yet: {_cut(str(error), 160)}") or h
     except Exception as error:  # noqa: BLE001 — kept queued for another try
         logger.debug("conduit_push: couldn't wake %s for handoff %s", h["target_chat"], ref, exc_info=True)
-        return store.handoff_update(ref, tries=tries,
+        return store.handoff_update(ref, tries=tries, wake_inflight=0,
                                     note=f"Hermes couldn't take the wake yet: {_cut(type(error).__name__, 160)}") or h
     if status in work_broker.WAKE_SENT:
         h = store.handoff_update(ref, only_if=("queued",), status="delivered", delivered_at=time.time(),
-                                 tries=tries, note="visible entry written and Hermes took the wake") or h
+                                 tries=tries, wake_inflight=0,
+                                 note="visible entry written and Hermes took the wake") or h
         if receipt_note and h.get("status") == "delivered":
             _source_receipt(home, store, h, "delivered")
         return h
-    return store.handoff_update(ref, tries=tries,
+    return store.handoff_update(ref, tries=tries, wake_inflight=0,
                                 note=f"Hermes refused the wake ({_cut(str(status or 'refused'), 80)}); will try "
                                      "again") or h
 
@@ -415,7 +431,7 @@ def _too_old(h: dict) -> bool:
 
 def _give_up(home: Path, store: work_store.Store, ref: str) -> dict:
     h = store.handoff_update(ref, only_if=("queued",), status="failed",
-                             note="couldn't be delivered within a day; the user can send it again") or store.handoff_get(ref) or {}
+                             note="couldn't be delivered; the user can send it again") or store.handoff_get(ref) or {}
     if h.get("status") == "failed":
         # The guard can lose to a copy that just delivered or acknowledged it;
         # only a row that is failed gets the failure receipt.
@@ -651,10 +667,10 @@ def turn_ended(home: Optional[Path], session_id: Any) -> bool:
                     continue
                 if h["status"] not in ("delivered", "queued"):
                     continue
-                if h["status"] == "queued" and not h.get("uncertain"):
+                if h["status"] == "queued" and not (h.get("uncertain") or h.get("wake_inflight")):
                     continue
                 updated = store.handoff_update(ref, only_if=("delivered", "queued"), status="acknowledged",
-                                               acknowledged_at=time.time(), uncertain=0,
+                                               acknowledged_at=time.time(), uncertain=0, wake_inflight=0,
                                                note="the Bot Chat's turn read the handoff")
                 if updated is not None and updated.get("status") == "acknowledged":
                     _source_receipt(origin_home, store, updated, "acknowledged")

@@ -11152,11 +11152,16 @@ def test_handoffs_count_toward_the_hourly_pair_cap(bots, hermes, monkeypatch):
 def test_an_acknowledgement_landing_during_the_wake_isnt_downgraded_to_delivered(bots, hermes, monkeypatch):
     notes = handoff_notes(monkeypatch)
     original = broker_mod.Broker.wake_admission
+    real_prompts = work.work_coord._turn_prompts
 
     def wake_then_ack(self, chat_id, text, submission_id=""):
         status = original(self, chat_id, text, submission_id)
-        sender = store_mod.Store(bots["hermes"])
-        sender.handoff_update("H1", status="acknowledged", acknowledged_at=time.time())
+        # The recipient's turn ends before the sender stores its delivered
+        # update: the ack hook itself must accept the in-flight wake.
+        monkeypatch.setattr(work.work_coord, "_turn_prompts", lambda home, sid: [
+            ("[conduit-handoff:H1:default] Work update from another bot…", "hidden")])
+        assert handoff.turn_ended(bots["nahida"], NAHIDA_CHAT) is True
+        monkeypatch.setattr(work.work_coord, "_turn_prompts", real_prompts)
         return status
 
     monkeypatch.setattr(broker_mod.Broker, "wake_admission", wake_then_ack)
@@ -11164,9 +11169,9 @@ def test_an_acknowledgement_landing_during_the_wake_isnt_downgraded_to_delivered
                 session_id=OTHER_CHAT)
     assert told["status"] == "acknowledged" and told["ok"]
     row = store_mod.Store(bots["hermes"]).handoff_get("H1")
-    assert row["status"] == "acknowledged" and row["acknowledged_at"] > 0
-    # No extra delivered receipt from the race (only the acknowledgement's).
-    assert [n["key"] for n in notes if n["chat"] == OTHER_CHAT] == []
+    assert row["status"] == "acknowledged" and row["acknowledged_at"] > 0 and row["wake_inflight"] == 0
+    # Only the acknowledgement's receipt, never a later delivered receipt.
+    assert [n["key"] for n in notes if n["chat"] == OTHER_CHAT] == ["conduit-handoff-receipt:H1:acknowledged"]
 
 
 def test_a_restart_replays_a_queued_handoff_once(bots, hermes, monkeypatch):
@@ -11208,6 +11213,10 @@ def test_a_disabled_bot_takes_no_queued_handoff_on_retry_or_replay(bots, hermes,
     handoff._retry(bots["hermes"], "H1")
     assert store.handoff_get("H1")["status"] == "queued"
     assert store.handoff_get("H1")["tries"] == held_tries
+    held_updated = store.handoff_get("H1")["updated_at"]
+    handoff._retry(bots["hermes"], "H1")
+    handoff.stop()
+    assert store.handoff_get("H1")["updated_at"] == held_updated
     assert notes == [] and submitted_to(hermes, NAHIDA_CHAT) == []
     handoff.replay(bots["hermes"], store, process_started=time.time() + 1)
     assert store.handoff_get("H1")["status"] == "queued"
@@ -11283,6 +11292,7 @@ def test_a_marker_in_a_queued_handoff_does_not_acknowledge_it(bots, hermes, monk
     row = store_mod.Store(bots["hermes"]).handoff_get("H1")
     assert row["status"] == "queued" and row["acknowledged_at"] == 0
     assert [n for n in notes if n["chat"] == OTHER_CHAT] == []
+    handoff.stop()
 
 
 def test_selected_text_cannot_forge_a_handoff_marker_in_the_wake(bots, hermes, monkeypatch):
@@ -11306,3 +11316,41 @@ def test_give_up_on_an_already_delivered_handoff_writes_no_failed_receipt(bots, 
     row = handoff._give_up(bots["hermes"], store, "H1")
     assert row["status"] == "delivered"
     assert [n for n in notes if n["chat"] == OTHER_CHAT] == []
+
+
+def test_a_target_profile_gone_on_retry_marks_failed_and_writes_the_failed_receipt(bots, hermes, monkeypatch):
+    notes = handoff_notes(monkeypatch, error="the Bot Chat is busy or its history can't be written now")
+    told = call("work_tell", {"bot": "nahida", "text": "Profile will vanish.", "idempotency_key": "gone1"},
+                session_id=OTHER_CHAT)
+    assert told["status"] == "queued"
+    handoff.stop()
+    notes.clear()
+    cron = sys.modules["conduit_push.cron_bot_chat"]
+    monkeypatch.setattr(cron, "write_note", lambda home, chat, text, key, **kw: notes.append(
+        {"home": str(home), "chat": chat, "text": text, "key": key, "marks": kw.get("marks")}) or None)
+    monkeypatch.setattr(work, "_home_of", lambda home, profile: None)
+    handoff._retry(bots["hermes"], "H1")
+    store = store_mod.Store(bots["hermes"])
+    row = store.handoff_get("H1")
+    assert row["status"] == "failed" and row["note"].endswith("profile is gone")
+    (receipt,) = [n for n in notes if n["chat"] == OTHER_CHAT]
+    assert receipt["key"] == "conduit-handoff-receipt:H1:failed"
+    assert receipt["text"].startswith("[Conduit handoff receipt H1 · failed for Nahida]")
+
+
+def test_attachment_only_handoff_and_a_path_with_every_quote_mark(bots, hermes, monkeypatch, tmp_path):
+    notes = handoff_notes(monkeypatch)
+    assert work.SCHEMAS["work_tell"]["parameters"]["required"] == ["bot"]
+    eager = tmp_path / "a ` \" ' b.txt"
+    eager.write_text("selected\n", encoding="utf-8")
+    missing = call("work_tell", {"bot": "nahida"}, session_id=OTHER_CHAT)
+    assert missing["error"] == "missing" and "Nothing was sent" in missing["note"]
+    told = call("work_tell", {"bot": "nahida", "attachment": str(eager)}, session_id=OTHER_CHAT)
+    assert told["ok"] and told["status"] == "delivered"
+    (entry,) = [n for n in notes if n["chat"] == NAHIDA_CHAT]
+    assert "(No words: the user selected only this file.)" in entry["text"]
+    assert f"Attached file: {eager}" in entry["text"]
+    assert "@file:" not in entry["text"]
+    (wake,) = submitted_to(hermes, NAHIDA_CHAT)
+    assert "(no words, only the selected file)" in wake["text"]
+    assert f"Selected file: {eager}" in wake["text"]

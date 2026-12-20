@@ -725,7 +725,7 @@ SCHEMAS: dict[str, dict] = {
                                                                   "for this submission; repeating it returns the same "
                                                                   "handoff and sends nothing twice.")},
             "request": _REQUEST_ARG},
-            "required": ["bot", "text"]},
+            "required": ["bot"]},
     },
 }
 SCHEMAS["work_note"] = {

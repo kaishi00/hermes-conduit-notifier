@@ -177,8 +177,8 @@ _REQUEST_FIELDS = ("receipt", "status", "ref", "note", "words", "data", "admissi
 # Chat's turn read it); failed is a delivery whose retries ran out.
 HANDOFF_REF = re.compile(r"^H(\d{1,6})$")
 HANDOFF_STATES = ("queued", "delivered", "acknowledged", "failed")
-_HANDOFF_FIELDS = ("status", "note", "submission_id", "outbox_id", "note_written", "uncertain", "tries",
-                   "delivered_at", "acknowledged_at", "receipt_pending")
+_HANDOFF_FIELDS = ("status", "note", "submission_id", "outbox_id", "note_written", "uncertain", "wake_inflight",
+                   "tries", "delivered_at", "acknowledged_at", "receipt_pending")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -273,6 +273,7 @@ CREATE TABLE IF NOT EXISTS requests (
     admission_id TEXT NOT NULL DEFAULT '',
     outbox_id TEXT NOT NULL DEFAULT '',
     uncertain INTEGER NOT NULL DEFAULT 0,
+    wake_inflight INTEGER NOT NULL DEFAULT 0,
     tries INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
@@ -322,7 +323,8 @@ _ADDED_OUTBOX_COLUMNS = (("delivered_at", "REAL NOT NULL DEFAULT 0"), ("own", "I
 # A question about several workstreams names the rest in ``also`` (space
 # apart), ``ref`` keeping the first for older apps; ``new`` is what a
 # question asked again after a decline says came up since (Eric 2026-11-10).
-_ADDED_HANDOFF_COLUMNS = (("receipt_pending", "TEXT NOT NULL DEFAULT ''"),)
+_ADDED_HANDOFF_COLUMNS = (("receipt_pending", "TEXT NOT NULL DEFAULT ''"),
+                          ("wake_inflight", "INTEGER NOT NULL DEFAULT 0"))
 _ADDED_PROPOSAL_COLUMNS = (("also", "TEXT NOT NULL DEFAULT ''"), ("new", "TEXT NOT NULL DEFAULT ''"),
                            # The chat it was asked in, when not the Bot Chat (its answer goes there).
                            ("chat", "TEXT NOT NULL DEFAULT ''"),
