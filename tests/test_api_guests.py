@@ -528,3 +528,87 @@ def test_a_local_file_error_is_storage_unavailable_not_the_mailbox(host, monkeyp
     answer = _client().get(f"{BASE}/guests")
     assert answer.status_code == 500
     assert answer.json()["code"] == "storage_unavailable"
+
+
+def _before_write(records, monkeypatch, action):
+    """Make a competing write win immediately before the request takes the lock."""
+    update = records._update
+
+    def race():
+        monkeypatch.setattr(records, "_update", update)
+        action()
+        return update()
+
+    monkeypatch.setattr(records, "_update", race)
+
+
+@pytest.mark.parametrize("ready", [False, True])
+def test_device_invite_uses_locked_grant_for_check_and_link(host, monkeypatch, ready):
+    guest = add_guest(host.records, "dev-a")
+    seen = []
+
+    def check(home, profile):
+        seen.append((profile, records_module._thread_lock.locked()))
+        return ready
+
+    monkeypatch.setattr(handlers, "serves_guests", check)
+    _before_write(host.records, monkeypatch, lambda: host.records.update(guest.id, bots=("kumo",)))
+    answer = _client().post(f"{BASE}/guests/invites",
+                            json={"name": "Ayaka", "mode": "shared", "bots": ["laifu"], "guest_id": guest.id})
+    assert seen == [("kumo", True)]
+    if ready:
+        assert answer.status_code == 200
+        assert answer.json()["invite"]["bots"] == ["kumo"]
+        assert _payload(answer.json()["url"])["bots"] == [{"id": "kumo", "name": "Kumo the Cloud"}]
+    else:
+        assert answer.status_code == 409 and answer.json()["code"] == "bot_not_ready"
+        assert not host.lane.senders
+
+
+@pytest.mark.parametrize("body", [{"name": "New"}, {"bots": ["kumo"]}])
+def test_patch_cannot_change_a_guest_revoked_before_lock(host, monkeypatch, body):
+    guest = add_guest(host.records, "dev-a")
+    _before_write(host.records, monkeypatch, lambda: host.records.revoke(guest.id))
+    monkeypatch.setattr(handlers, "serves_guests", lambda *_: pytest.fail("already revoked"))
+    response = _client().patch(f"{BASE}/guests/{guest.id}", json=body)
+    assert response.status_code == 409 and response.json()["code"] == "revoked"
+    current = host.records.get(guest.id)
+    assert not current.active and current.name == guest.name and current.bots == guest.bots
+
+
+def test_patch_cannot_regrant_a_removed_unready_bot(host, monkeypatch):
+    guest = add_guest(host.records, "dev-a", bots=("laifu", "kumo"))
+    _before_write(host.records, monkeypatch, lambda: host.records.update(guest.id, bots=("laifu",)))
+    monkeypatch.setattr(handlers, "serves_guests", lambda *_: False)
+    response = _client().patch(f"{BASE}/guests/{guest.id}", json={"bots": list(guest.bots)})
+    assert response.status_code == 409 and response.json()["code"] == "bot_not_ready"
+    assert host.records.get(guest.id).bots == ("laifu",)
+
+
+def test_patch_removal_does_not_require_retained_bot_to_be_available(host, monkeypatch):
+    guest = add_guest(host.records, "dev-a", bots=("laifu", "kumo"))
+    monkeypatch.setattr(host.records, "_profile_names", lambda: set())
+    monkeypatch.setattr(handlers, "serves_guests", lambda *_: pytest.fail("removal only"))
+    response = _client().patch(f"{BASE}/guests/{guest.id}", json={"bots": ["laifu"]})
+    assert response.status_code == 200 and host.records.get(guest.id).bots == ("laifu",)
+
+
+def test_new_invite_vets_each_bot_under_lock_before_registering_sender(host, monkeypatch):
+    seen = []
+
+    def check(home, profile):
+        seen.append((profile, records_module._thread_lock.locked()))
+        return True
+
+    register = host.lane.put_invite_sender
+
+    def put_sender(invite_id, token):
+        assert not records_module._thread_lock.locked()
+        register(invite_id, token)
+
+    monkeypatch.setattr(host.lane, "put_invite_sender", put_sender)
+    monkeypatch.setattr(handlers, "serves_guests", check)
+    response = _client().post(f"{BASE}/guests/invites",
+                              json={"name": "Mei", "mode": "shared", "bots": ["laifu", "kumo", "laifu"]})
+    assert response.status_code == 200
+    assert seen == [("laifu", True), ("kumo", True)]

@@ -989,19 +989,46 @@ def test_an_invite_for_a_bot_with_no_api_server_is_refused_before_anything_is_ma
     assert host.records.invite_ids() == set()
 
 
-def test_serves_guests_is_whether_the_profile_has_its_api_server_key(tmp_path, monkeypatch):
-    seen = []
+@pytest.mark.parametrize("profile", ["default", "laifu"])
+def test_serves_guests_requires_live_scoped_room_setup(tmp_path, monkeypatch, profile):
+    from contextlib import nullcontext
+    from test_room_setup import FakeHermes
 
-    def endpoint(home, profile):
-        seen.append((home, profile))
-        if profile == "kumo":
-            raise turns.GuestTurnError("api_server_off", "no key")
-        return ("http://127.0.0.1:8642", "key")
-
-    monkeypatch.setattr(turns, "api_endpoint", endpoint)
-    assert handlers.serves_guests(tmp_path, "laifu") is True
-    assert handlers.serves_guests(tmp_path, "kumo") is False
-    assert seen == [(tmp_path / "profiles" / "laifu", "laifu"), (tmp_path / "profiles" / "kumo", "kumo")]
+    setup = handlers.room_setup
+    fake = FakeHermes(tmp_path)
+    home = fake.home(profile)
+    home.mkdir(parents=True, exist_ok=True)
+    fake.serve()
+    hermes = fake.adapter()
+    scopes = []
+    monkeypatch.delenv("HERMES_YOLO_MODE", raising=False)
+    monkeypatch.setattr(setup.Hermes, "load", lambda: hermes)
+    monkeypatch.setattr(setup, "profile_scope", lambda name: nullcontext(scopes.append(name)))
+    monkeypatch.setattr(setup, "_answers", lambda *_: pytest.fail("no port probes under the guest lock"))
+    fake.save_env(tmp_path, setup.KEY_ENV, "a" * 64)
+    if profile != "default":
+        fake.save_env(home, setup.KEY_ENV, "b" * 64)
+    # A usable key and a live listener aren't enough without the room ceiling.
+    assert not handlers.serves_guests(tmp_path, profile)
+    setup.apply(hermes, home, profile)
+    fake.config_writes.clear()
+    fake.env_writes.clear()
+    assert handlers.serves_guests(tmp_path, profile)
+    assert scopes == [profile, profile]
+    monkeypatch.setenv("HERMES_YOLO_MODE", "1")
+    assert not handlers.serves_guests(tmp_path, profile)
+    monkeypatch.delenv("HERMES_YOLO_MODE")
+    fake.serve(live=False)
+    assert not handlers.serves_guests(tmp_path, profile)
+    fake.serve()
+    fake.status["platforms"]["api_server"]["writer_pid"] += 1
+    assert not handlers.serves_guests(tmp_path, profile)
+    fake.status = None
+    assert not handlers.serves_guests(tmp_path, profile)
+    fake.serve()
+    (home / ".env").unlink()
+    assert not handlers.serves_guests(tmp_path, profile)
+    assert not fake.config_writes and not fake.env_writes
 
 
 def test_a_refused_guest_request_logs_its_code_only(caplog):
@@ -1048,8 +1075,47 @@ def test_records_update_vets_bots_against_the_ones_it_replaces(host):
 
 
 def test_serves_guests_is_false_when_hermes_or_the_home_cant_be_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(handlers.room_setup.Hermes, "load", lambda: object())
     for error in (OSError("unreadable"), ValueError("bad config")):
-        def endpoint(home, profile, error=error):
+        def endpoint(home, profile, *, hermes, error=error):
             raise error
         monkeypatch.setattr(turns, "api_endpoint", endpoint)
         assert handlers.serves_guests(tmp_path, "laifu") is False
+
+
+@needs_node
+@pytest.mark.parametrize("device", [False, True])
+def test_join_rechecks_grant_after_admit_and_can_retry(host, tmp_path, mailbox_url, monkeypatch, device):
+    existing = add_guest(host.records, "dev-first", bots=("laifu",)) if device else None
+    made = handlers.invite_link(host.root, "Mei", "shared", ("laifu",), loop=host,
+                                guest_id=existing.id if existing else None)
+    invite = _payload(made["url"])
+    app = GuestApp(tmp_path, "second", mailbox_url)
+    admit = host.lane.admit
+    seen = []
+
+    def deny(home, profile):
+        seen.append((profile, records_module._thread_lock.locked()))
+        return False
+
+    def race(peer):
+        token = admit(peer)
+        if existing:
+            host.records.update(existing.id, bots=("kumo",))
+        monkeypatch.setattr(handlers, "serves_guests", deny)
+        return token
+
+    monkeypatch.setattr(host.lane, "admit", race)
+    app.join(invite)
+    assert host.poll_once(wait=0) == 1
+    assert app.read() == [(protocol.REPLY, protocol.reply_id("join-0001"),
+                           protocol.reply_body("join-0001", code="bot_not_ready"))]
+    assert seen == [("kumo" if device else "laifu", True)]
+    assert host.records.by_device(app.device) is None and host.lane._store.read() == {}
+    assert app.device not in {row["sender"] for row in host.lane.mailbox().senders()}
+    host.records.check_invite(invite["invite"], invite["secret"])
+    monkeypatch.setattr(host.lane, "admit", admit)
+    monkeypatch.setattr(handlers, "serves_guests", lambda *_: True)
+    app.join(invite, req="join-0002")
+    assert host.poll_once(wait=0) == 1
+    assert app.read()[0][0] == protocol.WELCOME
