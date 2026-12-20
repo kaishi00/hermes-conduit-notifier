@@ -1314,8 +1314,8 @@ class Store:
     def request_update(self, req_id: str, *, unless_done: bool = False, **fields: Any) -> Optional[dict]:
         """Changes a request's state: the columns in _REQUEST_FIELDS, always
         its updated_at. None when nothing changed or a value isn't one this
-        store keeps. ``unless_done``: leave a request the coordinator already
-        finished alone (its status and receipt stay as they are)."""
+        store keeps. ``unless_done``: leave a request the coordinator is
+        acting on or already finished alone (its status and receipt stay)."""
         kept = {key: value for key, value in fields.items() if key in _REQUEST_FIELDS}
         if not kept:
             return self.request_get(req_id)
@@ -1327,7 +1327,7 @@ class Store:
             kept["data"] = json.dumps(kept["data"] or {})
         kept["updated_at"] = time.time()
         columns = ", ".join(f"{key} = ?" for key in kept)
-        guard = " AND status != 'done'" if unless_done else ""
+        guard = " AND status NOT IN ('done', 'doing')" if unless_done else ""
         with self._db() as con:
             con.execute(f"UPDATE requests SET {columns} WHERE id = ?{guard}", (*kept.values(), req_id))
         return self.request_get(req_id)
@@ -1338,7 +1338,7 @@ class Store:
         tool call after a lost answer gets back, so it passes on once."""
         wanted = json.dumps(data or {}, sort_keys=True)
         rows = self._read("SELECT * FROM requests WHERE chat = ? AND kind = ? AND created_at >= ? "
-                          "AND status IN ('accepted', 'queued', 'done') ORDER BY created_at DESC LIMIT 20",
+                          "AND status IN ('accepted', 'queued', 'doing', 'done') ORDER BY created_at DESC LIMIT 20",
                           (chat, kind, since))
         for row in rows:
             req = _request(row)
