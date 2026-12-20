@@ -1186,80 +1186,88 @@ def _handle(name: str, args: dict, session_id: Any) -> dict:
         if request is not None:
             args = _request_defaults(store, chat, name, args)
             # Marked before the action runs, so a crash between the action and its record (or a duplicate wake)
-            # can't run the action a second time (the refusal below says so).
+            # can't run the action a second time (the refusal below says so). The status it had comes back if
+            # nothing is recorded about it (a queued request stays queued, so it is still delivered).
+            request["_before"] = request["status"]
             store.request_update(request["id"], status="doing")
     try:
-        if name == "work_propose":
-            return _answer_for_another_chat(home, args, session_id, "") or work_coord.propose(home, store, args, session_id)
-        if name == "work_list":
-            _sweep(home, store)
-            return _list(store, args)
-        if name == "work_ask":
-            return _requested(home, store, request, _ask(home, store, args, chat))
-        if name == "work_reply":
-            return _reply(home, store, args)
-        if name == "work_tell":
-            return _requested(home, store, request, _tell(home, store, args))
-        if name == "work_close":
-            return _requested(home, store, request, _close(home, store, args))
-        broker = work_broker.Broker(home)
-        _sweep(home, store, broker)
-        if name == "work_start":
-            if room is not None:
-                return _start(home, store, broker, args, _bot_chat_of(home), room=room)
-            if store.coordination() == "ask" and work_coord.self_started(home, session_id, store):
-                return {"ok": False, "error": "ask_first", "note": work_coord.ASK_FIRST_START}
-            return _requested(home, store, request, _start(home, store, broker, args, chat))
-        work = store.get(args.get("ref"))
-        if work is None:
-            return _no_such(args.get("ref"))
-        if name == "work_read":
-            return _read(home, work, bool(args.get("transcript")))
-        if work.kind != "workstream":
-            what = (f"{work.ref} is your ask to {_ask_bot(work)}; its answer comes back to you. To add to it, ask "
-                    "again with work_ask.") if work.kind == "ask_out" else (
-                f"{work.ref} is an ask from {_ask_bot(work)}. Answer it with work_reply, or start a workstream for it.")
-            return {"ok": False, "ref": work.ref, "error": "ask", "note": what}
-        # How independently the Bot Chat acts counts only in a turn it started
-        # itself (a work update's): the user's own message is acted on as it says.
-        setting = store.coordination() if room is None else "off"
-        own = setting != "off" and work_coord.self_started(home, session_id, store)
-        if own and work.left_alone_at:
-            return {"ok": False, "ref": work.ref, "error": "left_alone",
-                    "note": work_coord.LEFT_ALONE.format(ref=work.ref)}
-        if name == "work_stop":
-            if own and setting == "ask":
-                return {"ok": False, "ref": work.ref, "error": "ask_first",
-                        "note": work_coord.ASK_FIRST_STOP.format(ref=work.ref)}
-            return _stop(store, broker, work)
-        if own:
-            count = work_coord.too_many_own_sends(store, work.ref)
-            if count:
-                return {"ok": False, "ref": work.ref, "error": "too_many",
-                        "note": work_coord.TOO_MANY.format(ref=work.ref, count=count)}
-        # Its next report goes where it was last sent from: this room, or the Bot
-        # Chat. Set before the send, so a turn that ends first, or a restart's
-        # lost-send notice, reaches whoever sent it; put back if nothing was sent.
-        here = _room_reply(room) if room is not None else {"to": "coordinator", "session": chat}
-        before = work.reply_to or {}
-        moved = before != here and (room is not None or _in_room(work))
-        if moved:
-            work = store.update(work.ref, reply_to=here) or work
-        sent: dict = {}
         try:
-            sent = _send(home, store, broker, work, args, str(session_id), in_room=room is not None,
-                         own=own, ask_first=own and setting == "ask")
-        finally:
-            if moved and not sent.get("ok"):
-                store.update(work.ref, reply_to=before)
-        return _requested(home, store, request, sent)
+            if name == "work_propose":
+                return _answer_for_another_chat(home, args, session_id, "") or work_coord.propose(home, store, args, session_id)
+            if name == "work_list":
+                _sweep(home, store)
+                return _list(store, args)
+            if name == "work_ask":
+                return _requested(home, store, request, _ask(home, store, args, chat))
+            if name == "work_reply":
+                return _reply(home, store, args)
+            if name == "work_tell":
+                return _requested(home, store, request, _tell(home, store, args))
+            if name == "work_close":
+                return _requested(home, store, request, _close(home, store, args))
+            broker = work_broker.Broker(home)
+            _sweep(home, store, broker)
+            if name == "work_start":
+                if room is not None:
+                    return _start(home, store, broker, args, _bot_chat_of(home), room=room)
+                if store.coordination() == "ask" and work_coord.self_started(home, session_id, store):
+                    return {"ok": False, "error": "ask_first", "note": work_coord.ASK_FIRST_START}
+                return _requested(home, store, request, _start(home, store, broker, args, chat))
+            work = store.get(args.get("ref"))
+            if work is None:
+                return _no_such(args.get("ref"))
+            if name == "work_read":
+                return _read(home, work, bool(args.get("transcript")))
+            if work.kind != "workstream":
+                what = (f"{work.ref} is your ask to {_ask_bot(work)}; its answer comes back to you. To add to it, ask "
+                        "again with work_ask.") if work.kind == "ask_out" else (
+                    f"{work.ref} is an ask from {_ask_bot(work)}. Answer it with work_reply, or start a workstream for it.")
+                return {"ok": False, "ref": work.ref, "error": "ask", "note": what}
+            # How independently the Bot Chat acts counts only in a turn it started
+            # itself (a work update's): the user's own message is acted on as it says.
+            setting = store.coordination() if room is None else "off"
+            own = setting != "off" and work_coord.self_started(home, session_id, store)
+            if own and work.left_alone_at:
+                return {"ok": False, "ref": work.ref, "error": "left_alone",
+                        "note": work_coord.LEFT_ALONE.format(ref=work.ref)}
+            if name == "work_stop":
+                if own and setting == "ask":
+                    return {"ok": False, "ref": work.ref, "error": "ask_first",
+                            "note": work_coord.ASK_FIRST_STOP.format(ref=work.ref)}
+                return _stop(store, broker, work)
+            if own:
+                count = work_coord.too_many_own_sends(store, work.ref)
+                if count:
+                    return {"ok": False, "ref": work.ref, "error": "too_many",
+                            "note": work_coord.TOO_MANY.format(ref=work.ref, count=count)}
+            # Its next report goes where it was last sent from: this room, or the Bot
+            # Chat. Set before the send, so a turn that ends first, or a restart's
+            # lost-send notice, reaches whoever sent it; put back if nothing was sent.
+            here = _room_reply(room) if room is not None else {"to": "coordinator", "session": chat}
+            before = work.reply_to or {}
+            moved = before != here and (room is not None or _in_room(work))
+            if moved:
+                work = store.update(work.ref, reply_to=here) or work
+            sent: dict = {}
+            try:
+                sent = _send(home, store, broker, work, args, str(session_id), in_room=room is not None,
+                             own=own, ask_first=own and setting == "ask")
+            finally:
+                if moved and not sent.get("ok"):
+                    store.update(work.ref, reply_to=before)
+            return _requested(home, store, request, sent)
+        except BaseException:
+            request["_error"] = True
+            raise
     finally:
         if request is not None and not request.get("_settled"):
-            # Left between the doing mark and the action (a refusal of its own, an error): back to accepted, so
-            # the coordinator can try another way and the call's chat isn't left waiting on a wedged request.
+            # Left between the doing mark and the record of what was done (its own refusal, or an error): back to
+            # the status it had, so a queued request is still delivered and the coordinator can try another way.
             try:
-                store.request_update(request["id"], status="accepted", note=f"{name} refused before it ran; "
-                                                                          "nothing was done for it.")
+                note = (f"{name} hit an error before recording what it did; check work_list before trying again."
+                        if request.get("_error") else
+                        f"{name} refused before it ran; nothing was done for it.")
+                store.request_update(request["id"], status=request.get("_before") or "accepted", note=note)
             except Exception:  # noqa: BLE001 — the answer it refused with still goes to the coordinator
                 logger.debug("conduit_push: couldn't clear a request's doing mark", exc_info=True)
 
@@ -1451,7 +1459,7 @@ def _requested(home: Path, store: work_store.Store, request: Optional[dict], res
         else:
             # A refusal leaves it open (the coordinator can try another way with the same request); back from
             # "doing" so its own refusal can be retried.
-            store.request_update(request["id"], status="accepted",
+            store.request_update(request["id"], status=request.get("_before") or "accepted",
                                  note=f"{request['kind']}: {_cut(str(result.get('error') or result.get('note') or 'refused'), 160)}")
     except Exception:  # noqa: BLE001 — the tool's own answer still goes to the coordinator
         logger.debug("conduit_push: couldn't record what was done for a request", exc_info=True)

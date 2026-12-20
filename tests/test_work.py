@@ -8607,6 +8607,29 @@ def test_a_request_already_being_done_isnt_done_twice(bots, hermes):
     assert store.get("W3").closed_at == 0
 
 
+def test_a_request_refused_before_it_ran_goes_back_to_the_status_it_had(bots, hermes, monkeypatch):
+    _side_chat(bots, hermes)
+    monkeypatch.setattr(work, "REQUEST_RETRY_S", 3600)
+    # A queued request (its wake never went out) named by the coordinator's tool call that is then refused stays
+    # queued, so it is still delivered later, and its receipt is still queued.
+    store = store_mod.Store(bots["hermes"])
+    req = store.request_add("work_close", coordinator=BOT_CHAT, chat=SIDE_CHAT, receipt="queued",
+                            data={"ref": "W2"}, words=SIDE_WORDS, submission_id="conduit-plugin-request-q")
+    out = call("work_close", {"ref": "W99", "request": req["id"]}, session_id=BOT_CHAT)
+    assert not out["ok"] and "W99" in out["note"]
+    kept = store.request_get(req["id"])
+    assert kept["status"] == "queued" and kept["receipt"] == "queued"
+    assert "no_such_work" in kept["note"]
+    # An error part-way is noted as such (the coordinator checks work_list before trying again).
+    req2 = store.request_add("work_tell", coordinator=BOT_CHAT, chat=SIDE_CHAT, receipt="accepted",
+                             data={"bot": "nahida", "text": "hi"}, words=SIDE_WORDS)
+    monkeypatch.setattr(work, "_tell", lambda *a, **k: 1 / 0)
+    out2 = call("work_tell", {"bot": "nahida", "text": "hi", "request": req2["id"]}, session_id=BOT_CHAT)
+    assert not out2.get("ok")
+    again = store.request_get(req2["id"])
+    assert again["status"] == "accepted" and "hit an error" in again["note"]
+
+
 def test_a_send_for_a_start_request_with_no_words_carries_the_requests_task(bots, hermes):
     _side_chat(bots, hermes)
     out = call("work_start", {"title": "Moon landings", "instructions": "Research the moon landings."},
