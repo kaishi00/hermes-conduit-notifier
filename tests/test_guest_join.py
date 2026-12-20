@@ -46,6 +46,7 @@ def fast(monkeypatch):
 def host(root, mailbox_url, monkeypatch):
     """The owner's Hermes: two bots with names, and a guest loop on the real mailbox."""
     monkeypatch.setenv(links_module.ENV_URL, mailbox_url)
+    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile: True)  # each bot has its API server key
     for profile, name in (("laifu", "Laifu"), ("kumo", "Kumo the Cloud")):
         (root / "profiles" / profile).mkdir(parents=True)
         (root / "profiles" / profile / "profile.yaml").write_text(f"display_name: {name}\n")
@@ -976,3 +977,36 @@ def test_a_revoke_whose_running_turns_stop_wasnt_confirmed_silences_its_worker(r
         assert loop.ledger.get("turn-2104") is None
     finally:
         loop.stop()
+
+
+def test_an_invite_for_a_bot_with_no_api_server_is_refused_before_anything_is_made(host, monkeypatch):
+    # The join would work and every chat after it fail: the owner hears it when sharing instead.
+    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile: profile != "kumo")
+    with pytest.raises(records_module.GuestRecordError) as refused:
+        handlers.invite_link(host.root, "Mei", "shared", ("laifu", "kumo"), owner="Eric", loop=host)
+    assert refused.value.code == "bot_not_ready"
+    assert "kumo" in refused.value.message and "laifu" not in refused.value.message
+    assert host.records.invite_ids() == set()
+
+
+def test_serves_guests_is_whether_the_profile_has_its_api_server_key(tmp_path, monkeypatch):
+    seen = []
+
+    def endpoint(home, profile):
+        seen.append((home, profile))
+        if profile == "kumo":
+            raise turns.GuestTurnError("api_server_off", "no key")
+        return ("http://127.0.0.1:8642", "key")
+
+    monkeypatch.setattr(turns, "api_endpoint", endpoint)
+    assert handlers.serves_guests(tmp_path, "laifu") is True
+    assert handlers.serves_guests(tmp_path, "kumo") is False
+    assert seen == [(tmp_path / "profiles" / "laifu", "laifu"), (tmp_path / "profiles" / "kumo", "kumo")]
+
+
+def test_a_refused_guest_request_logs_its_code_only(caplog):
+    with caplog.at_level("INFO", logger=handlers.logger.name):
+        reply = handlers.refused({"req": "req-0001", "text": "secret words"}, "api_server_off")
+    assert reply["code"] == "api_server_off"
+    assert "Guest request refused: api_server_off" in caplog.text
+    assert "secret words" not in caplog.text

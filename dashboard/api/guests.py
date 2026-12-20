@@ -46,7 +46,7 @@ MAX_CHAT_IDS = 200
 MAX_CHAT_ID = 128
 # A records or mailbox refusal's code, as an HTTP status.
 _STATUS = {"invalid": 400, "unknown_bot": 400, "unknown_guest": 404, "unknown_device": 404, "revoked": 409,
-           "too_many_invites": 409, "too_many_guests": 409, "unreadable": 503, "mailbox_unavailable": 502,
+           "too_many_invites": 409, "too_many_guests": 409, "bot_not_ready": 409, "unreadable": 503, "mailbox_unavailable": 502,
            "run_still_going": 503}
 _PATCH_FIELDS = {"name", "mode", "bots", "cap_per_day", "commands"}
 
