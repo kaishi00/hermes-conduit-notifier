@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.316.3 (2026-12-20)
+
+### Fixes
+
+- A guest fetching a file no longer waits for its timeout and resends when the host can't read its guest records: it is refused as unavailable instead.
+
 ## 0.316.2 (2026-12-20)
 
 ### Fixes
