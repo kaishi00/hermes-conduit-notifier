@@ -2877,6 +2877,16 @@ own switch (Cron runs, above).
 
 ## Cleared on every device (relay 0.35+)
 
+The plugin checks each pairing's authenticated `GET /v1/meta` for
+`notifications-clear` before sending. If support is missing, or a relay
+rolls back and returns `400 invalid_event_type`, the plugin warns once per
+pairing per cache window, skips only the push clear, and checks again on
+use after five minutes. Upgrade the relay to 0.35 or newer to resume new
+push clears. Old clears aren't replayed: they could dismiss a newer alert.
+The desktop clear log still works, and the phone can reconcile waiting
+questions and approvals on foreground refresh. Completion alerts may remain
+until a later read or reply. Ordinary reply pushes do not need this capability.
+
 When you read a chat's notification, or answer a question or approval, on one
 device, the others close the one they still show. The plugin records the clear
 for Conduit for desktop and sends a content-free `notifications.clear` event to

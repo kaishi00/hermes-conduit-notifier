@@ -23,7 +23,7 @@ import urllib.request
 from contextlib import contextmanager
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, NamedTuple
 
 try:
     import fcntl
@@ -1422,10 +1422,42 @@ def _clear_refusal(credential: Any = None) -> None:
 # for the pairing's own credential, and a relay from before answers it 401,
 # which counts as taking none. What a pairing's relay takes is held for
 # RELAY_TAKES_S, a refused read as long.
-RELAY_GATED = {"room.invite": "room-invites", "feed.report": "feed-reports"}
+CLEAR_CAPABILITY = "notifications-clear"
+RELAY_GATED = {"room.invite": "room-invites", "feed.report": "feed-reports",
+               "notifications.clear": CLEAR_CAPABILITY}
 RELAY_TAKES_S = 60 * 60.0
-_relay_takes: dict[tuple[str, str], tuple[float, frozenset[str]]] = {}
+CLEAR_RECHECK_S = 300.0
+
+
+class _RelayCapabilities(NamedTuple):
+    expires: float
+    listed: frozenset[str]
+    clear_warned: bool = False
+
+
+_relay_takes: dict[tuple[str, str], _RelayCapabilities] = {}
 _relay_takes_lock = threading.Lock()
+
+
+def _relay_cache_key(state: dict[str, Any]) -> tuple[str, str]:
+    # Held by the credential's digest, never the credential.
+    return (str(state.get("relay_url") or "").rstrip("/"),
+            hashlib.sha256(str(state.get("credential")).encode()).hexdigest())
+
+
+def _clear_unavailable(state: dict[str, Any], now: float, reason: str) -> None:
+    # A rollback can invalidate a positive meta answer. Don't pause other
+    # pushes or replay old clears later: they could erase a newer reply.
+    key = _relay_cache_key(state)
+    with _relay_takes_lock:
+        held = _relay_takes.get(key)
+        if held is None or held.clear_warned:
+            return
+        _relay_takes[key] = _RelayCapabilities(min(held.expires, now + CLEAR_RECHECK_S),
+                                              held.listed - {CLEAR_CAPABILITY}, True)
+    logger.warning("Conduit notifications.clear unavailable (%s): remote push alerts may remain; "
+                   "check relay 0.35+ and notifications-clear support. Will recheck on a later clear "
+                   "in at most five minutes of continued use. Desktop clear history is independent.", reason)
 
 
 def relay_takes(state: dict[str, Any], capability: str, *, timeout: float = SEND_TIMEOUT,
@@ -1434,14 +1466,13 @@ def relay_takes(state: dict[str, Any], capability: str, *, timeout: float = SEND
     the way (no connection, 408, 429, the relay failing) raises, as a send
     does, so the delivery loop tries it again; nothing about the read pauses
     or marks the pairing."""
-    relay_url = str(state.get("relay_url") or "").rstrip("/")
-    # Held by the credential's digest, never the credential.
-    key = (relay_url, hashlib.sha256(str(state.get("credential")).encode()).hexdigest())
+    key = _relay_cache_key(state)
+    relay_url = key[0]
     now = clock()
     with _relay_takes_lock:
         held = _relay_takes.get(key)
-    if held is not None and now < held[0]:
-        return capability in held[1]
+    if held is not None and now < held.expires:
+        return capability in held.listed
     try:
         meta = request_json(f"{relay_url}/v1/meta", method="GET", credential=state["credential"], timeout=timeout)
         listed = meta.get("capabilities") if isinstance(meta, dict) else None
@@ -1453,7 +1484,12 @@ def relay_takes(state: dict[str, Any], capability: str, *, timeout: float = SEND
     except ValueError:  # an answer that isn't JSON says nothing it takes
         takes = frozenset()
     with _relay_takes_lock:
-        _relay_takes[key] = (now + RELAY_TAKES_S, takes)
+        # A concurrent lookup (e.g. ring settlement) can finish after a
+        # clear POST disproved its listing. Keep the winner's fresh answer.
+        current = _relay_takes.get(key)
+        if current is not None and current is not held and clock() < current.expires:
+            return capability in current.listed
+        _relay_takes[key] = _RelayCapabilities(now + RELAY_TAKES_S, takes)
     return capability in takes
 
 
@@ -1602,11 +1638,21 @@ def _deliver(event: dict[str, Any], *, sleep: Callable[[float], None] = _pause,
             tries += 1
             gate = RELAY_GATED.get(str(event.get("type")))
             if gate and not relay_takes(state, gate, timeout=timeout, clock=clock):
-                logger.info("Conduit notification for %s not sent: the relay doesn't take it yet",
-                            tag)
+                if gate == CLEAR_CAPABILITY:
+                    _clear_unavailable(state, clock(), "capability not advertised")
+                else:
+                    logger.info("Conduit notification for %s not sent: the relay doesn't take it yet", tag)
                 end("failed", "relay_not_ready")
                 return False
-            answer = _send(event, state, timeout=timeout)
+            try:
+                answer = _send(event, state, timeout=timeout)
+            except RelayRejected as rejection:
+                if (gate == CLEAR_CAPABILITY and rejection.from_relay and rejection.status == 400
+                        and rejection.detail == "invalid_event_type"):
+                    _clear_unavailable(state, clock(), rejection.detail)
+                    end("failed", "relay_not_ready")
+                    return False
+                raise
         except Exception as error:
             ambiguous = ambiguous or _maybe_arrived(error)
             if delay is not None and _worth_retrying(error) and clock() - started + delay <= RETRY_BUDGET:
