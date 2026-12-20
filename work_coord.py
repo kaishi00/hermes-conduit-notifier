@@ -27,7 +27,7 @@ import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 from . import stamps, work_store
 
@@ -560,8 +560,15 @@ def too_many_own_sends(store: work_store.Store, ref: str) -> int:
 
 # The board
 
+class BoardEvidence(NamedTuple):
+    events: list[dict]
+    delivered: dict
+    sticky: set[str]
+
+
 def board(home: Path, store: work_store.Store, works: list[work_store.Work], ago: Callable[[float], str],
-          in_transcript: Callable[[Path, str, str], bool], budget: int = BOARD_CHARS) -> dict[str, list[str]]:
+          in_transcript: Callable[[Path, str, str], bool], budget: int = BOARD_CHARS, *,
+          ledger: Optional[dict[str, BoardEvidence]] = None) -> dict[str, list[str]]:
     """Each workstream's lines for the Bot Chat's note, from the ledger:
     what the user told it, what it found, relies on and changed, what the
     watch thought of those, and what the Bot Chat sent with how far it got. Newest kept when the budget runs
@@ -583,6 +590,11 @@ def board(home: Path, store: work_store.Store, works: list[work_store.Work], ago
         delivered = store.outbox_states_of([event["source"].split(":")[1] for event in events
                                             if event["kind"] == "sent" and event["source"].startswith("outbox:")])
         lines = [(event["at"], _event_line(event, ago, delivered, work, store)) for event in events]
+        if ledger is not None:
+            # Keep identity and delivery state from the same read as the
+            # rendered lines. Repeated text can be a genuinely new event.
+            sticky = {text for event, (_, text) in zip(events, lines) if event["kind"] not in ("found", "changed")}
+            ledger[work.ref] = BoardEvidence(events, delivered, sticky)
         lines = _newest_of_each(events, lines)
         if lines:
             drawn[work.ref] = lines

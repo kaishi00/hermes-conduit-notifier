@@ -2060,6 +2060,17 @@ and every bot's own setting too:
   another found or made without the coordinator passing it on. It can't send
   to, stop or start work; if it needs another workstream to do something, it
   says so in its report.
+- `work_list` still returns the full list by default. For discovery, pass
+  `compact: true` to leave out checklists and result excerpts. Links, errors,
+  status, ownership and access rules stay the same. Use `work_read` with a
+  ref for the details.
+- With coordination on, the Bot Chat can refer to unchanged work by ref,
+  status and age rather than repeat its task, progress and routine reports.
+  This requires the same bot and chat to still be replaying the exact notes
+  back to a full board. A missing or shortened note, restart, settings change
+  or periodic refresh brings back the normal bounded board. User directions,
+  dependencies, helper flags, deliveries, asks and decisions still appear
+  under the same space limits. This never rewrites chat history.
 - The Bot Chat's note says what each open workstream covers: its task in a
   few words, the folder it works in, and the files its instructions name or
   it reported changing. Finished work it has already heard from keeps its
