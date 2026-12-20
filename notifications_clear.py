@@ -110,8 +110,9 @@ def validate(body: Any, *, allow_token: bool = False) -> dict[str, Any]:
             if not isinstance(token, str) or not _TOKEN.match(token):
                 raise ValueError("token is not valid")
             clear["token"] = token
-    if not (clear.get("session_ids") or clear.get("chat") or clear.get("slot") or clear.get("request_id")):
-        raise ValueError("A clear needs session_ids, chat, slot or request_id")
+    if not (clear.get("session_ids") or clear.get("chat") or clear.get("slot")
+            or clear.get("request_id") or clear.get("room")):
+        raise ValueError("A clear needs session_ids, chat, slot, request_id or room")
     return clear
 
 

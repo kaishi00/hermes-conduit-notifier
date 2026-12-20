@@ -704,7 +704,8 @@ def _clear_outgoing(event: dict[str, Any], state: dict[str, Any]) -> dict[str, A
         return {**event, "clear": dict(clear)}
     session_ids = clear.get("session_ids") if isinstance(clear.get("session_ids"), list) else []
     seed = (f"slot:{clear['slot']}" if clear.get("slot")
-            else clear.get("chat") or (session_ids[0] if session_ids else "") or clear.get("request_id") or "")
+            else clear.get("chat") or (session_ids[0] if session_ids else "")
+            or clear.get("request_id") or clear.get("room") or "")
     if not isinstance(seed, str) or not seed:
         return {**event, "clear": dict(clear)}
     return {**event, "clear": {**clear, "token": e2e.thread_token(keys, seed)}}

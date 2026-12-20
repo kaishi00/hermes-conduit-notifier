@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { after, test } from 'node:test';
 
-import { clearPushFor, validateEvent } from '../src/server.mjs';
+import { clearPushFor, clearPushesFor, validateEvent } from '../src/server.mjs';
 import { RelayStore } from '../src/store.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'conduit-relay-clear-'));
@@ -214,6 +214,8 @@ test('validateClear refuses malformed clears or one with no identifier', () => {
     { kind: 'completion', session_ids: [], request_id: 'abcd' });
   assert.deepEqual(validateEvent(clearEvent('5', { session_ids: [], slot: 'a'.repeat(16) })).clear,
     { kind: 'completion', session_ids: [], slot: 'a'.repeat(16) });
+  assert.deepEqual(validateEvent(clearEvent('5', { session_ids: [], room: 'room-zoo' })).clear,
+    { kind: 'completion', session_ids: [], room: 'room-zoo' });
   const invalid = [
     undefined, null, [], {}, { session_ids: [] }, { kind: 'completion' },
     { session_ids: 's-1' }, { session_ids: ['s-1', 's-1', 's-2', 's-3', 's-4', 's-5', 's-6', 's-7', 's-8', 's-9',
@@ -285,6 +287,39 @@ test('clearPushFor builds the exact silent background payload, thread and expira
   assert.equal(direct.expiration, 310);
   const plain = validateEvent(clearEvent('11', { session_ids: ['s-1', 's-2'] }));
   assert.equal(clearPushFor(plain, undefined, { topic: 't' }).payload.conduit.clear.thread, 's-1');
+
+  // A group-room read names the room alone: the room seeds the thread.
+  const roomOnly = validateEvent(clearEvent('12', { session_ids: [], room: 'room-zoo' }));
+  const roomPush = clearPushFor(roomOnly, { id: 'gw-1' }, { topic: 't' });
+  assert.deepEqual(roomPush.payload.conduit.clear, {
+    kind: 'completion', thread: scopeToken('gw-1', 'room-zoo'), session_ids: [], room: 'room-zoo',
+  });
+});
+
+test('clearPushesFor partitions many long session ids under the APNs bound with one thread', () => {
+  const sessionIds = Array.from({ length: 16 }, (_, index) => `${String(index).padStart(2, '0')}-${'s'.repeat(500)}`);
+  const event = validateEvent(clearEvent('13', {
+    kind: 'waiting', session_ids: sessionIds, request_id: 'req-bigclear', room: 'room-zoo',
+  }));
+  const pushes = clearPushesFor(event, { id: 'gw-big', dashboardId: 'dash-big' },
+    { topic: 'com.milim.relay', nowSeconds: 1_800_000_000 });
+  assert.ok(pushes.length >= 2, 'the clear is split');
+  const thread = scopeToken('gw-big', sessionIds[0]);
+  const seen = [];
+  for (const push of pushes) {
+    assert.ok(Buffer.byteLength(JSON.stringify(push.payload)) <= 4096);
+    assert.ok(Buffer.byteLength(JSON.stringify(push.payload)) <= 3800);
+    assert.deepEqual(push.payload.aps, { 'content-available': 1 });
+    assert.equal(push.pushType, 'background');
+    const clear = push.payload.conduit.clear;
+    assert.equal(clear.thread, thread);
+    assert.equal(clear.kind, 'waiting');
+    assert.equal(clear.request_id, 'req-bigclear');
+    assert.equal(clear.room, 'room-zoo');
+    assert.ok(clear.session_ids.length > 0);
+    seen.push(...clear.session_ids);
+  }
+  assert.deepEqual(seen, sessionIds);
 });
 
 // ── Delivery, coalescing, rate limit, errors ────────────────────────────
@@ -333,6 +368,16 @@ test('clear events reach APNs as background pushes, coalesce, and carry the E2E 
     });
     assert.deepEqual(pushes[2].notification.payload.conduit.clear, {
       kind: 'completion', thread: scopeToken(target.gatewayId, token), session_ids: ['s-2'],
+    });
+
+    const roomOnly = await send('a5', { session_ids: [], room: 'room-zoo' });
+    assert.deepEqual(roomOnly, { status: 202, json: { accepted: true, delivered: true, background: true } });
+    const roomPush = await waitFor(() => {
+      const lines = captured(relay.capturePath);
+      return lines.length === 4 ? lines[3] : null;
+    }, 'room-only clear delivered');
+    assert.deepEqual(roomPush.notification.payload.conduit.clear, {
+      kind: 'completion', thread: scopeToken(target.gatewayId, 'room-zoo'), session_ids: [], room: 'room-zoo',
     });
   } finally {
     await stopRelay(relay.child);
@@ -389,6 +434,80 @@ test('a clear with no active device token answers 401', async () => {
     assert.deepEqual(response, { status: 401, json: { error: 'unauthorized' } });
   } finally {
     await stopRelay(relay.child);
+  }
+});
+
+test('a large clear reaches APNs as multiple bounded pushes carrying every session id and one thread', async () => {
+  const relay = await startRelay();
+  try {
+    const dashboardId = '22222222-3333-4444-8555-666666666666';
+    const target = await registerAndPair(relay.base, { dashboardId });
+    const sessionIds = Array.from({ length: 16 }, (_, index) => `${String(index).padStart(2, '0')}-${'s'.repeat(500)}`);
+    const response = await api(relay.base, '/v1/events', {
+      method: 'POST', credential: target.gatewayCredential,
+      body: clearEvent('e1', { kind: 'waiting', session_ids: sessionIds, request_id: 'req-bigclear', room: 'room-zoo' }),
+    });
+    assert.deepEqual(response, { status: 202, json: { accepted: true, delivered: true, background: true } });
+    const lines = captured(relay.capturePath);
+    assert.ok(lines.length >= 2, `split into ${lines.length} pushes`);
+    const thread = scopeToken(target.gatewayId, sessionIds[0]);
+    const seen = [];
+    for (const line of lines) {
+      assert.equal(line.deviceToken, target.deviceToken);
+      assert.ok(Buffer.byteLength(JSON.stringify(line.notification.payload)) <= 4096);
+      assert.ok(Buffer.byteLength(JSON.stringify(line.notification.payload)) <= 3800);
+      const clear = line.notification.payload.conduit.clear;
+      assert.equal(line.notification.payload.conduit.gateway_id, target.gatewayId);
+      assert.equal(line.notification.payload.conduit.dashboard_id, dashboardId);
+      assert.equal(clear.thread, thread);
+      assert.equal(clear.kind, 'waiting');
+      assert.equal(clear.request_id, 'req-bigclear');
+      assert.equal(clear.room, 'room-zoo');
+      assert.ok(clear.session_ids.length > 0);
+      seen.push(...clear.session_ids);
+    }
+    assert.deepEqual(seen, sessionIds, 'every session id arrives exactly once, in order');
+  } finally {
+    await stopRelay(relay.child);
+  }
+});
+
+test('concurrent matching clears coalesce while the first waits on APNs, and a failed send can be retried', async () => {
+  const delayed = await startRelay({ env: { APNS_SEND_DELAY_MS: '250' } });
+  try {
+    const target = await registerAndPair(delayed.base);
+    const send = (id, clear) => api(delayed.base, '/v1/events', {
+      method: 'POST', credential: target.gatewayCredential, body: clearEvent(id, clear),
+    });
+    const clear = { kind: 'completion', session_ids: ['s-1'] };
+    const responses = await Promise.all([send('f1', clear), send('f2', clear)]);
+    for (const response of responses) assert.equal(response.status, 202);
+    assert.equal(responses.filter((response) => response.json.coalesced === true).length, 1,
+      'the duplicate is coalesced while the first send is still pending');
+    assert.equal(responses.filter((response) => response.json.delivered === true).length, 2);
+    await waitFor(() => captured(delayed.capturePath).length === 1, 'only one push for the pair');
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    assert.equal(captured(delayed.capturePath).length, 1, 'the pending send was not duplicated');
+  } finally {
+    await stopRelay(delayed.child);
+  }
+
+  const failing = await startRelay({ env: { APNS_FAIL_FIRST: '1' } });
+  try {
+    const target = await registerAndPair(failing.base);
+    const send = (id, clear) => api(failing.base, '/v1/events', {
+      method: 'POST', credential: target.gatewayCredential, body: clearEvent(id, clear),
+    });
+    const clear = { kind: 'completion', session_ids: ['s-1'] };
+    const failed = await send('g1', clear);
+    assert.equal(failed.status, 502);
+    assert.equal(failed.json.error, 'apns_unreachable');
+    assert.equal(captured(failing.capturePath).length, 0);
+    const retried = await send('g2', clear);
+    assert.deepEqual(retried, { status: 202, json: { accepted: true, delivered: true, background: true } });
+    assert.equal(captured(failing.capturePath).length, 1, 'the retry sends after the failed pending entry is cleared');
+  } finally {
+    await stopRelay(failing.child);
   }
 });
 

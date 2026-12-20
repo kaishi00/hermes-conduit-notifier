@@ -534,7 +534,17 @@ def clear_notifications(body: Any, profile: Optional[str] = None) -> Dict[str, A
         clear = module.validate(body)
     except ValueError as exc:
         raise core.TokenError(400, str(exc))
-    seq = module.ClearStore(_cron_home()).record(clear)
+    store = module.ClearStore(_cron_home())
+    try:
+        seq = store.record(clear)
+    except Exception:  # noqa: BLE001 — a store fault (disk full, lock, permissions) still clears other devices
+        core.logger.warning("conduit_push: couldn't record a notification clear; emitting it anyway", exc_info=True)
+        try:
+            # Best effort: report the newest seq still on disk so a polling client
+            # keeps its cursor; if even that read fails, 0 names no recorded entry.
+            seq = int(store.clears().get("seq", 0))
+        except Exception:  # noqa: BLE001
+            seq = 0
     _emit_clear_event(clear, profile)
     return {"seq": seq}
 

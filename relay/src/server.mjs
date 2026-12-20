@@ -1656,11 +1656,15 @@ async function sendLocationRequest(response, installation, event, gateway) {
   return sendJson(response, 502, { error: 'apns_rejected', reason: result.reason, status: result.status });
 }
 
-// A notifications.clear as a silent background push: only the content-free
+// A notifications.clear as silent background pushes: only the content-free
 // routing clear (kind, thread, ids) beside the authenticated gateway's ids.
 // E2E pairings send the same keyed thread token sealed alerts carry; the
 // relay scopes it by gateway exactly like encryptedNotificationFor does.
-function clearPushFor(event, gateway = undefined, { topic, nowSeconds = Math.floor(Date.now() / 1000) } = {}) {
+// A clear with many long session ids is partitioned into chunks, each push
+// staying under MAX_NOTIFICATION_BYTES; every chunk keeps the thread computed
+// from the whole clear's seed and the same kind/chat/slot/request/room.
+function clearPushesFor(event, gateway = undefined,
+  { topic, nowSeconds = Math.floor(Date.now() / 1000), maxBytes = MAX_NOTIFICATION_BYTES } = {}) {
   const clear = event.clear ?? {};
   const gatewayId = gateway?.id || undefined;
   const scopeToken = (seed) => (gatewayId
@@ -1668,31 +1672,66 @@ function clearPushFor(event, gateway = undefined, { topic, nowSeconds = Math.flo
     : seed);
   const sessionIds = Array.isArray(clear.session_ids) ? clear.session_ids : [];
   const seed = clear.token || (clear.slot ? `slot:${clear.slot}`
-    : (clear.chat || sessionIds[0] || clear.request_id || event.eventId || event.event_id || ''));
+    : (clear.chat || sessionIds[0] || clear.request_id || clear.room || event.eventId || event.event_id || ''));
   const thread = scopeToken(seed);
-  const payload = {
-    aps: { 'content-available': 1 },
-    conduit: {
-      type: 'notifications.clear',
-      ...(gatewayId ? { gateway_id: gatewayId } : {}),
-      ...(gateway?.dashboardId ? { dashboard_id: gateway.dashboardId } : {}),
-      clear: {
-        kind: clear.kind || 'completion',
-        thread,
-        session_ids: sessionIds,
-        ...(clear.chat ? { chat: clear.chat } : {}),
-        ...(clear.slot ? { slot: clear.slot } : {}),
-        ...(clear.request_id ? { request_id: clear.request_id } : {}),
-        ...(clear.room ? { room: clear.room } : {}),
+  const expiration = nowSeconds + NOTIFICATIONS_CLEAR_TTL_S;
+  const pushFor = (ids) => ({
+    payload: {
+      aps: { 'content-available': 1 },
+      conduit: {
+        type: 'notifications.clear',
+        ...(gatewayId ? { gateway_id: gatewayId } : {}),
+        ...(gateway?.dashboardId ? { dashboard_id: gateway.dashboardId } : {}),
+        clear: {
+          kind: clear.kind || 'completion',
+          thread,
+          session_ids: ids,
+          ...(clear.chat ? { chat: clear.chat } : {}),
+          ...(clear.slot ? { slot: clear.slot } : {}),
+          ...(clear.request_id ? { request_id: clear.request_id } : {}),
+          ...(clear.room ? { room: clear.room } : {}),
+        },
       },
     },
-  };
-  return { payload, pushType: 'background', priority: 5, topic, expiration: nowSeconds + NOTIFICATIONS_CLEAR_TTL_S };
+    pushType: 'background',
+    priority: 5,
+    topic,
+    expiration,
+  });
+  if (!sessionIds.length) return [pushFor([])];
+  const chunks = [];
+  let current = [];
+  let currentBytes = 0;
+  for (const sessionId of sessionIds) {
+    const candidate = [...current, sessionId];
+    const candidateBytes = Buffer.byteLength(JSON.stringify(pushFor(candidate).payload));
+    if (current.length && candidateBytes > maxBytes) {
+      chunks.push(current);
+      current = [sessionId];
+      currentBytes = Buffer.byteLength(JSON.stringify(pushFor(current).payload));
+    } else {
+      current = candidate;
+      currentBytes = candidateBytes;
+    }
+  }
+  if (current.length) chunks.push(current);
+  // A single session id is bounded by relay validation (512 bytes), so every
+  // chunk fits; keep the variable read so a future bound check can use it.
+  void currentBytes;
+  return chunks.map(pushFor);
+}
+
+function clearPushFor(event, gateway = undefined, options = {}) {
+  return clearPushesFor(event, gateway, options)[0];
 }
 
 // Clears coalesce per installation on (kind, thread, request_id) within 3 s,
-// and the map is pruned as entries age out and capped.
+// and the map is pruned as entries age out and capped. A send in flight is
+// tracked separately so a concurrent duplicate waits for none of it: it gets
+// the coalesced 202 while the first is still awaiting APNs, and the key is
+// cleared on failure so a retry still sends.
 const notificationsClearSeen = new Map();
+const notificationsClearPending = new Set();
 
 function notificationsClearCoalesced(key, now) {
   for (const [seenKey, at] of notificationsClearSeen) {
@@ -1713,34 +1752,42 @@ function noteNotificationsClear(key, now) {
   }
 }
 
-// Shared sender for plugin events and decision-settle clears.
+// Shared sender for plugin events and decision-settle clears. Coalescing and
+// the hourly limit apply once to the logical clear, not once per chunk.
 async function sendNotificationsClearPush(installation, event, gateway) {
-  const push = clearPushFor(event, gateway, { topic: config.topic });
-  const clear = push.payload.conduit.clear;
-  // The token this push goes to: the device can register a new one meanwhile.
+  const pushes = clearPushesFor(event, gateway, { topic: config.topic });
+  const clear = pushes[0].payload.conduit.clear;
+  // The token these pushes go to: the device can register a new one meanwhile.
   const sentToken = installation.deviceToken;
   if (!sentToken || !installation.active) return { status: 401, body: { error: 'unauthorized' } };
   const now = Date.now();
   const key = `${installation.id}|${clear.kind}|${clear.thread}|${clear.request_id ?? ''}`;
-  if (notificationsClearCoalesced(key, now)) {
+  if (notificationsClearCoalesced(key, now) || notificationsClearPending.has(key)) {
     return { status: 202, body: { accepted: true, delivered: true, background: true, coalesced: true } };
   }
   enforceRateLimit(`notifications-clear:${installation.id}`, NOTIFICATIONS_CLEAR_PER_HOUR, 60 * 60_000);
-  let result;
+  notificationsClearPending.add(key);
   try {
-    result = await apnsSend(sentToken, push);
-  } catch (error) {
-    console.error(JSON.stringify({ level: 'error', message: 'apns clear send threw', error: error instanceof Error ? error.message : String(error) }));
-    return { status: 502, body: { error: 'apns_unreachable' } };
+    for (const push of pushes) {
+      let result;
+      try {
+        result = await apnsSend(sentToken, push);
+      } catch (error) {
+        console.error(JSON.stringify({ level: 'error', message: 'apns clear send threw', error: error instanceof Error ? error.message : String(error) }));
+        return { status: 502, body: { error: 'apns_unreachable' } };
+      }
+      if (result.status === 410 || result.reason === 'BadDeviceToken' || result.reason === 'Unregistered') {
+        deactivateInstallationForToken(installation, sentToken);
+      }
+      if (!result.ok) {
+        return { status: 502, body: { error: 'apns_rejected', reason: result.reason, status: result.status } };
+      }
+    }
+    noteNotificationsClear(key, Date.now());
+    return { status: 202, body: { accepted: true, delivered: true, background: true } };
+  } finally {
+    notificationsClearPending.delete(key);
   }
-  if (result.status === 410 || result.reason === 'BadDeviceToken' || result.reason === 'Unregistered') {
-    deactivateInstallationForToken(installation, sentToken);
-  }
-  if (!result.ok) {
-    return { status: 502, body: { error: 'apns_rejected', reason: result.reason, status: result.status } };
-  }
-  noteNotificationsClear(key, now);
-  return { status: 202, body: { accepted: true, delivered: true, background: true } };
 }
 
 async function deliverNotificationsClear(response, installation, event, gateway) {
@@ -1761,7 +1808,14 @@ function queueDecisionClear(installationId, gatewayId, requestId) {
       type: 'notifications.clear',
       clear: { kind: 'waiting', session_ids: [], request_id: requestId },
     };
-    sendNotificationsClearPush(installation, event, gateway).catch((error) => {
+    sendNotificationsClearPush(installation, event, gateway).then((result) => {
+      if (result.status < 200 || result.status >= 300) {
+        console.error(JSON.stringify({
+          level: 'error', message: 'decision clear push failed', status: result.status,
+          reason: result.body?.reason ?? result.body?.error ?? null,
+        }));
+      }
+    }).catch((error) => {
       console.error(JSON.stringify({ level: 'error', message: 'decision clear push failed', error: error instanceof Error ? error.message : String(error) }));
     });
   } catch (error) {
@@ -2093,7 +2147,7 @@ function validateClear(value) {
     if (typeof value.token !== 'string' || !CLEAR_TOKEN_PATTERN.test(value.token)) throw httpError(400, 'invalid_clear');
     token = value.token;
   }
-  if (!sessionIds.length && !chat && !slot && !requestId) throw httpError(400, 'invalid_clear');
+  if (!sessionIds.length && !chat && !slot && !requestId && !room) throw httpError(400, 'invalid_clear');
   return {
     kind,
     session_ids: sessionIds,
@@ -2617,4 +2671,4 @@ function optionalMilliseconds(name, key) {
   return { [key]: value };
 }
 
-export { callPushFor, clearPushFor, locationPushFor, notificationFor, phoneBackgroundPushFor, settlePushFor, shouldDeliver, validateClear, validateEvent, validateDecision };
+export { callPushFor, clearPushFor, clearPushesFor, locationPushFor, notificationFor, phoneBackgroundPushFor, settlePushFor, shouldDeliver, validateClear, validateEvent, validateDecision };

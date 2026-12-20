@@ -2872,8 +2872,9 @@ What emits a clear:
 
 - `POST /api/plugins/conduit_push/notifications/clear?profile=…` with
   `{session_ids?, chat?, kind?, slot?, request_id?, room?}` records a clear and
-  emits it: at least one of `session_ids`, `chat`, `slot` or `request_id` is
-  required; malformed or empty bodies answer 400. It returns
+  emits it: at least one of `session_ids`, `chat`, `slot`, `request_id` or
+  `room` is required (a group-room read can name the room alone); malformed or
+  empty bodies answer 400. It returns
   `{"ok": true, "seq": N}`; a fault recording or queueing a clear never fails
   the route (an older relay may refuse the new event type).
 - `GET /api/plugins/conduit_push/notifications/clears?after=<seq>&profile=…`
@@ -2889,7 +2890,10 @@ What emits a clear:
 On the relay, `notifications.clear` is accepted at `POST /v1/events` with
 `clear.kind`, `session_ids`, `chat`, `slot`, `request_id`, `room` and optional
 `token` bounded as above; a missing identifier or malformed field is 400
-`invalid_clear`. Any `e2e` envelope, title, body, decision, call, place or
+`invalid_clear`. A clear too large for one APNs payload (many long session
+ids) is split into several bounded background pushes that keep the same thread
+and metadata, while coalescing and the hourly limit still treat it as one
+clear. Any `e2e` envelope, title, body, decision, call, place or
 session_title beside it is ignored.
 
 ## Replies kept quiet, for Conduit for desktop (plugin 0.198.1+)

@@ -94,6 +94,7 @@ def test_validate_bounds_the_clear_and_refuses_one_with_no_identifier():
     }
     assert notifications_clear.validate({"session_ids": ["s-1"]})["kind"] == "completion"
     assert notifications_clear.validate({"session_ids": [], "request_id": "abcd"})["request_id"] == "abcd"
+    assert notifications_clear.validate({"room": "room-zoo"}) == {"kind": "completion", "session_ids": [], "room": "room-zoo"}
     token = notifications_clear.validate({"session_ids": ["s-1"], "token": "c" * 16}, allow_token=True)
     assert token["token"] == "c" * 16
     for body in (
@@ -174,6 +175,9 @@ def test_clear_event_is_content_free_with_the_capability_and_clear_id():
     assert set(event) == allowed
     for field in ("title", "body", "decision", "call", "place", "session_title"):
         assert field not in event and field not in event["clear"]
+    room_only = events.clear_event(profile="work", room="room-zoo")
+    assert room_only is not None and room_only["clear"] == {
+        "kind": "completion", "session_ids": [], "room": "room-zoo"}
     assert events.clear_event(profile="work", kind="completion") is None, "no identifier is refused"
     assert events.clear_event(kind="completion", session_ids=["s"], slot="bad") is None
 
@@ -207,6 +211,7 @@ def test_plaintext_pairing_sends_no_token_and_redaction_never_touches_the_clear(
     ("session", {"session_ids": ["s-1"]}, "s-1"),
     ("slot", {"session_ids": ["s-1"], "chat": "root-chat", "slot": "a" * 16}, "slot:" + "a" * 16),
     ("request", {"session_ids": [], "request_id": "conduit-push-abcd"}, "conduit-push-abcd"),
+    ("room", {"session_ids": [], "room": "room-zoo"}, "room-zoo"),
 ])
 def test_e2e_pairing_adds_the_matching_hmac_thread_token_and_never_seals(seed_kind, clear, seed):
     kid, secret = _keys()
@@ -309,6 +314,11 @@ def test_post_clear_records_and_emits_and_get_clears_polls_per_profile(route_hom
     assert http.get(f"{BASE}/notifications/clears?profile=furina").json() == {
         "ok": True, "seq": 1, "clears": []}
     assert http.get(f"{BASE}/notifications/clears?profile=furina&after=1").json()["clears"] == []
+    room = http.post(f"{BASE}/notifications/clear?profile=furina", json={"room": "room-zoo"})
+    assert room.status_code == 200 and room.json() == {"ok": True, "seq": 2}
+    assert fake.events[-1]["clear"] == {
+        "kind": "completion", "session_ids": [], "room": "room-zoo"}
+    assert http.get(f"{BASE}/notifications/clears?profile=furina&after=1").json()["clears"][-1]["room"] == "room-zoo"
     assert http.get(f"{BASE}/notifications/clears").json()["seq"] == 0, "profile-scoped store"
     assert (homes["furina"] / notifications_clear.FILE_NAME).exists()
     assert not (homes["default"] / notifications_clear.FILE_NAME).exists()
@@ -325,6 +335,27 @@ def test_a_malformed_clear_is_a_400(route_home, body):
 
 def test_a_malformed_after_is_a_400(route_home):
     assert _http().get(f"{BASE}/notifications/clears?after=soon").status_code == 400
+
+
+@pytest.mark.parametrize("read_seq", [7, None])
+def test_a_store_failure_still_emits_the_clear_and_answers_a_valid_seq(route_home, monkeypatch, read_seq):
+    _homes, fake = route_home
+    module = api.notifications._notifications_clear()
+
+    class FailingStore:
+        def record(self, clear):
+            raise OSError("disk full")
+
+        def clears(self, after=None):
+            if read_seq is None:
+                raise OSError("unreadable")
+            return {"seq": read_seq, "clears": []}
+
+    monkeypatch.setattr(module, "ClearStore", lambda home: FailingStore())
+    response = _http().post(f"{BASE}/notifications/clear", json={"session_ids": ["s-1"]})
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "seq": read_seq or 0}
+    assert len(fake.events) == 1 and fake.events[0]["type"] == "notifications.clear"
 
 
 def test_a_clear_emission_failure_never_breaks_the_route(route_home):
