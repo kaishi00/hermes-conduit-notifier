@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.318.1 (2026-12-20)
+
+### Fixes
+
+- Renaming a device now updates the device name shown on the drafts and starred chats it already synced.
+- Sharing a bot or adding one to a guest now names the first blocker when Hermes can't set it up yet (for example YOLO mode, an administrator policy, or unreadable MCP settings), instead of only pointing to Set up.
+
 ## 0.318.0 (2026-12-20)
 
 ### New and improved
