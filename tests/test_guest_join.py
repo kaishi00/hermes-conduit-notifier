@@ -1084,6 +1084,13 @@ def test_a_blocker_that_setup_cannot_clear_is_named_in_the_owner_refusal(tmp_pat
     assert "laifu" in refused.value.message and "HERMES_YOLO_MODE" in refused.value.message
     assert "Settings > Multiplayer > Set up" in refused.value.message
     assert not fake.config_writes and not fake.env_writes
+    # The blocker still reaches the owner when the bot has no usable API server key yet.
+    monkeypatch.setattr(handlers.guest_turns, "api_endpoint",
+                        lambda *_, **__: (_ for _ in ()).throw(RuntimeError("no API server key")))
+    with pytest.raises(records_module.GuestRecordError) as refused:
+        handlers.refuse_unready(tmp_path, ("laifu",))
+    assert "laifu" in refused.value.message and "HERMES_YOLO_MODE" in refused.value.message
+    assert not fake.config_writes and not fake.env_writes
 
 
 def test_a_refused_guest_request_logs_its_code_only(caplog):

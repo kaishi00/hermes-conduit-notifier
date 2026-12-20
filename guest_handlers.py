@@ -690,7 +690,6 @@ def serves_guests(home: Any, profile: str, *, hermes: Any = None, choices: Any =
                 hermes = room_setup.Hermes.load()
                 if cache is not None:
                     cache["hermes"] = hermes
-            guest_turns._check_target(*guest_turns.api_endpoint(profile_home, profile, hermes=hermes))
             if choices is None and cache is not None:
                 choices = cache.get("choices")
             if choices is None:
@@ -698,8 +697,9 @@ def serves_guests(home: Any, profile: str, *, hermes: Any = None, choices: Any =
                 if cache is not None:
                     cache["choices"] = choices
             ready, blocker = room_setup.guest_readiness(hermes, profile_home, profile, choices=choices)
-        if reasons is not None and blocker:
-            reasons.append(blocker)
+            if reasons is not None and blocker:
+                reasons.append(blocker)  # keep it even when the endpoint check below fails
+            guest_turns._check_target(*guest_turns.api_endpoint(profile_home, profile, hermes=hermes))
         return ready
     except Exception as exc:  # noqa: BLE001 - any unreadable setup fails closed, without logging secrets
         logger.info("Guest bot setup unavailable (%s)", type(exc).__name__)
