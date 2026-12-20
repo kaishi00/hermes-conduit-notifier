@@ -5554,7 +5554,8 @@ var Production = class extends EventEmitter {
 			scenes: {
 				added,
 				removed,
-				changed
+				changed,
+				...before.scenes.length === after.scenes.length && before.scenes.some((sc, i) => after.scenes[i]?.id !== sc.id) && !added.length && !removed.length ? { reordered: true } : {}
 			},
 			...beats.length ? { beats } : {},
 			...rest(before) !== rest(after) ? { settings_changed: true } : {}
@@ -9797,7 +9798,7 @@ var STUDIO_TOOLS = [
 				},
 				version: {
 					type: "number",
-					description: "for role master with source_cut: the version it belongs to (default the newest)"
+					description: "for role master with source_cut: the version it belongs to (default the approved version, else the newest)"
 				}
 			},
 			required: ["slot", "role"]
@@ -9913,7 +9914,7 @@ var STUDIO_TOOLS = [
 	},
 	{
 		name: "studio_plan",
-		description: "Read the Cut's plan, or change it. Scenes play in order, each a scene written in code (just its id), a clip or a still (from the shelf, asset: its slot, optionally version, or a file in this folder; a still shows for out_s seconds), or a scene another tool renders (render: its command, which the person allows once per production; the plan answers how each stands). A scene's in and out are where it starts and stops in its clip: in_s and out_s in seconds, or in and out as the clip's own frames, counted from 0 as the person sees them in the Shelf, { value: 37, rate: 24 } (a plain number is frames at the Cut's rate). xfade_s crossfades it over the scene before. Studio itself flips, crops, moves, retimes, shakes, dips and lays pictures over a scene (ops), so change those numbers here rather than render the shot again; colour, keying, text animation and effects belong to the tools that render scenes. The Cut runs at rate frames a second (30 unless set; set it to the footage's rate, which studio_sources gives, so cuts land on its exact frames). Change one or a few scenes with edit (each scene's id and only what changes; after places it, or a new scene) and take scenes out with remove; scenes replaces the whole plan. music is a shelf audio slot or a file, or null, at musicGain dB with musicFadeIn and musicFadeOut seconds; audio is the sounds under the Cut (effects, a voice), each placed at seconds into the Cut, or into a scene so it moves with it. The plan keeps the exact version it names, so a newer version on the shelf never replaces one silently. Answers with the plan, each time as given and in seconds, and its version: send it back as base_version so a change made against an older plan is refused. link connects Board beats to scenes in one transaction with this change: each { beat, scene, ...the scene's fields } makes or changes that scene (a source range: asset, in_s, out_s, xfade_s...) and sets the beat's scene, validated whole before anything is written. dry_run=true checks the same change and returns the diff (scenes added, removed or changed; beats linked; settings_changed) without writing the plan or the Board.",
+		description: "Read the Cut's plan, or change it. Scenes play in order, each a scene written in code (just its id), a clip or a still (from the shelf, asset: its slot, optionally version, or a file in this folder; a still shows for out_s seconds), or a scene another tool renders (render: its command, which the person allows once per production; the plan answers how each stands). A scene's in and out are where it starts and stops in its clip: in_s and out_s in seconds, or in and out as the clip's own frames, counted from 0 as the person sees them in the Shelf, { value: 37, rate: 24 } (a plain number is frames at the Cut's rate). xfade_s crossfades it over the scene before. Studio itself flips, crops, moves, retimes, shakes, dips and lays pictures over a scene (ops), so change those numbers here rather than render the shot again; colour, keying, text animation and effects belong to the tools that render scenes. The Cut runs at rate frames a second (30 unless set; set it to the footage's rate, which studio_sources gives, so cuts land on its exact frames). Change one or a few scenes with edit (each scene's id and only what changes; after places it, or a new scene) and take scenes out with remove; scenes replaces the whole plan. music is a shelf audio slot or a file, or null, at musicGain dB with musicFadeIn and musicFadeOut seconds; audio is the sounds under the Cut (effects, a voice), each placed at seconds into the Cut, or into a scene so it moves with it. The plan keeps the exact version it names, so a newer version on the shelf never replaces one silently. Answers with the plan, each time as given and in seconds, and its version: send it back as base_version so a change made against an older plan is refused. link connects Board beats to scenes in one transaction with this change: each { beat, scene, ...the scene's fields } makes or changes that scene (a source range: asset, in_s, out_s, xfade_s...) and sets the beat's scene, validated whole before anything is written. dry_run=true checks the same change and returns the diff (scenes added, removed, reordered or changed; beats linked; settings_changed) without writing the plan or the Board.",
 		inputSchema: {
 			type: "object",
 			properties: {
