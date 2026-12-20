@@ -477,6 +477,31 @@ def test_the_device_name_is_kept_and_echoed_as_by_name(store):
                             device="Phone"))["drafts"]["c"]["by_name"] == "Phone"
 
 
+def test_loading_an_older_file_does_not_grow_its_records(tmp_path, clock, monkeypatch):
+    # A file written before by_name existed loads without gaining the field, so
+    # a file at the size cap doesn't lose records to bytes it never held.
+    store = ChatSyncStore(tmp_path, clock=clock)
+    older = {"version": 1, "revision": 3, "drafts": {"c": {"text": "words", "quotes": [], "updated_at": 1000.0,
+                                             "by": PHONE, "received": clock.now},
+                                       "keep": {"text": "more", "quotes": [], "updated_at": 500.0,
+                                                "by": PHONE, "received": clock.now}},
+             "stars": {"s": {"starred": True, "updated_at": 400.0, "by": PHONE, "received": clock.now}}}
+    text = json.dumps(older, separators=(",", ":")) + "\n"
+    monkeypatch.setattr(sync_store, "MAX_TOTAL_BYTES", len(text.encode("utf-8")))
+    store.path.write_text(text, encoding="utf-8")
+    before = store.path.read_bytes()
+    seen = store.snapshot()
+    assert set(seen["drafts"]) == {"c", "keep"} and set(seen["stars"]) == {"s"}
+    assert seen["drafts"]["c"]["by_name"] == ""
+    assert store.sync(_body(IPAD))["revision"] == 3
+    assert store.path.read_bytes() == before
+    # A changed record does keep its device's name.
+    monkeypatch.setattr(sync_store, "MAX_TOTAL_BYTES", 512 * 1024)
+    changed = store.sync(_body(PHONE, drafts={"c": _draft("newer", 2000)}, device="Phone"))
+    assert changed["drafts"]["c"]["by_name"] == "Phone"
+
+
+
 def test_an_unreadable_file_is_not_read_as_an_empty_store(store, monkeypatch):
     store.sync(_body(PHONE, drafts={"c": _draft("x", 1)}))
     real = type(store.path).read_text

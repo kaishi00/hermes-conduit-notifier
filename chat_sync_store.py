@@ -326,8 +326,14 @@ def _stored_meta(entry: dict[str, Any]) -> dict[str, Any] | None:
         return None
     if not math.isfinite(received) or received < 0:
         return None
-    return {"by": by, "by_name": _line(entry.get("by_name"), MAX_DEVICE_NAME_CHARS),
-            "received": received}
+    meta = {"by": by, "received": received}
+    # Only a record that carries a device name keeps one: an older stored
+    # record isn't grown by loading it, so a file close to the size cap can't
+    # tip _prune_size into dropping a draft over bytes it never held.
+    name = _line(entry.get("by_name"), MAX_DEVICE_NAME_CHARS)
+    if name:
+        meta["by_name"] = name
+    return meta
 
 
 def _stored_draft(key: Any, raw: Any) -> dict[str, Any] | None:
@@ -383,9 +389,10 @@ def _normalized(raw: Any) -> dict[str, Any]:
 
 
 def _same(existing: dict[str, Any], candidate: dict[str, Any]) -> bool:
-    """Whether two stored entries say the same thing (the server's received time aside)."""
-    return ({key: value for key, value in existing.items() if key != "received"}
-            == {key: value for key, value in candidate.items() if key != "received"})
+    """Whether two stored entries say the same thing (the host's received time
+    and the device's name aside: neither is part of what's kept)."""
+    return ({key: value for key, value in existing.items() if key not in ("received", "by_name")}
+            == {key: value for key, value in candidate.items() if key not in ("received", "by_name")})
 
 
 def _prune_expired(state: dict[str, Any], now: float) -> bool:
