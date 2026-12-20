@@ -635,6 +635,82 @@ def test_a_read_that_fails_on_the_way_is_tried_again(paired, failure, caplog):
     assert "try 2" in [r.getMessage() for r in caplog.records if "Conduit relay took" in r.getMessage()][0]
 
 
+def _clear(n):
+    return {"event_id": f"clear:{n}", "type": "notifications.clear",
+            "clear": {"kind": "completion", "session_ids": ["private-chat"]}}
+
+
+def test_older_relay_skips_clears_once_warns_and_recovers_after_upgrade(paired, caplog):
+    relay = paired([], meta=[["room-invites"], ["notifications-clear"]])
+    with caplog.at_level("INFO"):
+        for n in range(3):
+            assert not client._deliver(_clear(n), clock=lambda: 10.0)
+    assert relay.event_ids == [] and relay.meta_reads == [True]
+    assert caplog.text.count("notifications.clear") == 1
+    assert "0.35" in caplog.text and "private-chat" not in caplog.text
+    assert not client.notifications_paused()
+    _deliver(_event())
+    assert relay.event_ids == [_event()["event_id"]]
+    assert client._deliver(_clear(4), clock=lambda: 311.0)
+    assert relay.meta_reads == [True, True]
+    assert relay.event_ids == [_event()["event_id"], "clear:4"]  # no stale replay
+
+
+def test_clear_capability_is_per_pairing_and_transient_meta_errors_retry(paired):
+    old = paired([], meta=[401])
+    _deliver(_clear(1))
+    new = paired([503, 202], meta=[503, ["notifications-clear"]])
+    _deliver(_clear(2))
+    assert old.meta_reads == [True] and old.event_ids == []
+    assert new.meta_reads == [True, True] and new.event_ids == ["clear:2", "clear:2"]
+
+
+def test_stale_positive_clear_capability_does_not_spam_or_disable_invites(paired, monkeypatch, caplog):
+    relay = paired([], meta=[["room-invites", "notifications-clear"]])
+    send = client._send
+    refused = []
+
+    def changed(event, state, timeout):
+        if event["type"] == "notifications.clear":
+            refused.append(event["event_id"])
+            raise client.RelayRejected(400, "invalid_event_type")
+        return send(event, state, timeout)
+
+    monkeypatch.setattr(client, "_send", changed)
+    with caplog.at_level("INFO"):
+        _deliver(_clear(1))
+        _deliver(_clear(2))
+        _deliver(_invite(1))
+    assert refused == ["clear:1"] and relay.meta_reads == [True]
+    assert relay.event_ids == [_invite(1)["event_id"]]
+    assert caplog.text.count("notifications.clear") == 1
+    assert "invalid_event_type" in caplog.text
+    assert "delivery failed" not in caplog.text
+
+
+def test_late_ring_meta_read_cannot_restore_rejected_clear_support(paired, monkeypatch, caplog):
+    paired([])
+    state = client.load_state()
+    reads = []
+
+    def meta(*args, **kwargs):
+        reads.append(True)
+        # The delivery worker completes a second lookup and sees the rollback
+        # while the ring thread is still waiting for its older answer.
+        if len(reads) == 1:
+            assert client.relay_takes(state, "notifications-clear", clock=lambda: 11.0)
+            client._clear_unavailable(state, 12.0, "invalid_event_type")
+        return {"capabilities": ["notifications-clear", "ring-computer-settle"]}
+
+    monkeypatch.setattr(client, "request_json", meta)
+    assert client.relay_takes(state, "ring-computer-settle", clock=lambda: 10.0)
+    assert not client.relay_takes(state, "notifications-clear", clock=lambda: 13.0)
+    client._clear_unavailable(state, 13.0, "capability not advertised")
+    assert caplog.text.count("notifications.clear") == 1
+    assert len(reads) == 2
+    assert client.relay_takes(state, "notifications-clear", clock=lambda: 313.0)
+
+
 def test_what_the_relay_takes_is_held_for_an_hour(paired):
     relay = paired([], meta=[["decisions"], ["decisions", "room-invites"]])
     state = client.load_state()
