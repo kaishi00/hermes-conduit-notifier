@@ -35,6 +35,8 @@ they run:
                           board, on every board
     chat_marks            Done chats: the chats the user or their agent marked
                           done
+    chat_sync             Composer drafts and starred chats synced across
+                          every device signed in to this profile
     chat_unread           Unread chats: when each chat last got a row the chat
                           shows
     chat_previews         Chat list previews: each chat's newest message the

@@ -32,6 +32,7 @@ MODULES = (
     "context_baseline",
     "chat_tasks",
     "chat_marks",
+    "chat_sync",
     "chat_unread",
     "chat_previews",
     "review_changes",

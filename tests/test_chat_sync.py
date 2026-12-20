@@ -1,0 +1,405 @@
+"""Composer drafts and starred chats synced across devices (chat_sync_store,
+dashboard/api/chat_sync.py)."""
+
+import contextlib
+import importlib.util
+import json
+import os
+import pathlib
+import sys
+import types
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+BASE = "/api/plugins/conduit_push"
+
+if "hermes_constants" not in sys.modules:
+    _hermes_constants = types.ModuleType("hermes_constants")
+    _hermes_constants.get_hermes_home = lambda: pathlib.Path(os.environ["HERMES_HOME"])
+    sys.modules["hermes_constants"] = _hermes_constants
+if "conduit_push" not in sys.modules:
+    _pkg = types.ModuleType("conduit_push")
+    _pkg.__path__ = [str(ROOT)]
+    sys.modules["conduit_push"] = _pkg
+
+
+def _load(name, path):
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+sync_store = _load("conduit_push.chat_sync_store", ROOT / "chat_sync_store.py")
+_api_spec = importlib.util.spec_from_file_location("conduit_plugin_api_chat_sync", ROOT / "dashboard" / "plugin_api.py")
+api = importlib.util.module_from_spec(_api_spec)
+_api_spec.loader.exec_module(api)
+
+ChatSyncStore = sync_store.ChatSyncStore
+ChatSyncError = sync_store.ChatSyncError
+
+PHONE = "phone-installation-1"
+IPAD = "ipad-installation-2"
+
+
+class Clock:
+    def __init__(self, now=1_000_000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture()
+def clock():
+    return Clock()
+
+
+@pytest.fixture()
+def store(tmp_path, clock):
+    return ChatSyncStore(tmp_path, clock=clock)
+
+
+def _body(installation=PHONE, drafts=None, stars=None, **extra):
+    body = {"installation_id": installation}
+    if drafts is not None:
+        body["drafts"] = drafts
+    if stars is not None:
+        body["stars"] = stars
+    body.update(extra)
+    return body
+
+
+def _draft(text, updated_at, quotes=None, **extra):
+    entry = {"text": text, "updated_at": updated_at}
+    if quotes is not None:
+        entry["quotes"] = quotes
+    entry.update(extra)
+    return entry
+
+
+def _star(starred, updated_at):
+    return {"starred": starred, "updated_at": updated_at}
+
+
+# --- Store ----------------------------------------------------------------------
+
+
+def test_a_new_profile_has_an_empty_snapshot_and_no_file(store, clock):
+    assert store.snapshot() == {"revision": 0, "server_time": clock.now, "drafts": {}, "stars": {}}
+    assert not store.path.exists()
+
+
+def test_a_draft_and_a_star_reach_another_device_and_persist(store, clock):
+    store.sync(_body(PHONE, drafts={"chat-1": _draft("hello", 1700000000000)},
+                     stars={"chat-1": _star(True, 1700000000000)}))
+    seen = ChatSyncStore(store.path.parent, clock=clock).snapshot()
+    assert seen["revision"] == 1
+    assert seen["drafts"]["chat-1"] == {"text": "hello", "quotes": [], "updated_at": 1700000000000.0,
+                                        "by": PHONE}
+    assert "cleared" not in seen["drafts"]["chat-1"]
+    assert seen["stars"]["chat-1"] == {"starred": True, "updated_at": 1700000000000.0, "by": PHONE}
+
+
+def test_quotes_round_trip_with_their_optional_comment(store):
+    quotes = [{"author": "Sam", "text": "See you at 5", "comment": "about dinner"},
+              {"author": "Alex", "text": "Sounds good"}]
+    seen = store.sync(_body(PHONE, drafts={"c": _draft("Yes!", 10, quotes=quotes)}))
+    assert seen["drafts"]["c"]["quotes"] == quotes
+
+
+def test_the_newest_edit_wins_and_older_edits_are_ignored(store):
+    store.sync(_body(PHONE, drafts={"c": _draft("one", 2000)}))
+    seen = store.sync(_body(IPAD, drafts={"c": _draft("two", 3000)}))
+    assert seen["drafts"]["c"]["text"] == "two" and seen["drafts"]["c"]["by"] == IPAD
+    assert seen["revision"] == 2
+    older = store.sync(_body(PHONE, drafts={"c": _draft("old", 2500)}))
+    assert older["drafts"]["c"]["text"] == "two" and older["revision"] == 2
+
+
+def test_a_tie_breaks_by_installation_id_and_the_same_device_may_replace(store):
+    # "phone…" sorts after "ipad…".
+    store.sync(_body(IPAD, drafts={"c": _draft("ipad", 4000)}))
+    seen = store.sync(_body(PHONE, drafts={"c": _draft("phone", 4000)}))
+    assert seen["drafts"]["c"]["text"] == "phone" and seen["drafts"]["c"]["by"] == PHONE
+    assert seen["revision"] == 2
+    lower = store.sync(_body(IPAD, drafts={"c": _draft("ipad again", 4000)}))
+    assert lower["drafts"]["c"]["text"] == "phone" and lower["revision"] == 2
+    replaced = store.sync(_body(PHONE, drafts={"c": _draft("phone edited", 4000)}))
+    assert replaced["drafts"]["c"]["text"] == "phone edited" and replaced["revision"] == 3
+
+
+def test_a_cleared_draft_is_a_tombstone_until_a_newer_edit(store):
+    store.sync(_body(PHONE, drafts={"c": _draft("draft", 2000)}))
+    cleared = store.sync(_body(PHONE, drafts={"c": {"cleared": True, "updated_at": 3000}}))
+    assert cleared["drafts"]["c"] == {"cleared": True, "updated_at": 3000.0, "by": PHONE}
+    assert cleared["revision"] == 2
+    older = store.sync(_body(IPAD, drafts={"c": _draft("older", 2500)}))
+    assert older["drafts"]["c"]["cleared"] is True and older["revision"] == 2
+    newer = store.sync(_body(IPAD, drafts={"c": _draft("newer", 4000, quotes=[
+        {"author": "Sam", "text": "hi", "comment": "note"}])}))
+    entry = newer["drafts"]["c"]
+    assert entry["text"] == "newer" and "cleared" not in entry
+    assert entry["quotes"] == [{"author": "Sam", "text": "hi", "comment": "note"}]
+    assert newer["revision"] == 3
+
+
+def test_a_cleared_draft_with_cleared_false_is_a_normal_draft(store):
+    seen = store.sync(_body(PHONE, drafts={"c": _draft("hi", 10, cleared=False)}))
+    assert seen["drafts"]["c"]["text"] == "hi" and "cleared" not in seen["drafts"]["c"]
+
+
+def test_stars_toggle_both_ways_and_older_toggles_are_ignored(store):
+    seen = store.sync(_body(PHONE, stars={"c": _star(True, 1000)}))
+    assert seen["stars"]["c"] == {"starred": True, "updated_at": 1000.0, "by": PHONE}
+    seen = store.sync(_body(IPAD, stars={"c": _star(False, 2000)}))
+    assert seen["stars"]["c"] == {"starred": False, "updated_at": 2000.0, "by": IPAD}
+    ignored = store.sync(_body(PHONE, stars={"c": _star(True, 1500)}))
+    assert ignored["stars"]["c"]["starred"] is False and ignored["revision"] == 2
+
+
+@pytest.mark.parametrize("body", [
+    None,
+    [],
+    "x",
+    {"drafts": {}},
+    {"installation_id": "short", "drafts": {}},
+    {"installation_id": "bad id with spaces", "drafts": {}},
+    {"installation_id": PHONE + "\n", "drafts": {}},
+    {"installation_id": PHONE, "device": 5},
+    {"installation_id": PHONE, "drafts": []},
+    {"installation_id": PHONE, "stars": []},
+    {"installation_id": PHONE, "drafts": {"": _draft("x", 1)}},
+    {"installation_id": PHONE, "drafts": {"a" * 201: _draft("x", 1)}},
+    {"installation_id": PHONE, "drafts": {"a\n": _draft("x", 1)}},
+    {"installation_id": PHONE, "drafts": {"c": "text"}},
+    {"installation_id": PHONE, "drafts": {"c": {"text": "x"}}},
+    {"installation_id": PHONE, "drafts": {"c": {"text": 1, "updated_at": 1}}},
+    {"installation_id": PHONE, "drafts": {"c": {"text": "x", "updated_at": True}}},
+    {"installation_id": PHONE, "drafts": {"c": {"text": "x", "updated_at": -1}}},
+    {"installation_id": PHONE, "drafts": {"c": {"text": "x", "updated_at": 4102444800000}}},
+    {"installation_id": PHONE, "drafts": {"c": {"text": "x", "updated_at": "1"}}},
+    {"installation_id": PHONE, "drafts": {"c": {"text": "x", "updated_at": float("nan")}}},
+    {"installation_id": PHONE, "drafts": {"c": {"text": "x" * 20001, "updated_at": 1}}},
+    {"installation_id": PHONE, "drafts": {"c": {"text": "x", "updated_at": 1, "quotes": "no"}}},
+    {"installation_id": PHONE, "drafts": {"c": {"text": "x", "updated_at": 1,
+                                                "quotes": [{"author": "a", "text": "b"}] * 51}}},
+    {"installation_id": PHONE, "drafts": {"c": {"text": "x", "updated_at": 1,
+                                                "quotes": [{"author": 1, "text": "b"}]}}},
+    {"installation_id": PHONE, "drafts": {"c": {"text": "x", "updated_at": 1,
+                                                "quotes": [{"author": "a", "text": "b" * 20001}]}}},
+    {"installation_id": PHONE, "drafts": {"c": {"text": "x", "updated_at": 1,
+                                                "quotes": [{"author": "a", "text": "b", "comment": 5}]}}},
+    {"installation_id": PHONE, "drafts": {"c": {"cleared": "yes", "updated_at": 1}}},
+    {"installation_id": PHONE, "drafts": {"c": {"cleared": 1, "updated_at": 1}}},
+    {"installation_id": PHONE, "stars": {"c": {"starred": "yes", "updated_at": 1}}},
+    {"installation_id": PHONE, "stars": {"c": {"starred": True}}},
+    {"installation_id": PHONE, "stars": {"c": {"starred": True, "updated_at": -1}}},
+])
+def test_malformed_syncs_are_refused_and_keep_nothing(store, body):
+    with pytest.raises(ChatSyncError):
+        store.sync(body)
+    assert not store.path.exists()
+
+
+def test_revision_only_moves_when_something_changed(store):
+    first = store.sync(_body(PHONE, drafts={"c": _draft("x", 1000)},
+                             stars={"s": _star(True, 1000)}))
+    assert first["revision"] == 1
+    same = store.sync(_body(PHONE, drafts={"c": _draft("x", 1000)},
+                            stars={"s": _star(True, 1000)}))
+    assert same["revision"] == 1
+    assert store.sync(_body(IPAD))["revision"] == 1
+    older = store.sync(_body(IPAD, drafts={"c": _draft("old", 500)},
+                             stars={"s": _star(False, 500)}))
+    assert older["revision"] == 1
+    newer = store.sync(_body(IPAD, drafts={"c": _draft("new", 2000)},
+                             stars={"s": _star(False, 2000)}))
+    assert newer["revision"] == 2
+
+
+def test_an_empty_sync_leaves_the_file_unchanged(store):
+    store.sync(_body(PHONE, drafts={"c": _draft("x", 1000)}))
+    before = store.path.read_text(encoding="utf-8")
+    assert store.sync(_body(IPAD))["revision"] == 1
+    assert store.path.read_text(encoding="utf-8") == before
+
+
+def test_tombstones_prune_after_thirty_days_and_stay_pruned(store, clock):
+    store.sync(_body(PHONE, drafts={"a": _draft("keep", 1000), "b": _draft("gone", 2000)}))
+    store.sync(_body(PHONE, drafts={"b": {"cleared": True, "updated_at": 3000}}))
+    clock.now += sync_store.TOMBSTONE_TTL_S
+    assert "b" in store.snapshot()["drafts"]
+    clock.now += 1
+    seen = store.snapshot()
+    assert "b" not in seen["drafts"] and seen["drafts"]["a"]["text"] == "keep"
+    store.sync(_body(PHONE, drafts={"c": _draft("later", 4000)}))
+    raw = json.loads(store.path.read_text(encoding="utf-8"))
+    assert set(raw["drafts"]) == {"a", "c"}
+
+
+def test_drafts_and_stars_are_capped_dropping_the_oldest(store, monkeypatch):
+    monkeypatch.setattr(sync_store, "MAX_DRAFTS", 2)
+    monkeypatch.setattr(sync_store, "MAX_STARS", 2)
+    seen = store.sync(_body(PHONE, drafts={"d1": _draft("1", 100), "d2": _draft("2", 300),
+                                           "d3": _draft("3", 200)},
+                            stars={"s1": _star(True, 10), "s2": _star(True, 30), "s3": _star(False, 20)}))
+    assert set(seen["drafts"]) == {"d2", "d3"}
+    assert set(seen["stars"]) == {"s2", "s3"}
+    assert seen["revision"] == 1
+
+
+def test_the_whole_file_is_pruned_to_fit(store, monkeypatch, clock):
+    monkeypatch.setattr(sync_store, "MAX_TOTAL_BYTES", 600)
+    store.sync(_body(PHONE, drafts={"a": _draft("x" * 300, 100)}))
+    seen = store.sync(_body(PHONE, drafts={"b": _draft("y" * 300, 200)}))
+    assert "a" not in seen["drafts"] and "b" in seen["drafts"]
+    assert len(store.path.read_bytes()) <= 600
+    assert seen["revision"] == 2
+
+
+def test_a_corrupt_or_hand_edited_file_reads_safely(tmp_path, clock):
+    store = ChatSyncStore(tmp_path, clock=clock)
+    store.path.write_text("{not json", encoding="utf-8")
+    assert store.snapshot() == {"revision": 0, "server_time": clock.now, "drafts": {}, "stars": {}}
+    store.path.write_text(json.dumps({"revision": 5, "drafts": {
+        "ok": {"text": "hi", "quotes": [], "updated_at": 10, "by": PHONE, "received": clock.now},
+        "no-by": {"text": "x", "updated_at": 10, "by": "short", "received": clock.now},
+        "bad-time": {"text": "x", "updated_at": 10, "by": PHONE, "received": True},
+    }, "stars": {"s": {"starred": True, "updated_at": 5, "by": PHONE, "received": clock.now}}}))
+    seen = store.snapshot()
+    assert set(seen["drafts"]) == {"ok"} and seen["revision"] == 5
+    assert seen["stars"]["s"]["starred"] is True
+
+
+def test_the_file_is_private(store):
+    store.sync(_body(PHONE, drafts={"c": _draft("x", 1)}))
+    assert store.path.name == "conduit-chat-sync.json"
+    assert store.path.stat().st_mode & 0o777 == 0o600
+
+
+def test_an_unreadable_file_is_not_overwritten(store, monkeypatch):
+    store.sync(_body(PHONE, drafts={"c": _draft("x", 1)}))
+    saved = store.path.read_text(encoding="utf-8")
+    real = type(store.path).read_text
+
+    def unreadable(path, *args, **kwargs):
+        if path == store.path:
+            raise PermissionError("busy")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(store.path), "read_text", unreadable)
+    with pytest.raises(OSError):
+        store.sync(_body(IPAD, drafts={"c": _draft("y", 2)}))
+    monkeypatch.undo()
+    assert store.path.read_text(encoding="utf-8") == saved
+
+
+# --- Routes ---------------------------------------------------------------------
+
+
+_profile = {"name": ""}
+
+
+@contextlib.contextmanager
+def _fake_scope(profile):
+    previous = _profile["name"]
+    _profile["name"] = (profile or "").strip()
+    try:
+        yield
+    finally:
+        _profile["name"] = previous
+
+
+@pytest.fixture()
+def route_home(tmp_path, monkeypatch):
+    homes = {"default": tmp_path / "default", "work": tmp_path / "work"}
+    monkeypatch.setattr(api.core, "_calls_home", lambda: homes[_profile["name"] or "default"])
+    monkeypatch.setattr(api.core, "_profile_scope", lambda profile: _fake_scope(profile))
+    api.chat_sync._chat_sync_limiter._mints.clear()
+    return homes
+
+
+def _http():
+    app = FastAPI()
+    app.include_router(api.router, prefix=BASE)
+    return TestClient(app)
+
+
+def test_the_routes_read_and_save_drafts_and_stars(route_home):
+    http = _http()
+    empty = http.get(f"{BASE}/chats/sync")
+    assert empty.status_code == 200 and empty.headers["cache-control"] == "no-store"
+    body = empty.json()
+    assert body["ok"] is True and body["revision"] == 0
+    assert isinstance(body["server_time"], float)
+    assert body["drafts"] == {} and body["stars"] == {}
+
+    post = http.post(f"{BASE}/chats/sync", json={
+        "installation_id": PHONE, "device": "iPhone",
+        "drafts": {"chat-1": _draft("hi", 1700000000000, quotes=[{"author": "Sam", "text": "there"}])},
+        "stars": {"chat-1": _star(True, 1700000000000)},
+    })
+    assert post.status_code == 200 and post.headers["cache-control"] == "no-store"
+    saved = post.json()
+    assert saved["ok"] is True and saved["revision"] == 1
+    assert saved["drafts"]["chat-1"] == {
+        "text": "hi", "quotes": [{"author": "Sam", "text": "there"}],
+        "updated_at": 1700000000000.0, "by": PHONE}
+    assert saved["stars"]["chat-1"] == {"starred": True, "updated_at": 1700000000000.0, "by": PHONE}
+
+    read = http.get(f"{BASE}/chats/sync")
+    assert read.status_code == 200 and read.headers["cache-control"] == "no-store"
+    assert read.json()["revision"] == 1
+    assert read.json()["drafts"] == saved["drafts"] and read.json()["stars"] == saved["stars"]
+
+    ignored = http.post(f"{BASE}/chats/sync", json={
+        "installation_id": PHONE, "drafts": {"chat-1": _draft("older", 1600000000000)}}).json()
+    assert ignored["revision"] == 1 and ignored["drafts"]["chat-1"]["text"] == "hi"
+
+
+@pytest.mark.parametrize("body", [
+    [], {"drafts": {}}, {"installation_id": "x"},
+    {"installation_id": PHONE, "drafts": {"c": {"text": "x", "updated_at": -1}}},
+    {"installation_id": PHONE, "drafts": {"c": {"text": "x", "updated_at": 1,
+                                                "quotes": [{"author": "a"}]}}},
+    {"installation_id": PHONE, "drafts": {"c": {"cleared": "true", "updated_at": 1}}},
+    {"installation_id": PHONE, "stars": {"c": {"starred": 1, "updated_at": 1}}},
+])
+def test_the_route_refuses_malformed_bodies(route_home, body):
+    response = _http().post(f"{BASE}/chats/sync", json=body)
+    assert response.status_code == 400
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_the_route_refuses_malformed_json_and_oversized_bodies(route_home):
+    http = _http()
+    bad = http.post(f"{BASE}/chats/sync", content=b"{not json", headers={"content-type": "application/json"})
+    assert bad.status_code == 400 and bad.headers["cache-control"] == "no-store"
+    big = http.post(f"{BASE}/chats/sync", content=b"x" * (600 * 1024 + 1),
+                    headers={"content-type": "application/json"})
+    assert big.status_code == 413 and big.headers["cache-control"] == "no-store"
+
+
+def test_profiles_keep_their_own_drafts_and_stars(route_home):
+    http = _http()
+    assert http.post(f"{BASE}/chats/sync?profile=work",
+                     json=_body(PHONE, drafts={"c": _draft("work", 1000)})).status_code == 200
+    assert http.post(f"{BASE}/chats/sync",
+                     json=_body(PHONE, drafts={"c": _draft("default", 2000)})).status_code == 200
+    work = http.get(f"{BASE}/chats/sync?profile=work").json()
+    default = http.get(f"{BASE}/chats/sync").json()
+    assert work["drafts"]["c"]["text"] == "work" and default["drafts"]["c"]["text"] == "default"
+    assert work["revision"] == 1 and default["revision"] == 1
+    assert (route_home["work"] / sync_store.FILE_NAME).exists()
+    assert (route_home["default"] / sync_store.FILE_NAME).exists()
+
+
+def test_chat_sync_is_a_capability():
+    assert "chat-sync" in api.capabilities.ROUTE_CAPABILITIES

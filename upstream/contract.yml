@@ -1317,6 +1317,8 @@ routes:
   - GET /capabilities
   - GET /chats/done
   - POST /chats/done
+  - GET /chats/sync
+  - POST /chats/sync
   - GET /conduit-prefs
   - PUT /conduit-prefs
   - GET /conduit-prefs/export
