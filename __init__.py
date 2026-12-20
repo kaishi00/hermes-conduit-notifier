@@ -24,7 +24,7 @@ from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, 
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
                room_memory, room_planner, room_posts, room_rules, room_tool, standing_notes,
                push_place, room_wakeups, screen_lock, session_titles, settings_tool, show_tool, studio_tool, tool_dispatch, turn_surface, voice_archive,
-               work_tool)
+               voice_recall_coord, work_tool)
 from .session_titles import bot_name as _bot_name, title as _session_title, titled as _titled
 from .client import enqueue
 from .present_store import PresentStore
@@ -135,6 +135,10 @@ def register(ctx: Any) -> None:
     # a room's pass that ends doesn't keep every room's pass going
     # (room_wakeups), and disbanding a room ends its agents' hidden chats
     # here (room_cleanup).
+    # A short voice memory recall gets the provider before a turn's own recall starts (issue 5032).
+    # It wraps MemoryManager._prefetch_provider, inside room_memory's prefetch_all guard,
+    # so a recall the room guard suppresses pays no voice wait and the guards never stack.
+    voice_recall_coord.install()
     room_memory.install()
     room_planner.install()
     room_cutoff.install()
@@ -1469,6 +1473,7 @@ def _unload() -> None:
     work_tool.stop()
     bot_chat_adopt.stop()
     room_memory.uninstall()
+    voice_recall_coord.uninstall()
     room_planner.uninstall()
     room_cutoff.uninstall()
     room_wakeups.uninstall()
