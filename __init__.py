@@ -2485,13 +2485,15 @@ def _approval_clear_routing(session_key: str, session_id: str = "") -> tuple[str
     ``_pre_approval_request`` pushes with ``session_id=session_key`` (its
     ``chat`` is the root of that id) and remembers the room its alert routed
     to. The clear seeds from the same key/chat and room, with ``session_id``
-    kept as an extra id after the key.
+    kept as an extra id after the key. If that in-memory routing was lost
+    (plugin restart/eviction), the room fallback reads the raw session id as
+    the alert did, not the run key.
     """
     key = _text(session_key) or _text(session_id)
     wait = key
     root = _chat_root(key) if key else ""
     chat = root if root and root != key and _event_session_key(root) else ""
-    room = _home_room(key) if key else None
+    room = _home_room(_text(session_id) or key) if key else None
     return key, wait, chat, room[0] if room else ""
 
 

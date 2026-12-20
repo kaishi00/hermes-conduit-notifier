@@ -1711,23 +1711,19 @@ function clearPushesFor(event, gateway = undefined,
   if (!sessionIds.length) return [pushFor([])];
   const chunks = [];
   let current = [];
-  let currentBytes = 0;
   for (const sessionId of sessionIds) {
     const candidate = [...current, sessionId];
     const candidateBytes = Buffer.byteLength(JSON.stringify(pushFor(candidate).payload));
     if (current.length && candidateBytes > maxBytes) {
       chunks.push(current);
       current = [sessionId];
-      currentBytes = Buffer.byteLength(JSON.stringify(pushFor(current).payload));
     } else {
       current = candidate;
-      currentBytes = candidateBytes;
     }
   }
   if (current.length) chunks.push(current);
   // A single session id is bounded by relay validation (512 bytes), so every
-  // chunk fits; keep the variable read so a future bound check can use it.
-  void currentBytes;
+  // chunk fits.
   return chunks.map(pushFor);
 }
 
@@ -1735,11 +1731,14 @@ function clearPushFor(event, gateway = undefined, options = {}) {
   return clearPushesFor(event, gateway, options)[0];
 }
 
-// Clears coalesce per installation on (kind, thread, request_id) within 3 s,
-// and the map is pruned as entries age out and capped. A send in flight is
-// tracked separately so a concurrent duplicate waits for none of it: it gets
-// the coalesced 202 while the first is still awaiting APNs, and the key is
-// cleared on failure so a retry still sends.
+// Clears coalesce per installation and gateway on (kind, thread, request_id)
+// within 3 s, and the map is pruned as entries age out and capped. A send in
+// flight is tracked separately so a concurrent duplicate waits for none of it:
+// it gets the coalesced 202 (delivered: true) while the first is still
+// awaiting APNs, and the key is cleared on failure so a later retry sends.
+// That 202 means no second push was needed, not that APNs already accepted the
+// first: if the in-flight send then fails, the duplicate was still told
+// delivered; the phone's foreground reconcile or a later clear recovers it.
 const notificationsClearSeen = new Map();
 const notificationsClearPending = new Set();
 
@@ -1803,6 +1802,9 @@ async function sendNotificationsClearPush(installation, event, gateway) {
         console.error(JSON.stringify({ level: 'error', message: 'apns clear send threw', error: error instanceof Error ? error.message : String(error) }));
         return { status: 502, body: { error: 'apns_unreachable' } };
       }
+      // Chunk progress is not recorded: if a later chunk fails after earlier
+      // ones were accepted, the coalesce key is not noted and a retry sends the
+      // earlier chunks again (idempotent clears, under the same rate limit).
       if (result.status === 410 || result.reason === 'BadDeviceToken' || result.reason === 'Unregistered') {
         deactivateInstallationForToken(installation, sentToken);
       }

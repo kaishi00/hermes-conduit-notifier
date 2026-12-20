@@ -1503,7 +1503,9 @@ def _requested(home: Path, store: work_store.Store, request: Optional[dict], res
                                                          "failed; check work_list")
             request["_settled"] = True
         except Exception:  # noqa: BLE001 — the finally still tries to clear "doing"
-            pass
+            # The recovery itself failed: the action may have run, so the
+            # finally must say "hit an error", never "refused before it ran".
+            request["_error"] = True
     return result
 
 
@@ -1665,7 +1667,15 @@ def _call_request_data(home: Path, store: work_store.Store, name: str, args: dic
 def _request_submission() -> str:
     """The gateway submission id a request's coordinator turn keeps across
     delivery retries (its queue runs one admission per submission id), under
-    the plugin's own prefix."""
+    the plugin's own prefix.
+
+    Only the session authority honours ``submission_id`` on ``prompt.submit``;
+    the TUI gateway knows no such parameter, so on a TUI-gateway host the
+    one-admission-per-id dedupe is absent: if the process dies after the
+    gateway took the wake but before ``_deliver_request`` recorded it accepted,
+    the restart sweep re-sends it as a second wake (the coordinator's
+    ``doing``/``done`` record still stops the action itself running twice).
+    """
     try:
         from . import gateway_chats
 
