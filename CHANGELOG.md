@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.317.1 (2026-12-20)
+
+### Fixes
+
+- Sharing a bot with a guest now checks that the bot is set up for rooms first. Before, the guest could join, but every chat then failed with "Couldn't reach". A guest's refused requests now log their reason too.
+
 ## 0.317.0 (2026-12-20)
 
 ### New and improved
