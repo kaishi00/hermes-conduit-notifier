@@ -1572,6 +1572,54 @@ def test_an_addition_hermes_wont_steer_is_redirected():
         assert server.methods("session.redirect") == [{"session_id": "rt-1", "text": "(voice) a quiet table"}], refusal
 
 
+@pytest.mark.parametrize("kind, method, evidence", [
+    ("add", "session.steer", {"execution_generation": 0}),
+    ("change", "session.redirect", {"authority_epoch": "epoch"}),
+    ("change", "session.steer", {"authority_epoch": "epoch", "execution_generation": 4}),
+    ("change", "session.redirect", {"execution_generation": 4, "delivered": 0}),
+    ("add", "session.steer", {"delivered": True}),
+])
+def test_a_possible_delivery_is_never_redirected_or_retried(kind, method, evidence, no_retry_wait):
+    grant, server = running_job()
+    fallback = kind == "change" and method == "session.steer"
+    if fallback:
+        server.fail["session.redirect"] = "Method not found"
+    server.results[method] = {"status": "Rejected", **evidence}
+    answer = api.watch_jobs.run_watch_job_call(grant, "interrupt_job", {
+        "job_id": "watch-1", "message": "make it Alex", "kind": kind})
+    assert answer == {"ok": True, "title": "Check the build logs", "outcome": "unconfirmed",
+                      "error": "The change may already have reached Hermes. Do not resend unless the user asks."}
+    assert len(server.methods("session.redirect")) == (1 if kind == "change" else 0)
+    assert len(server.methods("session.steer")) == (1 if method == "session.steer" else 0)
+    server.emit("rt-1", "message.complete", {"status": "interrupted"})
+    server.emit("rt-1", "message.complete", {"text": "Done for Alex."})
+    assert news(grant)["news"][0]["result"] == "Done for Alex."
+
+
+def test_an_unconfirmed_change_keeps_an_earlier_queued_turn():
+    grant, server = running_job()
+    server.results["session.redirect"] = {"status": "queued"}
+    assert follow_up(grant)["outcome"] == "queued"
+    server.results["session.redirect"] = {"status": "rejected", "execution_generation": 1}
+    assert follow_up(grant, "make it Sam")["outcome"] == "unconfirmed"
+    server.emit("rt-1", "message.complete", {"text": "Step one done."})
+    server.emit("rt-1", "message.complete", {"text": "Final answer."})
+    assert news(grant)["news"][0]["result"] == "Final answer."
+
+
+@pytest.mark.parametrize("evidence", [{}, {"execution_generation": 4, "authority_epoch": "epoch", "delivered": False}])
+def test_a_definite_refusal_can_fall_back_and_retry(evidence, no_retry_wait):
+    grant, server = running_job()
+    refusal = {"status": "rejected", **evidence}
+    server.results["session.steer"] = refusal
+    server.results["session.redirect"] = lambda params: (
+        refusal if len(server.methods("session.redirect")) == 1 else {"status": "redirected"})
+    answer = api.watch_jobs.run_watch_job_call(grant, "interrupt_job", {
+        "job_id": "watch-1", "message": "make it Alex", "kind": "add"})
+    assert answer["outcome"] == "interrupted"
+    assert len(server.methods("session.steer")) == len(server.methods("session.redirect")) == 2
+
+
 def test_a_change_or_unknown_kind_still_redirects():
     for kind in ("change", "pause", ""):
         grant, server = running_job()
@@ -1895,7 +1943,7 @@ def test_a_blank_line_inside_a_speakers_words_does_not_end_the_block():
     assert spaced == "and rebuild", "a line's key ends at its words"
 
 
-def test_no_answer_the_call_model_reads_names_hermes():
+def test_no_answer_the_call_model_reads_names_hermes_as_a_worker():
     # Issue 1248: the call's voice speaks as the bot's persona, so a job answer that says "Hermes is working on
     # this" gives one call two names. Every answer string of the job path is neutral; Hermes' own error
     # texts (WatchJobError) are the software's and aren't answers. The answers are the answer dicts' texts,
@@ -1908,6 +1956,14 @@ def test_no_answer_the_call_model_reads_names_hermes():
         if isinstance(node, ast.Dict):
             for key, value in zip(node.keys, node.values):
                 if isinstance(key, ast.Constant) and key.value in ("message", "error", "summary", "detail"):
+                    # The unconfirmed delivery warning names the receiving software,
+                    # not a second worker. Match only that exact wire fallback.
+                    if (key.value == "error" and isinstance(value, ast.Constant)
+                            and value.value == "The change may already have reached Hermes. Do not resend unless the user asks."
+                            and any(isinstance(k, ast.Constant) and k.value == "outcome"
+                                    and isinstance(v, ast.Constant) and v.value == "unconfirmed"
+                                    for k, v in zip(node.keys, node.values))):
+                        continue
                     said.append(ast.unparse(value))
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
             for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
