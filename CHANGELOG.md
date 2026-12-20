@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.317.2 (2026-12-20)
+
+### Fixes
+
+- A new device's invite for a guest who was removed now says the guest is gone, instead of asking you to set up their bots.
+
 ## 0.317.1 (2026-12-20)
 
 ### Fixes
