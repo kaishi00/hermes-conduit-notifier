@@ -63,3 +63,12 @@ def test_every_refusal_vector_is_refused_with_its_code():
         else:
             raise AssertionError(f"{case['code']} opened")
     assert codes == {"bad_signature", "bad_seal", "not_for_me", "wrong_sender", "malformed", "stale"}
+
+
+def test_the_guest_vectors_card_is_a_real_schema_card():
+    script = _vectors_module()
+    vectors = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    cards = [case["body"]["cards"]["cards"][0] for case in vectors["envelopes"]
+             if case["kind"] == "guest.done" and case["body"].get("cards", {}).get("cards")]
+    assert cards and cards[0]["type"] == "stats" and cards[0]["stats"][0]["label"] == "Steps"
+    assert script.card_schema.normalize_card(cards[0]) == cards[0]
