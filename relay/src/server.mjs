@@ -919,6 +919,12 @@ async function route(request, response) {
         : notification?.payload?.body?.conduit?.decision != null;
       // An encrypted decision parks only what routing needs: its question
       // ids, never question text or choices.
+      const alertRouting = {
+        ...(event.sessionId ? { sessionId: event.sessionId } : {}),
+        ...(event.chat ? { chat: event.chat } : {}),
+        ...(event.room?.id ? { room: event.room.id } : {}),
+        ...(event.e2e?.tok ? { e2eTok: event.e2e.tok } : {}),
+      };
       const saved = store.savePendingDecision(event.e2e
         ? {
             id: parkedDecisionId,
@@ -928,6 +934,7 @@ async function route(request, response) {
             choices: [],
             questions: event.clarify.qids.map((qid) => ({ qid, question: E2E_QUESTION_PLACEHOLDER, choices: [] })),
             deliverable: decisionDeliverable,
+            ...alertRouting,
           }
         : {
             id: parkedDecisionId,
@@ -937,6 +944,7 @@ async function route(request, response) {
             choices: event.decision.choices,
             questions: event.decision.questions,
             deliverable: decisionDeliverable,
+            ...alertRouting,
           });
       if (!saved) return sendJson(response, 200, { accepted: true, duplicate: true });
       if (!notification) return sendJson(response, 202, { accepted: true, delivered: false });
@@ -1073,7 +1081,8 @@ async function route(request, response) {
     if (result.outcome === 'already_answered') return sendJson(response, 409, { error: 'already_answered' });
     if (result.outcome === 'answered'
         && (result.remaining === undefined || (Array.isArray(result.remaining) && result.remaining.length === 0))) {
-      queueDecisionClear(installation.id, respondedGatewayId, id);
+      const routing = store.pendingDecisionRouting(installation.id, respondedGatewayId, id);
+      queueDecisionClear(installation.id, respondedGatewayId, id, routing);
     }
     const payload = { status: 'answered' };
     if (Array.isArray(result.remaining)) payload.remaining = result.remaining;
@@ -1106,7 +1115,8 @@ async function route(request, response) {
     // answered or completed on its own — and gateway logs should be able to
     // tell that apart from a live release.
     if (outcome === 'answered') return sendJson(response, 200, { status: 'already_completed' });
-    queueDecisionClear(credential.installationId, credential.gatewayId, decisionMatch[1]);
+    const routing = store.pendingDecisionRouting(credential.installationId, credential.gatewayId, decisionMatch[1]);
+    queueDecisionClear(credential.installationId, credential.gatewayId, decisionMatch[1], routing);
     return sendJson(response, 200, { status: 'cancelled' });
   }
 
@@ -1752,6 +1762,17 @@ function noteNotificationsClear(key, now) {
   }
 }
 
+// One logical clear's coalesce/pending key. A waiting clear names its clarify
+// request id, so the relay's settle clear and the plugin's own waiting clear
+// (possibly with a different session/chat/token or chunking) share it and
+// produce one background push and spend one hourly unit; clears without a
+// request id coalesce on their scoped thread.
+function notificationsClearKey(installationId, clear) {
+  return clear.request_id
+    ? `${installationId}|${clear.kind}|request:${clear.request_id}`
+    : `${installationId}|${clear.kind}|thread:${clear.thread}`;
+}
+
 // Shared sender for plugin events and decision-settle clears. Coalescing and
 // the hourly limit apply once to the logical clear, not once per chunk.
 async function sendNotificationsClearPush(installation, event, gateway) {
@@ -1761,7 +1782,7 @@ async function sendNotificationsClearPush(installation, event, gateway) {
   const sentToken = installation.deviceToken;
   if (!sentToken || !installation.active) return { status: 401, body: { error: 'unauthorized' } };
   const now = Date.now();
-  const key = `${installation.id}|${clear.kind}|${clear.thread}|${clear.request_id ?? ''}`;
+  const key = notificationsClearKey(installation.id, clear);
   if (notificationsClearCoalesced(key, now) || notificationsClearPending.has(key)) {
     return { status: 202, body: { accepted: true, delivered: true, background: true, coalesced: true } };
   }
@@ -1797,17 +1818,21 @@ async function deliverNotificationsClear(response, installation, event, gateway)
 
 // A parked clarify decision settled: the relay sends that installation's
 // waiting clear with the decision id as the request id, off the response path.
-function queueDecisionClear(installationId, gatewayId, requestId) {
+function queueDecisionClear(installationId, gatewayId, requestId, routing = {}) {
   try {
     const installation = store.activeInstallation(installationId);
     if (!installation) return;
     const dashboardId = installation.gateways?.[gatewayId]?.dashboardId;
     const gateway = { id: gatewayId, ...(dashboardId ? { dashboardId } : {}) };
-    const event = {
-      eventId: '',
-      type: 'notifications.clear',
-      clear: { kind: 'waiting', session_ids: [], request_id: requestId },
+    const clear = {
+      kind: 'waiting',
+      session_ids: routing.sessionId ? [routing.sessionId] : [],
+      request_id: requestId,
+      ...(routing.chat ? { chat: routing.chat } : {}),
+      ...(routing.room ? { room: routing.room } : {}),
+      ...(routing.e2eTok ? { token: routing.e2eTok } : {}),
     };
+    const event = { eventId: '', type: 'notifications.clear', clear };
     sendNotificationsClearPush(installation, event, gateway).then((result) => {
       if (result.status < 200 || result.status >= 300) {
         console.error(JSON.stringify({

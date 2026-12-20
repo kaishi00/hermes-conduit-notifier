@@ -111,7 +111,7 @@ def middleware(is_child_session: Callable[[str], bool] | None = None, **kwargs: 
     if not client.load_state():
         # Unpaired profile: no push is possible, keep the original path only.
         return kwargs["next_call"](kwargs.get("args") or {})
-    session_id = _text(kwargs.get("session_id"))
+    session_id = _text(kwargs.get("session_id")) or _text(kwargs.get("session_key"))
     if is_child_session and is_child_session(session_id):
         return kwargs["next_call"](kwargs.get("args") or {})
 

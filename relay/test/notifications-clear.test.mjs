@@ -547,8 +547,8 @@ test('answering or releasing a clarify decision sends that installation a waitin
       dashboard_id: dashboardId,
       clear: {
         kind: 'waiting',
-        thread: scopeToken(target.gatewayId, 'conduit-push-clear1'),
-        session_ids: [],
+        thread: scopeToken(target.gatewayId, 'sess-1'),
+        session_ids: ['sess-1'],
         request_id: 'conduit-push-clear1',
       },
     });
@@ -589,7 +589,125 @@ test('answering or releasing a clarify decision sends that installation a waitin
     assert.equal(releaseClear.notification.payload.conduit.dashboard_id, dashboardId);
     assert.equal(releaseClear.notification.payload.conduit.clear.kind, 'waiting');
     assert.equal(releaseClear.notification.payload.conduit.clear.request_id, 'conduit-push-clear3');
+    assert.equal(releaseClear.notification.payload.conduit.clear.thread, scopeToken(target.gatewayId, 'sess-1'));
+    assert.deepEqual(releaseClear.notification.payload.conduit.clear.session_ids, ['sess-1']);
     assert.equal(releaseClear.deviceToken, target.deviceToken);
+  } finally {
+    await stopRelay(relay.child);
+  }
+});
+
+test('relay decision clears thread like the question alert and coalesce with the plugin waiting clear by request id', async () => {
+  const relay = await startRelay({ env: { RELAY_TEST_NOTIFICATIONS_CLEAR_PER_HOUR: '1' } });
+  try {
+    const linesFor = (token) => captured(relay.capturePath).filter((line) => line.deviceToken === token);
+
+    // E2E: the relay decision clear uses the envelope's thread token, so its
+    // scoped thread equals the sealed question alert's thread.
+    const e2eDash = '33333333-4444-4555-8666-777777777777';
+    const e2eTarget = await registerAndPair(relay.base, { dashboardId: e2eDash });
+    const e2eRequest = 'conduit-push-e2eclear1';
+    const e2eEventId = 'input:cleare2e00000001';
+    const e2eTok = '0123456789abcdef';
+    const e2ePark = await api(relay.base, '/v1/events', {
+      method: 'POST', credential: e2eTarget.gatewayCredential,
+      body: {
+        type: 'input.needed', event_id: e2eEventId,
+        e2e: { v: 1, kid: '0123456789abcdef0123456789abcdef', msg: e2eEventId,
+          iat: Math.floor(Date.now() / 1000), tok: e2eTok, z: 0, req: e2eRequest,
+          n: 'AAAAAAAAAAAAAAAA', ct: 'B'.repeat(300) },
+        clarify: { request_id: e2eRequest, qids: ['q0'], card: true },
+      },
+    });
+    assert.equal(e2ePark.status, 202, JSON.stringify(e2ePark.json));
+    await waitFor(() => linesFor(e2eTarget.deviceToken).length === 1, 'E2E question alert');
+    const e2eAlert = linesFor(e2eTarget.deviceToken)[0];
+    const e2eAlertThread = e2eAlert.notification.payload.aps['thread-id'];
+    assert.equal(e2eAlertThread, scopeToken(e2eTarget.gatewayId, e2eTok));
+    const e2eAnswer = await api(relay.base, `/v1/decisions/${e2eRequest}/respond`, {
+      method: 'POST', credential: e2eTarget.deviceCredential,
+      body: { question_id: 'q0', answer: 'Red' },
+    });
+    assert.equal(e2eAnswer.status, 200, JSON.stringify(e2eAnswer.json));
+    await waitFor(() => linesFor(e2eTarget.deviceToken).length === 2, 'E2E decision clear');
+    const e2eClear = linesFor(e2eTarget.deviceToken)[1];
+    assert.equal(e2eClear.notification.pushType, 'background');
+    assert.deepEqual(e2eClear.notification.payload.aps, { 'content-available': 1 });
+    assert.deepEqual(e2eClear.notification.payload.conduit, {
+      type: 'notifications.clear',
+      gateway_id: e2eTarget.gatewayId,
+      dashboard_id: e2eDash,
+      clear: { kind: 'waiting', thread: e2eAlertThread, session_ids: [], request_id: e2eRequest },
+    });
+    // The plugin's own waiting clear for the same request id coalesces even
+    // when its thread differs, spending no second push or rate-limit unit.
+    const e2ePluginClear = await api(relay.base, '/v1/events', {
+      method: 'POST', credential: e2eTarget.gatewayCredential,
+      body: clearEvent('e2e2', {
+        kind: 'waiting', session_ids: ['other-session'], request_id: e2eRequest, token: 'f'.repeat(16),
+      }),
+    });
+    assert.deepEqual(e2ePluginClear,
+      { status: 202, json: { accepted: true, delivered: true, background: true, coalesced: true } });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(linesFor(e2eTarget.deviceToken).length, 2, 'one E2E background push');
+    const e2eThird = await api(relay.base, '/v1/events', {
+      method: 'POST', credential: e2eTarget.gatewayCredential,
+      body: clearEvent('e2e3', { kind: 'waiting', session_ids: ['other-session'], request_id: 'conduit-push-other1' }),
+    });
+    assert.deepEqual(e2eThird, { status: 429, json: { error: 'rate_limited' } }, 'one hourly unit spent');
+
+    // Plaintext: session/chat routing from the decision record seeds the same
+    // scoped thread as the plaintext question alert, and coalesces too.
+    const plainDash = '44444444-5555-4666-8777-888888888888';
+    const plainTarget = await registerAndPair(relay.base, { dashboardId: plainDash });
+    const plainRequest = 'conduit-push-plainclear1';
+    const plainEventId = 'input:clearplain00001';
+    const plainPark = await api(relay.base, '/v1/events', {
+      method: 'POST', credential: plainTarget.gatewayCredential,
+      body: {
+        type: 'input.needed', event_id: plainEventId, session_id: 'sess-plain', chat: 'root-plain',
+        profile: 'work',
+        decision: { kind: 'clarify', request_id: plainRequest, question: 'Color?', choices: ['Red', 'Blue'] },
+      },
+    });
+    assert.equal(plainPark.status, 202, JSON.stringify(plainPark.json));
+    await waitFor(() => linesFor(plainTarget.deviceToken).length === 1, 'plaintext question alert');
+    const plainAlert = linesFor(plainTarget.deviceToken)[0];
+    const plainAlertThread = plainAlert.notification.payload.aps['thread-id'];
+    assert.equal(plainAlertThread, scopeToken(plainTarget.gatewayId, 'root-plain'));
+    const plainAnswer = await api(relay.base, `/v1/decisions/${plainRequest}/respond`, {
+      method: 'POST', credential: plainTarget.deviceCredential,
+      body: { answer: 'Red', gateway_id: plainTarget.gatewayId },
+    });
+    assert.equal(plainAnswer.status, 200, JSON.stringify(plainAnswer.json));
+    await waitFor(() => linesFor(plainTarget.deviceToken).length === 2, 'plaintext decision clear');
+    const plainClear = linesFor(plainTarget.deviceToken)[1];
+    assert.equal(plainClear.notification.pushType, 'background');
+    assert.deepEqual(plainClear.notification.payload.conduit, {
+      type: 'notifications.clear',
+      gateway_id: plainTarget.gatewayId,
+      dashboard_id: plainDash,
+      clear: {
+        kind: 'waiting', thread: plainAlertThread, session_ids: ['sess-plain'], chat: 'root-plain',
+        request_id: plainRequest,
+      },
+    });
+    const plainPluginClear = await api(relay.base, '/v1/events', {
+      method: 'POST', credential: plainTarget.gatewayCredential,
+      body: clearEvent('plain2', {
+        kind: 'waiting', session_ids: ['another-session'], request_id: plainRequest, chat: 'other-root',
+      }),
+    });
+    assert.deepEqual(plainPluginClear,
+      { status: 202, json: { accepted: true, delivered: true, background: true, coalesced: true } });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(linesFor(plainTarget.deviceToken).length, 2, 'one plaintext background push');
+    const plainThird = await api(relay.base, '/v1/events', {
+      method: 'POST', credential: plainTarget.gatewayCredential,
+      body: clearEvent('plain3', { kind: 'waiting', session_ids: ['another-session'], request_id: 'conduit-push-other2' }),
+    });
+    assert.deepEqual(plainThird, { status: 429, json: { error: 'rate_limited' } }, 'one hourly unit spent');
   } finally {
     await stopRelay(relay.child);
   }

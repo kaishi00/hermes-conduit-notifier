@@ -2854,20 +2854,28 @@ the phone also reconciles from its foreground state if APNs throttles
 a background push. A parked clarify decision clears itself when it settles:
 the relay sends that installation a `waiting` clear with the decision id as
 `request_id` when the last question is answered or when the decision is
-released (`DELETE /v1/decisions/:id` answering `cancelled`); expiry is covered
-by the plugin's clear and the phone's reconcile. The push names the
+released (`DELETE /v1/decisions/:id` answering `cancelled`); it keeps the
+question alert's session/chat/room routing (or E2E thread token) so its
+scoped thread matches the alert, and waiting clears coalesce on
+`(installation, kind, request_id)` so the relay's clear and the plugin's own
+waiting clear are one background push and one rate-limit unit. Expiry is
+covered by the plugin's clear and the phone's reconcile. The push names the
 authenticated gateway and its dashboard binding (`gateway_id`,
 `dashboard_id`), never the event's own fields.
 
 What emits a clear:
 
-- a new user turn in a main, non-fork, non-guest chat (`completion`, with
-  the chat root if it differs and the hosted room id when there is one);
+- a new user-visible turn in a main, non-fork, non-guest chat (`completion`,
+  with the chat root if it differs and the hosted room id when there is one);
+  Pulse turns, automation turns, hidden workstreams and queued hidden wakes
+  emit none, so an unread notification they didn't write stays standing;
 - a clarify decision ending by answer, release, withdraw, expiry or refusal
   (`waiting`, with the decision's `request_id`, session id and chat root when
   known);
-- an approval answered outside a fork and not by a guest (`waiting`, with
-  the session ids, chat root and room when known);
+- an approval answered outside a fork and not by a guest, and not a smart
+  verdict (which sent no push) (`waiting`, seeded first by the approval's
+  `session_key` with the same chat/room routing as its alert, so plaintext
+  and E2E threads match it);
 - a client reporting a chat read with the route below.
 
 - `POST /api/plugins/conduit_push/notifications/clear?profile=…` with

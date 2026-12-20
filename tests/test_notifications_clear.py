@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import hashlib
 import importlib.util
 import json
 import pathlib
@@ -431,7 +432,7 @@ def test_post_approval_response_emits_a_waiting_clear_for_non_guests(hook_env, m
     clears = _clear_events(captured)
     assert len(clears) == 1
     assert clears[0]["clear"] == {
-        "kind": "waiting", "session_ids": ["sess-1", "run-1"], "chat": "root-chat", "room": "room-zoo"}
+        "kind": "waiting", "session_ids": ["run-1", "sess-1"], "chat": "root-chat", "room": "room-zoo"}
     assert clears[0]["profile"] == "work"
     assert ClearStore(tmp_path).clears(0)["clears"][0]["kind"] == "waiting"
     captured.clear()
@@ -453,6 +454,7 @@ def loop_env(tmp_path, monkeypatch):
     monkeypatch.setattr(loop, "POLL_INTERVAL_SECONDS", 0.01)
     monkeypatch.setattr(loop, "_shown_profile", lambda: "work")
     monkeypatch.setattr(loop, "chat_root", lambda session_id: "root-chat")
+    monkeypatch.setattr(events, "chat_root", lambda session_id: "root-chat")
     monkeypatch.setattr(loop.calls, "note_waiting", lambda *args, **kwargs: True)
     monkeypatch.setattr(loop.calls, "alert", lambda *args, **kwargs: None)
     monkeypatch.setattr(loop.calls, "forget_waiting_card", lambda *args, **kwargs: None)
@@ -543,3 +545,121 @@ def test_clarify_loop_emits_a_waiting_clear_on_a_rejected_answer_and_release(loo
     assert len(clears) == 1
     assert clears[0]["clear"]["request_id"] == input_event["decision"]["request_id"]
     assert ClearStore(tmp_path).clears(0)["clears"][-1]["request_id"] == input_event["decision"]["request_id"]
+
+def test_pre_llm_call_skips_pulse_automation_workstream_and_hidden_wakes(hook_env, monkeypatch):
+    tmp_path, captured = hook_env
+    seed = ClearStore(tmp_path)
+    assert seed.record({"kind": "completion", "session_ids": ["sess-unread"]}) == 1
+
+    monkeypatch.setattr(plugin, "_pulse_note", lambda *args: "Pulse note")
+    plugin._pre_llm_call(session_id="sess-unread", turn_id="t-pulse", user_message="Pulse delivery check p1-1.")
+    assert _clear_events(captured) == []
+
+    monkeypatch.setattr(plugin, "_pulse_note", lambda *args: None)
+    monkeypatch.setattr(plugin, "_automation_turn", lambda platform, session_id: True)
+    plugin._pre_llm_call(session_id="sess-unread", turn_id="t-auto", user_message="Run this silently")
+    assert _clear_events(captured) == []
+    monkeypatch.setattr(plugin, "_automation_turn", lambda platform, session_id: False)
+
+    monkeypatch.setattr(plugin.work_tool, "is_workstream", lambda session_id: True)
+    plugin._pre_llm_call(session_id="sess-unread", turn_id="t-work", user_message="Continue the work")
+    assert _clear_events(captured) == []
+    monkeypatch.setattr(plugin.work_tool, "is_workstream", lambda session_id: False)
+
+    wake = "Work update from your workstreams. W1 finished."
+    plugin._pre_llm_call(session_id="sess-unread", turn_id="t-wake", user_message=wake)
+    assert _clear_events(captured) == []
+
+    nudge = "[Conduit] It has been 10 minutes since your last reply."
+    hidden_history = [{"role": "user", "content": nudge, "display_kind": "hidden"}]
+    plugin._pre_llm_call(session_id="sess-unread", turn_id="t-nudge", user_message=nudge,
+                         conversation_history=hidden_history)
+    assert _clear_events(captured) == []
+    assert ClearStore(tmp_path).clears()["seq"] == 1, "the unread notification stays uncleared"
+    # An ordinary user row in the history still clears.
+    plugin._pre_llm_call(session_id="sess-unread", turn_id="t-user", user_message="hello",
+                         conversation_history=[{"role": "user", "content": "hello"}])
+    assert len(_clear_events(captured)) == 1
+
+
+def _stub_approval(monkeypatch):
+    monkeypatch.setattr(plugin.calls, "note_waiting", lambda *args, **kwargs: False)
+    monkeypatch.setattr(plugin.calls, "alert", lambda *args, **kwargs: None)
+    monkeypatch.setattr(plugin.calls, "follow_approval", lambda *args, **kwargs: None)
+    monkeypatch.setattr(plugin.calls, "cancel_alerts", lambda *args, **kwargs: None)
+    for name in ("needs_you", "steps_wait", "wait_pushed", "answered", "steps_resume"):
+        monkeypatch.setattr(plugin.work_tool, name, lambda *args, **kwargs: None)
+    monkeypatch.setattr(plugin.work_tool, "wait_title", lambda session_id: "")
+
+
+def _scope(seed):
+    return hashlib.sha256(("gw-clear:" + seed).encode()).hexdigest()[:16]
+
+
+def test_approval_clear_seeds_from_session_key_and_matches_alert_thread(hook_env, monkeypatch):
+    _tmp, captured = hook_env
+    _stub_approval(monkeypatch)
+    monkeypatch.setattr(plugin, "enqueue", captured.append)
+    chat_root_for = lambda sid: "root-key" if sid == "run-key" else "root-chat"
+    monkeypatch.setattr(plugin, "_chat_root", chat_root_for)
+    monkeypatch.setattr(events, "chat_root", chat_root_for)
+    monkeypatch.setattr(plugin, "_home_room",
+                        lambda sid: ("room-key", "Key room") if sid == "run-key" else ("room-chat", "Chat room"))
+    plugin._pre_approval_request(session_key="run-key", session_id="chat-id", description="Run the migration",
+                                 turn_id="t-approval", surface="ask")
+    plugin._post_approval_response(session_key="run-key", session_id="chat-id", choice="once", surface="ask")
+    alert = next(event for event in captured if event["type"] == "approval.needed")
+    clear = next(event for event in captured if event["type"] == "notifications.clear")
+    assert alert["session_id"] == "run-key" and alert["chat"] == "root-key"
+    assert alert["room"] == {"id": "room-chat"}
+    assert clear["clear"]["session_ids"] == ["run-key", "chat-id"]
+    assert clear["clear"]["chat"] == "root-key" and clear["clear"]["room"] == "room-chat"
+    alert_seed = alert.get("chat") or alert["session_id"]
+    clear_seed = clear["clear"].get("chat") or clear["clear"]["session_ids"][0]
+    assert _scope(alert_seed) == _scope(clear_seed), "plaintext scoped thread ids match"
+
+    kid, secret = _keys()
+    keys = e2e.derive_keys(kid, secret)
+    state = {"relay_url": "https://relay.test", "credential": "c", "installation_id": "inst",
+             "gateway_id": "gw-clear", "e2e": {"kid": kid, "secret": e2e.b64u(secret)}}
+    sealed_alert = client.build_outgoing(alert, state)
+    clear_out = client.build_outgoing(clear, state)
+    assert sealed_alert["e2e"]["tok"] == clear_out["clear"]["token"]
+    assert sealed_alert["e2e"]["tok"] == e2e.thread_token(keys, alert_seed)
+
+
+def test_smart_surface_approval_response_emits_no_waiting_clear(hook_env, monkeypatch):
+    _tmp, captured = hook_env
+    _stub_approval(monkeypatch)
+    plugin._post_approval_response(session_id="sess-1", session_key="run-1", choice="smart_approve",
+                                   surface="smart")
+    assert _clear_events(captured) == []
+
+
+def test_clarify_waiting_clear_matches_question_alert_thread_when_ids_differ(loop_env):
+    _tmp, loop, fake = loop_env
+    fake.poll_results = [{"status": "answered", "answer": "Red"}]
+    original, release = _blocking_original()
+    try:
+        loop.middleware(tool_name="clarify", args={"question": "Color?", "choices": ["Red", "Blue"]},
+                        next_call=original, session_id="chat-1", session_key="run-key")
+    finally:
+        release.set()
+    alert = next(event for event in fake.enqueued if event["type"] == "input.needed")
+    clear = next(event for event in fake.enqueued if event["type"] == "notifications.clear")
+    assert alert["session_id"] == "chat-1"
+    assert clear["clear"]["session_ids"] == ["chat-1"]
+    assert alert.get("chat") == clear["clear"].get("chat") == "root-chat"
+    alert_seed = alert.get("chat") or alert["session_id"]
+    clear_seed = clear["clear"].get("chat") or clear["clear"]["session_ids"][0]
+    assert _scope(alert_seed) == _scope(clear_seed), "plaintext scoped thread ids match"
+
+    kid, secret = _keys()
+    keys = e2e.derive_keys(kid, secret)
+    state = {"relay_url": "https://relay.test", "credential": "c", "installation_id": "inst",
+             "gateway_id": "gw-clear", "e2e": {"kid": kid, "secret": e2e.b64u(secret)}}
+    sealed_alert = client.build_outgoing(alert, state)
+    clear_out = client.build_outgoing(clear, state)
+    assert sealed_alert["e2e"]["tok"] == clear_out["clear"]["token"]
+    assert sealed_alert["e2e"]["tok"] == e2e.thread_token(keys, alert_seed)
+    assert clear_out["clear"]["token"] == e2e.thread_token(keys, alert_seed)

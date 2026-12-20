@@ -2022,6 +2022,12 @@ def _pre_approval_request(**kwargs: Any) -> None:
     # One in a room this Hermes hosts opens the room, whose card answers it.
     room = _home_room(_text(kwargs.get("session_id")) or session_id)
     room_title = room[1] if room else ""
+    # The alert threads by session_key's chat root (push_event below); keep
+    # that routing for the clear its answer sends, even without session_id.
+    _root = _chat_root(session_id)
+    _remember_approval_routing(
+        session_id, _root if _root and _root != session_id and _event_session_key(_root) else "",
+        room[0] if room else "")
     # A coordinated workstream's is named by its ref, as the Bot Chat's work
     # (notifier issue 908): this push is how the user hears of it.
     wait = "" if room_title else work_tool.wait_title(wait_session)
@@ -2092,7 +2098,8 @@ def _post_approval_response(**kwargs: Any) -> None:
     guest = _guest_turn(session_id, session_key)
     if not guest:  # a guest's approval rang nobody
         calls.cancel_alerts(session_key or session_id, "approval")
-        _quietly(_emit_approval_clear, session_id, session_key)
+        if kwargs.get("surface") != "smart":  # a smart verdict sent no push to clear
+            _quietly(_emit_approval_clear, session_key, session_id)
     _quietly(live_activity.reporter.thinking, session_id or session_key)
     _quietly(live_steps.step, _text(kwargs.get("session_id")) or session_key, "thinking")
     _quietly(work_tool.answered, _text(kwargs.get("session_id")) or session_key)
@@ -2439,29 +2446,93 @@ def _emit_turn_start_clear(session_id: str) -> None:
         logger.debug("conduit_push: couldn't emit the turn's notification clear", exc_info=True)
 
 
-def _emit_approval_clear(session_id: str, session_key: str) -> None:
+# The last alert routing (chat, room id) each approval push used, by the
+# session_key it named first. The response hook gets that key even when it
+# isn't given the wait session id again, so its clear matches the push.
+_approval_routings: dict[str, tuple[str, str]] = {}
+_approval_routings_lock = threading.Lock()
+
+
+def _remember_approval_routing(session_key: str, chat: str, room: str) -> None:
+    key = _text(session_key)
+    if not key:
+        return
+    with _approval_routings_lock:
+        _approval_routings.pop(key, None)
+        _approval_routings[key] = (chat, room)
+        while len(_approval_routings) > MAX_TURN_STARTS:
+            del _approval_routings[next(iter(_approval_routings))]
+
+
+def _take_approval_routing(session_key: str) -> tuple[str, str] | None:
+    key = _text(session_key)
+    if not key:
+        return None
+    with _approval_routings_lock:
+        return _approval_routings.pop(key, None)
+
+
+def _approval_clear_routing(session_key: str, session_id: str = "") -> tuple[str, str, str, str]:
+    """The approval alert push's own thread routing, seeded from session_key.
+
+    ``_pre_approval_request`` pushes with ``session_id=session_key`` (its
+    ``chat`` is the root of that id) and remembers the room its alert routed
+    to. The clear seeds from the same key/chat and room, with ``session_id``
+    kept as an extra id after the key.
+    """
+    key = _text(session_key) or _text(session_id)
+    wait = key
+    root = _chat_root(key) if key else ""
+    chat = root if root and root != key and _event_session_key(root) else ""
+    room = _home_room(key) if key else None
+    return key, wait, chat, room[0] if room else ""
+
+
+def _emit_approval_clear(session_key: str, session_id: str = "") -> None:
     try:
+        key, _wait, chat, room = _approval_clear_routing(session_key, session_id)
+        stored = _take_approval_routing(key)
+        if stored is not None:
+            chat, room = stored
         ids: list[str] = []
-        for value in (session_id, session_key):
+        for value in (key, session_id):
             if _event_session_key(value) and value not in ids:
                 ids.append(value)
         if not ids:
             return
-        root = ""
-        for value in ids:
-            root = _chat_root(value)
-            if root:
-                break
-        chat = root if root and root not in ids else ""
-        room = None
-        for value in ids:
-            room = _home_room(value)
-            if room:
-                break
-        _emit_notifications_clear(kind="waiting", session_ids=ids, chat=chat,
-                                  room=room[0] if room else "")
+        _emit_notifications_clear(kind="waiting", session_ids=ids, chat=chat, room=room)
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         logger.debug("conduit_push: couldn't emit the approval's notification clear", exc_info=True)
+
+
+def _turn_start_hidden(platform: Any, session_id: str, turn_id: Any, user_message: Any,
+                       history: Any = None, pulse_note: Any = None) -> bool:
+    """Whether this turn is hidden/automation/Pulse and must not clear a
+    chat's unread completion notification: the same conditions that keep its
+    reply push quiet in ``_post_llm_call``, plus a queued hidden wake (its
+    history row is marked hidden or its message is a work update) and a
+    member-room agent's hidden chat. Fails closed: if the check can't tell,
+    the clear is skipped rather than risk clearing a real unread notification.
+    """
+    try:
+        if pulse_note or pulse.is_pulse_turn(session_id, turn_id):
+            return True
+        if _automation_turn(platform, session_id):
+            return True
+        if work_tool.is_workstream(session_id):
+            return True
+        if turn_surface.woken(session_id):
+            return True
+        if _member_room_turn(session_id):
+            return True
+        if isinstance(user_message, str) and user_message.startswith("Work update from "):
+            return True
+        if compaction_skip._own_hidden_ask(history, user_message):
+            return True
+        return False
+    except Exception:  # noqa: BLE001 — an uncertain hidden check keeps the notification
+        logger.debug("conduit_push: couldn't tell whether this turn is hidden", exc_info=True)
+        return True
 
 
 def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
@@ -2473,9 +2544,6 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
     started = _monotonic()
     session_id = _text(kwargs.get("session_id"))
     child = _is_child(session_id)
-    if (session_id and not child and not forks.inside()
-            and _has_user_message(kwargs.get("user_message"))):
-        _quietly(_emit_turn_start_clear, session_id)
     if not forks.inside():
         # A fork takes its chat's id but isn't a turn of it: the running
         # turn's entry stays for its tools.
@@ -2488,6 +2556,12 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         # only one that started after its attempt (pulse._held_home_turn).
         _quietly(pulse.note_started, session_id, kwargs.get("turn_id"))
     pulse_note = None if child else _pulse_note(session_id, kwargs.get("turn_id"), kwargs.get("user_message"))
+    if (session_id and not child and not forks.inside()
+            and _has_user_message(kwargs.get("user_message"))
+            and not _turn_start_hidden(kwargs.get("platform"), session_id, kwargs.get("turn_id"),
+                                       kwargs.get("user_message"), history=kwargs.get("conversation_history"),
+                                       pulse_note=pulse_note)):
+        _quietly(_emit_turn_start_clear, session_id)
     if not child and not forks.inside():
         _quietly_progress(lambda: explicit_progress.readiness.started(get_hermes_home(), session_id, kwargs.get("turn_id")))
         _note_turn_starting(session_id)
