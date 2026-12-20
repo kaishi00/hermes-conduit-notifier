@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.312.0 (2026-12-20)
+
+### New and improved
+
+- A long Bot Chat call's side chat can now ask to start or close work or to ask or tell another bot: the request goes to the Bot Chat's coordinator, which owns it, with a receipt (accepted, queued, rejected or needing the user's words) that survives hanging up and a restart, and the coordinator's own work tool records what became of it.
+
 ## 0.311.1 (2026-12-20)
 
 ### Fixes
