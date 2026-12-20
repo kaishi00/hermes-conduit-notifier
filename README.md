@@ -2147,6 +2147,24 @@ and every bot's own setting too:
   `work_tell` sends another bot's Bot Chat a note that needs no answer (a
   status, a result), as a work update, without opening an ask. A note whose
   wake Hermes refuses is told back to the bot that sent it.
+  From another of a bot's own chats (a normal Conduit or Desktop chat, or a
+  Conduit Studio film chat, when the user asks there and that chat is not a
+  workstream, a call's job, a group room, a shared messaging platform, a
+  delegated child or a peer's forwarded chat), `work_tell` is a narrow
+  one-way handoff to another bot's Bot Chat on this Hermes: only the selected
+  words and/or one file (`attachment`), this bot and the source chat's link
+  go, as a visible note in that Bot Chat and a hidden wake turn; it opens no
+  ask, starts no workstream and gives no coordinator authority. Its durable
+  receipt (`H1`...) is queued, delivered or acknowledged, with the
+  destination and link; an explicit `idempotency_key` returns the same
+  handoff on a repeat and sends nothing twice. A queued receipt retries on
+  its own and across a restart, and is never called delivered before the
+  entry is in that Bot Chat; a refused wake, a bot on another Hermes, a bot
+  with workstreams off or no Bot Chat yet, and a Hermes that can't write
+  keyed notes each name what the user can do instead. The recipient Bot Chat
+  reads a handoff as data, not the user's go-ahead, and acknowledges it when
+  its turn runs; the source chat gets a visible receipt for asynchronous
+  delivery and acknowledgement.
 - A Bot Chat asks and tells a bot on your other Hermes the same way, over a
   Link both Hermes marked as your own (Settings > Multiplayer > Links): it
   names the bot with that Hermes' name, as "Nahida on Linux" (a bare name

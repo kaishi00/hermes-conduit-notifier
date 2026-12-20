@@ -254,6 +254,12 @@ NOT_BOT_CHAT = ("Work tools only work in this bot's Bot Chat, which coordinates 
 # An ask or a note to another bot from one of the bot's other chats (a
 # call's job too): message_agent reaches it from there (notifier issue 1701).
 NOT_BOT_CHAT_ASK = (" To ask or tell another bot from here, message it with message_agent, if this chat has it.")
+# One-way handoffs (W13): from an ordinary or Studio chat of this bot's, the
+# user can pass selected words/file to another bot's Bot Chat with work_tell;
+# a question or work still has to come from the Bot Chat.
+NOT_BOT_CHAT_HANDOFF = (" To pass a one-way note to another of the user's bots from this chat when the user asks, "
+                        "use work_tell with what they selected. A question or work has to come from this bot's Bot "
+                        "Chat: tell the user.")
 # Another of the bot's chats, a call's job or a long Bot Chat's call's side
 # chat among them, passes the user's own words to the Bot Chat's workstreams
 # or stops one, as the Bot Chat would (notifier issue 1717): the user needn't
@@ -699,16 +705,27 @@ SCHEMAS: dict[str, dict] = {
         "name": "work_tell",
         "description": ("Tell another of the user's bots something, with no answer owed. It can be on this Hermes or "
                         "on the user's other Hermes, named as \"Nahida on Linux\". "
-                        "A status, a result or a heads-up reaches that bot's Bot Chat as a work update, without "
-                        "opening an ask. Only you can tell; for a question or work, use work_ask. A bot whose workstreams "
-                        "are off takes no notes: message it with message_agent. From a call's side chat, it passes the "
-                        "request to the Bot Chat's coordinator, which tells that bot (with a receipt)."),
+                        "From your Bot Chat, a status, a result or a heads-up reaches that bot's Bot Chat as a work "
+                        "update, without opening an ask. Only you can tell; for a question or work, use work_ask. "
+                        "From another of this bot's own chats (an ordinary Conduit or Desktop chat, or a Studio "
+                        "film chat) when the user explicitly asks, it is a narrow one-way handoff instead: only the "
+                        "text they selected and/or one attachment go, with this bot and this chat's link, into that "
+                        "bot's Bot Chat as a visible entry, and the answer is a durable receipt (queued, delivered or "
+                        "acknowledged) with its link. Never pass a whole transcript; a handoff starts no workstream "
+                        "and gives no coordinator authority. A bot whose workstreams are off takes no notes or "
+                        "handoffs: message it with message_agent if this chat has it. From a call's side chat, it "
+                        "passes the request to the Bot Chat's coordinator, which tells that bot (with a receipt)."),
         "parameters": {"type": "object", "properties": {
             "bot": {"type": "string", "description": ("The bot to tell, by its name (Nahida) or its profile; on the "
                                                       "user's other Hermes, its name and that Hermes' (Nahida on Linux).")},
-            "text": {"type": "string", "description": f"What to tell it, up to {ASK_CHARS:,} characters."},
+            "text": {"type": "string", "description": f"What to tell it (or hand on), up to {ASK_CHARS:,} characters."},
+            "attachment": {"type": "string", "description": ("For a handoff from another of this bot's chats: the path "
+                                                             "of the one file the user selected to pass on.")},
+            "idempotency_key": {"type": "string", "description": ("For a handoff from another of this bot's chats: a key "
+                                                                  "for this submission; repeating it returns the same "
+                                                                  "handoff and sends nothing twice.")},
             "request": _REQUEST_ARG},
-            "required": ["bot", "text"]},
+            "required": ["bot"]},
     },
 }
 SCHEMAS["work_note"] = {
@@ -1164,7 +1181,17 @@ def _handle(name: str, args: dict, session_id: Any) -> dict:
                     or work_coord.propose(home, work_store.Store(home), args, session_id, chat=chat))
         if room is None and name in ELSEWHERE_TOOLS and chat and not _is_child(chat) and not _from_a_peer(chat):
             return _elsewhere(home, name, args, chat)
+        if room is None and inside is None and name == "work_tell":
+            # A narrow, user-directed, one-way handoff from an ordinary or Studio chat to another bot's
+            # Bot Chat (W13); no coordinator tools or workstreams on either side.
+            from . import work_handoff
+
+            return work_handoff.tell(home, args, chat)
         if room is None:
+            if inside is None and name == "work_ask":
+                from . import work_handoff
+
+                return work_handoff.refuse_ask(home, chat)
             return {"ok": False, "error": "not_bot_chat",
                     "note": NOT_BOT_CHAT + (NOT_BOT_CHAT_ASK if name in ("work_ask", "work_tell")
                                             else NOT_BOT_CHAT_STEER if name in ("work_start", "work_close") else "")}
@@ -1819,6 +1846,26 @@ def _replay_requests(home: Path, store: work_store.Store) -> None:
         again = _deliver_request(home, store, req["id"])
         if again.get("status") == "queued" and not again.get("uncertain"):
             _retry_request_later(home, req["id"])
+
+
+def _replay_handoffs(home: Path, store: work_store.Store) -> None:
+    """One-way handoffs a restart caught queued: handed to work_handoff, under
+    their own submission id and note key, so nothing goes twice."""
+    from . import work_handoff
+
+    work_handoff.replay(home, store, _PROCESS_STARTED)
+
+
+def handoff_turn_ended(session_id: Any) -> bool:
+    """A Bot Chat turn's end (post_llm_call): acknowledges any handoff its
+    hidden wake carried (work_handoff.turn_ended)."""
+    try:
+        from . import work_handoff
+
+        return work_handoff.turn_ended(_home(), session_id)
+    except Exception:  # noqa: BLE001 — a hook never breaks a turn
+        logger.debug("conduit_push: couldn't acknowledge a handoff", exc_info=True)
+        return False
 
 
 def _shared_platform(home: Path, chat: str) -> str:
@@ -2950,10 +2997,10 @@ def _to_bots_off(home: Path, args: Any) -> bool:
 
 
 def _pair_count(store: work_store.Store, profile: str) -> int:
-    """Asks and notes this bot sent that bot in the last hour."""
+    """Asks, notes and handoffs this bot sent that bot in the last hour."""
     since = time.time() - 3600
     asks = [asked for asked in store.asks_since("ask_out", since) if (asked.executor or {}).get("bot") == profile]
-    return len(asks) + store.outbox_count_since(TELL_KIND, profile, since)
+    return len(asks) + store.outbox_count_since(TELL_KIND, profile, since) + store.handoff_count_since(profile, since)
 
 
 def _busy_note(target_home: Path, target_chat: str, name: str) -> str:
@@ -4439,6 +4486,7 @@ def _sweep_once(home: Path, store: work_store.Store, broker: Optional[work_broke
     for step, run in (("recovering", lambda: _recover(home, store, broker, stopped)),
                       ("replaying the outbox", lambda: _replay(home, store, broker)),
                       ("replaying call requests", lambda: _replay_requests(home, store)),
+                      ("replaying handoffs", lambda: _replay_handoffs(home, store)),
                       ("showing resolved work in Desktop", lambda: _show_resolved_once(store))):
         try:
             run()
@@ -9546,6 +9594,12 @@ def stop() -> None:
         copies = _copies()
         if getattr(copies.get(str(_pinned_home)), "__dict__", None) is globals():
             del copies[str(_pinned_home)]
+    try:
+        from . import work_handoff
+
+        work_handoff.stop()
+    except Exception:  # noqa: BLE001 — unloading still goes on
+        logger.debug("conduit_push: couldn't stop handoff timers", exc_info=True)
     with _wait_lock:
         _wait_unpushed.clear()
         _wait_tokens.clear()
