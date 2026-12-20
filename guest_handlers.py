@@ -619,6 +619,10 @@ def _cut_to_fit(req: str, page: dict, message: dict, more: bool) -> Optional[dic
 # --- Join, Leave, Revoke ---------------------------------------------------------
 
 URL_PREFIX = "conduit://guest#"
+# The same invite as a link any app makes tappable: hermesconduit.app/join opens Conduit, or says how
+# to get it. The invite rides after ``#``, which a browser never sends to the site. ``url`` stays the
+# conduit:// form for apps that read only that.
+LINK_PREFIX = "https://hermesconduit.app/join#"
 URL_VERSION = 1
 # Who an invite says it's from when the owner gave no name.
 OWNER_FALLBACK = "Your host"
@@ -694,7 +698,7 @@ def invite_link(root: Any, name: str, mode: str, bots: tuple[str, ...], *, guest
                "invite": invite.id, "token": token, "secret": secret, "exp": invite.expires_at,
                "bots": bot_list(loop.home, invite.bots)}
     encoded = sealing.b64u(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
-    return {"url": URL_PREFIX + encoded,
+    return {"url": URL_PREFIX + encoded, "link": LINK_PREFIX + encoded,
             "invite": {"id": invite.id, "name": invite.name, "bots": list(invite.bots), "mode": invite.mode,
                        "expires_at": invite.expires_at}}
 

@@ -193,9 +193,11 @@ def _guest(loop: Any, guest_id: str) -> Any:
 @router.post("/guests/invites")
 async def post_guest_invite(request: Request, response: Response) -> Any:
     """A one-time invite for a new guest, or another device of ``guest_id``'s:
-    ``{url, invite: {id, name, bots, mode, expires_at}}``. The URL (also the
-    QR code's payload) is good for one join within 24 hours. ``owner`` is who
-    the guest sees it's from (``Your host`` when left out)."""
+    ``{url, link, invite: {id, name, bots, mode, expires_at}}``. ``url`` is the
+    ``conduit://guest#`` form older apps read; ``link`` is the same invite as
+    ``https://hermesconduit.app/join#…``, tappable anywhere, which current apps
+    show and put in the QR code. Either is good for one join within 24 hours.
+    ``owner`` is who the guest sees it's from (``Your host`` when left out)."""
     response.headers["Cache-Control"] = "no-store"
     body = await core._read_json_body(request, GUESTS_MAX_BODY_BYTES)
 

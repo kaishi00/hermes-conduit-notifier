@@ -122,7 +122,9 @@ def test_invite_route_returns_a_guest_url(host, caplog):
     assert invite["owner"] == "Eric" and invite["bots"] == [{"id": "laifu", "name": "Laifu"}]
     assert answer["invite"] == {"id": invite["invite"], "name": "Mei", "bots": ["laifu"], "mode": "private",
                                 "expires_at": invite["exp"]}
-    assert set(answer) == {"url", "invite"}
+    assert set(answer) == {"url", "link", "invite"}
+    # The tappable link carries the same invite after ``#``, which the site never sees.
+    assert answer["link"] == "https://hermesconduit.app/join#" + answer["url"][len(URL_PREFIX):]
     assert host.lane.senders == {invite["invite"]: invite["token"]}
     # Nothing secret in the log, and no names.
     for secret in (invite["secret"], invite["token"], "Mei", "Eric"):
