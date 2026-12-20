@@ -988,22 +988,34 @@ def on_attach(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", 
 def on_file(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
     """A window of an offer: the reply with the file's size and sha256, then its
     chunks as ``guest.chunk`` envelopes, sent from a worker so the mailbox calls
-    don't hold up every guest's requests. Neither is kept as the request's reply,
-    so the guest asking again gets the chunks again, under the same ids."""
+    (and an owner chat's session check) don't hold up every guest's requests.
+    Neither is kept as the request's reply, so the guest asking again gets the
+    chunks again, under the same ids."""
     try:
-        if not loop.files.still_shown(guest, request["file"]):
+        if not loop.files.still_shown(guest, request["file"], owner_chat=False):
             return refused(request, "not_yours")
     except Exception as exc:  # noqa: BLE001 - what can't be checked isn't sent
         logger.info("A guest offer's chat unreadable (%s): refused", type(exc).__name__)
         return refused(request, "unavailable")
     if not loop.file_window_slot():
         return refused(request, "busy")
+    req = request["req"]
     try:
         head, chunks = loop.files.read_window(guest.id, request["file"], request["from"])
     except guest_files.GuestFileError as exc:
         loop.file_window_done()
         return refused(request, exc.code)
-    req = request["req"]
+    except BaseException:
+        loop.file_window_done()
+        raise
+
+    def send_refusal(code: str) -> None:
+        body = refused(request, code)
+        reply = getattr(loop, "_send_reply", None)
+        if reply is not None:
+            reply(guest, peer, body)
+        else:
+            loop.lane.send(peer, guest_protocol.REPLY, guest_protocol.reply_id(req), body)
 
     def send_window() -> None:
         try:
@@ -1011,7 +1023,14 @@ def on_file(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
             current = loop.records.get(guest.id)
             if current is None or not current.active or all(d.id != peer.id for d in current.devices):
                 return
-            if not loop.files.still_shown(current, request["file"]):
+            try:
+                shown = loop.files.still_shown(current, request["file"])
+            except Exception as exc:  # noqa: BLE001 - what can't be checked isn't sent
+                logger.info("A guest offer's chat unreadable (%s): refused", type(exc).__name__)
+                send_refusal("unavailable")
+                return
+            if not shown:
+                send_refusal("not_yours")
                 return
             loop.lane.send(peer, guest_protocol.REPLY, guest_protocol.reply_id(req),
                            guest_protocol.reply_body(req, head))
@@ -1024,7 +1043,7 @@ def on_file(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
             loop.file_window_done()
 
     try:
-        loop.run_chore(f"file-{req}", send_window)
+        loop.run_io(f"file-{guest.id}-{req}", send_window)
     except BaseException:
         loop.file_window_done()
         raise
@@ -1066,7 +1085,13 @@ def on_push(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
                 guest_push.forget(guest_records.Device(peer.id, "", 0, 0, push=push))
                 loop._send_reply(guest, peer, refused(request, "revoked"))
                 return
-            before = loop.records.set_push(guest.id, peer.id, push)
+            try:
+                before = loop.records.set_push(guest.id, peer.id, push)
+            except Exception as exc:  # noqa: BLE001 - unreadable or unwritable: the guest hears unavailable
+                guest_push.forget(guest_records.Device(peer.id, "", 0, 0, push=push))
+                logger.info("A guest's push pairing not kept (%s)", getattr(exc, "code", type(exc).__name__))
+                loop._send_reply(guest, peer, refused(request, "unavailable"))
+                return
             if before is None:
                 guest_push.forget(guest_records.Device(peer.id, "", 0, 0, push=push))  # the device went meanwhile
                 loop._send_reply(guest, peer, refused(request, "revoked"))
@@ -1079,7 +1104,7 @@ def on_push(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
             loop.push_claim_end(key)
 
     try:
-        loop.run_chore(f"push-{request['req']}", claim_and_save)
+        loop.run_io(f"push-{guest.id}-{request['req']}", claim_and_save)
     except BaseException:
         loop.push_claim_end(key)
         raise

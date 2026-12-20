@@ -288,3 +288,18 @@ def test_a_redelivered_push_request_claims_only_once(loop, lane, records, relay,
     assert claims == ["push-0001"]
     assert [r["ok"] for r in replies(lane, "dev-a")] == [True]
     assert records.get(guest.id).devices[0].push["credential"] == "cred-ABC123"
+
+
+def test_a_push_whose_pairing_cannot_be_saved_forgets_it_and_answers_unavailable(loop, lane, records, relay,
+                                                                                monkeypatch):
+    guest = add_guest(records, "dev-a")
+
+    def broken_set_push(*args, **kwargs):
+        raise records_module.GuestRecordError("unreadable", "can't write")
+
+    monkeypatch.setattr(loop.records, "set_push", broken_set_push)
+    lane.deliver(peer("dev-a"), protocol.PUSH, _push_request())
+    assert loop.poll_once(wait=0) == 1
+    settle(loop)
+    assert replies(lane, "dev-a")[-1]["code"] == "unavailable"
+    assert [c["credential"] for c in relay.calls if c["method"] == "DELETE"] == ["cred-ABC123"]

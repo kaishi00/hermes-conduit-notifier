@@ -336,8 +336,19 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
 _lookup = socket.getaddrinfo
 _resolved: dict[tuple[str, int], tuple[float, list]] = {}
 _resolved_lock = threading.Lock()
-_resolving: dict[tuple[str, int], threading.Lock] = {}
 _RESOLVED_MAX = 64
+
+
+class _Flight:
+    """One host's lookup in flight: waiters share its addresses or its error."""
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.found: Optional[list] = None
+        self.error: Optional[BaseException] = None
+
+
+_resolving: dict[tuple[str, int], _Flight] = {}
 
 
 def _put_resolved(key: tuple[str, int], expires: float, found: list, now: float) -> None:
@@ -372,29 +383,33 @@ def _resolve(host: str, port: int) -> list:
                 return kept[1]
             flight = _resolving.get(key)
             if flight is None:
-                flight = threading.Lock()
-                flight.acquire()
+                flight = _Flight()
                 _resolving[key] = flight
                 leader = True
             else:
                 leader = False
         if not leader:
-            flight.acquire()
-            flight.release()
-            continue  # the leader's result is cached now, or it failed and we try next
+            flight.done.wait()
+            if flight.error is not None:
+                raise flight.error
+            if flight.found is not None:
+                return flight.found
+            continue  # the leader went away without a result: try again
         try:
             found = _lookup(host, port, type=socket.SOCK_STREAM)
-        except BaseException:
+        except BaseException as exc:
+            flight.error = exc
             with _resolved_lock:
                 if _resolving.get(key) is flight:
                     del _resolving[key]
-            flight.release()
+            flight.done.set()
             raise
         with _resolved_lock:
             _put_resolved(key, time.monotonic() + DNS_TTL_S, found, time.monotonic())
             if _resolving.get(key) is flight:
                 del _resolving[key]
-        flight.release()
+        flight.found = found
+        flight.done.set()
         return found
 
 
@@ -455,6 +470,7 @@ def _forget_connections() -> None:
     _kept.connections.clear()
     with _resolved_lock:
         _resolved.clear()
+        _resolving.clear()
 
 
 class _StaleConnection(Exception):

@@ -146,31 +146,32 @@ _CLIENT_FAILURES = frozenset({"stream_lost", "turn_timeout"})
 class _TurnPool:
     """Runs jobs on threads, at most ``limit`` at once, the rest in order."""
 
-    def __init__(self, limit: int) -> None:
+    def __init__(self, limit: int, label: str = "Guest turn") -> None:
         self._limit = limit
+        self._label = label
         self._cond = threading.Condition()
         self._queue: collections.deque = collections.deque()
         self._running = 0
-        self._ids: set[str] = set()
+        self._counts: dict[str, int] = {}
 
     def submit(self, turn_id: str, job: Callable[[], None]) -> None:
         with self._cond:
-            self._ids.add(turn_id)
+            self._counts[turn_id] = self._counts.get(turn_id, 0) + 1
             self._queue.append((turn_id, job))
             self._spawn()
 
     def alive(self) -> set[str]:
         with self._cond:
-            return set(self._ids)
+            return set(self._counts)
 
     def wait_idle(self, timeout: float) -> bool:
         with self._cond:
-            return self._cond.wait_for(lambda: not self._ids, timeout=timeout)
+            return self._cond.wait_for(lambda: not self._counts, timeout=timeout)
 
     def wait_for(self, turn_ids: set[str], timeout: float) -> bool:
         """Waits for these turns' jobs to end (queued ones included)."""
         with self._cond:
-            return self._cond.wait_for(lambda: not (self._ids & turn_ids), timeout=timeout)
+            return self._cond.wait_for(lambda: not (set(self._counts) & turn_ids), timeout=timeout)
 
     def _spawn(self) -> None:
         while self._running < self._limit and self._queue:
@@ -182,12 +183,16 @@ class _TurnPool:
     def _work(self, turn_id: str, job: Callable[[], None]) -> None:
         try:
             job()
-        except Exception as exc:  # noqa: BLE001 - one turn's slip never stops the others
-            logger.warning("Guest turn ended on an error (%s)", type(exc).__name__)
+        except Exception as exc:  # noqa: BLE001 - one job's slip never stops the others
+            logger.warning("%s ended on an error (%s)", self._label, type(exc).__name__)
         finally:
             with self._cond:
                 self._running -= 1
-                self._ids.discard(turn_id)
+                left = self._counts.get(turn_id, 0) - 1
+                if left > 0:
+                    self._counts[turn_id] = left
+                else:
+                    self._counts.pop(turn_id, None)
                 self._spawn()
                 self._cond.notify_all()
 
@@ -266,9 +271,11 @@ class GuestLoop:
         self._audiences: dict[str, _Audience] = {}
         # Each queued or running turn's Stop (``stop_turn``), from when the turn is queued.
         self._stops: dict[str, _Stop] = {}
-        self._pool = _TurnPool(max_turns)
+        self._pool = _TurnPool(max_turns, "Guest turn")
         # Work a guest's request starts that may wait on their turns (a Leave), off the reading thread.
-        self._chores = _TurnPool(MAX_CHORES)
+        self._chores = _TurnPool(MAX_CHORES, "Guest chore")
+        # File windows and push claims wait on the mailbox/relay; keep them off the Leave/revoke pool.
+        self._io = _TurnPool(MAX_CHORES, "Guest file/push job")
         self._file_windows = 0
         self._push_claims: set[str] = set()
         self._lock = threading.Lock()
@@ -356,15 +363,21 @@ class GuestLoop:
 
     def wait_idle(self, timeout: float) -> bool:
         """Waits for every turn this loop runs to end and its close to go, and
-        for every chore (a Leave) to finish. For tests."""
+        for every chore (a Leave, a file window, a push claim) to finish. For tests."""
         deadline = time.monotonic() + timeout
-        return self._chores.wait_idle(timeout) and self._pool.wait_idle(max(0.0, deadline - time.monotonic()))
+        return (self._chores.wait_idle(timeout) and self._io.wait_idle(max(0.0, deadline - time.monotonic()))
+                and self._pool.wait_idle(max(0.0, deadline - time.monotonic())))
 
     def run_chore(self, key: str, job: Callable[[], None]) -> None:
         """Runs ``job`` off the reading thread (``MAX_CHORES`` at once), so
         work that waits on turns closing (a guest's Leave) never holds up the
         envelopes of other guests read with it."""
         self._chores.submit(key, job)
+
+    def run_io(self, key: str, job: Callable[[], None]) -> None:
+        """Runs a file window or push claim off the reading thread, on its own
+        pool so concurrent Leaves/revokes can't hold up every guest's files."""
+        self._io.submit(key, job)
 
     def file_window_slot(self) -> bool:
         """Takes a slot for one file window about to be queued; False when too

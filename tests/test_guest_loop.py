@@ -1068,3 +1068,15 @@ def test_loop_housekeeping_sweeps_unfinished_uploads(root, lane, api, records):
         assert not incoming.exists()
     finally:
         loop.stop()
+
+
+def test_a_turn_pool_waits_for_every_job_sharing_a_key(root, lane, records):
+    pool = loop_module._TurnPool(1)
+    gate = threading.Event()
+    done = []
+    pool.submit("same", lambda: (gate.wait(5), done.append(1)))
+    pool.submit("same", lambda: (gate.wait(5), done.append(2)))
+    assert pool.alive() == {"same"}
+    gate.set()
+    assert pool.wait_idle(5)
+    assert sorted(done) == [1, 2]

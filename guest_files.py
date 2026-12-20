@@ -429,11 +429,13 @@ class GuestFiles:
                                       ino=info.st_ino, dev=info.st_dev)
         return guest_protocol.file_entry(offer, name, info.st_size, mime_of(name), "image")
 
-    def still_shown(self, guest: Any, offer_id: str) -> bool:
+    def still_shown(self, guest: Any, offer_id: str, *, owner_chat: bool = True) -> bool:
         """Whether ``guest`` may still fetch offer ``offer_id``: its bot is still
         theirs and the chat it was shown in is one they can still see (an owner
-        or Shared chat no longer is once they're Private). Raises what the
-        ledger raises when it can't be read."""
+        or Shared chat no longer is once they're Private). With ``owner_chat``
+        false, an offer in an owner's chat stops at the cheap ledger/guest
+        checks (the caller rechecks the session off the reading thread). Raises
+        what the ledger raises when it can't be read."""
         row = self.ledger.offer(guest.id, offer_id)
         if row is None or row["bot"] is None or row["bot"] not in tuple(getattr(guest, "bots", ())):
             return False
@@ -447,6 +449,8 @@ class GuestFiles:
         if not (bool(getattr(guest, "active", False)) and guest.mode != "private"
                 and row["chat"] not in self.ledger.private_chat_ids()):
             return False
+        if not owner_chat:
+            return True
         try:
             profile, _ = guest_chats._find_owner_chat(guest, row["chat"], self.ledger, self.root)
         except guest_chats.GuestRefused:

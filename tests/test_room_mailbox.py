@@ -1164,3 +1164,37 @@ def test_the_address_cache_never_grows_past_its_cap(monkeypatch):
         assert ("one-more.example.net", 443) in mailbox_module._resolved
     finally:
         mailbox_module._forget_connections()
+
+
+def test_concurrent_failed_lookups_share_the_one_failure(monkeypatch):
+    mailbox_module._forget_connections()
+    entered, release = threading.Event(), threading.Event()
+    asked = []
+
+    def lookup(name, port, *args, **kwargs):
+        asked.append((name, port))
+        entered.set()
+        assert release.wait(5)
+        raise socket.gaierror(socket.EAI_AGAIN, "try again")
+
+    monkeypatch.setattr(mailbox_module, "_lookup", lookup)
+    errors = []
+
+    def worker():
+        try:
+            mailbox_module._resolve("rooms.example.net", 443)
+        except Exception as error:  # noqa: BLE001
+            errors.append(error)
+
+    first = threading.Thread(target=worker)
+    first.start()
+    assert entered.wait(5)
+    others = [threading.Thread(target=worker) for _ in range(4)]
+    for thread in others:
+        thread.start()
+    time.sleep(0.1)
+    release.set()
+    for thread in [first, *others]:
+        thread.join(5)
+    assert len(asked) == 1 and len(errors) == 5 and all(isinstance(e, socket.gaierror) for e in errors)
+    mailbox_module._forget_connections()

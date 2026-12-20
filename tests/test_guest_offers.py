@@ -222,7 +222,7 @@ def test_on_file_sends_the_reply_then_the_window(root, store):
     sent = []
     loop = types.SimpleNamespace(files=store, lane=types.SimpleNamespace(
         send=lambda peer, kind, message_id, body: sent.append((kind, message_id, body))),
-        run_chore=lambda key, job: job(), records=types.SimpleNamespace(get=lambda guest_id: _current(guest)),
+        run_io=lambda key, job: job(), records=types.SimpleNamespace(get=lambda guest_id: _current(guest)),
         file_window_slot=lambda: True, file_window_done=lambda: None)
     request = {"req": "req_file0001", "file": entry["file"], "from": 0}
     assert handlers.on_file(loop, guest, PEER, request) is None
@@ -256,10 +256,14 @@ def _fetch(store, guest, offer_id):
     sent = []
     loop = types.SimpleNamespace(files=store, lane=types.SimpleNamespace(
         send=lambda peer, kind, message_id, body: sent.append((kind, body))),
-        run_chore=lambda key, job: job(), records=types.SimpleNamespace(get=lambda guest_id: _current(guest)),
+        run_io=lambda key, job: job(), records=types.SimpleNamespace(get=lambda guest_id: _current(guest)),
         file_window_slot=lambda: True, file_window_done=lambda: None)
     refused = handlers.on_file(loop, guest, PEER, {"req": "req_fetch001", "file": offer_id, "from": 0})
-    return refused["code"] if refused else ("ok" if sent and sent[0][1]["ok"] else "nothing")
+    if refused:
+        return refused["code"]
+    if not sent:
+        return "nothing"
+    return "ok" if sent[0][1]["ok"] else sent[0][1].get("code", "nothing")
 
 
 def test_an_old_offer_stops_once_its_chat_or_bot_is_no_longer_the_guests(root, store, monkeypatch):
@@ -405,7 +409,7 @@ def test_a_queued_file_window_rechecks_access_before_sending(root, store):
     sent, jobs = [], []
     loop = types.SimpleNamespace(files=store, lane=types.SimpleNamespace(
         send=lambda peer, kind, message_id, body: sent.append((kind, body))),
-        run_chore=lambda key, job: jobs.append(job),
+        run_io=lambda key, job: jobs.append(job),
         records=types.SimpleNamespace(get=lambda guest_id: None),  # revoked/removed while queued
         file_window_slot=lambda: True, file_window_done=lambda: None)
     assert handlers.on_file(loop, guest, PEER, {"req": "req_file0001", "file": entry["file"], "from": 0}) is None
@@ -420,7 +424,41 @@ def test_too_many_queued_file_windows_are_refused_busy(root, store):
     store.ledger.add_chat(_chat("c1", "g_mei", "private"))
     entry = store.offer(guest, str(path), chat=store.ledger.chat("c1"))
     loop = types.SimpleNamespace(files=store, lane=types.SimpleNamespace(send=lambda *a: None),
-                                 run_chore=lambda key, job: job(), records=types.SimpleNamespace(get=lambda _: None),
+                                 run_io=lambda key, job: job(), records=types.SimpleNamespace(get=lambda _: None),
                                  file_window_slot=lambda: False, file_window_done=lambda: None)
     refused = handlers.on_file(loop, guest, PEER, {"req": "req_file0001", "file": entry["file"], "from": 0})
     assert refused["code"] == "busy"
+
+
+def test_on_file_releases_its_slot_when_reading_fails(root, store):
+    path = _reply_file(root, size=10)
+    guest = _guest("g_mei")
+    store.ledger.add_chat(_chat("c1", "g_mei", "private"))
+    entry = store.offer(guest, str(path), chat=store.ledger.chat("c1"))
+    calls = []
+
+    def broken_window(*args):
+        raise OSError("disk")
+
+    loop = types.SimpleNamespace(
+        files=types.SimpleNamespace(still_shown=lambda *a, **k: True, read_window=broken_window),
+        lane=types.SimpleNamespace(send=lambda *a: None),
+        file_window_slot=lambda: calls.append("take") or True,
+        file_window_done=lambda: calls.append("done"), run_io=lambda key, job: job(),
+        records=types.SimpleNamespace(get=lambda _: _current(guest)))
+    with pytest.raises(OSError):
+        handlers.on_file(loop, guest, PEER, {"req": "req_file0001", "file": entry["file"], "from": 0})
+    assert calls == ["take", "done"]
+
+
+def test_the_owner_chat_session_check_is_not_on_the_reading_thread(root, store, monkeypatch):
+    chats = sys.modules["conduit_push.guest_chats"]
+    turns = sys.modules["conduit_push.guest_turns"]
+    monkeypatch.setattr(chats.room_rules, "in_a_room", lambda session_id, home=None: False)
+    monkeypatch.setattr(chats, "_workstream_ids", lambda home: frozenset())
+    monkeypatch.setattr(turns, "api_endpoint", lambda home, profile: ("http://unused", "key"))
+    monkeypatch.setattr(turns, "get_session", lambda *a: pytest.fail("the reading thread read the session"))
+    path = _reply_file(root, size=10)
+    kai = _guest("g_kai", mode="shared", bots=("rei", "ami"))
+    entry = store.offer(kai, str(path), chat=None, chat_id="s_owner", bot="rei")
+    assert store.still_shown(kai, entry["file"], owner_chat=False) is True  # cheap check only
