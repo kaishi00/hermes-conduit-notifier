@@ -757,12 +757,13 @@ def test_an_attached_call_continues_and_skips_replays(client, hermes):
 
 
 def test_an_attached_call_ends_only_into_memory_under_the_chat(client, hermes):
-    chat(hermes)
+    store = chat(hermes)
     save(client, engine="gpt-live", chat_id="chat-1", turns=turns(("user", "hi"), ("assistant", "hello")))
     save(client, engine="gpt-live", chat_id="chat-1", turns=turns(("user", "hi"), ("assistant", "hello")))
     assert hermes.ends == [(None, "chat-1", "gpt-live", [
-        {"role": "user", "content": "hi", "timestamp": 1_780_000_000},
-        {"role": "assistant", "content": "hello", "timestamp": 1_780_000_001}], "chat")]
+        {"role": "user", "content": "hi", "timestamp": 1_780_000_000, "platform_message_id": "conduit-voice:call-1:0"},
+        {"role": "assistant", "content": "hello", "timestamp": 1_780_000_001, "platform_message_id": "conduit-voice:call-1:1"}], "chat")]
+    assert "platform_message_id" not in store.meta[api.voice_calls.VOICE_CHAT_CALL_KEY.format(call_id="call-1")]
 
 
 def test_a_gone_chat_is_422_and_a_call_keeps_its_chat(client, hermes):
@@ -1007,8 +1008,8 @@ def test_exchanges_pair_what_the_user_said_with_the_reply():
         ("user", "One more thing"),  # hung up before the answer
     )]
     assert api.voice_calls._voice_exchanges(messages) == [
-        ("What's the weather\nin Paris?", "Sunny.\nStarted a background job: forecast."),
-        ("Thanks", "Anytime."),
+        ("What's the weather\nin Paris?", "Sunny.\nStarted a background job: forecast.", messages[1:5]),
+        ("Thanks", "Anytime.", messages[5:7]),
     ]
 
 
@@ -1069,6 +1070,13 @@ class EndMemoryManager:
             provider.shutdown()
 
 
+class ReceiptMemoryManager(EndMemoryManager):
+    def sync_all(self, user, assistant, *, session_id="", messages=None):
+        if messages is None:
+            return super().sync_all(user, assistant, session_id=session_id)
+        self.events.append(("sync_all", user, assistant, session_id, messages))
+
+
 @pytest.fixture
 def lifecycle(hermes, monkeypatch):
     """Hermes' side of a call's end: lifecycle hooks, memory config and manager."""
@@ -1096,6 +1104,57 @@ def lifecycle(hermes, monkeypatch):
 
 CALL = [{"role": "user", "content": "remind me to call mum", "timestamp": 1.0},
         {"role": "assistant", "content": "Will do.", "timestamp": 2.0}]
+
+
+def test_saved_call_receipts_follow_only_their_exchange(client, hermes, lifecycle, monkeypatch):
+    monkeypatch.setattr(sys.modules["agent.memory_manager"], "MemoryManager", ReceiptMemoryManager)
+    lifecycle.provider.voice_archive_protocol = "conduit.voice-archive.v1"
+    parts = [("assistant", "Hi"), ("user", "How"), ("user", "are you?"), ("assistant", "Fine"),
+             ("assistant", "thanks!"), ("user", "Bye"), ("assistant", "Bye"), ("user", "Wait")]
+    sid = save(client, engine="gpt-live", call_id="abc:2", turns=turns(*parts)).json()["session_id"]
+    api.voice_calls._run_voice_call_end(*hermes.ends[0])
+    receipts = [{"role": role, "platform_message_id": f"conduit-voice:abc:2:{i}"}
+                for i, (role, _) in enumerate(parts)]
+    assert lifecycle.events[1][3]["voice_archive_protocol"] == "conduit.voice-archive.v1"
+    assert lifecycle.events[2:-2] == [
+        ("sync_all", "How\nare you?", "Fine\nthanks!", sid, receipts[1:5]),
+        ("sync_all", "Bye", "Bye", sid, receipts[5:7]),
+        ("flush_pending", api.voice_calls.VOICE_END_FLUSH_TIMEOUT_S),
+        ("provider on_session_end", [{**receipt, "content": text} for receipt, (_, text) in zip(receipts, parts)]),
+    ]
+
+
+def test_attached_call_receipts_keep_saved_indices_without_ending_the_chat(client, hermes, lifecycle, monkeypatch):
+    monkeypatch.setattr(sys.modules["agent.memory_manager"], "MemoryManager", ReceiptMemoryManager)
+    lifecycle.provider.voice_archive_protocol = "conduit.voice-archive.v1"
+    chat(hermes)
+    parts = turns(("user", "a"), ("assistant", "b"), ("user", "c"), ("assistant", "d"))
+    save(client, chat_id="chat-1", turns=parts[:2])
+    save(client, chat_id="chat-1", turns=parts)
+    api.voice_calls._run_voice_call_end(*hermes.ends[1][:4], chat_call=True)
+    assert lifecycle.events[0][3]["voice_archive_protocol"] == "conduit.voice-archive.v1"
+    assert lifecycle.events[1:] == [
+        ("sync_all", "c", "d", "chat-1", [
+            {"role": "user", "platform_message_id": "conduit-voice:call-1:2"},
+            {"role": "assistant", "platform_message_id": "conduit-voice:call-1:3"}]),
+        ("flush_pending", api.voice_calls.VOICE_END_FLUSH_TIMEOUT_S), ("shutdown",),
+    ]
+
+
+@pytest.mark.parametrize("missing", ["provider", "manager", "one receipt", "all receipts"])
+def test_both_sides_and_every_row_must_support_receipts(hermes, lifecycle, monkeypatch, missing):
+    if missing != "manager":
+        monkeypatch.setattr(sys.modules["agent.memory_manager"], "MemoryManager", ReceiptMemoryManager)
+    if missing != "provider":
+        lifecycle.provider.voice_archive_protocol = "conduit.voice-archive.v1"
+    rows = [dict(m) for m in CALL]
+    for i, row in enumerate(rows):
+        if missing != "all receipts" and not (missing == "one receipt" and i == 1):
+            row["platform_message_id"] = f"conduit-voice:call-1:{i}"
+    api.voice_calls._run_voice_call_end(None, "s_call", "gpt-live", rows)
+    assert "voice_archive_protocol" not in lifecycle.events[1][3]
+    assert lifecycle.events[2] == ("sync_turn", "remind me to call mum", "Will do.", "s_call")
+    assert lifecycle.events[4] == ("provider on_session_end", [{"role": m["role"], "content": m["content"]} for m in CALL])
 
 
 def test_a_call_ends_like_a_desktop_chat(hermes, lifecycle):

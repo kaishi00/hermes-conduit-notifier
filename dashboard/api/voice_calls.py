@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import inspect
 import json
 import math
 import os
@@ -1360,7 +1361,13 @@ def _save_chat_call_turns(chat_id: str, call_id: str, engine: str, turns: list,
         finally:
             db.close()
         if messages and on_end is not None:
-            on_end(chat_id, engine, messages, chat_call=True)
+            # Keep the chat's stored turns unchanged. Only the call's memory
+            # handoff needs the same receipts a standalone row already has.
+            end_messages = [
+                {**message, "platform_message_id": _voice_turn_receipt(call_id, turn["index"])}
+                for message, turn in zip(messages, fresh)
+            ]
+            on_end(chat_id, engine, end_messages, chat_call=True)
     return result
 
 
@@ -1684,6 +1691,7 @@ async def post_voice_summary(request: Request, response: Response, profile: Opti
 # Hermes runs a "desktop" row as the desktop platform.
 VOICE_END_PLATFORM = VOICE_SESSION_SOURCE
 VOICE_END_HOOK_REASON = "voice_call_ended"
+VOICE_ARCHIVE_PROTOCOL = "conduit.voice-archive.v1"
 # Past this a wedged hook or provider is left running, so the next call still ends.
 VOICE_END_TIMEOUT_S = 120.0
 # The wait for queued sync_turn writes before the provider's on_session_end.
@@ -1707,24 +1715,45 @@ _voice_end_abandoned: Dict[str, int] = {}
 
 
 def _voice_exchanges(messages: list) -> list:
-    """(user, assistant) pairs as Hermes syncs a turn: what the user said, then
-    everything said back. Hermes skips a turn missing either side, so a greeting
-    before the user spoke and an unanswered last question stay out."""
+    """Pair what the user said with everything said back, keeping the rows
+    behind each exchange. Hermes skips a turn missing either side, so a
+    greeting and an unanswered last question stay out."""
     exchanges = []
     user: list = []
     assistant: list = []
+
+    def finish() -> None:
+        if user and assistant:
+            exchanges.append(("\n".join(m["content"] for m in user),
+                              "\n".join(m["content"] for m in assistant), user + assistant))
+
     for message in messages:
         if message["role"] == "user":
             if assistant:
-                if user:
-                    exchanges.append(("\n".join(user), "\n".join(assistant)))
+                finish()
                 user, assistant = [], []
-            user.append(message["content"])
+            user.append(message)
         else:
-            assistant.append(message["content"])
-    if user and assistant:
-        exchanges.append(("\n".join(user), "\n".join(assistant)))
+            assistant.append(message)
+    finish()
     return exchanges
+
+
+def _voice_archive_supported(provider: Any, manager: Any, messages: list) -> bool:
+    """Only opt in for a complete set of saved turns and an explicit provider
+    and Hermes contract. Never retry a write to discover support."""
+    if inspect.getattr_static(provider, "voice_archive_protocol", None) != VOICE_ARCHIVE_PROTOCOL:
+        return False
+    if not messages or not all(isinstance(m.get("platform_message_id"), str)
+                               and m["platform_message_id"].startswith("conduit-voice:") for m in messages):
+        return False
+    try:
+        inspect.signature(manager.initialize_all).bind_partial(voice_archive_protocol=VOICE_ARCHIVE_PROTOCOL)
+        parameter = inspect.signature(manager.sync_all).parameters.get("messages")
+    except (TypeError, ValueError):
+        return False
+    return parameter is not None and parameter.kind in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
 
 
 def _fire_voice_hook(name: str, **kwargs: Any) -> None:
@@ -1790,15 +1819,25 @@ def _commit_voice_call_memory(session_id: str, messages: list, end_session: bool
     manager.add_provider(provider)
     kwargs = {**memory._memory_provider_init_kwargs(), "platform": VOICE_END_PLATFORM, **_voice_session_title(session_id)}
     try:
+        receipts = _voice_archive_supported(provider, manager, messages)
+        if receipts:
+            kwargs["voice_archive_protocol"] = VOICE_ARCHIVE_PROTOCOL
         manager.initialize_all(session_id=session_id, **kwargs)
-        for user, assistant in _voice_exchanges(messages):
-            manager.sync_all(user, assistant, session_id=session_id)
+        for user, assistant, rows in _voice_exchanges(messages):
+            if receipts:
+                # The text follows Hermes' usual sync path. Never duplicate
+                # unsanitized content in the metadata handed to the manager.
+                turn = [{"role": m["role"], "platform_message_id": m["platform_message_id"]} for m in rows]
+                manager.sync_all(user, assistant, session_id=session_id, messages=turn)
+            else:
+                manager.sync_all(user, assistant, session_id=session_id)
         # sync_all writes on the manager's worker: let those land before the end.
         flush = getattr(manager, "flush_pending", None)
         if callable(flush):
             flush(timeout=VOICE_END_FLUSH_TIMEOUT_S)
         if end_session:
-            manager.on_session_end([{"role": m["role"], "content": m["content"]} for m in messages])
+            fields = ("role", "content", "platform_message_id") if receipts else ("role", "content")
+            manager.on_session_end([{k: m[k] for k in fields} for m in messages])
     finally:
         manager.shutdown_all()
 
