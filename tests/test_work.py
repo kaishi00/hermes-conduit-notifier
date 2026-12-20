@@ -11354,3 +11354,21 @@ def test_attachment_only_handoff_and_a_path_with_every_quote_mark(bots, hermes, 
     (wake,) = submitted_to(hermes, NAHIDA_CHAT)
     assert "(no words, only the selected file)" in wake["text"]
     assert f"Selected file: {eager}" in wake["text"]
+
+
+def test_handoff_idempotency_survives_the_tui_gateway_without_submission_ids(bots, hermes, monkeypatch):
+    notes = handoff_notes(monkeypatch)
+    args = {"bot": "nahida", "text": "TUI repeat.", "idempotency_key": "tui1"}
+    first = call("work_tell", args, session_id=OTHER_CHAT)
+    assert first["status"] == "delivered" and first["handoff_id"] == "H1"
+    (wake,) = submitted_to(hermes, NAHIDA_CHAT)
+    # The TUI gateway's prompt.submit takes no submission_id (W9 note); the
+    # handoff's own key and row state are the whole no-duplicate guarantee.
+    assert "submission_id" not in wake
+    assert wake["display_kind"] == "hidden"
+    again = call("work_tell", args, session_id=OTHER_CHAT)
+    assert again["duplicate"] is True and again["handoff_id"] == "H1"
+    assert len(submitted_to(hermes, NAHIDA_CHAT)) == 1
+    assert len([n for n in notes if n["chat"] == NAHIDA_CHAT]) == 1
+    row = store_mod.Store(bots["hermes"]).handoff_get("H1")
+    assert row["idem_key"] == "k:tui1" and row["status"] == "delivered"
