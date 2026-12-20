@@ -11,7 +11,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import HTTPException, Query, Request, Response
 
-from . import core, session_usage
+from . import core, self_update, session_usage
 
 router = core.router
 
@@ -471,6 +471,99 @@ async def get_quiet_turn(response: Response, profile: Optional[str] = None,
                          session_id: List[str] = Query(default=[])) -> Dict[str, Any]:
     return await _cron_route(profile, response, lambda: quiet_turn(session_id), "quiet-turns",
                              feature="Reply notifications", limiter=_quiet_turns_limiter)
+
+
+# --- Notification clears (notifications_clear.py) -----------------------------
+#
+# A chat read or a wait answered on one device clears its notification on the
+# others: the plugin hooks record each clear here and queue a content-free
+# notifications.clear event through the relay, and clients report their own
+# reads with POST /notifications/clear. Conduit for desktop polls the store
+# with GET /notifications/clears?after=.
+
+NOTIFICATIONS_CLEAR_LIMIT = 120
+NOTIFICATIONS_CLEAR_WINDOW_S = 60.0
+NOTIFICATIONS_CLEAR_MAX_BODY_BYTES = 16384
+_notifications_clear_limiter = core._MintLimiter(
+    NOTIFICATIONS_CLEAR_LIMIT, NOTIFICATIONS_CLEAR_WINDOW_S,
+    message="Too many notification clear requests; try again shortly")
+_notifications_clear_module: Any = None
+_notifications_clear_lock = threading.Lock()
+
+
+def _notifications_clear() -> Any:
+    """notifications_clear.py in the plugin's folder, loaded once."""
+    global _notifications_clear_module
+    with _notifications_clear_lock:
+        if _notifications_clear_module is None:
+            path = os.path.join(core._plugin_root(), "notifications_clear.py")
+            spec = importlib.util.spec_from_file_location("conduit_push_dashboard_notifications_clear", path)
+            if spec is None or spec.loader is None or not os.path.isfile(path):
+                raise core.TokenError(501, "This plugin install is missing notifications_clear.py; update the plugin")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            _notifications_clear_module = module
+        return _notifications_clear_module
+
+
+def _clear_profile(profile: Optional[str]) -> str:
+    name = (profile or "").strip()
+    if name and name.lower() != "current":
+        return name[:80]
+    try:
+        return core._plugin_package_module("session_titles").current_profile("default")[:80]
+    except Exception:  # noqa: BLE001 — a clear names the default profile when unknown
+        return "default"
+
+
+def _emit_clear_event(clear: Dict[str, Any], profile: Optional[str]) -> None:
+    """Queues the content-free clear through every pairing; never fails a route."""
+    try:
+        client = self_update._plugin_client()
+        events = core._plugin_package_module("events")
+        event = events.clear_event(profile=_clear_profile(profile), **clear)
+        if event:
+            client.enqueue(event)
+    except Exception:  # noqa: BLE001 — an older relay or install never breaks the clear
+        core.logger.debug("conduit_push: couldn't queue a notification clear", exc_info=True)
+
+
+def clear_notifications(body: Any, profile: Optional[str] = None) -> Dict[str, Any]:
+    module = _notifications_clear()
+    try:
+        clear = module.validate(body)
+    except ValueError as exc:
+        raise core.TokenError(400, str(exc))
+    seq = module.ClearStore(_cron_home()).record(clear)
+    _emit_clear_event(clear, profile)
+    return {"seq": seq}
+
+
+def notification_clears(after: Optional[str] = None) -> Dict[str, Any]:
+    module = _notifications_clear()
+    seq_after: Optional[int] = None
+    if after is not None:
+        try:
+            seq_after = int(after)
+        except (TypeError, ValueError):
+            raise core.TokenError(400, "after must be a clear seq")
+        if seq_after < 0:
+            raise core.TokenError(400, "after must be a clear seq")
+    return module.ClearStore(_cron_home()).clears(seq_after)
+
+
+@router.post("/notifications/clear")
+async def post_notifications_clear(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
+    body = await core._read_json_body(request, NOTIFICATIONS_CLEAR_MAX_BODY_BYTES)
+    return await _cron_route(profile, response, lambda: clear_notifications(body, profile), "clear",
+                             feature="Notifications", limiter=_notifications_clear_limiter)
+
+
+@router.get("/notifications/clears")
+async def get_notification_clears(response: Response, profile: Optional[str] = None,
+                                  after: Optional[str] = None) -> Dict[str, Any]:
+    return await _cron_route(profile, response, lambda: notification_clears(after), "clears",
+                             feature="Notifications", limiter=_notifications_clear_limiter)
 
 
 # --- Confirm prompts Hermes shows on the phone ---------------------------------

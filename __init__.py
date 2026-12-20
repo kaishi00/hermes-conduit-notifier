@@ -19,7 +19,7 @@ from hermes_constants import get_hermes_home
 
 from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, device_asks, call_tool, carried_display, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, conduit_here, cron_bot_chat, cron_push_outcomes, cron_recovery_scope, cron_runs, goal_continuations,
                desktop_selected, dictation_vocabulary, event_routes, event_routes_tool, feed_tool, forks, guest_rules, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
-               location_tool, maps_tool, memory_scan, notify_tool, page_tool, pc_control_tool, pet_say_tool, phone_tool, present_tool, profile_copies, project_pins, pulse, pulse_tag,
+               location_tool, maps_tool, memory_scan, notifications_clear, notify_tool, page_tool, pc_control_tool, pet_say_tool, phone_tool, present_tool, profile_copies, project_pins, pulse, pulse_tag,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
                room_memory, room_planner, room_posts, room_rules, room_tool, standing_notes,
@@ -28,7 +28,7 @@ from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, 
 from .session_titles import bot_name as _bot_name, title as _session_title, titled as _titled
 from .client import enqueue
 from .present_store import PresentStore
-from .events import (approval_decision, clarification_text, event_id, is_silent_response, plain_text, push_event,
+from .events import (approval_decision, clarification_text, clear_event, event_id, is_silent_response, plain_text, push_event,
                      without_closing_silence_marker)
 from .events import chat_root as _chat_root, session_key as _event_session_key
 
@@ -2088,9 +2088,12 @@ def _post_approval_response(**kwargs: Any) -> None:
     if forks.inside():
         return  # a fork's answer is no answer to the chat's approval (_pre_approval_request)
     session_key = _text(kwargs.get("session_key"))
-    if not _guest_turn(_text(kwargs.get("session_id")), session_key):  # a guest's approval rang nobody
-        calls.cancel_alerts(session_key or _text(kwargs.get("session_id")), "approval")
-    _quietly(live_activity.reporter.thinking, _text(kwargs.get("session_id")) or session_key)
+    session_id = _text(kwargs.get("session_id"))
+    guest = _guest_turn(session_id, session_key)
+    if not guest:  # a guest's approval rang nobody
+        calls.cancel_alerts(session_key or session_id, "approval")
+        _quietly(_emit_approval_clear, session_id, session_key)
+    _quietly(live_activity.reporter.thinking, session_id or session_key)
     _quietly(live_steps.step, _text(kwargs.get("session_id")) or session_key, "thinking")
     _quietly(work_tool.answered, _text(kwargs.get("session_id")) or session_key)
     if kwargs.get("surface") != "smart":  # nor did the chat wait on a smart verdict's (_pre_approval_request)
@@ -2393,6 +2396,74 @@ def _text_parts(content: Any) -> list[str]:
 HOOK_BUDGET_S = 10.0
 
 
+def _has_user_message(value: Any) -> bool:
+    """Whether a turn's ``user_message`` carries words (not empty or blank)."""
+    if isinstance(value, str):
+        return bool(value.strip())
+    return any(part.strip() for part in _text_parts(value))
+
+
+def _emit_notifications_clear(*, kind: str, session_ids: Any = (), chat: str = "", slot: str = "",
+                              request_id: str = "", room: str = "") -> None:
+    """Records a content-free clear for this profile and queues it for every
+    paired device. Never raises: a clear is cleanup, never a hook failure."""
+    try:
+        clear = notifications_clear.validate({
+            "kind": kind, "session_ids": list(session_ids), "chat": chat,
+            "slot": slot, "request_id": request_id, "room": room,
+        })
+    except Exception:  # noqa: BLE001 — malformed metadata clears nothing
+        return
+    try:
+        notifications_clear.ClearStore(get_hermes_home()).record(clear)
+    except Exception:  # noqa: BLE001 — a store fault never breaks a turn
+        logger.debug("conduit_push: couldn't record a notification clear", exc_info=True)
+    try:
+        event = clear_event(profile=_current_profile(), **clear)
+        if event:
+            client.enqueue(event)
+    except Exception:  # noqa: BLE001 — an older relay refuses it; cleanup is best effort
+        logger.debug("conduit_push: couldn't queue a notification clear", exc_info=True)
+
+
+def _emit_turn_start_clear(session_id: str) -> None:
+    try:
+        if _guest_turn(session_id):
+            return
+        root = _chat_root(session_id)
+        chat = root if root and root != session_id else ""
+        room = _home_room(session_id)
+        _emit_notifications_clear(kind="completion", session_ids=[session_id], chat=chat,
+                                  room=room[0] if room else "")
+    except Exception:  # noqa: BLE001 — a hook must never break the turn
+        logger.debug("conduit_push: couldn't emit the turn's notification clear", exc_info=True)
+
+
+def _emit_approval_clear(session_id: str, session_key: str) -> None:
+    try:
+        ids: list[str] = []
+        for value in (session_id, session_key):
+            if _event_session_key(value) and value not in ids:
+                ids.append(value)
+        if not ids:
+            return
+        root = ""
+        for value in ids:
+            root = _chat_root(value)
+            if root:
+                break
+        chat = root if root and root not in ids else ""
+        room = None
+        for value in ids:
+            room = _home_room(value)
+            if room:
+                break
+        _emit_notifications_clear(kind="waiting", session_ids=ids, chat=chat,
+                                  room=room[0] if room else "")
+    except Exception:  # noqa: BLE001 — a hook must never break the turn
+        logger.debug("conduit_push: couldn't emit the approval's notification clear", exc_info=True)
+
+
 def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
     """Context for this turn: calls from Hermes the user declined or missed
     since the last turn of this chat (#449), where in Conduit the message
@@ -2402,6 +2473,9 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
     started = _monotonic()
     session_id = _text(kwargs.get("session_id"))
     child = _is_child(session_id)
+    if (session_id and not child and not forks.inside()
+            and _has_user_message(kwargs.get("user_message"))):
+        _quietly(_emit_turn_start_clear, session_id)
     if not forks.inside():
         # A fork takes its chat's id but isn't a turn of it: the running
         # turn's entry stays for its tools.

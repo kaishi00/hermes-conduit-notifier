@@ -196,12 +196,12 @@ _sleep = time.sleep
 logger = logging.getLogger(__name__)
 
 
-def _settle_ring_later(handle: Dict[str, Any]) -> None:
-    """Tells the relay a computer answered the ring, so the phone and Watch
-    stop ringing, off the request path: the user's call is already on. Read
-    here (in the profile's scope) are the pairing and the handle; the thread
-    runs in a copy of this context, as calls._spawn does, since the profile
-    scope is a context variable. Never raises."""
+def _settle_ring_later(handle: Dict[str, Any], outcome: str = "answered") -> None:
+    """Tells the relay a computer answered or declined the ring, so the phone
+    and Watch stop ringing, off the request path. Read here (in the profile's
+    scope) are the pairing and the handle; the thread runs in a copy of this
+    context, as calls._spawn does, since the profile scope is a context
+    variable. Never raises."""
     try:
         state = core._load_pairing_state(core._pairing_state_path())
         if state is None or not state.get("relay_url"):
@@ -210,13 +210,14 @@ def _settle_ring_later(handle: Dict[str, Any]) -> None:
         if not handle.get("relay_url"):
             logger.info("Conduit ring settle skipped: the ring has no relay on record")
             return
-        threading.Thread(target=contextvars.copy_context().run, args=(_settle_ring, state, handle),
+        outcome = outcome if outcome in ("answered", "declined") else "answered"
+        threading.Thread(target=contextvars.copy_context().run, args=(_settle_ring, state, handle, outcome),
                          name="conduit-ring-settle", daemon=True).start()
     except Exception:  # noqa: BLE001 — the answer to the user's call never waits on this
         logger.warning("Conduit ring settle could not start", exc_info=True)
 
 
-def _settle_ring(state: Dict[str, Any], handle: Dict[str, Any]) -> None:
+def _settle_ring(state: Dict[str, Any], handle: Dict[str, Any], outcome: str = "answered") -> None:
     """Logs the kind of outcome only, never the URL, the ring's id or token."""
     try:
         relay_urls = pairing._relay_urls()
@@ -238,7 +239,8 @@ def _settle_ring(state: Dict[str, Any], handle: Dict[str, Any]) -> None:
             logger.info("Conduit ring settle skipped: this relay does not take it")
             return
         url = f"{base.rstrip('/')}/v1/rings/{handle['id']}/settled"
-        payload = {"token": handle["token"], "by": "computer", "outcome": "answered"}
+        payload = {"token": handle["token"], "by": "computer",
+                   "outcome": outcome if outcome in ("answered", "declined") else "answered"}
         for attempt in (1, 2):
             try:
                 client.request_json(url, method="POST", payload=payload, credential="", timeout=SETTLE_TIMEOUT_S)
@@ -271,11 +273,15 @@ def record_call_outcome(body: Any) -> Dict[str, Any]:
     if not _can_ring(store):
         raise core.TokenError(409, CANT_RING_DETAIL)
     try:
-        return store.record_outcome(
+        result, handle = store.record_outcome_settling(
             body.get("call_id"), body.get("session_ids"), body.get("outcome"), kind=body.get("kind"),
             title=body.get("title", ""), reason=body.get("reason", ""), age_s=body.get("age_s", 0))
     except ValueError as exc:
         raise core.TokenError(400, str(exc))
+    if handle is not None:
+        # A declined or missed call stops any phone/Watch still ringing for it.
+        _settle_ring_later(handle, "declined")
+    return result
 
 
 def call_waiting(session_id: Any) -> Dict[str, Any]:

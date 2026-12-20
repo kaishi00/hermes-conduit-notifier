@@ -18,7 +18,7 @@ import { WATCH_TOOLS_CAPABILITY, WatchToolGrants, watchToolRoutes } from './watc
 
 // Self-reported relay version/capabilities, surfaced via GET /v1/meta so the
 // app can show compatibility state (keep the version in sync with package.json).
-const RELAY_CAPABILITIES = ['decisions', 'decision-cards', 'meta', 'e2e-v1', WATCH_TOOLS_CAPABILITY, WATCH_AUDIO_CAPABILITY, 'calls', 'voip-calls', 'watch-calls', 'ring-sessions', 'ring-controls', 'location-push', 'phone-changes', MAPS_TOKENS_CAPABILITY, LIVE_ACTIVITIES_CAPABILITY, LIVE_ACTIVITY_STARTS_CAPABILITY, TOKEN_PROOF_CAPABILITY, 'clarify-skip', 'push-levels', 'room-invites', 'device-gateway-removal', 'feed-reports', 'notification-sounds', 'ring-computer-settle'];
+const RELAY_CAPABILITIES = ['decisions', 'decision-cards', 'meta', 'e2e-v1', WATCH_TOOLS_CAPABILITY, WATCH_AUDIO_CAPABILITY, 'calls', 'voip-calls', 'watch-calls', 'ring-sessions', 'ring-controls', 'location-push', 'phone-changes', MAPS_TOKENS_CAPABILITY, LIVE_ACTIVITIES_CAPABILITY, LIVE_ACTIVITY_STARTS_CAPABILITY, TOKEN_PROOF_CAPABILITY, 'clarify-skip', 'push-levels', 'room-invites', 'device-gateway-removal', 'feed-reports', 'notification-sounds', 'ring-computer-settle', 'notifications-clear'];
 const RELAY_INFO = (() => {
   try {
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -145,6 +145,16 @@ const SLOT_PATTERN = /^[0-9a-f]{16}$/;
 // room_bridge, and the names its room_links.NAME_MAX and room name.
 const ROOM_LINK_PATTERN = /^[A-Za-z0-9_-]{1,48}$/;
 const ROOM_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+// Content-free notification clears (notifications.clear): routing ids only.
+const CLEAR_KINDS = new Set(['completion', 'waiting']);
+const CLEAR_REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{4,128}$/;
+const CLEAR_TOKEN_PATTERN = /^[0-9a-f]{16}$/;
+const NOTIFICATIONS_CLEAR_PER_HOUR = process.env.RELAY_TEST_SEAMS === '1' && /^\d{1,3}$/.test(process.env.RELAY_TEST_NOTIFICATIONS_CLEAR_PER_HOUR || '')
+  ? Number(process.env.RELAY_TEST_NOTIFICATIONS_CLEAR_PER_HOUR)
+  : 120;
+const NOTIFICATIONS_CLEAR_TTL_S = 300;
+const CLEAR_COALESCE_MS = 3000;
+const CLEAR_COALESCE_MAX = 4096;
 // A turn's reply, failure, background task or approval in a group room its
 // host hosts carries the room's id, which opens the room (hermes-conduit#2064).
 const ROOM_REPLY_TYPES = new Set(['response.ready', 'turn.failed', 'background_task.finished', 'approval.needed']);
@@ -1025,14 +1035,17 @@ async function route(request, response) {
     // never from the plugin event body). Omitting it takes the legacy
     // resolution path for pre-discriminator clients.
     let result;
+    let respondedGatewayId;
     const responseGatewayId = cleanIdentifier(body.gateway_id, 80);
     if (responseGatewayId) {
+      respondedGatewayId = responseGatewayId;
       if (store.wouldRespondPendingDecision(installation.id, responseGatewayId, id, questionId, answer)) enforceDecisionBudget();
       result = store.respondPendingDecision(installation.id, responseGatewayId, id, answer, questionId);
     } else {
       // Legacy: resolve {installation, request id} without a discriminator.
       const legacy = store.resolveLegacyRespond(installation.id, id);
       if (legacy.resolution === 'unique') {
+        respondedGatewayId = legacy.gatewayId;
         if (store.wouldRespondPendingDecision(installation.id, legacy.gatewayId, id, questionId, answer)) enforceDecisionBudget();
         result = store.respondPendingDecision(installation.id, legacy.gatewayId, id, answer, questionId);
       } else if (legacy.resolution === 'ambiguous') {
@@ -1058,6 +1071,10 @@ async function route(request, response) {
     // clear a card that still has answerable questions.
     if (result.outcome === 'released') return sendJson(response, 410, { error: 'decision_released' });
     if (result.outcome === 'already_answered') return sendJson(response, 409, { error: 'already_answered' });
+    if (result.outcome === 'answered'
+        && (result.remaining === undefined || (Array.isArray(result.remaining) && result.remaining.length === 0))) {
+      queueDecisionClear(installation.id, respondedGatewayId, id);
+    }
     const payload = { status: 'answered' };
     if (Array.isArray(result.remaining)) payload.remaining = result.remaining;
     return sendJson(response, 200, payload);
@@ -1089,6 +1106,7 @@ async function route(request, response) {
     // answered or completed on its own — and gateway logs should be able to
     // tell that apart from a live release.
     if (outcome === 'answered') return sendJson(response, 200, { status: 'already_completed' });
+    queueDecisionClear(credential.installationId, credential.gatewayId, decisionMatch[1]);
     return sendJson(response, 200, { status: 'cancelled' });
   }
 
@@ -1502,6 +1520,9 @@ async function ring(installation, event, gateway) {
 // limit). The caller keeps the event id for a 2xx or a 4xx a retry can't
 // fix, and gives it back for a throw, 408, 429 or 5xx.
 async function deliverEvent(response, installation, event, gateway) {
+  // A content-free clear: a silent background push, never paused by
+  // notification preferences (it is cleanup, not an alert).
+  if (event.type === 'notifications.clear') return deliverNotificationsClear(response, installation, event, gateway);
   // A fresh location for Hermes: a silent location push the phone's
   // extension answers straight to its host. Never a visible notification,
   // and never paused by notification preferences (the user controls it in
@@ -1633,6 +1654,119 @@ async function sendLocationRequest(response, installation, event, gateway) {
     return sendJson(response, 202, { accepted: true, delivered: false, reason: 'no_location_token' });
   }
   return sendJson(response, 502, { error: 'apns_rejected', reason: result.reason, status: result.status });
+}
+
+// A notifications.clear as a silent background push: only the content-free
+// routing clear (kind, thread, ids) beside the authenticated gateway's ids.
+// E2E pairings send the same keyed thread token sealed alerts carry; the
+// relay scopes it by gateway exactly like encryptedNotificationFor does.
+function clearPushFor(event, gateway = undefined, { topic, nowSeconds = Math.floor(Date.now() / 1000) } = {}) {
+  const clear = event.clear ?? {};
+  const gatewayId = gateway?.id || undefined;
+  const scopeToken = (seed) => (gatewayId
+    ? createHash('sha256').update(`${gatewayId}:${seed}`).digest('hex').slice(0, 16)
+    : seed);
+  const sessionIds = Array.isArray(clear.session_ids) ? clear.session_ids : [];
+  const seed = clear.token || (clear.slot ? `slot:${clear.slot}`
+    : (clear.chat || sessionIds[0] || clear.request_id || event.eventId || event.event_id || ''));
+  const thread = scopeToken(seed);
+  const payload = {
+    aps: { 'content-available': 1 },
+    conduit: {
+      type: 'notifications.clear',
+      ...(gatewayId ? { gateway_id: gatewayId } : {}),
+      ...(gateway?.dashboardId ? { dashboard_id: gateway.dashboardId } : {}),
+      clear: {
+        kind: clear.kind || 'completion',
+        thread,
+        session_ids: sessionIds,
+        ...(clear.chat ? { chat: clear.chat } : {}),
+        ...(clear.slot ? { slot: clear.slot } : {}),
+        ...(clear.request_id ? { request_id: clear.request_id } : {}),
+        ...(clear.room ? { room: clear.room } : {}),
+      },
+    },
+  };
+  return { payload, pushType: 'background', priority: 5, topic, expiration: nowSeconds + NOTIFICATIONS_CLEAR_TTL_S };
+}
+
+// Clears coalesce per installation on (kind, thread, request_id) within 3 s,
+// and the map is pruned as entries age out and capped.
+const notificationsClearSeen = new Map();
+
+function notificationsClearCoalesced(key, now) {
+  for (const [seenKey, at] of notificationsClearSeen) {
+    if (now - at >= CLEAR_COALESCE_MS) notificationsClearSeen.delete(seenKey);
+  }
+  while (notificationsClearSeen.size > CLEAR_COALESCE_MAX) {
+    notificationsClearSeen.delete(notificationsClearSeen.keys().next().value);
+  }
+  const at = notificationsClearSeen.get(key);
+  return at !== undefined && now - at < CLEAR_COALESCE_MS;
+}
+
+function noteNotificationsClear(key, now) {
+  notificationsClearSeen.delete(key);
+  notificationsClearSeen.set(key, now);
+  while (notificationsClearSeen.size > CLEAR_COALESCE_MAX) {
+    notificationsClearSeen.delete(notificationsClearSeen.keys().next().value);
+  }
+}
+
+// Shared sender for plugin events and decision-settle clears.
+async function sendNotificationsClearPush(installation, event, gateway) {
+  const push = clearPushFor(event, gateway, { topic: config.topic });
+  const clear = push.payload.conduit.clear;
+  // The token this push goes to: the device can register a new one meanwhile.
+  const sentToken = installation.deviceToken;
+  if (!sentToken || !installation.active) return { status: 401, body: { error: 'unauthorized' } };
+  const now = Date.now();
+  const key = `${installation.id}|${clear.kind}|${clear.thread}|${clear.request_id ?? ''}`;
+  if (notificationsClearCoalesced(key, now)) {
+    return { status: 202, body: { accepted: true, delivered: true, background: true, coalesced: true } };
+  }
+  enforceRateLimit(`notifications-clear:${installation.id}`, NOTIFICATIONS_CLEAR_PER_HOUR, 60 * 60_000);
+  let result;
+  try {
+    result = await apnsSend(sentToken, push);
+  } catch (error) {
+    console.error(JSON.stringify({ level: 'error', message: 'apns clear send threw', error: error instanceof Error ? error.message : String(error) }));
+    return { status: 502, body: { error: 'apns_unreachable' } };
+  }
+  if (result.status === 410 || result.reason === 'BadDeviceToken' || result.reason === 'Unregistered') {
+    deactivateInstallationForToken(installation, sentToken);
+  }
+  if (!result.ok) {
+    return { status: 502, body: { error: 'apns_rejected', reason: result.reason, status: result.status } };
+  }
+  noteNotificationsClear(key, now);
+  return { status: 202, body: { accepted: true, delivered: true, background: true } };
+}
+
+async function deliverNotificationsClear(response, installation, event, gateway) {
+  const { status, body } = await sendNotificationsClearPush(installation, event, gateway);
+  return sendJson(response, status, body);
+}
+
+// A parked clarify decision settled: the relay sends that installation's
+// waiting clear with the decision id as the request id, off the response path.
+function queueDecisionClear(installationId, gatewayId, requestId) {
+  try {
+    const installation = store.activeInstallation(installationId);
+    if (!installation) return;
+    const dashboardId = installation.gateways?.[gatewayId]?.dashboardId;
+    const gateway = { id: gatewayId, ...(dashboardId ? { dashboardId } : {}) };
+    const event = {
+      eventId: '',
+      type: 'notifications.clear',
+      clear: { kind: 'waiting', session_ids: [], request_id: requestId },
+    };
+    sendNotificationsClearPush(installation, event, gateway).catch((error) => {
+      console.error(JSON.stringify({ level: 'error', message: 'decision clear push failed', error: error instanceof Error ? error.message : String(error) }));
+    });
+  } catch (error) {
+    console.error(JSON.stringify({ level: 'error', message: 'decision clear push failed', error: error instanceof Error ? error.message : String(error) }));
+  }
 }
 
 // A calendar change Hermes may make without asking, as a background push:
@@ -1835,10 +1969,24 @@ function shouldDeliver(preferences, type) {
 }
 
 function validateEvent(body) {
-  const types = new Set(['approval.needed', 'input.needed', 'response.ready', 'turn.failed', 'background_task.finished', 'call.requested', 'location.requested', 'phone.changes', 'room.invite', 'feed.report', 'plugin.hello']);
+  const types = new Set(['approval.needed', 'input.needed', 'response.ready', 'turn.failed', 'background_task.finished', 'call.requested', 'location.requested', 'phone.changes', 'room.invite', 'feed.report', 'plugin.hello', 'notifications.clear']);
   if (!types.has(body.type)) throw httpError(400, 'invalid_event_type');
   const eventId = String(body.event_id ?? '');
   if (!/^[A-Za-z0-9:_-]{8,128}$/.test(eventId)) throw httpError(400, 'invalid_event_id');
+  if (body.type === 'notifications.clear') {
+    // Content-free and never sealed: validate the clear alone and ignore any
+    // envelope or content fields beside it.
+    const clear = validateClear(body.clear);
+    const profile = cleanText(body.profile, 80);
+    return {
+      eventId,
+      type: body.type,
+      ...(profile ? { profile } : {}),
+      pluginVersion: cleanIdentifier(body.plugin_version, 40),
+      pluginCapabilities: validCapabilities(body.plugin_capabilities),
+      clear,
+    };
+  }
   // How to wake the phone for a calendar change: plaintext routing beside
   // any envelope, alert unless said otherwise.
   const mode = body.type === 'phone.changes' ? validatePhoneMode(body.mode) : undefined;
@@ -1902,6 +2050,58 @@ function validateEvent(body) {
     // A sealed event folds its slot into the envelope's thread token instead.
     ...(COMPLETION_TYPES.has(body.type) && typeof body.slot === 'string' && SLOT_PATTERN.test(body.slot)
       ? { slot: body.slot } : {}),
+  };
+}
+
+// A notifications.clear's routing fields, mirroring the plugin's
+// notifications_clear.validate: content-free, bounded, and refused without
+// any identifier to clear by. Any e2e envelope or content fields are ignored.
+function validateClear(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw httpError(400, 'invalid_clear');
+  const kind = value.kind === undefined || value.kind === null ? 'completion' : value.kind;
+  if (!CLEAR_KINDS.has(kind)) throw httpError(400, 'invalid_clear');
+  const rawIds = value.session_ids === undefined || value.session_ids === null ? [] : value.session_ids;
+  if (!Array.isArray(rawIds) || rawIds.length > 16) throw httpError(400, 'invalid_clear');
+  const sessionIds = [];
+  for (const item of rawIds) {
+    const sessionId = cleanSessionKey(item);
+    if (!sessionId) throw httpError(400, 'invalid_clear');
+    if (!sessionIds.includes(sessionId)) sessionIds.push(sessionId);
+  }
+  let chat;
+  if (value.chat !== undefined && value.chat !== null && value.chat !== '') {
+    chat = cleanSessionKey(value.chat);
+    if (!chat) throw httpError(400, 'invalid_clear');
+  }
+  let slot;
+  if (value.slot !== undefined && value.slot !== null && value.slot !== '') {
+    if (typeof value.slot !== 'string' || !SLOT_PATTERN.test(value.slot)) throw httpError(400, 'invalid_clear');
+    slot = value.slot;
+  }
+  let requestId;
+  if (value.request_id !== undefined && value.request_id !== null && value.request_id !== '') {
+    if (typeof value.request_id !== 'string' || !CLEAR_REQUEST_ID_PATTERN.test(value.request_id)) throw httpError(400, 'invalid_clear');
+    requestId = value.request_id;
+  }
+  let room;
+  if (value.room !== undefined && value.room !== null && value.room !== '') {
+    if (typeof value.room !== 'string' || !ROOM_ID_PATTERN.test(value.room)) throw httpError(400, 'invalid_clear');
+    room = value.room;
+  }
+  let token;
+  if (value.token !== undefined && value.token !== null && value.token !== '') {
+    if (typeof value.token !== 'string' || !CLEAR_TOKEN_PATTERN.test(value.token)) throw httpError(400, 'invalid_clear');
+    token = value.token;
+  }
+  if (!sessionIds.length && !chat && !slot && !requestId) throw httpError(400, 'invalid_clear');
+  return {
+    kind,
+    session_ids: sessionIds,
+    ...(chat ? { chat } : {}),
+    ...(slot ? { slot } : {}),
+    ...(requestId ? { request_id: requestId } : {}),
+    ...(room ? { room } : {}),
+    ...(token ? { token } : {}),
   };
 }
 
@@ -2417,4 +2617,4 @@ function optionalMilliseconds(name, key) {
   return { [key]: value };
 }
 
-export { callPushFor, locationPushFor, notificationFor, phoneBackgroundPushFor, settlePushFor, shouldDeliver, validateEvent, validateDecision };
+export { callPushFor, clearPushFor, locationPushFor, notificationFor, phoneBackgroundPushFor, settlePushFor, shouldDeliver, validateClear, validateEvent, validateDecision };

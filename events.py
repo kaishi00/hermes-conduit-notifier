@@ -10,6 +10,11 @@ import re
 import uuid
 from typing import Any
 
+try:
+    from . import notifications_clear as _notifications_clear
+except ImportError:  # loaded as a top-level module by tests
+    import notifications_clear as _notifications_clear
+
 
 def _manifest_version() -> str:
     """The version in plugin.yaml beside this file, the one place a bump
@@ -44,6 +49,9 @@ PLUGIN_CAPABILITIES = [
     # Approve or Deny answers through POST /waiting/approval
     # (hermes-conduit issue 3548).
     "approval-push-answers",
+    # notifications.clear: content-free background clear pushes so every
+    # device closes a notification the user read or answered elsewhere.
+    "notifications-clear",
 ]
 
 # PROTOCOL/STORE bounds for batch clarify decisions (8 questions x 8
@@ -259,6 +267,44 @@ def push_event(
     return event
 
 
+def clear_event(
+    *,
+    profile: str = "",
+    kind: str = "completion",
+    session_ids: list[str] | None = None,
+    chat: str = "",
+    slot: str = "",
+    request_id: str = "",
+    room: str = "",
+) -> dict[str, Any] | None:
+    """A content-free ``notifications.clear`` event, or None when malformed.
+
+    Plaintext even on an E2E pairing: there is no content to seal. The
+    per-pairing E2E thread token is added by ``client.build_outgoing``.
+    """
+    try:
+        clear = _notifications_clear.validate({
+            "kind": kind,
+            "session_ids": list(session_ids or []),
+            "chat": chat,
+            "slot": slot,
+            "request_id": request_id,
+            "room": room,
+        })
+    except (ValueError, TypeError):
+        return None
+    event: dict[str, Any] = {
+        "event_id": f"clear:{uuid.uuid4().hex}",
+        "type": "notifications.clear",
+        "plugin_version": PLUGIN_VERSION,
+        "plugin_capabilities": list(PLUGIN_CAPABILITIES),
+    }
+    if isinstance(profile, str) and profile.strip():
+        event["profile"] = profile[:80]
+    event["clear"] = clear
+    return event
+
+
 # The pushes about a chat's turn, which can say where the chat lives (push_place).
 PLACE_KINDS = ("response.ready", "turn.failed", "background_task.finished", "approval.needed", "input.needed")
 
@@ -410,6 +456,17 @@ def redact_event(event: dict[str, Any]) -> dict[str, Any]:
     the gateway's once/session/always/deny vocabulary. Returns a new dict; the
     input is not mutated.
     """
+    if event.get("type") == "notifications.clear":
+        # Content-free and never sealed or redacted; keep routing plus the
+        # sanitized clear (including the per-pairing E2E token when present).
+        redacted = {key: event[key] for key in _REDACTED_EVENT_KEYS if key in event}
+        clear = event.get("clear")
+        if isinstance(clear, dict):
+            try:
+                redacted["clear"] = _notifications_clear.validate(clear, allow_token=True)
+            except ValueError:
+                pass
+        return redacted
     # Fail closed: both the event and its decision are rebuilt from explicit
     # allowlists, so an unknown or text-bearing key (a raw `command`, say)
     # can never ride along with a redacted event.

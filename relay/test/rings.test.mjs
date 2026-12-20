@@ -340,13 +340,15 @@ test('a waiting read only takes a change past what it saw', async () => {
   assert.deepEqual(await ahead, { status: 'pending' }, 'seq 1 is not past 5');
 });
 
-test('a computer answers from its own set of settlers, only ever with answered and never a start', () => {
+test('a computer answers or declines from its own set of settlers and never sends a start', () => {
   const id = 'a'.repeat(22);
   const token = 'b'.repeat(43);
   assert.deepEqual(validSettle(id, { token, by: 'computer', outcome: 'answered' }), { token, by: 'computer', outcome: 'answered' });
+  assert.deepEqual(validSettle(id, { token, by: 'computer', outcome: 'declined' }), { token, by: 'computer', outcome: 'declined' });
+  assert.deepEqual(validSettle(id, { token, by: 'computer', outcome: 'declined', start: 'c3RhcnQ' }), { token, by: 'computer', outcome: 'declined' }, 'no start for a computer');
   assert.deepEqual(validSettle(id, { token, by: 'computer', outcome: 'answered', start: 'c3RhcnQ' }), { token, by: 'computer', outcome: 'answered' }, 'no start for a computer');
-  assert.equal(validSettle(id, { token, by: 'computer', outcome: 'declined' }), null);
   assert.equal(validSettle(id, { token, by: 'computer' }), null);
+  assert.equal(validSettle(id, { token, by: 'computer', outcome: 'missed' }), null);
   assert.deepEqual(validSettle(id, { token, by: 'watch', outcome: 'answered', start: 'c3RhcnQ' }), { token, by: 'watch', outcome: 'answered', start: 'c3RhcnQ' }, 'the Watch keeps its start');
   assert.equal(validSettle(id, { token, by: 'laptop', outcome: 'answered' }), null);
   // A computer writes no control: its set is the settle route's alone.
@@ -362,6 +364,11 @@ test('a computer settle is stored as computer, and the first settle still wins',
   // A Watch session or control is for a Watch answer only.
   assert.equal(rings.storeSession(id, token, 'c2Vzc2lvbg'), 'not_answered');
   assert.equal(rings.setControl(id, token, 'phone', { ended: true }), 'not_answered');
+  const declined = rings.create('install-1');
+  assert.deepEqual(rings.settle(declined.id, declined.token, 'computer', 'declined').ring.settled,
+    { by: 'computer', outcome: 'declined' });
+  assert.deepEqual(rings.settle(declined.id, declined.token, 'watch', 'answered'),
+    { settled: { by: 'computer', outcome: 'declined' } });
   const other = rings.create('install-1');
   rings.settle(other.id, other.token, 'phone', 'declined');
   assert.deepEqual(rings.settle(other.id, other.token, 'computer', 'answered'), { settled: { by: 'phone', outcome: 'declined' } });
