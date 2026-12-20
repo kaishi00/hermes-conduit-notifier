@@ -140,6 +140,17 @@ def test_an_invite_for_a_bot_not_set_up_answers_bot_not_ready(host, monkeypatch)
     assert host.lane.senders == {}
 
 
+def test_giving_a_guest_a_bot_not_set_up_answers_bot_not_ready(host, monkeypatch):
+    guest = add_guest(host.records, "dev-a", bots=("laifu",))
+    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile: profile != "kumo")
+    refused = _client().patch(f"{BASE}/guests/{guest.id}", json={"bots": ["laifu", "kumo"]})
+    assert refused.status_code == 409 and refused.json()["code"] == "bot_not_ready"
+    assert host.records.get(guest.id).bots == ("laifu",)
+    # A bot the guest already has isn't checked again: other edits still go through.
+    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile: False)
+    assert _client().patch(f"{BASE}/guests/{guest.id}", json={"bots": ["laifu"], "name": "Mei"}).status_code == 200
+
+
 def test_an_invite_with_no_owner_is_from_your_host(host):
     answer = _client().post(f"{BASE}/guests/invites", json={"name": "Mei", "mode": "shared", "bots": ["laifu"]})
 
