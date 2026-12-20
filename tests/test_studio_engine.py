@@ -3,6 +3,7 @@ end of its wire (each ask run in-process against the plugin's own routes), the
 supervisor that starts it while it's wanted, and bots' calls sent to it
 (studio_tool._host_pick)."""
 
+import hashlib
 import importlib.util
 import asyncio
 import json
@@ -423,3 +424,10 @@ def test_a_newer_load_of_the_files_takes_the_engine_over(monkeypatch):
     monkeypatch.setattr(engine_mod.core, "superseded", lambda: True)
     sup._run()
     assert stopped and unlocked and sup.engine is None and sup._thread is None
+
+
+def test_source_json_sha256_matches_the_bundled_engine():
+    bundle = ROOT / "studio_engine"
+    source = json.loads((bundle / "SOURCE.json").read_text())
+    assert source["desktop_commit"] and len(source["desktop_commit"]) == 40
+    assert hashlib.sha256((bundle / "studio-engine.mjs").read_bytes()).hexdigest() == source["sha256"]

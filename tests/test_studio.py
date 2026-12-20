@@ -333,16 +333,27 @@ def test_editorial_roles_and_linked_plan_changes_go_to_the_computer(store, home,
                 {"action": "plan", "link": [{"scene": "s1"}]},
                 {"action": "plan", "link": [{"beat": "b1", "scene": "s1", "in": -1}]},
                 {"action": "plan", "link": {"beat": "b1", "scene": "s1"}},
-                {"action": "plan", "dry_run": "yes", "link": [{"beat": "b1", "scene": "s1"}]}):
+                {"action": "plan", "dry_run": "yes", "link": [{"beat": "b1", "scene": "s1"}]},
+                {"action": "plan", "link": [{"beat": "b1", "scene": "s1", "file": "/tmp/a.mp4"}]},
+                {"action": "classify", "slot": "Master", "role": "master", "source_cut": "x" * 65}):
         result, desktop = run_tool(store, home, bad, answer=answer)
         assert json.loads(result)["ok"] is False and not desktop.seen, bad
     assert seen == []
     props = tool.SCHEMA["parameters"]["properties"]
     assert props["role"]["enum"] == list(tool.ROLES)
     assert "dry_run" in props and "link" in props
+    assert "file" not in props["link"]["items"]["properties"]
+    assert "classify" in props["version"]["description"]
+    assert "version the source Cut belongs to" in tool.SCHEMA["description"]
+    assert "link" not in tool.SUGGEST_PLAN_KEYS and "dry_run" not in tool.SUGGEST_PLAN_KEYS
     assert "classify" in props["action"]["enum"]
     assert "classify" in tool._ARG_KEYS and "role" in tool._ARG_KEYS["publish"]
     assert "link" in tool._ARG_KEYS["plan"] and "dry_run" in tool._ARG_KEYS["plan"]
+    # a suggestion carries only the plan fields the suggestion path takes
+    result = json.loads(run_tool(store, home, {"action": "suggest", "text": "trim it",
+                                               "plan": {"edit": [{"id": "s1"}], "link": []}},
+                                 answer=answer)[0])
+    assert result["ok"] is True
 
 
 def test_stage_state_and_scene_local_frames_go_to_the_computer(store, home):

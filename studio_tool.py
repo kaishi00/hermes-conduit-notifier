@@ -147,7 +147,8 @@ SCHEMA: dict[str, Any] = {
         "with the slot's editorial role when you know it (role: reference, source, overlay, audio, review or master; "
         "independent of the file type and shared by every version of the slot; a master takes source_cut, the Working "
         "Cut key it was exported from). Approved references, reviews and masters are never treated as footage to insert. "
-        "classify (slot, role, source_cut for a master) sets a slot's role when its intent was missing or changed; "
+        "classify (slot, role, source_cut for a master and version the source Cut belongs to; "
+        "default the approved version, else the newest) sets a slot's role when its intent was missing or changed; "
         "it never changes approval and inserts nothing. "
         "and set approved_in_chat only when the user told you in this chat that they approve that exact file "
         "(Studio shows it as approved in chat until they confirm it there). A new version in the same slot never "
@@ -272,7 +273,8 @@ SCHEMA: dict[str, Any] = {
                                  "required": ["file", "of"]}},
             "version": {"type": "integer",
                         "description": "fetch: a version (default the approved one, else the newest). page: an "
-                                       "earlier version of the page, 1 the newest."},
+                                       "earlier version of the page, 1 the newest. classify: for role master with "
+                                       "source_cut, the version it belongs to (default the approved version, else the newest)."},
             "dest": {"type": "string",
                      "description": "fetch: where to write it on this host (default: a folder for the "
                                     "production under this bot's home)."},
@@ -373,7 +375,7 @@ SCHEMA: dict[str, Any] = {
                                "properties": {"beat": {"type": "string"},
                                               "scene": {"type": "string"},
                                               "asset": {"type": "string"}, "version": {"type": "integer"},
-                                              "file": {"type": "string"}, "in_s": {"type": "number"},
+                                              "in_s": {"type": "number"},
                                               "out_s": {"type": "number"}, "xfade_s": {"type": "number"},
                                               "in": _TIME, "out": _TIME, "xfadeIn": _TIME, "ops": _OPS},
                                "required": ["beat", "scene"]}},
@@ -438,6 +440,8 @@ _ARG_KEYS = {
     "board": ("beats", "idea"),
     "page": ("page", "text", "append", "version"),
 }
+# a suggestion changes the Cut's plan with these only (the engine refuses link, dry_run and base_version there)
+SUGGEST_PLAN_KEYS = ("edit", "remove", "set", "audio", "music", "musicIn", "musicGain", "musicFadeIn", "musicFadeOut")
 
 
 def register(ctx: Any, *, profile: Callable[[], str] = lambda: "default") -> None:
@@ -493,8 +497,8 @@ def _handle(args: dict[str, Any], session_id: Any, profile: str, store: StudioSt
         upload, upload_name = source
     sent = {key: args[key] for key in _ARG_KEYS[action] if key in args}
     if action == "suggest" and isinstance(sent.get("plan"), dict):
-        # only the fields a plan takes go along, as the plan action sends only its own
-        sent["plan"] = {key: value for key, value in sent["plan"].items() if key in _ARG_KEYS["plan"]}
+        # a suggestion's plan carries only the fields the suggestion path takes
+        sent["plan"] = {key: value for key, value in sent["plan"].items() if key in SUGGEST_PLAN_KEYS}
     request_id = store.new_id()
     try:
         request = store.add_request(computer, profile, session_titles.bot_name(), session,
@@ -742,8 +746,9 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
             return f"{key} is true or false."
     if "role" in args and args["role"] not in ROLES:
         return "role is one of " + ", ".join(ROLES) + "."
-    if "source_cut" in args and not (_short(args["source_cut"]) and args["source_cut"].strip()):
-        return "source_cut is the Working Cut key a master was exported from."
+    if "source_cut" in args and not (isinstance(args["source_cut"], str) and args["source_cut"].strip()
+                                     and len(args["source_cut"]) <= 64):
+        return "source_cut is the Working Cut key a master was exported from, at most 64 characters."
     if action == "classify" and not (text("slot") and "role" in args):
         return "classify needs slot and role (one of " + ", ".join(ROLES) + ")."
     if "version" in args and not _whole(args["version"]):
@@ -769,8 +774,9 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
         if "plan" in args:
             if not isinstance(args["plan"], dict):
                 return "plan is an object with the fields plan takes (edit, remove, set, audio, music...)."
-            # the same shape checks the plan action makes, so a bad suggestion never reaches the computer
-            problem = _check_args("plan", args["plan"])
+            # only the fields a suggestion takes are checked and sent along
+            given = {key: value for key, value in args["plan"].items() if key in SUGGEST_PLAN_KEYS}
+            problem = _check_args("plan", given)
             if problem:
                 return f"plan: {problem}"
     if action == "need":
@@ -824,8 +830,8 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
             problem = _scene_problem(item)
             if problem:
                 return problem
-            if "file" in item and not _named(item.get("file")):
-                return "a link's file is a clip in the production's folder."
+            if "file" in item:
+                return "a link names a shelf slot (asset), not a file on this host: publish the file first."
     if action == "plan" and "remove" in args and not (
             isinstance(args["remove"], list) and len(args["remove"]) <= MAX_SCENES
             and all(_named(item) for item in args["remove"])):
