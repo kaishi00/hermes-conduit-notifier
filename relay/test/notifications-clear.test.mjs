@@ -472,6 +472,61 @@ test('a large clear reaches APNs as multiple bounded pushes carrying every sessi
   }
 });
 
+test('the same clear request id through two gateways of one installation is two pushes', async () => {
+  const relay = await startRelay();
+  try {
+    const dashboardId = '55555555-6666-4777-8888-999999999999';
+    const first = await registerAndPair(relay.base, { dashboardId, gatewayName: 'first gateway' });
+    const secondPairing = await api(relay.base, `/v1/installations/${first.installationId}/pairings`, {
+      method: 'POST', credential: first.deviceCredential, body: { dashboard_id: dashboardId },
+    });
+    assert.equal(secondPairing.status, 201, JSON.stringify(secondPairing.json));
+    const secondClaim = await api(relay.base, '/v1/pairings/claim', {
+      method: 'POST', body: { pairing_code: secondPairing.json.pairing_code, gateway_name: 'second gateway' },
+    });
+    assert.equal(secondClaim.status, 200, JSON.stringify(secondClaim.json));
+    const secondCredential = secondClaim.json.credential;
+    const secondGatewayId = secondClaim.json.gateway_id;
+    assert.notEqual(secondGatewayId, first.gatewayId);
+
+    const clear = { kind: 'waiting', session_ids: ['s-1'], request_id: 'conduit-push-same' };
+    const one = await api(relay.base, '/v1/events', {
+      method: 'POST', credential: first.gatewayCredential, body: clearEvent('h1', clear),
+    });
+    const two = await api(relay.base, '/v1/events', {
+      method: 'POST', credential: secondCredential, body: clearEvent('h2', clear),
+    });
+    assert.deepEqual(one, { status: 202, json: { accepted: true, delivered: true, background: true } });
+    assert.deepEqual(two, { status: 202, json: { accepted: true, delivered: true, background: true } });
+    const lines = await waitFor(() => {
+      const capturedLines = captured(relay.capturePath);
+      return capturedLines.length === 2 ? capturedLines : null;
+    }, 'two gateway-scoped clear pushes captured');
+    assert.equal(lines[0].deviceToken, first.deviceToken);
+    assert.equal(lines[1].deviceToken, first.deviceToken);
+    const byGateway = new Map(lines.map((line) => [line.notification.payload.conduit.gateway_id, line]));
+    assert.deepEqual([...byGateway.keys()].sort(), [first.gatewayId, secondGatewayId].sort());
+    for (const gatewayId of [first.gatewayId, secondGatewayId]) {
+      const line = byGateway.get(gatewayId);
+      const sent = line.notification.payload.conduit;
+      assert.equal(sent.clear.request_id, 'conduit-push-same');
+      assert.equal(sent.clear.thread, scopeToken(gatewayId, 's-1'),
+        'the same thread seed scopes differently per gateway');
+    }
+
+    // The same gateway's second send with the same request id still coalesces.
+    const again = await api(relay.base, '/v1/events', {
+      method: 'POST', credential: first.gatewayCredential, body: clearEvent('h3', clear),
+    });
+    assert.deepEqual(again,
+      { status: 202, json: { accepted: true, delivered: true, background: true, coalesced: true } });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(captured(relay.capturePath).length, 2, 'no third push for the duplicate');
+  } finally {
+    await stopRelay(relay.child);
+  }
+});
+
 test('concurrent matching clears coalesce while the first waits on APNs, and a failed send can be retried', async () => {
   const delayed = await startRelay({ env: { APNS_SEND_DELAY_MS: '250' } });
   try {

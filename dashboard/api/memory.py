@@ -923,6 +923,18 @@ async def _voice_recall_default_for_profile(profile: Optional[str]) -> int:
         def _drop(done: Any, lookup_key: tuple = key) -> None:
             if _voice_timeout_lookups.get(lookup_key) is done:
                 _voice_timeout_lookups.pop(lookup_key, None)
+            if not done.cancelled():
+                try:
+                    error = done.exception()
+                except Exception:  # noqa: BLE001 — a done callback must never raise
+                    error = None
+                if error is not None:
+                    # A read that outlived the route's lookup bound degraded to
+                    # the default: retrieve its late failure here so asyncio
+                    # doesn't log it as an unretrieved future exception.
+                    logger.debug("Reading voice_recall_timeout_ms failed after the lookup bound; "
+                                 "using the default %d ms", MEMORY_VOICE_RECALL_TIMEOUT_MS,
+                                 exc_info=(type(error), error, error.__traceback__))
 
         future.add_done_callback(_drop)
     try:

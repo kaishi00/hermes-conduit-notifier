@@ -8553,6 +8553,35 @@ def test_a_failed_outcome_write_leaves_the_request_open_and_says_so(bots, hermes
     assert again["status"] == "accepted" and "recording what it became failed" in again["note"]
 
 
+def test_a_failed_outcome_recovery_marks_the_request_errored_not_refused(bots, hermes):
+    _side_chat(bots, hermes)
+    store = store_mod.Store(bots["hermes"])
+    req = store.request_add("work_tell", coordinator=BOT_CHAT, chat=SIDE_CHAT, receipt="accepted",
+                            data={"bot": "nahida", "text": "hi"})
+    store.request_update(req["id"], status="doing")
+    current = store.request_get(req["id"])
+    current["_before"] = "accepted"
+    calls = {"n": 0}
+
+    class Flaky:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def request_update(self, rid, **kw):
+            calls["n"] += 1
+            if calls["n"] <= 2:
+                raise RuntimeError("database is locked")
+            return self._inner.request_update(rid, **kw)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    work._requested(bots["hermes"], Flaky(store), current, {"ok": True, "note": "told"})
+    assert calls["n"] == 2, "the outcome write and its recovery both failed"
+    assert current["_error"] is True and not current.get("_settled"), \
+        "the finally must say it hit an error, not that it was refused before it ran"
+
+
 def test_a_request_hermes_refuses_as_a_turn_is_rejected_not_left_queued(bots, hermes, monkeypatch):
     _side_chat(bots, hermes)
     monkeypatch.setattr(work, "REQUEST_RETRY_S", 3600)

@@ -628,6 +628,24 @@ def test_approval_clear_seeds_from_session_key_and_matches_alert_thread(hook_env
     assert sealed_alert["e2e"]["tok"] == e2e.thread_token(keys, alert_seed)
 
 
+def test_approval_clear_room_fallback_uses_the_raw_session_id_after_routing_is_lost(hook_env, monkeypatch):
+    _tmp, captured = hook_env
+    _stub_approval(monkeypatch)
+    monkeypatch.setattr(plugin, "enqueue", captured.append)
+    monkeypatch.setattr(plugin, "_chat_root", lambda sid: "root-key" if sid == "run-key" else "root-chat")
+    monkeypatch.setattr(plugin, "_home_room",
+                        lambda sid: ("room-key", "Key room") if sid == "run-key" else ("room-chat", "Chat room"))
+    plugin._pre_approval_request(session_key="run-key", session_id="chat-id", description="Run the migration",
+                                 turn_id="t-approval", surface="ask")
+    # A plugin restart/eviction loses the in-memory routing between alert and answer.
+    with plugin._approval_routings_lock:
+        plugin._approval_routings.clear()
+    plugin._post_approval_response(session_key="run-key", session_id="chat-id", choice="once", surface="ask")
+    clear = next(event for event in captured if event["type"] == "notifications.clear")
+    assert clear["clear"]["room"] == "room-chat", "the clear keeps the alert's room from the raw session id"
+    assert clear["clear"]["session_ids"] == ["run-key", "chat-id"]
+
+
 def test_smart_surface_approval_response_emits_no_waiting_clear(hook_env, monkeypatch):
     _tmp, captured = hook_env
     _stub_approval(monkeypatch)
