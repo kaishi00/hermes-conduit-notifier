@@ -424,7 +424,7 @@ def test_a_late_result_is_served_to_the_next_turn_of_the_same_call(client, herme
     first = client.post(f"{BASE}/memory/recall", json={
         "query": "what did I say?", "max_utf8_bytes": 400, "timeout_ms": 100, "voice_turn": _turn(call, 1)})
     assert first.status_code == 504
-    entry = api.memory._memory_providers._entries[""]
+    entry = next(iter(api.memory._memory_providers._entries.values()))
     assert _wait_until(lambda: not entry.call_lock.locked(), 2.0)
 
     second = client.post(f"{BASE}/memory/recall", json={
@@ -444,7 +444,7 @@ def test_a_late_result_is_not_served_to_another_call_or_past_the_byte_budget(cli
     call = str(_uuid.uuid4())
     assert client.post(f"{BASE}/memory/recall", json={
         "query": "q1", "max_utf8_bytes": 400, "timeout_ms": 100, "voice_turn": _turn(call, 1)}).status_code == 504
-    entry = api.memory._memory_providers._entries[""]
+    entry = next(iter(api.memory._memory_providers._entries.values()))
     assert _wait_until(lambda: not entry.call_lock.locked(), 2.0)
 
     other = client.post(f"{BASE}/memory/recall", json={
