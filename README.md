@@ -4017,6 +4017,27 @@ saved dashboards (label and address only). Conduit turns this on in
   the ones the file doesn't list. Use `hermes -p <profile> conduit-push prefs …`
   for a profile other than the default. `prefs show` lists what's synced.
 
+## Composer drafts and starred chats synced across devices
+
+When **Settings > Sync across devices** is on and the plugin reports the
+`chat-sync` capability, every Conduit signed in to a profile shares composer
+drafts and starred chats through this plugin:
+
+- **Routes.** `GET /api/plugins/conduit_push/chats/sync` returns the profile's
+  snapshot (`{ok, revision, server_time, drafts, stars}`, `Cache-Control:
+  no-store`); `POST /api/plugins/conduit_push/chats/sync` takes
+  `{installation_id, device?, drafts?, stars?}` and answers the merged
+  snapshot. Both take `?profile=` like `conduit-prefs` and need no pairing.
+- **What's kept.** One record per chat id and kind: a draft's words and quoted
+  passages (`text`, `quotes` with `author`, `text`, optional `comment`) or a
+  cleared tombstone, and a star's `starred` flag. Attachments and workspace
+  references stay on the device that added them. Records live in the
+  profile's `conduit-chat-sync.json` (private to the host user).
+- **Conflicts and limits.** The newest `updated_at` (epoch ms) wins; ties and
+  simultaneous uploads break by installation id, and cleared-draft tombstones
+  are kept 30 days. Caps: 200 drafts, 2,000 stars, 50 quotes per draft, a
+  512 KB file and a 600 KB request; a draft too large to fit is refused.
+
 ## Hermes asks you to confirm (plugin 0.34+)
 
 Before an action you should OK (sending a message for you, buying, deleting),

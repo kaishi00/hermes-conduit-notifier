@@ -83,6 +83,7 @@ def test_every_capability_names_a_served_route_family():
         "chat-kanban-tasks": "/sessions/kanban-tasks",
         "chat-live-work": "/sessions/live-work",
         "chat-done": "/chats/done",
+        "chat-sync": "/chats/sync",
         "bot-directory": "/directory/",
         "desktop-plugins": "/desktop-plugins",
         "bot-plugin": "/profiles/plugin",
