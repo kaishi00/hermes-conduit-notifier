@@ -495,3 +495,79 @@ def test_two_threads_answering_one_ring_take_its_handle_once(tmp_path):
         thread.join(10)
     assert not any(thread.is_alive() for thread in threads)
     assert len([result for result in results if result is not None]) == 1
+
+
+# --- Declined/missed outcomes settle the relay ring too (desktop#1237) --------
+
+
+def _post_outcome(http, body, query=""):
+    response = http.post(f"{BASE}/calls/outcomes{query}", json=body)
+    _settled()
+    return response
+
+
+@pytest.mark.parametrize("outcome", ["declined", "missed"])
+def test_a_declined_or_missed_outcome_stops_the_ring_at_the_relay(home, relay, outcome):
+    _ring(home["default"])
+    http = _http()
+    body = {"call_id": CALL, "session_ids": ["s-1"], "outcome": outcome, "kind": "done", "title": "Build"}
+    response = _post_outcome(http, body)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {"ok": True, "status": "recorded"}
+    assert relay.seen == [
+        ("takes", "ring-computer-settle", "https://default.relay.test"),
+        ("post", f"https://default.relay.test/v1/rings/{RING_ID}/settled", "POST",
+         {"token": TOKEN, "by": "computer", "outcome": "declined"}, "", 5.0),
+    ]
+    store = CallStore(home["default"])
+    assert store.rings()["rings"][0]["state"] == outcome
+    assert _raw(home["default"])["ring_handles"] == {}
+    # A retried report records once and settles nothing more.
+    assert _post_outcome(http, body).json() == {"ok": True, "status": "recorded"}
+    assert len(relay.posts) == 1
+    # Presence after the decline never gets the spent handle either.
+    assert _present(http).json() == {"ok": True, "status": "present"}
+    assert len(relay.posts) == 1
+
+
+def test_an_answered_ring_is_never_settled_declined_by_an_outcome(home, relay):
+    _ring(home["default"])
+    http = _http()
+    assert _present(http, {"hold_s": 90}).status_code == 200  # plain presence answers the ring
+    assert CallStore(home["default"]).rings()["rings"][0]["state"] == "answered"
+    response = _post_outcome(http, {"call_id": CALL, "session_ids": ["s-1"], "outcome": "declined"})
+    assert response.json() == {"ok": True, "status": "recorded"}
+    assert relay.seen == []
+    assert CallStore(home["default"]).rings()["rings"][0]["state"] == "answered"
+
+
+def test_the_outcome_settle_goes_to_the_requests_profile_and_retries_like_presence(home, relay, waits):
+    _ring(home["furina"])
+    relay.results = [Rejected(500), {"settled": True, "notified": True}]
+    response = _post_outcome(_http(), {"call_id": CALL, "session_ids": ["s-1"], "outcome": "declined"},
+                             "?profile=furina")
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "status": "recorded"}
+    assert len(relay.posts) == 2
+    assert waits == [1.0]
+    assert {item[1] for item in relay.posts} == {f"https://furina.relay.test/v1/rings/{RING_ID}/settled"}
+    assert relay.scopes == ["furina", "furina", "furina"]
+
+
+def test_outcome_settling_only_pops_a_still_ringing_handle_inside_the_window(tmp_path):
+    clock = Clock()
+    store = CallStore(tmp_path, clock=clock)
+    store.add_ring({"id": CALL, "kind": "done", "session_ids": ["s-1"]}, handle=HANDLE)
+    clock.now += calls_store.RING_ANSWER_WINDOW_S
+    assert store.record_outcome_settling(CALL, ["s-1"], "declined") == ({"status": "recorded"}, None)
+    assert _raw(tmp_path)["ring_handles"] != {}, "past the window the handle stays unredeemed"
+
+    other = tmp_path / "other"
+    other.mkdir()
+    store = CallStore(other, clock=Clock())
+    store.add_ring({"id": CALL, "kind": "done", "session_ids": ["s-1"]}, handle=HANDLE)
+    result, handle = store.record_outcome_settling(CALL, ["s-1"], "missed")
+    assert result == {"status": "recorded"} and handle == {**HANDLE, "at": 1_000_000.0}
+    assert _raw(other)["ring_handles"] == {}
+    assert store.record_outcome_settling(CALL, ["s-1"], "declined") == ({"status": "recorded"}, None)

@@ -1309,4 +1309,7 @@ test('a computer\'s settle stops the other devices as the Watch, with no start, 
   assert.equal(late.expiration, 1_800_000_060, 'not 60 s from a settle 30 s into the ring');
   const phone = settlePushFor({ ...ring, settled: { by: 'phone', outcome: 'declined' } }, { topic: 'com.milim.relay', nowSeconds: 1_800_000_030 });
   assert.equal(phone.expiration, 1_800_000_090, 'a phone settle keeps its own minute');
+  const declined = settlePushFor({ ...ring, settled: { by: 'computer', outcome: 'declined' } }, { topic: 'com.milim.relay', nowSeconds: 1_800_000_010 });
+  assert.deepEqual(declined.payload, { aps: {}, conduit: { ring: { id: 'a'.repeat(22), settled: 'declined', by: 'watch' } } },
+    'a computer decline stops the other device as declined, never answered');
 });

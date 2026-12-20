@@ -742,7 +742,8 @@ export class RelayStore {
     return anyReleased ? { resolution: 'released' } : { resolution: 'already_answered' };
   }
 
-  savePendingDecision({ id, installationId, gatewayId, question, choices, questions, deliverable = true }) {
+  savePendingDecision({ id, installationId, gatewayId, question, choices, questions, deliverable = true,
+                        sessionId, chat, room, e2eTok }) {
     const key = RelayStore.decisionKey(installationId, gatewayId, id);
     this.assertPendingDecisionCapacity(installationId, key);
     if (this.data.pendingDecisions[key]) return false;
@@ -764,6 +765,14 @@ export class RelayStore {
       // False when device preferences mean no card was shown; the gateway's
       // poller stops early instead of polling a decision nobody can answer.
       deliverable: Boolean(deliverable),
+      // The alert's content-free routing, kept so the clear sent when this
+      // decision settles threads exactly like the question push did: plain
+      // routing ids for a plaintext pairing, the envelope's thread token for
+      // an E2E one.
+      ...(typeof sessionId === 'string' && sessionId ? { sessionId } : {}),
+      ...(typeof chat === 'string' && chat ? { chat } : {}),
+      ...(typeof room === 'string' && room ? { room } : {}),
+      ...(typeof e2eTok === 'string' && e2eTok ? { e2eTok } : {}),
       createdAt: Date.now(),
     };
     this.saveDecisionsSoon();
@@ -880,6 +889,19 @@ export class RelayStore {
       return { status: 'pending', deliverable: decision.deliverable !== false };
     }
     return { status: 'answered', answer: decision.answer };
+  }
+
+  // Content-free routing of the alert a parked decision sent: its session
+  // (key), chat root, room and E2E thread token when the alert had one.
+  pendingDecisionRouting(installationId, gatewayId, id) {
+    const decision = this.liveDecision(installationId, gatewayId, id);
+    if (!decision) return {};
+    return {
+      ...(typeof decision.sessionId === 'string' && decision.sessionId ? { sessionId: decision.sessionId } : {}),
+      ...(typeof decision.chat === 'string' && decision.chat ? { chat: decision.chat } : {}),
+      ...(typeof decision.room === 'string' && decision.room ? { room: decision.room } : {}),
+      ...(typeof decision.e2eTok === 'string' && decision.e2eTok ? { e2eTok: decision.e2eTok } : {}),
+    };
   }
 
   // Called by the plugin when the original clarify path won the race or the

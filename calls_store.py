@@ -1199,6 +1199,21 @@ class CallStore:
         kept until the next turn of one of ``session_ids`` takes it. A
         retried report keeps the first. ``{"status": "recorded"}``; raises
         ValueError for anything malformed."""
+        return self._record_outcome(call_id, session_ids, outcome, kind=kind, title=title,
+                                    reason=reason, age_s=age_s)[0]
+
+    def record_outcome_settling(self, call_id: Any, session_ids: Any, outcome: Any, *, kind: Any = None,
+                                title: Any = "", reason: Any = "", age_s: Any = 0
+                                ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """``record_outcome``, and the relay handle for a still-ringing ring
+        of that call whose decline or miss should settle it, taken out in the
+        same lock so it settles once. An answered ring is never settled."""
+        return self._record_outcome(call_id, session_ids, outcome, kind=kind, title=title,
+                                    reason=reason, age_s=age_s, take_handle=True)
+
+    def _record_outcome(self, call_id: Any, session_ids: Any, outcome: Any, *, kind: Any = None, title: Any = "",
+                        reason: Any = "", age_s: Any = 0, take_handle: bool = False
+                        ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         if not isinstance(call_id, str) or not _WATCH_ID.fullmatch(call_id):
             raise ValueError("call_id must be the call's id")
         ids = _session_ids(session_ids)
@@ -1206,12 +1221,18 @@ class CallStore:
             raise ValueError("outcome must be declined or missed")
         # Below the TTL: one exactly a day old would be dropped unheard.
         age = _seconds(age_s, "age_s", OUTCOME_TTL_S - 1)
+        handle = None
         with self._locked() as state:
+            ring = next((entry for entry in state["rings"] if entry["id"] == call_id), None)
             # Answered on another device (a computer, or the iPhone after the
             # computer declined): the user took the call, so Hermes hears no
             # decline or miss for it.
-            if any(ring["id"] == call_id and ring["state"] == "answered" for ring in state["rings"]):
-                return {"status": "recorded"}
+            if ring is not None and ring["state"] == "answered":
+                return {"status": "recorded"}, None
+            now = self.clock()
+            if (take_handle and ring is not None and ring["state"] == "ringing"
+                    and now - ring["at"] < RING_ANSWER_WINDOW_S):
+                handle = state["ring_handles"].pop(call_id, None)
             self._settle_rings(state, outcome, call_id)
             known = {entry["id"] for entry in state["outcomes"]} | {entry["id"] for entry in state["told"]}
             if call_id not in known:
@@ -1223,9 +1244,9 @@ class CallStore:
                     "kind": kind if kind in CALL_KINDS else None,
                     "title": _title(title),
                     "reason": _reason(reason),
-                    "at": self.clock() - age,
+                    "at": now - age,
                 }][-MAX_OUTCOMES:]
-            return {"status": "recorded"}
+            return {"status": "recorded"}, handle
 
     def take_outcomes(self, session_id: Any) -> list[dict[str, Any]]:
         """The outcomes waiting for a turn of ``session_id``, oldest first:

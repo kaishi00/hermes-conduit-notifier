@@ -107,8 +107,9 @@ def test_one_scalar_clarify_pushes_exactly_one_card_with_the_recommendation_show
         release.set()
 
     # Exactly one visible set: one event, one clarify decision, one question.
-    assert len(fake.enqueued) == 1, "one clarify call must push exactly one card"
-    event = fake.enqueued[0]
+    cards = [e for e in fake.enqueued if e["type"] != "notifications.clear"]
+    assert len(cards) == 1, "one clarify call must push exactly one card"
+    event = cards[0]
     assert event["type"] == "input.needed"
     decision = event["decision"]
     assert decision["kind"] == "clarify"
@@ -197,8 +198,9 @@ def test_one_batch_clarify_pushes_one_card_with_one_full_marked_set():
 
     # Exactly one visible set: one event, one decision, all three questions on
     # it -- never one card per question and never a second event.
-    assert len(fake.enqueued) == 1
-    questions = fake.enqueued[0]["decision"]["questions"]
+    cards = [e for e in fake.enqueued if e["type"] != "notifications.clear"]
+    assert len(cards) == 1
+    questions = cards[0]["decision"]["questions"]
     assert [q["qid"] for q in questions] == ["q0", "q1", "q2"]
     for question in questions:
         assert _marked(question["choices"]), (question["qid"], question["choices"])

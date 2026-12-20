@@ -35,15 +35,18 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable
 
-from . import calls, client, room_rules, turn_surface
+from . import calls, client, notifications_clear, room_rules, turn_surface
 from .session_titles import bot_name, title as chat_title, titled
 from .events import (
     RECOMMENDED_LABEL,
     card_choice_labels,
+    chat_root,
     clarify_decision,
+    clear_event,
     event_id,
     normalize_clarify_questions,
     push_event,
+    session_key as event_session_key,
 )
 
 logger = logging.getLogger("hermes.plugins.conduit_push")
@@ -108,7 +111,7 @@ def middleware(is_child_session: Callable[[str], bool] | None = None, **kwargs: 
     if not client.load_state():
         # Unpaired profile: no push is possible, keep the original path only.
         return kwargs["next_call"](kwargs.get("args") or {})
-    session_id = _text(kwargs.get("session_id"))
+    session_id = _text(kwargs.get("session_id")) or _text(kwargs.get("session_key"))
     if is_child_session and is_child_session(session_id):
         return kwargs["next_call"](kwargs.get("args") or {})
 
@@ -217,7 +220,11 @@ def middleware(is_child_session: Callable[[str], bool] | None = None, **kwargs: 
             card=push.get("decision"),
         )
     finally:
-        calls.cancel_alerts(session_id, "question")
+        try:
+            calls.cancel_alerts(session_id, "question")
+        finally:
+            chat = push.get("chat") if isinstance(push.get("chat"), str) else ""
+            _emit_waiting_clear(request_id, session_id, chat)
     return keep_unanswered(result, session_id=session_id, batch=batch, request_id=request_id)
 
 
@@ -888,6 +895,32 @@ def _close_hermes_prompt(app_session: Any, before: Any, batch: list[dict[str, An
                     resolve(ids[0], getattr(gateway, "CANCELLED", "\x00cancelled"))
     except Exception:  # noqa: BLE001 - the answer stands; the card times out as before
         logger.warning("conduit_push: couldn't withdraw Hermes' own question card", exc_info=True)
+
+
+def _emit_waiting_clear(request_id: str, session_id: str = "", chat: str = "") -> None:
+    """Records the clear for a clarify decision that ended and queues it for
+    every pairing. Never raises; duplicates are harmless and coalesced."""
+    try:
+        ids = [session_id] if isinstance(session_id, str) and event_session_key(session_id) else []
+        root = chat if isinstance(chat, str) and event_session_key(chat) else ""
+        if not root and ids:
+            found = chat_root(ids[0])
+            root = found if found and found != ids[0] else ""
+        clear = notifications_clear.validate({
+            "kind": "waiting", "request_id": request_id, "session_ids": ids,
+            "chat": root if root and root not in ids else "",
+        })
+        try:
+            from hermes_constants import get_hermes_home
+
+            notifications_clear.ClearStore(get_hermes_home()).record(clear)
+        except Exception:  # noqa: BLE001 — a store fault never ends the clarify
+            logger.debug("Conduit could not record a notification clear for %s", request_id, exc_info=True)
+        event = clear_event(profile=_shown_profile(), **clear)
+        if event:
+            client.enqueue(event)
+    except Exception:  # noqa: BLE001 — a clear is cleanup, never a clarify failure
+        logger.debug("Conduit could not queue a notification clear for %s", request_id, exc_info=True)
 
 
 def _release_decision(request_id: str, relay_won: bool) -> None:

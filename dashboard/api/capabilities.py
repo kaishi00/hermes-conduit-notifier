@@ -309,6 +309,10 @@ ROUTE_CAPABILITIES = (
     # plugin sent no push for, so Conduit for desktop stays quiet too
     # (quiet_turns.py).
     "quiet-turns",
+    # POST /notifications/clear and GET /notifications/clears: content-free
+    # clears recorded on the host and pushed to every paired device
+    # (notifications_clear.py).
+    "notifications-clear",
     # POST /predict, GET /predict: Conduit's Predictive features, answered
     # by a no-tools fork of the chat for the asking device only.
     "predict",

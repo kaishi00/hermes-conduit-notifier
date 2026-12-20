@@ -251,6 +251,7 @@ def test_every_capability_names_a_served_route_family():
         "card-taps": "/boards/taps",
         "card-tap-drop": "/boards/taps",
         "review-cards": "/boards/reviews",
+        "notifications-clear": "/notifications/clear",
         "config-unset": "/config/unset",
         "media-models": "/media-models/",
         "plugin-catalog": "/plugin-catalog",

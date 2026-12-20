@@ -679,9 +679,36 @@ def set_redact_content(enabled: bool) -> bool:
 
 def build_outgoing(event: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
     """The event exactly as it is sent to the relay for this pairing."""
+    if event.get("type") == "notifications.clear":
+        # Content-free clear: never redacted or sealed. On an E2E pairing the
+        # plugin adds the same HMAC thread token a sealed alert carries, so
+        # the relay computes the identical scoped thread id.
+        return _clear_outgoing(event, _with_profile_privacy(state))
     # Redaction (the user's explicit choice) applies first, then a pairing
     # that provisioned end-to-end encryption seals whatever content is left.
     return _sealed(_redacted(event, _with_profile_privacy(state)), state)
+
+
+def _clear_outgoing(event: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+    clear = event.get("clear")
+    if not isinstance(clear, dict):
+        return dict(event)
+    if state.get("e2e") is None:
+        return {**event, "clear": dict(clear)}
+    keys = None
+    try:
+        keys = e2e.keys_from_state(state)
+    except Exception as error:  # noqa: BLE001 — the clear still goes, content-free
+        logger.warning("Conduit notification clear could not load the pairings key; sending it without a token: %s", error)
+    if keys is None:
+        return {**event, "clear": dict(clear)}
+    session_ids = clear.get("session_ids") if isinstance(clear.get("session_ids"), list) else []
+    seed = (f"slot:{clear['slot']}" if clear.get("slot")
+            else clear.get("chat") or (session_ids[0] if session_ids else "")
+            or clear.get("request_id") or clear.get("room") or "")
+    if not isinstance(seed, str) or not seed:
+        return {**event, "clear": dict(clear)}
+    return {**event, "clear": {**clear, "token": e2e.thread_token(keys, seed)}}
 
 
 def _with_profile_privacy(state: dict[str, Any]) -> dict[str, Any]:
@@ -707,7 +734,7 @@ def _sealed(event: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
     # the relay dedupes across gateways.
     # Presence, not truthiness: an empty or malformed record is a broken key
     # and fails closed like any other.
-    if state.get("e2e") is None or event.get("type") == "plugin.hello":
+    if state.get("e2e") is None or event.get("type") in ("plugin.hello", "notifications.clear"):
         # Whether a Pulse push is private is for the phone, sealed: in
         # plaintext its body is already the private copy (pulse_push).
         plain = {key: value for key, value in event.items() if key != "private"}
@@ -754,7 +781,7 @@ def _redacted(event: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
     # remember. The flag is read at send time, so `redact on` covers events
     # already queued and `redact off` releases them unredacted: the switch
     # governs what leaves from the moment it is flipped.
-    if not state.get("redact_content"):
+    if not state.get("redact_content") or event.get("type") == "notifications.clear":
         return event
     redacted = redact_event(event)
     # Plain event ids are an unkeyed digest of hook data (for approvals,

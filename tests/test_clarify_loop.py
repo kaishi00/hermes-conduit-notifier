@@ -141,7 +141,7 @@ def test_a_pause_after_the_push_was_queued_stops_polling():
     _install(fake)
     result = loop.middleware(**_kwargs(lambda a: "original", {"question": "Q?"}))
     assert result == "original"
-    assert len(fake.enqueued) == 1
+    assert [event["type"] for event in fake.enqueued] == ["input.needed", "notifications.clear"]
     assert fake.poll_ids == []
 
 
@@ -419,7 +419,7 @@ def test_child_sessions_keep_the_original_path():
     # The parent session still engages the loop.
     parent_kwargs = _kwargs(lambda a: "original", {"question": "Q?"}, session_id="parent-1")
     loop.middleware(is_child_session=lambda session_id: session_id == "child-1", **parent_kwargs)
-    assert len(fake.enqueued) == 1
+    assert [event["type"] for event in fake.enqueued] == ["input.needed", "notifications.clear"]
 
 
 def test_polling_stops_when_relay_expires_the_decision(monkeypatch):

@@ -2952,14 +2952,24 @@ test('each asker sees a computer-settled ring its own way, and a computer sees w
   }
 });
 
-test('a computer cannot decline, and /v1/meta lists ring-computer-settle', async () => {
-  const f = await ringFixture('computer-ring-declined');
+test('a computer can decline, stopping the other device without answering, and /v1/meta lists ring-computer-settle', async () => {
+  const f = await ringFixture('computer-ring-declined', { watchToken: true });
   try {
     const { json: { ring } } = await f.send('call:000000000000000000000070');
-    assert.deepEqual(await f.settle(ring, { by: 'computer', outcome: 'declined' }), { status: 400, json: { error: 'invalid_settle' } });
-    assert.equal((await f.settle(ring, { by: 'computer', outcome: 'answered' })).status, 200, 'the ring was left unsettled');
+    await waitFor(() => f.captured().length === 2, 'both ring');
+    assert.deepEqual(await f.settle(ring, { by: 'computer', outcome: 'declined' }), { status: 200, json: { settled: true, notified: true } });
+    await waitFor(() => f.captured().length === 4, 'both stop');
+    for (const stop of f.captured().slice(2)) {
+      assert.deepEqual(stop.notification.payload.conduit.ring,
+        { id: ring.id, settled: 'declined', by: 'watch' }, 'declined, never answered');
+    }
+    assert.deepEqual(await f.settle(ring, { by: 'phone', outcome: 'answered' }),
+      { status: 409, json: { error: 'already_settled', settled: { by: 'watch', outcome: 'declined' } } });
+    assert.deepEqual(await f.settle(ring, { by: 'computer', outcome: 'declined' }),
+      { status: 409, json: { error: 'already_settled', settled: { by: 'computer', outcome: 'declined' } } });
     const meta = await api(f.base, '/v1/meta', { credential: f.device });
     assert.ok(meta.json.capabilities.includes('ring-computer-settle'));
+    assert.ok(meta.json.capabilities.includes('notifications-clear'));
   } finally {
     await stopRelay(f.child);
   }

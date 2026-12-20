@@ -36,11 +36,11 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 // to 90 s late) to be answered (45 s of ringing), with room to spare.
 export const RING_TTL_MS = 10 * 60 * 1000;
 export const RING_SETTLED_BY = new Set(['phone', 'watch']);
-// A computer (Conduit for desktop, through the plugin) answers a ring from the
-// settle route only: it has no control or session of its own, and it only
-// ever answers.
+// A computer (Conduit for desktop, through the plugin) settles a ring from
+// the settle route only: it has no control or session of its own, and it
+// answers or declines (never starts a call through the step route).
 export const RING_COMPUTER_SETTLED_BY = new Set(['computer']);
-// A computer's answer comes while the call still rings, so one older than the
+// A computer's settle comes while the call still rings, so one older than the
 // ring's own 60 s is refused (the phone's 45 s of ringing, with room to spare).
 export const RING_COMPUTER_SETTLE_MAX_MS = 60 * 1000;
 export const RING_OUTCOMES = new Set(['answered', 'declined']);
@@ -323,12 +323,12 @@ export class Rings {
 
 // The settle request's fields, or null when any is malformed. A malformed
 // `start` is dropped rather than refused: the other device still has to
-// stop ringing. A computer only answers, and has no `start`.
+// stop ringing. A computer answers or declines, and has no `start`.
 export function validSettle(id, body) {
   if (!ID_PATTERN.test(id) || !body || typeof body !== 'object') return null;
   const { token, by, outcome } = body;
   if (typeof token !== 'string' || !TOKEN_PATTERN.test(token)) return null;
-  if (RING_COMPUTER_SETTLED_BY.has(by)) return outcome === 'answered' ? { token, by, outcome } : null;
+  if (RING_COMPUTER_SETTLED_BY.has(by)) return RING_OUTCOMES.has(outcome) ? { token, by, outcome } : null;
   if (!RING_SETTLED_BY.has(by) || !RING_OUTCOMES.has(outcome)) return null;
   const start = isSealed(body.start, RING_START_MAX_CHARS) ? body.start : undefined;
   return start ? { token, by, outcome, start } : { token, by, outcome };

@@ -208,6 +208,7 @@ The plugin currently emits notifications for:
 - response ready, once the turn has ended: a turn that failed sends only its failure notice, not Hermes' error text as a reply (plugin 0.35+)
 - failed turns
 - completed background tasks: a delegated task that ends while the turn that started it is still running is part of that turn's reply and sends nothing of its own (plugin 0.35+)
+- notification clears: a content-free signal that a chat's completion notification, or a waiting notification, was read or answered on another device (relay 0.35+, capability `notifications-clear`; see [Cleared on every device](#cleared-on-every-device-relay-035))
 - calendar and reminder changes Hermes asks your phone to make (see [Calendar, Reminders, Focus and phone status](#calendar-reminders-focus-and-phone-status-from-conduit-plugin-027)): a notification to approve, or a silent wake for adds you let Hermes make without asking
 - call requests: a job you asked to be called about has ended, Hermes asked to call you, or (alert calls) Hermes has waited a minute on your approval or answer, or a turn failed (see [Hermes calls you](#hermes-calls-you-plugin-013))
 - room invites, to a Conduit that shows them: someone you've linked invited you to a room (plugin 0.105+, relay 0.21+; see [Rooms with people you've linked](#rooms-with-people-youve-linked-plugin-089)). Your agents' turns in a room someone else hosts send no reply or failure notification, since the room shows them. In a room this Hermes hosts, a turn's reply, failure, finished background task and approval open the room, titled with its name, not the bot's hidden chat there (plugin 0.150.1+), and a lead's pick of who answers sends nothing.
@@ -428,7 +429,7 @@ gateway-bound inactive records still require separately reviewed maintenance.
 | DELETE | `/v1/installations/:id/gateways/:gateway_id` | The device drops one of its pairings; Conduit does when a dashboard is removed, so its host is refused (401) whether or not it can be reached; 204 also for one already gone (0.28+, capability `device-gateway-removal`) |
 | POST | `/v1/installations/:id/pairings` | Create a pairing code |
 | POST | `/v1/pairings/claim` | Claim a pairing code (gateway side) |
-| POST | `/v1/events` | Deliver a notification event; a reply's `level` (`passive`, `active` or `time-sensitive`) sets its interruption level (0.20+, capability `push-levels`) |
+| POST | `/v1/events` | Deliver a notification event; a reply's `level` (`passive`, `active` or `time-sensitive`) sets its interruption level (0.20+, capability `push-levels`); `notifications.clear` is a content-free background clear with a 3 s coalesce per installation, 120/hour rate limit and 400 `invalid_clear` (0.35+, capability `notifications-clear`) |
 | DELETE | `/v1/gateways/current` | Revoke a gateway credential; `?replaced_by=<installation id>` names the phone a re-pair moved it to, so the Apple Watch's ring follows (0.23+) |
 | PUT / DELETE | `/v1/installations/:id/live-activities` | Register (`push_token`, `session_ids`) or remove (`push_token`) the Live Activity the phone started for a chat (0.15+) |
 | PUT / DELETE | `/v1/installations/:id/live-activities/start-token` | Keep (`push_token`, optional `language`) or remove the phone's ActivityKit push-to-start token, for cards of turns sent from another device (0.30+) |
@@ -440,7 +441,7 @@ gateway-bound inactive records still require separately reviewed maintenance.
 | DELETE | `/v1/watch-tools/grants/:id` | Close a grant (either side; always 204, so a wrong key learns nothing) |
 | GET (WebSocket) | `/v1/watch-audio/:id/host` | The gateway's side of a Watch call's audio (a grant opened with `audio: true`) |
 | GET (WebSocket) | `/v1/watch-audio/:id/watch` | The Watch's side of it (the grant's relay key) |
-| POST | `/v1/rings/:id/settled` | The phone or the Watch answered or declined a call that rings on both (0.10+; the ring's token from the call push) |
+| POST | `/v1/rings/:id/settled` | The phone or the Watch answered or declined a call that rings on both (0.10+; the ring's token from the call push). A computer may also settle `by: "computer"` with outcome `answered` or `declined` (0.35+; `declined` stops the phone/Watch without counting as answered); the first settle wins, later ones answer 409 `already_settled` |
 | GET | `/v1/rings/:id/settled` | How the ring settled, for a device whose stop push didn't land: 204 while it rings, else `{id, by, settled}` and the Watch's sealed `start` when it answered (0.34+; the ring's token as the bearer, `no-store`) |
 | PUT | `/v1/rings/:id/session` | The phone stores the sealed session of a call the Watch answered (0.11+; the ring's token) |
 | GET | `/v1/rings/:id/session` | The Watch fetches it, waiting up to `?wait=20` seconds (0.11+; the ring's token as the bearer) |
@@ -489,6 +490,12 @@ app's: a team-scoped key is, but a topic-specific key that lists only the
 iPhone app gets `TopicDisallowed` for every Watch push. The relay then keeps
 the token and logs `apns key not allowed for this topic`. A Watch push that
 APNs accepts logs `watch voip sent`.
+
+A settle carries `outcome: "answered"` or `"declined"`; a computer may send
+either (relay 0.35+). The first settle wins, and its outcome and `by` ride
+in the other device's stop push (`ring.settled`), so a ring declined on the
+computer stops the phone and Watch as declined, never as answered. A later
+settle answers 409 `already_settled` with how it settled.
 
 A stop push that doesn't land isn't sent again. Instead, while a call rings,
 the phone, the Watch and the plugin (for a computer listening for rings) read
@@ -2850,6 +2857,80 @@ own switch (Cron runs, above).
   write). A file that can't be read mutes nothing, so a fault only lets a
   push through. Capability `chat-mute`.
 
+## Cleared on every device (relay 0.35+)
+
+When you read a chat's notification, or answer a question or approval, on one
+device, the others close the one they still show. The plugin records the clear
+for Conduit for desktop and sends a content-free `notifications.clear` event to
+the relay, which turns it into a silent background push (`aps: {"content-available": 1}`,
+no alert or sound) for every paired device. A clear carries only routing: the
+kind (`completion` or `waiting`), `session_ids` (up to 16), an optional `chat`
+root, `slot` (16 hex), `request_id` (a clarify decision) and `room`. It never
+carries a title, body, question, command, call or place name, and is never
+sealed or redacted: on an E2E pairing it carries only the same HMAC thread
+token a sealed alert carries (`clear.token`, 16 hex), so the relay computes
+the same scoped thread id and the phone matches it to the alert. A pairing
+without encryption sends no token. Clear pushes ignore notification
+preferences (they are cleanup, not alerts).
+
+The relay coalesces repeated clears to one installation with the same
+`(kind, thread, request_id)` within 3,000 ms (answering `{accepted: true,
+"delivered": true, "background": true, "coalesced": true}`), and limits clears
+to 120 an hour per installation (`notifications-clear:<installation id>`);
+the phone also reconciles from its foreground state if APNs throttles
+a background push. A parked clarify decision clears itself when it settles:
+the relay sends that installation a `waiting` clear with the decision id as
+`request_id` when the last question is answered or when the decision is
+released (`DELETE /v1/decisions/:id` answering `cancelled`); it keeps the
+question alert's session/chat/room routing (or E2E thread token) so its
+scoped thread matches the alert, and waiting clears coalesce on
+`(installation, kind, request_id)` so the relay's clear and the plugin's own
+waiting clear are one background push and one rate-limit unit. Expiry is
+covered by the plugin's clear and the phone's reconcile. The push names the
+authenticated gateway and its dashboard binding (`gateway_id`,
+`dashboard_id`), never the event's own fields.
+
+What emits a clear:
+
+- a new user-visible turn in a main, non-fork, non-guest chat (`completion`,
+  with the chat root if it differs and the hosted room id when there is one);
+  Pulse turns, automation turns, hidden workstreams and queued hidden wakes
+  emit none, so an unread notification they didn't write stays standing;
+- a clarify decision ending by answer, release, withdraw, expiry or refusal
+  (`waiting`, with the decision's `request_id`, session id and chat root when
+  known);
+- an approval answered outside a fork and not by a guest, and not a smart
+  verdict (which sent no push) (`waiting`, seeded first by the approval's
+  `session_key` with the same chat/room routing as its alert, so plaintext
+  and E2E threads match it);
+- a client reporting a chat read with the route below.
+
+- `POST /api/plugins/conduit_push/notifications/clear?profile=…` with
+  `{session_ids?, chat?, kind?, slot?, request_id?, room?}` records a clear and
+  emits it: at least one of `session_ids`, `chat`, `slot`, `request_id` or
+  `room` is required (a group-room read can name the room alone); malformed or
+  empty bodies answer 400. It returns
+  `{"ok": true, "seq": N}`; a fault recording or queueing a clear never fails
+  the route (an older relay may refuse the new event type).
+- `GET /api/plugins/conduit_push/notifications/clears?after=<seq>&profile=…`
+  returns `{"ok": true, "seq": <newest>, "clears": [...]}` oldest first with
+  `seq`, `at`, `kind`, `session_ids` and any `chat`, `slot`, `request_id`, `room`;
+  without `after` it returns `{"ok": true, "seq": <newest>, "clears": []}`.
+- The profile keeps them in `<hermes home>/conduit-notifications-clear.json`
+  (private to the user, the newest 200 clears from the last 24 hours; the same
+  target recorded again within two seconds coalesces into the first entry).
+  A file that can't be read clears nothing, so a fault leaves notifications
+  standing. Capability `notifications-clear`.
+
+On the relay, `notifications.clear` is accepted at `POST /v1/events` with
+`clear.kind`, `session_ids`, `chat`, `slot`, `request_id`, `room` and optional
+`token` bounded as above; a missing identifier or malformed field is 400
+`invalid_clear`. A clear too large for one APNs payload (many long session
+ids) is split into several bounded background pushes that keep the same thread
+and metadata, while coalescing and the hourly limit still treat it as one
+clear. Any `e2e` envelope, title, body, decision, call, place or
+session_title beside it is ignored.
+
 ## Replies kept quiet, for Conduit for desktop (plugin 0.198.1+)
 
 Conduit for desktop shows your computer's own notification when a chat's
@@ -3710,7 +3791,7 @@ and the dashboard routes under one file lock, so they survive restarts:
 | PUT | `/api/plugins/conduit_push/calls/watches/{id}?profile=` | `{hold_s}` (0 releases) | `{ok, status: "watching"}`, `{ok, status: "ended", outcome}` or `{ok, status: "gone"}` |
 | DELETE | `/api/plugins/conduit_push/calls/watches/{id}?profile=` | | `{ok, removed}` |
 | PUT | `/api/plugins/conduit_push/calls/presence?profile=` (0.14+) | `{hold_s}` (0 releases) | `{ok, status: "present"}` or `{ok, status: "away"}` |
-| POST | `/api/plugins/conduit_push/calls/outcomes?profile=` (0.15+) | `{call_id, session_ids: [...], outcome: "declined" or "missed", kind?, title?, reason?, age_s?}` | `{ok, status: "recorded"}` |
+| POST | `/api/plugins/conduit_push/calls/outcomes?profile=` (0.15+) | `{call_id, session_ids: [...], outcome: "declined" or "missed", kind?, title?, reason?, age_s?}` | `{ok, status: "recorded"}`; a declined or missed report for a still-ringing ring within the answer window also settles that relay ring `declined` off the request path (relay 0.35+, capability `ring-computer-settle`) |
 | GET | `/api/plugins/conduit_push/calls/rings?after=&profile=` (0.180+) | | `{ok, rings: [{id, kind, title, reason, session_ids, name, heading, body, at, state, changed}], now, paired}`: the calls the iPhone rang in the last two minutes, for Conduit on a computer to ring too (with no iPhone paired, 0.186+, the calls that ring the computer alone, while it keeps asking; `paired` false then tells it to report a miss itself), and those settled since `after` (the `now` of its last answer): `state` is `ringing`, `answered` (a call started on any device), `declined` or `missed`. Polled, so it has a bucket of its own |
 | GET | `/api/plugins/conduit_push/calls/waiting?session_id=&profile=` (0.70+) | | `{ok, waiting}`: null, `{kind: "question", questions: [{number, question, choices, multi_select, answered, may_leave_blank}]}` (`may_leave_blank` 0.82+) or `{kind: "approval", description, command, command_cut, answered}` |
 | POST | `/api/plugins/conduit_push/calls/waiting/answer?profile=` (0.70+) | `{session_id, answer?, question?, choice?, reason?}` | `{ok, status: "answered", ...}`, `{ok, status: "not_waiting"}`, `{ok, status: "refused", message}`, or for an approval Hermes didn't take (0.70.1+) `{ok, status: "too_late" or "failed" or "unconfirmed", message}` |
@@ -3811,7 +3892,10 @@ and the dashboard routes under one file lock, so they survive restarts:
   placed 12 minutes ago", and takes it, so Hermes hears it once, even if a
   late retry of the report arrives after. Nothing rings again. A retried
   report keeps the first; a profile keeps at most 20 waiting, each for a
-  day. 409 when the profile isn't paired and no computer asked for rings in the last 30 days, 400 for anything malformed.
+  day. When that call still rings at the relay, the report also settles the
+  ring declined (`by: "computer"`) within the answer window, stopping the
+  iPhone and Watch with `settled: "declined"` while never counting it
+  answered (relay 0.35+). 409 when the profile isn't paired and no computer asked for rings in the last 30 days, 400 for anything malformed.
 - **Call prewarm:** when this profile has a speech server set, a call starts
   warming it before it rings: a background dial opens the server's realtime
   socket, waking a sleeping host and starting its model, then closes once the
