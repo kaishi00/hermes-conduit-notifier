@@ -700,8 +700,10 @@ class _AuthorityLink:
             return method, params
         if method == "prompt.submit":
             self._settle_lost(sid, left)
-            # One admission per call: the authority keeps a retried submission_id to one turn.
-            params["submission_id"] = OWN_SUBMISSION_PREFIX + uuid.uuid4().hex
+            # One admission per call: the authority keeps a retried submission_id to one turn. A send that names
+            # its own (a call's request passed on, notifier issue 1785) keeps it, so a retry of it runs once.
+            given = params.get("submission_id")
+            params["submission_id"] = given if isinstance(given, str) and given else OWN_SUBMISSION_PREFIX + uuid.uuid4().hex
             self.chats.note_surface(self.transport, sid, params.get("text"))
             return method, params
         if method in ("session.interrupt", "session.steer", "session.redirect"):

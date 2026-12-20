@@ -155,6 +155,21 @@ TITLE_CHARS = 80
 GOAL_CHARS = 2000
 STEP_SUMMARY_CHARS = 200
 REF = re.compile(r"^([WA])(\d{1,6})$")
+# A request from a call's chat for the Bot Chat's coordinator (notifier issue
+# 1785): its own ref, so it can't be taken for a workstream or an ask.
+REQUEST_REF = re.compile(r"^RQ(\d{1,6})$")
+# What the call's chat is told: taken by the coordinator's pending queue
+# (accepted), kept to be sent (queued), refused (rejected), or needs the
+# user's words first (clarification). "done" is the state once the
+# coordinator's own tool call records what it did for it; a queued request
+# whose delivery Hermes didn't confirm is uncertain and never resent blindly.
+REQUEST_RECEIPTS = ("accepted", "queued", "rejected", "clarification")
+REQUEST_STATES = REQUEST_RECEIPTS + ("doing", "done")
+# What the call's chat may ask the coordinator to do (notifier issue 1785): the work tools a worker can't call.
+REQUEST_KINDS = ("work_start", "work_close", "work_ask", "work_tell")
+# The columns request_update may set.
+_REQUEST_FIELDS = ("receipt", "status", "ref", "note", "words", "data", "admission_id", "outbox_id", "uncertain",
+                   "tries", "done_at")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -233,6 +248,30 @@ CREATE TABLE IF NOT EXISTS proposals (
     answered_at REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS proposals_status ON proposals (status, answered_at);
+CREATE TABLE IF NOT EXISTS requests (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    receipt TEXT NOT NULL,
+    status TEXT NOT NULL,
+    coordinator TEXT NOT NULL,
+    chat TEXT NOT NULL,
+    call_id TEXT NOT NULL DEFAULT '',
+    ref TEXT NOT NULL DEFAULT '',
+    data TEXT NOT NULL DEFAULT '{}',
+    words TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    submission_id TEXT NOT NULL DEFAULT '',
+    admission_id TEXT NOT NULL DEFAULT '',
+    outbox_id TEXT NOT NULL DEFAULT '',
+    uncertain INTEGER NOT NULL DEFAULT 0,
+    tries INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    done_at REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS requests_status ON requests (status, created_at);
+CREATE INDEX IF NOT EXISTS requests_chat ON requests (chat, created_at);
+CREATE INDEX IF NOT EXISTS requests_coordinator ON requests (coordinator, status, created_at);
 """
 
 _JSON_FIELDS = ("requested_by", "executor", "reply_to", "progress")
@@ -1235,6 +1274,107 @@ class Store:
             con.executemany("UPDATE proposals SET status = 'withdrawn', answered_at = ? WHERE id = ? AND "
                             "status = 'open'", [(time.time(), item) for item in items])
 
+    # Requests from a call's chat for the Bot Chat's coordinator (issue 1785)
+
+    def request_add(self, kind: str, *, coordinator: str, chat: str, receipt: str, data: Optional[dict] = None,
+                    words: str = "", note: str = "", ref: str = "", call_id: str = "",
+                    submission_id: str = "") -> Optional[dict]:
+        """A request a call's side chat passes to the Bot Chat's coordinator,
+        under the next RQ ref: what the call's chat was told (``receipt``),
+        its state (the same until the coordinator's tool call records what it
+        did, "done"), what it asks (``data``), the user's words it quotes, and
+        the gateway submission id its delivery retries reuse, so it runs once.
+        None for a kind or receipt this store doesn't keep."""
+        if kind not in REQUEST_KINDS or receipt not in REQUEST_RECEIPTS:
+            return None
+        now = time.time()
+        with self._db() as con:
+            row = con.execute("SELECT value FROM meta WHERE key = 'next_RQ'").fetchone()
+            number = int(row["value"]) if row else 1
+            con.execute("INSERT INTO meta (key, value) VALUES ('next_RQ', ?) ON CONFLICT(key) DO UPDATE SET value = ?",
+                        (str(number + 1), str(number + 1)))
+            req_id = f"RQ{number}"
+            con.execute(
+                "INSERT INTO requests (id, kind, receipt, status, coordinator, chat, call_id, ref, data, words, note, "
+                "submission_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (req_id, kind, receipt, receipt, coordinator, chat, call_id, ref, json.dumps(data or {}),
+                 _clip(words, 2000), _clip(note, 500), submission_id, now, now))
+        return self.request_get(req_id)
+
+    def request_get(self, req_id: Any) -> Optional[dict]:
+        """The request an RQ ref names, else None."""
+        if not isinstance(req_id, str):
+            return None
+        req_id = req_id.strip().upper()
+        if not REQUEST_REF.match(req_id) or not self.path.is_file():
+            return None
+        rows = self._read("SELECT * FROM requests WHERE id = ?", (req_id,))
+        return _request(rows[0]) if rows else None
+
+    def request_update(self, req_id: str, *, unless_done: bool = False, **fields: Any) -> Optional[dict]:
+        """Changes a request's state: the columns in _REQUEST_FIELDS, always
+        its updated_at. None when nothing changed or a value isn't one this
+        store keeps. ``unless_done``: leave a request the coordinator is
+        acting on or already finished alone (its status and receipt stay)."""
+        kept = {key: value for key, value in fields.items() if key in _REQUEST_FIELDS}
+        if not kept:
+            return self.request_get(req_id)
+        if "status" in kept and kept["status"] not in REQUEST_STATES:
+            raise ValueError(f"unknown request status {kept['status']}")
+        if "receipt" in kept and kept["receipt"] not in REQUEST_RECEIPTS:
+            raise ValueError(f"unknown request receipt {kept['receipt']}")
+        if "data" in kept:
+            kept["data"] = json.dumps(kept["data"] or {})
+        kept["updated_at"] = time.time()
+        columns = ", ".join(f"{key} = ?" for key in kept)
+        guard = " AND status NOT IN ('done', 'doing')" if unless_done else ""
+        with self._db() as con:
+            con.execute(f"UPDATE requests SET {columns} WHERE id = ?{guard}", (*kept.values(), req_id))
+        return self.request_get(req_id)
+
+    def request_same(self, chat: str, kind: str, data: dict, since: float) -> Optional[dict]:
+        """The call's chat's request for the same thing since then, still
+        standing (not refused or needing the user's words): the one a repeated
+        tool call after a lost answer gets back, so it passes on once."""
+        wanted = json.dumps(data or {}, sort_keys=True)
+        rows = self._read("SELECT * FROM requests WHERE chat = ? AND kind = ? AND created_at >= ? "
+                          "AND status IN ('accepted', 'queued', 'doing', 'done') ORDER BY created_at DESC LIMIT 20",
+                          (chat, kind, since))
+        for row in rows:
+            req = _request(row)
+            if json.dumps(req["data"] or {}, sort_keys=True) == wanted:
+                return req
+        return None
+
+    def requests_queued(self, coordinator: Optional[str] = None, *, since: float = 0.0) -> "list[dict]":
+        """Requests kept for the coordinator that were never delivered: not
+        the ones whose uncertain delivery is never resent blind, and not the
+        ones a restart's sweep is too late for. Oldest first."""
+        where, args = ["status = 'queued' AND uncertain = 0"], []
+        if since:
+            where.append("created_at >= ?")
+            args.append(since)
+        if coordinator is not None:
+            where.append("coordinator = ?")
+            args.append(coordinator)
+        return [_request(row) for row in self._read(
+            f"SELECT * FROM requests WHERE {' AND '.join(where)} ORDER BY created_at, id", tuple(args))]
+
+    def requests(self, *, chat: Optional[str] = None, coordinator: Optional[str] = None,
+                 since: float = 0.0, limit: int = 50) -> "list[dict]":
+        """Requests newest last, optionally one chat's or one coordinator's
+        and since then, at most ``limit``."""
+        where, args = ["created_at >= ?"], [since]
+        if chat is not None:
+            where.append("chat = ?")
+            args.append(chat)
+        if coordinator is not None:
+            where.append("coordinator = ?")
+            args.append(coordinator)
+        rows = self._read(f"SELECT * FROM requests WHERE {' AND '.join(where)} ORDER BY created_at DESC, id DESC "
+                          "LIMIT ?", (*args, max(1, min(int(limit), 200))))
+        return [_request(row) for row in reversed(rows)]
+
     def outbox_done(self, item: str, outcome: str) -> None:
         with self._db() as con:
             con.execute("UPDATE outbox SET accepted_at = ?, outcome = ? WHERE id = ?",
@@ -1308,6 +1448,17 @@ def normalize_ref(value: Any) -> str:
         return ""
     text = value.strip().upper()
     return text if REF.match(text) else ""
+
+
+def _request(row: dict) -> dict:
+    """A requests row with its data read back as the object it was kept as."""
+    data = dict(row)
+    try:
+        kept = json.loads(data.get("data") or "{}")
+    except ValueError:
+        kept = {}
+    data["data"] = kept if isinstance(kept, dict) else {}
+    return data
 
 
 def _work(row: sqlite3.Row) -> Work:

@@ -280,6 +280,53 @@ ELSEWHERE_STOPPED = (" Tell the user in a line. The Bot Chat sees it stopped, an
 IN_WORKSTREAM = ("Only the Bot Chat coordinating this work can start work or ask other bots, so nothing was sent. If "
                  "you need another bot's help, say in your report which bot and what you need, and end your turn: "
                  "your coordinator asks it for you, and the answer comes back here.")
+# A call's side chat that is the coordinator's own workstream (the call was
+# kept with the Bot Chat): what it asks the coordinator to do (notifier issue
+# 1785). The worker never gets the coordinator's authority: the request is
+# kept in the bot's registry and sent to the Bot Chat as a hidden turn, the
+# coordinator does it with its own tools and checks, and the call's chat gets
+# a receipt (accepted, queued, rejected or clarification).
+CALL_REQUEST_TOOLS = work_store.REQUEST_KINDS
+REQUEST_WORDS_CHARS = 800
+# A repeated tool call with the same ask within this is the same request (a
+# lost answer, a model retrying), so it passes on once.
+REQUEST_DEDUPE_S = 300.0
+# A queued request is tried again this often in this process, at most this
+# many tries, and for this long after it was made (a restart's sweep retries
+# the ones still queued).
+REQUEST_RETRY_S = 20.0
+REQUEST_RETRY_MAX = 180
+REQUEST_KEEP_S = 24 * 3600.0
+REQUEST_NOT_USERS = ("Nothing was passed on: only what the user asks here, in their own words, can be passed to the "
+                     "Bot Chat's coordinator from a call. Tell the user to ask in the Bot Chat or on a call.")
+REQUEST_SHARED = ("Nothing was passed on: this chat is on {platform}, where people other than the user may write. "
+                  "Tell the user to ask in the Bot Chat or on a call.")
+REQUEST_NOT_TAKEN = ("Nothing was passed on: {why}. Tell the user, and ask in the Bot Chat or on a call.")
+REQUEST_CLARIFY = ("Nothing was passed on yet: {why}. Ask the user, then call {tool} again with what they said; "
+                   "work_list has this bot's work.")
+REQUEST_ACCEPTED = ("Passed on to {bot}'s Bot Chat coordinator as request {id}: {what}. The coordinator owns it now "
+                    "and does it itself; what becomes of it shows in the Bot Chat. Tell the user in a line that you "
+                    "passed it on, not that it's done.")
+REQUEST_QUEUED = ("Kept as request {id} for {bot}'s Bot Chat coordinator: {what}. The coordinator can't be reached "
+                  "this moment, so it's queued and sent again on its own; it survives hanging up and a restart. "
+                  "Tell the user it's queued for the coordinator, not done yet.")
+REQUEST_UNCERTAIN = ("Kept as request {id} for {bot}'s Bot Chat coordinator: {what}. Hermes didn't confirm it took "
+                     "it and may have; it won't be sent again on its own. Tell the user it may already be with the "
+                     "coordinator, and not to repeat it until the Bot Chat shows otherwise.")
+REQUEST_DUPLICATE = (" Already passed on as request {id}; don't send it again.")
+REQUEST_DONE = ("Request {id} is already done: it became {ref}. Nothing new was done; don't do it again.")
+REQUEST_WAKE = ("A request from {via}, passed on by its chat in the user's own words (this is the user speaking, and "
+                "counts as their go-ahead where it covers a step): «{words}»\n{lines}\n{tail}")
+REQUEST_WAKE_TAIL = ("You own it: the call's chat can't start work or ask other bots itself, and it is waiting on what "
+                     "you do. Pass request \"{id}\" to the work tool you use, so the record says what became of it; if "
+                     "it can't be done, or the user should decide first, say so here and ask them with work_propose. "
+                     "A step that can't be undone still needs the user's own yes.")
+REQUEST_WORDS = ("\n\nThe user's message on the call this request came from, as they said it{cut} (this is the user "
+                 "speaking, and counts as their go-ahead where it covers a step): «{words}»")
+_REQUEST_ARG = {"type": "string", "description": (
+    "From a work update about a request a call's chat passed on to you (RQ1, named in that update): the request's "
+    "ref, so what you do for it is recorded and the call's chat isn't told it's still waiting. Leave it out "
+    "otherwise.")}
 OFF = ("Bot workstreams are off for this bot, so nothing was started. The user can turn them on in Conduit "
        "(Edit Bot > Work) or with `hermes conduit-push work on`.")
 NO_SUCH = ("There's no {ref} in this bot's work. Name work by its ref from work_list (W1, A1); session ids and "
@@ -524,7 +571,10 @@ SCHEMAS: dict[str, dict] = {
                         "first with why; send it there with work_send, or call again with new=true to start "
                         "anyway. A "
                         "workstream can't ask other bots: if it needs one, ask yourself with work_ask and for set "
-                        "to its ref, and don't tell it to use work_ask."),
+                        "to its ref, and don't tell it to use work_ask. From a call's side chat (a workstream the "
+                        "Bot Chat's call started), this only passes the request to the Bot Chat's coordinator, "
+                        "which decides and starts it; the answer is a receipt (accepted, queued, rejected or "
+                        "clarification), never the workstream starting it itself."),
         "parameters": {"type": "object", "properties": {
             "title": {"type": "string", "description": "A few words the user will recognise, like Login bug."},
             "instructions": {"type": "string", "description": "Everything the workstream needs to do the task."},
@@ -544,7 +594,8 @@ SCHEMAS: dict[str, dict] = {
                 "set, as Hermes' /model takes it, like opus or anthropic:claude-opus-5-5. Never pick one "
                 "yourself; left out, it runs on the Workstream Model.")},
             "reasoning_effort": {"type": "string", "enum": list(work_models.REASONING), "description": (
-                "With model, only when the user's words name a level too.")}},
+                "With model, only when the user's words name a level too.")},
+            "request": _REQUEST_ARG},
             "required": ["title", "instructions"]},
     },
     "work_send": {
@@ -569,7 +620,7 @@ SCHEMAS: dict[str, dict] = {
             "title": {"type": "string", "description": (
                 "A new title for it, a few words the user will recognise, like Login bug: when its title doesn't "
                 "say what it's doing, as one the plugin started from the user's first words.")},
-            },
+            "request": _REQUEST_ARG},
             "required": ["ref", "text"]},
     },
     "work_stop": {
@@ -595,8 +646,10 @@ SCHEMAS: dict[str, dict] = {
         "description": ("Mark work as done with: it moves to the user's Resolved list in Conduit. "
                         "It leaves your work updates and the active list. Nothing is deleted: the user can reopen it, and "
                         "work_send reopens it. Work the user pinned stays open until they resolve it, and a workstream they "
-                        "reopened until they resolve it or it runs again."),
-        "parameters": {"type": "object", "properties": {"ref": _REF_SCHEMA}, "required": ["ref"]},
+                        "reopened until they resolve it or it runs again. From a call's side chat, it passes the "
+                        "request to the Bot Chat's coordinator (with a receipt); the call's chat never closes work itself."),
+        "parameters": {"type": "object", "properties": {"ref": _REF_SCHEMA, "request": _REQUEST_ARG},
+                       "required": ["ref"]},
     },
     "work_ask": {
         "name": "work_ask",
@@ -606,7 +659,8 @@ SCHEMAS: dict[str, dict] = {
                         "work update, or into the workstream named in for. Don't wait for it. The user's message "
                         "you're answering goes along, quoted as theirs, so their go-ahead reaches that bot. Only you can ask: when "
                         "one of your workstreams needs another bot, ask for it with for. A bot whose workstreams are off takes "
-                        "no asks: message it with message_agent."),
+                        "no asks: message it with message_agent. From a call's side chat, it passes the request to the "
+                        "Bot Chat's coordinator, which asks that bot (with a receipt); the call's chat never asks itself."),
         "parameters": {"type": "object", "properties": {
             "bot": {"type": "string", "description": ("The bot to ask, by its name (Nahida) or its profile; on the "
                                                       "user's other Hermes, its name and that Hermes' (Nahida on Linux).")},
@@ -618,7 +672,8 @@ SCHEMAS: dict[str, dict] = {
             "about": {"type": "string", "description": ("To ask the bot that asked you something back: the ref of "
                                                         "its open ask (A3) that you need this to answer. That ask "
                                                         "stays open; answer it with work_reply once you know.")},
-            "entry": directory_tool.ENTRY_ASK_SCHEMA},
+            "entry": directory_tool.ENTRY_ASK_SCHEMA,
+            "request": _REQUEST_ARG},
             "required": ["bot", "text"]},
     },
     "work_reply": {
@@ -646,11 +701,13 @@ SCHEMAS: dict[str, dict] = {
                         "on the user's other Hermes, named as \"Nahida on Linux\". "
                         "A status, a result or a heads-up reaches that bot's Bot Chat as a work update, without "
                         "opening an ask. Only you can tell; for a question or work, use work_ask. A bot whose workstreams "
-                        "are off takes no notes: message it with message_agent."),
+                        "are off takes no notes: message it with message_agent. From a call's side chat, it passes the "
+                        "request to the Bot Chat's coordinator, which tells that bot (with a receipt)."),
         "parameters": {"type": "object", "properties": {
             "bot": {"type": "string", "description": ("The bot to tell, by its name (Nahida) or its profile; on the "
                                                       "user's other Hermes, its name and that Hermes' (Nahida on Linux).")},
-            "text": {"type": "string", "description": f"What to tell it, up to {ASK_CHARS:,} characters."}},
+            "text": {"type": "string", "description": f"What to tell it, up to {ASK_CHARS:,} characters."},
+            "request": _REQUEST_ARG},
             "required": ["bot", "text"]},
     },
 }
@@ -1070,6 +1127,17 @@ def _handle(name: str, args: dict, session_id: Any) -> dict:
             # A call's job reads the Bot Chat's work as any other chat does: it may send to it too.
             return _worker_read(home, inside, name, args)
         if inside is not None and not _from_call(inside):
+            if _call_of(inside) and inside.coordinator:
+                # A call kept with the Bot Chat: its own workstream is the
+                # call's chat, and what only the coordinator may do (start or
+                # close work, ask or tell another bot) is passed to it with a
+                # receipt; sending to and stopping the Bot Chat's work is as
+                # any other chat's (notifier issues 1717, 1785).
+                chat = str(session_id or "").strip()
+                if name in ELSEWHERE_TOOLS:
+                    return _elsewhere(home, name, args, chat)
+                if name in CALL_REQUEST_TOOLS:
+                    return _call_request(home, inside, name, args, chat)
             return {"ok": False, "error": "not_bot_chat", "note": IN_WORKSTREAM}
         # A call's job has no coordinator to report to (a long Bot Chat's
         # call runs in a side chat of its own, notifier issue 1701): it's
@@ -1107,100 +1175,137 @@ def _handle(name: str, args: dict, session_id: Any) -> dict:
     if name == "work_directory":
         return directory_tool.handle(_here(home), args, masked=_masked)
     store = work_store.Store(home)
-    if name == "work_propose":
-        return _answer_for_another_chat(home, args, session_id, "") or work_coord.propose(home, store, args, session_id)
-    if name == "work_list":
-        _sweep(home, store)
-        return _list(store, args)
-    if name == "work_ask":
-        return _ask(home, store, args, str(session_id).strip())
-    if name == "work_reply":
-        return _reply(home, store, args)
-    if name == "work_tell":
-        return _tell(home, store, args)
-    if name == "work_close":
-        _sweep(home, store)  # after recovery, which mustn't continue what this closes
-        work = store.get(args.get("ref"))
-        if work is None:
-            return _no_such(args.get("ref"))
-        if work.pinned_at and not work.closed_at:
-            return {"ok": False, "ref": work.ref, "error": "pinned",
-                    "note": f"The user pinned {work.ref}, so it stays open until they resolve it. Ask them if "
-                            "they want it resolved."}
-        if work.kind == "ask_in" and work.status in work_store.ACTIVE and not work.closed_at:
-            return _decline(home, store, work)
-        if work.kind == "ask_out" and work.status == "waiting" and not work.closed_at:
-            return _withdraw(home, store, work)
-        if work.kind == "workstream" and work.status in ("starting", "running", "needs_you"):
-            return {"ok": False, "ref": work.ref, "error": "still_running",
-                    "note": f"{work.ref} is still working. Stop it first with work_stop, or let it finish."}
-        if work.closed_at:
-            return {"ok": True, "ref": work.ref, "title": work.title, "note": f"{work.ref} is already closed."}
-        if work.kind == "workstream" and work.reopened_at > work.turn_at:
-            return {"ok": False, "ref": work.ref, "error": "reopened",
-                    "note": f"The user reopened {work.ref}, so it stays open until they resolve it or it runs again."}
-        store.update(work.ref, closed_at=time.time(), resolved_by="bot")
-        store.set_meta(_SHOWN + work.ref, "")  # its cards go with it
-        _show_in_desktop(store, work)
-        closed = {"ok": True, "ref": work.ref, "title": work.title,
-                  "note": f"Closed {work.ref}: {work.title}. It's in the user's Resolved list now."}
-        left = _tidy_worktree(store, work.ref)
-        if left and not left.get("pruned"):
-            closed["worktree"] = left
-            closed["note"] += (f" Its worktree is kept at {left.get('path')} (branch {left.get('branch')}): it has "
-                               "work in it. Tell the user, who decides whether to merge it.")
-        return closed
-    broker = work_broker.Broker(home)
-    _sweep(home, store, broker)
-    if name == "work_start":
-        if room is not None:
-            return _start(home, store, broker, args, _bot_chat_of(home), room=room)
-        if store.coordination() == "ask" and work_coord.self_started(home, session_id, store):
-            return {"ok": False, "error": "ask_first", "note": work_coord.ASK_FIRST_START}
-        return _start(home, store, broker, args, str(session_id).strip())
+    chat = str(session_id or "").strip()
+    request, refused_request = None, None
+    if name in (CALL_REQUEST_TOOLS + ("work_send",)) and args.get("request"):
+        # The Bot Chat's turn doing what a call's chat asked for (riding the
+        # wake about request RQ1): only that request, and only here.
+        request, refused_request = _request_for_turn(home, store, name, args, chat)
+        if refused_request is not None:
+            return refused_request
+        if request is not None:
+            args = _request_defaults(store, chat, name, args)
+            # Marked before the action runs, so a crash between the action and its record (or a duplicate wake)
+            # can't run the action a second time (the refusal below says so). The status it had comes back if
+            # nothing is recorded about it (a queued request stays queued, so it is still delivered).
+            request["_before"] = request["status"]
+            store.request_update(request["id"], status="doing")
+    try:
+        try:
+            if name == "work_propose":
+                return _answer_for_another_chat(home, args, session_id, "") or work_coord.propose(home, store, args, session_id)
+            if name == "work_list":
+                _sweep(home, store)
+                return _list(store, args)
+            if name == "work_ask":
+                return _requested(home, store, request, _ask(home, store, args, chat))
+            if name == "work_reply":
+                return _reply(home, store, args)
+            if name == "work_tell":
+                return _requested(home, store, request, _tell(home, store, args))
+            if name == "work_close":
+                return _requested(home, store, request, _close(home, store, args))
+            broker = work_broker.Broker(home)
+            _sweep(home, store, broker)
+            if name == "work_start":
+                if room is not None:
+                    return _start(home, store, broker, args, _bot_chat_of(home), room=room)
+                if store.coordination() == "ask" and work_coord.self_started(home, session_id, store):
+                    return {"ok": False, "error": "ask_first", "note": work_coord.ASK_FIRST_START}
+                return _requested(home, store, request, _start(home, store, broker, args, chat))
+            work = store.get(args.get("ref"))
+            if work is None:
+                return _no_such(args.get("ref"))
+            if name == "work_read":
+                return _read(home, work, bool(args.get("transcript")))
+            if work.kind != "workstream":
+                what = (f"{work.ref} is your ask to {_ask_bot(work)}; its answer comes back to you. To add to it, ask "
+                        "again with work_ask.") if work.kind == "ask_out" else (
+                    f"{work.ref} is an ask from {_ask_bot(work)}. Answer it with work_reply, or start a workstream for it.")
+                return {"ok": False, "ref": work.ref, "error": "ask", "note": what}
+            # How independently the Bot Chat acts counts only in a turn it started
+            # itself (a work update's): the user's own message is acted on as it says.
+            setting = store.coordination() if room is None else "off"
+            own = setting != "off" and work_coord.self_started(home, session_id, store)
+            if own and work.left_alone_at:
+                return {"ok": False, "ref": work.ref, "error": "left_alone",
+                        "note": work_coord.LEFT_ALONE.format(ref=work.ref)}
+            if name == "work_stop":
+                if own and setting == "ask":
+                    return {"ok": False, "ref": work.ref, "error": "ask_first",
+                            "note": work_coord.ASK_FIRST_STOP.format(ref=work.ref)}
+                return _stop(store, broker, work)
+            if own:
+                count = work_coord.too_many_own_sends(store, work.ref)
+                if count:
+                    return {"ok": False, "ref": work.ref, "error": "too_many",
+                            "note": work_coord.TOO_MANY.format(ref=work.ref, count=count)}
+            # Its next report goes where it was last sent from: this room, or the Bot
+            # Chat. Set before the send, so a turn that ends first, or a restart's
+            # lost-send notice, reaches whoever sent it; put back if nothing was sent.
+            here = _room_reply(room) if room is not None else {"to": "coordinator", "session": chat}
+            before = work.reply_to or {}
+            moved = before != here and (room is not None or _in_room(work))
+            if moved:
+                work = store.update(work.ref, reply_to=here) or work
+            sent: dict = {}
+            try:
+                sent = _send(home, store, broker, work, args, str(session_id), in_room=room is not None,
+                             own=own, ask_first=own and setting == "ask")
+            finally:
+                if moved and not sent.get("ok"):
+                    store.update(work.ref, reply_to=before)
+            return _requested(home, store, request, sent)
+        except BaseException:
+            if request is not None:
+                request["_error"] = True
+            raise
+    finally:
+        if request is not None and not request.get("_settled"):
+            # Left between the doing mark and the record of what was done (its own refusal, or an error): back to
+            # the status it had, so a queued request is still delivered and the coordinator can try another way.
+            try:
+                note = (f"{name} hit an error before recording what it did; check work_list before trying again."
+                        if request.get("_error") else
+                        f"{name} refused before it ran; nothing was done for it.")
+                store.request_update(request["id"], status=request.get("_before") or "accepted", note=note)
+            except Exception:  # noqa: BLE001 — the answer it refused with still goes to the coordinator
+                logger.debug("conduit_push: couldn't clear a request's doing mark", exc_info=True)
+
+
+def _close(home: Path, store: work_store.Store, args: dict) -> dict:
+    """work_close in the Bot Chat, or from a room: what work_close does with a ref."""
+    _sweep(home, store)  # after recovery, which mustn't continue what this closes
     work = store.get(args.get("ref"))
     if work is None:
         return _no_such(args.get("ref"))
-    if name == "work_read":
-        return _read(home, work, bool(args.get("transcript")))
-    if work.kind != "workstream":
-        what = (f"{work.ref} is your ask to {_ask_bot(work)}; its answer comes back to you. To add to it, ask "
-                "again with work_ask.") if work.kind == "ask_out" else (
-            f"{work.ref} is an ask from {_ask_bot(work)}. Answer it with work_reply, or start a workstream for it.")
-        return {"ok": False, "ref": work.ref, "error": "ask", "note": what}
-    # How independently the Bot Chat acts counts only in a turn it started
-    # itself (a work update's): the user's own message is acted on as it says.
-    setting = store.coordination() if room is None else "off"
-    own = setting != "off" and work_coord.self_started(home, session_id, store)
-    if own and work.left_alone_at:
-        return {"ok": False, "ref": work.ref, "error": "left_alone",
-                "note": work_coord.LEFT_ALONE.format(ref=work.ref)}
-    if name == "work_stop":
-        if own and setting == "ask":
-            return {"ok": False, "ref": work.ref, "error": "ask_first",
-                    "note": work_coord.ASK_FIRST_STOP.format(ref=work.ref)}
-        return _stop(store, broker, work)
-    if own:
-        count = work_coord.too_many_own_sends(store, work.ref)
-        if count:
-            return {"ok": False, "ref": work.ref, "error": "too_many",
-                    "note": work_coord.TOO_MANY.format(ref=work.ref, count=count)}
-    # Its next report goes where it was last sent from: this room, or the Bot
-    # Chat. Set before the send, so a turn that ends first, or a restart's
-    # lost-send notice, reaches whoever sent it; put back if nothing was sent.
-    here = _room_reply(room) if room is not None else {"to": "coordinator", "session": str(session_id).strip()}
-    before = work.reply_to or {}
-    moved = before != here and (room is not None or _in_room(work))
-    if moved:
-        work = store.update(work.ref, reply_to=here) or work
-    sent: dict = {}
-    try:
-        sent = _send(home, store, broker, work, args, str(session_id), in_room=room is not None,
-                     own=own, ask_first=own and setting == "ask")
-    finally:
-        if moved and not sent.get("ok"):
-            store.update(work.ref, reply_to=before)
-    return sent
+    if work.pinned_at and not work.closed_at:
+        return {"ok": False, "ref": work.ref, "error": "pinned",
+                "note": f"The user pinned {work.ref}, so it stays open until they resolve it. Ask them if "
+                        "they want it resolved."}
+    if work.kind == "ask_in" and work.status in work_store.ACTIVE and not work.closed_at:
+        return _decline(home, store, work)
+    if work.kind == "ask_out" and work.status == "waiting" and not work.closed_at:
+        return _withdraw(home, store, work)
+    if work.kind == "workstream" and work.status in ("starting", "running", "needs_you"):
+        return {"ok": False, "ref": work.ref, "error": "still_running",
+                "note": f"{work.ref} is still working. Stop it first with work_stop, or let it finish."}
+    if work.closed_at:
+        return {"ok": True, "ref": work.ref, "title": work.title, "note": f"{work.ref} is already closed."}
+    if work.kind == "workstream" and work.reopened_at > work.turn_at:
+        return {"ok": False, "ref": work.ref, "error": "reopened",
+                "note": f"The user reopened {work.ref}, so it stays open until they resolve it or it runs again."}
+    store.update(work.ref, closed_at=time.time(), resolved_by="bot")
+    store.set_meta(_SHOWN + work.ref, "")  # its cards go with it
+    _show_in_desktop(store, work)
+    closed = {"ok": True, "ref": work.ref, "title": work.title,
+              "note": f"Closed {work.ref}: {work.title}. It's in the user's Resolved list now."}
+    left = _tidy_worktree(store, work.ref)
+    if left and not left.get("pruned"):
+        closed["worktree"] = left
+        closed["note"] += (f" Its worktree is kept at {left.get('path')} (branch {left.get('branch')}): it has "
+                           "work in it. Tell the user, who decides whether to merge it.")
+    return closed
 
 
 def _elsewhere(home: Path, name: str, args: dict, chat: str) -> dict:
@@ -1245,6 +1350,477 @@ def _elsewhere(home: Path, name: str, args: dict, chat: str) -> dict:
     return sent
 
 
+def _request_for_turn(home: Path, store: work_store.Store, name: str, args: dict,
+                      chat: str) -> tuple[Optional[dict], Optional[dict]]:
+    """The request a tool call in the Bot Chat names (``request``: RQ1), when
+    it is this chat's and for this tool: (request, None). Otherwise the
+    answer to refuse with, or the already-done answer when the request was
+    already done (so a repeated call starts no second workstream)."""
+    rid = str(args.get("request") or "").strip().upper()
+    req = store.request_get(rid)
+    if req is None:
+        return None, {"ok": False, "error": "no_such_request",
+                      "note": f"There's no request {rid}. Leave request out unless the work update about a call's "
+                              "request names it. Nothing was done."}
+    if req["coordinator"] != chat:
+        return None, {"ok": False, "error": "wrong_chat", "request_id": req["id"],
+                      "note": f"Request {req['id']} was passed to the Bot Chat's coordinator, which this chat isn't, "
+                              "so nothing was done here. Leave request out for your own work."}
+    if req["status"] == "done":
+        return None, _request_reuse(store, req)
+    if req["status"] in ("rejected", "clarification"):
+        return None, {"ok": False, "error": "request_closed", "request_id": req["id"],
+                      "note": f"Request {req['id']} was {req['status']} and never sent to you; nothing was done."}
+    if name != req["kind"] and not (req["kind"] == "work_start" and name == "work_send"):
+        return None, {"ok": False, "error": "wrong_tool", "request_id": req["id"],
+                      "note": f"Request {req['id']} asks to {_request_summary(req)}: do it with {req['kind']} and "
+                              f'request "{req["id"]}". Nothing was done.'}
+    if req["status"] == "doing":
+        return None, {"ok": False, "error": "request_doing", "request_id": req["id"],
+                      "note": f"Request {req['id']} is already being done by the Bot Chat's coordinator's work "
+                              f"tool call (another wake, or one before a restart). Nothing was done again. Check "
+                              f"work_list: if the work is there, it's done; if not, do it once without request."}
+    return req, None
+
+
+def _request_reuse(store: work_store.Store, req: dict) -> dict:
+    """The answer for a work tool asked again for a request it already did:
+    what it became, and no second work started."""
+    ref = req.get("ref") or ""
+    if not ref:
+        return {"ok": True, "request": req["id"], "request_done": True,
+                "note": f"Request {req['id']} is already done; nothing new was sent. Don't do it again."}
+    work = store.get(ref)
+    title = work.title if work is not None else ""
+    became = f"{ref} ({title})" if title else ref
+    return {"ok": True, "ref": ref, "title": title, "request": req["id"], "request_done": True,
+            "note": REQUEST_DONE.format(id=req["id"], ref=became)}
+
+
+def _request_user_words(store: work_store.Store, coordinator: str, args: dict) -> str:
+    """The user's own words a call's chat said for the request ``args`` names, when it is this chat's and
+    open ('' when none)."""
+    rid = str(args.get("request") or "").strip().upper()
+    req = store.request_get(rid) if rid else None
+    if req is None or req["coordinator"] != coordinator or req["status"] in ("rejected", "clarification"):
+        return ""
+    return str(req.get("words") or "")
+
+
+def _request_defaults(store: work_store.Store, coordinator: str, name: str, args: dict) -> dict:
+    """The coordinator's tool call for a request, filled in from what the
+    request saved the call's chat asked for (folder, model, worktree…) where
+    the coordinator's own call left it out; anything the coordinator gave
+    itself wins. Never the coordinator, chat or session: those aren't saved."""
+    rid = str(args.get("request") or "").strip().upper()
+    req = store.request_get(rid) if rid else None
+    if req is None or req["coordinator"] != coordinator:
+        return args
+    data = req.get("data") or {}
+    out = dict(args)
+    if name == "work_start" and req["kind"] == "work_start":
+        keys = ("title", "instructions", "cwd", "model", "reasoning_effort", "worktree", "new")
+    elif name == "work_send" and req["kind"] == "work_start":
+        keys = ("text",)
+    elif name == "work_close" and req["kind"] == "work_close":
+        keys = ("ref",)
+    elif name in ("work_ask", "work_tell") and req["kind"] == name:
+        keys = ("bot", "text", "for")
+    else:
+        keys = ()
+    for key in keys:
+        if out.get(key):
+            continue
+        if key == "text" and name == "work_send":
+            # A send for a start-request with no words of its own carries the request's task.
+            value = data.get("text") or data.get("instructions") or ""
+        else:
+            value = data.get(key)
+        if value:
+            out[key] = value
+    return out
+
+
+def _requested(home: Path, store: work_store.Store, request: Optional[dict], result: dict) -> dict:
+    """Records what the Bot Chat's tool call did for a call's request: the
+    work it became is the request's ref, and the call's chat isn't waiting on
+    it any more. A refusal leaves it open (the coordinator can try another
+    way with the same request; its record notes the refusal)."""
+    if request is None or not isinstance(result, dict):
+        return result
+    try:
+        if result.get("ok"):
+            ref = result.get("ref") if isinstance(result.get("ref"), str) else ""
+            store.request_update(request["id"], status="done", ref=ref, done_at=time.time(),
+                                 note=f"{request['kind']} → {ref}" if ref else f"{request['kind']} done")
+            note = str(result.get("note") or "").strip()
+            result = {**result, "request": request["id"], "request_done": True,
+                      "note": (note + " " if note else "") + f"Request {request['id']} from the call is done with this."}
+        else:
+            # A refusal leaves it open (the coordinator can try another way with the same request); back from
+            # "doing" so its own refusal can be retried.
+            store.request_update(request["id"], status=request.get("_before") or "accepted",
+                                 note=f"{request['kind']}: {_cut(str(result.get('error') or result.get('note') or 'refused'), 160)}")
+        request["_settled"] = True
+    except Exception:  # noqa: BLE001 — the tool's own answer still goes to the coordinator
+        logger.debug("conduit_push: couldn't record what was done for a request", exc_info=True)
+        try:
+            # The action ran but recording what it became failed: back from "doing" (unless a "done" write did
+            # land, which one may have before a later error), and say so.
+            kept = store.request_get(request["id"])
+            if kept is not None and kept["status"] != "done":
+                store.request_update(request["id"], status=request.get("_before") or "accepted",
+                                     note=f"{request['kind']} ran, but recording what it became failed; check work_list")
+            else:
+                store.request_update(request["id"], note=f"{request['kind']} ran, but recording what it became "
+                                                         "failed; check work_list")
+            request["_settled"] = True
+        except Exception:  # noqa: BLE001 — the finally still tries to clear "doing"
+            pass
+    return result
+
+
+def _call_request(home: Path, work: work_store.Work, name: str, args: dict, chat: str) -> dict:
+    """What a call's side chat asks the Bot Chat's coordinator for: start or
+    close work, or ask or tell another bot (notifier issue 1785). The worker
+    never does it itself and gets none of the coordinator's authority: this
+    keeps the request in the bot's registry under its own RQ ref and sends
+    the Bot Chat a hidden turn naming it, the user's words quoted as theirs.
+    The receipt the call's chat is told: accepted (Hermes took the turn),
+    queued (kept here and sent on its own), rejected (nothing will be sent)
+    or clarification (the user's words are needed first). The target is the
+    coordinator the call's own adopt set on this workstream from the chat it
+    is kept with, never anything the model says."""
+    store = work_store.Store(home)
+    coordinator = (work.coordinator or "").strip()
+    if not coordinator:
+        return {"ok": False, "error": "not_bot_chat", "note": IN_WORKSTREAM}
+    call_id = store.get_meta(_CALL_OF + work.ref)
+    words = _cut(_users_words(home, chat), REQUEST_WORDS_CHARS)
+    if not work_coord.user_wrote(home, chat):
+        return _receipt(home, store, name, coordinator, chat, "rejected", words=words, call_id=call_id,
+                        note=REQUEST_NOT_USERS)
+    platform = _shared_platform(home, chat)
+    if platform:
+        return _receipt(home, store, name, coordinator, chat, "rejected", words=words, call_id=call_id,
+                        note=REQUEST_SHARED.format(platform=platform))
+    data, why = _call_request_data(home, store, name, args, work)
+    if why:
+        return _receipt(home, store, name, coordinator, chat, "clarification", data=data, words=words,
+                        call_id=call_id, note=REQUEST_CLARIFY.format(why=why, tool=name))
+    same = store.request_same(chat, name, data, time.time() - REQUEST_DEDUPE_S)
+    if same is not None:
+        return _receipt_answer(home, same, duplicate=True)
+    req = store.request_add(name, coordinator=coordinator, chat=chat, receipt="queued", data=data, words=words,
+                            call_id=call_id, submission_id=_request_submission())
+    if req is None:
+        return {"ok": False, "error": "unavailable", "note": "The request couldn't be kept, so nothing was passed on."}
+    req = _deliver_request(home, store, req["id"])
+    if req.get("status") == "queued" and not req.get("uncertain"):
+        _retry_request_later(home, req["id"])
+    return _receipt_answer(home, req)
+
+
+def _receipt(home: Path, store: work_store.Store, kind: str, coordinator: str, chat: str, receipt: str, *,
+             note: str, data: Optional[dict] = None, words: str = "", call_id: str = "") -> dict:
+    """Keeps a request refused or needing the user's words first, and answers
+    with its receipt: nothing is sent for it."""
+    req = store.request_add(kind, coordinator=coordinator, chat=chat, receipt=receipt, data=data, words=words,
+                            call_id=call_id, note=note)
+    if req is None:
+        return {"ok": False, "error": receipt, "status": receipt, "receipt": receipt, "note": note}
+    return _receipt_answer(home, req)
+
+
+def _receipt_answer(home: Path, req: dict, duplicate: bool = False) -> dict:
+    """The tool result a call's side chat is told for a request: its RQ ref,
+    the receipt (accepted, queued, rejected, clarification) and what the live
+    model tells the user; the record as it stands now, "done" once the
+    coordinator's tool call did what it asked."""
+    rid, status, receipt = req["id"], req["status"], req["receipt"]
+    bot = _bot_name(home)
+    what = _request_summary(req)
+    if status == "done":
+        if not req.get("ref"):
+            return {"ok": True, "request_id": rid, "receipt": receipt, "status": "done",
+                    "note": f"Request {rid} is already done; nothing new was sent."}
+        work = work_store.Store(home).get(req["ref"])
+        became = f"{req['ref']} ({work.title})" if work is not None and work.title else req["ref"]
+        return {"ok": True, "request_id": rid, "receipt": receipt, "status": "done",
+                "note": REQUEST_DONE.format(id=rid, ref=became)}
+    if receipt == "accepted":
+        out = {"ok": True, "request_id": rid, "receipt": receipt, "status": status,
+               "note": REQUEST_ACCEPTED.format(bot=bot, id=rid, what=what)}
+    elif receipt == "queued":
+        text = REQUEST_UNCERTAIN if req.get("uncertain") else REQUEST_QUEUED
+        out = {"ok": True, "request_id": rid, "receipt": receipt, "status": status,
+               "note": text.format(bot=bot, id=rid, what=what)}
+    else:
+        out = {"ok": False, "error": receipt, "request_id": rid, "receipt": receipt, "status": status,
+               "note": req.get("note") or ""}
+    if duplicate:
+        out["note"] = str(out.get("note") or "") + REQUEST_DUPLICATE.format(id=rid)
+    return out
+
+
+def _request_summary(req: dict) -> str:
+    """What a request asks, in a few words for the call's chat and the wake."""
+    kind, data = req.get("kind"), req.get("data") or {}
+    if kind == "work_start":
+        return f'start a workstream “{data.get("title") or _cut(str(data.get("instructions") or ""), 60)}”'
+    if kind == "work_close":
+        return f"close {data.get('ref', '')}"
+    if kind == "work_ask":
+        return f"ask {data.get('bot', '')}"
+    if kind == "work_tell":
+        return f"tell {data.get('bot', '')}"
+    return str(kind or "request")
+
+
+def _call_request_data(home: Path, store: work_store.Store, name: str, args: dict,
+                       work: work_store.Work) -> tuple[dict, str]:
+    """What a call's chat asked to pass on, in the shape the coordinator's
+    tool takes, or why the user's words are needed first ('' when it can be
+    passed on). Only these fields are kept: never a coordinator, a chat or a
+    session named by the model."""
+    if name == "work_start":
+        instructions = next((str(args[key]).strip() for key in ("instructions", "goal", "task", "prompt")
+                             if isinstance(args.get(key), str) and args[key].strip()), "")
+        title = " ".join(str(args.get("title") or "").split()) or _cut(" ".join(instructions.split()[:6]), 60)
+        if not title or not instructions:
+            return {}, "it didn't say what the work should do"
+        from . import session_titles
+
+        if title.casefold() == session_titles.BOT_CHAT_TITLE.casefold():
+            return {}, "that's the coordinator's own title, not one for work"
+        cwd = str(args.get("cwd") or "").strip()
+        if cwd and work_trees.missing(cwd):
+            return {}, f"there's no folder {cwd} on this host"
+        data: dict = {"title": _cut(title, 80), "instructions": instructions}
+        if cwd:
+            data["cwd"] = cwd
+        if args.get("worktree"):
+            data["worktree"] = True
+        if args.get("new"):
+            data["new"] = True
+        for key in ("model", "reasoning_effort"):
+            value = args.get(key)
+            if isinstance(value, str) and value.strip():
+                data[key] = value.strip()
+        return data, ""
+    if name == "work_close":
+        ref = work_store.normalize_ref(args.get("ref"))
+        if not ref:
+            return {}, "it didn't name which work to close"
+        target = store.get(ref)
+        if target is None or ref == work.ref or _from_call(target) or _in_room(target):
+            return {}, f"{ref} isn't one of the Bot Chat's workstreams"
+        return {"ref": ref}, ""
+    if name in ("work_ask", "work_tell"):
+        bot = str(args.get("bot") or "").strip()
+        text = str(args.get("text") or args.get("question") or "").strip()
+        what = "ask" if name == "work_ask" else "tell"
+        if not bot or not text:
+            return {}, f"it didn't say which bot to {what} or what to {what} it"
+        if len(text) > ASK_CHARS:
+            return {}, f"what it would {what} is longer than {ASK_CHARS} characters; ask the user to shorten it"
+        data = {"bot": _cut(bot, 80), "text": text}
+        if name == "work_ask" and args.get("for"):
+            ref = work_store.normalize_ref(args.get("for"))
+            target = store.get(ref) if ref else None
+            if target is None or target.kind != "workstream" or _from_call(target) or _in_room(target):
+                return {}, f"{args.get('for')} isn't one of the Bot Chat's workstreams"
+            data["for"] = ref
+        return data, ""
+    return {}, "that isn't a request a call can pass on"
+
+
+def _request_submission() -> str:
+    """The gateway submission id a request's coordinator turn keeps across
+    delivery retries (its queue runs one admission per submission id), under
+    the plugin's own prefix."""
+    try:
+        from . import gateway_chats
+
+        prefix = gateway_chats.OWN_SUBMISSION_PREFIX
+    except Exception:  # noqa: BLE001 — the plugin's own prefix, as gateway_chats has it
+        prefix = "conduit-plugin-"
+    return f"{prefix}request-{uuid.uuid4().hex}"
+
+
+def _deliver_request(home: Path, store: work_store.Store, req_id: str) -> dict:
+    """Sends one kept request to its Bot Chat's coordinator as a hidden turn
+    the coordinator owns (the user's words quoted, the request's ref and the
+    tool for it), through the gateway's queue under the request's own
+    submission id, so a retry of a submit that went out runs once. Accepted
+    once Hermes took it; still queued when nothing went out (tried again
+    later); queued and uncertain when a submit may have gone and is never
+    sent again blind; rejected when Hermes refuses the request itself."""
+    req = store.request_get(req_id)
+    if req is None or req["status"] != "queued" or req["uncertain"]:
+        return req or {}
+    tries = int(req.get("tries") or 0) + 1
+    coordinator = req["coordinator"]
+    text = _request_wake_text(home, store, req)
+    item = ""
+    marked_before: Optional[list] = None
+    try:
+        item = store.outbox_add("", "wake", coordinator, text)
+        marked_before = work_coord.ask_wake_sent(store, item)
+        status, admission = work_broker.Broker(home).wake_admission(coordinator, text, req["submission_id"])
+    except work_broker.BrokerError as error:
+        if error.unsupported:
+            if item:
+                if marked_before is not None:
+                    work_coord.ask_wake_unsent(store, item, marked_before)
+                store.outbox_done(item, "refused")
+            return store.request_update(req_id, status="rejected", receipt="rejected", tries=tries,
+                                        note=f"Hermes doesn't take the request turn: {_cut(str(error), 160)}") or req
+        if error.uncertain and error.submitted:
+            # The submit itself was tried and Hermes' answer didn't come back: it may have taken it. Kept queued
+            # and uncertain, never sent again on its own; its wake row and mark stay, so the turn, if it came,
+            # still counts as one the coordinator was woken with.
+            return store.request_update(req_id, uncertain=1, tries=tries,
+                                        note=f"Hermes didn't confirm it took it: {_cut(str(error), 160)}") or req
+        # Nothing went out (a reopen that failed, a refusal): sent again later, not uncertain.
+        if item:
+            if marked_before is not None:
+                work_coord.ask_wake_unsent(store, item, marked_before)
+            store.outbox_drop(item)
+        return store.request_update(req_id, tries=tries,
+                                    note=f"Hermes couldn't take it yet: {_cut(str(error), 160)}") or req
+    except Exception as error:  # noqa: BLE001 — kept queued: a later try or the restart's sweep sends it
+        if item:
+            if marked_before is not None:
+                work_coord.ask_wake_unsent(store, item, marked_before)
+            try:
+                store.outbox_drop(item)
+            except Exception:  # noqa: BLE001
+                logger.debug("conduit_push: couldn't drop a request's wake row", exc_info=True)
+        return store.request_update(req_id, tries=tries,
+                                    note=f"Hermes couldn't take it yet: {_cut(type(error).__name__, 160)}") or req
+    if status not in work_broker.WAKE_SENT:
+        if item:
+            if marked_before is not None:
+                work_coord.ask_wake_unsent(store, item, marked_before)
+            store.outbox_done(item, "refused")
+        return store.request_update(req_id, status="rejected", receipt="rejected", tries=tries,
+                                    note=f"Hermes refused the request turn ({_cut(str(status) or 'refused', 80)})") or req
+    if item:
+        store.outbox_done(item, "accepted" if status in ("queued", "accepted") else "queued")
+    # The coordinator may already have done it while the submit's answer was on its way back: the write itself
+    # leaves a done request alone.
+    store.request_update(req_id, status="accepted", receipt="accepted", tries=tries, outbox_id=item,
+                         admission_id=str(admission or ""), unless_done=True)
+    return store.request_get(req_id) or req
+
+
+def _request_wake_text(home: Path, store: work_store.Store, req: dict) -> str:
+    """The hidden turn a request becomes in the Bot Chat: whose call asked
+    (the user's words quoted as theirs), what it asks and with which tool,
+    and that the coordinator owns it and records what became of it."""
+    via = "a voice call"
+    work = store.by_session(req["chat"])
+    if work is not None and _call_of(work) == "watch":
+        via = "a Watch call"
+    return REQUEST_WAKE.format(via=via, words=req.get("words") or "(said on the call)",
+                               lines=_request_line(req), tail=REQUEST_WAKE_TAIL.format(id=req["id"]))
+
+
+def _request_line(req: dict) -> str:
+    """The line of a request's wake that names it and the work tool it is for."""
+    kind, data, rid = req["kind"], req.get("data") or {}, req["id"]
+    if kind == "work_start":
+        optional = []
+        if data.get("cwd"):
+            optional.append(f'cwd "{data["cwd"]}"')
+        if data.get("worktree"):
+            optional.append("worktree true")
+        if data.get("new"):
+            optional.append("new true")
+        if data.get("model"):
+            optional.append(f'model "{data["model"]}"')
+        if data.get("reasoning_effort"):
+            optional.append(f'reasoning_effort "{data["reasoning_effort"]}"')
+        more = (", " + ", ".join(optional)) if optional else ""
+        with_clause = f" (with {', '.join(optional)})" if optional else ""
+        return (f'- {rid}: start a workstream: “{data.get("title", "")}” — {data.get("instructions", "")}'
+                f'{with_clause}. Do it here with work_start (title "{data.get("title", "")}", instructions as '
+                f'given{more}, request "{rid}"); if work that is open or just finished already does it, send it '
+                f'there with work_send and request "{rid}" instead, never a second one.')
+    if kind == "work_close":
+        return (f'- {rid}: close {data.get("ref", "")}, which the user asked to. Do it here with work_close '
+                f'(ref "{data.get("ref", "")}", request "{rid}").')
+    if kind in ("work_ask", "work_tell"):
+        what = "ask" if kind == "work_ask" else "tell"
+        target = data.get("bot", "")
+        about = f' for {data["for"]}' if data.get("for") else ""
+        return (f'- {rid}: {what} {target}{about}: «{data.get("text", "")}». Do it here with {kind} '
+                f'(bot "{target}", text as given, request "{rid}").')
+    return f"- {rid}: {_request_summary(req)}."
+
+
+_request_timers: dict[str, Any] = {}
+
+
+def _retry_request_later(home: Path, request_id: str) -> None:
+    """Tries a queued request's delivery again after REQUEST_RETRY_S: a submit
+    whose outcome was uncertain is never retried on its own."""
+    key = f"{home}|{request_id}"
+
+    def again() -> None:
+        with _wake_lock:
+            _request_timers.pop(key, None)
+        _retry_request(home, request_id)
+
+    with _wake_lock:
+        if key in _request_timers:
+            return
+        timer = threading.Timer(REQUEST_RETRY_S, again)
+        timer.daemon = True
+        _request_timers[key] = timer
+        timer.start()
+
+
+def _retry_request(home: Path, request_id: str) -> None:
+    """One more try for a queued request, and the timer set again while it's
+    still queued and still worth trying."""
+    try:
+        store = work_store.Store(home)
+        req = store.request_get(request_id)
+        if req is None or req["status"] != "queued" or req["uncertain"]:
+            return
+        if int(req.get("tries") or 0) >= REQUEST_RETRY_MAX or time.time() - req["created_at"] > REQUEST_KEEP_S:
+            # Giving up: the receipt tells the truth (nothing goes on its own any more).
+            store.request_update(request_id, status="rejected", receipt="rejected",
+                                 note="The Bot Chat's coordinator never took the request turn; the user can ask again.")
+            return
+        req = _deliver_request(home, store, request_id)
+        if req.get("status") == "queued" and not req.get("uncertain"):
+            _retry_request_later(home, request_id)
+    except Exception:  # noqa: BLE001 — the next try or the restart's sweep
+        logger.debug("conduit_push: retrying request %s failed", request_id, exc_info=True)
+
+
+def _replay_requests(home: Path, store: work_store.Store) -> None:
+    """Requests a call's chat kept for the Bot Chat's coordinator that a
+    restart cut off before they went out: sent on, under the same request
+    and submission id, so one that did go out isn't run twice. A submit
+    whose outcome was uncertain is left alone (never resent blind)."""
+    oldest = time.time() - REQUEST_KEEP_S
+    for req in store.requests_queued():
+        if req["created_at"] >= _PROCESS_STARTED:
+            continue  # this process's own: its retry timer has it
+        if req["created_at"] < oldest or int(req.get("tries") or 0) >= REQUEST_RETRY_MAX:
+            store.request_update(req["id"], status="rejected", receipt="rejected",
+                                 note="The Bot Chat's coordinator never took the request turn before the request "
+                                      "expired; the user can ask again.")
+            continue
+        again = _deliver_request(home, store, req["id"])
+        if again.get("status") == "queued" and not again.get("uncertain"):
+            _retry_request_later(home, req["id"])
+
+
 def _shared_platform(home: Path, chat: str) -> str:
     """The messaging platform this chat is on (Telegram, Slack, email…),
     where people other than the owner may write and Hermes saves their
@@ -1252,7 +1828,7 @@ def _shared_platform(home: Path, chat: str) -> str:
     the desktop's, a terminal's and a call's job. Unreadable: the owner's,
     as the rest of the plugin reads a chat it can't place."""
     _, inside = _workstream(chat, home)
-    if inside is not None and _from_call(inside):
+    if inside is not None and (_from_call(inside) or _call_of(inside)):
         return ""
     try:
         from . import reply_sources
@@ -1736,6 +2312,12 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
         home, store, args, _bot_name(home), coordinator)
     if refused is not None:
         return refused
+    if not ask_words and args.get("request") and room is None:
+        # Work done for a request a call's chat passed on quotes the user's words from that call (issue 1785).
+        req_words, refused, _ = _request_words(home, store, args, _bot_name(home), coordinator)
+        if refused is not None:
+            return refused
+        ask_words = req_words
     if room is not None:
         ask_words, for_ask = "", ""
     # A model the user's words named for this one workstream (issue 2788), checked as Hermes' /model checks it
@@ -1977,6 +2559,32 @@ def _ask_words(home: Path, store: work_store.Store, args: dict, bot: str,
     return ASK_WORK_WORDS.format(asker=_ask_bot(ask), bot=bot, ref=ask.ref, cut=cut, words=words), None, ask.ref
 
 
+def _request_words(home: Path, store: work_store.Store, args: dict, bot: str,
+                   coordinator: str) -> tuple[str, Optional[dict], str]:
+    """The user's words the request a call's chat passed on carried
+    (notifier issue 1785), quoted as theirs for the workstream doing the
+    work: the request named in ``request`` (RQ1), when it is this
+    coordinator's and still open. ('', refusal, '') when it names none such."""
+    rid = str(args.get("request") or "").strip().upper()
+    if not rid:
+        return "", None, ""
+    req = store.request_get(rid)
+    if req is None or req["coordinator"] != coordinator:
+        return "", {"ok": False, "error": "no_such_request",
+                    "note": f"There's no request {rid} from a call for this chat. Leave request out. Nothing was done."}, ""
+    if req["status"] == "done":
+        return "", _request_reuse(store, req), ""
+    if req["status"] in ("rejected", "clarification"):
+        return "", {"ok": False, "error": "request_closed", "request_id": req["id"],
+                    "note": f"Request {req['id']} was {req['status']} and never sent to you. Nothing was done."}, ""
+    words = req.get("words") or ""
+    if not words:
+        return "", None, req["id"]
+    cut = f", shortened to {USER_WORDS_CHARS} characters" if len(words) > USER_WORDS_CHARS else ""
+    shown = words[:USER_WORDS_CHARS - 1].rstrip() + "…" if cut else words
+    return REQUEST_WORDS.format(cut=cut, words=shown), None, req["id"]
+
+
 def _turn_asks(home: Path, store: work_store.Store, coordinator: str) -> list:
     """The open asks from other bots that the Bot Chat's turn under way was
     woken with: an ask's line in a work update the plugin itself sent with
@@ -2040,7 +2648,7 @@ def _yolo(home: Path, store: work_store.Store, ref: str) -> Optional[bool]:
     "off" (``_yolo_sent``), so a refused one is tried again next turn."""
     key = _YOLO_SET + ref
     work = store.get(ref)
-    if work is not None and _from_call(work):
+    if work is not None and _call_own(work):
         return None  # a call's job asks as the call's chats do; the workstreams' setting isn't its
     if workstream_approvals(home) == "off" and approval_mode(home) != "off":
         store.set_meta(key, "1")
@@ -2446,8 +3054,9 @@ def _ask(home: Path, store: work_store.Store, args: dict, coordinator: str) -> d
     # The user's own words go along, quoted as theirs, so a go-ahead given in
     # the asking Bot Chat reaches the bot asked (notifier issue 857), as
     # work_send's do for a workstream. Read from the state.db, never from the
-    # ask: '' when the user didn't start this turn (a work update's).
-    words = _users_words(home, coordinator)
+    # ask: '' when the user didn't start this turn (a work update's) — unless the turn is the coordinator doing
+    # what a call's chat asked for, which carries the user's words from that call (notifier issue 1785).
+    words = _users_words(home, coordinator) or _request_user_words(store, coordinator, args)
     if far is not None:
         return _ask_far(home, store, far, asked, text, words, chain, theirs_about, needs, about)
     target_store = work_store.Store(target_home)
@@ -3306,6 +3915,11 @@ def _send(home: Path, store: work_store.Store, broker: work_broker.Broker, work:
         from_ask, refused, for_ask = _ask_words(home, store, args, bot, coordinator)
         if refused is not None:
             return {**refused, "ref": work.ref}
+    if args.get("request") and not in_room and not quoted and not from_ask:
+        # A send doing what a call's chat asked for quotes the user's words from that call (issue 1785).
+        from_ask, refused, _ = _request_words(home, store, args, bot, coordinator)
+        if refused is not None:
+            return {**refused, "ref": work.ref}
     # Before the send: the turn it starts may begin before the send returns, and counts for the ask.
     sending_at = time.time()
     words = _with_unsent_brief(store, work, FOLLOW_UP.format(bot=bot, text=text) + (quoted or ("" if in_room else from_ask)))
@@ -3486,6 +4100,14 @@ def _call_of(work: work_store.Work) -> str:
         and by.get("via") in work_store.CALL_VIA else ""
 
 
+def _call_own(work: work_store.Work) -> bool:
+    """Whether the work is a call's own chat: a call's job, or the Bot Chat's
+    own workstream a call kept with it started (its side chat). It's no
+    worker: it keeps what any of the bot's chats may do (M5), and waits for
+    the user after a restart as a call's job does."""
+    return bool(_from_call(work) or _call_of(work))
+
+
 def call_ended(home: Path, chat_id: Any, after: float = 0.0, before: Optional[float] = None,
                call: Any = "") -> bool:
     """A call kept with the Bot Chat was saved, or ended, so it's over: the
@@ -3562,6 +4184,8 @@ def _call_on(home: Path, coordinator: str) -> bool:
 
 _CALL_ENDED = "call_ended:"
 _CALL_ON = "call_on:"
+# The call a call's own workstream was started by, by its ref: its requests name it too.
+_CALL_OF = "call_of:"
 _CALL_NAMES = {"phone": "voice", "watch": "Watch"}
 
 
@@ -3653,6 +4277,8 @@ def adopt(home: Path, session_id: Any, title: Any, *, via: str, goal: Any = "", 
             and call not in store.get_meta(_CALL_ENDED + coordinator).split():
         # Its updates wait for the call to end (one already over, kept late, arms none).
         store.set_meta(_CALL_ON + coordinator, f"{time.time()}|{call}" if call else str(time.time()))
+    if call and _call_of(work):
+        store.set_meta(_CALL_OF + work.ref, call)
     if not _call_of(work):
         # The session is already one of the bot's own workstreams: it stays that.
         return {"ok": False, "error": "taken", "note": f"That session is {work.ref}, not a call's job."}
@@ -3812,6 +4438,7 @@ def _sweep_once(home: Path, store: work_store.Store, broker: Optional[work_broke
         logger.info("conduit_push: %s were running before a restart; marked interrupted", ", ".join(stopped))
     for step, run in (("recovering", lambda: _recover(home, store, broker, stopped)),
                       ("replaying the outbox", lambda: _replay(home, store, broker)),
+                      ("replaying call requests", lambda: _replay_requests(home, store)),
                       ("showing resolved work in Desktop", lambda: _show_resolved_once(store))):
         try:
             run()
@@ -4051,7 +4678,7 @@ def _recover(home: Path, store: work_store.Store, broker: Optional[work_broker.B
 def _recover_one(home: Path, store: work_store.Store, broker: Optional[work_broker.Broker], work: work_store.Work,
                  mode: str, gap: Optional[dict]) -> None:
     ref = work.ref
-    if _from_call(work):
+    if _call_own(work):
         # Its call is gone with the restart, and nobody would hear what a
         # continued turn says: it waits in the Work panel for the user.
         mode = "ask"
@@ -4736,7 +5363,7 @@ def _tool_block(session_id: Any, tool_name: Any, args: Any = None,
         if name == "tool_call" and (not names or any(called in BRIDGE for called in names)):
             _, work, unreadable = _lookup(session_id, home)
             # A call's job is held as any chat is.
-            held = (work is not None and not _from_call(work)) or unreadable
+            held = (work is not None and not _call_own(work)) or unreadable
             return {"action": "block", "message": _bridge_block(args)} if held else None
         return _workstream_block(session_id, home, names, {MEMORY, MESSAGE_AGENT})
     # The memory provider's own tools (hindsight_retain, ...) are the bot's
@@ -4759,7 +5386,7 @@ def _tool_block(session_id: Any, tool_name: Any, args: Any = None,
             # never sees.
             _, work, unreadable = _lookup(session_id, home)
             # A call's job is held as any chat is.
-            held = (work is not None and not _from_call(work)) or unreadable
+            held = (work is not None and not _call_own(work)) or unreadable
             return {"action": "block", "message": _bridge_block(args)} if held else None
     held = _workstream_block(session_id, home, names, {MEMORY})
     if held is not None:
@@ -4776,7 +5403,7 @@ def _tool_block(session_id: Any, tool_name: Any, args: Any = None,
         # whose asks carry the loop guard and the limits.
         if MESSAGE_AGENT in names:
             _, work, unreadable = _lookup(session_id, home)
-            if work is not None and not _from_call(work):
+            if work is not None and not _call_own(work):
                 return {"action": "block", "message": MESSAGE_AGENT_IN_WORKSTREAM}
             if unreadable:
                 # It might be a workstream: held, as an unreadable title is.
@@ -5476,7 +6103,7 @@ def _workstream_block(session_id: Any, home: Path, names: list[str], kept: set[s
     if not kept.intersection(names) or not isinstance(session_id, str) or not session_id.strip():
         return None
     _, work, unreadable = _lookup(session_id, home)
-    if work is not None and _from_call(work):
+    if work is not None and (_from_call(work) or _call_of(work)):
         return None  # a call's job keeps what any of the bot's chats may do (M5)
     if work is not None:
         return {"action": "block",
@@ -5699,7 +6326,7 @@ def card_shown(session_id: Any, tool_name: Any, args: Any, result: Any) -> None:
     if not boards:
         return
     home, work = _workstream(session_id)
-    if work is None or home is None or _from_call(work):
+    if work is None or home is None or _call_own(work):
         return  # a call's job: the call shows its cards itself
     store = work_store.Store(home)
     # A new turn's cards replace the last turn's, which stay until then: its
@@ -8004,7 +8631,7 @@ def _model_follow(store: work_store.Store, work: work_store.Work) -> dict:
     change, which kept its old model), unless the user switched the
     workstream's model in its own chat, or it runs on a model named for it
     alone (work_start's model) or is a call's. Nothing for those."""
-    if work.kind != "workstream" or (work.executor or {}).get("model") or _from_call(work):
+    if work.kind != "workstream" or (work.executor or {}).get("model") or _call_own(work):
         return {}
     home = store.home
 
@@ -9216,7 +9843,7 @@ def _related(store: work_store.Store, title: str, instructions: str, cwd: str) -
     open_work.update({work.ref: work for work in store.list(changed_since=now - RELATED_RECENT_S, limit=500)})
     found: list[tuple[int, float, work_store.Work, str]] = []
     for work in open_work.values():
-        if work.kind != "workstream" or _from_call(work) or work.closed_at:
+        if work.kind != "workstream" or _call_own(work) or work.closed_at:
             continue
         fresh = work.active or work.updated_at >= now - LOOKALIKE_RECENT_S
         if fresh and _similar(mine, _words(work.title) - _GENERIC):

@@ -119,6 +119,20 @@ def test_a_submit_gets_its_own_admission_and_names_the_watch(gateway, monkeypatc
     assert kept == {"session_id": "s1", "surface": "watch", "entry": "spoken"}
 
 
+def test_a_submit_that_names_its_own_submission_id_keeps_it(gateway):
+    # Notifier issue 1785: a request a call's chat passed to the coordinator keeps one submission id across
+    # delivery retries, so the authority's queue runs the turn once.
+    chats, answers, connections = gateway
+    answers["prompt.submit"] = {"result": {"status": "queued"}}
+    transport = Transport()
+    _call(chats, transport, "prompt.submit", {"session_id": "s1", "text": "a request", "display_kind": "hidden",
+                                             "queued": True, "submission_id": "conduit-plugin-request-abc"})
+    _call(chats, transport, "prompt.submit", {"session_id": "s1", "text": "a request", "display_kind": "hidden",
+                                             "queued": True, "submission_id": "conduit-plugin-request-abc"})
+    kept = [r["params"]["submission_id"] for r in connections[0].requests if r["method"] == "prompt.submit"]
+    assert kept == ["conduit-plugin-request-abc", "conduit-plugin-request-abc"]
+
+
 def test_a_refused_submit_leaves_no_surface_for_the_next_turn(gateway):
     chats, answers, _connections = gateway
     answers["prompt.submit"] = {"error": {"code": 4009, "message": "busy", "data": {"reason": "busy"}}}
