@@ -403,3 +403,27 @@ def test_profiles_keep_their_own_drafts_and_stars(route_home):
 
 def test_chat_sync_is_a_capability():
     assert "chat-sync" in api.capabilities.ROUTE_CAPABILITIES
+
+
+def test_a_single_draft_too_large_for_the_file_is_refused_not_evicting_others(store, monkeypatch):
+    monkeypatch.setattr(sync_store, "MAX_TOTAL_BYTES", 600)
+    store.sync(_body(PHONE, drafts={"keep": _draft("a", 100)}))
+    with pytest.raises(sync_store.ChatSyncError) as exc:
+        store.sync(_body(IPAD, drafts={"huge": _draft("x" * 590, 200)}))
+    assert exc.value.code == "too_large"
+    assert set(store.snapshot()["drafts"]) == {"keep"}
+
+
+def test_an_unreadable_file_is_not_read_as_an_empty_store(store, monkeypatch):
+    store.sync(_body(PHONE, drafts={"c": _draft("x", 1)}))
+    real = type(store.path).read_text
+
+    def unreadable(path, *args, **kwargs):
+        if path == store.path:
+            raise PermissionError("busy")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(store.path), "read_text", unreadable)
+    with pytest.raises(sync_store.ChatSyncError) as exc:
+        store.snapshot()
+    assert exc.value.code == "unavailable"

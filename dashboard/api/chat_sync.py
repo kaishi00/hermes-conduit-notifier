@@ -27,8 +27,11 @@ def _store() -> Any:
 
 
 def read_chat_sync() -> Dict[str, Any]:
-    _, store = _store()
-    return store.snapshot()
+    module, store = _store()
+    try:
+        return store.snapshot()
+    except module.ChatSyncError as exc:
+        raise core.TokenError(503, str(exc))
 
 
 def save_chat_sync(body: Any) -> Dict[str, Any]:

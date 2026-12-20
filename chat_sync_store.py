@@ -113,10 +113,11 @@ class ChatSyncStore:
             raw = None
         except OSError:
             # Unreadable for now (not missing, not corrupt): a write would
-            # replace the drafts and stars it couldn't read, so it fails instead.
+            # replace the drafts and stars it couldn't read, and a read can't
+            # tell the truth either, so neither answers with an empty store.
             if for_write:
                 raise
-            raw = None
+            raise ChatSyncError("unavailable", "The saved drafts and stars are unreadable right now")
         state = _normalized(raw)
         now = self.clock() if now is None else now
         _prune_expired(state, now)
@@ -252,7 +253,13 @@ def _draft_entry(raw: Any) -> dict[str, Any]:
     if not isinstance(quotes_raw, list) or len(quotes_raw) > MAX_QUOTES:
         raise ChatSyncError("invalid", f"quotes is a list of up to {MAX_QUOTES} quotes")
     quotes = [_quote(item) for item in quotes_raw]
-    return {"text": text, "quotes": quotes, "updated_at": updated_at}
+    entry = {"text": text, "quotes": quotes, "updated_at": updated_at}
+    # A single draft must fit the file by itself, or accepting it would evict
+    # every other draft and then drop it on the same write.
+    overhead = min(256, MAX_TOTAL_BYTES // 4)
+    if _encoded_size(entry) > MAX_TOTAL_BYTES - overhead:
+        raise ChatSyncError("too_large", "A draft is too large to keep")
+    return entry
 
 
 def _star_entry(raw: Any) -> dict[str, Any]:
