@@ -105,6 +105,27 @@ WORKSTREAM_APPROVALS = ("chats", "ask", "off")
 # stops or redirects work, "auto" does those on its own.
 COORDINATION = ("off", "ask", "auto")
 DEFAULT_COORDINATION = "ask"
+WATCH_LIMITS = {"reads": 240, "wakeups": 120}
+
+
+def valid_watch_budget(value: Any) -> bool:
+    return (isinstance(value, dict) and value.keys() == WATCH_LIMITS.keys()
+            and all(type(value[k]) is int and 1 <= value[k] <= ceiling for k, ceiling in WATCH_LIMITS.items()))
+
+
+def _watch_budget(raw: Optional[str]) -> dict:
+    if raw is None:  # no setting on older installations
+        return {"reads": 30, "wakeups": 12}
+    try:
+        value = json.loads(raw)
+        if valid_watch_budget(value):
+            return value
+    except (ValueError, RecursionError):
+        pass
+    # A corrupt setting must not silently raise a previously low budget.
+    return {"reads": 1, "wakeups": 1}
+
+
 EVENT_CHARS = 600
 EVENTS_KEEP_S = 14 * 24 * 3600.0
 DEFAULT_WORKSTREAM_APPROVALS = "chats"
@@ -700,6 +721,14 @@ class Store:
             raise ValueError(f"workstream_approvals must be one of {', '.join(WORKSTREAM_APPROVALS)}")
         self.set_meta("workstream_approvals", value)
 
+    def watch_budget(self) -> dict:
+        return _watch_budget(self.get_meta("watch_budget", None))
+
+    def set_watch_budget(self, value: dict) -> None:
+        if not valid_watch_budget(value):
+            raise ValueError("invalid watch budget")
+        self.set_meta("watch_budget", json.dumps(value))
+
     def coordination(self) -> str:
         value = self.get_meta("coordination", DEFAULT_COORDINATION)
         return value if value in COORDINATION else DEFAULT_COORDINATION
@@ -1144,6 +1173,50 @@ class Store:
             return []
 
     # The ledger (work_coord)
+
+    @staticmethod
+    def _watch_limit(con: sqlite3.Connection, key: str) -> int:
+        row = con.execute("SELECT value FROM meta WHERE key = 'watch_budget'").fetchone()
+        return _watch_budget(row[0] if row else None)[key]
+
+    def reserve_watch_read(self, source: str) -> Optional[int]:
+        """Charge before calling the model. BEGIN IMMEDIATE serializes the last
+        slot across gateways without holding a lock during the model call.
+        Timeouts and crashes count too: the provider may have billed them."""
+        with self._db() as con:
+            now = time.time()
+            used = con.execute("SELECT COUNT(*) FROM events WHERE kind = 'watch' AND at >= ?",
+                               (now - 3600,)).fetchone()[0]
+            if used >= self._watch_limit(con, "reads"):
+                return None
+            return con.execute("INSERT INTO events (ref, kind, who, source, at) VALUES ('', 'watch', 'watch', ?, ?)",
+                               (source, now)).lastrowid
+
+    def finish_watch_read(self, row: int, tokens: int, flagged: bool) -> None:
+        with self._db() as con:
+            con.execute("UPDATE events SET detail = ? WHERE id = ? AND kind = 'watch'",
+                        (json.dumps({"tokens": tokens, "flag": flagged}), row))
+
+    def keep_watch_flag(self, ref: str, why: str, source: str, key: str, others: list, upto: int) -> Optional[bool]:
+        """None for a duplicate. Decide at insert time, not before the model
+        answers: another reader or a budget edit can intervene."""
+        with self._db() as con:
+            if con.execute("SELECT 1 FROM events WHERE key = ?", (key,)).fetchone():
+                return None
+            now = time.time()
+            limit = self._watch_limit(con, "wakeups")
+            rows = con.execute("SELECT detail FROM events WHERE kind = 'flag' AND at >= ?", (now - 3600,))
+            used = 0
+            for row in rows:
+                try:
+                    used += bool(json.loads(row[0]).get("woke"))
+                except (ValueError, AttributeError, RecursionError):
+                    used += 1  # a damaged record cannot free a slot
+            woke = used < limit
+            detail = json.dumps({"with": others, "woke": woke, "upto": upto, "limit": limit})
+            con.execute("INSERT INTO events (ref, kind, who, source, text, detail, at, key) "
+                        "VALUES (?, 'flag', 'watch', ?, ?, ?, ?, ?)", (ref, source, _clip(why, EVENT_CHARS), detail, now, key))
+            return woke
 
     def event_add(self, ref: str, kind: str, who: str, text: str, *, source: str = "", key: str = "",
                   detail: str = "", at: Optional[float] = None) -> bool:

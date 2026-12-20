@@ -6247,7 +6247,8 @@ def test_the_settings_read_as_edit_bot_shows_them(home, hermes):
                         "after_restart": "continue", "workstream_approvals": "chats", "chat_approvals": "manual",
                         "workstream_model": None, "coordination": "ask",
                         "coordinations": ["off", "ask", "auto"], "quick_steps": 5,
-                        "quick_steps_choices": [5, 10, 20], "unavailable": ""}
+                        "quick_steps_choices": [5, 10, 20], "unavailable": "",
+                        "watch_budget": {"reads": 30, "wakeups": 12}}
     assert not store_mod.exists(home)
     _hermes_approvals(home, "smart")
     assert work.app_settings(home)["chat_approvals"] == "smart"
@@ -6654,13 +6655,19 @@ def test_a_settings_change_lands_in_the_named_bots_own_registry(on, hermes, monk
     client = TestClient(FastAPI())
     client.app.include_router(api.router, prefix="/api/plugins/conduit_push")
     changed = client.post("/api/plugins/conduit_push/workstreams/settings?conduit_profile=nahida",
-                          json={"workstream_approvals": "ask", "max_running": 3})
+                          json={"workstream_approvals": "ask", "max_running": 3,
+                                "watch_budget": {"reads": 120, "wakeups": 48}})
     assert changed.status_code == 200 and changed.json()["workstream_approvals"] == "ask"
     assert scoped == ["nahida"]
     assert store_mod.Store(second).workstream_approvals() == "ask" and store_mod.Store(second).max_running() == 3
     assert on.workstream_approvals() == "chats" and on.max_running() != 3  # the launch profile's untouched
     shown = client.get("/api/plugins/conduit_push/workstreams/settings", params={"conduit_profile": "nahida"})
     assert shown.json()["max_running"] == 3
+    assert shown.json()["watch_budget"] == changed.json()["watch_budget"] == {"reads": 120, "wakeups": 48}
+    assert on.watch_budget() == {"reads": 30, "wakeups": 12}
+    refused = client.post("/api/plugins/conduit_push/workstreams/settings?conduit_profile=nahida",
+                          json={"max_running": 1, "watch_budget": {"reads": True, "wakeups": 2}})
+    assert refused.status_code == 400 and store_mod.Store(second).max_running() == 3
 
 
 def test_the_panel_of_a_bot_with_workstreams_off_recovers_nothing_and_offers_nothing(on, hermes, monkeypatch):

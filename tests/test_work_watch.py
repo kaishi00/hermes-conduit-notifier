@@ -144,7 +144,7 @@ def test_what_the_user_wrote_in_a_workstreams_chat_is_read_too(on, hermes, home,
 
 
 def test_past_the_hourly_limit_a_flag_is_kept_and_the_bot_chat_told_once(on, hermes, home, told, monkeypatch):
-    monkeypatch.setattr(watch, "FLAGS_PER_HOUR", 2)
+    on.set_watch_budget({"reads": 30, "wakeups": 2})
     two(on)
     for number in range(3):
         call("work_progress", {"found": f"finding number {number}"}, session_id=WORKER)
@@ -306,15 +306,15 @@ def test_a_read_that_failed_after_the_helper_answered_is_read_again_from_the_sam
                                                                                          monkeypatch):
     two(on)
     call("work_progress", {"found": "GET /v1/users now returns 410 Gone"}, session_id=WORKER)
-    real, failed = work.work_store.Store.event_add, []
+    real, failed = work.work_store.Store.keep_watch_flag, []
 
-    def event_add(self, ref, kind, *args, **kwargs):
-        if kind == "flag" and not failed:
-            failed.append(kind)
+    def keep(self, *args, **kwargs):
+        if not failed:
+            failed.append(True)
             raise RuntimeError("database is locked")
-        return real(self, ref, kind, *args, **kwargs)
+        return real(self, *args, **kwargs)
 
-    monkeypatch.setattr(work.work_store.Store, "event_add", event_add)
+    monkeypatch.setattr(work.work_store.Store, "keep_watch_flag", keep)
     with pytest.raises(RuntimeError):
         watch.check(home, ask=Helper(FLAG))
     helper = Helper(FLAG)
@@ -521,8 +521,7 @@ def test_the_flag_keeps_the_other_sides_earlier_line(on, hermes, home, told):
 
 def test_flags_kept_without_a_turn_dont_reopen_the_hours_allowance(on, hermes, home, told, monkeypatch):
     two(on)
-    monkeypatch.setattr(watch, "FLAGS_PER_HOUR", 1)
-    monkeypatch.setattr(watch, "CALLS_PER_HOUR", 50)
+    on.set_watch_budget({"reads": 50, "wakeups": 1})
     for number in range(45):
         call("work_progress", {"found": f"finding {number}"}, session_id=WORKER)
         flag = watch.check(home, ask=Helper(FLAG))
@@ -851,7 +850,7 @@ def test_watch_check_hydrates_ledger_event_on_idle_workstream_older_than_settled
 
 
 def test_past_the_hourly_call_cap_non_flagging_reports_stop_calling_the_helper(on, hermes, home, told, monkeypatch):
-    monkeypatch.setattr(watch, "CALLS_PER_HOUR", 2)
+    on.set_watch_budget({"reads": 2, "wakeups": 12})
     two(on)
     helper = Helper({"flag": False}, tokens=50)
     for number in range(4):
@@ -868,8 +867,59 @@ def test_past_the_hourly_call_cap_non_flagging_reports_stop_calling_the_helper(o
     assert len(helper.read) == 3
 
 
+@pytest.mark.parametrize("bad", [None, [], {}, {"reads": 10}, {"reads": 10, "wakeups": 4, "extra": 1},
+                                 *({"reads": v, "wakeups": 4} for v in (0, 241, 1.5, "2", True)),
+                                 *({"reads": 10, "wakeups": v} for v in (-1, 121, 2.0, None, False))])
+def test_invalid_budget_rejects_entire_settings_change(on, hermes, home, bad):
+    before = work.app_settings(home)
+    assert work.app_set_settings(home, {"coordination": "off", "watch_budget": bad})["error"] == "invalid"
+    assert work.app_settings(home) == before
+
+
+def test_budget_edits_preserve_usage_and_held_flags_until_rollover(on, hermes, home, told):
+    two(on)
+    high = {"reads": 240, "wakeups": 120}
+    assert work.app_set_settings(home, {"watch_budget": high})["watch_budget"] == high
+    assert work.app_set_settings(home, {"max_running": 3})["watch_budget"] == high
+    helper = Helper(FLAG)
+
+    def report(number):
+        on.event_add("W1", "found", "worker", f"finding {number}")
+        return watch.check(home, ask=helper)
+
+    for number in range(31):  # beyond both old ceilings
+        assert report(number)["woke"]
+    assert work.app_set_settings(home, {"watch_budget": {"reads": 32, "wakeups": 1}})["ok"]
+    assert not report(32)["woke"]
+    assert report(33) is None and len(helper.read) == 32
+    assert any(item.get("woke") is False for item in work.work_coord.app_items(on))
+    on.set_watch_budget(high)
+    assert "(1 an hour)" in watch.cap_line(on) and not watch.cap_line(on)
+    on.set_watch_budget({"reads": 1, "wakeups": 1})
+    with on._db() as con:
+        con.execute("UPDATE events SET at = at - 3601 WHERE kind IN ('watch', 'flag')")
+    assert report(34)["woke"] and len(helper.read) == 33
+
+
+def test_inflight_reads_and_failed_attempts_cannot_reuse_the_last_slot(on, hermes, home, told):
+    two(on)
+    on.set_watch_budget({"reads": 1, "wakeups": 1})
+    on.event_add("W1", "found", "worker", "new finding")
+
+    def timeout(*args):
+        assert store_mod.Store(home).reserve_watch_read("other process") is None
+        raise TimeoutError
+
+    with pytest.raises(TimeoutError):
+        watch.check(home, ask=timeout)
+    helper = Helper()
+    assert watch.check(home, ask=helper) is None and not helper.read
+    on.set_meta("watch_budget", "broken")
+    assert on.watch_budget() == {"reads": 1, "wakeups": 1}
+
+
 def test_catch_up_does_not_schedule_a_read_when_hourly_call_cap_is_reached(on, hermes, home, told, monkeypatch):
-    monkeypatch.setattr(watch, "CALLS_PER_HOUR", 1)
+    on.set_watch_budget({"reads": 1, "wakeups": 12})
     two(on)
     call("work_progress", {"found": "first finding"}, session_id=WORKER)
     assert watch.check(home, ask=Helper({"flag": False}, tokens=40)) is None
