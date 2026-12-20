@@ -481,8 +481,52 @@ def test_the_owner_chat_session_check_is_not_on_the_reading_thread(root, store, 
     monkeypatch.setattr(chats.room_rules, "in_a_room", lambda session_id, home=None: False)
     monkeypatch.setattr(chats, "_workstream_ids", lambda home: frozenset())
     monkeypatch.setattr(turns, "api_endpoint", lambda home, profile: ("http://unused", "key"))
-    monkeypatch.setattr(turns, "get_session", lambda *a: pytest.fail("the reading thread read the session"))
+    checked = []
+    session = {"id": "s_owner", "source": "api_server", "title": "Owner chat", "updated_at": 1,
+               "parent_session_id": None, "hidden": False, "archived": False, "is_internal_child": False}
+    monkeypatch.setattr(turns, "get_session", lambda url, key, chat_id: checked.append(chat_id) or session)
     path = _reply_file(root, size=10)
     kai = _guest("g_kai", mode="shared", bots=("rei", "ami"))
     entry = store.offer(kai, str(path), chat=None, chat_id="s_owner", bot="rei")
-    assert store.still_shown(kai, entry["file"], owner_chat=False) is True  # cheap check only
+    sent, jobs = [], []
+    loop = types.SimpleNamespace(
+        files=store, lane=types.SimpleNamespace(
+            send=lambda peer, kind, message_id, body: sent.append((kind, message_id, body))),
+        run_io=lambda key, job: jobs.append(job), records=types.SimpleNamespace(get=lambda guest_id: _current(kai)),
+        file_window_slot=lambda: True, file_window_done=lambda: None)
+    assert handlers.on_file(loop, kai, PEER, {"req": "req_file0001", "file": entry["file"], "from": 0}) is None
+    assert checked == []  # the cheap reading-thread check didn't read the owner's session
+    assert len(jobs) == 1
+    jobs[0]()  # the worker does the owner-chat session check
+    assert checked == ["s_owner"]
+    assert sent and sent[0][0] == protocol.REPLY and sent[0][1] == protocol.reply_id("req_file0001")
+    assert sent[0][2]["ok"]
+
+
+def test_a_queued_file_window_refuses_unavailable_when_the_chat_check_fails(root, store):
+    turns = sys.modules["conduit_push.guest_turns"]
+    path = _reply_file(root, size=10)
+    guest = _guest("g_mei")
+    store.ledger.add_chat(_chat("c1", "g_mei", "private"))
+    entry = store.offer(guest, str(path), chat=store.ledger.chat("c1"))
+    sent, jobs, slots, calls = [], [], [], []
+
+    def shown(*args, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            return True
+        raise turns.GuestTurnError("api_server_off", "the API server didn't answer")
+
+    loop = types.SimpleNamespace(
+        files=types.SimpleNamespace(still_shown=shown, read_window=store.read_window),
+        lane=types.SimpleNamespace(
+            send=lambda peer, kind, message_id, body: sent.append((kind, message_id, body))),
+        run_io=lambda key, job: jobs.append(job), records=types.SimpleNamespace(get=lambda guest_id: _current(guest)),
+        file_window_slot=lambda: slots.append("take") or True,
+        file_window_done=lambda: slots.append("done"))
+    assert handlers.on_file(loop, guest, PEER, {"req": "req_file0001", "file": entry["file"], "from": 0}) is None
+    assert slots == ["take"] and len(jobs) == 1
+    jobs[0]()
+    assert slots == ["take", "done"]
+    assert [(kind, body["code"]) for kind, _id, body in sent] == [(protocol.REPLY, "unavailable")]
+    assert sent[0][1] == protocol.reply_id("req_file0001")

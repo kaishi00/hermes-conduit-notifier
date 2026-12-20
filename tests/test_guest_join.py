@@ -46,7 +46,7 @@ def fast(monkeypatch):
 def host(root, mailbox_url, monkeypatch):
     """The owner's Hermes: two bots with names, and a guest loop on the real mailbox."""
     monkeypatch.setenv(links_module.ENV_URL, mailbox_url)
-    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile: True)  # each bot has its API server key
+    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile, **_: True)  # each bot has its API server key
     for profile, name in (("laifu", "Laifu"), ("kumo", "Kumo the Cloud")):
         (root / "profiles" / profile).mkdir(parents=True)
         (root / "profiles" / profile / "profile.yaml").write_text(f"display_name: {name}\n")
@@ -981,7 +981,7 @@ def test_a_revoke_whose_running_turns_stop_wasnt_confirmed_silences_its_worker(r
 
 def test_an_invite_for_a_bot_with_no_api_server_is_refused_before_anything_is_made(host, monkeypatch):
     # The join would work and every chat after it fail: the owner hears it when sharing instead.
-    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile: profile != "kumo")
+    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile, **_: profile != "kumo")
     with pytest.raises(records_module.GuestRecordError) as refused:
         handlers.invite_link(host.root, "Mei", "shared", ("laifu", "kumo"), owner="Eric", loop=host)
     assert refused.value.code == "bot_not_ready"
@@ -1031,6 +1031,61 @@ def test_serves_guests_requires_live_scoped_room_setup(tmp_path, monkeypatch, pr
     assert not fake.config_writes and not fake.env_writes
 
 
+def test_a_multi_bot_readiness_check_reuses_hermes_and_toolset_choices(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from test_room_setup import FakeHermes
+
+    setup = handlers.room_setup
+    fake = FakeHermes(tmp_path)
+    for profile in ("laifu", "kumo"):
+        fake.home(profile).mkdir(parents=True, exist_ok=True)
+    fake.serve()
+    hermes = fake.adapter()
+    scopes = []
+    monkeypatch.delenv("HERMES_YOLO_MODE", raising=False)
+    monkeypatch.setattr(setup, "profile_scope", lambda name: nullcontext(scopes.append(name)))
+    monkeypatch.setattr(setup, "_answers", lambda *_: pytest.fail("no port probes under the guest lock"))
+    fake.save_env(tmp_path, setup.KEY_ENV, "a" * 64)
+    for profile in ("laifu", "kumo"):
+        setup.apply(hermes, fake.home(profile), profile)
+    fake.config_writes.clear()
+    fake.env_writes.clear()
+    loads, choices = [], []
+    real_choices = setup.guest_toolset_choices
+    monkeypatch.setattr(setup.Hermes, "load", lambda: loads.append(1) or hermes)
+    monkeypatch.setattr(setup, "guest_toolset_choices", lambda h: choices.append(1) or real_choices(h))
+    handlers.refuse_unready(tmp_path, ("laifu", "kumo"))
+    assert loads == [1] and choices == [1]
+    assert scopes == ["laifu", "kumo"]
+    assert not fake.config_writes and not fake.env_writes
+
+
+def test_a_blocker_that_setup_cannot_clear_is_named_in_the_owner_refusal(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from test_room_setup import FakeHermes
+
+    setup = handlers.room_setup
+    fake = FakeHermes(tmp_path)
+    fake.home("laifu").mkdir(parents=True, exist_ok=True)
+    fake.serve()
+    hermes = fake.adapter()
+    monkeypatch.delenv("HERMES_YOLO_MODE", raising=False)
+    monkeypatch.setattr(setup.Hermes, "load", lambda: hermes)
+    monkeypatch.setattr(setup, "profile_scope", lambda name: nullcontext())
+    monkeypatch.setattr(setup, "_answers", lambda *_: pytest.fail("no port probes under the guest lock"))
+    fake.save_env(tmp_path, setup.KEY_ENV, "a" * 64)
+    setup.apply(hermes, fake.home("laifu"), "laifu")
+    fake.config_writes.clear()
+    fake.env_writes.clear()
+    monkeypatch.setenv("HERMES_YOLO_MODE", "1")
+    with pytest.raises(records_module.GuestRecordError) as refused:
+        handlers.refuse_unready(tmp_path, ("laifu",))
+    assert refused.value.code == "bot_not_ready"
+    assert "laifu" in refused.value.message and "HERMES_YOLO_MODE" in refused.value.message
+    assert "Settings > Multiplayer > Set up" in refused.value.message
+    assert not fake.config_writes and not fake.env_writes
+
+
 def test_a_refused_guest_request_logs_its_code_only(caplog):
     with caplog.at_level("INFO", logger=handlers.logger.name):
         reply = handlers.refused({"req": "req-0001", "text": "secret words"}, "api_server_off")
@@ -1042,17 +1097,17 @@ def test_a_refused_guest_request_logs_its_code_only(caplog):
 def test_another_devices_invite_checks_the_guests_own_bots(host, monkeypatch):
     # The new device gets the guest's bots as they are, whatever the request names.
     guest_id = add_guest(host.records, "dev-a", bots=("kumo",)).id
-    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile: profile != "kumo")
+    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile, **_: profile != "kumo")
     with pytest.raises(records_module.GuestRecordError) as refused:
         handlers.invite_link(host.root, "Mei", "shared", ("laifu",), guest_id=guest_id, owner="Eric", loop=host)
     assert refused.value.code == "bot_not_ready" and "kumo" in refused.value.message
-    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile: profile != "laifu")
+    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile, **_: profile != "laifu")
     handlers.invite_link(host.root, "Mei", "shared", ("laifu",), guest_id=guest_id, owner="Eric", loop=host)
 
 
 def test_an_invite_for_a_revoked_or_unknown_guest_answers_unknown_guest_not_bot_not_ready(host, monkeypatch):
     # No Set up would help: the guest is gone, so that's what the owner hears.
-    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile: False)
+    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile, **_: False)
     revoked = add_guest(host.records, "dev-a", bots=("kumo",)).id
     host.records.revoke(revoked)
     for guest_id in (revoked, "g_" + "0" * 16):
@@ -1094,7 +1149,7 @@ def test_join_rechecks_grant_after_admit_and_can_retry(host, tmp_path, mailbox_u
     admit = host.lane.admit
     seen = []
 
-    def deny(home, profile):
+    def deny(home, profile, **_):
         seen.append((profile, records_module._thread_lock.locked()))
         return False
 
@@ -1115,7 +1170,7 @@ def test_join_rechecks_grant_after_admit_and_can_retry(host, tmp_path, mailbox_u
     assert app.device not in {row["sender"] for row in host.lane.mailbox().senders()}
     host.records.check_invite(invite["invite"], invite["secret"])
     monkeypatch.setattr(host.lane, "admit", admit)
-    monkeypatch.setattr(handlers, "serves_guests", lambda *_: True)
+    monkeypatch.setattr(handlers, "serves_guests", lambda *_, **__: True)
     app.join(invite, req="join-0002")
     assert host.poll_once(wait=0) == 1
     assert app.read()[0][0] == protocol.WELCOME

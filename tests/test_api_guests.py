@@ -85,7 +85,7 @@ def host(tmp_path, monkeypatch):
     lane = InviteLane()
     loop = loop_module.GuestLoop(root, home=root, lane=lane, clock=clock)
     monkeypatch.setattr(api.guests, "_loop", lambda: loop)
-    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile: True)  # each bot has its API server key
+    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile, **_: True)  # each bot has its API server key
     yield types.SimpleNamespace(root=root, loop=loop, lane=lane, clock=clock, records=loop.records,
                                 ledger=loop.ledger)
     loop.stop()
@@ -133,7 +133,7 @@ def test_invite_route_returns_a_guest_url(host, caplog):
 
 
 def test_an_invite_for_a_bot_not_set_up_answers_bot_not_ready(host, monkeypatch):
-    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile: profile != "kumo")
+    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile, **_: profile != "kumo")
     response = _client().post(f"{BASE}/guests/invites", json={"name": "Mei", "mode": "shared", "bots": ["kumo"]})
     assert response.status_code == 409, response.text
     assert response.json()["code"] == "bot_not_ready"
@@ -142,12 +142,12 @@ def test_an_invite_for_a_bot_not_set_up_answers_bot_not_ready(host, monkeypatch)
 
 def test_giving_a_guest_a_bot_not_set_up_answers_bot_not_ready(host, monkeypatch):
     guest = add_guest(host.records, "dev-a", bots=("laifu",))
-    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile: profile != "kumo")
+    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile, **_: profile != "kumo")
     refused = _client().patch(f"{BASE}/guests/{guest.id}", json={"bots": ["laifu", "kumo"]})
     assert refused.status_code == 409 and refused.json()["code"] == "bot_not_ready"
     assert host.records.get(guest.id).bots == ("laifu",)
     # A bot the guest already has isn't checked again: other edits still go through.
-    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile: False)
+    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile, **_: False)
     assert _client().patch(f"{BASE}/guests/{guest.id}", json={"bots": ["laifu"], "name": "Mei"}).status_code == 200
 
 
@@ -547,7 +547,7 @@ def test_device_invite_uses_locked_grant_for_check_and_link(host, monkeypatch, r
     guest = add_guest(host.records, "dev-a")
     seen = []
 
-    def check(home, profile):
+    def check(home, profile, **_):
         seen.append((profile, records_module._thread_lock.locked()))
         return ready
 
@@ -569,7 +569,7 @@ def test_device_invite_uses_locked_grant_for_check_and_link(host, monkeypatch, r
 def test_patch_cannot_change_a_guest_revoked_before_lock(host, monkeypatch, body):
     guest = add_guest(host.records, "dev-a")
     _before_write(host.records, monkeypatch, lambda: host.records.revoke(guest.id))
-    monkeypatch.setattr(handlers, "serves_guests", lambda *_: pytest.fail("already revoked"))
+    monkeypatch.setattr(handlers, "serves_guests", lambda *_, **__: pytest.fail("already revoked"))
     response = _client().patch(f"{BASE}/guests/{guest.id}", json=body)
     assert response.status_code == 409 and response.json()["code"] == "revoked"
     current = host.records.get(guest.id)
@@ -579,7 +579,7 @@ def test_patch_cannot_change_a_guest_revoked_before_lock(host, monkeypatch, body
 def test_patch_cannot_regrant_a_removed_unready_bot(host, monkeypatch):
     guest = add_guest(host.records, "dev-a", bots=("laifu", "kumo"))
     _before_write(host.records, monkeypatch, lambda: host.records.update(guest.id, bots=("laifu",)))
-    monkeypatch.setattr(handlers, "serves_guests", lambda *_: False)
+    monkeypatch.setattr(handlers, "serves_guests", lambda *_, **__: False)
     response = _client().patch(f"{BASE}/guests/{guest.id}", json={"bots": list(guest.bots)})
     assert response.status_code == 409 and response.json()["code"] == "bot_not_ready"
     assert host.records.get(guest.id).bots == ("laifu",)
@@ -588,7 +588,7 @@ def test_patch_cannot_regrant_a_removed_unready_bot(host, monkeypatch):
 def test_patch_removal_does_not_require_retained_bot_to_be_available(host, monkeypatch):
     guest = add_guest(host.records, "dev-a", bots=("laifu", "kumo"))
     monkeypatch.setattr(host.records, "_profile_names", lambda: set())
-    monkeypatch.setattr(handlers, "serves_guests", lambda *_: pytest.fail("removal only"))
+    monkeypatch.setattr(handlers, "serves_guests", lambda *_, **__: pytest.fail("removal only"))
     response = _client().patch(f"{BASE}/guests/{guest.id}", json={"bots": ["laifu"]})
     assert response.status_code == 200 and host.records.get(guest.id).bots == ("laifu",)
 
@@ -596,7 +596,7 @@ def test_patch_removal_does_not_require_retained_bot_to_be_available(host, monke
 def test_new_invite_vets_each_bot_under_lock_before_registering_sender(host, monkeypatch):
     seen = []
 
-    def check(home, profile):
+    def check(home, profile, **_):
         seen.append((profile, records_module._thread_lock.locked()))
         return True
 

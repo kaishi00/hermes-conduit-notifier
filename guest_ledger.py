@@ -159,9 +159,21 @@ _TURN_COLUMNS_BASE = ("id, guest_id, chat_id, profile, run_id, state, last_n, te
 _TURN_COLUMNS = _TURN_COLUMNS_BASE + ", extras"
 
 
+class _LedgerConnection(sqlite3.Connection):
+    """A connection that remembers the schema version this module opened it at
+    (``_open_readonly`` reads it, ``_write`` migrates to ``SCHEMA_VERSION``)."""
+
+    __slots__ = ("schema_version",)
+
+
 def _turn_columns(connection: sqlite3.Connection) -> str:
     """The turns columns to select: a v4 ledger has no ``extras`` column yet,
-    and the gateway's read-only hooks still read it (as no extras)."""
+    and the gateway's read-only hooks still read it (as no extras). Connections
+    made here carry their schema version, so steady-state v5/v6 reads skip the
+    schema pragma; a raw connection falls back to ``PRAGMA table_info``."""
+    version = getattr(connection, "schema_version", None)
+    if isinstance(version, int):
+        return _TURN_COLUMNS if version >= 5 else _TURN_COLUMNS_BASE
     try:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(turns)")}
     except sqlite3.Error:
@@ -275,13 +287,15 @@ class Ledger:
                 os.close(os.open(self.path, os.O_WRONLY | os.O_CREAT, 0o600))
             with contextlib.suppress(OSError):
                 os.chmod(self.path, 0o600)
-            connection = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+            connection = sqlite3.connect(self.path, timeout=5, isolation_level=None,
+                                         factory=_LedgerConnection)
             try:
                 connection.execute("PRAGMA busy_timeout=5000")
                 sqlite_journal.apply(connection, self.path)
                 connection.execute("BEGIN IMMEDIATE")
                 try:
                     _migrate(connection)
+                    connection.schema_version = SCHEMA_VERSION
                     yield connection
                 except BaseException:
                     connection.execute("ROLLBACK")
@@ -824,12 +838,15 @@ def _open_readonly(path: Path, busy_ms: int = 5000) -> Optional[sqlite3.Connecti
     schema yet). Any other failure raises ``LedgerReadError``."""
     connection = None
     try:
-        connection = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=busy_ms / 1000)
+        connection = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=busy_ms / 1000,
+                                     factory=_LedgerConnection)
         connection.execute(f"PRAGMA busy_timeout={int(busy_ms)}")
         connection.execute("PRAGMA query_only=ON")
-        if connection.execute("PRAGMA user_version").fetchone()[0] < 1:
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        if version < 1:
             connection.close()
             return None
+        connection.schema_version = version
         return connection
     except (sqlite3.Error, OSError) as exc:
         if connection is not None:

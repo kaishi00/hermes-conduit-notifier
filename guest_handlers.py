@@ -674,15 +674,33 @@ def _loop_for(root: Any, loop: Optional["GuestLoop"]) -> "GuestLoop":
     return found if found is not None else guest_loop.GuestLoop(root, home=root)
 
 
-def serves_guests(home: Any, profile: str) -> bool:
+def serves_guests(home: Any, profile: str, *, hermes: Any = None, choices: Any = None,
+                  reasons: Optional[list[str]] = None, cache: Optional[dict] = None) -> bool:
     """Read this profile's live room setup and the endpoint guest turns use.
-    Even a running default server may have a service-only key we can't read."""
+    Even a running default server may have a service-only key we can't read.
+    ``cache`` shares the Hermes adapter and toolset choices across the bots of
+    one multi-bot check; ``reasons`` receives the first safe blocker message
+    for an owner-facing refusal (never sent to a guest)."""
     try:
         profile_home = guest_chats._profile_home(home, profile)
         with room_setup.profile_scope(profile):
-            hermes = room_setup.Hermes.load()
+            if hermes is None and cache is not None:
+                hermes = cache.get("hermes")
+            if hermes is None:
+                hermes = room_setup.Hermes.load()
+                if cache is not None:
+                    cache["hermes"] = hermes
             guest_turns._check_target(*guest_turns.api_endpoint(profile_home, profile, hermes=hermes))
-            return room_setup.ready_for_guests(hermes, profile_home, profile)
+            if choices is None and cache is not None:
+                choices = cache.get("choices")
+            if choices is None:
+                choices = room_setup.guest_toolset_choices(hermes)
+                if cache is not None:
+                    cache["choices"] = choices
+            ready, blocker = room_setup.guest_readiness(hermes, profile_home, profile, choices=choices)
+        if reasons is not None and blocker:
+            reasons.append(blocker)
+        return ready
     except Exception as exc:  # noqa: BLE001 - any unreadable setup fails closed, without logging secrets
         logger.info("Guest bot setup unavailable (%s)", type(exc).__name__)
         return False
@@ -690,14 +708,28 @@ def serves_guests(home: Any, profile: str) -> bool:
 
 def refuse_unready(home: Any, bots: Any) -> None:
     """GuestRecordError ``bot_not_ready`` naming the ``bots`` that don't
-    pass the same setup checks as rooms."""
+    pass the same setup checks as rooms. The message is owner-facing (the
+    routes' detail/CLI); guest joins answer only the code. That message also
+    names the first safe blocker reason when one blocks setup, so an owner
+    isn't sent only to Set up for something Set up can't clear."""
     if not bots:
         raise guest_records.GuestRecordError("bot_not_ready", "No bots to share")
-    not_ready = [bot for bot in bots if not serves_guests(home, bot)]
+    cache: dict[str, Any] = {}
+    not_ready: list[str] = []
+    blockers: dict[str, str] = {}
+    for bot in bots:
+        why: list[str] = []
+        if not serves_guests(home, bot, reasons=why, cache=cache):
+            not_ready.append(bot)
+            if why:
+                blockers[bot] = why[0]
     if not_ready:
-        raise guest_records.GuestRecordError(
-            "bot_not_ready", "These bots aren't set up for rooms yet (Settings > Multiplayer > Set up): "
-                             + ", ".join(not_ready))
+        message = ("These bots aren't set up for rooms yet (Settings > Multiplayer > Set up): "
+                   + ", ".join(not_ready))
+        blocker = next((blockers[bot] for bot in not_ready if bot in blockers), None)
+        if blocker:
+            message += f". {blocker}"
+        raise guest_records.GuestRecordError("bot_not_ready", message)
 
 
 def invite_link(root: Any, name: str, mode: str, bots: tuple[str, ...], *, guest_id: Optional[str] = None,
