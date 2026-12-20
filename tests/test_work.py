@@ -202,6 +202,9 @@ def hermes(home, monkeypatch):
     for timer in list(work._held_timers.values()):
         timer.cancel()
     work._held_timers.clear()
+    for timer in list(work._request_timers.values()):
+        timer.cancel()
+    work._request_timers.clear()
     return fake
 
 
@@ -8195,6 +8198,300 @@ def test_a_save_leaves_a_named_calls_hold_to_its_own_end(on, hermes, monkeypatch
     # An id that isn't one short token names no call.
     assert work._call_id("a b") == "" and work._call_id("x" * 101) == "" and work._call_id(" c1 ") == "c1"
     assert adopt(session_id="20261102_voice_job_7", chat=BOT_CHAT, call="a b")["error"] == "invalid"
+
+
+# A request from a call's side chat to the Bot Chat's coordinator (issue 1785) ------
+
+SIDE_CHAT = CALL_JOB
+SIDE_WORDS = "Start a workstream to research the moon landings."
+
+
+def _side_chat(bots, hermes, *, call="call-a", words=SIDE_WORDS, session_id=SIDE_CHAT):
+    """A long Bot Chat's call: its side chat is the coordinator's own workstream, kept with the Bot Chat and its
+    call. The user's latest words in it are seeded as its turn's prompt."""
+    _chat_db(bots["hermes"], [(session_id, "user", words, None)])
+    kept = adopt(session_id=session_id, chat=BOT_CHAT, call=call)
+    assert kept["ok"], kept
+    return kept
+
+
+def test_a_side_chats_request_for_work_goes_to_the_coordinator_with_a_receipt(bots, hermes):
+    _side_chat(bots, hermes)
+    hermes.calls.clear()
+    out = call("work_start", {"title": "Moon landings", "instructions": "Research the moon landings."},
+               session_id=SIDE_CHAT)
+    assert out["ok"] and out["receipt"] == "accepted" and out["status"] == "accepted", out
+    assert out["request_id"] == "RQ1" and "passed it on" in out["note"]
+    req = store_mod.Store(bots["hermes"]).request_get("RQ1")
+    assert (req["status"], req["receipt"], req["coordinator"], req["chat"]) == ("accepted", "accepted", BOT_CHAT, SIDE_CHAT)
+    assert req["call_id"] == "call-a" and req["data"] == {"title": "Moon landings",
+                                                           "instructions": "Research the moon landings."}
+    assert req["admission_id"] == ""  # tui gateway names none; the authority's does
+    wakes = submitted_to(hermes, BOT_CHAT)
+    assert len(wakes) == 1
+    wake = wakes[0]
+    assert wake["display_kind"] == "hidden" and wake["queued"] is True
+    assert wake["submission_id"].startswith("conduit-plugin-request-")
+    assert "RQ1" in wake["text"] and "Moon landings" in wake["text"] and SIDE_WORDS in wake["text"]
+    assert 'work_start' in wake["text"] and 'request "RQ1"' in wake["text"]
+    # The worker never starts it itself; the Bot Chat's coordinator does, with its own tools.
+    assert on_rows(bots) == {"W1": BOT_CHAT}
+    assert not any(entry[0] == "session.create" for entry in hermes.calls)
+
+
+def on_rows(bots):
+    return {row.ref: row.coordinator for row in store_mod.Store(bots["hermes"]).list(include_closed=True)}
+
+
+def test_the_coordinators_work_start_for_the_request_starts_it_once_and_quotes_the_call(bots, hermes):
+    _side_chat(bots, hermes)
+    out = call("work_start", {"title": "Moon landings", "instructions": "Research the moon landings."},
+               session_id=SIDE_CHAT)
+    assert out["request_id"] == "RQ1"
+    hermes.calls.clear()
+    done = call("work_start", {"title": "Moon landings", "instructions": "Research the moon landings.",
+                               "request": "RQ1"}, session_id=BOT_CHAT)
+    assert done["ok"] and done["ref"] == "W2" and done["request_done"] is True, done
+    assert "Request RQ1 from the call is done with this." in done["note"]
+    req = store_mod.Store(bots["hermes"]).request_get("RQ1")
+    assert req["status"] == "done" and req["ref"] == "W2"
+    starts = [params for _, params, _ in hermes.named("prompt.submit")
+              if params["session_id"] == "rt-20261031_work_1"]
+    assert len(starts) == 1 and "«" + SIDE_WORDS + "»" in starts[0]["text"] and "on the call" in starts[0]["text"]
+    # The same request again starts no second workstream: it says what it became.
+    hermes.calls.clear()
+    again = call("work_start", {"title": "Moon landings", "instructions": "Research the moon landings.",
+                                "request": "RQ1"}, session_id=BOT_CHAT)
+    assert again["ok"] and again["ref"] == "W2" and again["request_done"] is True
+    assert "already done" in again["note"] and not hermes.named("session.create")
+
+
+def test_a_repeated_request_from_the_side_chat_is_the_same_request(bots, hermes):
+    _side_chat(bots, hermes)
+    first = call("work_start", {"title": "Moon landings", "instructions": "Research the moon landings."},
+                 session_id=SIDE_CHAT)
+    hermes.calls.clear()
+    second = call("work_start", {"title": "Moon landings", "instructions": "Research the moon landings."},
+                  session_id=SIDE_CHAT)
+    assert second["request_id"] == first["request_id"] and "don't send it again" in second["note"]
+    assert not submitted_to(hermes, BOT_CHAT)
+    assert len(store_mod.Store(bots["hermes"]).requests(chat=SIDE_CHAT)) == 1
+
+
+def test_a_side_chat_asks_and_tells_another_bot_through_the_coordinator(bots, hermes):
+    _side_chat(bots, hermes)
+    asked = call("work_ask", {"bot": "nahida", "text": "Which moon landing was first?"}, session_id=SIDE_CHAT)
+    assert asked["ok"] and asked["receipt"] == "accepted" and asked["request_id"] == "RQ1", asked
+    wake = submitted_to(hermes, BOT_CHAT)[-1]
+    assert "work_ask" in wake["text"] and "Nahida" in wake["text"] or "nahida" in wake["text"]
+    assert "Which moon landing was first?" in wake["text"] and 'request "RQ1"' in wake["text"]
+    hermes.calls.clear()
+    done = call("work_ask", {"bot": "nahida", "text": "Which moon landing was first?", "request": "RQ1"},
+                session_id=BOT_CHAT)
+    assert done["ok"] and done["ref"] == "A1" and done["request_done"] is True, done
+    req = store_mod.Store(bots["hermes"]).request_get("RQ1")
+    assert req["status"] == "done" and req["ref"] == "A1"
+    # A note to another bot is passed on the same way, and recorded done with no ref.
+    told = call("work_tell", {"bot": "nahida", "text": "The landings are on the list."}, session_id=SIDE_CHAT)
+    assert told["ok"] and told["request_id"] == "RQ2"
+    hermes.calls.clear()
+    noted = call("work_tell", {"bot": "nahida", "text": "The landings are on the list.", "request": "RQ2"},
+                 session_id=BOT_CHAT)
+    assert noted["ok"] and noted["request_done"] is True
+    assert store_mod.Store(bots["hermes"]).request_get("RQ2")["status"] == "done"
+    # Asked again with the request, nothing goes a second time.
+    hermes.calls.clear()
+    again = call("work_tell", {"bot": "nahida", "text": "The landings are on the list.", "request": "RQ2"},
+                 session_id=BOT_CHAT)
+    assert again["request_done"] is True and "already done" in again["note"] and not hermes.calls
+
+
+def test_a_side_chat_closes_work_through_the_coordinator(bots, hermes):
+    _side_chat(bots, hermes)
+    assert start(title="Old job", instructions="Done already.")["ok"]
+    store = store_mod.Store(bots["hermes"])
+    store.update("W2", status="done")
+    out = call("work_close", {"ref": "W2"}, session_id=SIDE_CHAT)
+    assert out["ok"] and out["receipt"] == "accepted" and out["request_id"] == "RQ1", out
+    assert 'work_close' in submitted_to(hermes, BOT_CHAT)[-1]["text"]
+    done = call("work_close", {"ref": "W2", "request": "RQ1"}, session_id=BOT_CHAT)
+    assert done["ok"] and done["ref"] == "W2" and done["request_done"] is True, done
+    assert store.get("W2").closed_at > 0 and store.request_get("RQ1")["status"] == "done"
+
+
+def test_a_side_chats_unclear_request_asks_the_user_first(bots, hermes):
+    _side_chat(bots, hermes)
+    hermes.calls.clear()
+    missing = call("work_start", {"title": ""}, session_id=SIDE_CHAT)
+    assert not missing["ok"] and missing["receipt"] == "clarification" and missing["error"] == "clarification"
+    assert missing["request_id"] == "RQ1" and "Ask the user" in missing["note"]
+    assert not submitted_to(hermes, BOT_CHAT)
+    assert store_mod.Store(bots["hermes"]).request_get("RQ1")["status"] == "clarification"
+    bad_ref = call("work_close", {"ref": "W99"}, session_id=SIDE_CHAT)
+    assert bad_ref["receipt"] == "clarification" and "W99 isn't one of the Bot Chat's workstreams" in bad_ref["note"]
+    no_bot = call("work_ask", {"bot": "nahida", "text": ""}, session_id=SIDE_CHAT)
+    assert no_bot["receipt"] == "clarification"
+    assert not hermes.calls
+
+
+def test_a_turn_the_user_didnt_start_passes_nothing_on(bots, hermes, monkeypatch):
+    _side_chat(bots, hermes)
+    monkeypatch.setattr(work.work_coord, "user_wrote", lambda home, session_id: session_id != SIDE_CHAT)
+    hermes.calls.clear()
+    out = call("work_start", {"title": "Moon landings", "instructions": "Research the moon landings."},
+               session_id=SIDE_CHAT)
+    assert not out["ok"] and out["receipt"] == "rejected" and out["error"] == "rejected"
+    assert "only what the user asks here" in out["note"]
+    assert not submitted_to(hermes, BOT_CHAT)
+    assert store_mod.Store(bots["hermes"]).request_get(out["request_id"])["status"] == "rejected"
+
+
+def test_a_shared_chat_or_an_ordinary_workstream_gets_no_coordinator_authority(bots, hermes, monkeypatch):
+    _side_chat(bots, hermes)
+    # A messaging chat that people other than the user may write in: refused, nothing sent.
+    monkeypatch.setattr(work, "_shared_platform", lambda home, chat: "telegram" if chat == SIDE_CHAT else "")
+    hermes.calls.clear()
+    refused = call("work_tell", {"bot": "nahida", "text": "hi"}, session_id=SIDE_CHAT)
+    assert refused["receipt"] == "rejected" and "telegram" in refused["note"]
+    assert not submitted_to(hermes, BOT_CHAT)
+    # An ordinary workstream is still told to report to its coordinator, and passes nothing on.
+    monkeypatch.setattr(work, "_shared_platform", lambda home, chat: "")
+    assert start(title="Login bug", instructions="Find the slow page.")["ok"]
+    worker = store_mod.Store(bots["hermes"]).get("W2").session_id
+    refused = call("work_start", {"title": "Another", "instructions": "More."}, session_id=worker)
+    assert refused["error"] == "not_bot_chat" and refused["note"] == work.IN_WORKSTREAM
+    # A plain call's job (kept with another chat) has no coordinator to pass anything to.
+    adopt(session_id="20261102_voice_job_9", chat="20261218_plain_chat")
+    plain = call("work_start", {"title": "Another", "instructions": "More."}, session_id="20261102_voice_job_9")
+    assert plain["error"] == "not_bot_chat" and plain["note"] == work.NOT_BOT_CHAT + work.NOT_BOT_CHAT_STEER
+    # A request's ref can't be used in another chat, nor for another tool.
+    hermes.calls.clear()
+    _side_chat(bots, hermes, words=SIDE_WORDS, session_id="20261102_voice_job_2")
+    accepted = call("work_close", {"ref": "W2"}, session_id="20261102_voice_job_2")
+    assert accepted["ok"] and accepted["request_id"] == "RQ2", accepted
+    hermes.calls.clear()
+    wrong_chat = call("work_close", {"ref": "W2", "request": "RQ2"}, session_id=OTHER_CHAT)
+    assert wrong_chat["error"] == "not_bot_chat"  # a plain chat can't use work tools anyway
+    wrong_tool = call("work_tell", {"bot": "nahida", "text": "hi", "request": "RQ2"}, session_id=BOT_CHAT)
+    assert wrong_tool["error"] == "wrong_tool" and not hermes.calls
+    unknown = call("work_start", {"title": "x", "instructions": "y", "request": "RQ99"}, session_id=BOT_CHAT)
+    assert unknown["error"] == "no_such_request"
+
+
+def test_a_calls_side_chat_keeps_its_memory_and_other_bots_and_sends_to_the_bot_chats_work(bots, hermes, monkeypatch):
+    # A call's own workstream, kept with the Bot Chat, is still the call's chat: it may use memory and message
+    # other bots, and sends the user's words to the Bot Chat's workstreams as any other chat does (issue 1717).
+    _side_chat(bots, hermes)
+    assert work.tool_block(SIDE_CHAT, "memory", {}) is None
+    assert work.tool_block(SIDE_CHAT, "message_agent", {}) is None
+    assert start(title="Estimate", instructions="Draft the kitchen estimate.")["ok"]
+    worker = store_mod.Store(bots["hermes"]).get("W2").session_id
+    monkeypatch.setattr(work, "_users_words", lambda home, coordinator: (
+        "Use the revised numbers for the estimate" if coordinator == SIDE_CHAT else SIDE_WORDS))
+    hermes.calls.clear()
+    sent = call("work_send", {"ref": "W2", "text": "Use the revised numbers."}, session_id=SIDE_CHAT)
+    assert sent["ok"] and "went through" in sent["note"], sent
+    submitted = [params["text"] for name, params, _ in hermes.calls
+                 if name in ("prompt.submit", "session.steer", "session.redirect")
+                 and params["session_id"].endswith(worker)]
+    assert submitted and "Use the revised numbers for the estimate" in submitted[-1]
+    stopped = call("work_stop", {"ref": "W2"}, session_id=SIDE_CHAT)
+    assert stopped["ok"] and store_mod.Store(bots["hermes"]).get("W2").status == "stopped"
+
+
+def test_a_side_chats_request_is_queued_when_hermes_cant_take_it_and_sent_when_it_can(bots, hermes, monkeypatch):
+    _side_chat(bots, hermes)
+    monkeypatch.setattr(work, "REQUEST_RETRY_S", 3600)  # the retry is driven by the test
+    hermes.refuse["session.resume"] = {"code": -32000, "message": "not ready"}
+    hermes.refuse["prompt.submit"] = {"code": -32000, "message": "not ready"}
+    hermes._sessions.clear()  # the Bot Chat isn't live: reopening it is what fails
+    queued = call("work_start", {"title": "Moon landings", "instructions": "Research the moon landings."},
+                  session_id=SIDE_CHAT)
+    assert queued["ok"] and queued["receipt"] == "queued" and queued["status"] == "queued", queued
+    assert "queued" in queued["note"]
+    req = store_mod.Store(bots["hermes"]).request_get("RQ1")
+    assert req["status"] == "queued" and not req["uncertain"] and req["tries"] == 1
+    assert [entry[0] for entry in hermes.calls].count("session.resume") == 1  # the refused reopen only
+    assert not [entry for entry in hermes.calls if entry[0] == "prompt.submit"]
+    # The retry sends the same request under the same submission id: one admission, once.
+    hermes.refuse.clear()
+    hermes.calls.clear()
+    work._retry_request(bots["hermes"], "RQ1")
+    req = store_mod.Store(bots["hermes"]).request_get("RQ1")
+    assert req["status"] == "accepted" and req["receipt"] == "accepted" and req["tries"] == 2
+    wake, = submitted_to(hermes, BOT_CHAT)
+    assert wake["submission_id"] == req["submission_id"] and "RQ1" in wake["text"]
+
+
+def test_a_side_chats_uncertain_request_is_not_sent_again_on_its_own(bots, hermes, monkeypatch, home):
+    _side_chat(bots, hermes)
+    monkeypatch.setattr(work, "REQUEST_RETRY_S", 3600)
+
+    def timed_out(params):
+        raise broker_mod.BrokerError("Hermes didn't answer in time", timed_out=True)
+
+    monkeypatch.setattr(hermes, "prompt_submit", timed_out, raising=False)
+    out = call("work_start", {"title": "Moon landings", "instructions": "Research the moon landings."},
+               session_id=SIDE_CHAT)
+    assert out["ok"] and out["receipt"] == "queued" and out["status"] == "queued", out
+    assert "may already be with the coordinator" in out["note"] and "won't be sent again" in out["note"]
+    req = store_mod.Store(bots["hermes"]).request_get("RQ1")
+    assert req["status"] == "queued" and req["uncertain"] == 1
+    # Neither a retry nor a restart sends it again; the coordinator's turn, if it came, can still record it.
+    hermes.calls.clear()
+    work._retry_request(bots["hermes"], "RQ1")
+    monkeypatch.setattr(work, "_PROCESS_STARTED", __import__("time").time() + 1)
+    work._replay_requests(bots["hermes"], store_mod.Store(bots["hermes"]))
+    assert not submitted_to(hermes, BOT_CHAT)
+    assert store_mod.Store(bots["hermes"]).request_get("RQ1")["uncertain"] == 1
+
+
+def test_a_queued_request_survives_a_restart_and_goes_once(bots, hermes, monkeypatch):
+    _side_chat(bots, hermes)
+    monkeypatch.setattr(work, "REQUEST_RETRY_S", 3600)
+    hermes.refuse["session.resume"] = {"code": -32000, "message": "not ready"}
+    hermes._sessions.clear()
+    queued = call("work_tell", {"bot": "nahida", "text": "The landings are on the list."}, session_id=SIDE_CHAT)
+    assert queued["receipt"] == "queued", queued
+    submission = store_mod.Store(bots["hermes"]).request_get("RQ1")["submission_id"]
+    # A new process: the Bot Chat is live again and the sweep sends what stayed queued.
+    hermes.refuse.clear()
+    hermes.calls.clear()
+    restart(hermes, monkeypatch)
+    hermes.live(BOT_CHAT, transport=object())
+    call("work_list")
+    req = store_mod.Store(bots["hermes"]).request_get("RQ1")
+    assert req["status"] == "accepted" and req["receipt"] == "accepted"
+    wake, = submitted_to(hermes, BOT_CHAT)
+    assert wake["submission_id"] == submission and "RQ1" in wake["text"]
+    # Once accepted, the sweep leaves it alone.
+    hermes.calls.clear()
+    work._replay_requests(bots["hermes"], store_mod.Store(bots["hermes"]))
+    assert not hermes.calls
+
+
+def test_a_bot_chat_calls_workstream_wake_is_the_users_own_not_the_chats_own_initiative(bots, hermes):
+    # Under Coordination: Ask the coordinator may act on an explicit user request passed from a call, as it may on
+    # another bot's ask: its wake is marked as one it was woken with (work_coord.self_started).
+    _side_chat(bots, hermes)
+    out = call("work_start", {"title": "Moon landings", "instructions": "Research the moon landings."},
+               session_id=SIDE_CHAT)
+    wake = submitted_to(hermes, BOT_CHAT)[0]
+    store = store_mod.Store(bots["hermes"])
+    _chat_db(bots["hermes"], [(BOT_CHAT, "user", wake["text"], "hidden")])
+    assert work.work_coord._carries_ask(store, wake["text"])
+    assert not work.work_coord.self_started(bots["hermes"], BOT_CHAT, store)
+    assert out["request_id"] == "RQ1"
+
+
+def test_a_wake_send_names_its_submission_id(bots, hermes):
+    _side_chat(bots, hermes)
+    call("work_start", {"title": "Moon landings", "instructions": "Research the moon landings."},
+         session_id=SIDE_CHAT)
+    wake = submitted_to(hermes, BOT_CHAT)[0]
+    req = store_mod.Store(bots["hermes"]).request_get("RQ1")
+    assert wake["submission_id"] == req["submission_id"]
+    assert wake["submission_id"].startswith("conduit-plugin-request-")
 
 
 def test_a_link_carries_desktops_reference_only_when_desktop_reads_it_whole():

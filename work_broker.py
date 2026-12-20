@@ -702,6 +702,14 @@ class Broker:
         """A hidden, queued turn into this bot's Bot Chat, the way Pulse
         sends its turns: reopened through the method table with nothing
         bound, so the app keeps its stream. Hermes' status back."""
+        return self.wake_admission(chat_id, text)[0]
+
+    def wake_admission(self, chat_id: str, text: str, submission_id: str = "") -> tuple[str, str]:
+        """``wake``, also answering the gateway admission id Hermes gave the
+        queued turn ('' when it names none). ``submission_id``: the id the
+        gateway's queue keeps this turn to across retries, as a request a
+        call's chat passed on names it (notifier issue 1785); left out, the
+        gateway mints a fresh one for each send."""
         authority = on_authority(self.api)
         methods = {"prompt.submit": None} if authority else self.api._methods
         found = None if authority else self.live(chat_id)
@@ -725,11 +733,14 @@ class Broker:
             raise BrokerError("unknown method prompt.submit", code=-32601)
         from . import turn_surface
 
+        submit = {"session_id": runtime_id, "text": text, "display_kind": "hidden", "queued": True}
+        if submission_id:
+            submit["submission_id"] = submission_id
         # Its turn is the plugin's own, whichever client has the chat open.
         mark = turn_surface.expect_wake(text)
         try:
-            status = str(self._unbound("prompt.submit", {"session_id": runtime_id, "text": text,
-                                                         "display_kind": "hidden", "queued": True}).get("status") or "")
+            answer = self._unbound("prompt.submit", submit)
+            status = str(answer.get("status") or "")
         except BrokerError as error:
             # A submit that timed out may still queue the turn (its thread
             # runs on): the mark stays so that turn counts as the plugin's,
@@ -744,4 +755,4 @@ class Broker:
         if status not in WAKE_SENT:
             # Refused (as work_tool._send_wake counts it): no turn answers it.
             turn_surface.discard_wake(text, mark)
-        return status
+        return status, str(answer.get("admission_id") or "")
