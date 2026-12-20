@@ -359,6 +359,16 @@ def test_newest_accepted_edit_wins_and_replays_change_nothing(tmp_path):
     assert replay == second and replay["updated_at"] == 200.0
 
 
+def test_retry_of_overlapping_remove_and_set_preserves_hint_order(tmp_path):
+    times = iter([1.0, 2.0, 3.0])
+    store = vocabulary.VocabularyStore(tmp_path, clock=lambda: next(times))
+    store.replace({"corrections": [{"heard": key, "written": "old-" + key} for key in "ab"]})
+    body = _edit_body(remove_corrections=["a"], set_corrections=[
+        {"heard": key, "written": "new-" + key} for key in "ab"])
+    first = store.edit(body, IDENTITY)
+    assert store.edit(body, IDENTITY) == first
+
+
 def test_edits_reject_malformed_bodies_without_changing_the_list(edits_home):
     http = _http()
     http.put(f"{BASE}/dictation/vocabulary", json={"words": ["Keep"]})

@@ -301,24 +301,21 @@ class VocabularyStore:
                         raise VocabularyError(
                             f"words is limited to {MAX_WORDS} entries; remove a word first")
                     words.append(word)
-            corrections = list(state["corrections"])
-            if remove_heard:
-                corrections = [pair for pair in corrections
-                               if pair["heard"].casefold() not in remove_heard]
+            # Move the entire set to the end together, including unchanged
+            # pairs. Otherwise replaying an overlapping remove/set can reorder
+            # the hints relative to a second, now-unchanged correction.
+            replacements: dict[str, dict[str, str]] = {}
             for pair in pairs:
                 key = pair["heard"].casefold()
-                index = next((i for i, existing in enumerate(corrections)
-                              if existing["heard"].casefold() == key), None)
-                if index is not None:
-                    if corrections[index] == pair:
-                        continue
-                    corrections.pop(index)
-                    corrections.append(pair)
-                else:
-                    if len(corrections) >= MAX_CORRECTIONS:
-                        raise VocabularyError(
-                            f"corrections is limited to {MAX_CORRECTIONS} pairs; remove a correction first")
-                    corrections.append(pair)
+                replacements.pop(key, None)
+                replacements[key] = pair
+            remove_heard.update(replacements)
+            corrections = [pair for pair in state["corrections"]
+                           if pair["heard"].casefold() not in remove_heard]
+            corrections.extend(replacements.values())
+            if len(corrections) > MAX_CORRECTIONS:
+                raise VocabularyError(
+                    f"corrections is limited to {MAX_CORRECTIONS} pairs; remove a correction first")
             state["words"] = words
             state["corrections"] = corrections
         return dict(state)
