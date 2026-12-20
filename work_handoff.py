@@ -388,13 +388,15 @@ def _deliver(home: Path, store: work_store.Store, ref: str, *, receipt_note: boo
                 _source_receipt(home, store, h, "delivered")
             return h
         if error.uncertain and error.submitted:
-            return store.handoff_update(ref, uncertain=1, wake_inflight=0, tries=tries,
+            # Only while still queued: an acknowledgement that landed during
+            # the timeout wait keeps its row, with no uncertain flag or note.
+            return store.handoff_update(ref, only_if=("queued",), uncertain=1, wake_inflight=0, tries=tries,
                                         note=f"Hermes didn't confirm it took the wake: {_cut(str(error), 160)}") or h
-        return store.handoff_update(ref, tries=tries, wake_inflight=0,
+        return store.handoff_update(ref, only_if=("queued",), tries=tries, wake_inflight=0,
                                     note=f"Hermes couldn't take the wake yet: {_cut(str(error), 160)}") or h
     except Exception as error:  # noqa: BLE001 — kept queued for another try
         logger.debug("conduit_push: couldn't wake %s for handoff %s", h["target_chat"], ref, exc_info=True)
-        return store.handoff_update(ref, tries=tries, wake_inflight=0,
+        return store.handoff_update(ref, only_if=("queued",), tries=tries, wake_inflight=0,
                                     note=f"Hermes couldn't take the wake yet: {_cut(type(error).__name__, 160)}") or h
     if status in work_broker.WAKE_SENT:
         h = store.handoff_update(ref, only_if=("queued",), status="delivered", delivered_at=time.time(),
@@ -403,7 +405,7 @@ def _deliver(home: Path, store: work_store.Store, ref: str, *, receipt_note: boo
         if receipt_note and h.get("status") == "delivered":
             _source_receipt(home, store, h, "delivered")
         return h
-    return store.handoff_update(ref, tries=tries, wake_inflight=0,
+    return store.handoff_update(ref, only_if=("queued",), tries=tries, wake_inflight=0,
                                 note=f"Hermes refused the wake ({_cut(str(status or 'refused'), 80)}); will try "
                                      "again") or h
 
