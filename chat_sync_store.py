@@ -92,6 +92,7 @@ class ChatSyncStore:
         installation, device, drafts, stars = _request(body, now)
         with self._locked() as state:
             changed = False
+            renamed: list[tuple[str, str]] = []
             for kind, entries in (("drafts", drafts), ("stars", stars)):
                 for key, entry in entries.items():
                     existing = state[kind].get(key)
@@ -100,6 +101,8 @@ class ChatSyncStore:
                         continue
                     candidate = {**entry, "by": installation, "by_name": device, "received": now}
                     if existing is not None and _same(existing, candidate):
+                        if existing.get("by_name", "") != device:
+                            renamed.append((kind, key))
                         continue
                     state[kind][key] = candidate
                     changed = True
@@ -109,8 +112,33 @@ class ChatSyncStore:
                 changed = True
             if changed:
                 state["revision"] += 1
-            if _prune_size(state, raise_on_exceed=True) and not changed:
-                state["revision"] += 1
+            # The loaded state was already pruned to fit, so this can only
+            # drop records after the changes above, whose bump is counted.
+            _prune_size(state, raise_on_exceed=True)
+            # A rename refreshes the name on records whose content didn't
+            # change, keeping their received time so a tombstone's TTL isn't
+            # renewed and skipping names that wouldn't fit the size cap so a
+            # rename never evicts another record. The fit check includes the
+            # revision bump a rename-only sync would persist.
+            if renamed:
+                bump = not changed
+                if bump:
+                    state["revision"] += 1
+                total = len(_encoded(state).encode("utf-8"))
+                refreshed = False
+                for kind, key in renamed:
+                    existing = state[kind].get(key)
+                    if existing is None or existing.get("by_name", "") == device:
+                        continue
+                    candidate = {**existing, "by_name": device}
+                    delta = _encoded_size(candidate) - _encoded_size(existing)
+                    if total + delta > MAX_TOTAL_BYTES:
+                        continue
+                    state[kind][key] = candidate
+                    total += delta
+                    changed = refreshed = True
+                if bump and not refreshed:
+                    state["revision"] -= 1
             return _public(state, now)
 
     # --- Storage -------------------------------------------------------------
@@ -390,7 +418,7 @@ def _normalized(raw: Any) -> dict[str, Any]:
 
 def _same(existing: dict[str, Any], candidate: dict[str, Any]) -> bool:
     """Whether two stored entries say the same thing (the host's received time
-    and the device's name aside: neither is part of what's kept)."""
+    and the device's name aside: neither counts as a change)."""
     return ({key: value for key, value in existing.items() if key not in ("received", "by_name")}
             == {key: value for key, value in candidate.items() if key not in ("received", "by_name")})
 

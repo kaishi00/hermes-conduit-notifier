@@ -477,6 +477,61 @@ def test_the_device_name_is_kept_and_echoed_as_by_name(store):
                             device="Phone"))["drafts"]["c"]["by_name"] == "Phone"
 
 
+def test_a_rename_refreshes_the_name_on_unchanged_records(store, clock):
+    store.sync(_body(PHONE, drafts={"c": _draft("hi", 1000)}, stars={"s": _star(True, 1000)},
+                     device="Old Phone"))
+    clock.now += 50
+    seen = store.sync(_body(PHONE, drafts={"c": _draft("hi", 1000)}, stars={"s": _star(True, 1000)},
+                            device="New Phone"))
+    assert seen["revision"] == 2
+    assert seen["drafts"]["c"]["by_name"] == "New Phone" and seen["stars"]["s"]["by_name"] == "New Phone"
+    stored = json.loads(store.path.read_text(encoding="utf-8"))
+    assert stored["drafts"]["c"]["received"] == 1_000_000.0
+    assert stored["drafts"]["c"]["by_name"] == "New Phone"
+    again = store.sync(_body(PHONE, drafts={"c": _draft("hi", 1000)}, stars={"s": _star(True, 1000)},
+                            device="New Phone"))
+    assert again["revision"] == 2
+
+
+def test_a_rename_does_not_renew_a_tombstone(store, clock):
+    store.sync(_body(PHONE, drafts={"c": _draft("hi", 1000)}, device="Old"))
+    cleared = store.sync(_body(PHONE, drafts={"c": {"cleared": True, "updated_at": 2000}}, device="Old"))
+    assert cleared["drafts"]["c"]["by_name"] == "Old"
+    tombstone_received = json.loads(store.path.read_text(encoding="utf-8"))["drafts"]["c"]["received"]
+    clock.now = tombstone_received + sync_store.TOMBSTONE_TTL_S - 10
+    seen = store.sync(_body(PHONE, drafts={"c": {"cleared": True, "updated_at": 2000}}, device="New"))
+    assert seen["drafts"]["c"]["by_name"] == "New"
+    assert json.loads(store.path.read_text(encoding="utf-8"))["drafts"]["c"]["received"] == tombstone_received
+    clock.now += 11
+    assert "c" not in store.snapshot()["drafts"]
+
+
+def test_a_rename_does_not_evict_records_at_the_size_cap(store, monkeypatch, clock):
+    store.sync(_body(PHONE, drafts={"old": _draft("old", 100), "c": _draft("hello", 2000)},
+                     device="OldDeviceName"))
+    clock.now += 50
+    state = json.loads(store.path.read_text(encoding="utf-8"))
+    state["revision"] = 9
+    store.path.write_text(sync_store._encoded(state), encoding="utf-8")
+    raw = store.path.read_bytes()
+    monkeypatch.setattr(sync_store, "MAX_TOTAL_BYTES", len(raw))
+    too_long = store.sync(_body(PHONE, drafts={"c": _draft("hello", 2000)},
+                               device="Phone's very long new name"))
+    assert set(too_long["drafts"]) == {"old", "c"}
+    assert too_long["drafts"]["c"]["by_name"] == "OldDeviceName" and too_long["revision"] == 9
+    assert store.path.read_bytes() == raw
+    # A same-length name would fit now but not after the 9 -> 10 revision
+    # rollover adds a byte, so it must not be saved over the cap.
+    rolled = store.sync(_body(PHONE, drafts={"c": _draft("hello", 2000)}, device="NewDeviceName"))
+    assert set(rolled["drafts"]) == {"old", "c"}
+    assert rolled["drafts"]["c"]["by_name"] == "OldDeviceName" and rolled["revision"] == 9
+    assert store.path.read_bytes() == raw
+    # A shorter name frees enough bytes to fit even the longer revision.
+    shorter = store.sync(_body(PHONE, drafts={"c": _draft("hello", 2000)}, device="P"))
+    assert set(shorter["drafts"]) == {"old", "c"} and shorter["drafts"]["c"]["by_name"] == "P"
+    assert shorter["revision"] == 10 and len(store.path.read_bytes()) <= len(raw)
+
+
 def test_loading_an_older_file_does_not_grow_its_records(tmp_path, clock, monkeypatch):
     # A file written before by_name existed loads without gaining the field, so
     # a file at the size cap doesn't lose records to bytes it never held.
