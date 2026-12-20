@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.311.0 (2026-12-20)
+
+### New and improved
+
+- Composer drafts and starred chats now sync across every Conduit signed in to your Hermes profile.
+
 ## 0.310.1 (2026-12-19)
 
 ### Security
