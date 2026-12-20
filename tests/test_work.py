@@ -11205,30 +11205,38 @@ def test_an_acknowledgement_landing_during_the_wake_isnt_downgraded_to_delivered
     assert [n["key"] for n in notes if n["chat"] == OTHER_CHAT] == ["conduit-handoff-receipt:H1:acknowledged"]
 
 
-def test_an_acknowledgement_beats_a_later_uncertain_wake_timeout(bots, hermes, monkeypatch):
+@pytest.mark.parametrize("outcome", ["uncertain_timeout", "refused_wake", "broker_error", "unexpected_error"])
+def test_an_acknowledgement_beats_a_later_failed_wake(bots, hermes, monkeypatch, outcome):
     notes = handoff_notes(monkeypatch)
     original = broker_mod.Broker.wake_admission
     real_prompts = work.work_coord._turn_prompts
 
-    def wake_then_ack_then_timeout(self, chat_id, text, submission_id=""):
+    def wake_then_ack_then_fail(self, chat_id, text, submission_id=""):
         original(self, chat_id, text, submission_id)
         # The recipient's turn ends while the sender still waits on its wake.
         monkeypatch.setattr(work.work_coord, "_turn_prompts", lambda home, sid: [
             ("[conduit-handoff:H1:default] Work update from another bot…", "hidden")])
         assert handoff.turn_ended(bots["nahida"], NAHIDA_CHAT) is True
         monkeypatch.setattr(work.work_coord, "_turn_prompts", real_prompts)
-        error = broker_mod.BrokerError("Hermes didn't answer in time", timed_out=True)
-        error.submitted = True
-        raise error
+        if outcome == "uncertain_timeout":
+            error = broker_mod.BrokerError("Hermes didn't answer in time", timed_out=True)
+            error.submitted = True
+            raise error
+        if outcome == "refused_wake":
+            return "refused", ""
+        if outcome == "broker_error":
+            raise broker_mod.BrokerError("Hermes couldn't take the wake")
+        raise RuntimeError("connection dropped")
 
-    monkeypatch.setattr(broker_mod.Broker, "wake_admission", wake_then_ack_then_timeout)
+    monkeypatch.setattr(broker_mod.Broker, "wake_admission", wake_then_ack_then_fail)
     told = call("work_tell", {"bot": "nahida", "text": "Acknowledged, then slow.", "idempotency_key": "race2"},
                 session_id=OTHER_CHAT)
     assert told["status"] == "acknowledged"
     row = store_mod.Store(bots["hermes"]).handoff_get("H1")
-    # The late timeout must not mark an acknowledged row uncertain or rewrite its note.
+    # The late failure must not mark an acknowledged row uncertain or rewrite its note.
     assert row["status"] == "acknowledged" and row["uncertain"] == 0 and row["wake_inflight"] == 0
-    assert "didn't confirm" not in row["note"]
+    assert "didn't confirm" not in row["note"] and "couldn't take the wake" not in row["note"]
+    assert "refused the wake" not in row["note"]
     assert [n["key"] for n in notes if n["chat"] == OTHER_CHAT] == ["conduit-handoff-receipt:H1:acknowledged"]
 
 
