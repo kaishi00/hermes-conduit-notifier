@@ -263,3 +263,28 @@ def test_a_push_whose_device_went_before_it_was_kept_drops_the_new_pairing(loop,
     settle(loop)
     assert replies(lane, "dev-a")[-1]["code"] == "revoked"
     assert [c["credential"] for c in relay.calls if c["method"] == "DELETE"] == ["cred-ABC123"]
+
+
+def test_a_redelivered_push_request_claims_only_once(loop, lane, records, relay, monkeypatch):
+    guest = add_guest(records, "dev-a")
+    entered, release = threading.Event(), threading.Event()
+    claims = []
+    real = guest_push.claim
+
+    def slow(request, *, owner):
+        claims.append(request["req"])
+        entered.set()
+        assert release.wait(5)
+        return real(request, owner=owner)
+
+    monkeypatch.setattr(guest_push, "claim", slow)
+    body = _push_request()
+    lane.deliver(peer("dev-a"), protocol.PUSH, body)
+    lane.deliver(peer("dev-a"), protocol.PUSH, dict(body))  # same req, before the first reply is cached
+    assert loop.poll_once(wait=0) == 2
+    assert entered.wait(5)
+    release.set()
+    settle(loop)
+    assert claims == ["push-0001"]
+    assert [r["ok"] for r in replies(lane, "dev-a")] == [True]
+    assert records.get(guest.id).devices[0].push["credential"] == "cred-ABC123"

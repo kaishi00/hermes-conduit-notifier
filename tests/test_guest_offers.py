@@ -206,23 +206,33 @@ def test_an_empty_file_is_one_empty_chunk(root, store):
     assert chunks == [b""] and head["of"] == 1
 
 
+PEER = types.SimpleNamespace(id="peer")
+
+
+def _current(guest, device_id="peer"):
+    return types.SimpleNamespace(id=guest.id, name=guest.name, active=True, mode=guest.mode, bots=guest.bots,
+                                 devices=(types.SimpleNamespace(id=device_id),))
+
+
 def test_on_file_sends_the_reply_then_the_window(root, store):
     path = _reply_file(root, size=protocol.CHUNK_BYTES * 17 + 5)
     store.ledger.add_chat(_chat("c1", "g_mei", "private"))
-    entry = store.offer(_guest("g_mei"), str(path), chat=store.ledger.chat("c1"))
+    guest = _guest("g_mei")
+    entry = store.offer(guest, str(path), chat=store.ledger.chat("c1"))
     sent = []
     loop = types.SimpleNamespace(files=store, lane=types.SimpleNamespace(
         send=lambda peer, kind, message_id, body: sent.append((kind, message_id, body))),
-        run_chore=lambda key, job: job())
+        run_chore=lambda key, job: job(), records=types.SimpleNamespace(get=lambda guest_id: _current(guest)),
+        file_window_slot=lambda: True, file_window_done=lambda: None)
     request = {"req": "req_file0001", "file": entry["file"], "from": 0}
-    assert handlers.on_file(loop, _guest("g_mei"), "peer", request) is None
+    assert handlers.on_file(loop, guest, PEER, request) is None
     assert [s[0] for s in sent] == [protocol.REPLY] + [protocol.CHUNK] * protocol.FILE_WINDOW
     assert sent[0][1] == protocol.reply_id("req_file0001") and sent[0][2]["ok"] and sent[0][2]["data"]["of"] == 18
     assert [s[1] for s in sent[1:]] == [protocol.chunk_id("req_file0001", i) for i in range(16)]
     sent.clear()
-    assert handlers.on_file(loop, _guest("g_mei"), "peer", dict(request, req="req_file0002", **{"from": 16})) is None
+    assert handlers.on_file(loop, guest, PEER, dict(request, req="req_file0002", **{"from": 16})) is None
     assert [s[2]["i"] for s in sent[1:]] == [16, 17]
-    refused = handlers.on_file(loop, _guest("g_kai"), "peer", dict(request, req="req_file0003"))
+    refused = handlers.on_file(loop, _guest("g_kai"), PEER, dict(request, req="req_file0003"))
     assert refused["code"] == "not_yours"
 
 
@@ -246,8 +256,9 @@ def _fetch(store, guest, offer_id):
     sent = []
     loop = types.SimpleNamespace(files=store, lane=types.SimpleNamespace(
         send=lambda peer, kind, message_id, body: sent.append((kind, body))),
-        run_chore=lambda key, job: job())
-    refused = handlers.on_file(loop, guest, "peer", {"req": "req_fetch001", "file": offer_id, "from": 0})
+        run_chore=lambda key, job: job(), records=types.SimpleNamespace(get=lambda guest_id: _current(guest)),
+        file_window_slot=lambda: True, file_window_done=lambda: None)
+    refused = handlers.on_file(loop, guest, PEER, {"req": "req_fetch001", "file": offer_id, "from": 0})
     return refused["code"] if refused else ("ok" if sent and sent[0][1]["ok"] else "nothing")
 
 
@@ -384,3 +395,32 @@ def test_a_page_shows_a_second_shared_guest_another_guests_upload_in_the_owner_c
     private = _guest("g_mei", mode="private", bots=("rei",))
     with pytest.raises(chats.GuestRefused):
         chats.page_for(private, "s_owner", None, store.ledger, root, files=store)
+
+
+def test_a_queued_file_window_rechecks_access_before_sending(root, store):
+    path = _reply_file(root, size=10)
+    guest = _guest("g_mei")
+    store.ledger.add_chat(_chat("c1", "g_mei", "private"))
+    entry = store.offer(guest, str(path), chat=store.ledger.chat("c1"))
+    sent, jobs = [], []
+    loop = types.SimpleNamespace(files=store, lane=types.SimpleNamespace(
+        send=lambda peer, kind, message_id, body: sent.append((kind, body))),
+        run_chore=lambda key, job: jobs.append(job),
+        records=types.SimpleNamespace(get=lambda guest_id: None),  # revoked/removed while queued
+        file_window_slot=lambda: True, file_window_done=lambda: None)
+    assert handlers.on_file(loop, guest, PEER, {"req": "req_file0001", "file": entry["file"], "from": 0}) is None
+    assert len(jobs) == 1
+    jobs[0]()
+    assert sent == []
+
+
+def test_too_many_queued_file_windows_are_refused_busy(root, store):
+    path = _reply_file(root, size=10)
+    guest = _guest("g_mei")
+    store.ledger.add_chat(_chat("c1", "g_mei", "private"))
+    entry = store.offer(guest, str(path), chat=store.ledger.chat("c1"))
+    loop = types.SimpleNamespace(files=store, lane=types.SimpleNamespace(send=lambda *a: None),
+                                 run_chore=lambda key, job: job(), records=types.SimpleNamespace(get=lambda _: None),
+                                 file_window_slot=lambda: False, file_window_done=lambda: None)
+    refused = handlers.on_file(loop, guest, PEER, {"req": "req_file0001", "file": entry["file"], "from": 0})
+    assert refused["code"] == "busy"

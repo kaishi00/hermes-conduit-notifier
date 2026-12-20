@@ -120,6 +120,8 @@ LEASE_NAME = "loop.lock"
 MAX_CONCURRENT_TURNS = 4
 # Leaves run at once on their own threads, so one guest's never waits on another's turns.
 MAX_CHORES = 4
+# File windows waiting to be sent at once (each holds its chunks in memory).
+MAX_FILE_WINDOWS = 8
 BATCH_INTERVAL_S = 0.25
 # How long a finished turn waits for its pump to send the close before the ledger is ended without it.
 CLOSE_GRACE_S = 300.0
@@ -267,6 +269,8 @@ class GuestLoop:
         self._pool = _TurnPool(max_turns)
         # Work a guest's request starts that may wait on their turns (a Leave), off the reading thread.
         self._chores = _TurnPool(MAX_CHORES)
+        self._file_windows = 0
+        self._push_claims: set[str] = set()
         self._lock = threading.Lock()
         self._lease: Any = None
         self._lease_gen = 0
@@ -361,6 +365,32 @@ class GuestLoop:
         work that waits on turns closing (a guest's Leave) never holds up the
         envelopes of other guests read with it."""
         self._chores.submit(key, job)
+
+    def file_window_slot(self) -> bool:
+        """Takes a slot for one file window about to be queued; False when too
+        many are waiting already (the guest is told ``busy``, which may pass)."""
+        with self._lock:
+            if self._file_windows >= MAX_FILE_WINDOWS:
+                return False
+            self._file_windows += 1
+            return True
+
+    def file_window_done(self) -> None:
+        with self._lock:
+            self._file_windows = max(0, self._file_windows - 1)
+
+    def push_claim_begin(self, key: str) -> bool:
+        """True for the first claim of one push request; False for a redelivery
+        while that claim is still running (its one reply will go out)."""
+        with self._lock:
+            if key in self._push_claims:
+                return False
+            self._push_claims.add(key)
+            return True
+
+    def push_claim_end(self, key: str) -> None:
+        with self._lock:
+            self._push_claims.discard(key)
 
     def _watch(self, stop: threading.Event) -> None:
         """Takes the revokes other processes hand this loop (``take_requests``)
