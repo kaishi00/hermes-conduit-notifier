@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.315.0 (2026-12-20)
+
+### New and improved
+
+- A bot can hand the user's selected words or one file from a normal or Studio chat to another bot's Bot Chat, with a durable receipt and a link to the entry.
+
 ## 0.314.0 (2026-12-20)
 
 ### New and improved
