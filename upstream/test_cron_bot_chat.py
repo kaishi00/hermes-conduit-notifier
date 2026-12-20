@@ -63,6 +63,25 @@ def _http(port: int, method: str, path: str, body: Any = None) -> Any:
 
 
 async def _socket(port: int, text: str = "", stored: str = "") -> str:
+    """The Bot Chat on the app's socket, as the app opens it: a socket the
+    dashboard closes while its gateway is still starting (4513
+    gateway_starting, from the 2026-12-20 canary: a client's dial waits 10 s
+    and a cold gateway takes longer) is opened again, as the app reconnects."""
+    from websockets.exceptions import ConnectionClosedError
+
+    deadline = time.monotonic() + WAIT_S
+    while True:
+        try:
+            return await _socket_once(port, text, stored)
+        except ConnectionClosedError as error:
+            close = error.rcvd
+            if (close is None or close.code != 4513 or "gateway_starting" not in close.reason
+                    or time.monotonic() > deadline):
+                raise
+            await asyncio.sleep(1)
+
+
+async def _socket_once(port: int, text: str = "", stored: str = "") -> str:
     """The Bot Chat on the app's socket: made (stored empty) or resumed,
     with one turn of the user's when there's text. Its stored id."""
     from websockets.asyncio.client import connect
