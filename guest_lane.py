@@ -52,7 +52,7 @@ INVITE_SENDER_PREFIX = "gi-"
 READ_LIMIT = 50
 # The statuses of an answer worth waiting out: a busy mailbox, or a proxy's gateway errors. A read that
 # meets any other answer it can't read stops, and so does one with no status at all.
-RETRYABLE_STATUSES = frozenset({429, 502, 503, 504, 507})
+RETRYABLE_STATUSES = room_mailbox.RETRYABLE_STATUSES
 
 _thread_lock = threading.Lock()
 

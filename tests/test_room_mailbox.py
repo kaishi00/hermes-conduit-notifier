@@ -1112,3 +1112,89 @@ def test_a_refusal_whose_page_fails_to_read_keeps_its_status_and_is_not_resent(m
 
     assert refused.value.status == 401 and refused.value.retry_after == 3.0
     assert len(server.requests) == 1
+
+
+def test_concurrent_lookups_for_one_host_share_a_single_lookup(monkeypatch):
+    mailbox_module._forget_connections()
+    entered, release = threading.Event(), threading.Event()
+    asked = []
+
+    def lookup(name, port, *args, **kwargs):
+        asked.append((name, port))
+        entered.set()
+        assert release.wait(5)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    monkeypatch.setattr(mailbox_module, "_lookup", lookup)
+    results, errors = [], []
+
+    def worker():
+        try:
+            results.append(mailbox_module._resolve("rooms.example.net", 443))
+        except Exception as error:  # noqa: BLE001
+            errors.append(error)
+
+    first = threading.Thread(target=worker)
+    first.start()
+    assert entered.wait(5)
+    others = [threading.Thread(target=worker) for _ in range(4)]
+    for thread in others:
+        thread.start()
+    time.sleep(0.1)
+    assert len(asked) == 1
+    release.set()
+    for thread in [first, *others]:
+        thread.join(5)
+    assert not errors and len(asked) == 1 and len(results) == 5
+    mailbox_module._forget_connections()
+
+
+def test_the_address_cache_never_grows_past_its_cap(monkeypatch):
+    mailbox_module._forget_connections()
+    monkeypatch.setattr(mailbox_module.time, "monotonic", lambda: 1000.0)
+    monkeypatch.setattr(mailbox_module, "_lookup", lambda name, port, *a, **k: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))])
+    try:
+        for i in range(mailbox_module._RESOLVED_MAX):
+            mailbox_module._resolve(f"h{i}.example.net", 443)
+        assert len(mailbox_module._resolved) == mailbox_module._RESOLVED_MAX
+        mailbox_module._resolve("one-more.example.net", 443)
+        assert len(mailbox_module._resolved) == mailbox_module._RESOLVED_MAX
+        assert ("h0.example.net", 443) not in mailbox_module._resolved
+        assert ("one-more.example.net", 443) in mailbox_module._resolved
+    finally:
+        mailbox_module._forget_connections()
+
+
+def test_concurrent_failed_lookups_share_the_one_failure(monkeypatch):
+    mailbox_module._forget_connections()
+    entered, release = threading.Event(), threading.Event()
+    asked = []
+
+    def lookup(name, port, *args, **kwargs):
+        asked.append((name, port))
+        entered.set()
+        assert release.wait(5)
+        raise socket.gaierror(socket.EAI_AGAIN, "try again")
+
+    monkeypatch.setattr(mailbox_module, "_lookup", lookup)
+    errors = []
+
+    def worker():
+        try:
+            mailbox_module._resolve("rooms.example.net", 443)
+        except Exception as error:  # noqa: BLE001
+            errors.append(error)
+
+    first = threading.Thread(target=worker)
+    first.start()
+    assert entered.wait(5)
+    others = [threading.Thread(target=worker) for _ in range(4)]
+    for thread in others:
+        thread.start()
+    time.sleep(0.1)
+    release.set()
+    for thread in [first, *others]:
+        thread.join(5)
+    assert len(asked) == 1 and len(errors) == 5 and all(isinstance(e, socket.gaierror) for e in errors)
+    mailbox_module._forget_connections()

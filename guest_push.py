@@ -13,8 +13,10 @@ device without a key gets none.
 
 Pushes go from a worker thread after the close (or the prompt) went over
 the lane, and never delay or fail it. A pairing the relay refuses (401, 403,
-404) is dropped from the device. Revoke, Leave and Remove device delete each
-pairing at the relay (``forget``) and drop it whatever the relay said.
+404) is dropped from the device only when that device still holds the
+refused credential (a late refusal of an old pairing never clears a newer
+one). Revoke, Leave and Remove device delete each pairing at the relay
+(``forget``) and drop it whatever the relay said.
 Stage 3 rotates no key: a device sends ``guest.push`` again for a new one.
 """
 
@@ -125,7 +127,7 @@ def _send_one(loop: Any, guest_id: str, device: guest_records.Device, event: dic
         logger.info("A guest's push was refused (%s)", exc.status)
         if exc.status in _GONE:
             try:
-                loop.records.set_push(guest_id, device.id, None)
+                loop.records.drop_push(guest_id, device.id, state["credential"])
             except Exception as error:  # noqa: BLE001 — the next refusal drops it then
                 logger.info("A refused guest pairing not dropped (%s)", type(error).__name__)
     except Exception as exc:  # noqa: BLE001 — a push never fails the turn

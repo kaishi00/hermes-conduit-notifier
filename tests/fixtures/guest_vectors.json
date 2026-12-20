@@ -620,15 +620,20 @@
     "cards": {
      "cards": [
       {
-       "kind": "stat",
+       "type": "stats",
        "title": "Steps",
-       "value": "9,000"
+       "stats": [
+        {
+         "label": "Steps",
+         "value": "9,000"
+        }
+       ]
       }
      ],
      "markdown": "**Steps:** 9,000"
     }
    },
-   "data": "{\"v\":1,\"link\":\"dev_mei_iphone\",\"from\":\"_Lx0XCxSKZCJFIu2WQvY2DTUtY4VCEGxgZNVrvljcXY\",\"to\":\"j7NnzfllScIIBFyLeTVZP1f809IgHm2E4lAJHLHiZVA\",\"id\":\"g.turn_0000000c.0\",\"kind\":\"guest.done\",\"at\":1797600000,\"epk\":\"RZqpGTrrax98Gudi42bx3WToDcomRZCoICovJYZMrWM\",\"nonce\":\"dvvU76T0aE3gWI3J\",\"ct\":\"pnOwcDdg0KZlgrJnPo17KNJX914mGnsw_90VnE54wXsJ3gPY1dd9NNf7ANj8iohiFMFl57BArgfZz31JwWDqHu2lPaBou8CIaVYCZ1h5Ek8PJkYeg5vRFI4l4oQPVOtTXbTSwGKcAKNedPdmLRf_EecgK1PDGcOHul1nOUn5eRFv-jx4xFvGIOKTlnUPxo0yPAG4eoiQ45UTxMmycJ7Qm94JKCUE0ETrEcCPMEoV8zmx6JmCe0yeAkUmVhifMAHnBdIAI8uyWiMh6LVhwC0qZRI4AUSm0rfGqrbwDSZJ1vpgqzzL_78XbCTTRowQX6A8HxIeT_oABXFXRFwVaO0bYMLExlDt_n9ATMPfO1uC8_9YTkBzacRUT1wseQuPNgCud-hn4JPYHn0Xbiac1I-xZD1p1C89ELsdFRXztagAetwHOVsIWt2jFhdpE45_Cw\",\"sig\":\"E73sL0ef1z-dfrynTs7d9Te7n1vgp_07cwHcxaqYCCQ8n1OFjrgAcngSuV0tqG2PCRnJryM9748qCSNJHdnBAQ\"}"
+   "data": "{\"v\":1,\"link\":\"dev_mei_iphone\",\"from\":\"_Lx0XCxSKZCJFIu2WQvY2DTUtY4VCEGxgZNVrvljcXY\",\"to\":\"j7NnzfllScIIBFyLeTVZP1f809IgHm2E4lAJHLHiZVA\",\"id\":\"g.turn_0000000c.0\",\"kind\":\"guest.done\",\"at\":1797600000,\"epk\":\"RZqpGTrrax98Gudi42bx3WToDcomRZCoICovJYZMrWM\",\"nonce\":\"dvvU76T0aE3gWI3J\",\"ct\":\"pnOwcDdg0KZlgrJnPo17KNJX914mGnsw_90VnE54wXsJ3gPY1dd9NNf7ANj8iohiFMFl57BArgfZz31JwWDqHu2lPaBou8CIaVYCZ1h5Ek8PJkYeg5vRFI4l4oQPVOtTXbTSwGKcAKNedPdmLRf_EecgK1PDGcOHul1nOUn5eRFv-jx4xFvGIOKTlnUPxo0yPAG4eoiQ45UTxMmycJ7Qm94JKCUE0ETrEcCPMEoV8zmx6JmCe0yeAkUmVhifMAHnBdIAI8uyWiMh6LVhwC0qZRI4AUSm0rfGqrbwDSZJ1vpgqzzL_78XbCTTRowQX6A8AAIATvoABXFXRFxEZuNNfd_czxf15g5nXdbcalWMp-1AWlEicdw2GE5wKEuXBw62ONph7ofESz8XImXai7nnO28jwjUnAKBMeFieu_cQOsy7URXOkBjDKQqcKlC90tOKzVN1rNM7qJqFSwoIx469qSRxOBKXzkzB8TUJ\",\"sig\":\"qEJdyu_BZK78EIs0HUSdzDcrOLnYcoWBMR9nDpvd-XI74oGBhJJPllJyyfWZngKi-_FcwPHSnkOZhnT2TFzRAQ\"}"
   },
   {
    "ephemeral_private": "dLstlNLwU-yPu4Ji7jgb73sDHf_i5HSCRHAkxdHAq5k",

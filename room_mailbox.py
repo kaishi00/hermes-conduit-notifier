@@ -90,7 +90,8 @@ _MESSAGES = {
     "token_in_use": "Another link of this inbox has that send token",
     "too_many_senders": "This inbox has as many links as the mailbox allows",
 }
-_RETRYABLE_STATUSES = frozenset({429, 502, 503, 504, 507})
+RETRYABLE_STATUSES = frozenset({429, 502, 503, 504, 507})
+_RETRYABLE_STATUSES = RETRYABLE_STATUSES
 
 
 class MailboxError(Exception):
@@ -335,11 +336,37 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
 _lookup = socket.getaddrinfo
 _resolved: dict[tuple[str, int], tuple[float, list]] = {}
 _resolved_lock = threading.Lock()
+_RESOLVED_MAX = 64
+
+
+class _Flight:
+    """One host's lookup in flight: waiters share its addresses or its error."""
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.found: Optional[list] = None
+        self.error: Optional[BaseException] = None
+
+
+_resolving: dict[tuple[str, int], _Flight] = {}
+
+
+def _put_resolved(key: tuple[str, int], expires: float, found: list, now: float) -> None:
+    """Keeps one host's lookup, evicting expired entries first and then the
+    soonest-expiring one while the cache is full (never growing past the cap)."""
+    if key not in _resolved and len(_resolved) >= _RESOLVED_MAX:
+        for old in [old for old, (exp, _) in _resolved.items() if exp <= now]:
+            del _resolved[old]
+        while len(_resolved) >= _RESOLVED_MAX:
+            oldest = min(_resolved, key=lambda old: _resolved[old][0])
+            del _resolved[oldest]
+    _resolved[key] = (expires, found)
 
 
 def _resolve(host: str, port: int) -> list:
     """``host``'s addresses as getaddrinfo gives them, kept ``DNS_TTL_S``. An address given as a number needs no
-    lookup. A failed lookup is raised and not kept."""
+    lookup. A failed lookup is raised and not kept. One lookup runs at a time per host, so concurrent calls
+    wait for it rather than asking DNS again."""
     try:
         ip = ipaddress.ip_address(host.split("%", 1)[0])
     except ValueError:
@@ -347,18 +374,43 @@ def _resolve(host: str, port: int) -> list:
     if ip is not None:
         family = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
         return [(family, socket.SOCK_STREAM, 6, "", (host, port, 0, 0) if ip.version == 6 else (host, port))]
-    now = time.monotonic()
-    with _resolved_lock:
-        kept = _resolved.get((host, port))
-        if kept is not None and kept[0] > now:
-            return kept[1]
-    found = _lookup(host, port, type=socket.SOCK_STREAM)
-    with _resolved_lock:
-        if len(_resolved) >= 64:
-            for key in [key for key, (expires, _) in _resolved.items() if expires <= now]:
-                del _resolved[key]
-        _resolved[(host, port)] = (now + DNS_TTL_S, found)
-    return found
+    key = (host, port)
+    while True:
+        with _resolved_lock:
+            now = time.monotonic()
+            kept = _resolved.get(key)
+            if kept is not None and kept[0] > now:
+                return kept[1]
+            flight = _resolving.get(key)
+            if flight is None:
+                flight = _Flight()
+                _resolving[key] = flight
+                leader = True
+            else:
+                leader = False
+        if not leader:
+            flight.done.wait()
+            if flight.error is not None:
+                raise flight.error
+            if flight.found is not None:
+                return flight.found
+            continue  # the leader went away without a result: try again
+        try:
+            found = _lookup(host, port, type=socket.SOCK_STREAM)
+        except BaseException as exc:
+            flight.error = exc
+            with _resolved_lock:
+                if _resolving.get(key) is flight:
+                    del _resolving[key]
+            flight.done.set()
+            raise
+        with _resolved_lock:
+            _put_resolved(key, time.monotonic() + DNS_TTL_S, found, time.monotonic())
+            if _resolving.get(key) is flight:
+                del _resolving[key]
+        flight.found = found
+        flight.done.set()
+        return found
 
 
 def _connect(address: tuple[str, int], timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,
@@ -418,6 +470,7 @@ def _forget_connections() -> None:
     _kept.connections.clear()
     with _resolved_lock:
         _resolved.clear()
+        _resolving.clear()
 
 
 class _StaleConnection(Exception):

@@ -42,6 +42,7 @@ import shutil
 import tempfile
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -305,7 +306,12 @@ class GuestFiles:
             meta = self._meta(folder)
             wanted = {"name": name, "size": chunk["size"], "sha256": chunk["sha256"], "of": chunk["of"]}
             if meta is None:
+                failure = self.ledger.upload_failure(upload)
+                if failure is not None and failure["guest"] != guest_id:
+                    raise GuestFileError("not_yours")
                 self._check_budgets(guest_id, chunk["size"])
+                if failure is not None:
+                    self.ledger.clear_upload_failure(upload, guest_id)
                 folder.mkdir(parents=True, exist_ok=True, mode=0o700)
                 self._write_atomic(folder / _META,
                                    json.dumps({**wanted, "at": int(self.clock())}).encode("utf-8"))
@@ -335,6 +341,11 @@ class GuestFiles:
             folder = self._upload_dir(guest_id, upload)
             meta = self._meta(folder)
             if meta is None:
+                failure = self.ledger.upload_failure(upload)
+                if failure is not None:
+                    if failure["guest"] != guest_id:
+                        raise GuestFileError("not_yours")
+                    raise GuestFileError(failure["code"])
                 if any(other != guest_id and (self._incoming(other) / upload).exists()
                        for other in self._guests_holding()):
                     raise GuestFileError("not_yours")
@@ -393,7 +404,7 @@ class GuestFiles:
             chat_id, bot = chat.id, chat.profile
         try:
             offer = self.ledger.put_offer(guest.id, real, info.st_size, info.st_mtime_ns, name, mime_of(name),
-                                          bot=bot, chat=chat_id)
+                                          bot=bot, chat=chat_id, ino=info.st_ino, dev=info.st_dev)
             return guest_protocol.file_entry(offer, name, info.st_size, mime_of(name), kind_of(name))
         except room_envelope.EnvelopeError:  # a name no guest message could carry
             return None
@@ -414,14 +425,17 @@ class GuestFiles:
                 or not _within(real, os.path.realpath(Path(profile_home) / "assets"))):
             return None  # a link out of the profile's assets is no picture of the bot's
         name = os.path.basename(real)
-        offer = self.ledger.put_offer(guest.id, real, info.st_size, info.st_mtime_ns, name, mime_of(name), bot=bot)
+        offer = self.ledger.put_offer(guest.id, real, info.st_size, info.st_mtime_ns, name, mime_of(name), bot=bot,
+                                      ino=info.st_ino, dev=info.st_dev)
         return guest_protocol.file_entry(offer, name, info.st_size, mime_of(name), "image")
 
-    def still_shown(self, guest: Any, offer_id: str) -> bool:
+    def still_shown(self, guest: Any, offer_id: str, *, owner_chat: bool = True) -> bool:
         """Whether ``guest`` may still fetch offer ``offer_id``: its bot is still
         theirs and the chat it was shown in is one they can still see (an owner
-        or Shared chat no longer is once they're Private). Raises what the
-        ledger raises when it can't be read."""
+        or Shared chat no longer is once they're Private). With ``owner_chat``
+        false, an offer in an owner's chat stops at the cheap ledger/guest
+        checks (the caller rechecks the session off the reading thread). Raises
+        what the ledger raises when it can't be read."""
         row = self.ledger.offer(guest.id, offer_id)
         if row is None or row["bot"] is None or row["bot"] not in tuple(getattr(guest, "bots", ())):
             return False
@@ -432,8 +446,16 @@ class GuestFiles:
         chat = self.ledger.chat(row["chat"])
         if chat is not None:
             return chat.profile == row["bot"] and guest_chats.can_see(guest, chat, None, self.ledger)
-        return (bool(getattr(guest, "active", False)) and guest.mode != "private"
-                and row["chat"] not in self.ledger.private_chat_ids())
+        if not (bool(getattr(guest, "active", False)) and guest.mode != "private"
+                and row["chat"] not in self.ledger.private_chat_ids()):
+            return False
+        if not owner_chat:
+            return True
+        try:
+            profile, _ = guest_chats._find_owner_chat(guest, row["chat"], self.ledger, self.root)
+        except guest_chats.GuestRefused:
+            return False
+        return profile == row["bot"]
 
     def _upload_offerable(self, guest: Any, relative: str, chat: Optional[guest_ledger.Chat],
                           chat_id: Optional[str] = None) -> bool:
@@ -486,13 +508,21 @@ class GuestFiles:
         if row is None:
             raise GuestFileError("not_yours")
         try:
-            fd = os.open(row["path"], os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            fd = os.open(row["path"], os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
         except OSError:
             raise GuestFileError("gone") from None
         with os.fdopen(fd, "rb") as handle:
             def unchanged() -> bool:
                 info = os.fstat(handle.fileno())
-                return info.st_size == row["size"] and info.st_mtime_ns == row["mtime_ns"]
+                if not stat.S_ISREG(info.st_mode):
+                    return False  # a FIFO or device swapped in: never read it
+                if info.st_size != row["size"] or info.st_mtime_ns != row["mtime_ns"]:
+                    return False
+                if row.get("ino") is None or row.get("dev") is None:
+                    return False  # an offer from before inodes were kept: re-offered on the next read
+                if info.st_ino != row["ino"] or info.st_dev != row["dev"]:
+                    return False
+                return True
 
             if not unchanged():
                 raise GuestFileError("gone")
@@ -547,10 +577,15 @@ class GuestFiles:
                     if meta is None or int(meta.get("at") or 0) < cutoff:
                         self._discard(folder)
 
-    def _sweep_if_due(self) -> None:
+    def sweep_if_due(self) -> None:
+        """Sweeps unfinished uploads when the hour since the last sweep is up
+        (the loop's housekeeping calls this too, so an upload no one asks
+        about again still goes)."""
         if self.clock() - self._swept_at >= 3600:
             with contextlib.suppress(OSError):
                 self.sweep()
+
+    _sweep_if_due = sweep_if_due
 
     def _guests_holding(self) -> list[str]:
         base = self.root / guest_lane.DIRECTORY / INCOMING
@@ -569,7 +604,8 @@ class GuestFiles:
                     unfinished += int(meta.get("size") or 0)
         if unfinished + size > GUEST_INCOMING_BYTES:
             raise GuestFileError("upload_budget")
-        day_start = int(self.clock()) // _DAY * _DAY
+        day_start = int(datetime.fromtimestamp(self.clock()).replace(
+            hour=0, minute=0, second=0, microsecond=0).timestamp())
         if self.ledger.uploaded_since(guest_id, day_start) + unfinished + size > GUEST_DAY_BYTES:
             raise GuestFileError("upload_budget")
         target = files_root(self.root)
@@ -590,6 +626,8 @@ class GuestFiles:
                         digest.update(data)
                         out.write(data)
                 if digest.hexdigest() != meta["sha256"]:
+                    with contextlib.suppress(Exception):
+                        self.ledger.fail_upload(upload, guest_id, "bad_upload")
                     raise GuestFileError("bad_upload")
                 os.chmod(temp, 0o600)
                 os.replace(temp, target_dir / meta["name"])

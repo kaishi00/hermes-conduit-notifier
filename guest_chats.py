@@ -107,10 +107,11 @@ def list_for(guest: guest_records.Guest, profile: str, ledger: guest_ledger.Ledg
             # the window moves by the page size, and a page of only repeats is the end.
             fresh = [row for row in rows if row["id"] not in seen]
             seen.update(row["id"] for row in fresh)
+            chats = ledger.chats([row["id"] for row in fresh])
             for row in fresh:
                 if row.get("archived"):
                     continue
-                chat = ledger.chat(row["id"])
+                chat = chats.get(row["id"])
                 if chat is not None and chat.profile != profile:
                     continue  # the same id on another bot's list isn't this chat
                 if chat is None and workstreams is None and guest.mode != "private":
@@ -325,8 +326,8 @@ def _with_authors(page: dict, chat: Optional[guest_ledger.Chat], names: Mapping[
     """Each user message with its author, and a guest's without the framing
     their turn sent Hermes. Hermes keeps no author per message: a message a
     guest's turn sent starts with its framing line, which names them (by id
-    where one guest has that name); a Private chat's are its guest's; any
-    other user message is the owner's (``"owner"``)."""
+    where one guest has that name); any other user message is the owner's
+    (``"owner"``), a Private chat's unframed ones included."""
     private_guest = chat is not None and chat.mode == "private" and chat.started_by != "owner"
     by_name: dict[str, list[str]] = {}
     for guest_id, name in names.items():
@@ -355,7 +356,7 @@ def _with_authors(page: dict, chat: Optional[guest_ledger.Chat], names: Mapping[
             text = quote_guest_markers(text)
             ids = by_name.get(framed["name"], [])
             author = {"id": ids[0], "name": framed["name"]} if len(ids) == 1 else {"name": framed["name"]}
-        if private_guest:
+        if private_guest and framed:
             author = {"id": chat.started_by, "name": _name(chat.started_by, names)}
         messages.append({**message, "text": text, "author": author})
     return {**page, "messages": messages}

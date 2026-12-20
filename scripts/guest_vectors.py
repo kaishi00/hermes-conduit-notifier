@@ -49,6 +49,7 @@ room_identity = _load("conduit_push.room_identity", ROOT / "room_identity.py")
 room_envelope = _load("conduit_push.room_envelope", ROOT / "room_envelope.py")
 guest_protocol = _load("conduit_push.guest_protocol", ROOT / "guest_protocol.py")
 room_mailbox = _load("conduit_push.room_mailbox", ROOT / "room_mailbox.py")
+card_schema = _load("conduit_push.card_schema", ROOT / "card_schema.py")
 
 AT = 1_797_600_000  # 2026-12-19
 MAILBOX = "https://rooms.milim.dev"
@@ -165,7 +166,7 @@ def _owner_bodies() -> list[tuple[str, str, dict]]:
          guest_protocol.done_parts("turn_0000000c", 0, "Here’s the chart.", {"turns": 1},
                                    files=[guest_protocol.file_entry(OFFER, "chart.png", CHUNK_FILE_BYTES,
                                                                     "image/png", "image")],
-                                   cards={"cards": [{"kind": "stat", "title": "Steps", "value": "9,000"}],
+                                   cards={"cards": [_stat_card()],
                                           "markdown": "**Steps:** 9,000"})[0]),
         (guest_protocol.REPLY, "r.req_00000002", guest_protocol.reply_body("req_00000002", {"bots": [
             guest_protocol.bot_body("furina", "Furina", {"file": AVATAR_OFFER, "revision": "png:1766145600000000000:2048"})]})),
@@ -241,6 +242,14 @@ UPLOAD = "20261219-" + "0123456789abcdef" * 2
 VOICE_UPLOAD = "20261219-" + "fedcba9876543210" * 2
 OFFER = "f." + "0a1b2c3d4e5f6071" * 2
 AVATAR_OFFER = "f." + "1b2c3d4e5f607182" * 2
+
+
+def _stat_card() -> dict:
+    """A real schema card (Conduit's ``stats``), as the apps draw it."""
+    card = card_schema.normalize_card(
+        {"type": "stats", "title": "Steps", "stats": [{"label": "Steps", "value": "9,000"}]})
+    assert card is not None, "the vector's stats card must be valid under cards/card-schema.json"
+    return card
 # Two chunks: a whole one and 10 bytes.
 CHUNK_FILE = bytes(range(256)) * (guest_protocol.CHUNK_BYTES // 256) + b"0123456789"
 CHUNK_FILE_BYTES = len(CHUNK_FILE)

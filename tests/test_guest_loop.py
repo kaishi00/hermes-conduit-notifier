@@ -1022,3 +1022,61 @@ def test_a_host_with_no_guests_gets_no_files_or_watcher(root, lane, records, mon
         assert (root / "conduit-guests" / loop_module.LEASE_NAME).exists()
     finally:
         made.stop()
+
+
+def test_an_orphaned_turn_keeps_the_loop_working_with_no_guests(root, lane, api, records):
+    ledger = ledger_module.Ledger(root)
+    ledger.begin("turn-orphan", "g_gone", "c_gone", "laifu")
+    loop = make_loop(root, lane)
+    try:
+        assert loop.records.all() == [] and loop._has_work()
+        loop.poll_once(wait=0)
+        assert ledger.get("turn-orphan").state == "lost"
+    finally:
+        loop.stop()
+
+
+def test_an_old_recovery_does_not_mark_a_new_lease_recovered(root, lane, records):
+    loop = make_loop(root, lane)
+    try:
+        loop._lease_gen = 2
+        loop._recover(generation=1)
+        assert loop._recovered is False
+        loop._recover(generation=2)
+        assert loop._recovered is True
+    finally:
+        loop.stop()
+
+
+def test_loop_housekeeping_sweeps_unfinished_uploads(root, lane, api, records):
+    import base64
+    import hashlib
+    files = sys.modules["conduit_push.guest_files"]
+    clock = [1_800_000_000.0]
+    loop = make_loop(root, lane, clock=lambda: clock[0])
+    try:
+        guest = add_guest(records, "dev-a")
+        data = os.urandom(protocol.CHUNK_BYTES + 10)
+        folder = "20261219-" + "e" * 32
+        loop.files.take_chunk(guest.id, {"req": "req_up000001", "upload": folder, "name": "a.jpg",
+                                         "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                                         "i": 0, "of": 2, "data": base64.b64encode(data[:protocol.CHUNK_BYTES]).decode()})
+        incoming = root / "conduit-guests" / "incoming" / guest.id / folder
+        assert incoming.exists()
+        clock[0] += files.INCOMING_TTL_S + 1
+        loop.poll_once(wait=0)
+        assert not incoming.exists()
+    finally:
+        loop.stop()
+
+
+def test_a_turn_pool_waits_for_every_job_sharing_a_key(root, lane, records):
+    pool = loop_module._TurnPool(1)
+    gate = threading.Event()
+    done = []
+    pool.submit("same", lambda: (gate.wait(5), done.append(1)))
+    pool.submit("same", lambda: (gate.wait(5), done.append(2)))
+    assert pool.alive() == {"same"}
+    gate.set()
+    assert pool.wait_idle(5)
+    assert sorted(done) == [1, 2]

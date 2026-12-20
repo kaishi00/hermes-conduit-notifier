@@ -3,6 +3,7 @@ import logging
 import sqlite3
 import sys
 import time
+import types
 
 import pytest
 
@@ -705,3 +706,45 @@ def test_a_stop_hermes_didnt_take_for_an_orphan_turn_is_refused_unavailable(loop
     monkeypatch.setattr(sys.modules["conduit_push.guest_turns"], "stop_run", lambda url, key, run_id: True)
     loop.poll_once(wait=0)
     assert ledger.get("turn-0890").state == "lost"
+
+
+def test_the_approval_push_goes_after_the_prompt_envelope(loop, lane, api, records, fast, monkeypatch):
+    add_guest(records, "dev-a")
+    device = peer("dev-a")
+    api.stream = lambda session_id, body: asking(api, "req_1")
+    seen = []
+    monkeypatch.setattr(lane, "identity", lambda: types.SimpleNamespace(inbox="owner-guest-inbox"), raising=False)
+    monkeypatch.setattr(handlers.guest_push, "send",
+                        lambda loop_, guest_, event: seen.append((event["type"], [s[1] for s in lane.sent])))
+    lane.deliver(device, protocol.SEND, send("turn-0823"))
+    loop.poll_once(wait=0)
+    assert _until(lambda: prompts(lane, device))
+    assert _until(lambda: seen)
+    assert seen[0][0] == "approval.needed" and protocol.PROMPT in seen[0][1]
+    lane.deliver(device, protocol.ANSWER, answer("turn-0823", "req_1", "once"))
+    loop.poll_once(wait=0)
+    settle(loop)
+
+
+def test_a_stop_hermes_refuses_at_run_started_lets_the_worker_go(loop, lane, api, records, root, fast, monkeypatch):
+    import json
+    add_guest(records, "dev-a")
+    device = peer("dev-a")
+
+    def late_start(session_id, body):
+        assert _until(lambda: replies(lane, device))  # the STOP is handled before run.started arrives
+        return Waits(api, [_frame("run.started", {"run_id": "run_9"}),
+                           _frame("assistant.delta", {"delta": "secret"}), _frame("done", {})])
+
+    api.stream = late_start
+    monkeypatch.setattr(sys.modules["conduit_push.guest_turns"], "stop_run", lambda url, key, run_id: False)
+    lane.deliver(device, protocol.SEND, send("turn-0824"))
+    assert loop.poll_once(wait=0) == 1
+    assert _until(lambda: api.streams())
+    lane.deliver(device, protocol.STOP, {"req": "stop-0824", "turn": "turn-0824"})
+    loop.poll_once(wait=0)
+    settle(loop)
+    turn = ledger_module.Ledger(root).get("turn-0824")
+    assert (turn.state, turn.run_id) == ("running", "run_9")  # left live for the hooks; the worker let it go
+    assert lane.to(device, protocol.FAILED) == [] and lane.to(device, protocol.DONE) == []
+    assert "secret" not in json.dumps([s[3] for s in lane.to(device)])

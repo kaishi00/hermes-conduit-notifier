@@ -138,7 +138,7 @@ def test_a_private_guest_cannot_read_another_chat(api, ledger, home):
 def test_a_private_guest_reads_their_own_chat_and_never_asks_hermes_to_decide(api, ledger, home):
     add(ledger, "mine", "g-ayaka", mode="private")
     api.routes["/api/sessions/mine/messages"] = {"data": [
-        {"id": 1, "role": "user", "content": "hi", "timestamp": 1.0},
+        {"id": 1, "role": "user", "content": "[Ayaka is writing.]\nhi", "timestamp": 1.0},
         {"id": 2, "role": "assistant", "content": "hello", "timestamp": 2.0}],
         "pagination": {"has_more": False}}
     page = chats.page_for(guest(mode="private"), "mine", None, ledger, home, names={"g-ayaka": "Ayaka"})
@@ -342,7 +342,7 @@ def test_list_for_refuses_when_the_ledger_cant_be_read(api, ledger, home, monkey
 
     def broken(*args):
         raise ledger_module.LedgerReadError("locked")
-    monkeypatch.setattr(ledger, "chat", broken)
+    monkeypatch.setattr(ledger, "chats", broken)
     with pytest.raises(chats.GuestRefused) as refused:
         chats.list_for(guest(), "laifu", ledger, home)
     assert refused.value.code == "unavailable"
@@ -459,3 +459,29 @@ def test_a_private_chats_framed_messages_lose_the_framing_and_keep_their_guest(a
     page = chats.page_for(guest(mode="private"), "mine", None, ledger, home, names={"g-ayaka": "Ayaka"})
     assert page["messages"][0]["text"] == "hi"
     assert page["messages"][0]["author"] == {"id": "g-ayaka", "name": "Ayaka"}
+
+
+def test_an_owners_message_in_a_private_guest_chat_is_the_owners(api, ledger, home):
+    add(ledger, "mine", "g-ayaka", mode="private")
+    api.routes["/api/sessions/mine/messages"] = {"data": [
+        {"id": 1, "role": "user", "content": "[Ayaka is writing.]\nhi", "timestamp": 1.0},
+        {"id": 2, "role": "user", "content": "Owner here", "timestamp": 2.0}],
+        "pagination": {"has_more": False}}
+    page = chats.page_for(guest(mode="private"), "mine", None, ledger, home, names={"g-ayaka": "Ayaka"})
+    assert page["messages"][0]["author"] == {"id": "g-ayaka", "name": "Ayaka"}
+    assert page["messages"][1]["author"] == "owner" and page["messages"][1]["text"] == "Owner here"
+
+
+def test_list_for_reads_chats_in_one_batch(api, ledger, home, monkeypatch):
+    api.routes["/api/sessions"] = {"data": [list_row(f"c{i}") for i in range(5)], "has_more": False}
+    calls = []
+    real = ledger.chats
+
+    def batch(ids):
+        calls.append(list(ids))
+        return real(ids)
+
+    monkeypatch.setattr(ledger, "chats", batch)
+    monkeypatch.setattr(ledger, "chat", lambda *_a: pytest.fail("per-row chat read"))
+    assert len(chats.list_for(guest(), "laifu", ledger, home)) == 5
+    assert len(calls) == 1

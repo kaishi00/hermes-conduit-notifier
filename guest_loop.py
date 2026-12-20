@@ -120,6 +120,8 @@ LEASE_NAME = "loop.lock"
 MAX_CONCURRENT_TURNS = 4
 # Leaves run at once on their own threads, so one guest's never waits on another's turns.
 MAX_CHORES = 4
+# File windows waiting to be sent at once (each holds its chunks in memory).
+MAX_FILE_WINDOWS = 8
 BATCH_INTERVAL_S = 0.25
 # How long a finished turn waits for its pump to send the close before the ledger is ended without it.
 CLOSE_GRACE_S = 300.0
@@ -144,31 +146,32 @@ _CLIENT_FAILURES = frozenset({"stream_lost", "turn_timeout"})
 class _TurnPool:
     """Runs jobs on threads, at most ``limit`` at once, the rest in order."""
 
-    def __init__(self, limit: int) -> None:
+    def __init__(self, limit: int, label: str = "Guest turn") -> None:
         self._limit = limit
+        self._label = label
         self._cond = threading.Condition()
         self._queue: collections.deque = collections.deque()
         self._running = 0
-        self._ids: set[str] = set()
+        self._counts: dict[str, int] = {}
 
     def submit(self, turn_id: str, job: Callable[[], None]) -> None:
         with self._cond:
-            self._ids.add(turn_id)
+            self._counts[turn_id] = self._counts.get(turn_id, 0) + 1
             self._queue.append((turn_id, job))
             self._spawn()
 
     def alive(self) -> set[str]:
         with self._cond:
-            return set(self._ids)
+            return set(self._counts)
 
     def wait_idle(self, timeout: float) -> bool:
         with self._cond:
-            return self._cond.wait_for(lambda: not self._ids, timeout=timeout)
+            return self._cond.wait_for(lambda: not self._counts, timeout=timeout)
 
     def wait_for(self, turn_ids: set[str], timeout: float) -> bool:
         """Waits for these turns' jobs to end (queued ones included)."""
         with self._cond:
-            return self._cond.wait_for(lambda: not (self._ids & turn_ids), timeout=timeout)
+            return self._cond.wait_for(lambda: not (set(self._counts) & turn_ids), timeout=timeout)
 
     def _spawn(self) -> None:
         while self._running < self._limit and self._queue:
@@ -180,12 +183,16 @@ class _TurnPool:
     def _work(self, turn_id: str, job: Callable[[], None]) -> None:
         try:
             job()
-        except Exception as exc:  # noqa: BLE001 - one turn's slip never stops the others
-            logger.warning("Guest turn ended on an error (%s)", type(exc).__name__)
+        except Exception as exc:  # noqa: BLE001 - one job's slip never stops the others
+            logger.warning("%s ended on an error (%s)", self._label, type(exc).__name__)
         finally:
             with self._cond:
                 self._running -= 1
-                self._ids.discard(turn_id)
+                left = self._counts.get(turn_id, 0) - 1
+                if left > 0:
+                    self._counts[turn_id] = left
+                else:
+                    self._counts.pop(turn_id, None)
                 self._spawn()
                 self._cond.notify_all()
 
@@ -264,11 +271,16 @@ class GuestLoop:
         self._audiences: dict[str, _Audience] = {}
         # Each queued or running turn's Stop (``stop_turn``), from when the turn is queued.
         self._stops: dict[str, _Stop] = {}
-        self._pool = _TurnPool(max_turns)
+        self._pool = _TurnPool(max_turns, "Guest turn")
         # Work a guest's request starts that may wait on their turns (a Leave), off the reading thread.
-        self._chores = _TurnPool(MAX_CHORES)
+        self._chores = _TurnPool(MAX_CHORES, "Guest chore")
+        # File windows and push claims wait on the mailbox/relay; keep them off the Leave/revoke pool.
+        self._io = _TurnPool(MAX_CHORES, "Guest file/push job")
+        self._file_windows = 0
+        self._push_claims: set[str] = set()
         self._lock = threading.Lock()
         self._lease: Any = None
+        self._lease_gen = 0
         self._recovered = False
         # When this lease's last invite sweep ran (None: not yet).
         self._swept_at: Optional[float] = None
@@ -297,6 +309,7 @@ class GuestLoop:
                 handle.close()
                 return False
             self._lease = handle
+            self._lease_gen += 1
             self._recovered = False
             self._swept_at = None
             return True
@@ -350,15 +363,47 @@ class GuestLoop:
 
     def wait_idle(self, timeout: float) -> bool:
         """Waits for every turn this loop runs to end and its close to go, and
-        for every chore (a Leave) to finish. For tests."""
+        for every chore (a Leave, a file window, a push claim) to finish. For tests."""
         deadline = time.monotonic() + timeout
-        return self._chores.wait_idle(timeout) and self._pool.wait_idle(max(0.0, deadline - time.monotonic()))
+        return (self._chores.wait_idle(timeout) and self._io.wait_idle(max(0.0, deadline - time.monotonic()))
+                and self._pool.wait_idle(max(0.0, deadline - time.monotonic())))
 
     def run_chore(self, key: str, job: Callable[[], None]) -> None:
         """Runs ``job`` off the reading thread (``MAX_CHORES`` at once), so
         work that waits on turns closing (a guest's Leave) never holds up the
         envelopes of other guests read with it."""
         self._chores.submit(key, job)
+
+    def run_io(self, key: str, job: Callable[[], None]) -> None:
+        """Runs a file window or push claim off the reading thread, on its own
+        pool so concurrent Leaves/revokes can't hold up every guest's files."""
+        self._io.submit(key, job)
+
+    def file_window_slot(self) -> bool:
+        """Takes a slot for one file window about to be queued; False when too
+        many are waiting already (the guest is told ``busy``, which may pass)."""
+        with self._lock:
+            if self._file_windows >= MAX_FILE_WINDOWS:
+                return False
+            self._file_windows += 1
+            return True
+
+    def file_window_done(self) -> None:
+        with self._lock:
+            self._file_windows = max(0, self._file_windows - 1)
+
+    def push_claim_begin(self, key: str) -> bool:
+        """True for the first claim of one push request; False for a redelivery
+        while that claim is still running (its one reply will go out)."""
+        with self._lock:
+            if key in self._push_claims:
+                return False
+            self._push_claims.add(key)
+            return True
+
+    def push_claim_end(self, key: str) -> None:
+        with self._lock:
+            self._push_claims.discard(key)
 
     def _watch(self, stop: threading.Event) -> None:
         """Takes the revokes other processes hand this loop (``take_requests``)
@@ -404,11 +449,14 @@ class GuestLoop:
         if not self.lease(stop):
             return 0
         self._local.stop = stop
+        with self._lock:
+            generation = self._lease_gen
         if not self._recovered:
-            self._recover()
+            self._recover(generation)
         if self._swept_at is None or time.monotonic() - self._swept_at >= INVITE_SWEEP_S:
             self._swept_at = time.monotonic()
             self.sweep_invite_senders()
+        self.files.sweep_if_due()
         handled = 0
         read = self.lane.read_once(wait)
         for index, (peer, opened) in enumerate(read):
@@ -622,7 +670,7 @@ class GuestLoop:
         stop.asked.set()
         if stop.stop_run is not None:
             stop.refused = stop.stop_run() is False
-        logger.info("A guest stopped their turn")
+        logger.info("A guest asked to stop their turn")
         return True
 
     def profile_home(self, profile: str) -> Path:
@@ -632,8 +680,13 @@ class GuestLoop:
 
     def _has_work(self) -> bool:
         try:
-            return self.records.has_any()
+            if self.records.has_any():
+                return True
         except Exception:  # noqa: BLE001 - records that can't be read are never "nothing to do"
+            return True
+        try:
+            return self.ledger.has_live_turns()
+        except Exception:  # noqa: BLE001 - a ledger that can't be read is never "nothing to do"
             return True
 
     def _invites_pruned(self, invite_ids: list[str]) -> None:
@@ -748,7 +801,7 @@ class GuestLoop:
 
     # --- Restarts ------------------------------------------------------------------
 
-    def _recover(self) -> None:
+    def _recover(self, generation: Optional[int] = None) -> None:
         try:
             self.take_requests()
         except Exception as exc:  # noqa: BLE001 - the watcher tries again
@@ -766,7 +819,9 @@ class GuestLoop:
             except Exception as exc:  # noqa: BLE001 - the next orphan still gets its end
                 complete = False
                 logger.warning("Guest turn not ended as lost (%s): tried again on the next pass", type(exc).__name__)
-        self._recovered = complete
+        with self._lock:
+            if generation is None or self._lease_gen == generation:
+                self._recovered = complete
         if orphans:
             logger.info("Guest lane ended %d turns a restart left running as lost", len(orphans))
 
@@ -871,6 +926,11 @@ class GuestLoop:
         def on_close(kind: str, bodies: list) -> bool:
             before = _read_tools() if kind == guest_protocol.FAILED else None
             with audience.lock:  # a Reconnect sees the turn running and joins, or sees it ended
+                if kind == guest_protocol.DONE and bodies:
+                    # Keep exactly the extras the close actually carried (a fallback drops oversized ones),
+                    # so Recover counts the same parts the guest got.
+                    sent = {key: bodies[-1][key] for key in ("files", "cards") if bodies[-1].get(key)}
+                    outcome["extras"] = sent
                 ended_here = end(bodies[-1]["n"])
             if ended_here is False:
                 logger.info("Guest turn had already ended elsewhere: its close isn't sent")
@@ -983,8 +1043,8 @@ class GuestLoop:
             choices = _guest_choices(data, patterns)
             ledger.open_prompt(turn.id, request_id, "approval", patterns, choices)
             ledger.waiting(turn.id)
-            pump.prompt(request_id, "approval", _approval_text(data), choices)
-            guest_handlers.push_close(self, guest.id, turn, "approval.needed", "")
+            pump.prompt(request_id, "approval", _approval_text(data), choices,
+                        after=lambda: guest_handlers.push_close(self, guest.id, turn, "approval.needed", ""))
             logger.info("Guest turn waits on its guest's answer to an approval")
 
         def on_event(name: str, data: dict) -> None:

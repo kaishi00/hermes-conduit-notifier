@@ -243,6 +243,7 @@ def test_a_redelivered_file_request_gets_its_chunks_again(loop, lane, api, recor
     for _ in range(2):  # the same request twice, as a device asks again after a lost window
         lane.deliver(peer("dev-a"), protocol.FILE, {"req": "file-0001", "file": offer, "from": 0})
         assert loop.poll_once(wait=0) == 1
+    settle(loop)
     chunks = [s for s in lane.to("dev-a", protocol.CHUNK)]
     assert len(chunks) == 6 and [s[3]["i"] for s in chunks] == [0, 1, 2, 0, 1, 2]
 
