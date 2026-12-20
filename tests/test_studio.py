@@ -293,6 +293,92 @@ def test_plan_edits_frames_and_source_copies_go_to_the_computer(store, home):
 
 
 
+def test_editorial_roles_and_linked_plan_changes_go_to_the_computer(store, home, tmp_path):
+    """A slot's role goes with publish/classify, and beats are linked to source-range scenes with a dry run."""
+    store.note_computer(PC, "Asuka", "windows")
+    clip, master = tmp_path / "clip.mp4", tmp_path / "master.mp4"
+    clip.write_bytes(b"clip")
+    master.write_bytes(b"master")
+    seen = []
+
+    def answer(request):
+        seen.append((request["tool"], request["args"]))
+        return {"ok": True, "production": "P", "data": {"ok": True}}
+
+    for args in ({"action": "publish", "path": str(clip), "title": "Shore", "slot": "Shore",
+                  "role": "source"},
+                 {"action": "publish", "path": str(master), "title": "Master", "slot": "Master",
+                  "role": "master", "source_cut": "cut-old"},
+                 {"action": "classify", "slot": "Shore", "role": "overlay"},
+                 {"action": "classify", "slot": "Master", "role": "master", "source_cut": "cut-old"},
+                 {"action": "plan", "dry_run": True,
+                  "link": [{"beat": "b1", "scene": "s1", "asset": "Shore", "in_s": 1, "out_s": 3}]},
+                 {"action": "plan", "link": [{"beat": "b1", "scene": "s1", "asset": "Shore",
+                                              "in": {"value": 24, "rate": 24}, "out_s": 3}]}):
+        result = json.loads(run_tool(store, home, args, answer=answer)[0])
+        assert result["ok"] is True, (args, result)
+    assert [name for name, _ in seen] == ["publish", "publish", "classify", "classify", "plan", "plan"]
+    assert seen[0][1]["role"] == "source"
+    assert seen[1][1] == {"title": "Master", "slot": "Master", "role": "master", "source_cut": "cut-old"}
+    assert seen[2][1] == {"slot": "Shore", "role": "overlay"}
+    assert seen[4][1] == {"dry_run": True, "link": [{"beat": "b1", "scene": "s1", "asset": "Shore",
+                                                      "in_s": 1, "out_s": 3}]}
+    seen.clear()
+    for bad in ({"action": "publish", "path": "/tmp/a.png", "title": "A", "role": "footage"},
+                {"action": "classify", "slot": "Shore"},
+                {"action": "classify", "role": "source"},
+                {"action": "classify", "slot": "Shore", "role": "nope"},
+                {"action": "classify", "slot": "Shore", "role": "master", "source_cut": ""},
+                {"action": "plan", "link": [{"beat": "b1"}]},
+                {"action": "plan", "link": [{"scene": "s1"}]},
+                {"action": "plan", "link": [{"beat": "b1", "scene": "s1", "in": -1}]},
+                {"action": "plan", "link": {"beat": "b1", "scene": "s1"}},
+                {"action": "plan", "dry_run": "yes", "link": [{"beat": "b1", "scene": "s1"}]}):
+        result, desktop = run_tool(store, home, bad, answer=answer)
+        assert json.loads(result)["ok"] is False and not desktop.seen, bad
+    assert seen == []
+    props = tool.SCHEMA["parameters"]["properties"]
+    assert props["role"]["enum"] == list(tool.ROLES)
+    assert "dry_run" in props and "link" in props
+    assert "classify" in props["action"]["enum"]
+    assert "classify" in tool._ARG_KEYS and "role" in tool._ARG_KEYS["publish"]
+    assert "link" in tool._ARG_KEYS["plan"] and "dry_run" in tool._ARG_KEYS["plan"]
+
+
+def test_stage_state_and_scene_local_frames_go_to_the_computer(store, home):
+    """The Stage's selection is read directly, and scene frames ask for scene-local frames without touching it."""
+    store.note_computer(PC, "Asuka", "windows")
+    seen = []
+
+    def answer(request):
+        seen.append((request["tool"], request["args"]))
+        return {"ok": True, "production": "P", "data": {}}
+
+    for args in ({"action": "stage_state"},
+                 {"action": "frames", "scene": "s13", "frame": 32},
+                 {"action": "frames", "scene": "s13", "at_s": [0, 1.5]}):
+        assert json.loads(run_tool(store, home, args, answer=answer)[0])["ok"] is True, args
+    assert [name for name, _ in seen] == ["stage_state", "frames", "frames"]
+    assert seen[0][1] == {}
+    assert seen[1][1] == {"scene": "s13", "frame": 32}
+    assert seen[2][1] == {"scene": "s13", "at_s": [0, 1.5]}
+    seen.clear()
+    for bad in ({"action": "frames", "frame": 32},
+                {"action": "frames", "scene": ""},
+                {"action": "frames", "scene": "s13", "frame": 32, "at_s": 1},
+                {"action": "frames", "scene": "s13", "frame": -1},
+                {"action": "frames", "scene": "s13", "frame": 1.5},
+                {"action": "frames", "scene": "s13", "frame": list(range(tool.MAX_LOOKS + 1))}):
+        result, desktop = run_tool(store, home, bad, answer=answer)
+        assert json.loads(result)["ok"] is False and not desktop.seen, bad
+    assert seen == []
+    props = tool.SCHEMA["parameters"]["properties"]
+    assert "stage_state" in props["action"]["enum"]
+    assert "scene" in props
+    assert "frame" in props and "stage_state" in tool._ARG_KEYS
+    assert "scene" in tool._ARG_KEYS["frames"] and "frame" in tool._ARG_KEYS["frames"]
+
+
 def test_plan_operations_sounds_and_versions_go_to_the_computer(store, home):
     """A scene's stack of operations, the sounds under the Cut and a single value changed alone reach Conduit as
     sent, with the plan version they were made against; a wrong shape is refused before anything is queued."""

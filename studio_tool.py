@@ -42,8 +42,10 @@ POLL_S = 0.1
 CALL_WAIT_S = 60.0
 # A publish or fetch moves a whole clip over the user's connection.
 MOVE_WAIT_S = 600.0
-ACTIONS = ("join", "notes", "ack", "reply", "suggest", "need", "status", "publish", "find", "fetch", "plan", "frames", "rhythm", "sources",
+ACTIONS = ("join", "notes", "ack", "reply", "suggest", "need", "status", "publish", "classify", "find", "fetch", "plan", "frames", "stage_state", "rhythm", "sources",
            "transcript", "board", "page")
+# A shelf slot's editorial role, independent of the file's extension.
+ROLES = ("reference", "source", "overlay", "audio", "review", "master")
 MAX_BEATS = 200
 MAX_STEPS = 12
 MAX_BEAT_REFS = 12
@@ -142,6 +144,11 @@ SCHEMA: dict[str, Any] = {
         "notes carries needs_answered. Asking again for the slot keeps the prompt it replaces. "
         "publish puts a file from this host (an image, clip or audio) on the shelf, where the user reviews it in "
         "Studio (prompt and tool: what a generator made it from, shown beside it; give them every time an image, video or music model made it): publish everything you make for the production as soon as it exists, before asking about it, "
+        "with the slot's editorial role when you know it (role: reference, source, overlay, audio, review or master; "
+        "independent of the file type and shared by every version of the slot; a master takes source_cut, the Working "
+        "Cut key it was exported from). Approved references, reviews and masters are never treated as footage to insert. "
+        "classify (slot, role, source_cut for a master) sets a slot's role when its intent was missing or changed; "
+        "it never changes approval and inserts nothing. "
         "and set approved_in_chat only when the user told you in this chat that they approve that exact file "
         "(Studio shows it as approved in chat until they confirm it there). A new version in the same slot never "
         "replaces one the user approved, and notes lists what the user approved or turned down since you last "
@@ -159,9 +166,15 @@ SCHEMA: dict[str, Any] = {
         "into the Cut or into a scene. ops is a scene's stack of Studio's own operations (flip, crop, move, "
         "retime, freeze, shake, dip, layers), so change those numbers here rather than make the clip again; set "
         "changes one value alone. plan answers with its version: send it back as base_version, and a change "
-        "made against an older plan is refused. frames looks at the Cut: pictures at at_s seconds (up to "
+        "made against an older plan is refused. link connects Board beats to scenes in the same transaction: each "
+        "{beat, scene, ...the scene fields such as asset, in_s, out_s} makes or changes that scene from a source range "
+        "and sets the beat's scene; a dry_run returns the diff without writing anything. frames looks at the Cut: pictures at at_s seconds (up to "
         f"{MAX_LOOKS}, at full size), or one contact-sheet picture of from_s to to_s (count frames, up to {MAX_SHEET}), each saying "
-        "which scene and how far into it; check a trim or a pass with it. rhythm gives the Cut's music's beats and "
+        "which scene and how far into it; check a trim or a pass with it. With scene, frames looks at that scene's own "
+        "frames at scene-local seconds (at_s) or 0-based frames (frame, at the Cut's rate), read-only, never moving the "
+        "Stage's playhead. stage_state reads the Stage's selected scene and version, URL, size, duration and Cut rate "
+        "without changing it; the playhead is not persisted, so use frames scene=<id> frame=<n> for a scene-local "
+        "moment. rhythm gives the Cut's music's beats and "
         "hits (not the Board's story beats) in Cut seconds, its tempo (also_bpm: double or half, when as strong), "
         "steadiness (0 to 1; low means no steady pulse to cut to), and each cut with the nearest beat and how far "
         "off it is in seconds and frames (off_frames: move the scene before's out by that much to put the cut on "
@@ -232,6 +245,14 @@ SCHEMA: dict[str, Any] = {
             "approved_in_chat": {"type": "boolean",
                                  "description": "publish: true only when the user told you in this chat that they "
                                                 "approve this exact file."},
+            "role": {"type": "string", "enum": list(ROLES),
+                     "description": "publish, classify: the shelf slot's editorial role, independent of the file type: "
+                                    "reference (look/basis, never inserted), source (footage or a still meant as a "
+                                    "shot), overlay (laid over shots), audio (music or sounds under the Cut), review "
+                                    "(review-only export) or master (a finished cut). Shared by every version of the slot."},
+            "source_cut": {"type": "string", "maxLength": 64,
+                           "description": "publish, classify: for role master, the Working Cut key it was exported "
+                                          "from; tracked apart from approval."},
             "query": {"type": "string",
                       "description": "find: words in a title, slot, note or maker. sources: words in a name or file."},
             "kind": {"type": "string", "enum": ["image", "video", "audio"],
@@ -288,8 +309,15 @@ SCHEMA: dict[str, Any] = {
             "rate": {"type": "number", "enum": list(RATES), "description": "plan: the Cut's frames a second."},
             "cut": {"type": "string",
                     "description": "frames: working (default), approved, or a saved pass by its name."},
+            "scene": {"type": "string",
+                      "description": "frames: a scene id from the plan; looks at that scene's own frames at scene-local "
+                                     "at_s or frame, read-only. suggest/plan: scene ids elsewhere."},
+            "frame": {"type": ["integer", "array"], "items": {"type": "integer", "minimum": 0}, "maxItems": MAX_LOOKS,
+                      "description": "frames with scene: a 0-based frame in that scene at the Cut's rate, or up to "
+                                     f"{MAX_LOOKS} frames."},
             "at_s": {"type": ["number", "array"], "items": {"type": "number"}, "maxItems": MAX_LOOKS,
-                     "description": "frames: seconds in the Cut to look at. suggest: the moment it is about."},
+                     "description": "frames: seconds in the Cut to look at (with scene: seconds into that scene). "
+                                    "suggest: the moment it is about."},
             "full": {"type": "boolean",
                      "description": "frames: false for the Cut's own frames at its preview size, as assembled."},
             "from_s": {"type": "number",
@@ -337,6 +365,20 @@ SCHEMA: dict[str, Any] = {
             "base_version": {"type": "string",
                              "description": "plan: the plan version (from the last answer) this change is made "
                                             "against; refused if the plan changed since."},
+            "link": {"type": "array", "maxItems": MAX_SCENES,
+                     "description": "plan: Board beats linked to scenes in one transaction, each {beat, scene, ...the "
+                                    "scene fields such as asset, version, in_s, out_s, xfade_s, ops}; makes or changes "
+                                    "the scene and sets the beat's scene, validated whole with the rest before writing.",
+                     "items": {"type": "object",
+                               "properties": {"beat": {"type": "string"},
+                                              "scene": {"type": "string"},
+                                              "asset": {"type": "string"}, "version": {"type": "integer"},
+                                              "file": {"type": "string"}, "in_s": {"type": "number"},
+                                              "out_s": {"type": "number"}, "xfade_s": {"type": "number"},
+                                              "in": _TIME, "out": _TIME, "xfadeIn": _TIME, "ops": _OPS},
+                               "required": ["beat", "scene"]}},
+            "dry_run": {"type": "boolean",
+                        "description": "plan: true checks the change and returns the diff without writing the plan or Board."},
             "idea": {"type": ["string", "null"], "maxLength": MAX_IDEA_CHARS,
                      "description": "board: the film in a sentence or two (what happens, its look, its length), "
                                     "which the Board shows first; null clears it, left out it stays."},
@@ -382,12 +424,14 @@ _ARG_KEYS = {
     "suggest": ("text", "at_s", "to_s", "point", "box", "plan"),
     "need": ("slot", "prompt", "kind", "shape", "seconds", "note", "beat", "tool"),
     "status": ("text", "steps"),
-    "publish": ("title", "slot", "note", "approved_in_chat", "prompt", "tool"),
+    "publish": ("title", "slot", "note", "approved_in_chat", "prompt", "tool", "role", "source_cut"),
+    "classify": ("slot", "role", "source_cut", "version"),
     "find": ("query",),
     "fetch": ("slot", "version"),
-    "plan": ("scenes", "edit", "remove", "rate", "music", "musicIn", "musicGain", "musicFadeIn", "musicFadeOut",
-             "audio", "set", "base_version"),
-    "frames": ("cut", "at_s", "full", "from_s", "to_s", "count"),
+    "plan": ("scenes", "edit", "remove", "link", "rate", "music", "musicIn", "musicGain", "musicFadeIn", "musicFadeOut",
+             "audio", "set", "dry_run", "base_version"),
+    "frames": ("cut", "scene", "frame", "at_s", "full", "from_s", "to_s", "count"),
+    "stage_state": (),
     "rhythm": ("source", "from_s", "to_s"),
     "sources": ("query", "kind", "copies"),
     "transcript": ("source", "segments"),
@@ -693,9 +737,15 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
             continue
         if key in args and (not isinstance(args[key], str) or len(args[key]) > MAX_TEXT_CHARS):
             return f"{key} is text, at most {MAX_TEXT_CHARS} characters."
-    for key in ("start", "done", "full", "approved_in_chat", "append"):
+    for key in ("start", "done", "full", "approved_in_chat", "append", "dry_run"):
         if key in args and not isinstance(args[key], bool):
             return f"{key} is true or false."
+    if "role" in args and args["role"] not in ROLES:
+        return "role is one of " + ", ".join(ROLES) + "."
+    if "source_cut" in args and not (_short(args["source_cut"]) and args["source_cut"].strip()):
+        return "source_cut is the Working Cut key a master was exported from."
+    if action == "classify" and not (text("slot") and "role" in args):
+        return "classify needs slot and role (one of " + ", ".join(ROLES) + ")."
     if "version" in args and not _whole(args["version"]):
         return "version is a whole number."
     if action == "ack" and not (text("id") and text("summary")):
@@ -765,6 +815,17 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
                 return problem
     if action == "plan" and "scenes" in args and ("edit" in args or "remove" in args):
         return "send the whole plan in scenes, or change it with edit and remove, not both."
+    if action == "plan" and "link" in args:
+        links = args["link"]
+        if not isinstance(links, list) or len(links) > MAX_SCENES or not all(
+                isinstance(item, dict) and _named(item.get("beat")) and _named(item.get("scene")) for item in links):
+            return f"link is a list of at most {MAX_SCENES} {{beat, scene, ...}} links, each naming a Board beat and a scene."
+        for item in links:
+            problem = _scene_problem(item)
+            if problem:
+                return problem
+            if "file" in item and not _named(item.get("file")):
+                return "a link's file is a clip in the production's folder."
     if action == "plan" and "remove" in args and not (
             isinstance(args["remove"], list) and len(args["remove"]) <= MAX_SCENES
             and all(_named(item) for item in args["remove"])):
@@ -779,10 +840,20 @@ def _check_args(action: str, args: dict[str, Any]) -> str:
         if _seconds(args.get("from_s")) and _seconds(args.get("to_s")) and args["from_s"] > args["to_s"]:
             return "from_s comes before to_s."
     if action == "frames":
+        if "scene" in args and not (_short(args["scene"]) and args["scene"].strip()):
+            return "scene is a scene id from the plan."
         looks = args.get("at_s")
         if "at_s" in args and not (_seconds(looks) or (isinstance(looks, list) and 0 < len(looks) <= MAX_LOOKS
                                                           and all(_seconds(item) for item in looks))):
             return f"at_s is seconds in the Cut, or a list of at most {MAX_LOOKS}."
+        frame = args.get("frame")
+        if "frame" in args and not (_whole(frame) or (isinstance(frame, list) and 0 < len(frame) <= MAX_LOOKS
+                                                       and all(_whole(item) for item in frame))):
+            return f"frame is a 0-based frame in the scene, or a list of at most {MAX_LOOKS}."
+        if "scene" in args and "frame" in args and "at_s" in args:
+            return "frames with scene: give at_s or frame, not both."
+        if "scene" not in args and "frame" in args:
+            return "frame is used with scene: a 0-based frame in that scene."
         for key in ("from_s", "to_s"):
             if key in args and not _seconds(args[key]):
                 return f"{key} is seconds in the Cut, 0 or more."
