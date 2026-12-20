@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.314.0 (2026-12-20)
+
+### New and improved
+
+- A guest invite also comes as a tappable https link (hermesconduit.app/join), so it opens from Messages, mail
+  or the Camera; the invite rides after the `#`, which the site never sees.
+
 ## 0.313.0 (2026-12-20)
 
 ### New and improved
