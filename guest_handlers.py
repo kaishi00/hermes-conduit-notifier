@@ -674,7 +674,9 @@ def _loop_for(root: Any, loop: Optional["GuestLoop"]) -> "GuestLoop":
 def invite_link(root: Any, name: str, mode: str, bots: tuple[str, ...], *, guest_id: Optional[str] = None,
                 owner: Optional[str] = None, loop: Optional["GuestLoop"] = None) -> dict:
     """A one-time invite for a guest (or another device of ``guest_id``'s):
-    ``{url, invite: {id, name, bots, mode, expires_at}}``. The lane's inbox
+    ``{url, link, invite: {id, name, bots, mode, expires_at}}``. ``url`` is the
+    ``conduit://guest#`` form older apps read; ``link`` is the same invite as
+    ``https://hermesconduit.app/join#…``, tappable anywhere. The lane's inbox
     gets the invite's sender (``gi-{id}``) with a fresh token, which the URL
     carries with the secret; only the secret's hash is kept. ``owner`` is who
     the guest sees it's from."""
