@@ -347,27 +347,48 @@ def _prune_expired(state: dict[str, Any], now: float) -> bool:
 
 
 def _prune_cap(entries: dict[str, dict[str, Any]], limit: int) -> bool:
-    dropped = False
-    while len(entries) > limit:
-        oldest = min(entries.items(), key=lambda item: (item[1]["updated_at"], item[0]))
-        del entries[oldest[0]]
-        dropped = True
-    return dropped
+    if len(entries) <= limit:
+        return False
+    ordered = sorted(entries.items(), key=lambda item: (item[1]["updated_at"], item[0]))
+    for key, _ in ordered[:len(entries) - limit]:
+        del entries[key]
+    return True
+
+
+def _encoded_size(value: Any) -> int:
+    return len(json.dumps(value, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8"))
 
 
 def _prune_size(state: dict[str, Any], *, raise_on_exceed: bool = False) -> bool:
+    total = len(_encoded(state).encode("utf-8"))
+    if total <= MAX_TOTAL_BYTES:
+        return False
+    ordered = sorted(
+        ((entry["updated_at"], kind, key)
+         for kind in ("drafts", "stars")
+         for key, entry in state[kind].items()),
+    )
     dropped = False
-    while len(_encoded(state).encode("utf-8")) > MAX_TOTAL_BYTES:
-        candidates = [(entry["updated_at"], kind, key)
-                      for kind in ("drafts", "stars")
-                      for key, entry in state[kind].items()]
-        if not candidates:
-            if raise_on_exceed:
-                raise ChatSyncError("too_large", "The synced drafts and stars are too large to keep")
-            return dropped
-        _, kind, key = min(candidates)
+    remaining: list[tuple[float, str, str]] = []
+    # Drop the oldest entries in one sorted pass using each entry's encoded
+    # size, then verify with a full encode so an estimate error can't leave
+    # the file over the cap.
+    for index, (_, kind, key) in enumerate(ordered):
+        if total <= MAX_TOTAL_BYTES:
+            remaining = ordered[index:]
+            break
+        entry = state[kind][key]
+        total -= _encoded_size(key) + 1 + _encoded_size(entry) + 1
         del state[kind][key]
         dropped = True
+    for _, kind, key in remaining:
+        if len(_encoded(state).encode("utf-8")) <= MAX_TOTAL_BYTES:
+            break
+        if key in state[kind]:
+            del state[kind][key]
+            dropped = True
+    if len(_encoded(state).encode("utf-8")) > MAX_TOTAL_BYTES and raise_on_exceed:
+        raise ChatSyncError("too_large", "The synced drafts and stars are too large to keep")
     return dropped
 
 
