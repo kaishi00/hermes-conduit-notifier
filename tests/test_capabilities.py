@@ -35,6 +35,9 @@ def test_capabilities_report_the_manifest_version_and_route_features():
     body = response.json()
     body.pop("name", None)  # this machine's name: test_pairing.test_capabilities_name_this_hermes
     body.pop("hermes_id", None)  # the install's id, when Hermes has one: tested below
+    if api.capabilities.DICTATION_VOCABULARY_EDITS in body["capabilities"]:
+        assert "hermes_id" in response.json()
+        body["capabilities"].remove(api.capabilities.DICTATION_VOCABULARY_EDITS)
     manifest = re.search(r"^version:\s*(\S+)", (ROOT / "plugin.yaml").read_text(), re.M).group(1)
     assert body == {"ok": True, "version": manifest, "loaded_version": manifest, "restart_needed": False,
                     "boot_id": api.capabilities.BOOT_ID, "capabilities": list(api.capabilities.ROUTE_CAPABILITIES)}
@@ -261,6 +264,19 @@ def test_every_capability_names_a_served_route_family():
     assert set(prefixes) == set(api.capabilities.ROUTE_CAPABILITIES)
     for capability, prefix in prefixes.items():
         assert any(path.startswith(prefix) for path in paths), capability
+    assert "/dictation/vocabulary/edits" in paths
+
+
+def test_dictation_vocabulary_edits_is_advertised_only_with_a_hermes_identity(monkeypatch):
+    monkeypatch.setattr(api.capabilities, "hermes_id", lambda: "a" * 32)
+    body = _client().get(f"{BASE}/capabilities").json()
+    assert body["hermes_id"] == "a" * 32
+    assert api.capabilities.DICTATION_VOCABULARY_EDITS in body["capabilities"]
+    assert api.capabilities.DICTATION_VOCABULARY_EDITS not in api.capabilities.ROUTE_CAPABILITIES
+    monkeypatch.setattr(api.capabilities, "hermes_id", lambda: None)
+    body = _client().get(f"{BASE}/capabilities").json()
+    assert "hermes_id" not in body
+    assert api.capabilities.DICTATION_VOCABULARY_EDITS not in body["capabilities"]
 
 
 def test_an_unreadable_manifest_reports_no_version(monkeypatch):

@@ -1883,6 +1883,19 @@ Hermes ends a Desktop chat:
    does), sees each exchange through `sync_turn`, then `on_session_end` with the
    call's turns, and is shut down. A turn missing either side (a greeting
    before you spoke, a question the call ended on) isn't synced, as in Hermes.
+   A provider that opts in with `voice_archive_protocol = "conduit.voice-archive.v1"`,
+   on a Hermes whose `MemoryManager` accepts `initialize_all(voice_archive_protocol=...)`
+   and `sync_all(..., messages=...)`, gets the protocol on `initialize_all`, a
+   `messages` list of `{role, platform_message_id}` rows per exchange on
+   `sync_all` (which Hermes forwards to the provider's `sync_turn(messages=...)`),
+   and `platform_message_id` on `on_session_end` rows. The ids are
+   `conduit-voice:<call_id>:<turn index>`, so a retried save can be recognized.
+   Without that support both sides fall back to the legacy calls: no
+   `voice_archive_protocol` kwarg, `sync_all` without `messages`, and
+   `on_session_end` rows with only `role` and `content`. A call kept with a chat
+   syncs its turns under the chat's session and its receipts the same way, but
+   ends nothing there: no `on_session_end` or call-end hooks fire, so the chat
+   stays open.
 3. The `on_session_finalize` hook fires with `session_id`, `platform` and
    `reason`, through Hermes' own `finalize_session`.
 
@@ -1895,6 +1908,44 @@ the next call ends; once three are stuck like that in a profile, that profile's
 calls end without these steps until one finishes, and past 20 calls waiting a
 call ends without them too (the log says so each time). A call that isn't saved
 (saving turned off in Conduit, or no speech from you) ends nothing.
+
+## Dictation words and corrections
+
+Your dictation words and corrections (what speech to text heard, and what it
+should write) live in one list per Hermes, in the root Hermes home's
+`conduit-dictation-vocabulary.json`, shared by every profile and every Conduit
+device. Hermes' own speech to text reads them on every recording through the
+`pre_transcription` hook, and the live transcribe-stream socket gets the same
+prompt. The lists hold at most 100 words and 100 corrections, each entry at
+most 60 characters; blanks and repeats (ignoring case) are dropped.
+
+- `GET /api/plugins/conduit_push/dictation/vocabulary` answers
+  `{ok, vocabulary: {words, corrections, updated_at}}`. When this Hermes has an
+  install identity it also has top-level `hermes_id` (the same value
+  `/capabilities` and saved dashboards use) and `edits: true`, so Conduit
+  knows this host accepts per-entry edits without asking for capabilities
+  separately; otherwise those fields are absent.
+- `PUT /api/plugins/conduit_push/dictation/vocabulary` replaces `words` and/or
+  `corrections` (a list left out stays as it was), and
+  `POST /api/plugins/conduit_push/dictation/corrections` learns one
+  `{heard, written}` pair. These older whole-list routes stay compatible.
+- `POST /api/plugins/conduit_push/dictation/vocabulary/edits` applies one
+  device's changes without replacing the whole list. Its body has all of
+  `hermes_id` (string) and `add_words`, `remove_words`, `set_corrections`
+  (`[{heard, written}]`) and `remove_corrections` (arrays; all four are
+  required, empty lists allowed). `hermes_id` must match this host's current
+  identity; a missing host identity or a different one is refused with 409
+  before any change. Malformed bodies and requests that would exceed the
+  100-word or 100-correction limit are refused with 400 without changing
+  anything (existing entries aren't evicted); the JSON body may be up to
+  256 KiB.
+  Edits are atomic under the store's lock and matched case-insensitively per
+  word and per heard phrase: removals run first, then additions/sets, so a
+  later edit for the same word or heard phrase replaces the earlier one and
+  replays change nothing. The reply has the same fields as
+  `GET /dictation/vocabulary` (including `hermes_id` and `edits: true` when
+  available). Capability `dictation-vocabulary-edits` is advertised only on a
+  host whose `hermes_id` is available.
 
 ## Bot workstreams
 
@@ -2901,22 +2952,27 @@ the same scoped thread id and the phone matches it to the alert. A pairing
 without encryption sends no token. Clear pushes ignore notification
 preferences (they are cleanup, not alerts).
 
-The relay coalesces repeated clears to one installation with the same
-`(kind, thread, request_id)` within 3,000 ms (answering `{accepted: true,
-"delivered": true, "background": true, "coalesced": true}`), and limits clears
-to 120 an hour per installation (`notifications-clear:<installation id>`);
-the phone also reconciles from its foreground state if APNs throttles
-a background push. A parked clarify decision clears itself when it settles:
-the relay sends that installation a `waiting` clear with the decision id as
-`request_id` when the last question is answered or when the decision is
-released (`DELETE /v1/decisions/:id` answering `cancelled`); it keeps the
-question alert's session/chat/room routing (or E2E thread token) so its
-scoped thread matches the alert, and waiting clears coalesce on
-`(installation, kind, request_id)` so the relay's clear and the plugin's own
-waiting clear are one background push and one rate-limit unit. Expiry is
-covered by the plugin's clear and the phone's reconcile. The push names the
-authenticated gateway and its dashboard binding (`gateway_id`,
-`dashboard_id`), never the event's own fields.
+The relay coalesces repeated clears to one installation and authenticated
+gateway with the same `(installation, gateway, kind, request_id, thread)`
+within 3,000 ms (or `(installation, gateway, kind, thread)` when a clear names
+no `request_id`), answering `{accepted: true, "delivered": true,
+"background": true, "coalesced": true}`, and limits clears to 120 an hour per
+installation (`notifications-clear:<installation id>`). Clears with the same
+`request_id` through two gateways, or with different threads, send separate
+pushes and spend separate rate-limit units: a request id is only unique within
+one gateway, and a different thread targets a different alert. The phone also
+reconciles from its foreground state if APNs throttles a background push. A
+parked clarify decision clears itself when it settles: the relay sends that
+installation a `waiting` clear with the decision id as `request_id` when the
+last question is answered or when the decision is released
+(`DELETE /v1/decisions/:id` answering `cancelled`); it keeps the question
+alert's session/chat/room routing (or E2E thread token) so its scoped thread
+matches the alert, and waiting clears with the same gateway, kind, request_id
+and thread coalesce, so the relay's clear and the plugin's own waiting clear
+are one background push and one rate-limit unit. Expiry is covered by the
+plugin's clear and the phone's reconcile. The push names the authenticated
+gateway and its dashboard binding (`gateway_id`, `dashboard_id`), never the
+event's own fields.
 
 What emits a clear:
 
@@ -6117,10 +6173,13 @@ seals the answers back. This host opens no inbound route of its own.
   `session.redirect` (a steer on a Hermes without it), as Conduit's phone
   calls do. With `kind: "add"` (plugin 0.65.1) the words only add to the
   work, so they go in as a `session.steer` instead, falling back to the
-  redirect when Hermes refuses or lacks the steer: Hermes keeps the work so far and the job's result still comes as
-  news. The answer is `{ok, outcome, title?, error?}`, the outcome being
-  `interrupted`, `queued` (taken right after the step Hermes is finishing),
-  `finished`, `failed` or `unknown_job`; follow-ups to one job go one at a
+  redirect only when Hermes definitely refuses the steer (or lacks the steer
+  method), never on a rejection that might already have delivered the words:
+  Hermes keeps the work so far and the job's result still comes as news. The
+  answer is `{ok, outcome, title?, error?}`, the outcome being `interrupted`,
+  `queued` (taken right after the step Hermes is finishing), `finished`,
+  `failed`, `unknown_job` or `unconfirmed` (possibly delivered: its error
+  warns not to resend unless the user asks); follow-ups to one job go one at a
   time.
 - **Gemini Live tokens** (plugin 0.8): with `live_token` in `tools`, and
   only where this profile has a Gemini key, the Watch can ask for a fresh

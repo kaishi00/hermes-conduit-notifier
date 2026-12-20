@@ -1607,6 +1607,10 @@ def _deliver(event: dict[str, Any], *, sleep: Callable[[float], None] = _pause,
                 outcome, reason = "uncertain", "timed_out"
             _outcome(cron_push_outcomes.settled, event, (pairing or ("",))[0], outcome, reason)
 
+    def relay_not_ready() -> bool:
+        end("failed", "relay_not_ready")
+        return False
+
     for delay in (*RETRY_DELAYS, None):
         # The generation too: start() may have cleared the flag meanwhile.
         if _stopped.is_set() or generation != _generation:
@@ -1642,16 +1646,14 @@ def _deliver(event: dict[str, Any], *, sleep: Callable[[float], None] = _pause,
                     _clear_unavailable(state, clock(), "capability not advertised")
                 else:
                     logger.info("Conduit notification for %s not sent: the relay doesn't take it yet", tag)
-                end("failed", "relay_not_ready")
-                return False
+                return relay_not_ready()
             try:
                 answer = _send(event, state, timeout=timeout)
             except RelayRejected as rejection:
                 if (gate == CLEAR_CAPABILITY and rejection.from_relay and rejection.status == 400
                         and rejection.detail == "invalid_event_type"):
                     _clear_unavailable(state, clock(), rejection.detail)
-                    end("failed", "relay_not_ready")
-                    return False
+                    return relay_not_ready()
                 raise
         except Exception as error:
             ambiguous = ambiguous or _maybe_arrived(error)

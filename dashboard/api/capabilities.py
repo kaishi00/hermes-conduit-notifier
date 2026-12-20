@@ -123,7 +123,10 @@ ROUTE_CAPABILITIES = (
     "conduit-prefs",
     # GET/PUT /dictation/vocabulary, POST /dictation/corrections: the user's
     # dictation words and corrections, which Hermes' speech to text reads too
-    # (pre_transcription, hermes-conduit issue 4858).
+    # (pre_transcription, hermes-conduit issue 4858). POST
+    # /dictation/vocabulary/edits is advertised separately, only when this
+    # host has an install identity (hermes-conduit issue 4877; see
+    # DICTATION_VOCABULARY_EDITS below).
     "dictation-vocabulary",
     "pulse",
     # The Pulse screen: cards, ratings and lessons (/pulse/feed, /rate, /learned, /levels).
@@ -597,6 +600,9 @@ def _plugin_version() -> Optional[str]:
 LOADED_VERSION = _plugin_version() if core.STALE_PACKAGE is None else core.STALE_PACKAGE[1]
 # Changes with every dashboard process, so Conduit can tell a restart landed.
 BOOT_ID = os.urandom(8).hex()
+# Conditional: only advertised when this Hermes has an install identity for
+# the edit to name (see get_capabilities).
+DICTATION_VOCABULARY_EDITS = "dictation-vocabulary-edits"
 
 
 # A host that installs and upgrades the plugin itself (an image that bakes a
@@ -655,9 +661,13 @@ def hermes_id() -> Optional[str]:
 async def get_capabilities(response: Response) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     installed = _plugin_version()
+    hermes = hermes_id()
+    listed = list(ROUTE_CAPABILITIES)
+    if hermes:
+        listed.append(DICTATION_VOCABULARY_EDITS)
     body = {"ok": True, "version": installed, "loaded_version": LOADED_VERSION,
             "restart_needed": installed != LOADED_VERSION, "boot_id": BOOT_ID,
-            "capabilities": list(ROUTE_CAPABILITIES)}
+            "capabilities": listed}
     managed = managed_by()
     if managed is not None or _hermes_is_managed():
         body["managed"] = True
@@ -666,7 +676,6 @@ async def get_capabilities(response: Response) -> Dict[str, Any]:
     name = instance_name()
     if name:
         body["name"] = name
-    hermes = hermes_id()
     if hermes:
         body["hermes_id"] = hermes
     if _room_chats_kept():

@@ -1157,6 +1157,64 @@ def test_both_sides_and_every_row_must_support_receipts(hermes, lifecycle, monke
     assert lifecycle.events[4] == ("provider on_session_end", [{"role": m["role"], "content": m["content"]} for m in CALL])
 
 
+class StrictInitReceiptMemoryManager:
+    """Accepts sync_all(messages=...) but its initializer lacks voice_archive_protocol."""
+
+    events: list = []
+
+    def __init__(self):
+        self.providers = []
+
+    def add_provider(self, provider):
+        self.providers.append(provider)
+
+    def initialize_all(self, session_id, platform=None, agent_context=None, hermes_home=None,
+                       session_title=None, session_title_source=None, agent_identity=None,
+                       agent_workspace=None):
+        fields = {"platform": platform, "agent_context": agent_context, "hermes_home": hermes_home,
+                  "session_title": session_title, "session_title_source": session_title_source,
+                  "agent_identity": agent_identity, "agent_workspace": agent_workspace}
+        self.events.append(("initialize", _active_profile.get(), session_id,
+                            {key: value for key, value in fields.items() if value is not None}))
+
+    def sync_all(self, user, assistant, *, session_id="", messages=None):
+        if messages is None:
+            for provider in self.providers:
+                provider.sync_turn(user, assistant, session_id=session_id)
+        else:
+            self.events.append(("sync_all", user, assistant, session_id, messages))
+
+    def flush_pending(self, timeout=None):
+        self.events.append(("flush_pending", timeout))
+        return True
+
+    def on_session_end(self, messages):
+        for provider in self.providers:
+            provider.on_session_end(messages)
+
+    def shutdown_all(self):
+        for provider in self.providers[::-1]:
+            provider.shutdown()
+
+
+def test_strict_initialize_all_falls_back_to_one_legacy_sync_without_receipts(hermes, lifecycle, monkeypatch):
+    StrictInitReceiptMemoryManager.events = lifecycle.events
+    monkeypatch.setattr(sys.modules["agent.memory_manager"], "MemoryManager", StrictInitReceiptMemoryManager)
+    lifecycle.provider.voice_archive_protocol = "conduit.voice-archive.v1"
+    rows = [dict(m) for m in CALL]
+    for i, row in enumerate(rows):
+        row["platform_message_id"] = f"conduit-voice:call-1:{i}"
+    api.voice_calls._run_voice_call_end(None, "s_call", "gpt-live", rows)
+    initialized = next(event for event in lifecycle.events if event[0] == "initialize")
+    assert "voice_archive_protocol" not in initialized[3]
+    assert [event for event in lifecycle.events if event[0] in ("sync_turn", "sync_all")] == [
+        ("sync_turn", "remind me to call mum", "Will do.", "s_call")]
+    assert not any(event[0] == "sync_all" for event in lifecycle.events)
+    ended = next(event for event in lifecycle.events if event[0] == "provider on_session_end")
+    assert ended[1] == [{"role": m["role"], "content": m["content"]} for m in CALL]
+    assert all("platform_message_id" not in row for row in ended[1])
+
+
 def test_a_call_ends_like_a_desktop_chat(hermes, lifecycle):
     api.voice_calls._run_voice_call_end("coder", "s_call", "gemini-live", CALL)
     hook = {"session_id": "s_call", "platform": "desktop", "reason": "voice_call_ended"}

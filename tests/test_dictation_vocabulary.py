@@ -210,6 +210,12 @@ def route_home(tmp_path, monkeypatch):
     return tmp_path
 
 
+@pytest.fixture()
+def edits_home(route_home, monkeypatch):
+    monkeypatch.setattr(api.capabilities, "hermes_id", lambda: "a" * 32)
+    return route_home
+
+
 def _http():
     app = FastAPI()
     app.include_router(api.router, prefix=BASE)
@@ -244,3 +250,247 @@ def test_a_list_that_cant_be_read_answers_503(route_home):
 
 def test_dictation_words_are_a_capability():
     assert "dictation-vocabulary" in api.capabilities.ROUTE_CAPABILITIES
+
+
+# --- Per-entry edits (hermes-conduit issue 4877) ---------------------------------------
+
+IDENTITY = "a" * 32
+
+
+def _edit_body(**overrides):
+    body = {"hermes_id": IDENTITY, "add_words": [], "remove_words": [],
+            "set_corrections": [], "remove_corrections": []}
+    body.update(overrides)
+    return body
+
+
+def test_get_and_edits_report_identity_and_support_only_when_available(edits_home, monkeypatch):
+    http = _http()
+    read = http.get(f"{BASE}/dictation/vocabulary")
+    assert read.status_code == 200 and read.headers["cache-control"] == "no-store"
+    body = read.json()
+    assert body["ok"] is True and body["hermes_id"] == IDENTITY and body["edits"] is True
+    caps = http.get(f"{BASE}/capabilities").json()
+    assert caps["hermes_id"] == body["hermes_id"]
+    assert "dictation-vocabulary-edits" in caps["capabilities"]
+    assert body["vocabulary"] == {"words": [], "corrections": [], "updated_at": 0.0}
+
+    saved = http.post(f"{BASE}/dictation/vocabulary/edits", json=_edit_body(add_words=["Kaishi"]))
+    assert saved.status_code == 200 and saved.headers["cache-control"] == "no-store"
+    assert saved.json() == http.get(f"{BASE}/dictation/vocabulary").json()
+
+    monkeypatch.setattr(api.capabilities, "hermes_id", lambda: None)
+    old = http.get(f"{BASE}/dictation/vocabulary").json()
+    assert "hermes_id" not in old and "edits" not in old
+    assert "dictation-vocabulary-edits" not in api.capabilities.ROUTE_CAPABILITIES
+
+
+def test_the_edit_route_refuses_missing_or_wrong_host_identity_before_mutation(route_home, monkeypatch):
+    http = _http()
+    http.put(f"{BASE}/dictation/vocabulary", json={"words": ["Keep"]})
+    before = http.get(f"{BASE}/dictation/vocabulary").json()["vocabulary"]
+    monkeypatch.setattr(api.capabilities, "hermes_id", lambda: "b" * 32)
+    wrong = http.post(f"{BASE}/dictation/vocabulary/edits", json=_edit_body(add_words=["Added"]))
+    assert wrong.status_code == 409
+    assert http.get(f"{BASE}/dictation/vocabulary").json()["vocabulary"] == before
+    monkeypatch.setattr(api.capabilities, "hermes_id", lambda: None)
+    missing = http.post(f"{BASE}/dictation/vocabulary/edits", json=_edit_body(add_words=["Added"]))
+    assert missing.status_code == 409
+    assert http.get(f"{BASE}/dictation/vocabulary").json()["vocabulary"] == before
+
+
+def test_edits_add_remove_and_rewrite_case_insensitively(edits_home):
+    http = _http()
+    http.put(f"{BASE}/dictation/vocabulary", json={
+        "words": ["Kaishi", "OldTerm"],
+        "corrections": [{"heard": "conduit", "written": "Conduit"},
+                        {"heard": "Milan", "written": "Milim"}],
+    })
+    response = http.post(f"{BASE}/dictation/vocabulary/edits", json=_edit_body(
+        add_words=["Newterm", "kaishi"],
+        remove_words=["OLDTERM"],
+        set_corrections=[{"heard": "CONDUIT", "written": "Conduit app"},
+                         {"heard": "new heard", "written": "New Written"}],
+        remove_corrections=["milan"],
+    ))
+    assert response.status_code == 200
+    saved = response.json()
+    assert saved["vocabulary"]["words"] == ["kaishi", "Newterm"]
+    assert saved["vocabulary"]["corrections"] == [
+        {"heard": "CONDUIT", "written": "Conduit app"},
+        {"heard": "new heard", "written": "New Written"},
+    ]
+    assert saved == http.get(f"{BASE}/dictation/vocabulary").json()
+
+
+def test_remove_runs_before_add_and_set_in_one_edit(edits_home):
+    http = _http()
+    http.put(f"{BASE}/dictation/vocabulary", json={
+        "words": ["a", "b"], "corrections": [{"heard": "X", "written": "X"}]})
+    response = http.post(f"{BASE}/dictation/vocabulary/edits", json=_edit_body(
+        remove_words=["A"], add_words=["A", "a"],
+        remove_corrections=["x"], set_corrections=[{"heard": "x", "written": "X2"}],
+    ))
+    assert response.status_code == 200
+    vocabulary_saved = response.json()["vocabulary"]
+    assert vocabulary_saved["words"] == ["b", "a"]
+    assert vocabulary_saved["corrections"] == [{"heard": "x", "written": "X2"}]
+
+
+def test_newest_accepted_edit_wins_and_replays_change_nothing(tmp_path):
+    clock = {"now": 100.0}
+    store = vocabulary.VocabularyStore(tmp_path, clock=lambda: clock["now"])
+    store.replace({"words": ["Old", "Keep"], "corrections": [{"heard": "Bar", "written": "Bar1"}]})
+    first = store.edit(_edit_body(
+        add_words=["Foo"], set_corrections=[{"heard": "Bar", "written": "Bar2"}]), IDENTITY)
+    assert first["updated_at"] == 100.0
+    assert first["words"] == ["Old", "Keep", "Foo"]
+    assert first["corrections"] == [{"heard": "Bar", "written": "Bar2"}]
+
+    clock["now"] = 200.0
+    second_body = _edit_body(add_words=["FOO"], set_corrections=[{"heard": "BAR", "written": "Bar3"}])
+    second = store.edit(second_body, IDENTITY)
+    assert second["updated_at"] == 200.0
+    assert second["words"] == ["Old", "Keep", "FOO"]
+    assert second["corrections"] == [{"heard": "BAR", "written": "Bar3"}]
+
+    clock["now"] = 300.0
+    replay = store.edit(second_body, IDENTITY)
+    assert replay == second and replay["updated_at"] == 200.0
+
+
+def test_edits_reject_malformed_bodies_without_changing_the_list(edits_home):
+    http = _http()
+    http.put(f"{BASE}/dictation/vocabulary", json={"words": ["Keep"]})
+    before = http.get(f"{BASE}/dictation/vocabulary").json()["vocabulary"]
+    bad_bodies = [
+        None, [], {}, {"hermes_id": IDENTITY, "add_words": [], "remove_words": [],
+                        "set_corrections": [], "remove_corrections": "x"},
+        {"hermes_id": 7, "add_words": [], "remove_words": [], "set_corrections": [], "remove_corrections": []},
+        _edit_body(add_words="x"), _edit_body(remove_words=[1]), _edit_body(remove_corrections=[None]),
+        _edit_body(set_corrections=[{"heard": "a"}]), _edit_body(set_corrections=[{"heard": "a", "written": 2}]),
+        _edit_body(set_corrections=[{"heard": "same", "written": "same"}]),
+        {key: value for key, value in _edit_body().items() if key != "remove_corrections"},
+        {key: value for key, value in _edit_body().items() if key != "add_words"},
+    ]
+    for body in bad_bodies:
+        response = http.post(f"{BASE}/dictation/vocabulary/edits", json=body)
+        assert response.status_code == 400, (body, response.status_code, response.text)
+    malformed = http.post(f"{BASE}/dictation/vocabulary/edits", content="{not json",
+                          headers={"content-type": "application/json"})
+    assert malformed.status_code == 400
+    assert http.get(f"{BASE}/dictation/vocabulary").json()["vocabulary"] == before
+
+
+def test_edits_refuse_excess_instead_of_evicting_other_entries(edits_home):
+    http = _http()
+    words = [f"word-{i}" for i in range(vocabulary.MAX_WORDS)]
+    pairs = [{"heard": f"heard-{i}", "written": f"written-{i}"}
+             for i in range(vocabulary.MAX_CORRECTIONS)]
+    http.put(f"{BASE}/dictation/vocabulary", json={"words": words, "corrections": pairs})
+    before = http.get(f"{BASE}/dictation/vocabulary").json()["vocabulary"]
+
+    over_word = http.post(f"{BASE}/dictation/vocabulary/edits", json=_edit_body(add_words=["one-more"]))
+    assert over_word.status_code == 400
+    assert http.get(f"{BASE}/dictation/vocabulary").json()["vocabulary"] == before
+
+    # A remove plus two adds still exceeds: the whole edit is refused, the removal included.
+    atomic = http.post(f"{BASE}/dictation/vocabulary/edits", json=_edit_body(
+        remove_words=["word-0"], add_words=["one-more", "two-more"]))
+    assert atomic.status_code == 400
+    assert http.get(f"{BASE}/dictation/vocabulary").json()["vocabulary"] == before
+
+    over_pair = http.post(f"{BASE}/dictation/vocabulary/edits", json=_edit_body(
+        set_corrections=[{"heard": "another", "written": "Another"}]))
+    assert over_pair.status_code == 400
+    assert http.get(f"{BASE}/dictation/vocabulary").json()["vocabulary"] == before
+
+    # Rewriting an existing key at the cap is allowed; removing one frees a slot.
+    rewrite = http.post(f"{BASE}/dictation/vocabulary/edits", json=_edit_body(
+        add_words=["WORD-0"], set_corrections=[{"heard": "HEARD-0", "written": "Rewritten"}]))
+    assert rewrite.status_code == 200
+    saved = rewrite.json()["vocabulary"]
+    assert saved["words"][0] == "WORD-0" and len(saved["words"]) == vocabulary.MAX_WORDS
+    assert saved["corrections"][-1]["written"] == "Rewritten"
+    assert len(saved["corrections"]) == vocabulary.MAX_CORRECTIONS
+
+    swap = http.post(f"{BASE}/dictation/vocabulary/edits", json=_edit_body(
+        remove_words=["word-1"], add_words=["replacement"],
+        remove_corrections=["heard-1"],
+        set_corrections=[{"heard": "replacement heard", "written": "Replacement"}]))
+    assert swap.status_code == 200
+    swapped = swap.json()["vocabulary"]
+    assert len(swapped["words"]) == len(swapped["corrections"]) == vocabulary.MAX_WORDS
+    assert "replacement" in swapped["words"] and "word-1" not in swapped["words"]
+    assert {"heard": "replacement heard", "written": "Replacement"} in swapped["corrections"]
+
+
+def test_edits_keep_the_sixty_character_limit_and_allow_a_256kib_envelope(edits_home):
+    http = _http()
+    long_word = "w" * 80
+    long_heard = "h" * 70
+    long_written = "d" * 75
+    saved = http.post(f"{BASE}/dictation/vocabulary/edits", json=_edit_body(
+        add_words=[long_word], set_corrections=[{"heard": long_heard, "written": long_written}]))
+    assert saved.status_code == 200
+    vocabulary_saved = saved.json()["vocabulary"]
+    assert vocabulary_saved["words"] == ["w" * vocabulary.MAX_CHARS]
+    assert vocabulary_saved["corrections"] == [
+        {"heard": "h" * vocabulary.MAX_CHARS, "written": "d" * vocabulary.MAX_CHARS}]
+
+    big_but_allowed = _edit_body(add_words=["x" * 200_000])
+    accepted = http.post(f"{BASE}/dictation/vocabulary/edits", json=big_but_allowed)
+    assert accepted.status_code == 200
+    too_big = _edit_body(add_words=["x" * (256 * 1024)])
+    refused = http.post(f"{BASE}/dictation/vocabulary/edits", json=too_big)
+    assert refused.status_code == 413
+
+
+def test_concurrent_edits_are_atomic_and_keep_every_change(tmp_path):
+    import threading
+    store = vocabulary.VocabularyStore(tmp_path)
+    count = 24
+    barrier = threading.Barrier(count)
+    failures = []
+
+    def edit(index):
+        try:
+            barrier.wait(timeout=10)
+            store.edit(_edit_body(add_words=[f"word-{index}"]), IDENTITY)
+        except Exception as exc:  # noqa: BLE001
+            failures.append(exc)
+
+    threads = [threading.Thread(target=edit, args=(i,)) for i in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=20)
+    assert failures == []
+    assert sorted(store.view()["words"]) == sorted(f"word-{i}" for i in range(count))
+
+
+def test_edits_are_serialized_with_conflicting_per_key_changes(tmp_path):
+    import threading
+    store = vocabulary.VocabularyStore(tmp_path)
+    barrier = threading.Barrier(2)
+    clock_a, clock_b = {"now": 10.0}, {"now": 20.0}
+
+    def edit(store_, clock, spelling):
+        barrier.wait(timeout=10)
+        clock["now"] += 1
+        store_.edit(_edit_body(add_words=[spelling],
+                               set_corrections=[{"heard": "Term", "written": spelling}]), IDENTITY)
+
+    first = vocabulary.VocabularyStore(tmp_path, clock=lambda: clock_a["now"])
+    second = vocabulary.VocabularyStore(tmp_path, clock=lambda: clock_b["now"])
+    threads = [threading.Thread(target=edit, args=(first, clock_a, "Alpha")),
+               threading.Thread(target=edit, args=(second, clock_b, "alpha"))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=20)
+    final = store.view()
+    assert len(final["words"]) == 1 and final["words"][0] in ("Alpha", "alpha")
+    assert len(final["corrections"]) == 1
+    assert final["corrections"][0]["heard"].casefold() == "term"
+    assert final["corrections"][0]["written"] == final["words"][0]
