@@ -929,11 +929,12 @@ async def _voice_recall_default_for_profile(profile: Optional[str]) -> int:
                 except Exception:  # noqa: BLE001 — a done callback must never raise
                     error = None
                 if error is not None:
-                    # A read that outlived the route's lookup bound degraded to
-                    # the default: retrieve its late failure here so asyncio
-                    # doesn't log it as an unretrieved future exception.
-                    logger.debug("Reading voice_recall_timeout_ms failed after the lookup bound; "
-                                 "using the default %d ms", MEMORY_VOICE_RECALL_TIMEOUT_MS,
+                    # A read that failed: retrieve its exception here so
+                    # asyncio doesn't log it as an unretrieved future
+                    # exception. A request that waited gets the error; one
+                    # that already timed out kept the default.
+                    logger.debug("Reading voice_recall_timeout_ms failed; a timed-out request keeps the default %d ms",
+                                 MEMORY_VOICE_RECALL_TIMEOUT_MS,
                                  exc_info=(type(error), error, error.__traceback__))
 
         future.add_done_callback(_drop)
