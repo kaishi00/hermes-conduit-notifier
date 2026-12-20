@@ -1,0 +1,128 @@
+"""Voice recall priority coordination across the dashboard and gateway (issue 5032)."""
+
+import importlib.util
+import os
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("conduit_voice_recall_coord_test", ROOT / "voice_recall_coord.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_begin_and_end_mark_a_profile_voice_recall(tmp_path):
+    coord = _load()
+    assert not coord.active(tmp_path)
+    marker = coord.begin(tmp_path)
+    assert marker is not None and coord.active(tmp_path)
+    assert coord.wait_for_voice(tmp_path, timeout_s=.1) is False
+    coord.end(marker)
+    assert not coord.active(tmp_path)
+    assert coord.wait_for_voice(tmp_path, timeout_s=.1) is True
+
+
+def test_a_stale_marker_from_a_crashed_voice_call_is_ignored(tmp_path):
+    coord = _load()
+    marker = coord.begin(tmp_path)
+    old = time.time() - coord.LEASE_S - 1
+    os.utime(marker, (old, old))
+    assert not coord.active(tmp_path)
+    assert coord.wait_for_voice(tmp_path, timeout_s=.05) is True
+
+
+def test_no_usable_home_disables_coordination():
+    coord = _load()
+    assert coord.begin("not-a-path") is None
+    assert coord.active("not-a-path") is False
+    assert coord.wait_for_voice(None, timeout_s=.05) is True
+
+
+def test_a_turn_prefetch_waits_for_the_running_voice_recall(tmp_path):
+    coord = _load()
+    calls = []
+    entered = threading.Event()
+    release = threading.Event()
+
+    def original(self, query, session_id=""):
+        calls.append(query)
+        return "turn recall"
+
+    wrapped = coord._prefetch_all(original)
+
+    class Manager:
+        _home_key = str(tmp_path)
+
+    marker = coord.begin(tmp_path)
+    result = {}
+    turn = threading.Thread(target=lambda: result.update(
+        value=wrapped(Manager(), "what did I say?", session_id="chat")))
+    turn.start()
+    assert entered.wait(.05) is False
+    time.sleep(.08)
+    assert calls == [], "Hermes' own recall waits while the voice recall runs"
+    coord.end(marker)
+    turn.join(2)
+    assert not turn.is_alive() and result["value"] == "turn recall"
+    assert calls == ["what did I say?"], "the turn recall then runs once, uncontended"
+
+
+def test_the_wrapper_never_breaks_a_turn_when_coordination_fails(tmp_path, monkeypatch):
+    coord = _load()
+    calls = []
+
+    def original(self, query, session_id=""):
+        calls.append(query)
+        return "ok"
+
+    wrapped = coord._prefetch_all(original)
+
+    class Manager:
+        _home_key = str(tmp_path)
+
+    monkeypatch.setattr(coord, "wait_for_voice", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert wrapped(Manager(), "q") == "ok" and calls == ["q"]
+
+
+def test_install_wraps_memory_manager_prefetch_and_uninstall_restores_it(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    coord = _load()
+    calls = []
+
+    class MemoryManager:
+        def prefetch_all(self, query, *, session_id=""):
+            calls.append(query)
+            return "turn recall"
+
+    module = types.ModuleType("agent.memory_manager")
+    module.MemoryManager = MemoryManager
+    monkeypatch.setitem(sys.modules, "agent", types.ModuleType("agent"))
+    monkeypatch.setitem(sys.modules, "agent.memory_manager", module)
+    monkeypatch.delitem(sys.modules, coord.ON_DUTY, raising=False)
+
+    own = MemoryManager.prefetch_all
+    assert coord.install() is True
+    assert coord.install() is True
+    assert MemoryManager.prefetch_all is not own
+
+    marker = coord.begin(tmp_path)
+    manager = MemoryManager()
+    manager._home_key = str(tmp_path)
+    result = {}
+    turn = threading.Thread(target=lambda: result.update(value=manager.prefetch_all("q", session_id="chat")))
+    turn.start()
+    time.sleep(.08)
+    assert calls == [], "the installed hook waits while the voice recall runs"
+    coord.end(marker)
+    turn.join(2)
+    assert result["value"] == "turn recall" and calls == ["q"]
+
+    coord.uninstall()
+    assert MemoryManager.prefetch_all is own

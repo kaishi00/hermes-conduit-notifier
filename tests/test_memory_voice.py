@@ -162,7 +162,7 @@ def test_bounded_provider_timeout_is_504_but_legacy_provider_errors_keep_their_c
     {"max_utf8_bytes": None}, {"max_utf8_bytes": True}, {"max_utf8_bytes": 0},
     {"max_utf8_bytes": -1}, {"max_utf8_bytes": 4001}, {"max_utf8_bytes": 1.0},
     {"max_utf8_bytes": "500"}, {"timeout_ms": None}, {"timeout_ms": False},
-    {"timeout_ms": 99}, {"timeout_ms": 1001}, {"timeout_ms": 750.0},
+    {"timeout_ms": 99}, {"timeout_ms": 2001}, {"timeout_ms": 750.0},
     {"timeout_ms": "750"},
 ])
 def test_route_rejects_malformed_opt_in_budgets_before_starting_any_provider(client, hermes, options):
@@ -313,3 +313,192 @@ def test_a_lapsed_deadline_takes_no_quota_slot(hermes, monkeypatch):
                                      _deadline=time.monotonic() - 1)
     assert error.value.status == 504
     assert api.memory.run_memory_recall("q", limiter_key="A", max_utf8_bytes=500)["available"]
+
+
+# --- Issue 5032: configurable deadline, priority coordination, late results ---
+
+import uuid as _uuid
+
+
+def _turn(call_id=None, revision=1, turn_id=None):
+    return {"call_id": call_id or str(_uuid.uuid4()),
+            "turn_id": turn_id or str(_uuid.uuid4()), "revision": revision}
+
+
+class SlowProvider(BoundedProvider):
+    def __init__(self, delay=0.7, result="Slow provider fact."):
+        super().__init__(result)
+        self.delay = delay
+        self.started = threading.Event()
+
+    def voice_recall_block(self, query, *, session_id, max_utf8_bytes, timeout_seconds):
+        self.voice_calls.append((query, session_id, max_utf8_bytes, timeout_seconds))
+        self.started.set()
+        time.sleep(self.delay)
+        return self.result
+
+
+def _wait_until(predicate, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(.01)
+    return predicate()
+
+
+def test_a_remote_reranker_sized_delay_succeeds_with_a_configured_budget(client, hermes):
+    provider = configured(hermes, SlowProvider(delay=.25, result="Allergic to peanuts."))
+    response = client.post(f"{BASE}/memory/recall", json={
+        "query": "allergies", "max_utf8_bytes": 400, "timeout_ms": 1000, "voice_turn": _turn()})
+    assert response.status_code == 200 and response.json()["results"] == "Allergic to peanuts."
+    assert provider.voice_calls[0][3] <= 1.0
+
+
+def test_the_context_route_reports_the_configured_deadline_and_bounds_it(client, hermes, monkeypatch, caplog):
+    monkeypatch.setattr(api.memory, "_voice_recall_setting_warnings", set())
+    provider = configured(hermes, BoundedProvider())
+    hermes.config = {"memory": {"provider": provider.name}, "plugins": {"entries": {
+        "conduit_push": {"settings": {"voice_recall_timeout_ms": 1500}}}}}
+    assert client.get(f"{BASE}/memory/context").json()["voice_recall_timeout_ms"] == 1500
+    # Omitting timeout_ms uses the configured deadline.
+    result = api.memory.run_memory_recall("tea", max_utf8_bytes=400, voice_turn=_turn())
+    assert result["results"] == provider.result
+    assert 1.0 < provider.voice_calls[0][3] <= 1.5
+    assert client.post(f"{BASE}/memory/recall", json={
+        "query": "tea", "max_utf8_bytes": 400, "voice_turn": _turn()}).status_code == 200
+    assert 1.0 < provider.voice_calls[1][3] <= 1.5
+
+    for bad in (99, 2001, True, "1500", 1500.0, None):
+        hermes.config["plugins"]["entries"]["conduit_push"]["settings"]["voice_recall_timeout_ms"] = bad
+        assert api.memory.memory_context()["voice_recall_timeout_ms"] == 750
+    # Invalid values warn once per distinct value, not on every recall.
+    assert caplog.text.count("voice_recall_timeout_ms is") == 6
+    api.memory.memory_context()
+    assert caplog.text.count("voice_recall_timeout_ms is") == 6
+
+
+def test_the_deadline_cap_is_2000_and_explicit_client_budgets_stay_supported(client, hermes, monkeypatch):
+    monkeypatch.setattr(api.memory, "_voice_recall_setting_warnings", set())
+    provider = configured(hermes, BoundedProvider())
+    assert client.post(f"{BASE}/memory/recall", json={
+        "query": "q", "timeout_ms": 2000, "voice_turn": _turn()}).status_code == 200
+    assert provider.voice_calls[0][3] <= 2.0
+    # An older client's explicit 750 ms budget still wins over the profile setting.
+    hermes.config = {"memory": {"provider": provider.name}, "plugins": {"entries": {
+        "conduit_push": {"settings": {"voice_recall_timeout_ms": 2000}}}}}
+    assert client.post(f"{BASE}/memory/recall", json={
+        "query": "q", "timeout_ms": 750, "voice_turn": _turn()}).status_code == 200
+    assert provider.voice_calls[1][3] <= .75
+    assert client.post(f"{BASE}/memory/recall", json={
+        "query": "q", "timeout_ms": 2001, "voice_turn": _turn()}).status_code == 400
+
+
+def test_a_late_result_is_served_to_the_next_turn_of_the_same_call(client, hermes, monkeypatch):
+    provider = configured(hermes, SlowProvider(delay=.30, result="Late but useful fact."))
+    call = str(_uuid.uuid4())
+    first = client.post(f"{BASE}/memory/recall", json={
+        "query": "what did I say?", "max_utf8_bytes": 400, "timeout_ms": 100, "voice_turn": _turn(call, 1)})
+    assert first.status_code == 504
+    entry = api.memory._memory_providers._entries[""]
+    assert _wait_until(lambda: not entry.call_lock.locked(), 2.0)
+
+    second = client.post(f"{BASE}/memory/recall", json={
+        "query": "and now?", "max_utf8_bytes": 400, "timeout_ms": 100, "voice_turn": _turn(call, 2)})
+    assert second.status_code == 200 and second.json()["results"] == "Late but useful fact."
+    assert len(provider.voice_calls) == 1, "the cached late result must not call the provider again"
+
+    # One-shot: the following turn searches again.
+    third = client.post(f"{BASE}/memory/recall", json={
+        "query": "third?", "max_utf8_bytes": 400, "timeout_ms": 100, "voice_turn": _turn(call, 3)})
+    assert len(provider.voice_calls) == 2
+    assert third.status_code in (200, 504)
+
+
+def test_a_late_result_is_not_served_to_another_call_or_past_the_byte_budget(client, hermes):
+    provider = configured(hermes, SlowProvider(delay=.30, result="A long late fact that needs 30 bytes."))
+    call = str(_uuid.uuid4())
+    assert client.post(f"{BASE}/memory/recall", json={
+        "query": "q1", "max_utf8_bytes": 400, "timeout_ms": 100, "voice_turn": _turn(call, 1)}).status_code == 504
+    entry = api.memory._memory_providers._entries[""]
+    assert _wait_until(lambda: not entry.call_lock.locked(), 2.0)
+
+    other = client.post(f"{BASE}/memory/recall", json={
+        "query": "q2", "max_utf8_bytes": 400, "timeout_ms": 100, "voice_turn": _turn(str(_uuid.uuid4()), 1)})
+    assert len(provider.voice_calls) == 2 and other.status_code in (200, 504)
+    assert _wait_until(lambda: not entry.call_lock.locked(), 2.0)
+
+    # The same call asking for a smaller budget gets a fresh provider search.
+    tight = client.post(f"{BASE}/memory/recall", json={
+        "query": "q3", "max_utf8_bytes": 4, "timeout_ms": 100, "voice_turn": _turn(call, 2)})
+    assert tight.status_code in (200, 504)
+    assert len(provider.voice_calls) == 3
+
+
+def test_the_voice_recall_marker_serializes_a_concurrent_turn_recall(client, hermes, tmp_path, monkeypatch):
+    coord = api.memory._voice_recall_coord()
+    release = threading.Event()
+    entered = threading.Event()
+
+    class Blocking(BoundedProvider):
+        def voice_recall_block(self, query, **kwargs):
+            entered.set()
+            assert release.wait(2)
+            return self.result
+
+    provider = configured(hermes, Blocking())
+    monkeypatch.setattr(api.memory, "_memory_cache_key", lambda profile: str(tmp_path))
+    result = {}
+
+    def run_voice():
+        result["response"] = client.post(f"{BASE}/memory/recall", json={
+            "query": "voice question", "max_utf8_bytes": 400, "timeout_ms": 1000,
+            "voice_turn": _turn()})
+
+    voice = threading.Thread(target=run_voice)
+    voice.start()
+    assert entered.wait(1)
+    assert coord.active(str(tmp_path))
+    waited = {}
+    turn = threading.Thread(target=lambda: waited.update(done=coord.wait_for_voice(str(tmp_path), timeout_s=2)))
+    turn.start()
+    time.sleep(.05)
+    assert "done" not in waited, "the turn recall waits while the voice provider call runs"
+    release.set()
+    voice.join(2)
+    turn.join(2)
+    assert not voice.is_alive() and not turn.is_alive()
+    assert waited.get("done") is True
+    assert not coord.active(str(tmp_path))
+    assert result["response"].status_code == 200 and result["response"].json()["results"] == provider.result
+
+
+def test_a_missed_deadline_logs_one_warning(client, hermes, caplog):
+    configured(hermes, SlowProvider(delay=.30))
+    with caplog.at_level("WARNING"):
+        response = client.post(f"{BASE}/memory/recall", json={
+            "query": "q", "max_utf8_bytes": 400, "timeout_ms": 100, "voice_turn": _turn()})
+    assert response.status_code == 504
+    misses = [r for r in caplog.records if "Memory recall for Conduit" in r.getMessage()
+              or "timed out; abandoning the call" in r.getMessage()]
+    assert len(misses) == 1, [r.getMessage() for r in misses]
+
+
+def test_the_late_cache_is_bounded_by_ttl_and_size():
+    now = [100.0]
+    cache = api.memory._VoiceRecallLateCache(clock=lambda: now[0], ttl=5.0, max_calls=2)
+    key = ("profile", "hindsight", "call")
+    assert cache.store(key, "  fact  ")
+    assert cache.take(key, 100) == "  fact  "
+    assert cache.store(key, "old fact")
+    now[0] += 6
+    assert cache.take(key, 100) is None
+    assert not cache.store(("p", "h", "c"), "")
+    assert not cache.store(("p", "h", "c"), b"bytes")
+    assert not cache.store(("p", "h", "c"), "x" * (api.memory.MEMORY_VOICE_RECALL_MAX_UTF8_BYTES + 1))
+    # One entry per call, newest calls kept when over the cap.
+    cache.store(("p", "h", "c1"), "first")
+    cache.store(("p", "h", "c2"), "second")
+    cache.store(("p", "h", "c3"), "third")
+    assert cache.take(("p", "h", "c1"), 100) is None
+    assert cache.take(("p", "h", "c3"), 100) == "third"

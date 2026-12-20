@@ -14,7 +14,9 @@ from __future__ import annotations
 import asyncio
 import atexit
 import contextvars
+import importlib.util
 import inspect
+import os
 import re
 import sys
 import threading
@@ -59,7 +61,12 @@ MEMORY_TIMEOUT_S = 10.0
 MEMORY_VOICE_RECALL_MAX_UTF8_BYTES = 4000
 MEMORY_VOICE_RECALL_TIMEOUT_MS = 750
 MEMORY_VOICE_RECALL_MIN_TIMEOUT_MS = 100
-MEMORY_VOICE_RECALL_MAX_TIMEOUT_MS = 1000
+MEMORY_VOICE_RECALL_MAX_TIMEOUT_MS = 2000
+MEMORY_VOICE_RECALL_TIMEOUT_SETTING = "voice_recall_timeout_ms"
+# A late result is kept briefly for the next turn of the same call. The
+# client's failure cooldown is 10 s, so the window must comfortably exceed it.
+MEMORY_VOICE_RECALL_LATE_CACHE_TTL_S = 60.0
+MEMORY_VOICE_RECALL_LATE_CACHE_MAX_CALLS = 32
 MEMORY_VOICE_HTTP_GRACE_S = 0.05
 _RECALL_OPTION_MISSING = object()
 # A call waits on its context; a provider's voice facts get a share of it,
@@ -175,6 +182,132 @@ def _int_or(value: Any, default: int) -> int:
         return max(int(value), 0)
     except (TypeError, ValueError, OverflowError):
         return default
+
+
+_voice_recall_setting_warnings: set = set()
+_voice_recall_setting_lock = threading.Lock()
+
+
+def _voice_recall_default_timeout_ms(config: Dict[str, Any]) -> int:
+    """The profile's configured voice recall deadline: 100-2000 ms, default 750.
+
+    Read from ``plugins.entries.conduit_push.settings.voice_recall_timeout_ms``
+    (where Hermes keeps a plugin's settings). An unreadable or out-of-range
+    value keeps the default and is logged once.
+    """
+    section: Any = config
+    for name in ("plugins", "entries", "conduit_push", "settings"):
+        if not isinstance(section, dict) or name not in section:
+            return MEMORY_VOICE_RECALL_TIMEOUT_MS
+        section = section[name]
+    if not isinstance(section, dict) or MEMORY_VOICE_RECALL_TIMEOUT_SETTING not in section:
+        return MEMORY_VOICE_RECALL_TIMEOUT_MS
+    value = section[MEMORY_VOICE_RECALL_TIMEOUT_SETTING]
+    if type(value) is int and MEMORY_VOICE_RECALL_MIN_TIMEOUT_MS <= value <= MEMORY_VOICE_RECALL_MAX_TIMEOUT_MS:
+        return value
+    with _voice_recall_setting_lock:
+        if value not in _voice_recall_setting_warnings:
+            _voice_recall_setting_warnings.add(value)
+            logger.warning(
+                "conduit_push: voice_recall_timeout_ms is %r, not an integer from %d to %d; "
+                "using %d ms for voice memory recall",
+                value, MEMORY_VOICE_RECALL_MIN_TIMEOUT_MS, MEMORY_VOICE_RECALL_MAX_TIMEOUT_MS,
+                MEMORY_VOICE_RECALL_TIMEOUT_MS)
+    return MEMORY_VOICE_RECALL_TIMEOUT_MS
+
+
+_voice_recall_coord_module: Any = None
+
+
+def _voice_recall_coord() -> Any:
+    """voice_recall_coord.py in the plugin's folder, loaded once."""
+    global _voice_recall_coord_module
+    with core._calls_store_lock:
+        if _voice_recall_coord_module is None:
+            path = os.path.join(core._plugin_root(), "voice_recall_coord.py")
+            spec = importlib.util.spec_from_file_location("conduit_push_dashboard_voice_recall_coord", path)
+            if spec is None or spec.loader is None:
+                raise core.TokenError(501, "This plugin install is missing voice_recall_coord.py; update the plugin")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            _voice_recall_coord_module = module
+        return _voice_recall_coord_module
+
+
+def _start_voice_recall_marker(key: str) -> Any:
+    """Mark a voice provider call running for the profile home ``key``; None is a no-op."""
+    try:
+        return _voice_recall_coord().begin(key)
+    except Exception:  # noqa: BLE001 — coordination is best-effort
+        logger.debug("Memory voice recall coordination unavailable", exc_info=True)
+        return None
+
+
+def _end_voice_recall_marker(marker: Any) -> None:
+    if marker is None:
+        return
+    try:
+        _voice_recall_coord().end(marker)
+    except Exception:  # noqa: BLE001
+        logger.debug("Memory voice recall coordination cleanup failed", exc_info=True)
+
+
+class _VoiceRecallLateCache:
+    """Completed provider results that arrived after their request gave up.
+
+    One entry per call (keyed by profile, provider and call id), consumed by
+    the next bounded recall of the same call, within the TTL. The text is
+    kept whole; the consuming request's byte budget decides whether it fits.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic,
+                 ttl: float = MEMORY_VOICE_RECALL_LATE_CACHE_TTL_S,
+                 max_calls: int = MEMORY_VOICE_RECALL_LATE_CACHE_MAX_CALLS) -> None:
+        self.clock = clock
+        self.ttl = ttl
+        self.max_calls = max_calls
+        self._lock = threading.Lock()
+        self._entries: Dict[tuple, tuple[str, float]] = {}
+
+    @staticmethod
+    def _valid_text(text: Any) -> Optional[str]:
+        if not isinstance(text, str) or not text.strip():
+            return None
+        if len(text) > MEMORY_VOICE_RECALL_MAX_UTF8_BYTES or len(text.encode("utf-8")) > MEMORY_VOICE_RECALL_MAX_UTF8_BYTES:
+            return None
+        return text
+
+    def _prune(self, now: float) -> None:
+        for entry_key in [k for k, v in self._entries.items() if now - v[1] > self.ttl]:
+            del self._entries[entry_key]
+        while len(self._entries) > self.max_calls:
+            del self._entries[next(iter(self._entries))]
+
+    def store(self, key: tuple, text: Any) -> bool:
+        valid = self._valid_text(text)
+        if valid is None:
+            return False
+        now = self.clock()
+        with self._lock:
+            self._prune(now)
+            self._entries.pop(key, None)
+            self._entries[key] = (valid, now)
+        return True
+
+    def take(self, key: tuple, max_utf8_bytes: int) -> Optional[str]:
+        now = self.clock()
+        with self._lock:
+            self._prune(now)
+            entry = self._entries.pop(key, None)
+        if entry is None:
+            return None
+        text = entry[0]
+        if len(text) > max_utf8_bytes or len(text.encode("utf-8")) > max_utf8_bytes:
+            return None
+        return text
+
+
+_voice_recall_late_cache = _VoiceRecallLateCache()
 
 
 def _hermes_builtin_memory(config: Dict[str, Any]) -> str:
@@ -294,9 +427,17 @@ class _ProviderEntry:
         self._running = False
         self.stuck = False  # a call outlived its deadline and still holds call_lock
 
-    def call(self, fn: Callable[[], Any], deadline: float, what: str, mark_stuck: bool = True) -> Any:
+    def call(self, fn: Callable[[], Any], deadline: float, what: str, mark_stuck: bool = True,
+             log_timeout: bool = True,
+             late: Optional[Callable[[Any, Optional[BaseException]], None]] = None) -> Any:
         """``mark_stuck=False`` gives up waiting without calling the provider
-        hung: a short budget lapsing isn't the provider failing."""
+        hung: a short budget lapsing isn't the provider failing.
+
+        ``late`` is called from the worker when the caller has already given
+        up but the provider call still finishes, with its value or error. It
+        runs before the provider lock is released, so the next request sees
+        anything it saved.
+        """
         if self.stuck:
             raise core.TokenError(503, _MEMORY_BUSY)
         if not self.call_lock.acquire(timeout=max(deadline - time.monotonic(), 0.0)):
@@ -305,6 +446,9 @@ class _ProviderEntry:
         done = threading.Event()
         # The profile scope lives in contextvars; the call thread must see it.
         ctx = contextvars.copy_context()
+        abandon_lock = threading.Lock()
+        abandoned = [False]
+        late_payload: list = []
 
         def run() -> None:
             try:
@@ -315,7 +459,19 @@ class _ProviderEntry:
                 with self._state:
                     self._running = False
                     self.stuck = False
-                    done.set()
+                with abandon_lock:
+                    was_abandoned = abandoned[0]
+                    if was_abandoned and late is not None:
+                        late_payload.append((box.get("value"), box.get("error") if "error" in box else None))
+                    if not late_payload:
+                        done.set()
+                if late_payload:
+                    try:
+                        late(*late_payload[0])
+                    except Exception:  # noqa: BLE001 — never break the provider thread
+                        logger.debug("Memory provider %r late result callback failed", self.name, exc_info=True)
+                    with abandon_lock:
+                        done.set()
                 self.call_lock.release()
 
         with self._state:
@@ -328,12 +484,16 @@ class _ProviderEntry:
             self.call_lock.release()
             raise
         if not done.wait(max(deadline - time.monotonic(), 0.0)):
-            with self._state:
-                completed = done.is_set()
-                if not completed and self._running and mark_stuck:
-                    self.stuck = True
-            if not completed:
-                logger.warning("Memory provider %r %s for Conduit timed out; abandoning the call", self.name, what)
+            with abandon_lock:
+                finished = done.is_set()
+                if not finished:
+                    abandoned[0] = True
+            if not finished:
+                with self._state:
+                    if self._running and mark_stuck:
+                        self.stuck = True
+                if log_timeout:
+                    logger.warning("Memory provider %r %s for Conduit timed out; abandoning the call", self.name, what)
                 raise core.TokenError(504, f"Memory {what} timed out")
         if "error" in box:
             raise box["error"]
@@ -482,7 +642,8 @@ def memory_context(key: str = "", limiter_key: Optional[str] = None) -> Dict[str
     except ImportError as exc:
         if not _is_missing_memory_modules(exc):
             raise
-        return {"available": False, "reason": "unsupported", "provider": None, "recall": False, "context": ""}
+        return {"available": False, "reason": "unsupported", "provider": None, "recall": False, "context": "",
+                "voice_recall_timeout_ms": MEMORY_VOICE_RECALL_TIMEOUT_MS}
     entry = _memory_providers.get(key, name, deadline)
     # Not the provider's system_prompt_block(): that is mostly instructions
     # for its own tools, which the voice model can't call. Its memory is
@@ -494,21 +655,25 @@ def memory_context(key: str = "", limiter_key: Optional[str] = None) -> Dict[str
         context = _complete_memory_lines((voice, builtin), MEMORY_CONTEXT_MAX_CHARS)
     recall = entry is not None
     label = name if recall else ("builtin" if builtin else None)
-    result: Dict[str, Any] = {"available": bool(context) or recall, "provider": label, "recall": recall, "context": context}
+    result: Dict[str, Any] = {
+        "available": bool(context) or recall, "provider": label, "recall": recall, "context": context,
+        "voice_recall_timeout_ms": _voice_recall_default_timeout_ms(config),
+    }
     if not result["available"]:
         result["reason"] = "disabled"
     return result
 
 
 def _voice_recall_options(max_utf8_bytes: Any = _RECALL_OPTION_MISSING,
-                         timeout_ms: Any = _RECALL_OPTION_MISSING) -> Optional[tuple[int, int]]:
+                         timeout_ms: Any = _RECALL_OPTION_MISSING,
+                         default_timeout_ms: int = MEMORY_VOICE_RECALL_TIMEOUT_MS) -> Optional[tuple[int, int]]:
     """Explicit options opt in; old readers retain their original contract."""
     if max_utf8_bytes is _RECALL_OPTION_MISSING and timeout_ms is _RECALL_OPTION_MISSING:
         return None
     if max_utf8_bytes is _RECALL_OPTION_MISSING:
         max_utf8_bytes = MEMORY_VOICE_RECALL_MAX_UTF8_BYTES
     if timeout_ms is _RECALL_OPTION_MISSING:
-        timeout_ms = MEMORY_VOICE_RECALL_TIMEOUT_MS
+        timeout_ms = default_timeout_ms
     if type(max_utf8_bytes) is not int or not 1 <= max_utf8_bytes <= MEMORY_VOICE_RECALL_MAX_UTF8_BYTES:
         raise core.TokenError(400, f"max_utf8_bytes must be an integer from 1 to {MEMORY_VOICE_RECALL_MAX_UTF8_BYTES}")
     if type(timeout_ms) is not int or not MEMORY_VOICE_RECALL_MIN_TIMEOUT_MS <= timeout_ms <= MEMORY_VOICE_RECALL_MAX_TIMEOUT_MS:
@@ -561,9 +726,17 @@ def _accepts_voice_turn(method: Callable) -> bool:
 def run_memory_recall(query: Any, key: str = "", limiter_key: Optional[str] = None, *,
                       max_utf8_bytes: Any = _RECALL_OPTION_MISSING,
                       timeout_ms: Any = _RECALL_OPTION_MISSING,
-                      voice_turn: Any = _RECALL_OPTION_MISSING, _deadline: Optional[float] = None) -> Dict[str, Any]:
+                      voice_turn: Any = _RECALL_OPTION_MISSING, _deadline: Optional[float] = None,
+                      default_timeout_ms: Optional[int] = None) -> Dict[str, Any]:
     """The external provider's recall for ``query``; built-in memory is already in the context."""
-    options = _voice_recall_options(max_utf8_bytes, timeout_ms)
+    if default_timeout_ms is None:
+        if max_utf8_bytes is _RECALL_OPTION_MISSING and timeout_ms is _RECALL_OPTION_MISSING:
+            default_timeout_ms = MEMORY_VOICE_RECALL_TIMEOUT_MS
+        else:
+            # Only needed when the bounded caller omitted timeout_ms.
+            default_timeout_ms = (_voice_recall_default_timeout_ms(_hermes_memory_config())
+                                  if timeout_ms is _RECALL_OPTION_MISSING else MEMORY_VOICE_RECALL_TIMEOUT_MS)
+    options = _voice_recall_options(max_utf8_bytes, timeout_ms, default_timeout_ms)
     turn = _voice_turn(voice_turn, options)
     if options:
         deadline = _deadline if _deadline is not None else time.monotonic() + options[1] / 1000.0
@@ -585,13 +758,22 @@ def run_memory_recall(query: Any, key: str = "", limiter_key: Optional[str] = No
     if limiter_key is not None:
         _memory_limiter.acquire(limiter_key)
     try:
-        name = _configured_memory_provider(_hermes_memory_config())
+        config = _hermes_memory_config()
+        name = _configured_memory_provider(config)
     except ImportError as exc:
         if not _is_missing_memory_modules(exc):
             raise
+        config = {}
         name = None
     if options and time.monotonic() >= deadline:
         raise core.TokenError(504, "Memory recall timed out")
+    cache_key = (key, name or "", turn["call_id"]) if options and turn else None
+    if cache_key is not None:
+        cached = _voice_recall_late_cache.take(cache_key, options[0])
+        if cached is not None:
+            if time.monotonic() >= deadline:
+                raise core.TokenError(504, "Memory recall timed out")
+            return {"available": True, "results": cached}
     entry = (_memory_providers.get(key, name, deadline, mark_stuck=False) if options
              else _memory_providers.get(key, name, deadline))
     if entry is None:
@@ -599,25 +781,42 @@ def run_memory_recall(query: Any, key: str = "", limiter_key: Optional[str] = No
     provider = entry.provider
     try:
         if options:
+            def late(value: Any, error: Optional[BaseException]) -> None:
+                if error is None and cache_key is not None:
+                    if _voice_recall_late_cache.store(cache_key, value):
+                        logger.debug("Saved a late voice memory recall for the next turn of the call")
+
             def read() -> str:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise core.TokenError(504, "Memory recall timed out")
-                method = _voice_recall_method(provider)
-                kwargs = dict(session_id=MEMORY_SESSION_ID, max_utf8_bytes=options[0], timeout_seconds=remaining)
-                if method is not None and turn and _accepts_voice_turn(method):
-                    kwargs.update(session_id="conduit-voice:" + turn["call_id"], voice_turn=turn)
-                result = (method(query, **kwargs) if method is not None
-                          else provider.prefetch(query, session_id=MEMORY_SESSION_ID))
-                if not isinstance(result, str):
-                    if inspect.iscoroutine(result):
-                        result.close()
-                    raise TypeError("voice recall must return text")
-                return result
-            text = entry.call(read, deadline, "recall", mark_stuck=False)
+                if cache_key is not None:
+                    cached = _voice_recall_late_cache.take(cache_key, options[0])
+                    if cached is not None:
+                        return cached
+                marker = _start_voice_recall_marker(key)
+                try:
+                    method = _voice_recall_method(provider)
+                    kwargs = dict(session_id=MEMORY_SESSION_ID, max_utf8_bytes=options[0], timeout_seconds=remaining)
+                    if method is not None and turn and _accepts_voice_turn(method):
+                        kwargs.update(session_id="conduit-voice:" + turn["call_id"], voice_turn=turn)
+                    result = (method(query, **kwargs) if method is not None
+                              else provider.prefetch(query, session_id=MEMORY_SESSION_ID))
+                    if not isinstance(result, str):
+                        if inspect.iscoroutine(result):
+                            result.close()
+                        raise TypeError("voice recall must return text")
+                    return result
+                finally:
+                    _end_voice_recall_marker(marker)
+
+            text = entry.call(read, deadline, "recall", mark_stuck=False, log_timeout=False, late=late)
             # A completed worker can be observed after the caller was
-            # descheduled beyond its deadline. Late facts are not delivered.
+            # descheduled beyond its deadline. Late facts are not delivered
+            # now, but are kept for the call's next turn.
             if time.monotonic() >= deadline:
+                if cache_key is not None and _voice_recall_late_cache.store(cache_key, text):
+                    logger.debug("Saved a late voice memory recall for the next turn of the call")
                 raise core.TokenError(504, "Memory recall timed out")
             # Nothing came back, however many spaces it took: not oversized.
             if not text.strip():
@@ -681,19 +880,42 @@ async def get_memory_context(response: Response, profile: Optional[str] = None) 
     return {"ok": True, **(await _run_memory(profile, job, "context"))}
 
 
+async def _voice_recall_default_for_profile(profile: Optional[str]) -> int:
+    """The configured voice recall deadline, read in the profile's scope."""
+    try:
+        return await core._run_scoped(
+            profile, lambda: _voice_recall_default_timeout_ms(_hermes_memory_config()))
+    except (HTTPException, core.TokenError):
+        raise
+    except ImportError as exc:
+        if not _is_missing_memory_modules(exc):
+            raise
+        return MEMORY_VOICE_RECALL_TIMEOUT_MS
+    except Exception:  # noqa: BLE001 — an unreadable setting keeps the default
+        logger.debug("Could not read the voice recall timeout setting; using the default", exc_info=True)
+        return MEMORY_VOICE_RECALL_TIMEOUT_MS
+
+
 @router.post("/memory/recall")
 async def post_memory_recall(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     body = await core._read_json_body(request, MEMORY_MAX_BODY_BYTES)
     query = body.get("query") if isinstance(body, dict) else None
+    raw_bytes = body.get("max_utf8_bytes", _RECALL_OPTION_MISSING) if isinstance(body, dict) else _RECALL_OPTION_MISSING
+    raw_timeout = body.get("timeout_ms", _RECALL_OPTION_MISSING) if isinstance(body, dict) else _RECALL_OPTION_MISSING
     try:
-        options = _voice_recall_options(
-            body.get("max_utf8_bytes", _RECALL_OPTION_MISSING) if isinstance(body, dict) else _RECALL_OPTION_MISSING,
-            body.get("timeout_ms", _RECALL_OPTION_MISSING) if isinstance(body, dict) else _RECALL_OPTION_MISSING)
+        default_timeout = MEMORY_VOICE_RECALL_TIMEOUT_MS
+        if (raw_bytes is not _RECALL_OPTION_MISSING or raw_timeout is not _RECALL_OPTION_MISSING) \
+                and raw_timeout is _RECALL_OPTION_MISSING:
+            default_timeout = await _voice_recall_default_for_profile(profile)
+        options = _voice_recall_options(raw_bytes, raw_timeout, default_timeout)
         turn = body.get("voice_turn", _RECALL_OPTION_MISSING) if isinstance(body, dict) else _RECALL_OPTION_MISSING
         _voice_turn(turn, options)
     except core.TokenError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc), headers={"Cache-Control": "no-store"})
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
+        raise
     if options:
         # Begin the budget before queuing in the shared executor/profile scope.
         deadline = time.monotonic() + options[1] / 1000.0

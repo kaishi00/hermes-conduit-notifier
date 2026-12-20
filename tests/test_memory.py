@@ -108,7 +108,8 @@ def client(hermes):
 def test_context_is_the_builtin_snapshot(hermes):
     hermes.builtin = "MEMORY (your personal notes)\nprefers metric"
     assert api.memory.memory_context() == {
-        "available": True, "provider": "builtin", "recall": False, "context": "MEMORY (your personal notes)\nprefers metric"}
+        "available": True, "provider": "builtin", "recall": False, "context": "MEMORY (your personal notes)\nprefers metric",
+        "voice_recall_timeout_ms": 750}
 
 
 def test_context_offers_recall_for_the_external_provider_without_its_tool_block(hermes):
@@ -116,13 +117,15 @@ def test_context_offers_recall_for_the_external_provider_without_its_tool_block(
     hermes.config = {"memory": {"provider": "honcho"}}
     provider = hermes.providers["honcho"] = FakeProvider()
     result = api.memory.memory_context()
-    assert result == {"available": True, "provider": "honcho", "recall": True, "context": "notes"}
+    assert result == {"available": True, "provider": "honcho", "recall": True, "context": "notes",
+                      "voice_recall_timeout_ms": 750}
     assert provider.initialized == [(api.memory.MEMORY_SESSION_ID, {"platform": api.memory.MEMORY_PLATFORM})]
     assert not provider.synced
 
 
 def test_context_with_nothing_stored_is_disabled(hermes):
-    assert api.memory.memory_context() == {"available": False, "provider": None, "recall": False, "context": "", "reason": "disabled"}
+    assert api.memory.memory_context() == {"available": False, "provider": None, "recall": False, "context": "", "reason": "disabled",
+                                           "voice_recall_timeout_ms": 750}
 
 
 @pytest.mark.parametrize("name", ["", "builtin", "default", "none", " Built-in "])
@@ -139,7 +142,8 @@ def test_context_without_hermes_memory_modules_is_unsupported(hermes, monkeypatc
         raise ModuleNotFoundError("No module named 'tools'", name="tools")
 
     monkeypatch.setattr(api.memory, "_hermes_builtin_memory", missing)
-    assert api.memory.memory_context() == {"available": False, "reason": "unsupported", "provider": None, "recall": False, "context": ""}
+    assert api.memory.memory_context() == {"available": False, "reason": "unsupported", "provider": None, "recall": False, "context": "",
+                                           "voice_recall_timeout_ms": 750}
 
 
 def test_a_broken_import_inside_hermes_is_not_reported_as_missing(hermes, monkeypatch):
@@ -160,7 +164,8 @@ def test_unavailable_or_failing_provider_falls_back_to_builtin(hermes):
     hermes.builtin = "notes"
     hermes.config = {"memory": {"provider": "mem0"}}
     hermes.providers["mem0"] = FakeProvider("mem0", available=False)
-    assert api.memory.memory_context() == {"available": True, "provider": "builtin", "recall": False, "context": "notes"}
+    assert api.memory.memory_context() == {"available": True, "provider": "builtin", "recall": False, "context": "notes",
+                                           "voice_recall_timeout_ms": 750}
 
 
 def test_provider_init_failure_never_breaks_the_route(hermes):
@@ -176,7 +181,8 @@ def test_provider_init_failure_never_breaks_the_route(hermes):
 def test_an_external_provider_alone_offers_recall_only(hermes):
     hermes.config = {"memory": {"provider": "honcho"}}
     hermes.providers["honcho"] = FakeProvider(block=RuntimeError("never called"))
-    assert api.memory.memory_context() == {"available": True, "provider": "honcho", "recall": True, "context": ""}
+    assert api.memory.memory_context() == {"available": True, "provider": "honcho", "recall": True, "context": "",
+                                           "voice_recall_timeout_ms": 750}
 
 
 def test_voice_provider_supplies_startup_facts_without_a_recall_or_write(hermes):
@@ -184,7 +190,7 @@ def test_voice_provider_supplies_startup_facts_without_a_recall_or_write(hermes)
     provider = hermes.providers["nyx"] = VoiceProvider()
     result = api.memory.memory_context()
     assert result == {"available": True, "provider": "nyx", "recall": True,
-                      "context": "[About the user]\n- Allergic to peanuts."}
+                      "context": "[About the user]\n- Allergic to peanuts.", "voice_recall_timeout_ms": 750}
     assert provider.voice_reads == 1
     assert provider.prefetched == [] and not provider.synced
 
@@ -247,13 +253,14 @@ def test_bad_voice_context_falls_back_to_builtin_notes(hermes, value):
     hermes.builtin = "Builtin notes."
     hermes.providers["nyx"] = VoiceProvider(value)
     assert api.memory.memory_context() == {"available": True, "provider": "nyx", "recall": True,
-                                           "context": "Builtin notes."}
+                                           "context": "Builtin notes.", "voice_recall_timeout_ms": 750}
 
 
 def test_empty_voice_capability_keeps_recall_available(hermes):
     hermes.config = {"memory": {"provider": "nyx"}}
     hermes.providers["nyx"] = VoiceProvider("  ")
-    assert api.memory.memory_context() == {"available": True, "provider": "nyx", "recall": True, "context": ""}
+    assert api.memory.memory_context() == {"available": True, "provider": "nyx", "recall": True, "context": "",
+                                           "voice_recall_timeout_ms": 750}
     hermes.builtin = "x" * 20000
     assert api.memory.memory_context()["context"] == api.memory._clip_block(hermes.builtin, 8000)
 
@@ -587,7 +594,7 @@ def test_routes_report_context_and_recall(client, hermes):
     context = client.get(f"{BASE}/memory/context")
     assert context.headers["cache-control"] == "no-store"
     assert context.json() == {"ok": True, "available": True, "provider": "honcho", "recall": True,
-                              "context": "notes"}
+                              "context": "notes", "voice_recall_timeout_ms": 750}
 
     recall = client.post(f"{BASE}/memory/recall", json={"query": "tea"})
     assert recall.status_code == 200

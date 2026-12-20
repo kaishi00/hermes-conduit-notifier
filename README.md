@@ -876,7 +876,7 @@ saved call is written to memory once it ends instead, as a chat is (see
 
 | Method | Path | Returns |
 |--------|------|---------|
-| GET | `/api/plugins/conduit_push/memory/context` | `{ok, available, reason?, provider, recall, context}` |
+| GET | `/api/plugins/conduit_push/memory/context` | `{ok, available, reason?, provider, recall, context, voice_recall_timeout_ms}` |
 | POST | `/api/plugins/conduit_push/memory/recall` with `{query}` | `{ok, available, results}` |
 
 `context` is the built-in `MEMORY.md` / `USER.md` snapshot Hermes puts in its
@@ -894,6 +894,13 @@ built-in snapshot alone. `provider` is
 `"builtin"`, the external provider's name, or `null`. When there is nothing to
 use, `available` is false with `reason` `"unsupported"` (a Hermes without the
 memory modules) or `"disabled"` (memory off, or nothing stored yet).
+
+`voice_recall_timeout_ms` is the profile's configured deadline for a bounded
+voice recall (see below), from 100 to 2,000 ms and 750 ms by default. It is
+set with the plugin setting `voice_recall_timeout_ms` (in
+`plugins.entries.conduit_push.settings`; Hermes' plugin settings page edits
+it). A value outside that range or not an integer keeps 750 ms and logs one
+warning.
 
 `recall` is true only with an external provider: the built-in store is already
 all in `context`. Then `POST /memory/recall` returns the provider's recall for
@@ -917,10 +924,11 @@ A client may opt into a short, whole-result read on the same recall route:
 ```
 
 `max_utf8_bytes` is an integer from 1 to 4,000; `timeout_ms` is an integer
-from 100 to 1,000. Booleans, nulls and numeric strings are not accepted.
+from 100 to 2,000. Booleans, nulls and numeric strings are not accepted.
 Supplying either option enables this bounded mode; an omitted byte limit is
-4,000 and an omitted timeout is 750 ms. Requests with neither option keep
-the existing 4,000-character, 10-second recall contract.
+4,000 and an omitted timeout is the profile's `voice_recall_timeout_ms`
+(750 ms by default). Requests with neither option keep the existing
+4,000-character, 10-second recall contract.
 
 A provider may implement the optional synchronous
 `voice_recall_block(query, *, session_id, max_utf8_bytes, timeout_seconds)`
@@ -945,13 +953,29 @@ The Dashboard profile and memory-sharing settings still determine access.
 
 The short deadline starts before the executor/profile queue and includes
 provider initialization and waiting for its call lock. A timeout returns 504
-(the HTTP backstop allows 50 ms for delivery). It stops waiting, not the
-underlying provider thread: that thread keeps the shared provider lock until
-it finishes. A short budget expiring does not label a healthy slow provider
-as hung. Bounded and ordinary reads use the same per-profile cache, 30/minute
-recall quota, in-flight cap, private-error handling and read-only route.
-These options do not by themselves trigger automatic recall in an existing
-client or confirm that a voice model applied the result.
+(the HTTP backstop allows 50 ms for delivery) and logs one warning for that
+miss. It stops waiting, not the underlying provider thread: that thread keeps
+the shared provider lock until it finishes. A short budget expiring does not
+label a healthy slow provider as hung. When the provider finishes after the
+deadline and the request carried a `voice_turn`, its complete result is kept
+for 60 seconds for the next bounded recall of the same call (same profile and
+provider, keyed by `call_id`): that turn gets it at once without calling the
+provider again, if it fits its byte budget. Results are one-shot and never
+shared across calls.
+
+While a bounded voice recall's provider call runs, the plugin marks it under
+the profile's `plugin-data/conduit_push/voice-recall` directory. The plugin's
+Hermes hook makes a concurrent agent turn's `MemoryManager.prefetch_all`
+wait for that marker (bounded to 3 seconds; stale markers after 5 seconds are
+ignored), so the tighter voice deadline gets the shared remote reranker to
+itself instead of both recalls contending for it (issue 5032). A host with no
+shared Hermes `MemoryManager` or no usable profile directory simply skips
+this wait.
+
+Bounded and ordinary reads use the same per-profile cache, 30/minute recall
+quota, in-flight cap, private-error handling and read-only route. These
+options do not by themselves trigger automatic recall in an existing client
+or confirm that a voice model applied the result.
 
 ## Personality for voice
 

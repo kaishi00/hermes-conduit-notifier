@@ -93,3 +93,13 @@ config_schema:
       rooms with other people's agents, and the disband cleanup) to rooms
       Conduit made, for a Hermes others use group rooms on too. Read from the
       root profile.
+  voice_recall_timeout_ms:
+    type: integer
+    minimum: 100
+    maximum: 2000
+    default: 750
+    label: Voice memory recall deadline (ms)
+    description: >-
+      How long an automatic voice memory recall (GPT-Live) may wait for the
+      external memory provider before the turn goes on without it. Keep 750
+      for a local or fast provider; a remote reranker may need up to 2000.

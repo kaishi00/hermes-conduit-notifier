@@ -20,7 +20,7 @@ from hermes_constants import get_hermes_home
 from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, device_asks, call_tool, carried_display, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, conduit_here, cron_bot_chat, cron_push_outcomes, cron_recovery_scope, cron_runs, goal_continuations,
                desktop_selected, dictation_vocabulary, event_routes, event_routes_tool, feed_tool, forks, guest_rules, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notify_tool, page_tool, pc_control_tool, pet_say_tool, phone_tool, present_tool, profile_copies, project_pins, pulse, pulse_tag,
-               quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
+               quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices, voice_recall_coord,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
                room_memory, room_planner, room_posts, room_rules, room_tool, standing_notes,
                push_place, room_wakeups, screen_lock, session_titles, settings_tool, show_tool, studio_tool, tool_dispatch, turn_surface, voice_archive,
@@ -136,6 +136,8 @@ def register(ctx: Any) -> None:
     # (room_wakeups), and disbanding a room ends its agents' hidden chats
     # here (room_cleanup).
     room_memory.install()
+    # A short voice memory recall gets the provider before a turn's own recall starts (issue 5032).
+    voice_recall_coord.install()
     room_planner.install()
     room_cutoff.install()
     room_wakeups.install()
@@ -1469,6 +1471,7 @@ def _unload() -> None:
     work_tool.stop()
     bot_chat_adopt.stop()
     room_memory.uninstall()
+    voice_recall_coord.uninstall()
     room_planner.uninstall()
     room_cutoff.uninstall()
     room_wakeups.uninstall()
