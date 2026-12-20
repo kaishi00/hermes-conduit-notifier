@@ -418,6 +418,30 @@ def test_a_queued_file_window_rechecks_access_before_sending(root, store):
     assert sent == []
 
 
+def test_a_queued_file_window_refuses_unavailable_when_records_are_unreadable(root, store):
+    path = _reply_file(root, size=10)
+    guest = _guest("g_mei")
+    store.ledger.add_chat(_chat("c1", "g_mei", "private"))
+    entry = store.offer(guest, str(path), chat=store.ledger.chat("c1"))
+    sent, jobs, slots = [], [], []
+
+    def unreadable(guest_id):
+        raise records.GuestRecordError("unreadable", "guest records unreadable")
+
+    loop = types.SimpleNamespace(
+        files=store, lane=types.SimpleNamespace(
+            send=lambda peer, kind, message_id, body: sent.append((kind, message_id, body))),
+        run_io=lambda key, job: jobs.append(job), records=types.SimpleNamespace(get=unreadable),
+        file_window_slot=lambda: slots.append("take") or True,
+        file_window_done=lambda: slots.append("done"))
+    assert handlers.on_file(loop, guest, PEER, {"req": "req_file0001", "file": entry["file"], "from": 0}) is None
+    assert slots == ["take"] and len(jobs) == 1
+    jobs[0]()
+    assert slots == ["take", "done"]
+    assert [(kind, body["code"]) for kind, _id, body in sent] == [(protocol.REPLY, "unavailable")]
+    assert sent[0][1] == protocol.reply_id("req_file0001")
+
+
 def test_too_many_queued_file_windows_are_refused_busy(root, store):
     path = _reply_file(root, size=10)
     guest = _guest("g_mei")
