@@ -1020,7 +1020,13 @@ def on_file(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
     def send_window() -> None:
         try:
             # The request waited in the queue: check access again before sending anything.
-            current = loop.records.get(guest.id)
+            try:
+                current = loop.records.get(guest.id)
+            except Exception as exc:  # noqa: BLE001 - unreadable is never "still theirs"
+                logger.info("Guest records unreadable (%s): a file window not sent",
+                            getattr(exc, "code", type(exc).__name__))
+                send_refusal("unavailable")
+                return
             if current is None or not current.active or all(d.id != peer.id for d in current.devices):
                 return
             try:
