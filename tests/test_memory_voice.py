@@ -369,13 +369,37 @@ def test_the_context_route_reports_the_configured_deadline_and_bounds_it(client,
         "query": "tea", "max_utf8_bytes": 400, "voice_turn": _turn()}).status_code == 200
     assert 1.0 < provider.voice_calls[1][3] <= 1.5
 
-    for bad in (99, 2001, True, "1500", 1500.0, None):
+    bad_values = (99, 2001, True, "1500", 1500.0, None, [], {"ms": 1500})
+    for bad in bad_values:
         hermes.config["plugins"]["entries"]["conduit_push"]["settings"]["voice_recall_timeout_ms"] = bad
         assert api.memory.memory_context()["voice_recall_timeout_ms"] == 750
     # Invalid values warn once per distinct value, not on every recall.
-    assert caplog.text.count("voice_recall_timeout_ms is") == 6
+    assert caplog.text.count("voice_recall_timeout_ms is") == len(bad_values)
     api.memory.memory_context()
-    assert caplog.text.count("voice_recall_timeout_ms is") == 6
+    assert caplog.text.count("voice_recall_timeout_ms is") == len(bad_values)
+
+
+def test_a_slow_settings_lookup_is_bounded_and_counted_against_the_budget(client, hermes, monkeypatch, caplog):
+    provider = configured(hermes, BoundedProvider())
+    calls = []
+    config = hermes.config
+
+    def delayed_config():
+        calls.append(1)
+        if len(calls) == 1:
+            time.sleep(.15)
+        return config
+
+    monkeypatch.setattr(api.memory, "MEMORY_VOICE_SETTING_LOOKUP_TIMEOUT_S", .05)
+    monkeypatch.setattr(api.memory, "_hermes_memory_config", delayed_config)
+    began = time.monotonic()
+    with caplog.at_level("WARNING"):
+        response = client.post(f"{BASE}/memory/recall", json={"query": "q", "max_utf8_bytes": 400})
+    elapsed = time.monotonic() - began
+    assert response.status_code == 200 and provider.voice_calls
+    assert provider.voice_calls[0][3] <= .75
+    assert elapsed < .5, "the settings lookup must not hold the recall past its budget"
+    assert "Reading voice_recall_timeout_ms took over 0.05s" in caplog.text
 
 
 def test_the_deadline_cap_is_2000_and_explicit_client_budgets_stay_supported(client, hermes, monkeypatch):

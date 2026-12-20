@@ -205,9 +205,10 @@ def _voice_recall_default_timeout_ms(config: Dict[str, Any]) -> int:
     value = section[MEMORY_VOICE_RECALL_TIMEOUT_SETTING]
     if type(value) is int and MEMORY_VOICE_RECALL_MIN_TIMEOUT_MS <= value <= MEMORY_VOICE_RECALL_MAX_TIMEOUT_MS:
         return value
+    warning_key = repr(value)
     with _voice_recall_setting_lock:
-        if value not in _voice_recall_setting_warnings:
-            _voice_recall_setting_warnings.add(value)
+        if warning_key not in _voice_recall_setting_warnings:
+            _voice_recall_setting_warnings.add(warning_key)
             logger.warning(
                 "conduit_push: voice_recall_timeout_ms is %r, not an integer from %d to %d; "
                 "using %d ms for voice memory recall",
@@ -880,13 +881,25 @@ async def get_memory_context(response: Response, profile: Optional[str] = None) 
     return {"ok": True, **(await _run_memory(profile, job, "context"))}
 
 
+MEMORY_VOICE_SETTING_LOOKUP_TIMEOUT_S = 0.25
+
+
 async def _voice_recall_default_for_profile(profile: Optional[str]) -> int:
-    """The configured voice recall deadline, read in the profile's scope."""
+    """The configured voice recall deadline, read in the profile's scope.
+
+    Bounded: a busy executor cannot delay the recall past its own budget; a
+    lookup that takes longer than the bound keeps the 750 ms default.
+    """
     try:
-        return await core._run_scoped(
-            profile, lambda: _voice_recall_default_timeout_ms(_hermes_memory_config()))
+        return await asyncio.wait_for(
+            core._run_scoped(profile, lambda: _voice_recall_default_timeout_ms(_hermes_memory_config())),
+            timeout=MEMORY_VOICE_SETTING_LOOKUP_TIMEOUT_S)
     except (HTTPException, core.TokenError):
         raise
+    except (asyncio.TimeoutError, TimeoutError):
+        logger.warning("Reading voice_recall_timeout_ms took over %.2fs; using the default %d ms",
+                       MEMORY_VOICE_SETTING_LOOKUP_TIMEOUT_S, MEMORY_VOICE_RECALL_TIMEOUT_MS)
+        return MEMORY_VOICE_RECALL_TIMEOUT_MS
     except ImportError as exc:
         if not _is_missing_memory_modules(exc):
             raise
@@ -903,10 +916,13 @@ async def post_memory_recall(request: Request, response: Response, profile: Opti
     query = body.get("query") if isinstance(body, dict) else None
     raw_bytes = body.get("max_utf8_bytes", _RECALL_OPTION_MISSING) if isinstance(body, dict) else _RECALL_OPTION_MISSING
     raw_timeout = body.get("timeout_ms", _RECALL_OPTION_MISSING) if isinstance(body, dict) else _RECALL_OPTION_MISSING
+    # Start the bounded request's clock before any settings lookup, so queue
+    # time for the lookup and the provider call both count toward the budget.
+    bounded = raw_bytes is not _RECALL_OPTION_MISSING or raw_timeout is not _RECALL_OPTION_MISSING
+    started = time.monotonic()
     try:
         default_timeout = MEMORY_VOICE_RECALL_TIMEOUT_MS
-        if (raw_bytes is not _RECALL_OPTION_MISSING or raw_timeout is not _RECALL_OPTION_MISSING) \
-                and raw_timeout is _RECALL_OPTION_MISSING:
+        if bounded and raw_timeout is _RECALL_OPTION_MISSING:
             default_timeout = await _voice_recall_default_for_profile(profile)
         options = _voice_recall_options(raw_bytes, raw_timeout, default_timeout)
         turn = body.get("voice_turn", _RECALL_OPTION_MISSING) if isinstance(body, dict) else _RECALL_OPTION_MISSING
@@ -917,8 +933,7 @@ async def post_memory_recall(request: Request, response: Response, profile: Opti
         exc.headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
         raise
     if options:
-        # Begin the budget before queuing in the shared executor/profile scope.
-        deadline = time.monotonic() + options[1] / 1000.0
+        deadline = started + options[1] / 1000.0
         job = _memory_job(profile, lambda key, limiter_key: run_memory_recall(
             query, key, limiter_key=limiter_key, max_utf8_bytes=options[0], timeout_ms=options[1], voice_turn=turn, _deadline=deadline))
         return {"ok": True, **(await _run_memory(profile, job, "recall",
