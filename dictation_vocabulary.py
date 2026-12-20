@@ -65,6 +65,11 @@ class VocabularyError(ValueError):
     pass
 
 
+class VocabularyIdentityError(VocabularyError):
+    """The edit's host identity doesn't match the Hermes serving it."""
+
+
+
 def clean(value: Any) -> str:
     """One entry as it is kept: control characters dropped, spaces collapsed,
     ends trimmed, capitals left alone (they are how it should be written)."""
@@ -245,6 +250,74 @@ class VocabularyStore:
             raise VocabularyError("heard and written are two different phrases")
         with self._locked() as state:
             state["corrections"] = clean_corrections([*state["corrections"], pair])
+        return dict(state)
+
+    def edit(self, body: Any, current_identity: Optional[str] = None) -> dict[str, Any]:
+        """Apply one device's per-entry changes atomically. Entries are keyed
+        case-insensitively: removals run first, then additions/rewrites, with
+        the newest accepted edit winning. Excess is refused rather than
+        evicting unrelated entries, and a replay changes nothing."""
+        if not isinstance(body, dict):
+            raise VocabularyError("Expected a JSON object")
+        provided = body.get("hermes_id")
+        if not isinstance(provided, str):
+            raise VocabularyError("hermes_id is a string")
+        arrays = {}
+        for key in ("add_words", "remove_words", "set_corrections", "remove_corrections"):
+            value = body.get(key)
+            if not isinstance(value, list):
+                raise VocabularyError(f"{key} is a list")
+            arrays[key] = value
+        for key in ("add_words", "remove_words", "remove_corrections"):
+            if any(not isinstance(item, str) for item in arrays[key]):
+                raise VocabularyError(f"{key} is a list of strings")
+        pairs: list[dict[str, str]] = []
+        for raw in arrays["set_corrections"]:
+            if (not isinstance(raw, dict) or not isinstance(raw.get("heard"), str)
+                    or not isinstance(raw.get("written"), str)):
+                raise VocabularyError("set_corrections is a list of {heard, written} strings")
+            pair = clean_correction(raw)
+            if pair is None:
+                raise VocabularyError("set_corrections needs different heard and written phrases")
+            pairs.append(pair)
+        add_words = [word for word in (clean(raw) for raw in arrays["add_words"]) if word]
+        remove_words = {word.casefold() for word in (clean(raw) for raw in arrays["remove_words"]) if word}
+        remove_heard = {heard.casefold() for heard in
+                        (clean(raw) for raw in arrays["remove_corrections"]) if heard}
+        if not current_identity or provided != current_identity:
+            raise VocabularyIdentityError("This edit is for another Hermes or this host has no identity")
+        with self._locked() as state:
+            words = list(state["words"])
+            if remove_words:
+                words = [word for word in words if word.casefold() not in remove_words]
+            for word in add_words:
+                key = word.casefold()
+                index = next((i for i, existing in enumerate(words)
+                              if existing.casefold() == key), None)
+                if index is not None:
+                    words[index] = word
+                else:
+                    if len(words) >= MAX_WORDS:
+                        raise VocabularyError(
+                            f"words is limited to {MAX_WORDS} entries; remove a word first")
+                    words.append(word)
+            # Move the entire set to the end together, including unchanged
+            # pairs. Otherwise replaying an overlapping remove/set can reorder
+            # the hints relative to a second, now-unchanged correction.
+            replacements: dict[str, dict[str, str]] = {}
+            for pair in pairs:
+                key = pair["heard"].casefold()
+                replacements.pop(key, None)
+                replacements[key] = pair
+            remove_heard.update(replacements)
+            corrections = [pair for pair in state["corrections"]
+                           if pair["heard"].casefold() not in remove_heard]
+            corrections.extend(replacements.values())
+            if len(corrections) > MAX_CORRECTIONS:
+                raise VocabularyError(
+                    f"corrections is limited to {MAX_CORRECTIONS} pairs; remove a correction first")
+            state["words"] = words
+            state["corrections"] = corrections
         return dict(state)
 
 

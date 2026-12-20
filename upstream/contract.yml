@@ -157,6 +157,21 @@ notes:
     stt_config, purpose; stt_config None loads speech.transcription.transcriber._load_stt_config()) so the
     live transcribe-stream socket gets the same prompt (hermes-conduit issue 4858). Missing, Hermes'
     speech to text only misses the words.
+  voice memory receipts: >-
+    dashboard/api/voice_calls.py writes a saved call to memory through MemoryManager: initialize_all
+    (session_id, platform "desktop", agent_context "primary", hermes_home, title fields), one sync_all
+    per user/assistant exchange, flush_pending, on_session_end for a standalone call and shutdown_all.
+    A provider may declare class/instance attribute voice_archive_protocol equal to
+    "conduit.voice-archive.v1". Only when the provider declares that and every saved row carries a
+    conduit-voice:{call_id}:{index} platform_message_id, inspect.signature(manager.initialize_all)
+    .bind_partial(voice_archive_protocol=...) succeeds and manager.sync_all accepts a "messages"
+    keyword does the plugin pass initialize_all(voice_archive_protocol=...), sync_all(..., messages=
+    [{role, platform_message_id}]) (memory_manager forwards messages to provider.sync_turn when it
+    accepts that keyword) and on_session_end rows with platform_message_id. Without any one of those,
+    it uses the legacy calls: initialize_all without voice_archive_protocol, sync_all without messages,
+    and on_session_end rows with role/content only. Attached chat calls keep the chat open: same
+    receipts on sync_all under the chat's session id, no on_session_end and no call-end hooks
+    (tests/test_voice_sessions.py).
   hermes install id: >-
     capabilities.hermes_id hashes hermes_cli.install_identity.get_install_id() into the capabilities answer's
     hermes_id, which Conduit keeps per saved dashboard to know one Hermes saved at two addresses (issues
@@ -1334,6 +1349,7 @@ routes:
   - POST /dictation/corrections
   - GET /dictation/vocabulary
   - PUT /dictation/vocabulary
+  - POST /dictation/vocabulary/edits
   - GET /directory/holds
   - POST /directory/holds/remove
   - POST /directory/holds/visibility
