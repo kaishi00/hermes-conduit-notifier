@@ -183,7 +183,18 @@ def _request(body: Any) -> tuple[str, dict[str, dict[str, Any]], dict[str, dict[
 def _draft_changes(value: Any) -> dict[str, dict[str, Any]]:
     if not isinstance(value, dict):
         raise ChatSyncError("invalid", "drafts must be an object keyed by chat id")
-    return {_chat_id(key): _draft_entry(entry) for key, entry in value.items()}
+    drafts: dict[str, dict[str, Any]] = {}
+    for key, entry in value.items():
+        chat_id = _chat_id(key)
+        parsed = _draft_entry(entry)
+        # A single draft (with its key) must fit the file by itself, or
+        # accepting it would evict every other draft and then drop it on the
+        # same write. The key can be up to 200 multi-byte characters.
+        reserve = 64
+        if _encoded_size(chat_id) + _encoded_size(parsed) > MAX_TOTAL_BYTES - reserve:
+            raise ChatSyncError("too_large", "A draft is too large to keep")
+        drafts[chat_id] = parsed
+    return drafts
 
 
 def _star_changes(value: Any) -> dict[str, dict[str, Any]]:
@@ -253,13 +264,7 @@ def _draft_entry(raw: Any) -> dict[str, Any]:
     if not isinstance(quotes_raw, list) or len(quotes_raw) > MAX_QUOTES:
         raise ChatSyncError("invalid", f"quotes is a list of up to {MAX_QUOTES} quotes")
     quotes = [_quote(item) for item in quotes_raw]
-    entry = {"text": text, "quotes": quotes, "updated_at": updated_at}
-    # A single draft must fit the file by itself, or accepting it would evict
-    # every other draft and then drop it on the same write.
-    overhead = min(256, MAX_TOTAL_BYTES // 4)
-    if _encoded_size(entry) > MAX_TOTAL_BYTES - overhead:
-        raise ChatSyncError("too_large", "A draft is too large to keep")
-    return entry
+    return {"text": text, "quotes": quotes, "updated_at": updated_at}
 
 
 def _star_entry(raw: Any) -> dict[str, Any]:
