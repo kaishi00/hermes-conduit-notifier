@@ -2,7 +2,7 @@
 
 The dashboard's bounded ``/memory/recall`` route (dashboard/api/memory.py)
 marks an automatic voice recall while its provider call runs. Hermes' own
-turn recall goes through ``MemoryManager.prefetch_all`` in the gateway
+turn recall goes through ``MemoryManager._prefetch_provider`` in the gateway
 process, a separate provider instance, so the notifier's per-profile call
 lock cannot serialize the two. Both share a remote reranker (issue 5032), so
 the voice recall, whose budget is tighter, gets the provider to itself: a
@@ -185,20 +185,28 @@ def _guard(original: Callable[..., Any], wrapper: Callable[..., Any]) -> Callabl
     return wrapper
 
 
-def _prefetch_all(original: Callable[..., Any]) -> Callable[..., Any]:
-    def prefetch_all(self: Any, *args: Any, **kwargs: Any) -> Any:
-        home = _manager_home(self)
-        if home is not None:
-            try:
-                wait_for_voice(home)
-            except Exception:  # noqa: BLE001 — coordination must never break a turn
-                logger.debug("conduit_push: voice recall coordination failed", exc_info=True)
-        return original(self, *args, **kwargs)
-    return _guard(original, prefetch_all)
+def _prefetch_provider(original: Callable[..., Any]) -> Callable[..., Any]:
+    def prefetch_provider(self: Any, provider: Any, *args: Any, **kwargs: Any) -> Any:
+        # The builtin store is local and instant; only external providers can
+        # contend for a shared remote reranker.
+        if getattr(provider, "name", None) != "builtin":
+            home = _manager_home(self)
+            if home is not None:
+                try:
+                    wait_for_voice(home)
+                except Exception:  # noqa: BLE001 — coordination must never break a turn
+                    logger.debug("conduit_push: voice recall coordination failed", exc_info=True)
+        return original(self, provider, *args, **kwargs)
+    return _guard(original, prefetch_provider)
 
 
 def install() -> bool:
-    """Wrap Hermes' MemoryManager.prefetch_all once per process."""
+    """Wrap Hermes' MemoryManager._prefetch_provider once per process.
+
+    Wrapping the per-provider call (instead of prefetch_all) keeps the room
+    memory guard outermost: a room/Pulse recall it suppresses never reaches
+    this hook, and the two plugin modules never stack on the same attribute.
+    """
     global _guarded_class
     with _lock:
         if _guarded_class is not None:
@@ -208,15 +216,16 @@ def install() -> bool:
         except Exception:  # noqa: BLE001 — tests or a Hermes without memory
             logger.debug("conduit_push: no Hermes memory manager to coordinate for voice recalls", exc_info=True)
             return False
-        method = getattr(MemoryManager, "prefetch_all", None)
+        method = getattr(MemoryManager, "_prefetch_provider", None)
         # A guard an earlier load of the plugin left behind wraps Hermes' own.
         while callable(method) and getattr(method, _GUARD_FLAG, False):
             method = getattr(method, "__wrapped__", None)
         if not callable(method):
+            logger.debug("conduit_push: this Hermes' MemoryManager has no _prefetch_provider to coordinate for voice recalls")
             return False
-        guard = _prefetch_all(method)
-        on_duty.put_on(ON_DUTY, MemoryManager, "prefetch_all", guard)
-        _guarded["prefetch_all"] = (method, guard)
+        guard = _prefetch_provider(method)
+        on_duty.put_on(ON_DUTY, MemoryManager, "_prefetch_provider", guard)
+        _guarded["_prefetch_provider"] = (method, guard)
         _guarded_class = MemoryManager
         return True
 

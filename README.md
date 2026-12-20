@@ -966,12 +966,14 @@ shared across calls.
 
 While a bounded voice recall's provider call runs, the plugin marks it under
 the profile's `plugin-data/conduit_push/voice-recall` directory. The plugin's
-Hermes hook makes a concurrent agent turn's `MemoryManager.prefetch_all`
-wait for that marker (bounded to 3 seconds; stale markers after 5 seconds are
-ignored), so the tighter voice deadline gets the shared remote reranker to
-itself instead of both recalls contending for it (issue 5032). A host with no
-shared Hermes `MemoryManager` or no usable profile directory simply skips
-this wait.
+Hermes hook wraps `MemoryManager._prefetch_provider` (inside the room-memory
+guard, so a suppressed turn recall never waits) and makes a concurrent agent
+turn's external-provider recall wait for that marker (bounded to 3 seconds;
+stale markers after 5 seconds are ignored), so the tighter voice deadline
+gets the shared remote reranker to itself instead of both recalls contending
+for it (issue 5032). The builtin memory store is local and never waits. A
+host with no shared Hermes `MemoryManager` or no usable profile directory
+simply skips this wait.
 
 Bounded and ordinary reads use the same per-profile cache, 30/minute recall
 quota, in-flight cap, private-error handling and read-only route. These

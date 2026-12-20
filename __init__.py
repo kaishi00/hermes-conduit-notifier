@@ -136,8 +136,8 @@ def register(ctx: Any) -> None:
     # (room_wakeups), and disbanding a room ends its agents' hidden chats
     # here (room_cleanup).
     # A short voice memory recall gets the provider before a turn's own recall starts (issue 5032).
-    # Installed before room_memory so the room guard stays outermost: a turn whose
-    # recall the room guard suppresses pays no voice wait.
+    # It wraps MemoryManager._prefetch_provider, inside room_memory's prefetch_all guard,
+    # so a recall the room guard suppresses pays no voice wait and the guards never stack.
     voice_recall_coord.install()
     room_memory.install()
     room_planner.install()

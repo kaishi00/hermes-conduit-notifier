@@ -49,19 +49,22 @@ def test_a_turn_prefetch_waits_for_the_running_voice_recall(tmp_path):
     entered = threading.Event()
     release = threading.Event()
 
-    def original(self, query, session_id=""):
+    def original(self, provider, query, session_id=""):
         calls.append(query)
         return "turn recall"
 
-    wrapped = coord._prefetch_all(original)
+    wrapped = coord._prefetch_provider(original)
 
     class Manager:
         _home_key = str(tmp_path)
 
+    class Provider:
+        name = "hindsight"
+
     marker = coord.begin(tmp_path)
     result = {}
     turn = threading.Thread(target=lambda: result.update(
-        value=wrapped(Manager(), "what did I say?", session_id="chat")))
+        value=wrapped(Manager(), Provider(), "what did I say?", session_id="chat")))
     turn.start()
     assert entered.wait(.05) is False
     time.sleep(.08)
@@ -76,20 +79,20 @@ def test_the_wrapper_never_breaks_a_turn_when_coordination_fails(tmp_path, monke
     coord = _load()
     calls = []
 
-    def original(self, query, session_id=""):
+    def original(self, provider, query, session_id=""):
         calls.append(query)
         return "ok"
 
-    wrapped = coord._prefetch_all(original)
+    wrapped = coord._prefetch_provider(original)
 
     class Manager:
         _home_key = str(tmp_path)
 
     monkeypatch.setattr(coord, "wait_for_voice", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
-    assert wrapped(Manager(), "q") == "ok" and calls == ["q"]
+    assert wrapped(Manager(), object(), "q") == "ok" and calls == ["q"]
 
 
-def test_install_wraps_memory_manager_prefetch_and_uninstall_restores_it(tmp_path, monkeypatch):
+def test_install_wraps_memory_manager_provider_prefetch_and_uninstall_restores_it(tmp_path, monkeypatch):
     import sys
     import types
 
@@ -97,7 +100,7 @@ def test_install_wraps_memory_manager_prefetch_and_uninstall_restores_it(tmp_pat
     calls = []
 
     class MemoryManager:
-        def prefetch_all(self, query, *, session_id=""):
+        def _prefetch_provider(self, provider, query, *, session_id=""):
             calls.append(query)
             return "turn recall"
 
@@ -107,16 +110,21 @@ def test_install_wraps_memory_manager_prefetch_and_uninstall_restores_it(tmp_pat
     monkeypatch.setitem(sys.modules, "agent.memory_manager", module)
     monkeypatch.delitem(sys.modules, coord.ON_DUTY, raising=False)
 
-    own = MemoryManager.prefetch_all
+    own = MemoryManager._prefetch_provider
     assert coord.install() is True
     assert coord.install() is True
-    assert MemoryManager.prefetch_all is not own
+    assert MemoryManager._prefetch_provider is not own
 
     marker = coord.begin(tmp_path)
     manager = MemoryManager()
     manager._home_key = str(tmp_path)
+
+    class Provider:
+        name = "hindsight"
+
     result = {}
-    turn = threading.Thread(target=lambda: result.update(value=manager.prefetch_all("q", session_id="chat")))
+    turn = threading.Thread(target=lambda: result.update(
+        value=manager._prefetch_provider(Provider(), "q", session_id="chat")))
     turn.start()
     time.sleep(.08)
     assert calls == [], "the installed hook waits while the voice recall runs"
@@ -124,8 +132,15 @@ def test_install_wraps_memory_manager_prefetch_and_uninstall_restores_it(tmp_pat
     turn.join(2)
     assert result["value"] == "turn recall" and calls == ["q"]
 
+    # The builtin local provider never waits on a voice marker.
+    marker = coord.begin(tmp_path)
+    class Builtin:
+        name = "builtin"
+    assert manager._prefetch_provider(Builtin(), "local") == "turn recall"
+    coord.end(marker)
+
     coord.uninstall()
-    assert MemoryManager.prefetch_all is own
+    assert MemoryManager._prefetch_provider is own
 
 
 def test_voice_and_room_guards_install_and_uninstall_together(monkeypatch):
@@ -137,11 +152,11 @@ def test_voice_and_room_guards_install_and_uninstall_together(monkeypatch):
     room_module = importlib.util.module_from_spec(room)
     room.loader.exec_module(room_module)
 
-    calls = []
-
     class MemoryManager:
         def prefetch_all(self, query, *, session_id=""):
-            calls.append(query)
+            return "turn recall"
+
+        def _prefetch_provider(self, provider, query, *, session_id=""):
             return "turn recall"
 
     module = types.ModuleType("agent.memory_manager")
@@ -151,16 +166,18 @@ def test_voice_and_room_guards_install_and_uninstall_together(monkeypatch):
     monkeypatch.delitem(sys.modules, coord.ON_DUTY, raising=False)
     monkeypatch.delitem(sys.modules, room_module.ON_DUTY, raising=False)
 
-    own = MemoryManager.prefetch_all
+    own_all, own_provider = MemoryManager.prefetch_all, MemoryManager._prefetch_provider
     assert coord.install() and room_module.install()
-    assert MemoryManager.prefetch_all is not own
+    assert MemoryManager.prefetch_all is not own_all
+    assert MemoryManager._prefetch_provider is not own_provider
     room_module.uninstall()
-    assert MemoryManager.prefetch_all is not own, "the voice wrapper stays until it uninstalls"
+    assert MemoryManager.prefetch_all is own_all
+    assert MemoryManager._prefetch_provider is not own_provider, "the voice wrapper stays until it uninstalls"
     coord.uninstall()
-    assert MemoryManager.prefetch_all is own
+    assert MemoryManager._prefetch_provider is own_provider
 
 
-def test_two_loads_keep_the_earlier_room_guard_when_the_newer_unloads(monkeypatch):
+def test_two_loads_restore_hermes_methods_in_either_unload_order(monkeypatch):
     import sys
     import types
 
@@ -170,11 +187,11 @@ def test_two_loads_keep_the_earlier_room_guard_when_the_newer_unloads(monkeypatc
         spec.loader.exec_module(module)
         return module
 
-    calls = []
-
     class MemoryManager:
         def prefetch_all(self, query, *, session_id=""):
-            calls.append(query)
+            return "turn recall"
+
+        def _prefetch_provider(self, provider, query, *, session_id=""):
             return "turn recall"
 
     module = types.ModuleType("agent.memory_manager")
@@ -182,26 +199,19 @@ def test_two_loads_keep_the_earlier_room_guard_when_the_newer_unloads(monkeypatc
     monkeypatch.setitem(sys.modules, "agent", types.ModuleType("agent"))
     monkeypatch.setitem(sys.modules, "agent.memory_manager", module)
 
-    voice1 = load("conduit_voice_coord_load1", ROOT / "voice_recall_coord.py")
-    room1 = load("conduit_room_memory_load1", ROOT / "room_memory.py")
-    voice2 = load("conduit_voice_coord_load2", ROOT / "voice_recall_coord.py")
-    room2 = load("conduit_room_memory_load2", ROOT / "room_memory.py")
-    monkeypatch.delitem(sys.modules, voice1.ON_DUTY, raising=False)
-    monkeypatch.delitem(sys.modules, room1.ON_DUTY, raising=False)
-
-    own = MemoryManager.prefetch_all
-    assert voice1.install() and room1.install()
-    first_room_guard = MemoryManager.prefetch_all
-    assert first_room_guard is not own
-    assert voice2.install() and room2.install()
-    assert MemoryManager.prefetch_all is not first_room_guard
-
-    # Newer profile unloads first, in _unload's order: room then voice.
-    room2.uninstall()
-    voice2.uninstall()
-    assert MemoryManager.prefetch_all is first_room_guard, \
-        "the earlier load's room-memory guard must stay on prefetch_all"
-
-    room1.uninstall()
-    voice1.uninstall()
-    assert MemoryManager.prefetch_all is own
+    own_all, own_provider = MemoryManager.prefetch_all, MemoryManager._prefetch_provider
+    for order in ("newer-first", "older-first"):
+        voice1 = load(f"conduit_voice_coord_{order}_1", ROOT / "voice_recall_coord.py")
+        room1 = load(f"conduit_room_memory_{order}_1", ROOT / "room_memory.py")
+        voice2 = load(f"conduit_voice_coord_{order}_2", ROOT / "voice_recall_coord.py")
+        room2 = load(f"conduit_room_memory_{order}_2", ROOT / "room_memory.py")
+        monkeypatch.delitem(sys.modules, voice1.ON_DUTY, raising=False)
+        monkeypatch.delitem(sys.modules, room1.ON_DUTY, raising=False)
+        assert voice1.install() and room1.install()
+        assert voice2.install() and room2.install()
+        if order == "newer-first":
+            room2.uninstall(); voice2.uninstall(); room1.uninstall(); voice1.uninstall()
+        else:
+            room1.uninstall(); voice1.uninstall(); room2.uninstall(); voice2.uninstall()
+        assert MemoryManager.prefetch_all is own_all, f"prefetch_all stranded ({order})"
+        assert MemoryManager._prefetch_provider is own_provider, f"_prefetch_provider stranded ({order})"
