@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.317.5 (2026-12-20)
+
+### Fixes
+
+- A Watch call no longer sends a change to a running job again when Hermes may already have received it.
+
 ## 0.317.4 (2026-12-20)
 
 ### Fixes
