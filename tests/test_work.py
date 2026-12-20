@@ -8553,6 +8553,35 @@ def test_a_failed_outcome_write_leaves_the_request_open_and_says_so(bots, hermes
     assert again["status"] == "accepted" and "recording what it became failed" in again["note"]
 
 
+def test_a_failed_outcome_recovery_marks_the_request_errored_not_refused(bots, hermes):
+    _side_chat(bots, hermes)
+    store = store_mod.Store(bots["hermes"])
+    req = store.request_add("work_tell", coordinator=BOT_CHAT, chat=SIDE_CHAT, receipt="accepted",
+                            data={"bot": "nahida", "text": "hi"})
+    store.request_update(req["id"], status="doing")
+    current = store.request_get(req["id"])
+    current["_before"] = "accepted"
+    calls = {"n": 0}
+
+    class Flaky:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def request_update(self, rid, **kw):
+            calls["n"] += 1
+            if calls["n"] <= 2:
+                raise RuntimeError("database is locked")
+            return self._inner.request_update(rid, **kw)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    work._requested(bots["hermes"], Flaky(store), current, {"ok": True, "note": "told"})
+    assert calls["n"] == 2, "the outcome write and its recovery both failed"
+    assert current["_error"] is True and not current.get("_settled"), \
+        "the finally must say it hit an error, not that it was refused before it ran"
+
+
 def test_a_request_hermes_refuses_as_a_turn_is_rejected_not_left_queued(bots, hermes, monkeypatch):
     _side_chat(bots, hermes)
     monkeypatch.setattr(work, "REQUEST_RETRY_S", 3600)
@@ -11171,6 +11200,33 @@ def test_an_acknowledgement_landing_during_the_wake_isnt_downgraded_to_delivered
     row = store_mod.Store(bots["hermes"]).handoff_get("H1")
     assert row["status"] == "acknowledged" and row["acknowledged_at"] > 0 and row["wake_inflight"] == 0
     # Only the acknowledgement's receipt, never a later delivered receipt.
+    assert [n["key"] for n in notes if n["chat"] == OTHER_CHAT] == ["conduit-handoff-receipt:H1:acknowledged"]
+
+
+def test_an_acknowledgement_beats_a_later_uncertain_wake_timeout(bots, hermes, monkeypatch):
+    notes = handoff_notes(monkeypatch)
+    original = broker_mod.Broker.wake_admission
+    real_prompts = work.work_coord._turn_prompts
+
+    def wake_then_ack_then_timeout(self, chat_id, text, submission_id=""):
+        original(self, chat_id, text, submission_id)
+        # The recipient's turn ends while the sender still waits on its wake.
+        monkeypatch.setattr(work.work_coord, "_turn_prompts", lambda home, sid: [
+            ("[conduit-handoff:H1:default] Work update from another bot…", "hidden")])
+        assert handoff.turn_ended(bots["nahida"], NAHIDA_CHAT) is True
+        monkeypatch.setattr(work.work_coord, "_turn_prompts", real_prompts)
+        error = broker_mod.BrokerError("Hermes didn't answer in time", timed_out=True)
+        error.submitted = True
+        raise error
+
+    monkeypatch.setattr(broker_mod.Broker, "wake_admission", wake_then_ack_then_timeout)
+    told = call("work_tell", {"bot": "nahida", "text": "Acknowledged, then slow.", "idempotency_key": "race2"},
+                session_id=OTHER_CHAT)
+    assert told["status"] == "acknowledged"
+    row = store_mod.Store(bots["hermes"]).handoff_get("H1")
+    # The late timeout must not mark an acknowledged row uncertain or rewrite its note.
+    assert row["status"] == "acknowledged" and row["uncertain"] == 0 and row["wake_inflight"] == 0
+    assert "didn't confirm" not in row["note"]
     assert [n["key"] for n in notes if n["chat"] == OTHER_CHAT] == ["conduit-handoff-receipt:H1:acknowledged"]
 
 

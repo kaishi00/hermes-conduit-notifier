@@ -1,5 +1,8 @@
 """Optional voice budgets preserve whole evidence and the legacy recall path."""
+import asyncio
 import contextvars
+import gc
+import logging
 from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
@@ -399,6 +402,36 @@ def test_a_slow_settings_read_counts_against_the_budget_and_falls_back(client, h
     # config read still ate into that 750 ms budget.
     assert 0 < provider.voice_calls[0][3] <= .75
     assert elapsed >= .14 and elapsed < .5
+
+
+def test_a_late_failed_settings_lookup_is_retrieved_and_logged_at_debug(monkeypatch, caplog):
+    monkeypatch.setattr(api.memory, "MEMORY_VOICE_SETTING_LOOKUP_TIMEOUT_S", .01)
+    gate = threading.Event()
+
+    def failing(profile):
+        gate.wait(2)
+        raise api.memory.HTTPException(status_code=400, detail="bad profile")
+
+    monkeypatch.setattr(api.memory, "_read_voice_recall_timeout", failing)
+    caplog.set_level(logging.DEBUG, logger=api.memory.logger.name)
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        contexts = []
+        loop.set_exception_handler(lambda _loop, context: contexts.append(context))
+        value = await api.memory._voice_recall_default_for_profile("work")
+        assert value == api.memory.MEMORY_VOICE_RECALL_TIMEOUT_MS
+        gate.set()
+        deadline = time.monotonic() + 2
+        while "Reading voice_recall_timeout_ms failed" not in caplog.text and time.monotonic() < deadline:
+            await asyncio.sleep(.01)
+        gc.collect()
+        await asyncio.sleep(0)
+        return contexts
+
+    contexts = asyncio.run(run())
+    assert "Reading voice_recall_timeout_ms failed" in caplog.text
+    assert not any("never retrieved" in str(context.get("message", "")) for context in contexts)
 
 
 def test_an_expired_omitted_timeout_request_takes_no_quota_slot(hermes, monkeypatch):
