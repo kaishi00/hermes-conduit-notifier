@@ -130,6 +130,22 @@ var SUGGEST_PLAN_KEYS = [
 ];
 /** When the last line on a note was said: what the Room orders its threads by. */
 var lastSaid = (n) => n.thread?.at(-1)?.t ?? n.created;
+var EDITORIAL_ROLES = [
+	"reference",
+	"source",
+	"overlay",
+	"audio",
+	"review",
+	"master"
+];
+/** Roles a Cut uses as material (a reference, review export or master is never inserted). */
+var MATERIAL_ROLES = [
+	"source",
+	"overlay",
+	"audio"
+];
+/** Roles that are technical dependencies of the assembly, not requests for the person's review. */
+var isTechnicalRole = (role) => role === "source" || role === "overlay" || role === "audio";
 /** What can go on the shelf: stills, clips and sounds. */
 var SHELF_FILE = /\.(png|jpe?g|webp|gif|mp4|mov|m4v|webm|mkv|avi|mp3|wav|m4a|aac|ogg|flac)$/i;
 /** The files that fill a need of each kind. */
@@ -662,7 +678,7 @@ function cutKey(items, music, musicIn = 0, fps = 30, mix) {
 		musicStamp(music),
 		...music && musicIn > 0 ? [musicIn] : [],
 		...fps !== 30 ? [rateArg(fps)] : [],
-		...mixed(mix) ? [{
+		...mixed(mix) ? [{ render: "adelay-samples-1" }, {
 			...mix,
 			clips: mix.clips?.map((c) => ({
 				...c,
@@ -698,10 +714,12 @@ function volumeFilter(gain) {
 	expr = `if(lt(t,${n(k[0].t)}),${n(k[0].v)},${expr})`;
 	return `volume=volume='pow(10,(${expr})/20)':eval=frame`;
 }
+/** The sample rate every sound under the Cut is mixed at; `aformat` brings each into it before its delay. */
+var MIX_RATE = 48e3;
 /** The filter that mixes the music and the sounds under a Cut `len` seconds long; the inputs from 1 on. */
 function mixFilter(music, mix, len, fps) {
 	const chains = [];
-	const fmt = "aformat=sample_rates=48000:channel_layouts=stereo";
+	const fmt = `aformat=sample_rates=${MIX_RATE}:channel_layouts=stereo`;
 	const fades = (fi, fo, d) => [fi ? `afade=t=in:st=0:d=${fi.toFixed(3)}` : "", fo ? `afade=t=out:st=${Math.max(0, d - fo).toFixed(3)}:d=${fo.toFixed(3)}` : ""].filter(Boolean);
 	let i = 1;
 	if (music) {
@@ -721,7 +739,7 @@ function mixFilter(music, mix, len, fps) {
 			fmt,
 			volumeFilter(c.gain),
 			...fades(c.fadeIn, c.fadeOut, d),
-			at > 0 ? `adelay=delays=${Math.round(at * 1e3)}:all=1` : ""
+			at > 0 ? `adelay=delays=${Math.round(c.start * MIX_RATE / fps)}S:all=1` : ""
 		].filter(Boolean).join(",")}[s${i}]`);
 		i++;
 	}
@@ -1175,6 +1193,7 @@ var TOOLS = {
 	suggest: "studio_suggest",
 	status: "studio_status",
 	publish: "studio_publish",
+	classify: "studio_classify",
 	find: "studio_find",
 	fetch: "studio_fetch",
 	plan: "studio_plan",
@@ -1183,6 +1202,7 @@ var TOOLS = {
 	sources: "studio_sources",
 	transcript: "studio_transcript",
 	frames: "studio_frames",
+	stage_state: "studio_stage_state",
 	rhythm: "studio_rhythm"
 };
 var wait = (ms, signal) => new Promise((done) => {
@@ -4574,6 +4594,31 @@ var Production = class extends EventEmitter {
 			h: this.s.stage.h
 		};
 	}
+	/**
+	* What the Stage has selected, as Studio keeps it on disk (read-only): the scene, its version and URL, the frame
+	* size and duration. The Stage's playhead is not persisted, so a moment is located with scene-local frames.
+	*/
+	stageState() {
+		const plan = this.plan();
+		const scene = this.s.stage.scene;
+		const sc = scene ? this.s.scenes[scene] : void 0;
+		return {
+			read_only: true,
+			scene: scene ?? null,
+			version: sc?.version ?? null,
+			url: this.stageUrl(),
+			page: this.s.sceneUrl,
+			fps: this.fps(plan),
+			size: this.stageSize(),
+			dur: this.s.stage.dur,
+			scenes: plan.scenes.map((x) => ({
+				id: x.id,
+				version: this.s.scenes[x.id]?.version ?? 0,
+				...x.id === scene ? { on_stage: true } : {}
+			})),
+			note: "Read-only: the Stage's selected scene, size and duration as Studio keeps them. The playhead is not kept; look at scene-local frames with studio_frames scene=<id> at_s or frame."
+		};
+	}
 	/** Pictures of a scene at exact times: from the clip itself, or from the live scene page. */
 	async shots(id, times, o) {
 		const made = id ? this.plan().scenes.find((x) => x.id === id) : void 0;
@@ -4783,15 +4828,74 @@ var Production = class extends EventEmitter {
 		const l = this.lengths.get(key);
 		return l && l.stamp === this.stampOf(key) ? l : null;
 	}
-	/** The shelf as Studio and the agents see it: each clip with its own frame rate, once known. */
+	/** The shelf as Studio and the agents see it: each clip with its own frame rate, once known; each slot's role resolved. */
 	shelfView() {
+		const plan = this.plan();
 		return this.s.shelf.map((e) => {
 			const fps = VIDEO_FILE.test(e.file) ? this.rateOf(absOf(this.folder, e.file)) : null;
-			return fps ? {
+			const role = this.roleOfSlot(e.slot, plan);
+			return {
 				...e,
-				fps
-			} : e;
+				...fps ? { fps } : {},
+				...role ? { role } : {}
+			};
 		});
+	}
+	/** The role of a shelf slot: its explicit role, else how the plan uses it, else a beat ref or its kind. */
+	roleOfSlot(slot, plan = this.plan()) {
+		const all = this.s.shelf.filter((e) => e.slot === slot);
+		if (!all.length) return void 0;
+		const explicit = [...all].sort((a, b) => b.version - a.version).find((e) => e.role)?.role;
+		if (explicit) return explicit;
+		const used = (f) => {
+			if (!f) return false;
+			const abs = resolve(isAbsolute(f) ? f : join(this.folder, f));
+			return this.s.shelf.find((x) => samePath(resolve(x.file), abs, this.folds))?.slot === slot;
+		};
+		for (const sc of plan.scenes) {
+			if (used(sc.file)) return "source";
+			for (const op of sc.ops ?? []) if (used(op.op === "layer" ? op.file : void 0)) return "overlay";
+		}
+		if (used(plan.music)) return "audio";
+		for (const a of plan.audio ?? []) if (used(a.file)) return "audio";
+		if (this.board().some((b) => b.refs?.includes(slot))) return "reference";
+		const e = [...all].sort((a, b) => b.version - a.version)[0];
+		if (NEED_FILE.audio.includes(e.kind)) return "audio";
+		if (NEED_FILE.image.includes(e.kind)) return "reference";
+	}
+	/** An explicit editorial role, checked. */
+	cleanRole(raw) {
+		if (typeof raw !== "string" || !EDITORIAL_ROLES.includes(raw)) throw new Error(`role is one of ${EDITORIAL_ROLES.join(", ")} (reference, source, overlay, audio, review or master)`);
+		return raw;
+	}
+	cleanSourceCut(raw) {
+		if (typeof raw !== "string" || !raw.trim() || raw.length > 64) throw new Error("source_cut is the Working Cut key a master was exported from, at most 64 characters");
+		return raw.trim();
+	}
+	/** Gives a slot its editorial role (and a master version the Cut key it was exported from). */
+	classify(slot, role, o = {}) {
+		const all = this.s.shelf.filter((e) => e.slot === slot);
+		if (!all.length) throw new Error(`nothing on the shelf called “${slot}”`);
+		const r = this.cleanRole(role);
+		const cut = o.sourceCut !== void 0 && o.sourceCut !== null && o.sourceCut !== "" ? this.cleanSourceCut(o.sourceCut) : void 0;
+		if (cut !== void 0 && r !== "master") throw new Error("source_cut belongs to a master: classify it as master");
+		const v = typeof o.version === "number" && Number.isFinite(o.version) ? o.version : void 0;
+		if (v !== void 0 && !all.some((e) => e.version === v)) throw new Error(`“${slot}” has no version ${v}`);
+		for (const e of all) {
+			e.role = r;
+			if (r !== "master") delete e.sourceCut;
+		}
+		if (cut !== void 0) {
+			const target = v !== void 0 ? all.find((e) => e.version === v) : all.find((e) => e.approved) ?? [...all].sort((a, b) => b.version - a.version)[0];
+			target.sourceCut = cut;
+		}
+		this.push();
+		return {
+			slot,
+			role: r,
+			...cut !== void 0 ? { sourceCut: cut } : {},
+			versions: all.map((e) => e.version).sort((a, b) => a - b)
+		};
 	}
 	sources() {
 		return listSources({
@@ -5099,7 +5203,12 @@ var Production = class extends EventEmitter {
 		else if (!this.s.shelf.some((e) => e.approved && !e.declined)) out.push("Nothing is made yet: the plan has no scenes.");
 		const ap = this.s.cuts.approved;
 		if (ap?.items.length) out.push(`${cap(this.person)} approved a Cut of ${plural(ap.items.length, "shot")} on ${new Date(ap.at).toISOString().slice(0, 10)}.`);
-		out.push(plan.music ? `Music: ${basename(plan.music)}.` : "No music yet.");
+		const musicItem = (() => {
+			if (!plan.music) return void 0;
+			const abs = resolve(isAbsolute(plan.music) ? plan.music : join(this.folder, plan.music));
+			return this.s.shelf.find((e) => samePath(resolve(e.file), abs, this.folds));
+		})();
+		out.push(plan.music ? `Music: ${musicItem ? `“${musicItem.slot}” v${musicItem.version}` : basename(plan.music)}.` : "No music yet.");
 		const beats = this.board();
 		if (beats.length) {
 			const planned = beats.filter((b) => !b.scene || !plan.scenes.some((x) => x.id === b.scene)).length;
@@ -5118,11 +5227,14 @@ var Production = class extends EventEmitter {
 		if (needs.length) out.push(`Waiting for ${this.person} to make: ${needs.slice(0, 8).map((n) => n.slot).join(", ")}${needs.length > 8 ? ` and ${needs.length - 8} more` : ""}.`);
 		const slots = /* @__PURE__ */ new Map();
 		for (const e of this.s.shelf) slots.set(e.slot, [...slots.get(e.slot) ?? [], e]);
-		const unseen = [...slots.values()].filter((all) => {
+		const pendingSlots = [...slots.values()].filter((all) => {
 			const e = slotVersion(all);
 			return e && !e.approved && !e.declined;
-		}).length;
-		if (unseen) out.push(`${plural(unseen, "shelf asset")} waiting for ${this.person}’s review.`);
+		});
+		const reviewPending = pendingSlots.filter((all) => !isTechnicalRole(this.roleOfSlot(all[0].slot, plan)));
+		const technicalPending = pendingSlots.length - reviewPending.length;
+		if (reviewPending.length) out.push(`${plural(reviewPending.length, "shelf asset")} waiting for ${this.person}’s review.`);
+		if (technicalPending) out.push(`${plural(technicalPending, "technical input")} not approved yet (sources, overlays and sounds); they can be planned without a review.`);
 		out.push(...this.outOfStep());
 		const agents = Object.values(this.s.agents).map((a) => a.name);
 		if (agents.length) out.push(`Agents on this film: ${[...new Set(agents)].join(", ")}.`);
@@ -5177,22 +5289,57 @@ var Production = class extends EventEmitter {
 			const n = newest(u.e.slot);
 			if (n && n.version > u.e.version) out.push(`${u.what} plays version ${u.e.version} of “${u.e.slot}”; ${this.person} approved version ${n.version}.`);
 		}
-		const played = new Set(uses.map((u) => u.e.slot));
-		const refs = new Set(this.board().flatMap((b) => b.refs ?? []));
-		const forShot = new Set(this.needs().filter((n) => n.beat && n.filled).map((n) => n.slot));
-		const idle = [...new Set(this.s.shelf.filter((e) => e.approved && !e.declined).map((e) => e.slot))].filter((slot) => {
-			if (played.has(slot) || refs.has(slot)) return false;
-			const e = newest(slot);
-			return NEED_FILE.video.includes(e.kind) || NEED_FILE.audio.includes(e.kind) || forShot.has(slot);
-		});
+		const used = new Set(uses.map((u) => u.e.slot));
+		const beats = this.board();
+		const plural = (n, one) => `${n} ${n === 1 ? one : `${one}s`}`;
 		const named = (slots) => `${slots.slice(0, 8).map((x) => `“${x}”`).join(", ")}${slots.length > 8 ? ` and ${slots.length - 8} more` : ""}`;
-		const approved = new Set(this.s.shelf.filter((e) => e.approved && !e.declined).map((e) => e.slot));
-		if (!plan.scenes.length && approved.size) {
-			const beats = this.board().length;
-			const plural = (n, one) => `${n} ${n === 1 ? one : `${one}s`}`;
-			out.push(`There's no Cut yet: the plan has no shots, though ${this.person} approved ${plural(approved.size, "shelf asset")} (${named([...approved])})${beats ? ` and the shot list has ${plural(beats, "shot")}` : ""}. Make the Cut from them.`);
-		} else if (idle.length) out.push(`Approved and not in the Cut: ${named(idle)}.`);
+		const approvedSlots = [...new Set(this.s.shelf.filter((e) => e.approved && !e.declined).map((e) => e.slot))];
+		const idle = [];
+		const masters = [];
+		const unknown = [];
+		for (const slot of approvedSlots) {
+			if (used.has(slot)) continue;
+			const e = newest(slot);
+			const role = this.roleOfSlot(slot, plan);
+			if (role === "reference" || role === "review") continue;
+			if (role === "master") {
+				const key = this.s.cuts.working?.key;
+				if (e.sourceCut && key && e.sourceCut === key) continue;
+				masters.push(e);
+				continue;
+			}
+			if (MATERIAL_ROLES.includes(role ?? "")) idle.push(slot);
+			else unknown.push(slot);
+		}
+		if (!plan.scenes.length) {
+			const sources = idle.filter((slot) => this.roleOfSlot(slot, plan) === "source");
+			if (sources.length) {
+				out.push(`There's no Cut yet: the plan has no shots, though ${this.person} approved source ${named(sources)}${beats.length ? ` and the shot list has ${plural(beats.length, "shot")}` : ""}. Offer ${this.person} “Build editable draft” from chosen beats and source ranges, or “Shelf comparison only”; don't add every approved file to a timeline.`);
+				for (const s of sources) idle.splice(idle.indexOf(s), 1);
+			}
+		}
+		if (idle.length) out.push(`Approved and not in the Cut: ${named(idle)}.`);
+		for (const e of masters) {
+			const key = this.s.cuts.working?.key;
+			const where = e.sourceCut ? key && key !== e.sourceCut ? ` (exported from Cut ${e.sourceCut}; the Working Cut is ${key} now)` : ` (exported from Cut ${e.sourceCut})` : "";
+			out.push(`Approved master “${e.slot}” v${e.version}${where} is a finished cut, not footage to insert. Compare it with the Working Cut, or reconstruct the Cut from its inputs; don't append the master.`);
+		}
+		if (unknown.length) out.push(`Approved, not classified: ${named(unknown)}. Ask ${this.person} to classify each slot (reference, source, overlay, audio, review or master) before anything is put in the Cut.`);
 		return out;
+	}
+	/** At the first review with footage and no Cut: the two ways to start, never a timeline made of every approved file. */
+	noCutOffer() {
+		const plan = this.plan();
+		if (plan.scenes.length) return void 0;
+		if (!(this.media.some((f) => VIDEO_FILE.test(f)) || this.s.shelf.some((e) => VIDEO_FILE.test(e.file) && [
+			"source",
+			"overlay",
+			void 0
+		].includes(this.roleOfSlot(e.slot, plan))))) return void 0;
+		return {
+			choices: ["Build editable draft", "Shelf comparison only"],
+			note: `There's footage and no Cut yet. Ask ${this.person} to choose “Build editable draft” from chosen beats and their source ranges, or “Shelf comparison only”. Never derive a timeline by adding every approved file; once they authorize a draft, work by scene edits and Stage review, and offer suggest for changes that are their call.`
+		};
 	}
 	/** Start here's part Studio keeps, brought up to date when it changed (written only when there's a Start here). */
 	syncFacts() {
@@ -5340,12 +5487,81 @@ var Production = class extends EventEmitter {
 	* version never replaces it behind the person's back.
 	*/
 	setPlanFrom(a, o) {
-		const plan = this.planFrom(a, o);
-		this.setPlan(plan);
+		const info = {};
+		const before = this.plan();
+		const beforeBeats = this.board();
+		const plan = this.planFrom(a, o, info);
+		if (!existsSync(this.data)) throw new Error(FOLDER_GONE);
+		const links = info.links ?? [];
+		const planChanged = JSON.stringify(plan) !== JSON.stringify(before);
+		if (planChanged) this.setPlan(plan);
+		if (links.length) {
+			const linked = links.filter((l) => beforeBeats.find((b) => b.id === l.beat)?.scene !== l.scene);
+			if (linked.length) {
+				const idea = this.idea();
+				writeFileSync(join(this.data, "board.json"), JSON.stringify({
+					...idea ? { idea } : {},
+					beats: this.linkedBeats(beforeBeats, links)
+				}, null, 1));
+				this.log(`linked ${linked.length} beat${linked.length === 1 ? "" : "s"} to scene${linked.length === 1 ? "" : "s"}: ${linked.map((l) => `${l.beat}→${l.scene}`).join(", ")}`);
+			}
+		}
+		if (!planChanged) this.push();
 		this.log(`${o.by} changed the Cut's plan`);
+		return links.length ? { linked: links } : {};
+	}
+	linkedBeats(beats, links) {
+		const last = /* @__PURE__ */ new Map();
+		for (const l of links) last.set(l.beat, l.scene);
+		return beats.map((b) => last.has(b.id) ? {
+			...b,
+			scene: last.get(b.id)
+		} : b);
+	}
+	/** What a plan change would do, scene by scene and beat by beat, without writing anything (dry_run). */
+	dryRunPlan(a, o) {
+		const info = {};
+		const before = this.plan();
+		const beforeBeats = this.board();
+		const after = this.planFrom(a, o, info);
+		const afterBeats = info.links?.length ? this.linkedBeats(beforeBeats, info.links) : beforeBeats;
+		return {
+			dry_run: true,
+			...this.planDiff(before, after, beforeBeats, afterBeats),
+			...info.links?.length ? { links: info.links } : {}
+		};
+	}
+	planDiff(before, after, beforeBeats, afterBeats) {
+		const was = new Map(before.scenes.map((sc) => [sc.id, sc]));
+		const now = new Map(after.scenes.map((sc) => [sc.id, sc]));
+		const added = after.scenes.filter((sc) => !was.has(sc.id)).map((sc) => sc.id);
+		const removed = before.scenes.filter((sc) => !now.has(sc.id)).map((sc) => sc.id);
+		const changed = after.scenes.filter((sc) => was.has(sc.id) && JSON.stringify(was.get(sc.id)) !== JSON.stringify(sc)).map((sc) => sc.id);
+		const beats = afterBeats.flatMap((b) => {
+			const from = beforeBeats.find((x) => x.id === b.id)?.scene ?? null;
+			const to = b.scene ?? null;
+			return from !== to ? [{
+				beat: b.id,
+				before: from,
+				after: to
+			}] : [];
+		});
+		const rest = (p) => JSON.stringify({
+			...p,
+			scenes: void 0
+		});
+		return {
+			scenes: {
+				added,
+				removed,
+				changed
+			},
+			...beats.length ? { beats } : {},
+			...rest(before) !== rest(after) ? { settings_changed: true } : {}
+		};
 	}
 	/** The plan an agent's change makes, checked whole, without writing it (a suggestion is checked so before it waits). */
-	planFrom(a, o) {
+	planFrom(a, o, info) {
 		if (a.base_version !== void 0 && a.base_version !== null && a.base_version !== this.planVersion()) throw new EditError(`the plan changed since version ${String(a.base_version)} (it is ${this.planVersion()} now); read it again and make the change on that`);
 		let plan = this.plan();
 		const num = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v) : void 0;
@@ -5493,6 +5709,35 @@ var Production = class extends EventEmitter {
 		if (a.page !== void 0 && o.files) {
 			if (a.page !== null && typeof a.page !== "string") throw new Error("page is the scene page’s address, or null for none");
 			plan.page = pageAddressOf(a.page) ?? null;
+		}
+		if (a.link !== void 0) {
+			if (!Array.isArray(a.link) || a.link.length > 400) throw new Error(`link is a list of at most 400 beats, each { beat, scene, ...like a plan scene }`);
+			const board = this.board();
+			const links = [];
+			for (const [n, raw] of a.link.entries()) {
+				if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new EditError(`link ${n + 1} is an object like { "beat": "b3", "scene": "s3", "asset": "Shoreline", "in_s": 2, "out_s": 5 }`);
+				const x = fields(raw);
+				const beat = typeof x.beat === "string" ? x.beat.trim() : "";
+				if (!beat) throw new Error(`link ${n + 1}: beat is a Board beat's id`);
+				if (!board.some((b) => b.id === beat)) throw new Error(`link ${n + 1}: there is no beat ${beat} on the Board; read it with studio_board`);
+				const sceneId = typeof x.scene === "string" ? x.scene.trim() : "";
+				if (!sceneId) throw new Error(`link ${n + 1}: scene is the scene it makes or links to`);
+				if (!/^[\w-]{1,64}$/.test(sceneId)) throw new Error(`link ${n + 1}: scene id is 1 to 64 letters, digits, - or _`);
+				const { beat: _b, scene: _s, ...rest } = x;
+				const at = plan.scenes.findIndex((sc) => sc.id === sceneId);
+				const sc = sceneFrom({
+					...rest,
+					id: sceneId
+				}, `link ${n + 1}`, at >= 0 ? plan.scenes[at] : void 0);
+				if (at >= 0) plan.scenes[at] = sc;
+				else plan.scenes.push(sc);
+				links.push({
+					beat,
+					scene: sceneId
+				});
+			}
+			if (plan.scenes.length > 400) throw new Error(`the plan holds at most 400 scenes`);
+			if (info) info.links = links;
 		}
 		return planSound(plan, a, {
 			strict: true,
@@ -6712,11 +6957,64 @@ var Production = class extends EventEmitter {
 		}
 	}
 	/**
+	* Scene-local frames for an agent to look at: a scene's own frames at scene-local seconds (`at_s`) or 0-based frames
+	* (`frame`) at the Cut's rate, from its own clip or page at the production's full size. Read-only: never moves the Stage.
+	*/
+	async sceneFrames(a) {
+		const id = typeof a.scene === "string" ? a.scene.trim() : "";
+		if (!id) throw new Error("scene is a scene id from the plan");
+		const plan = this.plan();
+		const sc = plan.scenes.find((x) => x.id === id);
+		if (!sc) throw new Error(`no scene ${id} in the plan; studio_plan lists the scenes`);
+		if (a.frame !== void 0 && a.at_s !== void 0) throw new Error("give at_s or frame, not both");
+		const nums = (v, what, whole = false) => {
+			const list = Array.isArray(v) ? v : [v];
+			if (!list.length || list.length > 12 || list.some((x) => typeof x !== "number" || !Number.isFinite(x) || x < 0 || whole && !Number.isInteger(x))) throw new Error(`${what} is ${whole ? "a whole frame number" : "seconds into the scene"}, 0 or more${Array.isArray(v) ? ", up to 12" : ""}`);
+			return list;
+		};
+		const fps = this.fps(plan);
+		let reqs;
+		if (a.frame !== void 0) reqs = nums(a.frame, "frame", true).map((f) => ({
+			frame: f,
+			t: +(f / fps).toFixed(6)
+		}));
+		else if (a.at_s !== void 0) reqs = nums(a.at_s, "at_s").map((t) => ({
+			frame: Math.floor(t * fps + 1e-6),
+			t
+		}));
+		else throw new Error("scene frames: give at_s (seconds into the scene) or frame (0-based frame in the scene)");
+		const version = this.s.scenes[id]?.version ?? 0;
+		const offset = !(!!this.renderOf(id, plan) || composes(sc)) && this.isClip(id, plan) ? seconds(sc.in ?? {
+			value: 0,
+			rate: 1
+		}) : 0;
+		const shots = await this.shots(id, reqs.map((r) => offset + r.t), { jpeg: true });
+		const r = this.s.scenes[id]?.renders.at(-1);
+		return {
+			scene: id,
+			version,
+			fps,
+			...r?.frames ? { seconds: +(r.frames / (r.fps ?? fps)).toFixed(4) } : {},
+			frames: reqs.map((x) => ({
+				scene: id,
+				version,
+				frame: x.frame,
+				time_s: +x.t.toFixed(4)
+			})),
+			images: shots.map((buf, i) => ({
+				caption: `scene ${id} v${version} at ${reqs[i].t.toFixed(2)} s (frame ${reqs[i].frame} at ${+fps.toFixed(3)} fps)`,
+				b64: buf.toString("base64"),
+				mime: "image/jpeg"
+			}))
+		};
+	}
+	/**
 	* Frames of a Cut for an agent to look at: at given seconds, each from its scene's own files at the
 	* production's full size where those are what the Cut shows (else the Cut's own frame), or a contact sheet of
 	* a stretch, from the Cut itself.
 	*/
 	async framesFor(a) {
+		if (a.scene !== void 0) return this.sceneFrames(a);
 		const id = typeof a.cut === "string" && a.cut.trim() ? a.cut.trim() : "working";
 		const pass = this.s.passes.find((p) => p.id === id || p.name === id);
 		const c = pass ?? this.cutById(id);
@@ -7505,6 +7803,9 @@ var Production = class extends EventEmitter {
 		const ext = extname(file).toLowerCase() || ".bin";
 		const slot = o.slot || o.title;
 		const same = this.s.shelf.filter((x) => x.slot === slot);
+		const slotRole = o.role !== void 0 ? this.cleanRole(o.role) : [...same].sort((a, b) => b.version - a.version).find((x) => x.role)?.role;
+		const sourceCut = o.sourceCut !== void 0 && o.sourceCut !== "" ? this.cleanSourceCut(o.sourceCut) : void 0;
+		if (sourceCut !== void 0 && slotRole !== "master") throw new Error("source_cut belongs to a master: publish with role \"master\"");
 		const dup = same.find((x) => x.sha === sha);
 		if (dup) {
 			let changed = false;
@@ -7515,6 +7816,14 @@ var Production = class extends EventEmitter {
 			}
 			if (o.tool?.trim() && !dup.tool) {
 				dup.tool = o.tool.trim();
+				changed = true;
+			}
+			if (slotRole && o.role !== void 0 && same.some((x) => x.role !== slotRole)) {
+				for (const x of same) x.role = slotRole;
+				changed = true;
+			}
+			if (sourceCut && dup.sourceCut !== sourceCut) {
+				dup.sourceCut = sourceCut;
 				changed = true;
 			}
 			if (changed) this.push();
@@ -7539,12 +7848,15 @@ var Production = class extends EventEmitter {
 			created: this.now(),
 			file: dest,
 			bytes: buf.length,
+			...slotRole ? { role: slotRole } : {},
+			...sourceCut ? { sourceCut } : {},
 			...o.agent ? { agent: o.agent } : {},
 			...o.saidApproved ? { saidApproved: true } : {},
 			...o.mine ? { mine: true } : {},
 			...o.prompt?.trim() ? { prompt: o.prompt.trim() } : {},
 			...o.tool?.trim() ? { tool: o.tool.trim() } : {}
 		};
+		if (slotRole && o.role !== void 0) for (const x of same) x.role = slotRole;
 		this.s.shelf.unshift(e);
 		this.log(`${who} ${o.mine ? "added" : "published"} ${o.title} v${e.version}`);
 		this.push();
@@ -7902,6 +8214,10 @@ var Production = class extends EventEmitter {
 			this.push();
 		}, 8100);
 	}
+	/** How to start a film that has footage but no Cut yet, and the default once a draft is authorized. */
+	startRule() {
+		return `When ${this.person} authorizes a draft and the plan still has no shots, offer “Build editable draft” from chosen beats and their source ranges, or “Shelf comparison only”; never derive a timeline by adding every approved file. Once they authorize a draft, default to scene edits and review on the Stage, and offer suggest for changes that are their call (taste, timing, what to cut).`;
+	}
 	brief(remote = false, o = {}) {
 		const pins = this.pins();
 		const chatOf = o.agent ? this.s.agents[o.agent] : void 0;
@@ -7915,6 +8231,7 @@ var Production = class extends EventEmitter {
 			`${cap(this.person)} sends changes on exact frames, often several at once (a batch): call notes when told changes are waiting, or after finishing a task. The answer has pictures of the frames they mean. Treat a batch as one set of decisions, resolve how they interact yourself, never undo anything under "keep", and close each with ack and one line on what you changed; ack answers with the frames as they look now: check them. ${chat ? `Ask a question about a note, or answer one they wrote on its thread, with reply (id, text). Anything about the whole film goes in your chat for this film${chatName ? ` ("${chatName}")` : ""}, in plain words: ${this.person} reads it in Studio's Room.${o.from && o.from !== chat ? ` You're calling from another chat: finish what you're doing here, and leave the rest of the film's work to that chat, where Studio sends its notes.` : ""}` : `${cap(this.person)} stays in Studio and doesn't read your chat while working there: ask a question about a note, or answer one they wrote on its thread, with reply (id, text), and say something about the whole film with reply and no id.`} Each note's thread comes with it in notes. When a call is ${this.person}'s (taste, timing, what to cut), suggest it with suggest instead of changing the plan: it shows on the picture in blue, pointing where you mean, and they try it, keep it or dismiss it there.`,
 			`When a generator made what you publish (an image, video or music model), give publish its prompt and tool, every time: ${this.person} sees it beside that version. When you need an asset you can't make (a still, a shot, a sound), ask ${this.person} with need (slot, prompt, kind, shape, seconds, note, beat: the shot it is for, tool: the generator): it shows on that shot in the Plan's shot list, they make it elsewhere and drop it on that slot in Studio, and you're told with your notes. Find other agents' work with find and copy it here with fetch. sources lists the footage and audio, which stretches the Cut uses and which it leaves out; rhythm gives the music's beats and hits and how far each cut is from a beat; transcript reads or writes a source's transcript, so ${this.person} can point at lines. board reads or lays out the beats (the Plan's shot list, each with camera and seconds), when ${this.person} wants to plan first. Say what you are doing with status.`,
 			`The film's Plan is pages anyone joining reads, and ${this.person} reads them in the Plan tab: start_here (in this answer) and the others with page. When you and ${this.person} settle something, in your film's chat or anywhere, write it on its page in that same turn, not at the end: what the film is, where it stands, what's next and its rules on Start here; dialogue, narration, lyrics and on-screen text on Script; who is in it and how it looks on Characters and look; what was chosen or turned down and why on Decisions. So the next agent knows the film without asking ${this.person}.`,
+			this.startRule(),
 			pins.length ? `Pinned now: ${pins.map(describeAnchor).join("; ")}.` : ""
 		].filter(Boolean).join(" ");
 		return [
@@ -7925,6 +8242,7 @@ var Production = class extends EventEmitter {
 			`${cap(this.person)} sends changes, often several at once (a batch): call studio_notes when told changes are waiting, or after finishing a task. Treat a batch as one set of decisions, resolve how they interact yourself, never undo anything under "keep", and close each note with studio_ack and one line on what you changed. ${talks ? `${cap(this.person)} reads this conversation in Studio's Room and answers you here: say anything about the whole film in plain words, and ask a question about a note, or answer one they wrote on its thread, with studio_reply (id, text).` : `${cap(this.person)} stays in Studio and doesn't read your chat while working there: ask a question about a note, or answer one they wrote on its thread, with studio_reply (id, text), and say something about the whole film with studio_reply and no id.`} Each note's thread comes with it in studio_notes. When a call is ${this.person}'s (taste, timing, what to cut), suggest it with studio_suggest instead of changing the plan: it shows on the picture in blue, pointing where you mean, and they try it, keep it or dismiss it there.`,
 			`Put finished assets on the shelf with studio_publish, and when a generator made one (an image, video or music model), give its prompt and tool, every time: ${this.person} sees it beside that version. When you need an asset you can't make (a still, a shot, a sound), ask ${this.person} with studio_need (slot, prompt, kind, shape, seconds, note, beat: the shot it is for, tool: the generator): it shows on that shot in the Plan's shot list, they make it elsewhere and drop it on that slot, and you're told. Find other agents' work with studio_find and copy it into your project with studio_fetch. studio_sources lists the footage and audio and what the Cut leaves out; studio_rhythm gives the music's beats and hits and how far each cut is from a beat; studio_transcript reads or writes a source's transcript; studio_board reads or lays out the beats (the Plan's shot list, each with camera and seconds), when ${this.person} wants to plan first.`,
 			`The film's Plan is pages anyone joining reads, and ${this.person} reads them in the Plan tab: start_here (in this answer) and the others with studio_page. When you and ${this.person} settle something, write it on its page in that same turn, not at the end: what the film is, where it stands, what's next and its rules on Start here; dialogue, narration, lyrics and on-screen text on Script; who is in it and how it looks on Characters and look; what was chosen or turned down and why on Decisions. So the next agent knows the film without asking ${this.person}.`,
+			this.startRule(),
 			pins.length ? `Pinned now: ${pins.map(describeAnchor).join("; ")}.` : ""
 		].filter(Boolean).join(" ");
 	}
@@ -7985,8 +8303,9 @@ var Production = class extends EventEmitter {
 			})) } : {},
 			...((lag) => lag.length ? { out_of_step: {
 				lines: lag,
-				what_to_do: `Put each in the plan with ${a?.kind === "hermes" ? "conduit_studio, action plan" : "studio_plan"} (asset: the slot, version), or tell ${this.person} why it stays out.`
+				what_to_do: `Nothing is added to the Cut automatically. Update a scene that plays an older approved version with ${a?.kind === "hermes" ? "conduit_studio, action plan" : "studio_plan"}; for approved material, a master or an unclassified slot, ask ${this.person} where it belongs (classify a slot first when its role is unknown), or tell them why it stays out.`
 			} } : {})(this.outOfStep()),
+			...((offer) => offer ? { no_cut: offer } : {})(this.noCutOffer()),
 			read_first: mine.some((n) => n.batch) ? `Notes that share a batch were sent together: ${this.person} decided them as one set. Work out how they affect each other (new music can change where cuts belong; taking out a range moves everything after it) before you change anything, then make them all. Never undo anything under keep.` : void 0,
 			notes: mine.map((n) => ({
 				id: n.id,
@@ -8224,7 +8543,9 @@ var Production = class extends EventEmitter {
 	}
 	/** What the Room tells an agent Studio runs when the Cut lags behind what the person approved (outOfStep). */
 	stepNote(lag) {
-		return `[Studio: the Cut is behind what ${this.person} approved. ${lag.join(" ")} Put each in the plan with studio_plan (asset: the slot, version) in this turn, or tell ${this.person} why it stays out.]`;
+		const update = lag.some((l) => / plays version \d+ of “/.test(l) && /; .* approved version \d+\.$/.test(l)) ? " Update a scene that plays an older approved version with studio_plan." : "";
+		const ask = `For approved material, a master or an unclassified slot, ask ${this.person} where it belongs (classify it first when its role is unknown), or tell them why it stays out.`;
+		return `[Studio: the Cut is behind what ${this.person} approved. ${lag.join(" ")} Nothing is added to the Cut automatically.${update} ${ask}]`;
 	}
 	/**
 	* What the Room adds to the person's words every PLAN_NUDGE_EVERY of them since the agent last wrote a page of the
@@ -9403,7 +9724,7 @@ var STUDIO_TOOLS = [
 	},
 	{
 		name: "studio_publish",
-		description: "Put an asset you made for the production (image, clip, audio) on its shelf as soon as it exists, before asking the person about it: they review it in Studio, large and beside its other versions, and approve it, ask for changes (a note to you, on that version) or turn it down. A new version in the same slot never replaces an approved one. When a generator made it (an image, video or music model), always give prompt and tool: the person sees what it was made from beside it.",
+		description: "Put an asset you made for the production (image, clip, audio) on its shelf as soon as it exists, before asking the person about it: they review it in Studio, large and beside its other versions, and approve it, ask for changes (a note to you, on that version) or turn it down. A new version in the same slot never replaces an approved one. When a generator made it (an image, video or music model), always give prompt and tool: the person sees what it was made from beside it. Give the slot its editorial role when you know it, independent of the file type: reference (a look or basis for shots), source (footage or a still meant as a shot), overlay (a picture layered over shots), audio (music or a sound under the Cut), review (a review-only export) or master (a finished cut; give source_cut, the Working Cut key it was exported from). Approved references, reviews and masters are never treated as footage to insert.",
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -9428,9 +9749,58 @@ var STUDIO_TOOLS = [
 				tool: {
 					type: "string",
 					description: "the generator that prompt was for, e.g. Midjourney or Kling"
+				},
+				role: {
+					type: "string",
+					enum: [
+						"reference",
+						"source",
+						"overlay",
+						"audio",
+						"review",
+						"master"
+					],
+					description: "what the slot is for editorially, independent of the file type; shared by every version of the slot"
+				},
+				source_cut: {
+					type: "string",
+					description: "for a master: the Working Cut key it was exported from, tracked apart from approval"
 				}
 			},
 			required: ["path", "title"]
+		}
+	},
+	{
+		name: "studio_classify",
+		description: "Give a shelf slot its editorial role, when its intent was missing or changed: reference (look/basis, never inserted), source (footage or a still meant as a shot), overlay (laid over shots), audio (music or sounds under the Cut), review (review-only export) or master (a finished cut, with source_cut: the Working Cut key it was exported from). Roles are independent of file extensions and shared by every version of the slot. Classifying changes no approval and inserts nothing into the Cut.",
+		inputSchema: {
+			type: "object",
+			properties: {
+				slot: {
+					type: "string",
+					description: "the shelf slot to classify"
+				},
+				role: {
+					type: "string",
+					enum: [
+						"reference",
+						"source",
+						"overlay",
+						"audio",
+						"review",
+						"master"
+					]
+				},
+				source_cut: {
+					type: "string",
+					description: "for role master: the Working Cut key it was exported from"
+				},
+				version: {
+					type: "number",
+					description: "for role master with source_cut: the version it belongs to (default the newest)"
+				}
+			},
+			required: ["slot", "role"]
 		}
 	},
 	{
@@ -9543,7 +9913,7 @@ var STUDIO_TOOLS = [
 	},
 	{
 		name: "studio_plan",
-		description: "Read the Cut's plan, or change it. Scenes play in order, each a scene written in code (just its id), a clip or a still (from the shelf, asset: its slot, optionally version, or a file in this folder; a still shows for out_s seconds), or a scene another tool renders (render: its command, which the person allows once per production; the plan answers how each stands). A scene's in and out are where it starts and stops in its clip: in_s and out_s in seconds, or in and out as the clip's own frames, counted from 0 as the person sees them in the Shelf, { value: 37, rate: 24 } (a plain number is frames at the Cut's rate). xfade_s crossfades it over the scene before. Studio itself flips, crops, moves, retimes, shakes, dips and lays pictures over a scene (ops), so change those numbers here rather than render the shot again; colour, keying, text animation and effects belong to the tools that render scenes. The Cut runs at rate frames a second (30 unless set; set it to the footage's rate, which studio_sources gives, so cuts land on its exact frames). Change one or a few scenes with edit (each scene's id and only what changes; after places it, or a new scene) and take scenes out with remove; scenes replaces the whole plan. music is a shelf audio slot or a file, or null, at musicGain dB with musicFadeIn and musicFadeOut seconds; audio is the sounds under the Cut (effects, a voice), each placed at seconds into the Cut, or into a scene so it moves with it. The plan keeps the exact version it names, so a newer version on the shelf never replaces one silently. Answers with the plan, each time as given and in seconds, and its version: send it back as base_version so a change made against an older plan is refused.",
+		description: "Read the Cut's plan, or change it. Scenes play in order, each a scene written in code (just its id), a clip or a still (from the shelf, asset: its slot, optionally version, or a file in this folder; a still shows for out_s seconds), or a scene another tool renders (render: its command, which the person allows once per production; the plan answers how each stands). A scene's in and out are where it starts and stops in its clip: in_s and out_s in seconds, or in and out as the clip's own frames, counted from 0 as the person sees them in the Shelf, { value: 37, rate: 24 } (a plain number is frames at the Cut's rate). xfade_s crossfades it over the scene before. Studio itself flips, crops, moves, retimes, shakes, dips and lays pictures over a scene (ops), so change those numbers here rather than render the shot again; colour, keying, text animation and effects belong to the tools that render scenes. The Cut runs at rate frames a second (30 unless set; set it to the footage's rate, which studio_sources gives, so cuts land on its exact frames). Change one or a few scenes with edit (each scene's id and only what changes; after places it, or a new scene) and take scenes out with remove; scenes replaces the whole plan. music is a shelf audio slot or a file, or null, at musicGain dB with musicFadeIn and musicFadeOut seconds; audio is the sounds under the Cut (effects, a voice), each placed at seconds into the Cut, or into a scene so it moves with it. The plan keeps the exact version it names, so a newer version on the shelf never replaces one silently. Answers with the plan, each time as given and in seconds, and its version: send it back as base_version so a change made against an older plan is refused. link connects Board beats to scenes in one transaction with this change: each { beat, scene, ...the scene's fields } makes or changes that scene (a source range: asset, in_s, out_s, xfade_s...) and sets the beat's scene, validated whole before anything is written. dry_run=true checks the same change and returns the diff (scenes added, removed or changed; beats linked; settings_changed) without writing the plan or the Board.",
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -9691,6 +10061,39 @@ var STUDIO_TOOLS = [
 						required: ["param"]
 					}
 				},
+				link: {
+					type: "array",
+					description: "beats linked to scenes in the same transaction: each names a Board beat (beat) and the scene it makes or changes (scene), plus any scene fields (asset, version, file, in_s, out_s, xfade_s, in, out, xfadeIn, ops, render); validated whole with the rest of the change before anything is written",
+					items: {
+						type: "object",
+						properties: {
+							beat: {
+								type: "string",
+								description: "the Board beat id"
+							},
+							scene: {
+								type: "string",
+								description: "the scene id to make or change"
+							},
+							asset: { type: "string" },
+							version: { type: "number" },
+							file: { type: "string" },
+							in_s: { type: ["number", "null"] },
+							out_s: { type: ["number", "null"] },
+							xfade_s: { type: ["number", "null"] },
+							in: TIME,
+							out: TIME,
+							xfadeIn: TIME,
+							render: RENDER,
+							ops: OPS
+						},
+						required: ["beat", "scene"]
+					}
+				},
+				dry_run: {
+					type: "boolean",
+					description: "true: check the change and return its diff without writing the plan or the Board"
+				},
 				base_version: {
 					type: "string",
 					description: "the plan version (from the last answer) this change is made against: refused if the plan changed since, so two agents never undo each other"
@@ -9704,7 +10107,7 @@ var STUDIO_TOOLS = [
 	},
 	{
 		name: "studio_frames",
-		description: "Look at a Cut: its frames at given seconds (at_s, up to 12), each from its scene's own clip or page at the production's full size when that is what the Cut shows, or a contact sheet of a stretch (from_s, to_s, count up to 48) from the Cut itself. Each picture says which scene and how far into it. Check a trim, a crossfade or a whole pass without copying the Cut anywhere.",
+		description: "Look at a Cut: its frames at given seconds (at_s, up to 12), each from its scene's own clip or page at the production's full size when that is what the Cut shows, or a contact sheet of a stretch (from_s, to_s, count up to 48) from the Cut itself. Each picture says which scene and how far into it. Check a trim, a crossfade or a whole pass without copying the Cut anywhere. With scene, look at that scene's own frames instead, at scene-local seconds (at_s) or 0-based frames (frame, at the Cut's rate): read-only, it never moves the Stage's playhead. Read the Stage's selected scene with studio_stage_state.",
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -9712,10 +10115,19 @@ var STUDIO_TOOLS = [
 					type: "string",
 					description: "working (default), approved, or a saved pass by its name"
 				},
+				scene: {
+					type: "string",
+					description: "a scene id from the plan: return that scene's own frames at scene-local at_s or frame"
+				},
 				at_s: {
 					type: ["number", "array"],
 					items: { type: "number" },
-					description: "seconds in the Cut"
+					description: "seconds in the Cut, or with scene, seconds into that scene"
+				},
+				frame: {
+					type: ["number", "array"],
+					items: { type: "number" },
+					description: "with scene: a 0-based frame in that scene at the Cut's rate, or a list (up to 12)"
 				},
 				full: {
 					type: "boolean",
@@ -9728,6 +10140,14 @@ var STUDIO_TOOLS = [
 					description: "frames on the contact sheet (default 12)"
 				}
 			}
+		}
+	},
+	{
+		name: "studio_stage_state",
+		description: "Read what the Stage has selected, without changing it: the scene id and its version, the Stage URL, the scene page address, the frame size, duration and Cut rate, and every scene in the plan with the one on the Stage marked. The playhead is not persisted: to look at a scene-local moment use studio_frames with scene and at_s or frame; use studio_notes for the person's changes pinned to the live Stage.",
+		inputSchema: {
+			type: "object",
+			properties: {}
 		}
 	},
 	{
@@ -10309,7 +10729,9 @@ var StudioServer = class {
 						agent,
 						saidApproved: a.approved_in_chat === true,
 						prompt: str("prompt"),
-						tool: str("tool")
+						tool: str("tool"),
+						role: str("role"),
+						sourceCut: str("source_cut")
 					});
 					return {
 						id: e.id,
@@ -10318,7 +10740,23 @@ var StudioServer = class {
 						version: e.version,
 						unchanged: e.unchanged ?? false,
 						approved: e.approved,
+						...e.role ? { role: e.role } : {},
+						...e.sourceCut ? { source_cut: e.sourceCut } : {},
 						...e.mine ? {} : !e.prompt ? { prompt_missing: "No prompt given. If a generator made this, publish the same file again with prompt (and tool): it is kept on this version, and the person sees it beside it." } : !e.tool ? { prompt_missing: "No tool given. Publish the same file again with tool, the generator the prompt was for: it is kept on this version, beside the prompt." } : {}
+					};
+				}
+				case "studio_classify": {
+					const by = p.touch(agent)?.name ?? "an agent";
+					const c = p.classify(str("slot") ?? "", str("role"), {
+						sourceCut: str("source_cut"),
+						version: a.version
+					});
+					p.log(`${by} classified “${c.slot}” as ${c.role}${c.sourceCut ? ` (from Cut ${c.sourceCut})` : ""}`);
+					const { sourceCut, ...rest } = c;
+					return {
+						ok: true,
+						...rest,
+						...sourceCut ? { source_cut: sourceCut } : {}
 					};
 				}
 				case "studio_need":
@@ -10340,7 +10778,9 @@ var StudioServer = class {
 						note: e.note || void 0,
 						...e.prompt ? { prompt: e.prompt } : {},
 						...e.tool ? { tool: e.tool } : {},
-						...e.fps ? { fps: e.fps } : {}
+						...e.fps ? { fps: e.fps } : {},
+						...e.role ? { role: e.role } : {},
+						...e.sourceCut ? { source_cut: e.sourceCut } : {}
 					})) };
 				}
 				case "studio_fetch": {
@@ -10398,22 +10838,26 @@ var StudioServer = class {
 					if (a.beats !== void 0 || a.idea !== void 0) return p.setBoardFrom(a.beats, p.touch(agent)?.name ?? "an agent", a.idea);
 					return p.boardView();
 				case "studio_plan": {
+					const by = p.touch(agent)?.name ?? "an agent";
+					if (a.dry_run === true) return p.dryRunPlan(a, { files: !remote });
 					const before = p.plan().scenes.map((x) => x.id);
-					if (changesPlan(a, remote)) p.setPlanFrom(a, {
+					const linked = changesPlan(a, remote) ? p.setPlanFrom(a, {
 						files: !remote,
-						by: p.touch(agent)?.name ?? "an agent"
-					});
+						by
+					}) : {};
 					const now = new Set(p.plan().scenes.map((x) => x.id));
 					const dropped = before.filter((id) => !now.has(id));
 					const lag = p.outOfStep();
 					return {
 						...p.planView(),
 						...dropped.length ? { dropped } : {},
-						...lag.length ? { out_of_step: lag } : {}
+						...lag.length ? { out_of_step: lag } : {},
+						..."linked" in linked && linked.linked ? { linked: linked.linked } : {}
 					};
 				}
 				case "studio_rhythm": return await p.rhythmView(a, { files: !remote });
 				case "studio_frames": return await p.framesFor(a);
+				case "studio_stage_state": return p.stageState();
 				case "studio_kit": {
 					if (remote) throw new Error("Scenes written in code need an agent on the person's computer for now: publish clips and lay them out with plan.");
 					const dest = resolve(cwd, str("dest") ?? join("src", "studio-kit.ts"));
@@ -10439,6 +10883,7 @@ var PLAN_KEYS = [
 	"scenes",
 	"edit",
 	"remove",
+	"link",
 	"rate",
 	"music",
 	"page",
@@ -10469,7 +10914,11 @@ function didOf(name, a, out, remote = false) {
 			kind: "need",
 			what: s(a.slot)
 		};
-		case "studio_plan": return changesPlan(a, remote) ? { kind: "plan" } : null;
+		case "studio_plan": return out.dry_run === true ? null : changesPlan(a, remote) ? { kind: "plan" } : null;
+		case "studio_classify": return {
+			kind: "plan",
+			what: `classified ${s(a.slot) ?? ""} as ${s(a.role) ?? ""}`
+		};
 		case "studio_board": return a.beats !== void 0 || a.idea !== void 0 ? { kind: "board" } : null;
 		case "studio_page": return s(a.text) !== void 0 ? {
 			kind: "page",
