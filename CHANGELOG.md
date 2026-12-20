@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.317.4 (2026-12-20)
+
+### Fixes
+
+- Guest invites and new bot grants now check that room setup is complete and the API server is running. If a bot stops being ready before a guest joins, the invite stays usable until it expires.
+
 ## 0.317.3 (2026-12-20)
 
 ### Fixes
