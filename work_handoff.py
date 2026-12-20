@@ -174,7 +174,8 @@ def _summary(h: dict) -> str:
     if text:
         return f"“{_cut(text, 80)}”"
     path = str(h.get("attachment") or "")
-    return f"the file {re.split(r'[/\\]', path.rstrip('/\\'))[-1] or path}"
+    name = re.split(r"[/\\]", path.rstrip("/\\"))[-1]
+    return f"the file {name or path}"
 
 
 def _entry_text(h: dict) -> str:
