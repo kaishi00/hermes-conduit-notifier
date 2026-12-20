@@ -688,6 +688,29 @@ def test_stale_positive_clear_capability_does_not_spam_or_disable_invites(paired
     assert "delivery failed" not in caplog.text
 
 
+def test_late_ring_meta_read_cannot_restore_rejected_clear_support(paired, monkeypatch, caplog):
+    paired([])
+    state = client.load_state()
+    reads = []
+
+    def meta(*args, **kwargs):
+        reads.append(True)
+        # The delivery worker completes a second lookup and sees the rollback
+        # while the ring thread is still waiting for its older answer.
+        if len(reads) == 1:
+            assert client.relay_takes(state, "notifications-clear", clock=lambda: 11.0)
+            client._clear_unavailable(state, 12.0, "invalid_event_type")
+        return {"capabilities": ["notifications-clear", "ring-computer-settle"]}
+
+    monkeypatch.setattr(client, "request_json", meta)
+    assert client.relay_takes(state, "ring-computer-settle", clock=lambda: 10.0)
+    assert not client.relay_takes(state, "notifications-clear", clock=lambda: 13.0)
+    client._clear_unavailable(state, 13.0, "capability not advertised")
+    assert caplog.text.count("notifications.clear") == 1
+    assert len(reads) == 2
+    assert client.relay_takes(state, "notifications-clear", clock=lambda: 313.0)
+
+
 def test_what_the_relay_takes_is_held_for_an_hour(paired):
     relay = paired([], meta=[["decisions"], ["decisions", "room-invites"]])
     state = client.load_state()

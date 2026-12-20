@@ -1484,6 +1484,11 @@ def relay_takes(state: dict[str, Any], capability: str, *, timeout: float = SEND
     except ValueError:  # an answer that isn't JSON says nothing it takes
         takes = frozenset()
     with _relay_takes_lock:
+        # A concurrent lookup (e.g. ring settlement) can finish after a
+        # clear POST disproved its listing. Keep the winner's fresh answer.
+        current = _relay_takes.get(key)
+        if current is not None and current is not held and clock() < current.expires:
+            return capability in current.listed
         _relay_takes[key] = _RelayCapabilities(now + RELAY_TAKES_S, takes)
     return capability in takes
 
