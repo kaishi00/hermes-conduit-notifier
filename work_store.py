@@ -1460,9 +1460,9 @@ class Store:
 
     def handoff_update(self, ref_id: str, *, only_if: Optional[tuple] = None, **fields: Any) -> Optional[dict]:
         """Changes a handoff's state: the columns in _HANDOFF_FIELDS, always
-        its updated_at. None when nothing changed or a status isn't kept;
-        ``only_if`` leaves the row alone unless its status is one of those
-        (an acknowledgement that lands before a delivery update keeps it)."""
+        its updated_at. Returns the row as stored afterward (even when
+        ``only_if`` skipped the update because its status wasn't one of those,
+        so a caller sees the acknowledgement that landed first)."""
         kept = {key: value for key, value in fields.items() if key in _HANDOFF_FIELDS}
         if not kept:
             return self.handoff_get(ref_id)
