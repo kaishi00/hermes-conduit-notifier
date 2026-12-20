@@ -8582,6 +8582,56 @@ def test_a_queue_given_up_on_says_rejected_and_expired_ones_do_too(bots, hermes,
     assert [r["id"] for r in store.requests(chat=SIDE_CHAT, coordinator=BOT_CHAT)] == ["RQ1", "RQ2"]
 
 
+def test_a_request_already_being_done_isnt_done_twice(bots, hermes):
+    _side_chat(bots, hermes)
+    assert start(title="Old job", instructions="Done already.")["ok"]
+    store = store_mod.Store(bots["hermes"])
+    store.update("W2", status="done")
+    out = call("work_close", {"ref": "W2"}, session_id=SIDE_CHAT)
+    assert out["ok"] and out["request_id"] == "RQ1", out
+    # A crash (or a duplicate wake) between the action and its record leaves it "doing": the next call naming it
+    # does nothing a second time.
+    store.request_update("RQ1", status="doing")
+    hermes.calls.clear()
+    again = call("work_close", {"ref": "W2", "request": "RQ1"}, session_id=BOT_CHAT)
+    assert again["error"] == "request_doing" and not hermes.calls
+    assert store.get("W2").closed_at == 0
+    assert store.request_get("RQ1")["status"] == "doing"
+    # A refusal puts it back to accepted, so the coordinator can try another way with the same request.
+    assert start(title="Second job", instructions="Finish the second job.", new=True)["ok"]
+    store.update("W3", status="done")
+    other = call("work_close", {"ref": "W3"}, session_id=SIDE_CHAT)
+    assert other["ok"] and other["request_id"] == "RQ2", other
+    bad = call("work_close", {"ref": "W99", "request": "RQ2"}, session_id=BOT_CHAT)
+    assert not bad["ok"] and store.request_get("RQ2")["status"] == "accepted"
+    assert store.get("W3").closed_at == 0
+
+
+def test_a_send_for_a_start_request_with_no_words_carries_the_requests_task(bots, hermes):
+    _side_chat(bots, hermes)
+    out = call("work_start", {"title": "Moon landings", "instructions": "Research the moon landings."},
+               session_id=SIDE_CHAT)
+    assert out["ok"] and out["request_id"] == "RQ1"
+    # An existing workstream the coordinator sends the request to instead; work_send without text takes the task.
+    assert start(title="Kitchen estimate", instructions="Draft the kitchen estimate.")["ok"]
+    hermes.calls.clear()
+    sent = call("work_send", {"ref": "W2", "request": "RQ1"}, session_id=BOT_CHAT)
+    assert sent["ok"] and sent["request_done"] is True, sent
+    texts = [params["text"] for name, params, _ in hermes.calls
+             if name in ("prompt.submit", "session.steer", "session.redirect")]
+    assert texts and "Research the moon landings." in texts[-1]
+
+
+def test_recording_a_request_done_is_never_undone_by_a_late_accepted_update(bots, hermes):
+    _side_chat(bots, hermes)
+    out = call("work_start", {"title": "Old job", "instructions": "Done already."}, session_id=SIDE_CHAT)
+    store = store_mod.Store(bots["hermes"])
+    store.request_update(out["request_id"], status="done", ref="W2", done_at=1.0)
+    store.request_update(out["request_id"], status="accepted", receipt="accepted", unless_done=True)
+    kept = store.request_get(out["request_id"])
+    assert kept["status"] == "done" and kept["ref"] == "W2"
+
+
 def test_a_link_carries_desktops_reference_only_when_desktop_reads_it_whole():
     assert work._link("W1", "20261031_work_1", "default").endswith(") @session:20261031_work_1")
     assert work._link("W1", "20261031_work_1", "nahida").endswith(") @session:nahida/20261031_work_1")

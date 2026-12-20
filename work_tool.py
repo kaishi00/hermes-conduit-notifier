@@ -1185,6 +1185,9 @@ def _handle(name: str, args: dict, session_id: Any) -> dict:
             return refused_request
         if request is not None:
             args = _request_defaults(store, chat, name, args)
+            # Marked before the action runs, so a crash between the action and its record (or a duplicate wake)
+            # can't run the action a second time (the refusal below says so).
+            store.request_update(request["id"], status="doing")
     if name == "work_propose":
         return _answer_for_another_chat(home, args, session_id, "") or work_coord.propose(home, store, args, session_id)
     if name == "work_list":
@@ -1353,6 +1356,11 @@ def _request_for_turn(home: Path, store: work_store.Store, name: str, args: dict
         return None, {"ok": False, "error": "wrong_tool", "request_id": req["id"],
                       "note": f"Request {req['id']} asks to {_request_summary(req)}: do it with {req['kind']} and "
                               f'request "{req["id"]}". Nothing was done.'}
+    if req["status"] == "doing":
+        return None, {"ok": False, "error": "request_doing", "request_id": req["id"],
+                      "note": f"Request {req['id']} is already being done by the Bot Chat's coordinator's work "
+                              f"tool call (another wake, or one before a restart). Nothing was done again; check "
+                              f"work_list, or say what it became, instead of doing it twice."}
     return req, None
 
 
@@ -1402,9 +1410,15 @@ def _request_defaults(store: work_store.Store, coordinator: str, name: str, args
     else:
         keys = ()
     for key in keys:
-        if not out.get(key) and data.get(key):
-            out[key] = data["instructions"] if (key == "text" and name == "work_send" and not data.get("text")) \
-                else data[key]
+        if out.get(key):
+            continue
+        if key == "text" and name == "work_send":
+            # A send for a start-request with no words of its own carries the request's task.
+            value = data.get("text") or data.get("instructions") or ""
+        else:
+            value = data.get(key)
+        if value:
+            out[key] = value
     return out
 
 
@@ -1424,10 +1438,17 @@ def _requested(home: Path, store: work_store.Store, request: Optional[dict], res
             result = {**result, "request": request["id"], "request_done": True,
                       "note": (note + " " if note else "") + f"Request {request['id']} from the call is done with this."}
         else:
-            store.request_update(request["id"],
+            # A refusal leaves it open (the coordinator can try another way with the same request); back from
+            # "doing" so its own refusal can be retried.
+            store.request_update(request["id"], status="accepted",
                                  note=f"{request['kind']}: {_cut(str(result.get('error') or result.get('note') or 'refused'), 160)}")
     except Exception:  # noqa: BLE001 — the tool's own answer still goes to the coordinator
         logger.debug("conduit_push: couldn't record what was done for a request", exc_info=True)
+        try:
+            store.request_update(request["id"], note=f"{request['kind']} ran, but recording what it became failed; "
+                                                     "check work_list")
+        except Exception:  # noqa: BLE001
+            pass
     return result
 
 
@@ -1659,12 +1680,11 @@ def _deliver_request(home: Path, store: work_store.Store, req_id: str) -> dict:
                                     note=f"Hermes refused the request turn ({_cut(str(status) or 'refused', 80)})") or req
     if item:
         store.outbox_done(item, "accepted" if status in ("queued", "accepted") else "queued")
-    current = store.request_get(req_id)
-    if current is not None and current["status"] == "done":
-        return current  # the coordinator already did it while the submit's answer was on its way back
-    updated = store.request_update(req_id, status="accepted", receipt="accepted", tries=tries, outbox_id=item,
-                                   admission_id=str(admission or ""))
-    return updated or req
+    # The coordinator may already have done it while the submit's answer was on its way back: the write itself
+    # leaves a done request alone.
+    store.request_update(req_id, status="accepted", receipt="accepted", tries=tries, outbox_id=item,
+                         admission_id=str(admission or ""), unless_done=True)
+    return store.request_get(req_id) or req
 
 
 def _request_wake_text(home: Path, store: work_store.Store, req: dict) -> str:
@@ -1695,11 +1715,11 @@ def _request_line(req: dict) -> str:
         if data.get("reasoning_effort"):
             optional.append(f'reasoning_effort "{data["reasoning_effort"]}"')
         more = (", " + ", ".join(optional)) if optional else ""
+        with_clause = f" (with {', '.join(optional)})" if optional else ""
         return (f'- {rid}: start a workstream: “{data.get("title", "")}” — {data.get("instructions", "")}'
-                f'{f" (with {", ".join(optional)})" if optional else ""}. Do it here with work_start '
-                f'(title "{data.get("title", "")}", instructions as given{more}, request "{rid}"); if work that is '
-                f'open or just finished already does it, send it there with work_send and request "{rid}" '
-                f'instead, never a second one.')
+                f'{with_clause}. Do it here with work_start (title "{data.get("title", "")}", instructions as '
+                f'given{more}, request "{rid}"); if work that is open or just finished already does it, send it '
+                f'there with work_send and request "{rid}" instead, never a second one.')
     if kind == "work_close":
         return (f'- {rid}: close {data.get("ref", "")}, which the user asked to. Do it here with work_close '
                 f'(ref "{data.get("ref", "")}", request "{rid}").')

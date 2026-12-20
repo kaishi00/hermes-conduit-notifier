@@ -164,7 +164,7 @@ REQUEST_REF = re.compile(r"^RQ(\d{1,6})$")
 # coordinator's own tool call records what it did for it; a queued request
 # whose delivery Hermes didn't confirm is uncertain and never resent blindly.
 REQUEST_RECEIPTS = ("accepted", "queued", "rejected", "clarification")
-REQUEST_STATES = REQUEST_RECEIPTS + ("done",)
+REQUEST_STATES = REQUEST_RECEIPTS + ("doing", "done")
 # What the call's chat may ask the coordinator to do (notifier issue 1785): the work tools a worker can't call.
 REQUEST_KINDS = ("work_start", "work_close", "work_ask", "work_tell")
 # The columns request_update may set.
@@ -1311,10 +1311,11 @@ class Store:
         rows = self._read("SELECT * FROM requests WHERE id = ?", (req_id,))
         return _request(rows[0]) if rows else None
 
-    def request_update(self, req_id: str, **fields: Any) -> Optional[dict]:
+    def request_update(self, req_id: str, *, unless_done: bool = False, **fields: Any) -> Optional[dict]:
         """Changes a request's state: the columns in _REQUEST_FIELDS, always
         its updated_at. None when nothing changed or a value isn't one this
-        store keeps."""
+        store keeps. ``unless_done``: leave a request the coordinator already
+        finished alone (its status and receipt stay as they are)."""
         kept = {key: value for key, value in fields.items() if key in _REQUEST_FIELDS}
         if not kept:
             return self.request_get(req_id)
@@ -1326,8 +1327,9 @@ class Store:
             kept["data"] = json.dumps(kept["data"] or {})
         kept["updated_at"] = time.time()
         columns = ", ".join(f"{key} = ?" for key in kept)
+        guard = " AND status != 'done'" if unless_done else ""
         with self._db() as con:
-            con.execute(f"UPDATE requests SET {columns} WHERE id = ?", (*kept.values(), req_id))
+            con.execute(f"UPDATE requests SET {columns} WHERE id = ?{guard}", (*kept.values(), req_id))
         return self.request_get(req_id)
 
     def request_same(self, chat: str, kind: str, data: dict, since: float) -> Optional[dict]:
