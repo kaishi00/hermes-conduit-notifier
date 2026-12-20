@@ -131,7 +131,9 @@ def model_pick_ok(picked: Any) -> bool:
     return all(value is None or (isinstance(value, str) and len(value) <= WORKSTREAM_MODEL_MAX_CHARS
                                  and value.isprintable())
                for value in picked.values())
-MAX_RUNNING_LIMIT = 6
+
+
+MAX_RUNNING_LIMIT = 12
 
 
 def _filled(value: Any) -> bool:
