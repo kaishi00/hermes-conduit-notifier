@@ -473,7 +473,7 @@ class _WatchJob:
         # took the prompt, whatever its answer to the submit (issue 1079).
         self.turn_heard = False
         # A follow-up going into the running turn (interrupt_job): None,
-        # "sending", "accepted" (Hermes took it into the turn) or "queued"
+        # "sending", "accepted" (possibly taken into the turn) or "queued"
         # (Hermes runs it as the next turn). Until the turn carries on, an
         # end of turn may not be the last: it is held here.
         self.follow_up: Optional[str] = None
@@ -1368,8 +1368,8 @@ class _WatchJobs:
         The answer is the outcome, as the phone's VoiceFollowUpOutcome:
         "interrupted" (taken into the running turn), "queued" (Hermes takes
         it right after the step it is finishing), "finished" (too late),
-        "failed" (with ``error``) or "unknown_job". The Watch words it for
-        its model.
+        "unconfirmed" (possibly delivered), "failed" or "unknown_job". The
+        Watch words it for its model.
         """
         wanted = str(args.get("job_id") or "").strip()
         words = str(args.get("message") or "").strip()
@@ -1429,6 +1429,14 @@ class _WatchJobs:
                     if not was_queued:
                         self._end_follow_up(job)
                     return {"outcome": "failed", "error": type(exc).__name__}
+                if result == "unconfirmed":
+                    # Keep watching for a corrected reply even if the turn ended
+                    # during the RPC. Never report "finished" and invite a resend.
+                    with self.changed:
+                        if job.follow_up == "sending":
+                            job.follow_up = "accepted"
+                    return {"outcome": "unconfirmed", "error": (
+                        "The change may already have reached Hermes. Do not resend unless the user asks.")}
                 if result in ("redirected", "queued"):
                     with self.changed:
                         # Settled meanwhile (an error ended the turn): the
@@ -1456,32 +1464,41 @@ class _WatchJobs:
             time.sleep(WATCH_FOLLOW_UP_RETRY_S)
 
     def _redirect(self, sid: str, words: str, timeout: float = WATCH_JOB_RPC_TIMEOUT_S, adds: bool = False) -> str:
-        """Hermes' answer: "redirected", "queued" or "not_running". A Hermes
-        without redirect gets a steer, as the phone sends it. An addition
-        (``adds``) is steered into the turn, keeping its direction; a Hermes
-        that refuses the steer, or has none, gets the redirect instead, as on
-        the phone (VoiceBackgroundJobSupervisor, AppState.isUnsupportedSteer)."""
+        """Try an addition as a steer first. Only a definite refusal or a
+        missing method allows another attempt with the same words."""
+        def control(method: str) -> str:
+            reply = self.rpc(method, {"session_id": sid, "text": words}, timeout=timeout)
+            status = str(reply.get("status") or "").lower()
+            if status == "rejected":
+                # Authority busy controls can reject *after* delivery. Only
+                # delivered:false rules that out. The TUI and gateway_chats'
+                # stale_generation translation return an unfenced refusal.
+                if reply.get("delivered") is not False and (
+                        "execution_generation" in reply or "authority_epoch" in reply or reply.get("delivered") is True):
+                    return "unconfirmed"
+                return "not_running"
+            if method == "session.steer":
+                return "redirected"
+            return status if status in ("redirected", "queued") else "not_running"
+
         if adds:
             started = time.monotonic()
             try:
-                status = self.rpc("session.steer", {"session_id": sid, "text": words}, timeout=timeout).get("status")
+                result = control("session.steer")
             except WatchJobError as exc:
                 if not exc.unsupported_steer:
                     raise
             else:
-                if str(status or "").lower() != "rejected":
-                    return "redirected"
+                if result != "not_running":
+                    return result
             # The redirect gets what is left of the follow-up's time, not a second budget.
             timeout = max(1.0, timeout - (time.monotonic() - started))
         try:
-            status = self.rpc("session.redirect", {"session_id": sid, "text": words}, timeout=timeout).get("status")
+            return control("session.redirect")
         except WatchJobError as exc:
             if not exc.unsupported_redirect:
                 raise
-            status = self.rpc("session.steer", {"session_id": sid, "text": words}, timeout=timeout).get("status")
-            return "not_running" if status == "rejected" else "redirected"
-        status = status.lower() if isinstance(status, str) else ""
-        return status if status in ("redirected", "queued") else "not_running"
+            return control("session.steer")
 
     def _end_follow_up(self, job: _WatchJob) -> None:
         """The follow-up didn't take: an end held meanwhile was the turn's last after all."""
