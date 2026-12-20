@@ -379,7 +379,7 @@ def test_the_context_route_reports_the_configured_deadline_and_bounds_it(client,
     assert caplog.text.count("voice_recall_timeout_ms is") == len(bad_values)
 
 
-def test_a_slow_settings_read_runs_inside_the_budgeted_memory_job(client, hermes, monkeypatch):
+def test_a_slow_settings_read_counts_against_the_budget_and_falls_back(client, hermes, monkeypatch):
     provider = configured(hermes, BoundedProvider())
     calls = []
     config = hermes.config
@@ -390,13 +390,25 @@ def test_a_slow_settings_read_runs_inside_the_budgeted_memory_job(client, hermes
         return config
 
     monkeypatch.setattr(api.memory, "_hermes_memory_config", delayed_config)
+    monkeypatch.setattr(api.memory, "MEMORY_VOICE_SETTING_LOOKUP_TIMEOUT_S", .05)
     began = time.monotonic()
     response = client.post(f"{BASE}/memory/recall", json={"query": "q", "max_utf8_bytes": 400})
     elapsed = time.monotonic() - began
     assert response.status_code == 200 and provider.voice_calls
-    # The 150 ms config read came out of the 750 ms budget inside the job.
+    # The route's lookup timed out at 50 ms and kept 750 ms; the job's own
+    # config read still ate into that 750 ms budget.
     assert 0 < provider.voice_calls[0][3] <= .75
     assert elapsed >= .14 and elapsed < .5
+
+
+def test_an_expired_omitted_timeout_request_takes_no_quota_slot(hermes, monkeypatch):
+    configured(hermes, BoundedProvider())
+    monkeypatch.setattr(api.memory, "_memory_limiter", api.core._MintLimiter(1, 60.0, message="slow down"))
+    with pytest.raises(api.core.TokenError) as error:
+        api.memory.run_memory_recall("q", limiter_key="A", max_utf8_bytes=500,
+                                     started_at=time.monotonic() - 5)
+    assert error.value.status == 504
+    assert api.memory.run_memory_recall("q", limiter_key="A", max_utf8_bytes=500)["available"]
 
 
 def test_an_expired_request_keeps_its_cached_late_result(hermes, monkeypatch):

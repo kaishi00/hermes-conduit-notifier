@@ -755,8 +755,6 @@ def run_memory_recall(query: Any, key: str = "", limiter_key: Optional[str] = No
     # the executor) is never answered, so it takes no quota slot.
     if options and deadline is not None and time.monotonic() >= deadline:
         raise core.TokenError(504, "Memory recall timed out")
-    if limiter_key is not None:
-        _memory_limiter.acquire(limiter_key)
     try:
         config = _hermes_memory_config()
         name = _configured_memory_provider(config)
@@ -773,6 +771,8 @@ def run_memory_recall(query: Any, key: str = "", limiter_key: Optional[str] = No
                 deadline = started + timeout_value / 1000.0
         if time.monotonic() >= deadline:
             raise core.TokenError(504, "Memory recall timed out")
+    if limiter_key is not None:
+        _memory_limiter.acquire(limiter_key)
     cache_key = (key, name or "", turn["call_id"]) if options and turn else None
     if cache_key is not None:
         cached = _voice_recall_late_cache.take(cache_key, options[0])
@@ -888,6 +888,51 @@ async def get_memory_context(response: Response, profile: Optional[str] = None) 
     return {"ok": True, **(await _run_memory(profile, job, "context"))}
 
 
+MEMORY_VOICE_SETTING_LOOKUP_TIMEOUT_S = 0.25
+# One dedicated worker for the profile setting read: a stuck config read must
+# not occupy the shared default executor or queue unbounded lookups.
+_voice_timeout_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="conduit-memory-setting")
+_voice_timeout_lookups: Dict[tuple, Any] = {}
+
+
+def _read_voice_recall_timeout(profile: Optional[str]) -> int:
+    try:
+        with core._profile_scope(profile):
+            return _voice_recall_default_timeout_ms(_hermes_memory_config())
+    except (core.TokenError, HTTPException):
+        raise
+    except Exception:  # noqa: BLE001 — an unreadable setting keeps the default
+        logger.debug("Could not read the voice_recall_timeout_ms setting; using the default", exc_info=True)
+        return MEMORY_VOICE_RECALL_TIMEOUT_MS
+
+
+async def _voice_recall_default_for_profile(profile: Optional[str]) -> int:
+    """The profile's configured voice recall deadline, bounded for the route.
+
+    Concurrent callers for the same profile and loop share one in-flight read
+    on the dedicated worker; a read that outlives the small lookup bound keeps
+    the 750 ms default for this request.
+    """
+    loop = asyncio.get_running_loop()
+    key = (id(loop), profile or "")
+    future = _voice_timeout_lookups.get(key)
+    if future is None or future.done():
+        future = loop.run_in_executor(_voice_timeout_executor, _read_voice_recall_timeout, profile)
+        _voice_timeout_lookups[key] = future
+
+        def _drop(done: Any, lookup_key: tuple = key) -> None:
+            if _voice_timeout_lookups.get(lookup_key) is done:
+                _voice_timeout_lookups.pop(lookup_key, None)
+
+        future.add_done_callback(_drop)
+    try:
+        return await asyncio.wait_for(asyncio.shield(future), timeout=MEMORY_VOICE_SETTING_LOOKUP_TIMEOUT_S)
+    except (asyncio.TimeoutError, TimeoutError):
+        logger.debug("Reading voice_recall_timeout_ms took over %.2fs; using the default %d ms",
+                     MEMORY_VOICE_SETTING_LOOKUP_TIMEOUT_S, MEMORY_VOICE_RECALL_TIMEOUT_MS)
+        return MEMORY_VOICE_RECALL_TIMEOUT_MS
+
+
 @router.post("/memory/recall")
 async def post_memory_recall(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
@@ -895,36 +940,29 @@ async def post_memory_recall(request: Request, response: Response, profile: Opti
     query = body.get("query") if isinstance(body, dict) else None
     raw_bytes = body.get("max_utf8_bytes", _RECALL_OPTION_MISSING) if isinstance(body, dict) else _RECALL_OPTION_MISSING
     raw_timeout = body.get("timeout_ms", _RECALL_OPTION_MISSING) if isinstance(body, dict) else _RECALL_OPTION_MISSING
-    # Start the bounded request's clock before the job queues; the profile's
-    # configured deadline (read inside the profile scope, within the job) and
-    # the provider wait both count against it.
+    # Start the bounded request's clock before any settings lookup or queue
+    # wait; the profile's configured deadline is resolved within it.
     started = time.monotonic()
     try:
         options = _voice_recall_options(raw_bytes, raw_timeout)
         turn = body.get("voice_turn", _RECALL_OPTION_MISSING) if isinstance(body, dict) else _RECALL_OPTION_MISSING
         _voice_turn(turn, options)
+        if options and raw_timeout is _RECALL_OPTION_MISSING:
+            options = (options[0], await _voice_recall_default_for_profile(profile))
     except core.TokenError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc), headers={"Cache-Control": "no-store"})
     except HTTPException as exc:
         exc.headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
         raise
+    except Exception as exc:  # noqa: BLE001 — named like the recall job's unexpected errors
+        raise core._unexpected("recall", exc, feature="Memory")
     if options:
-        timeout_for_wait = options[1]
-        deadline = started + timeout_for_wait / 1000.0
-        if raw_timeout is _RECALL_OPTION_MISSING:
-            # The configured timeout is resolved inside the job; bound the
-            # HTTP backstop by the plugin's ceiling so it cannot outlive it.
-            wait_deadline = started + MEMORY_VOICE_RECALL_MAX_TIMEOUT_MS / 1000.0
-            job = _memory_job(profile, lambda key, limiter_key: run_memory_recall(
-                query, key, limiter_key=limiter_key, max_utf8_bytes=options[0], timeout_ms=raw_timeout,
-                voice_turn=turn, started_at=started))
-        else:
-            wait_deadline = deadline
-            job = _memory_job(profile, lambda key, limiter_key: run_memory_recall(
-                query, key, limiter_key=limiter_key, max_utf8_bytes=options[0], timeout_ms=options[1],
-                voice_turn=turn, _deadline=deadline, started_at=started))
+        deadline = started + options[1] / 1000.0
+        job = _memory_job(profile, lambda key, limiter_key: run_memory_recall(
+            query, key, limiter_key=limiter_key, max_utf8_bytes=options[0], timeout_ms=options[1],
+            voice_turn=turn, _deadline=deadline, started_at=started))
         return {"ok": True, **(await _run_memory(profile, job, "recall",
-                timeout_seconds=max(0.0, wait_deadline - time.monotonic()) + MEMORY_VOICE_HTTP_GRACE_S))}
+                timeout_seconds=max(0.0, deadline - time.monotonic()) + MEMORY_VOICE_HTTP_GRACE_S))}
     job = _memory_job(profile, lambda key, limiter_key: run_memory_recall(query, key, limiter_key=limiter_key))
     return {"ok": True, **(await _run_memory(profile, job, "recall"))}
 

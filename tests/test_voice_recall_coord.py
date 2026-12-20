@@ -92,6 +92,31 @@ def test_the_wrapper_never_breaks_a_turn_when_coordination_fails(tmp_path, monke
     assert wrapped(Manager(), object(), "q") == "ok" and calls == ["q"]
 
 
+def test_only_external_provider_prefetch_waits_for_a_voice_recall(tmp_path, monkeypatch):
+    coord = _load()
+    waited = []
+    monkeypatch.setattr(coord, "wait_for_voice", lambda home, **kwargs: waited.append(home) or True)
+
+    def original(self, provider, query, *, session_id=""):
+        return "local"
+
+    wrapped = coord._prefetch_provider(original)
+
+    class Manager:
+        _home_key = str(tmp_path)
+
+    class Builtin:
+        name = "builtin"
+
+    class External:
+        name = "hindsight"
+
+    assert wrapped(Manager(), Builtin(), "q") == "local"
+    assert waited == []
+    assert wrapped(Manager(), External(), "q") == "local"
+    assert waited == [str(tmp_path)]
+
+
 def test_install_wraps_memory_manager_provider_prefetch_and_uninstall_restores_it(tmp_path, monkeypatch):
     import sys
     import types
@@ -131,13 +156,6 @@ def test_install_wraps_memory_manager_provider_prefetch_and_uninstall_restores_i
     coord.end(marker)
     turn.join(2)
     assert result["value"] == "turn recall" and calls == ["q"]
-
-    # The builtin local provider never waits on a voice marker.
-    marker = coord.begin(tmp_path)
-    class Builtin:
-        name = "builtin"
-    assert manager._prefetch_provider(Builtin(), "local") == "turn recall"
-    coord.end(marker)
 
     coord.uninstall()
     assert MemoryManager._prefetch_provider is own

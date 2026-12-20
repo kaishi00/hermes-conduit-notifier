@@ -187,15 +187,15 @@ def _guard(original: Callable[..., Any], wrapper: Callable[..., Any]) -> Callabl
 
 def _prefetch_provider(original: Callable[..., Any]) -> Callable[..., Any]:
     def prefetch_provider(self: Any, provider: Any, *args: Any, **kwargs: Any) -> Any:
-        # The builtin store is local and instant; only external providers can
-        # contend for a shared remote reranker.
-        if getattr(provider, "name", None) != "builtin":
-            home = _manager_home(self)
-            if home is not None:
-                try:
+        try:
+            # The builtin store is local and instant; only external providers
+            # can contend for a shared remote reranker.
+            if getattr(provider, "name", None) != "builtin":
+                home = _manager_home(self)
+                if home is not None:
                     wait_for_voice(home)
-                except Exception:  # noqa: BLE001 — coordination must never break a turn
-                    logger.debug("conduit_push: voice recall coordination failed", exc_info=True)
+        except Exception:  # noqa: BLE001 — coordination must never break a turn
+            logger.debug("conduit_push: voice recall coordination failed", exc_info=True)
         return original(self, provider, *args, **kwargs)
     return _guard(original, prefetch_provider)
 
