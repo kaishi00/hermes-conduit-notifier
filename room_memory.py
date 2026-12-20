@@ -451,7 +451,10 @@ def _private_guest(manager: Any, session_id: Any = "") -> bool:
 
 
 def _guard(original: Callable[..., Any], wrapper: Callable[..., Any]) -> Callable[..., Any]:
-    functools.update_wrapper(wrapper, original)
+    # updated=() keeps another feature's guard flag that may sit inside this
+    # wrapper off this one, so a second load's peel loop never unwraps a
+    # different plugin module's guard (voice_recall_coord).
+    functools.update_wrapper(wrapper, original, updated=())
     setattr(wrapper, _GUARD_FLAG, True)
     return wrapper
 

@@ -178,7 +178,9 @@ def _manager_home(manager: Any) -> Optional[str]:
 
 
 def _guard(original: Callable[..., Any], wrapper: Callable[..., Any]) -> Callable[..., Any]:
-    functools.update_wrapper(wrapper, original)
+    # updated=() keeps room_memory's flag (when this wraps its guard) off this
+    # wrapper, so a second load's peel loop only unwraps voice coord guards.
+    functools.update_wrapper(wrapper, original, updated=())
     setattr(wrapper, _GUARD_FLAG, True)
     return wrapper
 

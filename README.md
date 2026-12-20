@@ -951,8 +951,9 @@ A provider declaring the `voice_turn` keyword receives this object and the sessi
 ID `conduit-voice:<call_id>`. Other providers keep the existing recall behavior.
 The Dashboard profile and memory-sharing settings still determine access.
 
-The short deadline starts before the executor/profile queue and includes
-provider initialization and waiting for its call lock. A timeout returns 504
+The short deadline starts before the executor/profile queue (including the
+profile setting read when `timeout_ms` is omitted) and includes provider
+initialization and waiting for its call lock. A timeout returns 504
 (the HTTP backstop allows 50 ms for delivery) and logs one warning for that
 miss. It stops waiting, not the underlying provider thread: that thread keeps
 the shared provider lock until it finishes. A short budget expiring does not

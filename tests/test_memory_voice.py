@@ -379,27 +379,45 @@ def test_the_context_route_reports_the_configured_deadline_and_bounds_it(client,
     assert caplog.text.count("voice_recall_timeout_ms is") == len(bad_values)
 
 
-def test_a_slow_settings_lookup_is_bounded_and_counted_against_the_budget(client, hermes, monkeypatch, caplog):
+def test_a_slow_settings_read_runs_inside_the_budgeted_memory_job(client, hermes, monkeypatch):
     provider = configured(hermes, BoundedProvider())
     calls = []
     config = hermes.config
 
     def delayed_config():
         calls.append(1)
-        if len(calls) == 1:
-            time.sleep(.15)
+        time.sleep(.15)
         return config
 
-    monkeypatch.setattr(api.memory, "MEMORY_VOICE_SETTING_LOOKUP_TIMEOUT_S", .05)
     monkeypatch.setattr(api.memory, "_hermes_memory_config", delayed_config)
     began = time.monotonic()
-    with caplog.at_level("WARNING"):
-        response = client.post(f"{BASE}/memory/recall", json={"query": "q", "max_utf8_bytes": 400})
+    response = client.post(f"{BASE}/memory/recall", json={"query": "q", "max_utf8_bytes": 400})
     elapsed = time.monotonic() - began
     assert response.status_code == 200 and provider.voice_calls
-    assert provider.voice_calls[0][3] <= .75
-    assert elapsed < .5, "the settings lookup must not hold the recall past its budget"
-    assert "Reading voice_recall_timeout_ms took over 0.05s" in caplog.text
+    # The 150 ms config read came out of the 750 ms budget inside the job.
+    assert 0 < provider.voice_calls[0][3] <= .75
+    assert elapsed >= .14 and elapsed < .5
+
+
+def test_an_expired_request_keeps_its_cached_late_result(hermes, monkeypatch):
+    configured(hermes, BoundedProvider())
+    call_id = str(_uuid.uuid4())
+    key = ("K", "nyx", call_id)
+
+    class SlowTake(api.memory._VoiceRecallLateCache):
+        def take(self, cache_key, cap):
+            time.sleep(.05)
+            return super().take(cache_key, cap)
+
+    cache = SlowTake()
+    cache.store(key, "late but kept fact")
+    monkeypatch.setattr(api.memory, "_voice_recall_late_cache", cache)
+    turn = {"call_id": call_id, "turn_id": str(_uuid.uuid4()), "revision": 1}
+    with pytest.raises(api.core.TokenError) as err:
+        api.memory.run_memory_recall("q", key="K", max_utf8_bytes=400, timeout_ms=100,
+                                     voice_turn=turn, started_at=time.monotonic() - .08)
+    assert err.value.status == 504
+    assert cache.take(key, 400) == "late but kept fact", "an expired request must not discard the late result"
 
 
 def test_the_deadline_cap_is_2000_and_explicit_client_budgets_stay_supported(client, hermes, monkeypatch):
