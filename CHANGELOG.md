@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.318.0 (2026-12-20)
+
+### New and improved
+
+- Memory providers that support saved call receipts can now recognize a retried turn and avoid recording it twice.
+
 ## 0.317.5 (2026-12-20)
 
 ### Fixes
