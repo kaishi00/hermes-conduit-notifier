@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.311.1 (2026-12-20)
+
+### Fixes
+
+- GPT-Live voice memory recalls no longer miss their 750 ms deadline by default with a remote Hindsight reranker: the deadline is now configurable up to 2,000 ms (`voice_recall_timeout_ms`), late results are kept for the next turn of the same call, and a concurrent Hermes turn recall waits briefly so both no longer contend for the reranker.
+
 ## 0.311.0 (2026-12-20)
 
 ### New and improved
