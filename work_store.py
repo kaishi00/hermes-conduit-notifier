@@ -170,6 +170,15 @@ REQUEST_KINDS = ("work_start", "work_close", "work_ask", "work_tell")
 # The columns request_update may set.
 _REQUEST_FIELDS = ("receipt", "status", "ref", "note", "words", "data", "admission_id", "outbox_id", "uncertain",
                    "tries", "done_at")
+# A one-way handoff from one of a bot's own chats to another bot's Bot Chat
+# (W13 cross-bot handoff): its own ref, so it can't be taken for work or a
+# call's request. Its receipt says queued (kept, not yet in the Bot Chat),
+# delivered (a visible entry is in the Bot Chat) or acknowledged (its Bot
+# Chat's turn read it); failed is a delivery whose retries ran out.
+HANDOFF_REF = re.compile(r"^H(\d{1,6})$")
+HANDOFF_STATES = ("queued", "delivered", "acknowledged", "failed")
+_HANDOFF_FIELDS = ("status", "note", "submission_id", "outbox_id", "note_written", "uncertain", "tries",
+                   "delivered_at", "acknowledged_at")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -272,6 +281,31 @@ CREATE TABLE IF NOT EXISTS requests (
 CREATE INDEX IF NOT EXISTS requests_status ON requests (status, created_at);
 CREATE INDEX IF NOT EXISTS requests_chat ON requests (chat, created_at);
 CREATE INDEX IF NOT EXISTS requests_coordinator ON requests (coordinator, status, created_at);
+CREATE TABLE IF NOT EXISTS handoffs (
+    id TEXT PRIMARY KEY,
+    idem_key TEXT NOT NULL UNIQUE,
+    origin_profile TEXT NOT NULL,
+    origin_name TEXT NOT NULL,
+    source_chat TEXT NOT NULL,
+    target_profile TEXT NOT NULL,
+    target_name TEXT NOT NULL,
+    target_chat TEXT NOT NULL,
+    text TEXT NOT NULL DEFAULT '',
+    attachment TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    submission_id TEXT NOT NULL DEFAULT '',
+    outbox_id TEXT NOT NULL DEFAULT '',
+    note_written INTEGER NOT NULL DEFAULT 0,
+    uncertain INTEGER NOT NULL DEFAULT 0,
+    tries INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    delivered_at REAL NOT NULL DEFAULT 0,
+    acknowledged_at REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS handoffs_status ON handoffs (status, created_at);
+CREATE INDEX IF NOT EXISTS handoffs_target ON handoffs (target_profile, target_chat, status);
 """
 
 _JSON_FIELDS = ("requested_by", "executor", "reply_to", "progress")
@@ -1374,6 +1408,89 @@ class Store:
         rows = self._read(f"SELECT * FROM requests WHERE {' AND '.join(where)} ORDER BY created_at DESC, id DESC "
                           "LIMIT ?", (*args, max(1, min(int(limit), 200))))
         return [_request(row) for row in reversed(rows)]
+
+    # One-way handoffs to another bot's Bot Chat (W13 cross-bot handoff)
+
+    def handoff_add(self, *, idem_key: str, origin_profile: str, origin_name: str, source_chat: str,
+                    target_profile: str, target_name: str, target_chat: str, text: str = "",
+                    attachment: str = "", status: str = "queued", submission_id: str = "") -> Optional[dict]:
+        """Keeps a handoff under the next H ref: the selected text or
+        attachment, where it came from and its Bot Chat, and the destination
+        Bot Chat. ``idem_key`` is the caller's idempotency key (or the
+        auto-derived one): a second add with the same key keeps the first.
+        None for a status this store doesn't keep, or a key already used."""
+        if status not in HANDOFF_STATES:
+            return None
+        now = time.time()
+        with self._db() as con:
+            row = con.execute("SELECT value FROM meta WHERE key = 'next_H'").fetchone()
+            number = int(row["value"]) if row else 1
+            ref_id = f"H{number}"
+            try:
+                con.execute(
+                    "INSERT INTO handoffs (id, idem_key, origin_profile, origin_name, source_chat, target_profile, "
+                    "target_name, target_chat, text, attachment, status, submission_id, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (ref_id, idem_key, origin_profile, origin_name, source_chat, target_profile, target_name,
+                     target_chat, _clip(text, 4000), _clip(attachment, 1024), status, submission_id, now, now))
+            except sqlite3.IntegrityError:
+                return None
+            con.execute("INSERT INTO meta (key, value) VALUES ('next_H', ?) ON CONFLICT(key) DO UPDATE SET value = ?",
+                        (str(number + 1), str(number + 1)))
+        return self.handoff_get(ref_id)
+
+    def handoff_get(self, ref_id: Any) -> Optional[dict]:
+        """The handoff an H ref names, else None."""
+        if not isinstance(ref_id, str):
+            return None
+        ref_id = ref_id.strip().upper()
+        if not HANDOFF_REF.match(ref_id) or not self.path.is_file():
+            return None
+        rows = self._read("SELECT * FROM handoffs WHERE id = ?", (ref_id,))
+        return dict(rows[0]) if rows else None
+
+    def handoff_by_key(self, idem_key: Any) -> Optional[dict]:
+        """The handoff kept for ``idem_key``, else None."""
+        if not isinstance(idem_key, str) or not idem_key or not self.path.is_file():
+            return None
+        rows = self._read("SELECT * FROM handoffs WHERE idem_key = ?", (idem_key,))
+        return dict(rows[0]) if rows else None
+
+    def handoff_update(self, ref_id: str, *, only_if: Optional[tuple] = None, **fields: Any) -> Optional[dict]:
+        """Changes a handoff's state: the columns in _HANDOFF_FIELDS, always
+        its updated_at. None when nothing changed or a status isn't kept;
+        ``only_if`` leaves the row alone unless its status is one of those
+        (an acknowledgement that lands before a delivery update keeps it)."""
+        kept = {key: value for key, value in fields.items() if key in _HANDOFF_FIELDS}
+        if not kept:
+            return self.handoff_get(ref_id)
+        if "status" in kept and kept["status"] not in HANDOFF_STATES:
+            raise ValueError(f"unknown handoff status {kept['status']}")
+        kept["updated_at"] = time.time()
+        columns = ", ".join(f"{key} = ?" for key in kept)
+        guard, extra = "", ()
+        if only_if:
+            guard = f" AND status IN ({', '.join('?' for _ in only_if)})"
+            extra = tuple(only_if)
+        with self._db() as con:
+            con.execute(f"UPDATE handoffs SET {columns} WHERE id = ?{guard}", (*kept.values(), ref_id, *extra))
+        return self.handoff_get(ref_id)
+
+    def handoffs_queued(self, since: float = 0.0) -> "list[dict]":
+        """Handoffs kept in the outbox that were never delivered (queued and
+        not uncertain), oldest first."""
+        where, args = ["status = 'queued' AND uncertain = 0"], []
+        if since:
+            where.append("created_at >= ?")
+            args.append(since)
+        return [dict(row) for row in self._read(
+            f"SELECT * FROM handoffs WHERE {' AND '.join(where)} ORDER BY created_at, id", tuple(args))]
+
+    def handoff_count_since(self, target_profile: str, since: float) -> int:
+        """How many handoffs this bot sent to ``target_profile`` since then."""
+        rows = self._read("SELECT COUNT(*) AS n FROM handoffs WHERE target_profile = ? AND created_at >= ?",
+                          (target_profile, since))
+        return int(rows[0]["n"]) if rows else 0
 
     def outbox_done(self, item: str, outcome: str) -> None:
         with self._db() as con:

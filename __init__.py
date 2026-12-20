@@ -958,6 +958,8 @@ def _post_llm_call(**kwargs: Any) -> None:
     # A workstream's turn tells its coordinator (work_tool), whose reply is
     # the one push.
     workstream = _work_turn_ended(session_id, response)
+    # A handoff wake this Bot Chat's turn carried is now acknowledged (W13).
+    _quietly(work_tool.handoff_turn_ended, session_id)
     if not workstream and not pulse_turn:
         # A Bot Chat reply that shows work cards from a turn that started nothing (work_claims).
         _quietly(work_tool.check_reply, session_id, kwargs.get("turn_id"), response)
