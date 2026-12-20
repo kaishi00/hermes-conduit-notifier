@@ -734,7 +734,10 @@ class Broker:
         from . import turn_surface
 
         submit = {"session_id": runtime_id, "text": text, "display_kind": "hidden", "queued": True}
-        if submission_id:
+        if authority and submission_id:
+            # Authority-only shape: its admission queue keeps the turn to one admission per submission id. The TUI
+            # gateway's prompt.submit knows no submission_id, so it is sent only there (a retry of a turn it never
+            # took goes out as a new one, which is what it is).
             submit["submission_id"] = submission_id
         # Its turn is the plugin's own, whichever client has the chat open.
         mark = turn_surface.expect_wake(text)

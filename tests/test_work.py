@@ -8231,7 +8231,8 @@ def test_a_side_chats_request_for_work_goes_to_the_coordinator_with_a_receipt(bo
     assert len(wakes) == 1
     wake = wakes[0]
     assert wake["display_kind"] == "hidden" and wake["queued"] is True
-    assert wake["submission_id"].startswith("conduit-plugin-request-")
+    assert "submission_id" not in wake  # the TUI gateway's prompt.submit knows no submission id
+    assert req["submission_id"].startswith("conduit-plugin-request-")  # kept for the authority's queue
     assert "RQ1" in wake["text"] and "Moon landings" in wake["text"] and SIDE_WORDS in wake["text"]
     assert 'work_start' in wake["text"] and 'request "RQ1"' in wake["text"]
     # The worker never starts it itself; the Bot Chat's coordinator does, with its own tools.
@@ -8423,7 +8424,8 @@ def test_a_side_chats_request_is_queued_when_hermes_cant_take_it_and_sent_when_i
     req = store_mod.Store(bots["hermes"]).request_get("RQ1")
     assert req["status"] == "accepted" and req["receipt"] == "accepted" and req["tries"] == 2
     wake, = submitted_to(hermes, BOT_CHAT)
-    assert wake["submission_id"] == req["submission_id"] and "RQ1" in wake["text"]
+    assert "submission_id" not in wake and req["submission_id"].startswith("conduit-plugin-request-")
+    assert "RQ1" in wake["text"]
 
 
 def test_a_side_chats_uncertain_request_is_not_sent_again_on_its_own(bots, hermes, monkeypatch, home):
@@ -8471,7 +8473,8 @@ def test_a_queued_request_survives_a_restart_and_goes_once(bots, hermes, monkeyp
     req = store_mod.Store(bots["hermes"]).request_get("RQ1")
     assert req["status"] == "accepted" and req["receipt"] == "accepted"
     wake, = submitted_to(hermes, BOT_CHAT)
-    assert wake["submission_id"] == submission and "RQ1" in wake["text"]
+    assert "submission_id" not in wake and submission.startswith("conduit-plugin-request-")
+    assert "RQ1" in wake["text"]
     # Once accepted, the sweep leaves it alone.
     hermes.calls.clear()
     work._replay_requests(bots["hermes"], store_mod.Store(bots["hermes"]))
@@ -8492,14 +8495,60 @@ def test_a_bot_chat_calls_workstream_wake_is_the_users_own_not_the_chats_own_ini
     assert out["request_id"] == "RQ1"
 
 
-def test_a_wake_send_names_its_submission_id(bots, hermes):
+def test_a_wake_send_names_its_submission_id_only_on_the_session_authority(home, hermes, monkeypatch):
+    # On the authority (dashboard/Webapp) a request's wake carries its submission id, so its admission queue keeps
+    # the turn to one admission across retries; on the TUI gateway's prompt.submit, which knows no submission_id,
+    # it is left out.
+    broker = work.work_broker.Broker(home)
+    seen = []
+
+    def fake_unbound(method, params):
+        seen.append((method, dict(params)))
+        if method == "session.resume":
+            return {"session_id": "rt-x"}
+        return {"status": "streaming", "admission_id": "adm-1"}
+
+    monkeypatch.setattr(broker, "_unbound", fake_unbound)
+    monkeypatch.setattr(broker, "live", lambda chat: ("rt-x", {}))
+    monkeypatch.setattr(work.work_broker, "on_authority", lambda api: False)
+    status, admission = broker.wake_admission("a-chat", "a request wake (tui)", "conduit-plugin-request-1")
+    submit = [p for m, p in seen if m == "prompt.submit"][0]
+    assert status == "streaming" and "submission_id" not in submit and admission == "adm-1"
+    seen.clear()
+    monkeypatch.setattr(work.work_broker, "on_authority", lambda api: True)
+    monkeypatch.setattr(broker, "_snapshot", lambda chat: {"session_id": "rt-x"})
+    status, admission = broker.wake_admission("a-chat", "a request wake (authority)", "conduit-plugin-request-1")
+    submit = [p for m, p in seen if m == "prompt.submit"][0]
+    assert submit["submission_id"] == "conduit-plugin-request-1" and admission == "adm-1"
+
+
+def test_a_failed_outcome_write_leaves_the_request_open_and_says_so(bots, hermes):
     _side_chat(bots, hermes)
-    call("work_start", {"title": "Moon landings", "instructions": "Research the moon landings."},
-         session_id=SIDE_CHAT)
-    wake = submitted_to(hermes, BOT_CHAT)[0]
-    req = store_mod.Store(bots["hermes"]).request_get("RQ1")
-    assert wake["submission_id"] == req["submission_id"]
-    assert wake["submission_id"].startswith("conduit-plugin-request-")
+    store = store_mod.Store(bots["hermes"])
+    req = store.request_add("work_tell", coordinator=BOT_CHAT, chat=SIDE_CHAT, receipt="accepted",
+                            data={"bot": "nahida", "text": "hi"})
+    store.request_update(req["id"], status="doing")
+    current = store.request_get(req["id"])
+    current["_before"] = "accepted"
+    calls = {"n": 0}
+
+    class Flaky:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def request_update(self, rid, **kw):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("database is locked")
+            return self._inner.request_update(rid, **kw)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    out = work._requested(bots["hermes"], Flaky(store), current, {"ok": True, "note": "told"})
+    assert out["ok"] and "request_done" not in out  # nothing recorded it as done, so the answer doesn't claim it
+    again = store.request_get(req["id"])
+    assert again["status"] == "accepted" and "recording what it became failed" in again["note"]
 
 
 def test_a_request_hermes_refuses_as_a_turn_is_rejected_not_left_queued(bots, hermes, monkeypatch):
@@ -8537,7 +8586,7 @@ def test_a_timeout_before_the_submit_stays_retryable_and_is_not_called_uncertain
     req = store_mod.Store(bots["hermes"]).request_get("RQ1")
     assert req["status"] == "accepted" and req["receipt"] == "accepted" and req["tries"] == 2
     wake, = submitted_to(hermes, BOT_CHAT)
-    assert wake["submission_id"] == req["submission_id"]
+    assert "submission_id" not in wake and req["submission_id"].startswith("conduit-plugin-request-")
 
 
 def test_a_request_for_work_with_a_folder_keeps_it_for_the_coordinators_start(bots, hermes, tmp_path):

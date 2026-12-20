@@ -1448,7 +1448,6 @@ def _requested(home: Path, store: work_store.Store, request: Optional[dict], res
     way with the same request; its record notes the refusal)."""
     if request is None or not isinstance(result, dict):
         return result
-    request["_settled"] = True
     try:
         if result.get("ok"):
             ref = result.get("ref") if isinstance(result.get("ref"), str) else ""
@@ -1462,12 +1461,21 @@ def _requested(home: Path, store: work_store.Store, request: Optional[dict], res
             # "doing" so its own refusal can be retried.
             store.request_update(request["id"], status=request.get("_before") or "accepted",
                                  note=f"{request['kind']}: {_cut(str(result.get('error') or result.get('note') or 'refused'), 160)}")
+        request["_settled"] = True
     except Exception:  # noqa: BLE001 — the tool's own answer still goes to the coordinator
         logger.debug("conduit_push: couldn't record what was done for a request", exc_info=True)
         try:
-            store.request_update(request["id"], note=f"{request['kind']} ran, but recording what it became failed; "
-                                                     "check work_list")
-        except Exception:  # noqa: BLE001
+            # The action ran but recording what it became failed: back from "doing" (unless a "done" write did
+            # land, which one may have before a later error), and say so.
+            kept = store.request_get(request["id"])
+            if kept is not None and kept["status"] != "done":
+                store.request_update(request["id"], status=request.get("_before") or "accepted",
+                                     note=f"{request['kind']} ran, but recording what it became failed; check work_list")
+            else:
+                store.request_update(request["id"], note=f"{request['kind']} ran, but recording what it became "
+                                                         "failed; check work_list")
+            request["_settled"] = True
+        except Exception:  # noqa: BLE001 — the finally still tries to clear "doing"
             pass
     return result
 
