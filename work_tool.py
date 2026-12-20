@@ -1257,7 +1257,8 @@ def _handle(name: str, args: dict, session_id: Any) -> dict:
                     store.update(work.ref, reply_to=before)
             return _requested(home, store, request, sent)
         except BaseException:
-            request["_error"] = True
+            if request is not None:
+                request["_error"] = True
             raise
     finally:
         if request is not None and not request.get("_settled"):
