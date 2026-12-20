@@ -321,3 +321,20 @@ def test_a_stored_mode_outside_shared_and_private_is_unreadable(records):
         records.all()
     assert raised.value.code == "unreadable"
     assert records.path.read_bytes() == content
+
+
+def test_a_device_repr_never_shows_its_push_credential():
+    device = records_module.Device(id="d1", name="Phone", joined_at=0, last_seen=0,
+                                   push={"credential": "secret-cred", "e2e": {"secret": "secret-e2e"}})
+    assert "secret-cred" not in repr(device) and "secret-e2e" not in repr(device)
+    assert "push" not in repr(device)
+
+
+def test_drop_push_only_when_the_stored_credential_matches(records):
+    guest = _join(records)
+    device_id = guest.devices[0].id
+    records.set_push(guest.id, device_id, {"credential": "cred-old", "relay_url": "https://r", "installation_id": "i"})
+    assert records.drop_push(guest.id, device_id, "cred-new") is False
+    assert records.get(guest.id).devices[0].push["credential"] == "cred-old"
+    assert records.drop_push(guest.id, device_id, "cred-old") is True
+    assert records.get(guest.id).devices[0].push is None

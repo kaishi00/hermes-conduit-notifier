@@ -55,7 +55,7 @@ class Device:
     last_seen: int
     # The device's push pairing with the owner's relay (guest_push.claim): installation id, gateway
     # id, credential, relay URL and the device's end-to-end key. None until the device asks for pushes.
-    push: Optional[dict] = field(default=None, hash=False)
+    push: Optional[dict] = field(default=None, hash=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -438,6 +438,22 @@ class GuestRecords:
             state.guests[guest_id] = replace(current, devices=tuple(
                 replace(d, push=dict(push) if push else None) if d.id == device_id else d for d in current.devices))
             return before
+
+    def drop_push(self, guest_id: str, device_id: str, credential: str) -> bool:
+        """Drops a device's push pairing only when its stored credential is
+        still ``credential`` (a late refusal of an old pairing must not clear
+        a newer one), in the same update."""
+        with self._update() as state:
+            current = state.guests.get(guest_id)
+            if current is None:
+                return False
+            before = next((d for d in current.devices if d.id == device_id), None)
+            if before is None or not isinstance(before.push, dict) \
+                    or before.push.get("credential") != credential:
+                return False
+            state.guests[guest_id] = replace(current, devices=tuple(
+                replace(d, push=None) if d.id == device_id else d for d in current.devices))
+            return True
 
     def revoke(self, guest_id: str) -> Guest:
         with self._update() as state:

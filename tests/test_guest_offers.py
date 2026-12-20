@@ -212,7 +212,8 @@ def test_on_file_sends_the_reply_then_the_window(root, store):
     entry = store.offer(_guest("g_mei"), str(path), chat=store.ledger.chat("c1"))
     sent = []
     loop = types.SimpleNamespace(files=store, lane=types.SimpleNamespace(
-        send=lambda peer, kind, message_id, body: sent.append((kind, message_id, body))))
+        send=lambda peer, kind, message_id, body: sent.append((kind, message_id, body))),
+        run_chore=lambda key, job: job())
     request = {"req": "req_file0001", "file": entry["file"], "from": 0}
     assert handlers.on_file(loop, _guest("g_mei"), "peer", request) is None
     assert [s[0] for s in sent] == [protocol.REPLY] + [protocol.CHUNK] * protocol.FILE_WINDOW
@@ -244,12 +245,21 @@ def test_hermes_root_files_get_no_offer_even_when_hermes_would_send_them(root, s
 def _fetch(store, guest, offer_id):
     sent = []
     loop = types.SimpleNamespace(files=store, lane=types.SimpleNamespace(
-        send=lambda peer, kind, message_id, body: sent.append((kind, body))))
+        send=lambda peer, kind, message_id, body: sent.append((kind, body))),
+        run_chore=lambda key, job: job())
     refused = handlers.on_file(loop, guest, "peer", {"req": "req_fetch001", "file": offer_id, "from": 0})
     return refused["code"] if refused else ("ok" if sent and sent[0][1]["ok"] else "nothing")
 
 
-def test_an_old_offer_stops_once_its_chat_or_bot_is_no_longer_the_guests(root, store):
+def test_an_old_offer_stops_once_its_chat_or_bot_is_no_longer_the_guests(root, store, monkeypatch):
+    chats = sys.modules["conduit_push.guest_chats"]
+    turns = sys.modules["conduit_push.guest_turns"]
+    monkeypatch.setattr(chats.room_rules, "in_a_room", lambda session_id, home=None: False)
+    monkeypatch.setattr(chats, "_workstream_ids", lambda home: frozenset())
+    monkeypatch.setattr(turns, "api_endpoint", lambda home, profile: ("http://unused", "key"))
+    session = {"id": "s_owner", "source": "api_server", "title": "Owner chat", "updated_at": 1,
+               "parent_session_id": None, "hidden": False, "archived": False, "is_internal_child": False}
+    monkeypatch.setattr(turns, "get_session", lambda url, key, chat_id: session if chat_id == "s_owner" else None)
     path = _reply_file(root, size=10)
     kai = _guest("g_kai", mode="shared", bots=("rei", "ami"))
     store.ledger.add_chat(_chat("c1", "g_mei", "shared"))
@@ -306,3 +316,71 @@ def test_revoking_keeps_uploads_sent_in_chats_that_stay(root, store):
     path = _upload(root, store, "g_mei", chat="c_private")
     store.drop_uploads("g_mei", gone_chats=frozenset({"c_private"}))
     assert not path.exists() and store.ledger.upload(FOLDER) is None
+
+
+def test_an_offer_notices_a_swap_with_the_same_size_and_mtime(root, store):
+    path = _reply_file(root, size=300_000)
+    mei = _guest("g_mei")
+    entry = store.offer(mei, str(path), chat=_chat("c1", "g_mei", "private"))
+    info = path.stat()
+    replacement = path.with_name("replacement.png")
+    replacement.write_bytes(os.urandom(300_000))
+    os.utime(replacement, ns=(info.st_atime_ns, info.st_mtime_ns))
+    os.replace(replacement, path)
+    assert path.stat().st_size == info.st_size and path.stat().st_mtime_ns == info.st_mtime_ns
+    with pytest.raises(files.GuestFileError) as gone:
+        store.read_window("g_mei", entry["file"], 0)
+    assert gone.value.code == "gone"
+    assert store.offer(mei, str(path), chat=_chat("c1", "g_mei", "private"))["file"] != entry["file"]
+
+
+def test_a_fifo_at_an_offered_path_answers_gone_without_blocking(root, store):
+    path = _reply_file(root, size=10)
+    mei = _guest("g_mei")
+    entry = store.offer(mei, str(path), chat=_chat("c1", "g_mei", "private"))
+    path.unlink()
+    os.mkfifo(path)
+    with pytest.raises(files.GuestFileError) as gone:
+        store.read_window("g_mei", entry["file"], 0)
+    assert gone.value.code == "gone"
+
+
+def test_an_owner_chat_offer_stops_when_the_chat_is_archived_or_deleted(root, store, monkeypatch):
+    chats = sys.modules["conduit_push.guest_chats"]
+    turns = sys.modules["conduit_push.guest_turns"]
+    monkeypatch.setattr(chats.room_rules, "in_a_room", lambda session_id, home=None: False)
+    monkeypatch.setattr(chats, "_workstream_ids", lambda home: frozenset())
+    monkeypatch.setattr(turns, "api_endpoint", lambda home, profile: ("http://unused", "key"))
+    session = {"id": "s_owner", "source": "api_server", "title": "Owner chat", "updated_at": 1,
+               "parent_session_id": None, "hidden": False, "archived": False, "is_internal_child": False}
+    monkeypatch.setattr(turns, "get_session", lambda url, key, chat_id: session if chat_id == "s_owner" else None)
+    path = _reply_file(root, size=10)
+    kai = _guest("g_kai", mode="shared", bots=("rei", "ami"))
+    entry = store.offer(kai, str(path), chat=None, chat_id="s_owner", bot="rei")
+    assert _fetch(store, kai, entry["file"]) == "ok"
+    session["archived"] = True
+    assert _fetch(store, kai, entry["file"]) == "not_yours"
+    session["archived"] = False
+    monkeypatch.setattr(turns, "get_session", lambda url, key, chat_id: None)  # deleted in Hermes
+    assert _fetch(store, kai, entry["file"]) == "not_yours"
+
+
+def test_a_page_shows_a_second_shared_guest_another_guests_upload_in_the_owner_chat(root, store, monkeypatch):
+    chats = sys.modules["conduit_push.guest_chats"]
+    turns = sys.modules["conduit_push.guest_turns"]
+    monkeypatch.setattr(chats.room_rules, "in_a_room", lambda session_id, home=None: False)
+    monkeypatch.setattr(chats, "_workstream_ids", lambda home: frozenset())
+    monkeypatch.setattr(turns, "api_endpoint", lambda home, profile: ("http://unused", "key"))
+    session = {"id": "s_owner", "source": "api_server", "title": "Owner chat", "updated_at": 1,
+               "parent_session_id": None, "hidden": False, "archived": False, "is_internal_child": False}
+    monkeypatch.setattr(turns, "get_session", lambda url, key, chat_id: session if chat_id == "s_owner" else None)
+    path = _upload(root, store, "g_mei", chat="s_owner")
+    monkeypatch.setattr(turns, "read_messages", lambda url, key, chat_id, before=None, limit=40: {
+        "messages": [{"id": 1, "role": "user", "text": f"@file:`{path}`", "at": 1}], "more": False})
+    kai = _guest("g_kai", mode="shared", bots=("rei",))
+    page = chats.page_for(kai, "s_owner", None, store.ledger, root, files=store)
+    files = page["messages"][0].get("files")
+    assert files and files[0]["name"] == "cat.jpg" and files[0]["file"].startswith("f.")
+    private = _guest("g_mei", mode="private", bots=("rei",))
+    with pytest.raises(chats.GuestRefused):
+        chats.page_for(private, "s_owner", None, store.ledger, root, files=store)

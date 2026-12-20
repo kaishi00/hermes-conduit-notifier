@@ -195,3 +195,50 @@ def test_the_handlers_answer_only_attach_and_refusals(store):
         protocol.reply_body("req_attach1", {"missing": [1, 2]})
     refused = handlers.on_upload(loop, guest, None, dict(chunks[1], name="x.jpg"))
     assert refused["code"] == "bad_upload"
+
+
+def test_a_digest_mismatch_answers_bad_upload_on_attach(store):
+    chunks = _chunks(os.urandom(1000))
+    chunks[0]["sha256"] = "0" * 64
+    with pytest.raises(files.GuestFileError) as raised:
+        store.take_chunk("g_mei", chunks[0])
+    assert raised.value.code == "bad_upload"
+    with pytest.raises(files.GuestFileError) as attach:
+        store.status("g_mei", UPLOAD)
+    assert attach.value.code == "bad_upload"
+    with pytest.raises(files.GuestFileError) as other:
+        store.status("g_kai", UPLOAD)
+    assert other.value.code == "not_yours"
+    # A fresh attempt of the same upload clears the refusal and stores it.
+    for chunk in _chunks(os.urandom(1000)):
+        store.take_chunk("g_mei", chunk)
+    assert store.status("g_mei", UPLOAD)["stored"] is True
+
+
+def test_the_upload_budget_day_turns_over_at_local_midnight(store, monkeypatch):
+    import datetime as _dt
+    import time as _time
+    old = os.environ.get("TZ")
+    os.environ["TZ"] = "Etc/GMT-14"  # UTC+14: local midnight is 10:00 UTC
+    _time.tzset()
+    try:
+        monkeypatch.setattr(files, "GUEST_DAY_BYTES", 300_000)
+        # 09:00 UTC is 23:00 local of the previous day; 11:00 UTC is 01:00 local today.
+        store.clock_ref.now = _dt.datetime(2026, 12, 19, 9, 0, tzinfo=_dt.timezone.utc).timestamp()
+        store.ledger.add_upload("20261219-" + "a" * 32, "g_mei", "old.jpg", 200_000, "0" * 64)
+        store.clock_ref.now = _dt.datetime(2026, 12, 19, 11, 0, tzinfo=_dt.timezone.utc).timestamp()
+        chunk = _chunks(os.urandom(200_000), upload="20261219-" + "b" * 32)[0]
+        store.take_chunk("g_mei", chunk)  # not refused: the old upload was yesterday locally
+    finally:
+        if old is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old
+        _time.tzset()
+
+
+def test_the_loop_housekeeping_sweeps_unfinished_uploads(store, tmp_path):
+    store.take_chunk("g_mei", _chunks(os.urandom(200_000))[0])
+    store.clock_ref.now += files.INCOMING_TTL_S + 1
+    store.sweep_if_due()
+    assert not (tmp_path / "conduit-guests" / "incoming" / "g_mei" / UPLOAD).exists()

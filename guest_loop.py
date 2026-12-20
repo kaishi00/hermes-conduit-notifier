@@ -269,6 +269,7 @@ class GuestLoop:
         self._chores = _TurnPool(MAX_CHORES)
         self._lock = threading.Lock()
         self._lease: Any = None
+        self._lease_gen = 0
         self._recovered = False
         # When this lease's last invite sweep ran (None: not yet).
         self._swept_at: Optional[float] = None
@@ -297,6 +298,7 @@ class GuestLoop:
                 handle.close()
                 return False
             self._lease = handle
+            self._lease_gen += 1
             self._recovered = False
             self._swept_at = None
             return True
@@ -404,11 +406,14 @@ class GuestLoop:
         if not self.lease(stop):
             return 0
         self._local.stop = stop
+        with self._lock:
+            generation = self._lease_gen
         if not self._recovered:
-            self._recover()
+            self._recover(generation)
         if self._swept_at is None or time.monotonic() - self._swept_at >= INVITE_SWEEP_S:
             self._swept_at = time.monotonic()
             self.sweep_invite_senders()
+        self.files.sweep_if_due()
         handled = 0
         read = self.lane.read_once(wait)
         for index, (peer, opened) in enumerate(read):
@@ -622,7 +627,7 @@ class GuestLoop:
         stop.asked.set()
         if stop.stop_run is not None:
             stop.refused = stop.stop_run() is False
-        logger.info("A guest stopped their turn")
+        logger.info("A guest asked to stop their turn")
         return True
 
     def profile_home(self, profile: str) -> Path:
@@ -632,8 +637,13 @@ class GuestLoop:
 
     def _has_work(self) -> bool:
         try:
-            return self.records.has_any()
+            if self.records.has_any():
+                return True
         except Exception:  # noqa: BLE001 - records that can't be read are never "nothing to do"
+            return True
+        try:
+            return self.ledger.has_live_turns()
+        except Exception:  # noqa: BLE001 - a ledger that can't be read is never "nothing to do"
             return True
 
     def _invites_pruned(self, invite_ids: list[str]) -> None:
@@ -748,7 +758,7 @@ class GuestLoop:
 
     # --- Restarts ------------------------------------------------------------------
 
-    def _recover(self) -> None:
+    def _recover(self, generation: Optional[int] = None) -> None:
         try:
             self.take_requests()
         except Exception as exc:  # noqa: BLE001 - the watcher tries again
@@ -766,7 +776,9 @@ class GuestLoop:
             except Exception as exc:  # noqa: BLE001 - the next orphan still gets its end
                 complete = False
                 logger.warning("Guest turn not ended as lost (%s): tried again on the next pass", type(exc).__name__)
-        self._recovered = complete
+        with self._lock:
+            if generation is None or self._lease_gen == generation:
+                self._recovered = complete
         if orphans:
             logger.info("Guest lane ended %d turns a restart left running as lost", len(orphans))
 
@@ -871,6 +883,11 @@ class GuestLoop:
         def on_close(kind: str, bodies: list) -> bool:
             before = _read_tools() if kind == guest_protocol.FAILED else None
             with audience.lock:  # a Reconnect sees the turn running and joins, or sees it ended
+                if kind == guest_protocol.DONE and bodies:
+                    # Keep exactly the extras the close actually carried (a fallback drops oversized ones),
+                    # so Recover counts the same parts the guest got.
+                    sent = {key: bodies[-1][key] for key in ("files", "cards") if bodies[-1].get(key)}
+                    outcome["extras"] = sent
                 ended_here = end(bodies[-1]["n"])
             if ended_here is False:
                 logger.info("Guest turn had already ended elsewhere: its close isn't sent")
@@ -983,8 +1000,8 @@ class GuestLoop:
             choices = _guest_choices(data, patterns)
             ledger.open_prompt(turn.id, request_id, "approval", patterns, choices)
             ledger.waiting(turn.id)
-            pump.prompt(request_id, "approval", _approval_text(data), choices)
-            guest_handlers.push_close(self, guest.id, turn, "approval.needed", "")
+            pump.prompt(request_id, "approval", _approval_text(data), choices,
+                        after=lambda: guest_handlers.push_close(self, guest.id, turn, "approval.needed", ""))
             logger.info("Guest turn waits on its guest's answer to an approval")
 
         def on_event(name: str, data: dict) -> None:

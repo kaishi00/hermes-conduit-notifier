@@ -484,7 +484,7 @@ def test_a_version_2_ledger_is_read_fail_closed_until_migrated(tmp_path, clock):
     ledger.allow("g1", "rei", "x")
     assert len(ledger.allowed("g1", "rei")) == 1
     with sqlite3.connect(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == ledger_module.SCHEMA_VERSION == 5
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == ledger_module.SCHEMA_VERSION == 6
 
 
 def _indexes(path):
@@ -513,7 +513,7 @@ def test_a_version_3_ledger_gains_the_retry_index(tmp_path, clock):
     with pytest.raises(ledger_module.AlreadyRetried):
         ledger.begin("t3", "g1", "c1", "rei", retry_of="old")
     with sqlite3.connect(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == ledger_module.SCHEMA_VERSION
         plan = " ".join(str(row) for row in connection.execute(
             "EXPLAIN QUERY PLAN SELECT 1 FROM turns WHERE retry_of=? LIMIT 1", ("old",)))
     assert "turns_retry" in plan
@@ -546,4 +546,57 @@ def test_a_version_4_ledger_gains_the_uploads_table(tmp_path, clock):
     again.add_upload("20261219-" + "a" * 32, "g1", "cat.jpg", 3, "b" * 64)  # the next write migrates it
     assert again.upload("20261219-" + "a" * 32)["name"] == "cat.jpg"
     with sqlite3.connect(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == ledger_module.SCHEMA_VERSION
+
+
+def test_a_version_4_ledger_is_read_by_hooks_before_a_writer_migrates_it(tmp_path, clock):
+    import sqlite3
+    path = tmp_path / lane.DIRECTORY / ledger_module.FILE_NAME
+    path.parent.mkdir(parents=True)
+    with sqlite3.connect(path) as connection:
+        for statement in (ledger_module._SCHEMA_V1 + ";" + ledger_module._SCHEMA_V3).split(";"):
+            if statement.strip():
+                connection.execute(statement)
+        connection.execute("ALTER TABLE turns ADD COLUMN prompt_sha TEXT")
+        connection.execute("CREATE INDEX turns_retry ON turns (retry_of)")
+        connection.execute("INSERT INTO turns (id, guest_id, chat_id, profile, state, started_at) "
+                           "VALUES ('old', 'g1', 'c1', 'rei', 'running', 1)")
+        connection.execute("PRAGMA user_version=4")
+    turn = ledger_module.guest_turn_for_session(tmp_path, "c1")
+    assert turn is not None and turn.id == "old" and turn.extras == {}
+    assert ledger_module.upload_for_hook(tmp_path, "20261219-" + "a" * 32) is None
+    ledger = Ledger(tmp_path, clock=clock)
+    ledger.allow("g1", "rei", "x")  # the next write migrates it
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == ledger_module.SCHEMA_VERSION == 6
+    assert ledger_module.guest_turn_for_session(tmp_path, "c1").extras == {}
+
+
+def test_offers_are_pruned_after_the_keep_window(tmp_path, clock):
+    ledger = Ledger(tmp_path, clock=clock)
+    offer = ledger.put_offer("g1", "/tmp/x.png", 3, 1, "x.png", "image/png", ino=1, dev=2)
+    assert ledger.offer("g1", offer) is not None
+    clock.now += ledger_module.KEEP_DAYS * ledger_module._DAY + 1
+    again = Ledger(tmp_path, clock=clock)  # opening prunes
+    assert again.offer("g1", offer) is None
+
+
+def test_chats_reads_many_ids_in_one_query(ledger):
+    for i in range(5):
+        ledger.add_chat(ledger_module.Chat(f"c{i}", "rei", "owner", "shared", i))
+    rows = ledger.chats(["c0", "c2", "c4", "missing"])
+    assert sorted(rows) == ["c0", "c2", "c4"]
+    assert rows["c2"].profile == "rei" and ledger.chats([]) == {}
+
+
+def test_upload_failures_are_kept_and_cleared(ledger):
+    folder = "20261219-" + "f" * 32
+    ledger.fail_upload(folder, "g1", "bad_upload")
+    assert ledger.upload_failure(folder)["code"] == "bad_upload"
+    ledger.clear_upload_failure(folder, "g2")  # another guest's clear changes nothing
+    assert ledger.upload_failure(folder)["guest"] == "g1"
+    ledger.clear_upload_failure(folder, "g1")
+    assert ledger.upload_failure(folder) is None
+    ledger.fail_upload(folder, "g1", "bad_upload")
+    ledger.forget_upload(folder)
+    assert ledger.upload_failure(folder) is None

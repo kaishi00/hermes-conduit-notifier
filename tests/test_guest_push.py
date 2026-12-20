@@ -118,6 +118,7 @@ def test_a_push_request_claims_and_keeps_the_pairing_on_the_device(loop, lane, r
     guest = add_guest(records, "dev-a")
     lane.deliver(peer("dev-a"), protocol.PUSH, _push_request())
     assert loop.poll_once(wait=0) == 1
+    settle(loop)
     assert replies(lane, "dev-a")[-1] == protocol.reply_body("push-0001", {"push": True, "gateway_id": "gw-1"})
     device, = records.get(guest.id).devices
     assert device.push["credential"] == "cred-ABC123" and device.push["e2e"]["kid"]
@@ -198,6 +199,7 @@ def test_a_push_relay_url_off_the_allowlist_is_refused(loop, lane, records, rela
     add_guest(records, "dev-a")
     lane.deliver(peer("dev-a"), protocol.PUSH, _push_request(relay_url="https://relay.example.com"))
     assert loop.poll_once(wait=0) == 1
+    settle(loop)
     assert replies(lane, "dev-a")[-1]["code"] == "relay_refused" and relay.calls == []
 
 
@@ -206,5 +208,58 @@ def test_a_new_pairing_deletes_the_one_it_replaced(loop, lane, records, relay):
     _paired(records, guest, "dev-a", credential="cred-old")
     lane.deliver(peer("dev-a"), protocol.PUSH, _push_request(code="NEW999"))
     assert loop.poll_once(wait=0) == 1
+    settle(loop)
     assert [c["credential"] for c in relay.calls if c["method"] == "DELETE"] == ["cred-old"]
     assert records.get(guest.id).devices[0].push["credential"] == "cred-NEW999"
+
+
+def test_a_late_push_refusal_does_not_clear_a_newer_pairing(loop, records, relay):
+    guest = add_guest(records, "dev-a")
+    old = _paired(records, guest, "dev-a", credential="cred-old")
+    newer = {**old, "credential": "cred-new"}
+    records.set_push(guest.id, "dev-a", newer)
+    relay.status = 401
+    device = records_module.Device(id="dev-a", name="phone", joined_at=0, last_seen=0, push=old)
+    event = guest_push.event_for("response.ready", turn_id="turn-old", chat_id="chat", bot="laifu",
+                                 bot_name="Furina", title="Furina", body="Hi", inbox="owner-guest-inbox")
+    guest_push._send_one(loop, guest.id, device, event)
+    assert records.get(guest.id).devices[0].push["credential"] == "cred-new"
+
+
+def test_a_push_request_claims_off_the_reading_thread(loop, lane, records, relay, monkeypatch):
+    import threading
+    add_guest(records, "dev-a")
+    seen = []
+    real = guest_push.claim
+
+    def recording(request, *, owner):
+        seen.append(threading.current_thread())
+        return real(request, owner=owner)
+
+    monkeypatch.setattr(guest_push, "claim", recording)
+    lane.deliver(peer("dev-a"), protocol.PUSH, _push_request())
+    assert loop.poll_once(wait=0) == 1
+    settle(loop)
+    assert seen and seen[0] is not threading.current_thread()
+    assert replies(lane, "dev-a")[-1]["ok"] is True
+
+
+def test_a_push_whose_device_went_before_it_was_kept_drops_the_new_pairing(loop, lane, records, relay, monkeypatch):
+    guest = add_guest(records, "dev-a")
+    entered, release = threading.Event(), threading.Event()
+    real = guest_push.claim
+
+    def slow(request, *, owner):
+        entered.set()
+        assert release.wait(5)
+        return real(request, owner=owner)
+
+    monkeypatch.setattr(guest_push, "claim", slow)
+    lane.deliver(peer("dev-a"), protocol.PUSH, _push_request())
+    assert loop.poll_once(wait=0) == 1
+    assert entered.wait(5)
+    records.remove_device(guest.id, "dev-a")
+    release.set()
+    settle(loop)
+    assert replies(lane, "dev-a")[-1]["code"] == "revoked"
+    assert [c["credential"] for c in relay.calls if c["method"] == "DELETE"] == ["cred-ABC123"]

@@ -803,3 +803,30 @@ def test_the_upload_read_check_never_opens_a_writable_ledger(ledger, home, tmp_p
 
     monkeypatch.setattr(guest_rules.guest_ledger, "Ledger", no_writer)
     assert not _blocked(_tool("api_priv_a", "read_file", {"path": str(path)}))
+
+
+def test_the_child_parents_cap_evicts_one_entry_not_every_running_child(monkeypatch):
+    monkeypatch.setattr(plugin, "_CHILD_PARENTS_MAX", 2)
+    monkeypatch.setattr(plugin, "_child_parents", {})
+    monkeypatch.setattr(plugin, "_child_sessions", set())
+    for child in ("child-1", "child-2", "child-3"):
+        plugin._subagent_start(parent_session_id="parent", child_session_id=child, child_goal="g")
+    with plugin._children_lock:
+        assert set(plugin._child_parents) == {"child-2", "child-3"}
+        assert all(parent == "parent" for parent in plugin._child_parents.values())
+
+
+def test_a_locked_ledger_holds_the_owner_under_two_seconds(ledger, home):
+    import time
+    ledger.begin("turn-0942", "g-a", "api_priv_a", "laifu")
+    holder = sqlite3.connect(ledger.path, isolation_level=None)
+    holder.execute("PRAGMA journal_mode=DELETE")
+    holder.execute("BEGIN EXCLUSIVE")
+    try:
+        started = time.monotonic()
+        result = _tool("owner_chat", plugin.call_tool.TOOL_NAME)
+        assert _blocked(result) and "try again" in result["message"].lower()
+        assert time.monotonic() - started < 2.0
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()

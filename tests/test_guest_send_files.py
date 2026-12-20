@@ -180,3 +180,72 @@ def test_revoking_with_chats_deletes_the_guests_uploads(loop, lane, api, records
     lane.peer = lambda device_id: None
     handlers.revoke(root, guest.id, delete_chats=True, loop=loop)
     assert not path.parent.exists() and loop.ledger.upload(folder) is None
+
+
+def test_an_unfinished_upload_refusal_is_not_kept_for_the_same_send(loop, lane, api, records):
+    guest = add_guest(records, "dev-a")
+    data = os.urandom(protocol.CHUNK_BYTES + 10)
+    folder = "20261219-" + "f" * 32
+    chunks = [{"req": f"req_up{i:06d}", "upload": folder, "name": "a.jpg", "size": len(data),
+               "sha256": hashlib.sha256(data).hexdigest(), "i": i, "of": 2,
+               "data": base64.b64encode(data[i * protocol.CHUNK_BYTES:(i + 1) * protocol.CHUNK_BYTES]).decode()}
+              for i in range(2)]
+    loop.files.take_chunk(guest.id, chunks[0])
+    body = send("turn-0002", "x", files=[{"upload": folder, "name": "a.jpg"}])
+    _run(loop, lane, body)
+    assert [r["code"] for r in replies(lane, "dev-a")] == ["upload_incomplete"]
+    assert loop.ledger.get("turn-0002") is None
+    loop.files.take_chunk(guest.id, chunks[1])
+    lane.deliver(peer("dev-a"), protocol.SEND, body)  # same req, after the upload completed
+    assert loop.poll_once(wait=0) == 1
+    settle(loop)
+    assert loop.ledger.get("turn-0002") is not None and api.streams()
+    assert len([r for r in replies(lane, "dev-a") if r.get("code") == "upload_incomplete"]) == 1
+
+
+def test_revoking_with_chats_deletes_uploads_in_gone_chats_and_keeps_the_others(loop, lane, api, records, root,
+                                                                                monkeypatch):
+    guest = add_guest(records, "dev-a")
+    gone_folder, gone_path = _store(loop, guest.id, "private.png", PNG, 11)
+    kept_folder, kept_path = _store(loop, guest.id, "shared.png", PNG, 12)
+    loop.ledger.set_upload_chat(gone_folder, "c_private")
+    loop.ledger.set_upload_chat(kept_folder, "s_owner")
+    loop.ledger.add_chat(ledger_module.Chat("c_private", "laifu", guest.id, "private", 1))
+    monkeypatch.setattr(turns, "delete_chat", lambda url, key, chat_id: True)
+    lane.forget = lambda device_id: None
+    lane.peer = lambda device_id: None
+    handlers.revoke(root, guest.id, delete_chats=True, loop=loop)
+    assert not gone_path.parent.exists() and loop.ledger.upload(gone_folder) is None
+    assert kept_path.exists() and loop.ledger.upload(kept_folder) is not None
+
+
+def test_a_file_window_is_sent_off_the_reading_thread(loop, lane, api, records, monkeypatch):
+    import threading
+    import time
+    guest = add_guest(records, "dev-a")
+    loop.ledger.add_chat(ledger_module.Chat("c_file", "laifu", guest.id, "private", 1))
+    path = loop.root / "profiles" / "laifu" / "cache" / "report.pdf"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"%PDF" + os.urandom(protocol.CHUNK_BYTES * 2))
+    entry = loop.files.offer(guest, str(path), chat=loop.ledger.chat("c_file"), chat_id="c_file", bot="laifu")
+    assert entry is not None
+    seen = []
+    started, release = threading.Event(), threading.Event()
+    real_send = lane.send
+
+    def recording(peer, kind, message_id, body):
+        started.set()
+        assert release.wait(5)
+        seen.append((threading.current_thread(), kind, message_id, body))
+        real_send(peer, kind, message_id, body)
+
+    monkeypatch.setattr(lane, "send", recording)
+    lane.deliver(peer("dev-a"), protocol.FILE, {"req": "req_file0001", "file": entry["file"], "from": 0})
+    before = time.monotonic()
+    assert loop.poll_once(wait=0) == 1
+    assert time.monotonic() - before < 1.0  # the handler returned while the mailbox call was still blocked
+    assert started.wait(5)
+    release.set()
+    settle(loop)
+    assert [s[1] for s in seen] == [protocol.REPLY] + [protocol.CHUNK] * 3
+    assert all(thread is not threading.current_thread() for thread, *_ in seen)

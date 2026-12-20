@@ -55,7 +55,7 @@ KEEP_DAYS = 30
 REPLY_KEEP_DAYS = 7
 HOOK_BUSY_MS = 1000
 FILE_NAME = "turns.db"
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 _DAY = 86400
 
 
@@ -154,8 +154,19 @@ CREATE TABLE IF NOT EXISTS offers (
 CREATE INDEX IF NOT EXISTS offers_path ON offers (guest, path, size, mtime_ns);
 """
 
-_TURN_COLUMNS = ("id, guest_id, chat_id, profile, run_id, state, last_n, text, failure, "
-                 "retry_of, started_at, ended_at, usage, prompt_sha, extras")
+_TURN_COLUMNS_BASE = ("id, guest_id, chat_id, profile, run_id, state, last_n, text, failure, "
+                      "retry_of, started_at, ended_at, usage, prompt_sha")
+_TURN_COLUMNS = _TURN_COLUMNS_BASE + ", extras"
+
+
+def _turn_columns(connection: sqlite3.Connection) -> str:
+    """The turns columns to select: a v4 ledger has no ``extras`` column yet,
+    and the gateway's read-only hooks still read it (as no extras)."""
+    try:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(turns)")}
+    except sqlite3.Error:
+        return _TURN_COLUMNS
+    return _TURN_COLUMNS if "extras" in columns else _TURN_COLUMNS_BASE
 
 
 # The rows that belong to one turn, dropped with it.
@@ -191,6 +202,19 @@ def _migrate(connection: sqlite3.Connection) -> None:
         if "extras" not in {row[1] for row in connection.execute("PRAGMA table_info(turns)")}:
             connection.execute("ALTER TABLE turns ADD COLUMN extras TEXT")
         connection.execute("PRAGMA user_version=5")
+    if version < 6:
+        # v6: an offer names the file's inode and device, so a swap with the same size and mtime is
+        # caught; a refused upload (a digest mismatch) is remembered for guest.attach.
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(offers)")}
+        if "ino" not in columns:
+            connection.execute("ALTER TABLE offers ADD COLUMN ino INTEGER")
+        if "dev" not in columns:
+            connection.execute("ALTER TABLE offers ADD COLUMN dev INTEGER")
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS upload_failures ("
+            "folder TEXT PRIMARY KEY, guest TEXT NOT NULL, code TEXT NOT NULL, at INTEGER NOT NULL)")
+        connection.execute("CREATE INDEX IF NOT EXISTS upload_failures_guest ON upload_failures (guest, at)")
+        connection.execute("PRAGMA user_version=6")
 
 
 def _turn(connection: sqlite3.Connection, row: tuple) -> Turn:
@@ -205,7 +229,8 @@ def _turn(connection: sqlite3.Connection, row: tuple) -> Turn:
         id=row[0], guest_id=row[1], chat_id=row[2], profile=row[3], run_id=row[4], state=row[5],
         last_n=row[6], text=row[7], failure=row[8], tools=tuple((t[0], t[1], t[2]) for t in tools),
         retry_of=row[9], started_at=row[10], ended_at=row[11],
-        usage=usage if isinstance(usage, dict) else {}, prompt_sha=row[13], extras=_extras(row[14]),
+        usage=usage if isinstance(usage, dict) else {}, prompt_sha=row[13],
+        extras=_extras(row[14] if len(row) > 14 else None),
     )
 
 
@@ -293,6 +318,8 @@ class Ledger:
                         connection.execute(f"DELETE FROM {table} WHERE turn_id=?", (turn_id,))
                     connection.execute("DELETE FROM turns WHERE id=?", (turn_id,))
                 connection.execute("DELETE FROM replies WHERE at<?", (now - REPLY_KEEP_DAYS * _DAY,))
+                connection.execute("DELETE FROM offers WHERE at<?", (now - KEEP_DAYS * _DAY,))
+                connection.execute("DELETE FROM upload_failures WHERE at<?", (now - KEEP_DAYS * _DAY,))
         except sqlite3.Error as exc:
             logger.warning("conduit_push: guest ledger prune failed (%s)", type(exc).__name__)
 
@@ -301,7 +328,7 @@ class Ledger:
     def begin(self, turn_id: str, guest_id: str, chat_id: str, profile: str, *,
               retry_of: Optional[str] = None, prompt_sha: Optional[str] = None) -> tuple[Turn, bool]:
         with self._write() as connection:
-            row = connection.execute(f"SELECT {_TURN_COLUMNS} FROM turns WHERE id=?", (turn_id,)).fetchone()
+            row = connection.execute(f"SELECT {_turn_columns(connection)} FROM turns WHERE id=?", (turn_id,)).fetchone()
             if row is not None:
                 return _turn(connection, row), False
             # One retry per turn, checked in the same write as the insert, so two retries of one attempt
@@ -313,14 +340,14 @@ class Ledger:
                 "INSERT INTO turns (id, guest_id, chat_id, profile, state, retry_of, started_at, prompt_sha) "
                 "VALUES (?,?,?,?,?,?,?,?)",
                 (turn_id, guest_id, chat_id, profile, "running", retry_of, self._now(), prompt_sha))
-            row = connection.execute(f"SELECT {_TURN_COLUMNS} FROM turns WHERE id=?", (turn_id,)).fetchone()
+            row = connection.execute(f"SELECT {_turn_columns(connection)} FROM turns WHERE id=?", (turn_id,)).fetchone()
             return _turn(connection, row), True
 
     def get(self, turn_id: str) -> Optional[Turn]:
         with self._read() as connection:
             if connection is None:
                 return None
-            row = connection.execute(f"SELECT {_TURN_COLUMNS} FROM turns WHERE id=?", (turn_id,)).fetchone()
+            row = connection.execute(f"SELECT {_turn_columns(connection)} FROM turns WHERE id=?", (turn_id,)).fetchone()
             return _turn(connection, row) if row else None
 
     def set_run(self, turn_id: str, run_id: str) -> None:
@@ -436,7 +463,7 @@ class Ledger:
             if connection is None:
                 return []
             rows = connection.execute(
-                f"SELECT {_TURN_COLUMNS} FROM turns WHERE guest_id=? AND state IN ('running','waiting') "
+                f"SELECT {_turn_columns(connection)} FROM turns WHERE guest_id=? AND state IN ('running','waiting') "
                 "ORDER BY started_at, id", (guest_id,)).fetchall()
             return [_turn(connection, r) for r in rows]
 
@@ -445,9 +472,18 @@ class Ledger:
             if connection is None:
                 return []
             rows = connection.execute(
-                f"SELECT {_TURN_COLUMNS} FROM turns WHERE state IN ('running','waiting') "
+                f"SELECT {_turn_columns(connection)} FROM turns WHERE state IN ('running','waiting') "
                 "ORDER BY started_at, id").fetchall()
             return [t for t in (_turn(connection, r) for r in rows) if t.id not in alive]
+
+    def has_live_turns(self) -> bool:
+        """Whether any turn is running or waiting (the loop's work check, so an
+        orphaned turn is recovered even after its guest and invite are gone)."""
+        with self._read() as connection:
+            if connection is None:
+                return False
+            return connection.execute(
+                "SELECT EXISTS (SELECT 1 FROM turns WHERE state IN ('running','waiting'))").fetchone()[0] != 0
 
     # Batches ----------------------------------------------------------------------
 
@@ -487,6 +523,24 @@ class Ledger:
             row = connection.execute(
                 "SELECT id, profile, started_by, mode, created_at FROM chats WHERE id=?", (chat_id,)).fetchone()
             return Chat(*row) if row else None
+
+    def chats(self, chat_ids: list[str]) -> dict[str, Chat]:
+        """The ledger's rows for these chat ids, one read (a chat it doesn't
+        know is left out)."""
+        ids = list(dict.fromkeys(chat_ids))
+        if not ids:
+            return {}
+        found: dict[str, Chat] = {}
+        with self._read() as connection:
+            if connection is None:
+                return found
+            for start in range(0, len(ids), 500):
+                part = ids[start:start + 500]
+                marks = ",".join("?" for _ in part)
+                for row in connection.execute(
+                        f"SELECT id, profile, started_by, mode, created_at FROM chats WHERE id IN ({marks})", part):
+                    found[row[0]] = Chat(*row)
+        return found
 
     def chats_of(self, guest_id: str) -> list[Chat]:
         with self._read() as connection:
@@ -674,7 +728,28 @@ class Ledger:
         with self._write() as connection:
             connection.execute("DELETE FROM uploads WHERE folder=?", (folder,))
             connection.execute("DELETE FROM upload_chats WHERE folder=?", (folder,))
+            connection.execute("DELETE FROM upload_failures WHERE folder=?", (folder,))
             connection.execute("DELETE FROM offers WHERE path LIKE ?", (f"%{os.sep}{folder}{os.sep}%",))
+
+    def fail_upload(self, folder: str, guest_id: str, code: str) -> None:
+        """Remembers that an upload of ``guest_id``'s was refused (a digest
+        mismatch), so a later guest.attach answers its code instead of no_upload."""
+        with self._write() as connection:
+            connection.execute("INSERT OR REPLACE INTO upload_failures (folder, guest, code, at) VALUES (?,?,?,?)",
+                               (folder, guest_id, code, self._now()))
+
+    def upload_failure(self, folder: str) -> Optional[dict]:
+        """The refusal remembered for ``folder``: ``{folder, guest, code, at}``, or None."""
+        with self._read() as connection:
+            if connection is None:
+                return None
+            row = connection.execute(
+                "SELECT folder, guest, code, at FROM upload_failures WHERE folder=?", (folder,)).fetchone()
+        return dict(zip(("folder", "guest", "code", "at"), row)) if row else None
+
+    def clear_upload_failure(self, folder: str, guest_id: str) -> None:
+        with self._write() as connection:
+            connection.execute("DELETE FROM upload_failures WHERE folder=? AND guest=?", (folder, guest_id))
 
     def set_upload_chat(self, folder: str, chat_id: str) -> None:
         """A chat a send named the upload in (each one is kept: one upload can be sent in several chats)."""
@@ -693,32 +768,36 @@ class Ledger:
     # Offers ---------------------------------------------------------------------------
 
     def put_offer(self, guest_id: str, path: str, size: int, mtime_ns: int, name: str, mime: str, *,
-                  bot: Optional[str] = None, chat: Optional[str] = None) -> str:
+                  bot: Optional[str] = None, chat: Optional[str] = None, ino: Optional[int] = None,
+                  dev: Optional[int] = None) -> str:
         """The offer id ``guest_id`` fetches ``path`` by, shown by ``bot`` in
         ``chat`` (None for a bot's picture): the one it was given while the
-        file's size and mtime hold, a new one once they change."""
+        file's size, mtime, inode and device hold, a new one once they change."""
         with self._write() as connection:
             # An earlier offer of the file as it was stays, so fetching it answers "gone".
-            row = connection.execute("SELECT id FROM offers WHERE guest=? AND path=? AND size=? AND mtime_ns=? "
-                                     "AND bot IS ? AND chat IS ?",
-                                     (guest_id, path, int(size), int(mtime_ns), bot, chat)).fetchone()
+            row = connection.execute(
+                "SELECT id FROM offers WHERE guest=? AND path=? AND size=? AND mtime_ns=? AND ino IS ? "
+                "AND dev IS ? AND bot IS ? AND chat IS ?",
+                (guest_id, path, int(size), int(mtime_ns), ino, dev, bot, chat)).fetchone()
             if row is not None:
                 return row[0]
             offer = "f." + secrets.token_hex(16)
             connection.execute(
-                "INSERT INTO offers (id, guest, path, size, mtime_ns, name, mime, at, bot, chat) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (offer, guest_id, path, int(size), int(mtime_ns), name, mime, self._now(), bot, chat))
+                "INSERT INTO offers (id, guest, path, size, mtime_ns, name, mime, at, bot, chat, ino, dev) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (offer, guest_id, path, int(size), int(mtime_ns), name, mime, self._now(), bot, chat, ino, dev))
             return offer
 
     def offer(self, guest_id: str, offer_id: str) -> Optional[dict]:
         """``guest_id``'s offer ``offer_id``; None for one that isn't theirs."""
         with self._read() as connection:
             row = connection.execute(
-                "SELECT id, path, size, mtime_ns, name, mime, sha256, bot, chat FROM offers WHERE id=? AND guest=?",
-                (offer_id, guest_id)).fetchone() if connection is not None else None
+                "SELECT id, path, size, mtime_ns, name, mime, sha256, bot, chat, ino, dev FROM offers "
+                "WHERE id=? AND guest=?", (offer_id, guest_id)).fetchone() if connection is not None else None
         if row is None:
             return None
-        return dict(zip(("id", "path", "size", "mtime_ns", "name", "mime", "sha256", "bot", "chat"), row))
+        return dict(zip(("id", "path", "size", "mtime_ns", "name", "mime", "sha256", "bot", "chat",
+                         "ino", "dev"), row))
 
     def set_offer_sha(self, offer_id: str, sha256: str) -> None:
         with self._write() as connection:
@@ -735,6 +814,7 @@ class Ledger:
             connection.execute("DELETE FROM replies WHERE guest_id=?", (guest_id,))
             connection.execute("DELETE FROM allows WHERE guest_id=?", (guest_id,))
             connection.execute("DELETE FROM offers WHERE guest=?", (guest_id,))
+            connection.execute("DELETE FROM upload_failures WHERE guest=?", (guest_id,))
             if chats:
                 connection.execute("DELETE FROM chats WHERE started_by=?", (guest_id,))
 
@@ -765,7 +845,7 @@ def _active(connection: Optional[sqlite3.Connection], session_id: str) -> Option
     if connection is None:
         return None
     row = connection.execute(
-        f"SELECT {_TURN_COLUMNS} FROM turns WHERE state IN ('running','waiting') AND (chat_id=? OR run_id=? "
+        f"SELECT {_turn_columns(connection)} FROM turns WHERE state IN ('running','waiting') AND (chat_id=? OR run_id=? "
         "OR id IN (SELECT turn_id FROM turn_sessions WHERE session_id=?)) "
         "ORDER BY started_at DESC LIMIT 1", (session_id, session_id, session_id)).fetchone()
     return _turn(connection, row) if row else None
@@ -776,7 +856,7 @@ def _active_run(connection: Optional[sqlite3.Connection], run_id: str) -> Option
     if connection is None:
         return None
     row = connection.execute(
-        f"SELECT {_TURN_COLUMNS} FROM turns WHERE state IN ('running','waiting') AND run_id=? "
+        f"SELECT {_turn_columns(connection)} FROM turns WHERE state IN ('running','waiting') AND run_id=? "
         "ORDER BY started_at DESC LIMIT 1", (run_id,)).fetchone()
     return _turn(connection, row) if row else None
 
@@ -817,6 +897,8 @@ def upload_for_hook(home: Path, folder: str) -> Optional[dict]:
     gateway's hooks: read-only, like ``guest_turn_for_session``. None when
     there is none; ``LedgerReadError`` when it can't be read."""
     def read(connection: sqlite3.Connection) -> Optional[dict]:
+        if connection.execute("PRAGMA user_version").fetchone()[0] < 5:
+            return None  # before uploads existed: none kept
         row = connection.execute("SELECT folder, guest, name, size, sha256, at FROM uploads WHERE folder=?",
                                  (folder,)).fetchone()
         if row is None:

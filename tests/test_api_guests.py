@@ -216,6 +216,15 @@ def test_chat_authors_name_the_guest_who_started_a_shared_chat(host):
     assert response.json() == {"chat_mei": {"guest": guest.id, "name": "Mei"}}
 
 
+def test_chat_authors_reads_the_ledgers_chats_in_one_batch(host, monkeypatch):
+    guest = add_guest(host.records, "dev-a", name="Mei")
+    host.ledger.add_chat(ledger_module.Chat("chat_mei", "laifu", guest.id, "shared", 1))
+    monkeypatch.setattr(host.ledger, "chat", lambda *_a: pytest.fail("per-chat read"))
+    response = _client().get(f"{BASE}/guests/chat-authors", params={"ids": "chat_mei,chat_other"})
+    assert response.status_code == 200, response.text
+    assert response.json() == {"chat_mei": {"guest": guest.id, "name": "Mei"}}
+
+
 @pytest.mark.parametrize("ids", ["", ",".join(f"c{n}" for n in range(201)), "a" * 300])
 def test_chat_authors_refuses_a_bad_list(host, ids):
     response = _client().get(f"{BASE}/guests/chat-authors", params={"ids": ids})

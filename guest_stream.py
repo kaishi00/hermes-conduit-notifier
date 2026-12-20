@@ -103,13 +103,16 @@ class StreamPump:
             self._pending.append(item)
             self._cond.notify_all()
 
-    def prompt(self, prompt: str, kind: str, text: str, choices: list[str]) -> None:
-        """Sends a ``guest.prompt`` after everything fed so far, with the next n."""
+    def prompt(self, prompt: str, kind: str, text: str, choices: list[str],
+               after: Optional[Callable[[], None]] = None) -> None:
+        """Sends a ``guest.prompt`` after everything fed so far, with the next n.
+        ``after`` runs once it went (e.g. the guest's approval push, which must
+        not arrive before the prompt itself)."""
         body = guest_protocol.prompt_body(self._turn, 0, prompt, kind, text, choices)  # refuses a bad one now
         with self._cond:
             if self._closing is not None or self._stats["failed"]:
                 return
-            self._pending.append({"t": _PROMPT, "body": body})
+            self._pending.append({"t": _PROMPT, "body": body, "after": after})
             self._cond.notify_all()
 
     def finish(self, text: str, usage: dict, *, parts: bool = False, files: Any = (), cards: Any = None) -> None:
@@ -157,7 +160,7 @@ class StreamPump:
                     if batch is None and closing is None:
                         continue
                 if batch is not None:
-                    n, kind, body = batch
+                    n, kind, body, after = batch
                     try:
                         self._hook(self._on_batch, self._turn, n, kind, body)
                     except HookRefused as refusal:
@@ -169,6 +172,8 @@ class StreamPump:
                         return
                     if not self._deliver(kind, n, body):
                         return
+                    if after is not None:
+                        self._hook(after)
                     with self._cond:
                         self._stats["batches"] += 1
                     continue
@@ -185,15 +190,16 @@ class StreamPump:
             self._stats["failed"] = True
             self._pending.clear()
 
-    def _take_batch(self) -> Optional[tuple[int, str, dict]]:
-        """Called with the lock held: the next envelope's ``n``, kind and body
-        (a stream batch, or a prompt once what came before it went), or None."""
+    def _take_batch(self) -> Optional[tuple[int, str, dict, Optional[Callable[[], None]]]]:
+        """Called with the lock held: the next envelope's ``n``, kind, body and
+        (for a prompt) the callback to run once it went; or None."""
         if not self._pending:
             return None
         n = self._n
         if self._pending[0]["t"] == _PROMPT:
+            entry = self._pending.pop(0)
             self._n += 1
-            return n, guest_protocol.PROMPT, {**self._pending.pop(0)["body"], "n": n}
+            return n, guest_protocol.PROMPT, {**entry["body"], "n": n}, entry.get("after")
         base = _encoded_len({"turn": self._turn, "n": n, "items": []})
         budget = self._max - base
         items: list[dict] = []
@@ -230,7 +236,7 @@ class StreamPump:
                 budget -= cost
                 self._pending.pop(0)
         self._n += 1
-        return n, guest_protocol.STREAM, guest_protocol.stream_body(self._turn, n, items)
+        return n, guest_protocol.STREAM, guest_protocol.stream_body(self._turn, n, items), None
 
     def _deliver_closing(self, kind: str, args: tuple) -> None:
         with self._cond:

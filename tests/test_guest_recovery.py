@@ -742,3 +742,21 @@ def test_a_failed_turn_with_no_tool_left_started_lists_none(loop, lane, api, rec
     lane.deliver(device, protocol.SYNC, sync("turn-0162"))
     loop.poll_once(wait=0)
     assert _closes(lane, device, "turn-0162") == [(message_id, body)] * 2
+
+
+def test_a_close_that_drops_oversized_extras_records_what_it_sent(loop, lane, api, records, root, monkeypatch):
+    add_guest(records, "dev-a")
+    device = peer("dev-a")
+    huge = {"cards": [{"type": "stats", "title": "Huge", "stats": [{"label": "A", "value": "x" * 200_000}]}]}
+    monkeypatch.setattr(handlers, "close_of", lambda *args: ("Done.", {"cards": huge}))
+    lane.deliver(device, protocol.SEND, send("turn-0901"))
+    assert loop.poll_once(wait=0) == 1
+    settle(loop)
+    done = lane.to(device, protocol.DONE)
+    assert done and all("cards" not in entry[3] for entry in done)
+    turn = ledger_module.Ledger(root).get("turn-0901")
+    assert turn.state == "done" and not turn.extras.get("cards")
+    lane.deliver(device, protocol.SYNC, sync("turn-0901"))
+    assert loop.poll_once(wait=0) == 1
+    settle(loop)
+    assert len(lane.to(device, protocol.DONE)) == 2 * len(done)

@@ -588,12 +588,17 @@ def _guest_sandbox(kwargs: dict[str, Any], *, private_chat: bool = False, home: 
         except Exception:  # noqa: BLE001 — no home, no ledger to read
             return None
     for attempt in range(room_memory.READ_RETRIES + 1):
+        started = time.monotonic()
         try:
             if not _guest_ledger_exists(home):
                 return None
             return _guest_decide(home, ids, kwargs, private_chat)
         except (guest_ledger.LedgerReadError, sqlite3.OperationalError) as exc:
-            if attempt < room_memory.READ_RETRIES:
+            # A locked ledger already waited HOOK_BUSY_MS in its read; retry only
+            # while the whole check still fits that budget, so a locked store
+            # doesn't stall the owner's hooks for seconds.
+            if attempt < room_memory.READ_RETRIES \
+                    and time.monotonic() - started < guest_ledger.HOOK_BUSY_MS / 1000.0 / 4:
                 time.sleep(room_memory.READ_RETRY_PAUSE)
                 continue
             failure: Exception = exc
@@ -2271,8 +2276,9 @@ def _subagent_start(**kwargs: Any) -> None:
             _child_sessions.add(child)
             parent = _text(kwargs.get("parent_session_id"))
             if parent and parent != child:
-                if len(_child_parents) >= _CHILD_PARENTS_MAX:
-                    _child_parents.clear()
+                if len(_child_parents) >= _CHILD_PARENTS_MAX and child not in _child_parents:
+                    stale = next((key for key in _child_parents if key not in _child_sessions), None)
+                    _child_parents.pop(stale if stale is not None else next(iter(_child_parents)), None)
                 _child_parents[child] = parent
     # It shows under its parent's running turn, for a chat opened in another app (live_steps).
     _quietly(live_steps.agent_started, _text(kwargs.get("parent_session_id")), child, kwargs.get("child_goal"))
