@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.317.3 (2026-12-20)
+
+### Fixes
+
+- An older push relay no longer causes a delivery error on every turn. Conduit tells you when the relay needs an update for cross-device notification clearing and checks again automatically.
+
 ## 0.317.2 (2026-12-20)
 
 ### Fixes
