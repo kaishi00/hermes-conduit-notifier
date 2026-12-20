@@ -126,3 +126,35 @@ def test_install_wraps_memory_manager_prefetch_and_uninstall_restores_it(tmp_pat
 
     coord.uninstall()
     assert MemoryManager.prefetch_all is own
+
+
+def test_voice_and_room_guards_install_and_uninstall_together(monkeypatch):
+    import sys
+    import types
+
+    coord = _load()
+    room = importlib.util.spec_from_file_location("conduit_room_memory_for_voice_test", ROOT / "room_memory.py")
+    room_module = importlib.util.module_from_spec(room)
+    room.loader.exec_module(room_module)
+
+    calls = []
+
+    class MemoryManager:
+        def prefetch_all(self, query, *, session_id=""):
+            calls.append(query)
+            return "turn recall"
+
+    module = types.ModuleType("agent.memory_manager")
+    module.MemoryManager = MemoryManager
+    monkeypatch.setitem(sys.modules, "agent", types.ModuleType("agent"))
+    monkeypatch.setitem(sys.modules, "agent.memory_manager", module)
+    monkeypatch.delitem(sys.modules, coord.ON_DUTY, raising=False)
+    monkeypatch.delitem(sys.modules, room_module.ON_DUTY, raising=False)
+
+    own = MemoryManager.prefetch_all
+    assert coord.install() and room_module.install()
+    assert MemoryManager.prefetch_all is not own
+    room_module.uninstall()
+    assert MemoryManager.prefetch_all is not own, "the voice wrapper stays until it uninstalls"
+    coord.uninstall()
+    assert MemoryManager.prefetch_all is own

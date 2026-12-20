@@ -882,6 +882,7 @@ async def get_memory_context(response: Response, profile: Optional[str] = None) 
 
 
 MEMORY_VOICE_SETTING_LOOKUP_TIMEOUT_S = 0.25
+_voice_recall_lookup_warning_logged = False
 
 
 async def _voice_recall_default_for_profile(profile: Optional[str]) -> int:
@@ -897,8 +898,12 @@ async def _voice_recall_default_for_profile(profile: Optional[str]) -> int:
     except (HTTPException, core.TokenError):
         raise
     except (asyncio.TimeoutError, TimeoutError):
-        logger.warning("Reading voice_recall_timeout_ms took over %.2fs; using the default %d ms",
-                       MEMORY_VOICE_SETTING_LOOKUP_TIMEOUT_S, MEMORY_VOICE_RECALL_TIMEOUT_MS)
+        global _voice_recall_lookup_warning_logged
+        with _voice_recall_setting_lock:
+            if not _voice_recall_lookup_warning_logged:
+                _voice_recall_lookup_warning_logged = True
+                logger.warning("Reading voice_recall_timeout_ms took over %.2fs; using the default %d ms",
+                               MEMORY_VOICE_SETTING_LOOKUP_TIMEOUT_S, MEMORY_VOICE_RECALL_TIMEOUT_MS)
         return MEMORY_VOICE_RECALL_TIMEOUT_MS
     except ImportError as exc:
         if not _is_missing_memory_modules(exc):
