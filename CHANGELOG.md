@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.313.0 (2026-12-20)
+
+### New and improved
+
+- Reading a chat, or answering an approval or a question, on one device now clears that notification from your other devices. On a relay before 0.35 the clear is ignored and everything works as before.
+- Declining a call on the computer now stops the iPhone and Apple Watch ringing for it, without counting the call as answered.
+
 ## 0.312.0 (2026-12-20)
 
 ### New and improved
