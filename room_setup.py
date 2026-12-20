@@ -538,10 +538,10 @@ def _approval_mode(value: Any) -> str:
 
 
 def _plan(hermes: Hermes, home: Path, profile: str, ceiling: Any, mcp_servers: Any = None,
-          *, probe_ports: bool = True) -> _Plan:
+          *, probe_ports: bool = True, choices: Optional[list[dict]] = None) -> _Plan:
     home = Path(home)
     root = room_identity.root_home(home)
-    choices = _choices(hermes)
+    choices = _choices(hermes) if choices is None else choices
     asked = None if ceiling is None else _checked_ceiling(ceiling, choices)
     listed_mcp = _mcp_choices(hermes, home)
     mcp_offered, mcp_known = listed_mcp if listed_mcp is not None else ([], set())
@@ -760,14 +760,34 @@ def _view(hermes: Hermes, home: Path, profile: str, plan: _Plan) -> dict:
 # --- The switch ------------------------------------------------------------------------
 
 
-def ready_for_guests(hermes: Hermes, home: Path, profile: str) -> bool:
+def guest_toolset_choices(hermes: Hermes) -> list[dict]:
+    """The toolsets a room ceiling can name, for a readiness check that covers
+    several profiles: the Hermes/toolset catalog is installation-wide, so one
+    read can be shared across the bots in a single check."""
+    return _choices(hermes)
+
+
+def guest_readiness(hermes: Hermes, home: Path, profile: str, *,
+                    choices: Optional[list[dict]] = None) -> tuple[bool, Optional[str]]:
+    """Same local checks as GET rooms/setup, without building the policy preview
+    or probing for free ports under the guest records lock, plus the first safe
+    owner-facing blocker message when one blocks setup. A stopped server always
+    needs a restart, regardless of which ports are free."""
+    plan = _plan(hermes, home, profile, None, probe_ports=False, choices=choices)
+    server = plan.server
+    ready = (not plan.needs and not plan.blockers and server.enabled and server.key_set
+             and plan.profile_key and server.running and not server.error)
+    blocker = next((text for item in plan.blockers
+                    if isinstance(item, dict) and (text := _plain(item.get("message")))), None)
+    return ready, blocker
+
+
+def ready_for_guests(hermes: Hermes, home: Path, profile: str, *,
+                     choices: Optional[list[dict]] = None) -> bool:
     """Same local checks as GET rooms/setup, without building the policy preview
     or probing for free ports under the guest records lock. A stopped server
     always needs a restart, regardless of which ports are free."""
-    plan = _plan(hermes, home, profile, None, probe_ports=False)
-    server = plan.server
-    return (not plan.needs and not plan.blockers and server.enabled and server.key_set
-            and plan.profile_key and server.running and not server.error)
+    return guest_readiness(hermes, home, profile, choices=choices)[0]
 
 
 def state(hermes: Hermes, home: Path, profile: str, ceiling: Any = None, mcp_servers: Any = None) -> dict:

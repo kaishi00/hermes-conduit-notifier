@@ -572,6 +572,24 @@ def test_a_version_4_ledger_is_read_by_hooks_before_a_writer_migrates_it(tmp_pat
     assert ledger_module.guest_turn_for_session(tmp_path, "c1").extras == {}
 
 
+def test_a_version_6_hook_read_skips_the_table_info_pragma(tmp_path, clock, monkeypatch):
+    ledger = Ledger(tmp_path, clock=clock)
+    ledger.begin("t1", "g1", "c1", "rei")
+    traced = []
+    real = ledger_module._open_readonly
+
+    def traced_open(*args, **kwargs):
+        connection = real(*args, **kwargs)
+        if connection is not None:
+            connection.set_trace_callback(traced.append)
+        return connection
+
+    monkeypatch.setattr(ledger_module, "_open_readonly", traced_open)
+    turn = ledger_module.guest_turn_for_session(tmp_path, "c1")
+    assert turn is not None and turn.id == "t1"
+    assert not any("table_info" in sql.lower() for sql in traced)
+
+
 def test_offers_are_pruned_after_the_keep_window(tmp_path, clock):
     ledger = Ledger(tmp_path, clock=clock)
     offer = ledger.put_offer("g1", "/tmp/x.png", 3, 1, "x.png", "image/png", ino=1, dev=2)
