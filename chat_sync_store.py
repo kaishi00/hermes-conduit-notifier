@@ -190,7 +190,7 @@ def _draft_changes(value: Any) -> dict[str, dict[str, Any]]:
         # A single draft (with its key) must fit the file by itself, or
         # accepting it would evict every other draft and then drop it on the
         # same write. The key can be up to 200 multi-byte characters.
-        reserve = 64
+        reserve = _encoded_size({"by": "x" * 64, "received": 0.0}) + 64
         if _encoded_size(chat_id) + _encoded_size(parsed) > MAX_TOTAL_BYTES - reserve:
             raise ChatSyncError("too_large", "A draft is too large to keep")
         drafts[chat_id] = parsed
