@@ -6243,7 +6243,7 @@ def _hermes_approvals(home, mode):
 def test_the_settings_read_as_edit_bot_shows_them(home, hermes):
     settings = work.app_settings(home)
     assert settings == {"ok": True, "policy": "lookups", "policies": ["off", "strict", "lookups", "open"],
-                        "max_running": 4, "max_running_limit": 6,
+                        "max_running": 4, "max_running_limit": 12,
                         "after_restart": "continue", "workstream_approvals": "chats", "chat_approvals": "manual",
                         "workstream_model": None, "coordination": "ask",
                         "coordinations": ["off", "ask", "auto"], "quick_steps": 5,
@@ -6255,18 +6255,20 @@ def test_the_settings_read_as_edit_bot_shows_them(home, hermes):
 
 def test_a_settings_change_is_kept_and_takes_effect(home, hermes):
     assert start()["ok"]
-    changed = work.app_set_settings(home, {"policy": "off", "max_running": 4, "after_restart": "ask",
+    changed = work.app_set_settings(home, {"policy": "off", "max_running": 12, "after_restart": "ask",
                                            "workstream_approvals": "ask"})
     assert (changed["policy"], changed["max_running"], changed["after_restart"],
-            changed["workstream_approvals"]) == ("off", 4, "ask", "ask")
+            changed["workstream_approvals"]) == ("off", 12, "ask", "ask")
     assert start("Another")["error"] == "off"  # the cached policy doesn't outlive the change
     assert store_mod.Store(home).get("W1").status == "running"  # turning it off stops nothing
     assert work.app_set_settings(home, {"policy": "lookups"})["policy"] == "lookups"
+    store_mod.Store(home).set_max_running(15)
+    assert store_mod.Store(home).max_running() == 12
 
 
-@pytest.mark.parametrize("body", [{}, {"policy": "on"}, {"max_running": 0}, {"max_running": 7},
+@pytest.mark.parametrize("body", [{}, {"policy": "on"}, {"max_running": 0}, {"max_running": 13},
                                   {"max_running": True}, {"max_running": "3"}, {"after_restart": "never"},
-                                  {"workstream_approvals": "smart"}, {"policy": "off", "max_running": 9}])
+                                  {"workstream_approvals": "smart"}, {"policy": "off", "max_running": 15}])
 def test_a_bad_settings_change_changes_nothing(home, hermes, body):
     answer = work.app_set_settings(home, body)
     assert answer["ok"] is False and answer["error"] in ("missing", "invalid")

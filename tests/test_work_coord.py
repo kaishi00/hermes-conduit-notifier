@@ -490,6 +490,7 @@ def test_a_work_update_whose_turn_reported_nothing_for_other_work_adds_nothing(o
 
 
 def test_past_the_names_an_update_takes_it_says_how_many_more(on, hermes, home):
+    assert coord.TURN_OTHERS == store_mod.MAX_RUNNING_LIMIT == 12
     start("Tests", "Run the test suite.")
     w1 = on.get("W1")
     on.event_add("W1", "found", "worker", "the sync test fails", source="session:x")
