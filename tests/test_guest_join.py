@@ -1023,6 +1023,30 @@ def test_another_devices_invite_checks_the_guests_own_bots(host, monkeypatch):
     handlers.invite_link(host.root, "Mei", "shared", ("laifu",), guest_id=guest_id, owner="Eric", loop=host)
 
 
+def test_an_invite_for_a_revoked_or_unknown_guest_answers_unknown_guest_not_bot_not_ready(host, monkeypatch):
+    # No Set up would help: the guest is gone, so that's what the owner hears.
+    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile: False)
+    revoked = add_guest(host.records, "dev-a", bots=("kumo",)).id
+    host.records.revoke(revoked)
+    for guest_id in (revoked, "g_" + "0" * 16):
+        with pytest.raises(records_module.GuestRecordError) as refused:
+            handlers.invite_link(host.root, "Mei", "shared", ("kumo",), guest_id=guest_id, owner="Eric", loop=host)
+        assert refused.value.code == "unknown_guest"
+
+
+def test_records_update_vets_bots_against_the_ones_it_replaces(host):
+    guest_id = add_guest(host.records, "dev-a", bots=("kumo",)).id
+    seen = []
+    host.records.update(guest_id, bots=("kumo", "laifu"), vet_bots=lambda had, given: seen.append((had, given)))
+    assert seen == [(("kumo",), ("kumo", "laifu"))]
+    with pytest.raises(records_module.GuestRecordError):
+        host.records.update(guest_id, bots=("laifu",), vet_bots=lambda had, given: (_ for _ in ()).throw(
+            records_module.GuestRecordError("bot_not_ready", "no")))
+    assert host.records.get(guest_id).bots == ("kumo", "laifu")
+    host.records.update(guest_id, name="Mei", vet_bots=lambda had, given: seen.append("called"))
+    assert "called" not in seen
+
+
 def test_serves_guests_is_false_when_hermes_or_the_home_cant_be_read(tmp_path, monkeypatch):
     for error in (OSError("unreadable"), ValueError("bad config")):
         def endpoint(home, profile, error=error):

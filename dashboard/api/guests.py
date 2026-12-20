@@ -283,11 +283,10 @@ async def patch_guest(guest_id: str, request: Request, response: Response) -> An
     def change(loop: Any) -> dict:
         if not _guest(loop, guest_id).active:
             raise _Refused("revoked", "That guest is being revoked")
-        if "bots" in checked:
-            # A bot newly given must serve guests; one the guest already has stays as it is.
-            had = set(_guest(loop, guest_id).bots)
-            handlers.refuse_unready(loop.home, [bot for bot in loop.records._check_bots(checked["bots"]) if bot not in had])
-        guest = loop.records.update(guest_id, **checked)
+        # A bot newly given must serve guests; one the guest already has stays as it is.
+        # Checked under the records' lock, against the bots this change replaces.
+        guest = loop.records.update(guest_id, **checked, vet_bots=lambda had, given: handlers.refuse_unready(
+            loop.home, [bot for bot in given if bot not in had]))
         return {"ok": True, "guest": handlers.guest_row(guest, loop.ledger)}
 
     return await _route(change, "change")

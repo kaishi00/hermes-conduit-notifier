@@ -392,7 +392,10 @@ class GuestRecords:
 
     def update(self, guest_id: str, *, name: Optional[str] = None, mode: Optional[str] = None,
                bots: Optional[tuple[str, ...]] = None, cap_per_day: Any = _UNSET,
-               commands: Optional[bool] = None) -> Guest:
+               commands: Optional[bool] = None,
+               vet_bots: Optional[Callable[[tuple[str, ...], tuple[str, ...]], None]] = None) -> Guest:
+        """``vet_bots(had, given)`` runs under the records lock when ``bots``
+        changes, so a refusal it raises sees the bots it replaces."""
         changes: dict[str, Any] = {}
         if name is not None:
             changes["name"] = self._check_name(name)
@@ -407,7 +410,10 @@ class GuestRecords:
                 raise GuestRecordError("invalid", "commands is true or false")
             changes["commands"] = commands
         with self._update() as state:
-            guest = replace(self._guest(state, guest_id), **changes)
+            current = self._guest(state, guest_id)
+            if vet_bots is not None and "bots" in changes:
+                vet_bots(current.bots, changes["bots"])
+            guest = replace(current, **changes)
             state.guests[guest_id] = guest
             return guest
 
