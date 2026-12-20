@@ -676,7 +676,9 @@ def _loop_for(root: Any, loop: Optional["GuestLoop"]) -> "GuestLoop":
 
 def serves_guests(home: Any, profile: str) -> bool:
     """Whether ``profile`` has the API server key a guest's chats go through
-    (``guest_turns.api_endpoint``): what rooms' Set up adds."""
+    (``guest_turns.api_endpoint``): what rooms' Set up adds. A profile home or
+    Hermes config that can't be read counts as not ready too, since a guest's
+    chats would fail the same way."""
     try:
         guest_turns.api_endpoint(guest_chats._profile_home(home, profile), profile)
     except guest_turns.API_ERRORS:  # no key, or a home or Hermes that can't be read: not ready either way
@@ -711,8 +713,12 @@ def invite_link(root: Any, name: str, mode: str, bots: tuple[str, ...], *, guest
     loop.records._check_mode(mode)
     checked = loop.records._check_bots(bots)
     existing = loop.records.get(guest_id) if guest_id is not None else None
-    # Another device joins with the guest's bots as they are, not the request's (unknown_guest answers below).
-    refuse_unready(loop.home, existing.bots if existing is not None else checked)
+    if guest_id is None:
+        refuse_unready(loop.home, checked)
+    elif existing is not None and existing.active:
+        # Another device joins with the guest's bots as they are, not the request's.
+        refuse_unready(loop.home, existing.bots)
+    # A guest that's gone or revoked: unknown_guest answers below, which no Set up would fix.
     owner = " ".join(owner.split())[:guest_records.MAX_NAME] if isinstance(owner, str) else ""
     owner = owner or OWNER_FALLBACK
     invite, secret = loop.records.invite(name, mode, tuple(bots), guest_id=guest_id, owner=owner)
