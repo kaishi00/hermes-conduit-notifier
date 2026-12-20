@@ -46,7 +46,7 @@ MAX_CHAT_IDS = 200
 MAX_CHAT_ID = 128
 # A records or mailbox refusal's code, as an HTTP status.
 _STATUS = {"invalid": 400, "unknown_bot": 400, "unknown_guest": 404, "unknown_device": 404, "revoked": 409,
-           "too_many_invites": 409, "too_many_guests": 409, "unreadable": 503, "mailbox_unavailable": 502,
+           "too_many_invites": 409, "too_many_guests": 409, "bot_not_ready": 409, "unreadable": 503, "mailbox_unavailable": 502,
            "run_still_going": 503}
 _PATCH_FIELDS = {"name", "mode", "bots", "cap_per_day", "commands"}
 
@@ -283,6 +283,10 @@ async def patch_guest(guest_id: str, request: Request, response: Response) -> An
     def change(loop: Any) -> dict:
         if not _guest(loop, guest_id).active:
             raise _Refused("revoked", "That guest is being revoked")
+        if "bots" in checked:
+            # A bot newly given must serve guests; one the guest already has stays as it is.
+            had = set(_guest(loop, guest_id).bots)
+            handlers.refuse_unready(loop.home, [bot for bot in loop.records._check_bots(checked["bots"]) if bot not in had])
         guest = loop.records.update(guest_id, **checked)
         return {"ok": True, "guest": handlers.guest_row(guest, loop.ledger)}
 

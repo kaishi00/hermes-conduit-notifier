@@ -85,6 +85,7 @@ def host(tmp_path, monkeypatch):
     lane = InviteLane()
     loop = loop_module.GuestLoop(root, home=root, lane=lane, clock=clock)
     monkeypatch.setattr(api.guests, "_loop", lambda: loop)
+    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile: True)  # each bot has its API server key
     yield types.SimpleNamespace(root=root, loop=loop, lane=lane, clock=clock, records=loop.records,
                                 ledger=loop.ledger)
     loop.stop()
@@ -129,6 +130,25 @@ def test_invite_route_returns_a_guest_url(host, caplog):
     # Nothing secret in the log, and no names.
     for secret in (invite["secret"], invite["token"], "Mei", "Eric"):
         assert secret not in caplog.text
+
+
+def test_an_invite_for_a_bot_not_set_up_answers_bot_not_ready(host, monkeypatch):
+    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile: profile != "kumo")
+    response = _client().post(f"{BASE}/guests/invites", json={"name": "Mei", "mode": "shared", "bots": ["kumo"]})
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "bot_not_ready"
+    assert host.lane.senders == {}
+
+
+def test_giving_a_guest_a_bot_not_set_up_answers_bot_not_ready(host, monkeypatch):
+    guest = add_guest(host.records, "dev-a", bots=("laifu",))
+    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile: profile != "kumo")
+    refused = _client().patch(f"{BASE}/guests/{guest.id}", json={"bots": ["laifu", "kumo"]})
+    assert refused.status_code == 409 and refused.json()["code"] == "bot_not_ready"
+    assert host.records.get(guest.id).bots == ("laifu",)
+    # A bot the guest already has isn't checked again: other edits still go through.
+    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile: False)
+    assert _client().patch(f"{BASE}/guests/{guest.id}", json={"bots": ["laifu"], "name": "Mei"}).status_code == 200
 
 
 def test_an_invite_with_no_owner_is_from_your_host(host):

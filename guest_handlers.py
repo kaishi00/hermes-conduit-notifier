@@ -86,6 +86,8 @@ _LOST_STATE = {"done": "done", "failed": "failed", "started": "unknown"}
 
 
 def refused(request: dict, code: str) -> dict:
+    # The code alone (never what was asked): an owner reading the log sees why a guest was turned down.
+    logger.info("Guest request refused: %s", code)
     return guest_protocol.reply_body(request["req"], code=code)
 
 
@@ -672,6 +674,26 @@ def _loop_for(root: Any, loop: Optional["GuestLoop"]) -> "GuestLoop":
     return found if found is not None else guest_loop.GuestLoop(root, home=root)
 
 
+def serves_guests(home: Any, profile: str) -> bool:
+    """Whether ``profile`` has the API server key a guest's chats go through
+    (``guest_turns.api_endpoint``): what rooms' Set up adds."""
+    try:
+        guest_turns.api_endpoint(guest_chats._profile_home(home, profile), profile)
+    except guest_turns.API_ERRORS:  # no key, or a home or Hermes that can't be read: not ready either way
+        return False
+    return True
+
+
+def refuse_unready(home: Any, bots: Any) -> None:
+    """GuestRecordError ``bot_not_ready`` naming the ``bots`` that don't
+    ``serves_guests``: a guest's every chat on them would fail."""
+    not_ready = [bot for bot in bots if not serves_guests(home, bot)]
+    if not_ready:
+        raise guest_records.GuestRecordError(
+            "bot_not_ready", "These bots aren't set up for rooms yet (Settings > Multiplayer > Set up): "
+                             + ", ".join(not_ready))
+
+
 def invite_link(root: Any, name: str, mode: str, bots: tuple[str, ...], *, guest_id: Optional[str] = None,
                 owner: Optional[str] = None, loop: Optional["GuestLoop"] = None) -> dict:
     """A one-time invite for a guest (or another device of ``guest_id``'s):
@@ -680,8 +702,17 @@ def invite_link(root: Any, name: str, mode: str, bots: tuple[str, ...], *, guest
     ``https://hermesconduit.app/join#…``, tappable anywhere. The lane's inbox
     gets the invite's sender (``gi-{id}``) with a fresh token, which the URL
     carries with the secret; only the secret's hash is kept. ``owner`` is who
-    the guest sees it's from."""
+    the guest sees it's from. GuestRecordError ``bot_not_ready`` names the
+    bots that have no API server key, before anything is made."""
     loop = _loop_for(root, loop)
+    # Bad input and unknown bots answer as they always have; then each bot the device will get has its API server.
+    # A guest's every chat goes through it: without one the join works and nothing else does.
+    loop.records._check_name(name)
+    loop.records._check_mode(mode)
+    checked = loop.records._check_bots(bots)
+    existing = loop.records.get(guest_id) if guest_id is not None else None
+    # Another device joins with the guest's bots as they are, not the request's (unknown_guest answers below).
+    refuse_unready(loop.home, existing.bots if existing is not None else checked)
     owner = " ".join(owner.split())[:guest_records.MAX_NAME] if isinstance(owner, str) else ""
     owner = owner or OWNER_FALLBACK
     invite, secret = loop.records.invite(name, mode, tuple(bots), guest_id=guest_id, owner=owner)
