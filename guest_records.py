@@ -227,13 +227,12 @@ class GuestRecords:
 
     # -- checks -----------------------------------------------------------
 
-    def _check_bots(self, bots: Any) -> tuple[str, ...]:
+    def _check_bots(self, bots: Any, *, retained: tuple[str, ...] = ()) -> tuple[str, ...]:
         if not isinstance(bots, (tuple, list)) or not bots or not all(isinstance(b, str) for b in bots):
             raise GuestRecordError("invalid", "A guest needs at least one bot")
-        known = self._profile_names()
-        for bot in bots:
-            if bot not in known:
-                raise GuestRecordError("unknown_bot", "That bot isn't one of this host's profiles")
+        added = set(bots).difference(retained)
+        if added and not added.issubset(self._profile_names()):
+            raise GuestRecordError("unknown_bot", "That bot isn't one of this host's profiles")
         return tuple(dict.fromkeys(bots))
 
     @staticmethod
@@ -257,7 +256,7 @@ class GuestRecords:
     # -- invites ----------------------------------------------------------
 
     def invite(self, name: str, mode: str, bots: tuple[str, ...], *, guest_id: Optional[str] = None,
-               owner: str = "") -> tuple[Invite, str]:
+               owner: str = "", vet_bots: Optional[Callable[[tuple[str, ...]], None]] = None) -> tuple[Invite, str]:
         name = self._check_name(name)
         mode = self._check_mode(mode)
         bots = self._check_bots(bots)
@@ -267,6 +266,10 @@ class GuestRecords:
                 guest = state.guests.get(guest_id)
                 if guest is None or not guest.active:
                     raise GuestRecordError("unknown_guest", "That guest isn't here")
+                # A device gets the guest's current grant, not a stale client snapshot.
+                name, mode, bots = guest.name, guest.mode, guest.bots
+            if vet_bots is not None:
+                vet_bots(bots)
             now = int(self._clock())
             state.invites = {iid: pair for iid, pair in state.invites.items() if pair[0].expires_at > now}
             if sum(1 for _, used in state.invites.values() if not used) >= MAX_INVITES:
@@ -324,14 +327,21 @@ class GuestRecords:
         with self._update() as state:
             state.invites.pop(invite_id, None)
 
-    def join(self, invite_id: str, secret: str, device: Device) -> Guest:
+    def join(self, invite_id: str, secret: str, device: Device, *,
+             vet_bots: Optional[Callable[[tuple[str, ...]], None]] = None) -> Guest:
         """Uses the invite and adds the device, in one write: when the device
         can't be added (too many guests, the invite's guest gone), the invite
         stays unused, so the guest can join with it again."""
         with self._update() as state:
             invite = self._checked(state, invite_id, secret)
+            guest = self._add(state, invite, device)
+            if vet_bots is not None:
+                # Check the actual grant after admission, not the invite's snapshot.
+                # Raising rolls back both writes, leaving the invite retryable.
+                vet_bots(guest.bots)
+                self._checked(state, invite_id, secret)  # may have expired during setup reads
             state.invites[invite_id] = (invite, True)
-            return self._add(state, invite, device)
+            return guest
 
     def add_device(self, invite: Invite, device: Device) -> Guest:
         with self._update() as state:
@@ -401,8 +411,6 @@ class GuestRecords:
             changes["name"] = self._check_name(name)
         if mode is not None:
             changes["mode"] = self._check_mode(mode)
-        if bots is not None:
-            changes["bots"] = self._check_bots(bots)
         if cap_per_day is not _UNSET:
             changes["cap_per_day"] = self._check_cap(cap_per_day)
         if commands is not None:
@@ -411,8 +419,12 @@ class GuestRecords:
             changes["commands"] = commands
         with self._update() as state:
             current = self._guest(state, guest_id)
-            if vet_bots is not None and "bots" in changes:
-                vet_bots(current.bots, changes["bots"])
+            if not current.active:
+                raise GuestRecordError("revoked", "That guest is being revoked")
+            if bots is not None:
+                changes["bots"] = self._check_bots(bots, retained=current.bots)
+                if vet_bots is not None:
+                    vet_bots(current.bots, changes["bots"])
             guest = replace(current, **changes)
             state.guests[guest_id] = guest
             return guest

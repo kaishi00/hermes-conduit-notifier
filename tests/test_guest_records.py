@@ -338,3 +338,15 @@ def test_drop_push_only_when_the_stored_credential_matches(records):
     assert records.get(guest.id).devices[0].push["credential"] == "cred-old"
     assert records.drop_push(guest.id, device_id, "cred-old") is True
     assert records.get(guest.id).devices[0].push is None
+
+
+def test_join_expiring_during_readiness_check_does_not_add_device(records, clock):
+    invite, secret = records.invite("Ann", "private", ("rei",))
+
+    def check(bots):
+        clock.now = invite.expires_at
+
+    with pytest.raises(Error) as raised:
+        records.join(invite.id, secret, _device(), vet_bots=check)
+    assert raised.value.code == "invite_expired"
+    assert not records.all()

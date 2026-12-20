@@ -63,8 +63,8 @@ from typing import TYPE_CHECKING, Any, Optional
 import json
 from pathlib import Path
 
-from . import (guest_chats, guest_files, guest_lane, guest_push, guest_voice, guest_ledger, guest_protocol, guest_records, guest_turns, room_mailbox,
-               sealing, session_titles)
+from . import (guest_chats, guest_files, guest_lane, guest_push, guest_voice, guest_ledger, guest_protocol, guest_records,
+               guest_turns, room_mailbox, room_setup, sealing, session_titles)
 
 if TYPE_CHECKING:  # pragma: no cover
     from .guest_lane import GuestPeer
@@ -675,20 +675,24 @@ def _loop_for(root: Any, loop: Optional["GuestLoop"]) -> "GuestLoop":
 
 
 def serves_guests(home: Any, profile: str) -> bool:
-    """Whether ``profile`` has the API server key a guest's chats go through
-    (``guest_turns.api_endpoint``): what rooms' Set up adds. A profile home or
-    Hermes config that can't be read counts as not ready too, since a guest's
-    chats would fail the same way."""
+    """Read this profile's live room setup and the endpoint guest turns use.
+    Even a running default server may have a service-only key we can't read."""
     try:
-        guest_turns.api_endpoint(guest_chats._profile_home(home, profile), profile)
-    except guest_turns.API_ERRORS:  # no key, or a home or Hermes that can't be read: not ready either way
+        profile_home = guest_chats._profile_home(home, profile)
+        with room_setup.profile_scope(profile):
+            hermes = room_setup.Hermes.load()
+            guest_turns._check_target(*guest_turns.api_endpoint(profile_home, profile, hermes=hermes))
+            return room_setup.ready_for_guests(hermes, profile_home, profile)
+    except Exception as exc:  # noqa: BLE001 - any unreadable setup fails closed, without logging secrets
+        logger.info("Guest bot setup unavailable (%s)", type(exc).__name__)
         return False
-    return True
 
 
 def refuse_unready(home: Any, bots: Any) -> None:
     """GuestRecordError ``bot_not_ready`` naming the ``bots`` that don't
-    ``serves_guests``: a guest's every chat on them would fail."""
+    pass the same setup checks as rooms."""
+    if not bots:
+        raise guest_records.GuestRecordError("bot_not_ready", "No bots to share")
     not_ready = [bot for bot in bots if not serves_guests(home, bot)]
     if not_ready:
         raise guest_records.GuestRecordError(
@@ -705,23 +709,12 @@ def invite_link(root: Any, name: str, mode: str, bots: tuple[str, ...], *, guest
     gets the invite's sender (``gi-{id}``) with a fresh token, which the URL
     carries with the secret; only the secret's hash is kept. ``owner`` is who
     the guest sees it's from. GuestRecordError ``bot_not_ready`` names the
-    bots that have no API server key, before anything is made."""
+    bots whose room setup is not ready, before anything is made."""
     loop = _loop_for(root, loop)
-    # Bad input and unknown bots answer as they always have; then each bot the device will get has its API server.
-    # A guest's every chat goes through it: without one the join works and nothing else does.
-    loop.records._check_name(name)
-    loop.records._check_mode(mode)
-    checked = loop.records._check_bots(bots)
-    existing = loop.records.get(guest_id) if guest_id is not None else None
-    if guest_id is None:
-        refuse_unready(loop.home, checked)
-    elif existing is not None and existing.active:
-        # Another device joins with the guest's bots as they are, not the request's.
-        refuse_unready(loop.home, existing.bots)
-    # A guest that's gone or revoked: unknown_guest answers below, which no Set up would fix.
     owner = " ".join(owner.split())[:guest_records.MAX_NAME] if isinstance(owner, str) else ""
     owner = owner or OWNER_FALLBACK
-    invite, secret = loop.records.invite(name, mode, tuple(bots), guest_id=guest_id, owner=owner)
+    invite, secret = loop.records.invite(name, mode, bots, guest_id=guest_id, owner=owner,
+                                         vet_bots=lambda given: refuse_unready(loop.home, given))
     token = room_mailbox.new_token()
     lane = loop.lane
     try:
@@ -769,7 +762,8 @@ def on_join(loop: "GuestLoop", peer: "guest_lane.Joining", request: dict) -> Non
         return refuse("unavailable")
     device = guest_records.Device(id=peer.id, name=request["device"]["name"], joined_at=0, last_seen=0)
     try:
-        guest = records.join(invite.id, request["secret"], device)
+        guest = records.join(invite.id, request["secret"], device,
+                             vet_bots=lambda given: refuse_unready(loop.home, given))
     except Exception as exc:  # noqa: BLE001 - undo the admit, whatever stopped the record
         try:
             lane.forget(peer.id)
