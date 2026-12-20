@@ -455,8 +455,10 @@ def metrics(store: work_store.Store, since: float) -> dict:
     """What coordination did since then: the watch's reads and their
     tokens, its flags (and those kept without a turn), the hidden turns the
     Bot Chat was started for, and the messages it sent with how far each got."""
-    reads = store.ledger(since=since, kinds=("watch",), limit=5000)
-    flags = store.ledger(since=since, kinds=("flag",), limit=5000)
+    # The CLI's daily window can contain more than 5,000 of each at
+    # custom budgets. Count all matching rows within ledger retention.
+    reads = store.ledger(since=since, kinds=("watch",), limit=-1)
+    flags = store.ledger(since=since, kinds=("flag",), limit=-1)
     sends = store.sends_since(since)
     failed = ("lost", "refused", "expired", "dropped")
     return {

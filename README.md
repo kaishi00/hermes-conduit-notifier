@@ -2343,8 +2343,8 @@ and every bot's own setting too:
   choose a budget for this bot per rolling hour: Economy (10 helper reads,
   4 Bot Chat wakeups), Standard (30/12, unchanged by default), High (120/48)
   or Custom (1–240 reads and 1–120 wakeups). Higher limits can spend more
-  tokens on both models. These are not spending guarantees, workstream
-  concurrency limits or permission changes. Each attempt counts, including
+  tokens on both models. These limits do not cap total token spend or
+  ordinary work completion updates, change concurrency or grant permissions. Each attempt counts, including
   retries and timeouts. Editing does not clear the last hour's usage. Past the read cap
   new lines stay on the board without calling the helper, and past the flag
   limit a flag is kept on the board and her next turn says so. Conduit's Work panel lists what she did to keep the work in step

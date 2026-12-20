@@ -901,6 +901,18 @@ def test_budget_edits_preserve_usage_and_held_flags_until_rollover(on, hermes, h
     assert report(34)["woke"] and len(helper.read) == 33
 
 
+def test_daily_totals_include_a_full_day_at_the_maximum_budget(on):
+    now = time.time()
+    hourly = store_mod.WATCH_LIMITS["reads"]
+    with on._db() as con:
+        con.executemany("INSERT INTO events (ref, kind, who, detail, at) VALUES ('', ?, 'watch', ?, ?)",
+                        ((kind, detail, now - hour * 3601) for hour in range(24) for _ in range(hourly)
+                         for kind, detail in (("watch", '{"tokens":2}'), ("flag", '{"woke":false}'))))
+    totals = watch.metrics(on, now - 86400)
+    assert totals["watch_reads"] == totals["flags"] == totals["flags_held"] == 24 * hourly
+    assert totals["watch_tokens"] == 48 * hourly
+
+
 def test_inflight_reads_and_failed_attempts_cannot_reuse_the_last_slot(on, hermes, home, told):
     two(on)
     on.set_watch_budget({"reads": 1, "wakeups": 1})
