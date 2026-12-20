@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.317.0 (2026-12-20)
+
+### New and improved
+
+- A bot can now run up to 12 workstreams at once (raised from 6; default stays 4), set in Edit Bot > Work or with `--max-running`.
+
 ## 0.316.3 (2026-12-20)
 
 ### Fixes
