@@ -2442,6 +2442,18 @@ and every bot's own setting too:
   that's running; anywhere but a workstream it answers that it's only for one. The Bot Chat's own work tools
   are offered while workstreams are on and a Conduit uses the profile (or work is already under way), so a
   host no Conduit uses doesn't carry their schemas on every request.
+  When a Bot Chat workstream has only a finite build, test or background job
+  left to wait for, its brief asks it to start one bounded `terminal` with
+  `background=true, notify=true`, keep the logs, and end the turn with exactly
+  `Waiting for proc_0123456789ab.` (the actual handle). A matching successful
+  terminal receipt with completion notification in that turn keeps it running
+  without a finished report. Hermes, not a polling model, delivers the result.
+  A missing receipt is reported for investigation, not silently trusted. After
+  four hours without a new turn a single reminder asks the worker to verify
+  the job. Restart recovery surfaces the handle for reconciliation rather
+  than starting the job again. This does not cancel an OS process, force a
+  foreground command into the background, or replace interactive prompts.
+  Report blockers, human input and decisions immediately, not as a wait.
   A workstream doesn't save to the bot's `memory`: what's worth keeping goes
   in its report, and the coordinator decides what to remember.
 - The bot's screen (Hermes' Bot Screen, on a Linux host): one of the bot's
