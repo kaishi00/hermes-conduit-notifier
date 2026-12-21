@@ -948,7 +948,7 @@ def approval_route(home: Path, run: str, session: str, held: tuple[str, ...],
         connection.rollback()
         if rows:
             sessions = {session}
-            if session and any(session not in (chat, noted) for _, chat, noted in rows):
+            if session and all(session not in (chat, noted) for _, chat, noted in rows):
                 sessions.update(ancestors())
             pending.update(tid for tid, chat, noted in rows if not session or chat in sessions or noted in sessions)
         return ("hold", tuple(sorted(pending))) if pending else ("owner", ())

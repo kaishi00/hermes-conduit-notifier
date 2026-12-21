@@ -2053,8 +2053,11 @@ def _pending_approval_id(kwargs: dict[str, Any]) -> str:
 def _hold_owner_approval(kwargs: dict[str, Any], candidates: tuple[str, ...]) -> None:
     try:
         request = _pending_approval_id(kwargs)
-    except Exception:  # noqa: BLE001 — no identifiable pending prompt, no delayed delivery
-        return
+    except Exception:  # noqa: BLE001 — recheck only with an independent request identity
+        request = ""
+    # A hook-supplied id can be verified later even if the queue isn't readable yet.
+    # Without either id, a retry could mistake a subsequent identical command for this one.
+    request = request or _text(kwargs.get("request_id"))
     if not request:
         return
     key = (kwargs["session_key"], request)
@@ -2071,9 +2074,9 @@ def _hold_owner_approval(kwargs: dict[str, Any], candidates: tuple[str, ...]) ->
                 if _approval_holds.get(key) is not token:
                     return
             route, pending = _approval_route(kwargs, held)
-            if route not in ("owner", "hold") or _pending_approval_id(kwargs) != request:
+            if route not in ("owner", "hold"):
                 return
-            if route == "hold":
+            if route == "hold" or _pending_approval_id(kwargs) != request:
                 if index + 1 < len(_APPROVAL_RECHECKS):
                     schedule(index + 1, pending)
                     again = True
@@ -2207,8 +2210,13 @@ def _post_approval_response(**kwargs: Any) -> None:
         return  # a fork's answer is no answer to the chat's approval (_pre_approval_request)
     session_key = _text(kwargs.get("session_key"))
     session_id = _text(kwargs.get("session_id"))
-    if _approval_route(kwargs)[0] != "owner":
-        return  # no owner alert or work state to clear for a guest or unresolved request
+    # A later unbound guest turn or temporary ledger failure cannot undo
+    # attribution already established when this run's owner card was sent.
+    # Never treat an ambiguous *new* request as the owner's to get a clear.
+    with _approval_routings_lock:
+        notified = session_key in _approval_routings
+    if not notified and _approval_route(kwargs)[0] != "owner":
+        return
     calls.cancel_alerts(session_key or session_id, "approval")
     if kwargs.get("surface") != "smart":  # a smart verdict sent no push to clear
         _quietly(_emit_approval_clear, session_key, session_id)

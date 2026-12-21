@@ -20,6 +20,7 @@ def routing(pushed, tmp_path, monkeypatch):
             monkeypatch.setattr(module, name, lambda *a, label=name, **kw: visible.append(label))
     monkeypatch.setattr(plugin, '_later', lambda delay, fn: timers.append(fn))
     monkeypatch.setattr(plugin, '_approval_holds', {})
+    monkeypatch.setattr(plugin, '_approval_routings', {})
     queue = {'run_guest': 'req_guest', 'run_owner': 'req_owner'}
     gate = types.ModuleType('approval.gate')
     gate.get_pending_gateway_approval = lambda key: (dict(command='example', description='ask', request_id=queue[key])
@@ -88,6 +89,36 @@ def test_an_uncertain_or_settled_prompt_never_defaults_to_owner(outcome, routing
         if timers:
             timers.pop(0)()
     assert not timers and not plugin._approval_holds and not visible and not pushed
+
+
+@pytest.mark.parametrize('later', ['unbound', 'unreadable'])
+def test_owner_settlement_clears_the_delivered_card_despite_later_ambiguity(routing, pushed, monkeypatch, later):
+    ledger, visible, _, _, ask = routing
+    ledger.set_run('turn-candidate', 'run_guest')
+    ask('run_owner')
+    assert len(pushed) == 1 and visible.count('alert') == 1
+    ledger.end_lost('turn-candidate')
+    ledger.begin('turn-next', 'guest', 'shared', 'default')
+    if later == 'unreadable':
+        monkeypatch.setattr(plugin, '_approval_route', lambda _: ('unknown', ()))
+    clears = []
+    monkeypatch.setattr(plugin, '_emit_approval_clear', lambda key, chat: clears.append((key, chat)))
+    plugin._post_approval_response(session_key='run_owner', session_id='shared', choice='once')
+    assert clears == [('run_owner', 'shared')]
+    assert visible.count('cancel_alerts') == visible.count('answered') == visible.count('steps_resume') == 1
+
+
+def test_hook_id_allows_a_later_queue_read_but_never_follows_a_new_request(routing, pushed):
+    ledger, visible, timers, queue, _ = routing
+    queue.clear()
+    plugin._pre_approval_request(session_key='run_owner', session_id='shared', request_id='first',
+                                 command='example', description='ask')
+    ledger.set_run('turn-candidate', 'run_guest')
+    timers.pop()()
+    assert not visible
+    queue['run_owner'] = 'first'
+    timers.pop()()
+    assert len(pushed) == 1 and visible.count('alert') == 1
 
 
 def test_unrelated_owner_does_not_wait_and_guest_without_chat_id_does(routing, pushed):
