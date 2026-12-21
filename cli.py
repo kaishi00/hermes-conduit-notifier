@@ -37,6 +37,7 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
     )
     commands.add_parser("test-call", help="Ring the device calls ring now, at once, and say where it went or where it stopped")
     commands.add_parser("unpair", help="Revoke this profile's relay credentials, on every device it notifies")
+    commands.add_parser("studio-mcp", help="Serve Conduit Studio to MCP clients on this host over stdio")
     redact = commands.add_parser(
         "redact",
         help="Redact chat text from pushes; choice labels still transit so cards stay answerable",
@@ -454,6 +455,10 @@ def dispatch(args: argparse.Namespace) -> int:
             print(f"Unpairing failed: {error}")
             return 1
         print("Conduit pairing revoked on every device." if revoked else "This Hermes profile was not paired.")
+        return 0
+    if action == "studio-mcp":
+        from . import studio_mcp
+        studio_mcp.run(_profile_name())
         return 0
     if action == "pulse":
         return _pulse(args)
