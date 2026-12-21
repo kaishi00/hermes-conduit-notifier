@@ -420,15 +420,19 @@ CODE_TOOL = "execute_code"
 CHECK_FAILED = ("This bot's coordinator settings couldn't be checked just now, so its tools are held back for this "
                 "call. Try again in a moment.")
 
+PROCESS_WAIT_BRIEF = (
+    "For a long finite build, test or job, use one bounded terminal(background=true, notify=true). Keep full "
+    "logs, stop on input needed. With a handle and notify_on_complete confirmed, when only waiting, end with "
+    "exactly Waiting for proc_0123456789ab. (use its real handle). No polling or repeat launch. Hermes resumes "
+    "you on exit; verify evidence then. Report blockers, decisions and uncertainty immediately instead.\n"
+)
+
 WORKER_PROMPT = (
     "You're working on a task for {bot}, who coordinates the user's work in their Bot Chat. This chat is that "
     "workstream ({ref}: {title}); the user can open it and talk to you here. Do the task with your own tools. "
     "When you're done, end with a report written for the user: they read it in this chat, and {bot} passes on "
     "a line of it. If you need the user to decide something, ask them with clarify.\n"
-    "For a long finite build, test or job, use one bounded terminal(background=true, notify=true). Keep full "
-    "logs, stop on input needed. With a handle and notify_on_complete confirmed, when only waiting, end with "
-    "exactly Waiting for proc_0123456789ab. (use its real handle). No polling or repeat launch. Hermes resumes "
-    "you on exit; verify evidence then. Report blockers, decisions and uncertainty immediately instead.\n"
+    "{process_wait}"
     "For a task with several steps, keep a short checklist with work_progress (through tool_call if it isn't "
     'listed: tool_call {{"name": "work_progress", "arguments": {{"steps": [{{"step": "Read the logs", "state": '
     '"done"}}, {{"step": "Find the cause", "state": "doing"}}]}}}}). If what you made is something the user '
@@ -2630,6 +2634,7 @@ def _brief(home: Path, bot: str, work: work_store.Work, instructions: str, coord
         if tree:
             others += " You have a worktree of your own, so only the shared repository's state is theirs too."
     prompt = WORKER_PROMPT.format(
+        process_wait=PROCESS_WAIT_BRIEF if room is None and _watched(work) else "",
         bot=bot, ref=work.ref, title=work.title, instructions=instructions,
         notes=NOTES_BRIEF.format(bot=bot, notes=notes) if notes else "", same_repo=others,
         worktree=work_trees.brief(tree) if tree else "",
@@ -6873,7 +6878,9 @@ _PROCESS_LIMIT = 4 * 3600  # backstop only; finite jobs should have their own de
 
 # The process checkpoint can precede Hermes arming notification. The actual
 # successful terminal result is the contract, scoped to this owner and turn.
-_process_receipts: dict[tuple[str, str], tuple[float, str, str]] = {}
+# _lookup follows a verified compaction to its new session during the same
+# turn. Like _turn_began, use the stable (home, ref), not the transient chat ID.
+_process_receipts: dict[tuple[str, str], tuple[float, str]] = {}
 
 
 def _process_receipt(home: Path, work: work_store.Work, session_id: str, result: Any) -> None:
@@ -6891,7 +6898,7 @@ def _process_receipt(home: Path, work: work_store.Work, session_id: str, result:
         if began is not None and work.turn_at == began:
             if len(_process_receipts) >= 512:
                 _process_receipts.pop(next(iter(_process_receipts)))
-            _process_receipts[(str(home), work.ref)] = (began, session_id, data["session_id"])
+            _process_receipts[(str(home), work.ref)] = (began, data["session_id"])
 
 
 def _process_stall(key: tuple[str, str], held: tuple[str, Optional[float]]) -> None:
@@ -6984,9 +6991,11 @@ def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool) -> bool:
         # coordinator hears nothing until that turn ends.
         holds = not failed and bool(_agents.get((str(home), work.ref)))
         key = (str(home), work.ref)
-        if wait and not holds and not _screen_ask(work.progress or {}, began) and not (work.progress or {}).get("ready"):
+        if wait and (_screen_ask(work.progress, began) or (work.progress or {}).get("ready")):
+            holds = False  # an explicit request for input or review wins
+        elif wait:
             receipt = _process_receipts.pop(key, None)
-            if began is not None and work.status == "running" and receipt == (began, session_id, wait[1]):
+            if began is not None and work.status == "running" and receipt == (began, wait[1]):
                 holds = True
                 held = (text, began)
                 timer = threading.Timer(_PROCESS_LIMIT, _process_stall, args=(key, held))
@@ -6994,11 +7003,10 @@ def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool) -> bool:
                 _held_timers[key] = timer
                 _held[key] = held
             else:
+                holds = False
                 failed = True
                 text += " Couldn't verify its completion notification. Check the existing job; don't repeat it."
         elif holds:
-            if wait:
-                text = f"Background agents and {wait[1]} were started; verify all results before acting."
             _held[key] = (text, began)
     if holds:
         _keep_held(home, work.ref, (text, began))
@@ -7171,8 +7179,8 @@ def agent_stopped(child: Any, parent: Any = None) -> None:
         del _agents[key]
         if key in _stopped_agents:
             _stopped_agents[key] = (_stopped_agents[key][0], time.time())  # their results' turn may still come
-        if key not in _held:
-            return
+        if key not in _held or _PROCESS_WAIT.fullmatch(_held[key][0]):
+            return  # a notified process retains its own backstop until the next turn
         timer = threading.Timer(HELD_SETTLE_S, _settle_held, args=(key,))
         timer.daemon = True
         earlier = _held_timers.pop(key, None)

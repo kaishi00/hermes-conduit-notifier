@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from test_work import (BOT_CHAT, WORKER_1, call, hermes, home, on, restart, start,  # noqa: F401
+from test_work import (BOT_CHAT, WORKER_1, _state_db, call, hermes, home, on, restart, start,  # noqa: F401
                        submitted_to, work)
 
 
@@ -99,6 +99,45 @@ def test_wait_does_not_mask_screen_input(on, hermes):
     finish()
     assert "Sign in" in submitted_to(hermes, BOT_CHAT)[-1]["text"]
     assert not on.get_meta("held:W1")
+
+
+def test_wait_follows_compaction_not_a_branch(on, hermes):
+    begin(on, hermes)
+    tip = WORKER_1 + "b"
+    _state_db(on.home, [(WORKER_1, None, "compression"), (tip, WORKER_1, None)])
+    assert work.turn_ended(tip, WAIT)
+    assert work.turn_finished(tip, failed=False, interrupted=False)
+    assert on.get("W1").session_id == tip and on.get("W1").status == "running"
+    assert HANDLE in on.get_meta("held:W1")
+    work.turn_started(tip)
+    work.turn_ended(tip, "Done after compaction.")
+    work.turn_finished(tip, failed=False, interrupted=False)
+    assert on.get("W1").status == "done"
+
+
+def test_agent_end_does_not_disarm_job_or_mark_done(on, hermes, monkeypatch):
+    begin(on, hermes)
+    work.agent_started("child-1", WORKER_1)
+    finish()
+    key = (str(on.home), "W1")
+    timer = work._held_timers[key]
+    work.agent_stopped("child-1", WORKER_1)
+    assert work._held_timers[key] is timer
+    work._settle_held(key)
+    assert on.get("W1").status == "running" and not submitted_to(hermes, BOT_CHAT)
+    restart(hermes, monkeypatch)
+    call("work_list")
+    work.flush_wakes()
+    assert not submitted_to(hermes, WORKER_1)
+    assert HANDLE in submitted_to(hermes, BOT_CHAT)[-1]["text"]
+
+
+def test_only_coordinated_briefs_teach_waiting(on, hermes):
+    from types import SimpleNamespace
+    begin(on, hermes)
+    args = (on.home, "Hermes", on.get("W1"), "Build", BOT_CHAT)
+    assert "notify_on_complete" in work._brief(*args)
+    assert "notify_on_complete" not in work._brief(*args, room=SimpleNamespace(linked=False))
 
 
 def test_stall_resumes_owner_once(on, hermes):
