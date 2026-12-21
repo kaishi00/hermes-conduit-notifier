@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.326.1 (2026-12-21)
+
+### Fixes
+
+- A Bot Chat worker that explicitly reports only “Still working.” while a verified notified job runs can now wait without sending a premature finished update. Ordinary replies still come through.
+
 ## 0.326.0 (2026-12-21)
 
 ### New and improved
