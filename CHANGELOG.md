@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.327.0 (2026-12-21)
+
+### New and improved
+
+- Family guests can use Classic calls with a compatible Conduit app. Speech stays on their device. The bot receives text with the same permissions and approvals as in guest chat.
+
 ## 0.326.1 (2026-12-21)
 
 ### Fixes
