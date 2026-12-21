@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.325.0 (2026-12-21)
+
+### New and improved
+
+- A bot that's simply still working on another bot's request can save that update for the next chat instead of starting a turn. Answers and messages still get through as before. Bots can also ask for a shorter work status when they don't need the whole step log.
+
 ## 0.324.1 (2026-12-21)
 
 ### Fixes
