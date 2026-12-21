@@ -1399,7 +1399,7 @@ This is a workaround until Hermes' plugin host carries WebSockets
 (NousResearch/hermes-agent#140051). The voice and Watch routes take the
 profile as `?conduit_profile=` instead: Local Live's status, key and socket,
 the speech server and Grok Live sockets, and `/watch-tools/grant`,
-`/watch-tools/revoke`, `/watch-audio/status`, `/sessions/takeover`,
+`/watch-tools/revoke`, `/watch-tools/memory-off`, `/watch-audio/status`, `/sessions/takeover`,
 `/sessions/desktop-views` and `/predict` (Conduit sends it to
 `/watch-audio/prepare` too, which isn't per profile, so the Watch's audio
 runtime is made in the dashboard). Hermes doesn't route on that parameter, so the request stays in the dashboard
@@ -2663,7 +2663,7 @@ routes that read or drive a chat are answered there: Predictions
 (`/turn-surface`, `/turn-surface/discard`), the shared browser's close
 outcome (`/browser/closed`), Desktop views (`/sessions/desktop-views`),
 takeover (`/sessions/takeover`), the Watch (`/watch-tools/grant`,
-`/watch-tools/revoke`, `/watch-audio/status`, `/watch-audio/prepare`), the
+`/watch-tools/revoke`, `/watch-tools/memory-off`, `/watch-audio/status`, `/watch-audio/prepare`), the
 Work panel (`/workstreams…`) and the voice routes (`/voice/…`: a saved call's
 hand-off, its tags, archive and summary), which share their writes and their
 lock with the Watch's, so they stay in one process.
@@ -6166,8 +6166,40 @@ seals the answers back. This host opens no inbound route of its own.
 
 | Method | Route | Returns |
 | --- | --- | --- |
-| POST | `/api/plugins/conduit_push/watch-tools/grant` with `{tools, max_jobs?, job_options?, job_profiles?, carry_jobs_from?, audio?, answer_sessions?, answer_approvals?}` | `{ok, grant_id, relay_url, key, watch_key, expires_at, tools, max_calls, max_jobs, job_profiles?, jobs_carried_from?, audio?}` |
+| POST | `/api/plugins/conduit_push/watch-tools/grant` with `{tools, max_jobs?, job_options?, job_profiles?, carry_jobs_from?, audio?, answer_sessions?, answer_approvals?, memory_scope?, memory_recall?}` | `{ok, grant_id, relay_url, key, watch_key, expires_at, tools, max_calls, max_jobs, job_profiles?, jobs_carried_from?, audio?, memory_scope?}` |
 | POST | `/api/plugins/conduit_push/watch-tools/revoke` with `{grant_id}` | `{ok, revoked}` |
+| POST | `/api/plugins/conduit_push/watch-tools/memory-off` with `{memory_scope}` | `{ok, memory_scope, revoked: true}`; this call only, idempotent |
+
+- **Watch memory (`watch-memory-v1`).** After setup, the Watch can fetch
+  private facts over its own cellular or Wi-Fi connection without the phone.
+  Only on a new authorized call, the phone generates a random lowercase UUID
+  `memory_scope` and supplies it with `memory_recall` (boolean; false for
+  startup context only). Send both on every renewal of that call. Omit
+  legacy `recall_memory` and do not add `watch_memory` to the request's
+  tool list. Require both the matching returned scope and `watch_memory`
+  in the granted tools. Older plugins ignore these optional fields; a
+  missing echo never authorizes standalone memory. Older clients without
+  either field retain their existing behavior, not the new revoke protocol.
+- The sealed `watch_memory` arguments are `{memory_scope, op}` with `op`
+  `context`, `recall`, `check` or `revoke`; only `recall` also takes a
+  nonempty `query`. Success echoes `ok: true`, `memory_scope` and `op`,
+  with `context` (text) and `recall` (boolean), `results` (text),
+  `allowed: true` or `revoked: true`, respectively. Treat failure or an
+  unconfirmed check as no permission. Recheck after a lookup and before
+  use, including on reconnect. Keep facts out of reusable setup.
+- Either device can turn memory off for this call. Apply the local veto
+  immediately; retry notifying the host when reachable. A disconnected
+  device cannot notify another, and already delivered facts cannot be
+  withdrawn. A phone can send `memory-off` even before the grant opens.
+  A Watch uses `revoke` on the existing grant. Neither closes audio, changes
+  a job slot nor replaces the grant required for a start receipt. Operations
+  over the relay still consume the normal grant request budget.
+- In each resolved Hermes home `conduit-watch-memory.sqlite3` keeps only
+  scope digests and their permission ceiling, never queries, facts or keys.
+  It retains those small records across restarts: a delayed grant has no
+  trustworthy creation time. Permission can only narrow to context or off;
+  enabling requires a new call. Failed storage denies memory on this path
+  without stopping other tools. No relay changes are required.
 
 - `tools` names what the call may run: `web_search` and `recall_memory`
   (the same code as the voice lookup routes), and with plugin 0.7

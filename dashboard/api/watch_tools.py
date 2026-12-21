@@ -31,7 +31,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 from fastapi import HTTPException, Request, Response
 
-from . import capabilities, core, gemini_qwen_live, hermes_calls, memory, pairing, voice_calls, watch_audio, watch_jobs
+from . import capabilities, core, gemini_qwen_live, hermes_calls, memory, pairing, voice_calls, watch_audio, watch_jobs, watch_memory
 
 logger = core.logger
 router = core.router
@@ -243,6 +243,8 @@ class _WatchGrant:
         self.profile = profile
         self.limiter_key = core._limiter_key(profile)
         self.tools = tools
+        self.permission: Optional[watch_memory.Permission] = None
+        self.memory_scoped = False
         self.call_key = keys["call"]
         self.result_key = keys["result"]
         self.relay_url = relay_url
@@ -435,6 +437,8 @@ def run_watch_tool(grant: _WatchGrant, request: Dict[str, Any]) -> Dict[str, Any
         args["start_rid"] = None
     if tool not in grant.tools:
         return {"ok": False, "status": 403, "detail": "This tool isn't available to the Watch"}
+    if tool == watch_memory.TOOL:
+        return watch_memory.run(grant, request)
     if tool in watch_jobs.WATCH_JOB_TOOLS or tool in watch_jobs.WATCH_JOB_CALLS or tool == watch_jobs.WATCH_JOB_FOLLOW_UP:
         return watch_jobs.run_watch_job_call(grant, tool, args)
     if tool in (WATCH_LIVE_TOKEN, WATCH_QWEN_LIVE_TOKEN):
@@ -1072,6 +1076,13 @@ def answer_watch_call(grant: _WatchGrant, call: Any,
         undo = []
         sealed = seal_watch_tool(grant.result_key, "result", grant.grant_id, rid,
                                  {"ok": False, "status": 502, "detail": "The answer was too large for the Watch"})
+    # A phone/Watch can turn memory off even during sealing. Do not hold a
+    # lock across network I/O. The receiving Watch independently checks
+    # current permission before using a result already in transit.
+    if (request.get("tool") == watch_memory.TOOL and answer.get("ok") is True
+            and answer.get("op") != "revoke"
+            and (grant.permission is None or not grant.permission.permits(grant, answer.get("op")))):
+        sealed = seal_watch_tool(grant.result_key, "result", grant.grant_id, rid, watch_memory.denied())
     try:
         status, _ = relay(grant.url(f"/results/{rid}"), "POST", grant.credential, sealed, WATCH_RELAY_TIMEOUT_S)
     except Exception as exc:  # noqa: BLE001
@@ -1227,7 +1238,13 @@ def open_watch_grant(body: Any, *, profile: Optional[str], ticket_home: Optional
     server = session_api() if max_jobs > 0 and wants_jobs else None
     # Only a grant that runs jobs reads them, as job_options.
     job_profiles = watch_jobs._clean_job_profiles(body.get("job_profiles"), own=profile, ticket_home=ticket_home) if server is not None else ()
-    tools = tuple(tool for tool in WATCH_TOOLS if tool in requested)
+    previous = _watch_grants.get(carry_from) if carry_from else None
+    scoped = ("memory_scope" in body or "memory_recall" in body
+              or (previous is not None and previous.memory_scoped))
+    # Never let a malformed extension or a renewal bypass the scoped tool
+    # via the old unscoped recall path. Leave legacy grants unchanged.
+    tools = tuple(tool for tool in WATCH_TOOLS if tool in requested
+                  and not (scoped and tool == "recall_memory"))
     answer_sessions = _watch_answer_sessions(body.get("answer_sessions"))
     if not answer_sessions:
         # answer_call answers only the chat of the call from Hermes it names.
@@ -1302,6 +1319,12 @@ def open_watch_grant(body: Any, *, profile: Optional[str], ticket_home: Optional
     ttl = _watch_grant_ttl(response.get("expires_at"), now)
     grant = _WatchGrant(grant_id=grant_id, profile=profile, tools=tools, secret=secret, relay_url=relay_url,
                         credential=credential, expires_at=time.monotonic() + ttl, max_calls=max_calls)
+    grant.memory_scoped = scoped
+    if scoped and (not carry_from or previous is not None):
+        grant.permission = watch_memory.admit(body, previous)
+        if grant.permission is not None:
+            tools += (watch_memory.TOOL,)
+            grant.tools = tools
     if WATCH_CALL_ANSWER in tools:
         grant.answer_sessions = answer_sessions
         grant.answer_approvals = body.get("answer_approvals") is True
@@ -1348,6 +1371,11 @@ def open_watch_grant(body: Any, *, profile: Optional[str], ticket_home: Optional
             if _close_watch_grant_here(grant):
                 _close_watch_grant_on_relay_later(grant, relay)
             raise core.TokenError(503, "This host couldn't start the Watch call's audio")
+    # Admission may have raced a phone opt-out during job/audio setup.
+    if grant.permission is not None and not grant.permission.permits(grant, "context"):
+        grant.permission = None
+        tools = tuple(name for name in tools if name != watch_memory.TOOL)
+        grant.tools = tools
     expires_at = now + timedelta(seconds=ttl)
     return {
         "grant_id": grant_id,
@@ -1356,6 +1384,7 @@ def open_watch_grant(body: Any, *, profile: Optional[str], ticket_home: Optional
         "watch_key": watch_key,
         "expires_at": gemini_qwen_live._timestamp(expires_at),
         "tools": list(tools),
+        **({"memory_scope": grant.permission.scope} if grant.permission is not None else {}),
         "max_calls": max_calls,
         "max_jobs": grant.jobs.max_jobs if grant.jobs is not None else 0,
         # Present, even empty, where jobs can run on another profile: an

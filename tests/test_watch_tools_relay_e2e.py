@@ -175,6 +175,33 @@ def test_a_watch_lookup_goes_through_the_relay_and_ends_with_the_grant(relay, pa
     assert len(searches) == 1
 
 
+def test_standalone_watch_can_recall_and_revoke_over_the_real_relay(relay, paired, monkeypatch):
+    scope = "abcdef01-2345-4678-9abc-0123456789ab"
+    queries = []
+    monkeypatch.setattr(api.core, "_pairing_state_path", lambda: paired)
+    monkeypatch.setattr(api.memory, "run_memory_recall",
+                        lambda query, *a, **kw: queries.append(query) or {"results": "synthetic"})
+    grant = api.watch_tools.open_watch_grant({"tools": ["web_search"], "memory_scope": scope,
+                                              "memory_recall": True}, profile=None, path=paired)
+
+    def send(op, **args):
+        status, answer = watch_call(relay, grant, b64u(os.urandom(16)), {
+            "tool": "watch_memory", "args": {"memory_scope": scope, "op": op, **args}})
+        assert status == 200
+        return answer
+
+    try:
+        assert send("recall", query="permitted")["results"] == "synthetic"
+        assert send("check")["allowed"] is True
+        assert send("revoke")["revoked"] is True
+        assert send("recall", query="denied")["status"] == 403
+        assert send("check")["status"] == 403
+        assert queries == ["permitted"]
+    finally:
+        api.watch_tools.revoke_watch_grant({"grant_id": grant["grant_id"]}, profile=None,
+                                           tell_relay=api.watch_tools._close_watch_grant_on_relay)
+
+
 def test_the_watch_closing_its_grant_stops_the_host_poller(relay, paired):
     grant = api.watch_tools.open_watch_grant({"tools": ["web_search"]}, profile=None, path=paired)
     [live] = api.watch_tools._watch_grants.all()

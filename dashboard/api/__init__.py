@@ -44,6 +44,7 @@ MODULES = (
     "link_asks",
     "pulse",
     "phone_data",
+    "watch_memory",
     "watch_tools",
     "watch_jobs",
     "watch_audio",

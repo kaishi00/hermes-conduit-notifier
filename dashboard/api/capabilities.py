@@ -48,6 +48,7 @@ ROUTE_CAPABILITIES = (
     # POST /e2e/rotate: keys rotate inline through a key exchange.
     "e2e-inline-rotation",
     "watch-tools",
+    "watch-memory-v1",
     "watch-jobs",
     "watch-job-follow-ups",
     "watch-live-token",
