@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.324.0 (2026-12-21)
+
+### New and improved
+
+- On a compatible Apple Watch call, use memory over cellular or Wi-Fi after setup without keeping the iPhone in reach. Turn memory off for the call without stopping audio or jobs. The other device learns of the change when it can reach the server.
+
 ## 0.323.1 (2026-12-21)
 
 ### Fixes
