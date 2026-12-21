@@ -158,7 +158,7 @@ def _row_cost(row: Dict[str, Any]) -> tuple:
     return None, "unknown"
 
 
-def _last_turn(home: Any, session_ids: Any) -> Optional[Dict[str, Any]]:
+def _last_turn(conn: sqlite3.Connection, home: Any, session_ids: List[str]) -> Optional[Dict[str, Any]]:
     """The chain's newest kept turn (reply_speed.last_turn), or None: no home,
     a missing store or module, or no turn kept. A failure here only leaves the
     Usage card without its last-turn figures."""
@@ -166,7 +166,28 @@ def _last_turn(home: Any, session_ids: Any) -> Optional[Dict[str, Any]]:
         return None
     try:
         module = _reply_speed()
-        return module.last_turn(module.ReplySpeedStore(home).turns(session_ids))
+        # The hook runs after *each call*, including intermediate tool calls.
+        # Match only the newest saved answer, never an in-progress turn or
+        # an older measurement in place of an unmeasured reply.
+        marks = ", ".join("?" for _ in session_ids)
+        rows = conn.execute(
+            f"SELECT session_id, timestamp FROM messages WHERE session_id IN ({marks}) "
+            "AND role = 'assistant' AND TRIM(COALESCE(content, '')) != '' "
+            "AND COALESCE(tool_calls, '') IN ('', '[]', 'null') ORDER BY timestamp DESC, id DESC LIMIT 2",
+            session_ids).fetchall()
+        if not rows:
+            return None
+        sid, at = rows[0]
+        turns = module.ReplySpeedStore(home).turns([sid])
+        for turn in reversed(turns):
+            if turn["started_at"] <= at:
+                # Two answers in one matching window: do not reuse the first answer’s figures.
+                if len(rows) > 1 and rows[1][0] == sid and rows[1][1] >= turn["started_at"]:
+                    return None
+                if turn["ended_at"] - 1.0 <= at < turn["ended_at"] + module.REPLY_GRACE_S:
+                    return module.last_turn([turn])
+                break
+        return None
     except Exception:  # noqa: BLE001 — the chat's own totals still answer
         logger.debug("conduit_push: couldn't read the last turn's figures", exc_info=True)
         return None
@@ -215,7 +236,7 @@ def chat_usage(conn: sqlite3.Connection, session_id: str, home: Any = None) -> O
         "cost_status": cost_status,
         # The newest kept turn's own figures (tokens_per_s, ttft_s, its prompt
         # and cache counts), or None before the plugin kept a turn here.
-        "last_turn": _last_turn(home, [row["id"] for row in chain]),
+        "last_turn": _last_turn(conn, home, [row["id"] for row in chain]),
     }
 
 

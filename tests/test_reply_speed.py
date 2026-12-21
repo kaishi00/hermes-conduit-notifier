@@ -281,6 +281,28 @@ def test_call_context_reads_what_the_provider_reported():
     assert speeds.call_context(10.0, 11.0, {"input_tokens": -5, "cache_read_tokens": True}) == (0, 0, 0, 1.0)
 
 
+def test_first_chunk_does_not_require_token_usage(home):
+    store = speeds.ReplySpeedStore(home)
+    assert store.add_call("s", "t", 1, 2, 1.25, None)
+    last = speeds.last_turn(store.turns(["s"]))
+    assert last["ttft_s"] == 0.25 and last["tokens_per_s"] is None
+    assert store.add_call("s", "u", 3, 4, 6, {"output_tokens": 9})
+    store.add_call("s", "u", 8, 9, 8.1, {"reasoning_tokens": 2, "output_tokens": 10})
+    last = speeds.last_turn(store.turns(["s"]))
+    assert last["ttft_s"] is None and last["reasoning_tokens"] == 2
+
+
+def test_a_short_call_counts_output_but_not_speed(home):
+    store = speeds.ReplySpeedStore(home)
+    assert store.add_call("s", "t", 1, 1.01, None, {"output_tokens": 5})
+    last = speeds.last_turn(store.turns(["s"]))
+    assert last["output_tokens"] == 5 and last["tokens_per_s"] is None
+    store.add_call("s", "t", 2, 3, None, {"output_tokens": 10})
+    last = speeds.last_turn(store.turns(["s"]))
+    assert last["output_tokens"] == 15 and last["tokens_per_s"] == 10
+    assert speeds.replies(store.turns(["s"]), [(1, 3)])[0]["output_tokens"] == 10
+
+
 def test_a_turn_keeps_its_prompt_cache_and_first_token(home):
     store = speeds.ReplySpeedStore(home)
     store.add_call("s", "t", 10.0, 12.0, 10.25,

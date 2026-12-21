@@ -208,9 +208,21 @@ def test_the_last_turn_rides_along(db, tmp_path):
                    {"output_tokens": 400, "input_tokens": 100, "cache_read_tokens": 1900, "cache_write_tokens": 0})
     store.add_call("b", "t2", 60.0, 62.0, 60.25,
                    {"output_tokens": 175, "input_tokens": 50, "cache_read_tokens": 950, "cache_write_tokens": 10})
+    # A tool call and a still-streaming answer aren't a completed reply.
+    db.execute("INSERT INTO messages(session_id, role, content, timestamp, tool_calls) "
+               "VALUES ('b', 'assistant', 'Working', 61, '[{}]')")
+    db.commit()
+    assert _get("?session_id=a").json()["last_turn"] is None
+    db.execute("INSERT INTO messages(session_id, role, content, timestamp) VALUES ('b', 'assistant', 'Done', 62)")
+    db.commit()
+    store.add_call("b", "next", 70, 71, None, {"output_tokens": 7})
     last = _get("?session_id=a").json()["last_turn"]
     assert last == {"tokens_per_s": 100.0, "ttft_s": 0.25, "output_tokens": 175, "seconds": 1.75,
-                    "input_tokens": 50, "cache_read_tokens": 950, "cache_write_tokens": 10, "calls": 1}
+                    "input_tokens": 50, "cache_read_tokens": 950, "cache_write_tokens": 10, "reasoning_tokens": 0, "calls": 1}
+
+    db.execute("INSERT INTO messages(session_id, role, content, timestamp) VALUES ('b', 'assistant', 'Unmeasured', 66)")
+    db.commit()
+    assert _get("?session_id=a").json()["last_turn"] is None
 
 
 def test_the_capability_is_listed():
