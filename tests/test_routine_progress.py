@@ -88,6 +88,17 @@ def test_restart_concurrent_ack_and_cancel(bots, hermes, monkeypatch):
     assert not other.routine_pending()
 
 
+def test_coalesced_status_cannot_use_up_the_last_slot_for_a_blocker(bots, hermes, monkeypatch):
+    store = ask(bots, hermes, monkeypatch)
+    monkeypatch.setattr(work, "ASK_PAIR_PER_HOUR", 1)
+    assert ping()["ok"] and ping()["ok"]
+    assert ping(text="Blocked. Hold release.")["ok"] and not store.routine_pending()
+    assert ping(text="more")["error"] == "busy"
+    work.flush_wakes()
+    message, = submitted_to(hermes, BOT_CHAT)
+    assert "Hold release" in message["text"]
+
+
 def test_urgent_text_while_buffered_still_wakes(bots, hermes, monkeypatch):
     store = ask(bots, hermes, monkeypatch)
     assert ping()["ok"]
