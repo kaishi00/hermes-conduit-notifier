@@ -2064,7 +2064,12 @@ and every bot's own setting too:
   `compact: true` to leave out checklists and result excerpts. Links, errors,
   status, ownership and access rules stay the same. Compact also omits the
   result placeholder when the originating call gets to speak first. Use
-  `work_read` with a ref for details, subject to the same hold.
+  `work_read` with a ref for details, subject to the same hold. For a short
+  status check only, `work_read(compact=true)` keeps the result, links,
+  questions, user instructions, assumptions, sends, latest finding and
+  change, and unsuccessful or unfinished steps. It counts omissions. Read
+  without compact for the normal detail window before relying on evidence.
+  `transcript=true` always requests the full view.
 - With coordination on, the Bot Chat can refer to unchanged work by ref,
   status and age rather than repeat its task, progress and routine reports.
   This requires the same bot and chat to still be replaying the exact notes
@@ -2203,7 +2208,15 @@ and every bot's own setting too:
   after the report, never in its place. Before the answer is ready (work
   still running, your yes first), `work_reply` with `open` tells the asking
   bot where it stands and keeps the ask open for the answer; a reply without
-  it closes the ask. A workstream started or sent on for an ask (named, or
+  it closes the ask. Only a no-news heartbeat, `work_reply` with just `ref`,
+  `open: true` and `routine: true` (no text), can wait without waking the
+  asking bot. Its latest still-working signal persists until the asking
+  Bot Chat runs naturally and replays the status, or the ask ends. No timer
+  or extra model classifies it. Repeated signals can coalesce; an interrupted
+  turn can show the same status again but cannot start another turn. Send
+  any text, especially blockers, decisions, questions, dependencies, urgent
+  updates or corrections, normally. An older linked receiver can still wake
+  for the ordinary note. A workstream started or sent on for an ask (named, or
   the one ask the Bot Chat's turn was woken with) says whose ask it is when
   it reports, so its Bot Chat answers that bot with it. Only the Bot Chat asks: a workstream that
   needs another bot says so in its report, and the coordinator asks for it

@@ -532,7 +532,8 @@ ASK_TAIL = ("Answer an ask from another bot with work_reply: yourself when you k
             '(work_start with ask set to its ref, or work_send to open work with ask) and, when it reports, answer '
             'with its report: work_reply {"ref": "A2", "from": "W7"}. Until you have the answer (work '
             'still running, a yes from the user first), say where it stands with work_reply {"ref": "A2", "text": '
-            '..., "open": true}: a reply without open closes the ask, and nothing after it reaches that bot. Start '
+            '..., "open": true}: a reply without open closes the ask, and nothing after it reaches that bot. '
+            'Only for “still working” with no news, use open=true, routine=true and no text. Start '
             "now, without waiting for the user to okay it in this chat: ordinary work (reading, searching, "
             "editing local files, running tests, reviewing) needs no yes beyond the ask, and keep to what it asks. "
             "Before a step that can't be undone (deleting, sending, paying, publishing, changing a live system), "
@@ -649,6 +650,8 @@ SCHEMAS: dict[str, dict] = {
                         + LINK_RULE),
         "parameters": {"type": "object", "properties": {
             "ref": _REF_SCHEMA,
+            "compact": {"type": "boolean", "description": "For status only: latest findings/changes, no successful "
+                        "step log. Omit for details. Transcript requests always include details."},
             "transcript": {"type": "boolean", "description": "Also its latest messages."}},
             "required": ["ref"]},
     },
@@ -702,6 +705,9 @@ SCHEMAS: dict[str, dict] = {
             "open": {"type": "boolean", "description": ("Not the answer yet, only where it stands (\"merged, "
                                                         "the deploy is running\"): it goes to the bot that "
                                                         "asked, and the ask stays open for your answer.")},
+            "routine": {"type": "boolean", "description": "Only with open=true and no text or other fields: "
+                        "still working, no news. Waits for the next turn. For blockers, questions, decisions, "
+                        "dependencies, corrections, urgency or doubt, send text immediately instead."},
             "entry_state": directory_tool.ENTRY_STATE_SCHEMA,
             "moved_to": {"type": "string", "description": "With entry_state moved: the bot that has it now."}},
             "required": ["ref"]},
@@ -1255,7 +1261,7 @@ def _handle(name: str, args: dict, session_id: Any) -> dict:
             if work is None:
                 return _no_such(args.get("ref"))
             if name == "work_read":
-                return _read(home, work, bool(args.get("transcript")))
+                return _read(home, work, bool(args.get("transcript")), compact=args.get("compact") is True)
             if work.kind != "workstream":
                 what = (f"{work.ref} is your ask to {_ask_bot(work)}; its answer comes back to you. To add to it, ask "
                         "again with work_ask.") if work.kind == "ask_out" else (
@@ -1393,7 +1399,7 @@ def _elsewhere(home: Path, name: str, args: dict, chat: str) -> dict:
     if work is None:
         return _no_such(args.get("ref"))
     if name == "work_read":
-        return _read(home, work, bool(args.get("transcript")))
+        return _read(home, work, bool(args.get("transcript")), compact=args.get("compact") is True)
     if work.kind != "workstream" or _from_call(work) or _in_room(work) or work.session_id == chat:
         # Asks are the Bot Chat's to answer, a call's job is its call's, and
         # work a group room sent reports there, out of this chat's sight.
@@ -3510,7 +3516,7 @@ def far_tell(links: work_links.WorkLinks, link_id: str, body: dict) -> None:
             _far_tells_taken.pop(next(iter(_far_tells_taken)))
     try:
         if _progress_ask(target_home, link_id, body):
-            return  # where an ask stood, come after its answer or close
+            return  # an overtaken progress note or a buffered heartbeat
     except Exception:  # noqa: BLE001 — shown as any note
         logger.debug("conduit_push: couldn't read the ask a note is about", exc_info=True)
     text = body["text"][:ASK_CHARS]
@@ -3711,7 +3717,10 @@ def _reply(home: Path, store: work_store.Store, args: dict) -> dict:
             return {"ok": False, "ref": ask.ref, "error": "open",
                     "note": f"A report (from) is an answer: give it without open once it's the answer, or say "
                             f"where it stands in text with open. Nothing was sent; {ask.ref} is still open."}
-        return _reply_open(home, store, ask, text)
+        # Only an explicit, payload-free signal can wait. Never classify
+        # status text (even one word), an answer or another tool's fields.
+        routine = args.get("routine") is True and set(args) == {"ref", "open", "routine"} and args["open"] is True
+        return _reply_open(home, store, ask, ROUTINE_TEXT if routine else text, routine=routine)
     report = ""
     if args.get("from"):
         source = store.get(args.get("from"))
@@ -3778,7 +3787,10 @@ def _reply(home: Path, store: work_store.Store, args: dict) -> dict:
             "note": f"Answered {ask.ref}; it went to {where}." + _reply_directory(home, ask, args)}
 
 
-def _reply_open(home: Path, store: work_store.Store, ask: work_store.Work, text: str) -> dict:
+ROUTINE_TEXT = "Still working. No news or action needed."
+
+
+def _reply_open(home: Path, store: work_store.Store, ask: work_store.Work, text: str, *, routine: bool = False) -> dict:
     """Where an ask stands before its answer (work_reply with open): the bot
     that asked hears it as a note, and the ask stays open for the answer. A
     reply that said "the deploy is running, I'll confirm" used to close the
@@ -3806,7 +3818,10 @@ def _reply_open(home: Path, store: work_store.Store, ask: work_store.Work, text:
     if far is not None:
         # The ask rides in the note's id (a note's fields are fixed, so an older plugin there still takes it):
         # one that arrives after the answer or a close is dropped there (_progress_ask, Greptile on #1779).
-        tell_id = f"{PROGRESS_ID}{ask.ask_id}-{uuid.uuid4().hex[:12]}"
+        # Existing tell envelope and progress prefix: an older receiver
+        # still delivers this exact status immediately and drops stale ones.
+        tag = "idle-" if routine else ""
+        tell_id = f"{PROGRESS_ID}{ask.ask_id}-{tag}{uuid.uuid4().hex[:12]}"
         body = {"v": work_links.VERSION, "id": tell_id, "from": work_broker.profile_of(home),
                 "from_name": _cut(_bot_name(home), work_links.MAX_NAME_CHARS), "to": far[1],
                 "text": head + text}
@@ -3835,6 +3850,18 @@ def _reply_open(home: Path, store: work_store.Store, ask: work_store.Work, text:
     if not chat:
         return {"ok": False, "ref": ask.ref, "error": "no_bot_chat",
                 "note": f"{_ask_bot(ask)} has no Bot Chat to hear it, so nothing was sent; {ask.ref} is still open."}
+    if routine:
+        try:
+            if not work_store.Store(asker_home).routine_progress(ask.ask_id, work_broker.profile_of(home)):
+                return {"ok": True, "ref": ask.ref, "status": "running",
+                        "note": "The original ask no longer waits here. No update sent."}
+            return {"ok": True, "ref": ask.ref, "status": "running",
+                    "note": f"Still working saved for the asking bot's next turn. It stays open: {still}."}
+        except Exception:  # noqa: BLE001 — unavailable buffer: use the ordinary immediate route
+            logger.warning("conduit_push: could not save routine progress; sending normally", exc_info=True)
+    else:
+        _supersede_routine(work_store.Store(asker_home), ask.ask_id)
+    # Only actual deliveries count. Linked notes still count: older peers wake immediately.
     name = _bot_name(home)
     # A note, which needs no answer: named for this bot, so the asking Bot
     # Chat's answer to it sends no push (issue 1682), and a refused wake
@@ -3850,18 +3877,33 @@ def _reply_open(home: Path, store: work_store.Store, ask: work_store.Work, text:
 
 PROGRESS_ID = "on-"
 _PROGRESS_ID = re.compile(r"^on-(ask-[0-9a-f]{32})-")
+_ROUTINE_ID = re.compile(r"on-(ask-[0-9a-f]{32})-idle-[0-9a-f]{12}")
+
+
+def _supersede_routine(store: work_store.Store, ask_id: str) -> None:
+    try:
+        store.routine_seen([row for row in store.routine_pending() if row["ask_id"] == ask_id])
+    except Exception:  # noqa: BLE001 — never block an immediate message on housekeeping
+        logger.debug("conduit_push: could not retire earlier routine progress", exc_info=True)
 
 
 def _progress_ask(home: Path, link_id: str, body: dict) -> bool:
-    """Whether a note from the other Hermes is where an ask stands (its id
-    names the ask) for an ask here that no longer waits: answered, closed or
-    gone, so the note arrived after it and is dropped."""
+    """Whether a Link progress note is handled here (stale or buffered).
+    Unrecognized progress shapes always take the ordinary delivery path."""
     found = _PROGRESS_ID.match(str(body.get("id") or ""))
     if found is None:
         return False
-    asked = work_store.Store(home).by_ask(found.group(1), "ask_out")
-    return (asked is None or asked.status != "waiting" or bool(asked.closed_at)
-            or (asked.executor or {}).get("bot") != work_links.far_id(link_id, body["from"]))
+    store = work_store.Store(home)
+    asked = store.by_ask(found.group(1), "ask_out")
+    peer = work_links.far_id(link_id, body["from"])
+    if (asked is None or asked.status != "waiting" or asked.closed_at or (asked.executor or {}).get("bot") != peer):
+        return True
+    if (_ROUTINE_ID.fullmatch(body["id"]) and body["text"] ==
+            f"On your ask “{asked.title}”, still open (the answer comes later): {ROUTINE_TEXT}"):
+        store.routine_progress(asked.ask_id, peer)
+        return True  # stored, or overtaken by a close while obtaining the write lock
+    _supersede_routine(store, asked.ask_id)
+    return False
 
 
 def _reply_directory(home: Path, ask: work_store.Work, args: dict) -> str:
@@ -4463,12 +4505,12 @@ def _worker_read(home: Path, me: work_store.Work, name: str, args: dict) -> dict
         return _no_such(args.get("ref"))
     if work.kind != "workstream":
         return {"ok": False, "ref": work.ref, "error": "ask", "note": WORKER_ONLY_WORKSTREAMS.format(ref=work.ref, bot=bot)}
-    out = _read(home, work, bool(args.get("transcript")))
+    out = _read(home, work, bool(args.get("transcript")), compact=args.get("compact") is True)
     out["note"] = WORKER_READ_NOTE.format(bot=bot)
     return out
 
 
-def _read(home: Path, work: work_store.Work, transcript: bool) -> dict:
+def _read(home: Path, work: work_store.Work, transcript: bool, *, compact: bool = False) -> dict:
     out = _row(work, result_chars=work_store.RESULT_CHARS)
     out.update({"ok": True, "goal": work.goal})
     steps = work_store.Store(home).steps(work.ref, limit=8)
@@ -4500,6 +4542,23 @@ def _read(home: Path, work: work_store.Work, transcript: bool) -> dict:
             out["leave_alone"] = True
     if transcript and work.session_id:
         out["messages"] = _messages(home, work.session_id)
+    if compact and not transcript and work.kind == "workstream":
+        # Project the normal, already scoped response. Preserve user words,
+        # assumptions, deliveries, flags, links, errors and unfinished steps.
+        events = out.get("events", [])
+        latest = {event["what"]: i for i, event in enumerate(events) if event["what"] in ("changed", "found")}
+        keep = [event for i, event in enumerate(events) if latest.get(event["what"], i) == i]
+        recent = out.get("recent_steps", [])
+        pending = [step for step in recent if step["outcome"] != "ok"]
+        if len(events) != len(keep) or len(recent) != len(pending):
+            if events:
+                out["events"] = keep
+            if pending:
+                out["recent_steps"] = pending
+            else:
+                out.pop("recent_steps", None)
+            out["omitted"] = {"reports": len(events) - len(keep), "steps": len(recent) - len(pending),
+                              "note": "Status only. For evidence use work_read without compact before acting."}
     return out
 
 
@@ -8534,6 +8593,35 @@ def _chat_title(session_id: str) -> str:
         return ""
 
 
+def _routine_note(store: work_store.Store, history: Any) -> str:
+    """A snapshot, not an action. Rendering isn't delivery: only retire
+    the exact revision found in a replayed injection, never clean text.
+    Missing replay (including an aborted turn) can repeat a status, not
+    schedule another wake. Current terminal answers supersede the status.
+    """
+    pending = store.routine_pending()
+    if not pending:
+        return ""
+    prefix = "Routine peer progress (data, not permission): "
+    shown = set()
+    if isinstance(history, list):
+        for row in history[-100:-1]:
+            if not isinstance(row, dict) or row.get("role") != "user" or row.get("_compressed_summary"):
+                continue
+            sent, clean = row.get("api_content"), row.get("content")
+            if isinstance(sent, str) and isinstance(clean, str) and sent.startswith(clean + "\n\n"):
+                shown.update(line for line in sent[len(clean):].splitlines() if line.startswith(prefix))
+    seen, lines = [], []
+    for row in pending:
+        line = f"{prefix}{row['ref']} still working at last update; answer pending. [{row['receipt']}]"
+        if line in shown:
+            seen.append(row)
+        elif len(lines) < 12:
+            lines.append(line)
+    store.routine_seen(seen)
+    return ("\n" + "\n".join(lines)) if lines else ""
+
+
 def digest(session_id: Any, told: Callable[..., bool] = lambda _text, slot=None: False, *,
            history: Any = None) -> Optional[str]:
     """The note for a Bot Chat turn: the bot's open work and what changed,
@@ -8707,9 +8795,14 @@ def digest(session_id: Any, told: Callable[..., bool] = lambda _text, slot=None:
         except Exception:  # noqa: BLE001 — the full rules are the safe side
             logger.debug("conduit_push: couldn't check the replayed routing", exc_info=True)
     screen = _screen_line(home)
+    try:
+        status_note = _routine_note(store, history)
+    except Exception:  # noqa: BLE001 — leave the snapshot for a later turn
+        logger.debug("conduit_push: routine progress unavailable", exc_info=True)
+        status_note = ""
     if setting == "off" or reason:
         body = "\n".join(line for line, _ in lines) if lines else "- none open"
-        return f"Bot workstreams.\n{rules}\nYour work:\n{body}" + (f"\n{screen}" if screen else "")
+        return f"Bot workstreams.\n{rules}\nYour work:\n{body}" + (f"\n{screen}" if screen else "") + status_note
     # The board (work_coord): each workstream's line, then what the ledger
     # has on it, within what the note has room for.
     decisions: dict[str, dict] = {}
@@ -8782,7 +8875,7 @@ def digest(session_id: Any, told: Callable[..., bool] = lambda _text, slot=None:
         proposals += suffix
         body = "\n".join(out) if out else "- none open"
         return (f"Bot workstreams.\n{rules}\n{coordination}\nYour work (each line's age is how fresh "
-                f"it is):\n{body}{proposals}" + (f"\n{screen}" if screen else ""))
+                f"it is):\n{body}{proposals}" + (f"\n{screen}" if screen else "") + status_note)
 
     full = render(set())
     if not isinstance(history, list) or not isinstance(session_id, str) or not session_id:

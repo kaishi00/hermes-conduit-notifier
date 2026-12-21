@@ -231,6 +231,15 @@ CREATE TABLE IF NOT EXISTS work (
 CREATE INDEX IF NOT EXISTS work_session ON work (session_id);
 CREATE INDEX IF NOT EXISTS work_ask ON work (ask_id);
 CREATE INDEX IF NOT EXISTS work_open_status ON work (closed_at, status);
+CREATE TABLE IF NOT EXISTS routine_heartbeats (
+    ask_id TEXT PRIMARY KEY,
+    peer TEXT NOT NULL,
+    receipt TEXT NOT NULL,
+    received_at REAL NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS retire_routine_heartbeats AFTER UPDATE OF status, closed_at ON work
+WHEN OLD.kind = 'ask_out' AND (NEW.status != 'waiting' OR NEW.closed_at != 0)
+BEGIN DELETE FROM routine_heartbeats WHERE ask_id = OLD.ask_id; END;
 CREATE TABLE IF NOT EXISTS steps (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ref TEXT NOT NULL,
@@ -936,6 +945,33 @@ class Store:
         with self._db(write=False) as con:
             row = con.execute("SELECT * FROM work WHERE ask_id = ? AND kind = ?", (ask_id, kind)).fetchone()
         return _work(row) if row else None
+
+    def routine_progress(self, ask_id: str, peer: str) -> bool:
+        """One pending heartbeat per live ask, across processes and restarts.
+
+        No free text and no wake. Check ownership and liveness under the
+        same lock as the upsert, so a close/answer always wins. Replacing
+        the receipt makes an earlier render unable to consume newer news.
+        """
+        with self._db() as con:
+            row = con.execute("SELECT * FROM work WHERE ask_id = ? AND kind = 'ask_out' "
+                              "AND status = 'waiting' AND closed_at = 0", (ask_id,)).fetchone()
+            if not row or not peer or (_work(row).executor or {}).get("bot") != peer:
+                return False
+            con.execute("INSERT OR REPLACE INTO routine_heartbeats (ask_id, peer, receipt, received_at) "
+                        "VALUES (?, ?, ?, ?)", (ask_id, peer, uuid.uuid4().hex[:16], time.time()))
+        return True
+
+    def routine_pending(self) -> list[dict]:
+        return self._read("SELECT p.*, w.ref FROM routine_heartbeats p JOIN work w ON w.ask_id = p.ask_id "
+                          "WHERE w.kind = 'ask_out' AND w.status = 'waiting' AND w.closed_at = 0 "
+                          "ORDER BY p.received_at, w.ref")
+
+    def routine_seen(self, rows: list[dict]) -> None:
+        if rows:
+            with self._db() as con:
+                con.executemany("DELETE FROM routine_heartbeats WHERE ask_id = ? AND receipt = ?",
+                                [(row["ask_id"], row["receipt"]) for row in rows])
 
     def asks_since(self, kind: str, since: float) -> list[Work]:
         """Asks of this kind made at or after ``since``, newest first."""
