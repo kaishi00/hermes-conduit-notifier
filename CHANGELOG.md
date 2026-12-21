@@ -15,6 +15,16 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.322.0 (2026-12-21)
+
+### Fixes
+
+- Pulse explains why it can't run with `plugins.isolation: host` instead of pointing only to a dashboard restart.
+
+### New and improved
+
+- Bot Chat repeats less when work reports or another bot’s pending asks are already in view. It can also refer back to a decision after the worker and coordinator verify the action, without removing anything from the conversation.
+
 ## 0.321.0 (2026-12-21)
 
 ### New and improved
