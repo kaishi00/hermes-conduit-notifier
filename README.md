@@ -6146,7 +6146,14 @@ seals the answers back. This host opens no inbound route of its own.
   the card's `fingerprint`, since Hermes then answers its oldest pending
   request. A start Hermes takes longer than 18 s to accept
   is answered `accepted`, inside the relay's wait, and a start that then
-  fails comes as job news. News whose answer doesn't reach the relay is
+  fails comes as job news. After a start whose acknowledgement never
+  reached the Watch, a `list_jobs` call with `{start_rid}` (the original
+  sealed call's id) on the same grant answers `{ok, start_rid, status,
+  job_id, title}` from the host's in-memory record of a successful start
+  (`started` or `accepted`), or `{ok: true, status: "unknown"}` otherwise,
+  without starting anything. The record is kept only on that grant, up to
+  its `max_calls` entries; a plain `list_jobs` without `start_rid` is the
+  ordinary listing, which an older plugin gives to the lookup too. News whose answer doesn't reach the relay is
   sent again with the next call. A renewal names the call's previous grant
   in `carry_jobs_from`: while that grant is open and on the same profile, its
   jobs move to the new one (`jobs_carried_from`), so a call keeps hearing
