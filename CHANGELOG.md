@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.323.1 (2026-12-21)
+
+### Fixes
+
+- When a shared bot is deleted or renamed, Conduit now tells the owner to remove it from the guest’s access rather than set it up again. Reusing its name does not grant the replacement to that guest. After repair, another device can join the same guest without changing the privacy of existing chats.
+
 ## 0.323.0 (2026-12-21)
 
 ### New and improved
