@@ -2062,8 +2062,9 @@ and every bot's own setting too:
   says so in its report.
 - `work_list` still returns the full list by default. For discovery, pass
   `compact: true` to leave out checklists and result excerpts. Links, errors,
-  status, ownership and access rules stay the same. Use `work_read` with a
-  ref for the details.
+  status, ownership and access rules stay the same. Compact also omits the
+  result placeholder when the originating call gets to speak first. Use
+  `work_read` with a ref for details, subject to the same hold.
 - With coordination on, the Bot Chat can refer to unchanged work by ref,
   status and age rather than repeat its task, progress and routine reports.
   This requires the same bot and chat to still be replaying the exact notes
@@ -2071,6 +2072,32 @@ and every bot's own setting too:
   or periodic refresh brings back the normal bounded board. User directions,
   dependencies, helper flags, deliveries, asks and decisions still appear
   under the same space limits. This never rewrites chat history.
+- The same proof can shorten an unchanged wait on another bot. An incoming
+  ask, a changed answer, a failed delivery or a user correction isn't a
+  repeat. A completion wake already carrying a report and its routine
+  findings needn't repeat those excerpts in that same turn's board; the
+  exact update, worker revision and ledger IDs have to match. It never
+  cancels a wake or removes the link, dependency or delivery evidence.
+- Optional handling receipts are **not approvals**. For an ordinary, already
+  approved yes or chosen option about workstreams, the Bot Chat can tag the
+  actual follow-up to each idle owner with `work_send(decision="P1", …)`.
+  Only a fresh, delivered turn counts, not a queued send. The worker verifies
+  the action and supplies `applied="P1"` alongside a `work_progress` `changed`
+  line with concrete evidence. The host checks the session and dispatch,
+  journal and actual tool outcome (zero exit for terminal/execute_code or
+  verified patch/write). A successful step is not proof of an external outcome.
+  Only **after independently checking** the whole result for every target,
+  the coordinator may acknowledge it with `work_propose(handled="P1",
+  evidence={"W1":"exact changed line"})`. Never retry an action for tracking.
+  No extra tool call is required for ordinary work. Tracking can cost more
+  than it saves on short conversations.
+- Only subsequent routine updates with the full decision still in replay
+  can shorten it. The reference keeps its disposition, owner refs and exact
+  choice. `work_propose(inspect="P1")` reads the original in Bot Chat only;
+  it does not change anything or authorize another action. Restart, loss of
+  the anchor, changed work/evidence or a new user message restores the normal
+  board. No reduction for open questions, declines, dismissals, free-form
+  answers, conditions or ambiguous receipts. If in doubt, check with the user.
 - The Bot Chat's note says what each open workstream covers: its task in a
   few words, the folder it works in, and the files its instructions name or
   it reported changing. Finished work it has already heard from keeps its

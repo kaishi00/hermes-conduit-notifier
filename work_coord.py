@@ -565,6 +565,9 @@ class BoardEvidence(NamedTuple):
     routine: dict[str, int]
 
 
+BOARD_KINDS = ("user", "found", "assumes", "changed", "sent", "flag")
+
+
 def board(home: Path, store: work_store.Store, works: list[work_store.Work], ago: Callable[[float], str],
           in_transcript: Callable[[Path, str, str], bool], budget: int = BOARD_CHARS, *,
           ledger: Optional[dict[str, BoardEvidence]] = None) -> dict[str, list[str]]:
@@ -580,8 +583,7 @@ def board(home: Path, store: work_store.Store, works: list[work_store.Work], ago
         try:
             read_user_words(home, store, work)
             check_deliveries(home, store, work, in_transcript)
-            events = store.events(work.ref, since=now - BOARD_AGE_S, kinds=("user", "found", "assumes", "changed",
-                                                                            "sent", "flag"), limit=40)
+            events = store.events(work.ref, since=now - BOARD_AGE_S, kinds=BOARD_KINDS, limit=40)
         except sqlite3.Error:
             logger.debug("conduit_push: couldn't read a workstream's ledger", exc_info=True)
             continue
@@ -741,7 +743,8 @@ DISMISSED_TAIL = ("They took it off their list without answering: it isn't their
                   "you did as it is, and don't ask again unless something new came up.")
 
 
-def proposals_lines(store: work_store.Store, ago: Callable[[float], str]) -> list[str]:
+def proposals_lines(store: work_store.Store, ago: Callable[[float], str], *,
+                    records: Optional[dict[str, dict]] = None) -> list[str]:
     """What the Bot Chat asked the user and hasn't heard back on, and what
     they answered lately, so a later turn doesn't ask the same again."""
     try:
@@ -772,6 +775,8 @@ def proposals_lines(store: work_store.Store, ago: Callable[[float], str]) -> lis
                 else "Don't ask again unless something new came up.")
         lines.append(f"- {row['id']}{about}, {row['status']} by the user {ago(row['answered_at'])}: "
                      f"«{text}».{answer} {tail}")
+        if records is not None:
+            records[lines[-1]] = row
     return lines
 
 
@@ -823,6 +828,11 @@ SCHEMA = {
         "words": {"type": "string", "description": "Their answer in their own words, in place of answer, when "
                                                    "it's none of the choices and no plain yes or no."},
         "note": {"type": "string", "description": "What the user said, in their words, if it adds anything."},
+        "handled": {"type": "string", "description": "Bot Chat only: P1 after independently verifying the entire "
+                    "decision was carried out on every target, never on acceptance, status or a report alone."},
+        "evidence": {"type": "object", "additionalProperties": {"type": "string"},
+                     "description": "With handled: each ref to its exact verified work_progress.changed line."},
+        "inspect": {"type": "string", "description": "Bot Chat only: retrieve a decision (P1), not permission."},
         "withdraw": {"type": "string", "description": "An open question (P1) that no longer needs an answer."}},
         "required": []},
 }
