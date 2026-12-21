@@ -31,6 +31,7 @@ FOLLOWS_CHATS = {
     ("POST", "/sessions/takeover"), ("POST", "/turn-surface"), ("POST", "/turn-surface/discard"),
     ("POST", "/browser/closed"), ("GET", "/predict"), ("POST", "/predict"), ("POST", "/side-question"),
     ("GET", "/sessions/desktop-views"),
+    ("POST", "/watch-tools/memory-off"),
     ("POST", "/watch-tools/grant"), ("POST", "/watch-tools/revoke"),
     ("GET", "/watch-audio/status"), ("POST", "/watch-audio/prepare"),
     ("GET", "/workstreams"), ("GET", "/workstreams/settings"), ("POST", "/workstreams/settings"),

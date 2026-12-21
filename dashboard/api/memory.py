@@ -165,7 +165,7 @@ def _provider_voice_context(entry: Any, deadline: float) -> Optional[str]:
                           mark_stuck=False)
     except Exception:  # noqa: BLE001 — backend text can carry private hosts or credentials
         logger.warning("Memory provider %r voice context for Conduit failed; using built-in memory",
-                       entry.name, exc_info=True)
+                       entry.name, exc_info=_watch_read_allowed.get() is None)
         return None
 
 
@@ -389,7 +389,7 @@ def _start_memory_provider(name: str) -> Any:
         provider.initialize(session_id=MEMORY_SESSION_ID, **_memory_provider_init_kwargs())
         return provider
     except Exception:  # noqa: BLE001 — a provider must never break the route
-        logger.warning("Memory provider %r failed to start for Conduit voice", name, exc_info=True)
+        logger.warning("Memory provider %r failed to start for Conduit voice", name, exc_info=_watch_read_allowed.get() is None)
         return None
 
 
@@ -411,6 +411,13 @@ def _memory_cache_key(profile: Optional[str]) -> str:
 
 
 _MEMORY_BUSY = "The memory provider is not responding; try again shortly"
+
+
+# Optional for Watch v1 only. The provider thread inherits this context:
+# a read queued on call_lock must check *after* acquiring it, immediately
+# before dispatching any private query, not just when joining the queue.
+_watch_read_allowed: contextvars.ContextVar[Optional[Callable[[], bool]]] = contextvars.ContextVar(
+    "conduit_watch_memory_read_allowed", default=None)
 
 
 class _ProviderEntry:
@@ -453,6 +460,9 @@ class _ProviderEntry:
 
         def run() -> None:
             try:
+                allowed = ctx.get(_watch_read_allowed)
+                if allowed is not None and what in ("start", "context", "recall") and not allowed():
+                    raise core.TokenError(403, "Watch memory permission ended")
                 box["value"] = ctx.run(fn)
             except BaseException as exc:  # noqa: BLE001 — re-raised on the caller's thread
                 box["error"] = exc
@@ -841,10 +851,10 @@ def run_memory_recall(query: Any, key: str = "", limiter_key: Optional[str] = No
     except TimeoutError:
         if options:
             raise core.TokenError(504, "Memory recall timed out")
-        logger.warning("Memory provider %r recall for Conduit failed", name, exc_info=True)
+        logger.warning("Memory provider %r recall for Conduit failed", name, exc_info=_watch_read_allowed.get() is None)
         raise core.TokenError(502, _MEMORY_FAILURE)
     except Exception:  # noqa: BLE001 — its text can carry hosts or keys
-        logger.warning("Memory provider %r recall for Conduit failed", name, exc_info=True)
+        logger.warning("Memory provider %r recall for Conduit failed", name, exc_info=_watch_read_allowed.get() is None)
         raise core.TokenError(502, _MEMORY_FAILURE)
     return {"available": True, "results": _clip_block(text, MEMORY_RECALL_MAX_CHARS)}
 

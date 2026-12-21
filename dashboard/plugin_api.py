@@ -58,6 +58,7 @@ they run:
     phone_data            What Conduit shares: health data and the voice tools
                           that read it, location, the Shortcuts inbox,
                           calendar, reminders, Focus and phone status
+    watch_memory          One-way consent for one Watch call
     watch_tools           Watch tools (wrist-down lookups for a Watch call) and
                           Watch chats
     watch_jobs            Watch jobs through the relay

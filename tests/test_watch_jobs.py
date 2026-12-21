@@ -1430,6 +1430,31 @@ def make_separate_grant(tools, grant_id="K" * 22, secret=bytes(range(1, 33)), ma
     return grant
 
 
+def test_watch_memory_off_preserves_audio_and_original_grant_start_receipts(tmp_path, monkeypatch):
+    scope = "12345678-1234-4234-8234-123456789abc"
+    path = write_pairing(tmp_path)
+    monkeypatch.setattr(api.core, "_pairing_state_path", lambda: path)
+    monkeypatch.setattr(api.watch_audio, "_watch_audio_client_available", lambda: True)
+    monkeypatch.setattr(api.watch_audio, "_watch_audio_grant_engines", lambda *a: ["gpt_live"])
+    server, started = FakeHermes(), []
+    api.watch_tools.open_watch_grant(
+        {"tools": ["start_job", "list_jobs", "cancel_job"], "max_jobs": 1, "audio": True,
+         "memory_scope": scope, "memory_recall": False}, profile=None,
+        relay=lambda *a: (201, {"grant_id": GRANT_ID, "audio": True}), start=started.append,
+        start_audio=lambda grant: None, session_api=lambda: server)
+    [grant] = started
+    rid, request = sealed_call(grant, "start_job", {"instructions": "Check one build"}, 41)
+    assert api.watch_tools.answer_watch_call(grant, request, relay=lambda *a: (404, {})) == "gone"
+    for n, op in enumerate(("check", "revoke", "check"), 42):
+        check_rid, operation = sealed_call(grant, "watch_memory", {"memory_scope": scope, "op": op}, n)
+        assert sealed_answer(grant, operation, check_rid)["ok"] is (n != 44)
+    assert not grant.closed.is_set() and not grant.audio.stop_requested.is_set()
+    lookup_rid, lookup = sealed_call(grant, "list_jobs", {"start_rid": rid}, 45)
+    receipt = sealed_answer(grant, lookup, lookup_rid)
+    assert (receipt["status"], receipt["start_rid"], receipt["job_id"]) == ("started", rid, "watch-1")
+    assert grant.jobs.started == 1 and len(server.methods("prompt.submit")) == 1
+
+
 def test_a_sealed_list_jobs_looks_up_a_recorded_start_receipt_and_starts_nothing():
     grant = make_jobs()
     rid, call = sealed_call(grant, "start_job", {"instructions": "Check the build logs"}, 21)
