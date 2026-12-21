@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.321.0 (2026-12-21)
+
+### New and improved
+
+- Bot Chat repeats less about unchanged work when the earlier details are still in context. Bots can also ask for a shorter work list with the same links.
+
 ## 0.320.0 (2026-12-21)
 
 ### New and improved
