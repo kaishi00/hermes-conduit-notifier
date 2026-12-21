@@ -158,8 +158,45 @@ def _row_cost(row: Dict[str, Any]) -> tuple:
     return None, "unknown"
 
 
-def chat_usage(conn: sqlite3.Connection, session_id: str) -> Optional[Dict[str, Any]]:
-    """The chat's usage, or None when Hermes has no row for ``session_id``."""
+def _last_turn(conn: sqlite3.Connection, home: Any, session_ids: List[str]) -> Optional[Dict[str, Any]]:
+    """The chain's newest kept turn (reply_speed.last_turn), or None: no home,
+    a missing store or module, or no turn kept. A failure here only leaves the
+    Usage card without its last-turn figures."""
+    if home is None:
+        return None
+    try:
+        module = _reply_speed()
+        # The hook runs after *each call*, including intermediate tool calls.
+        # Match only the newest saved answer, never an in-progress turn or
+        # an older measurement in place of an unmeasured reply.
+        marks = ", ".join("?" for _ in session_ids)
+        rows = conn.execute(
+            f"SELECT session_id, timestamp FROM messages WHERE session_id IN ({marks}) "
+            "AND role = 'assistant' AND TRIM(COALESCE(content, '')) != '' "
+            "AND COALESCE(tool_calls, '') IN ('', '[]', 'null') ORDER BY timestamp DESC, id DESC LIMIT 2",
+            session_ids).fetchall()
+        if not rows:
+            return None
+        sid, at = rows[0]
+        turns = module.ReplySpeedStore(home).turns([sid])
+        for turn in reversed(turns):
+            if turn["started_at"] <= at:
+                # Two answers in one matching window: do not reuse the first answer’s figures.
+                if len(rows) > 1 and rows[1][0] == sid and rows[1][1] >= turn["started_at"]:
+                    return None
+                if turn["ended_at"] - 1.0 <= at < turn["ended_at"] + module.REPLY_GRACE_S:
+                    return module.last_turn([turn])
+                break
+        return None
+    except Exception:  # noqa: BLE001 — the chat's own totals still answer
+        logger.debug("conduit_push: couldn't read the last turn's figures", exc_info=True)
+        return None
+
+
+def chat_usage(conn: sqlite3.Connection, session_id: str, home: Any = None) -> Optional[Dict[str, Any]]:
+    """The chat's usage, or None when Hermes has no row for ``session_id``.
+    ``home`` is the profile's Hermes home, for the kept turns' last-turn
+    figures; without it (tests over a bare connection) there are none."""
     start = _row(conn, session_id)
     if start is None:
         return None
@@ -197,19 +234,23 @@ def chat_usage(conn: sqlite3.Connection, session_id: str) -> Optional[Dict[str, 
         **totals,
         "cost_usd": cost_usd,
         "cost_status": cost_status,
+        # The newest kept turn's own figures (tokens_per_s, ttft_s, its prompt
+        # and cache counts), or None before the plugin kept a turn here.
+        "last_turn": _last_turn(conn, home, [row["id"] for row in chain]),
     }
 
 
 def _read_chat_usage(session_id: str) -> Dict[str, Any]:
     from hermes_constants import get_hermes_home
-    path = get_hermes_home() / "state.db"
+    home = get_hermes_home()
+    path = home / "state.db"
     if not path.exists():
         raise HTTPException(status_code=404, detail="Session not found")
     try:
         conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
         try:
             conn.row_factory = sqlite3.Row
-            usage = chat_usage(conn, session_id)
+            usage = chat_usage(conn, session_id, home)
         finally:
             conn.close()
     except sqlite3.OperationalError as exc:
