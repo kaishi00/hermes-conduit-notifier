@@ -420,11 +420,19 @@ CODE_TOOL = "execute_code"
 CHECK_FAILED = ("This bot's coordinator settings couldn't be checked just now, so its tools are held back for this "
                 "call. Try again in a moment.")
 
+PROCESS_WAIT_BRIEF = (
+    "For a long finite build, test or job, use one bounded terminal(background=true, notify=true). Keep full "
+    "logs, stop on input needed. With a handle and notify_on_complete confirmed, when only waiting, end with "
+    "exactly Waiting for proc_0123456789ab. (use its real handle). No polling or repeat launch. Hermes resumes "
+    "you on exit; verify evidence then. Report blockers, decisions and uncertainty immediately instead.\n"
+)
+
 WORKER_PROMPT = (
     "You're working on a task for {bot}, who coordinates the user's work in their Bot Chat. This chat is that "
     "workstream ({ref}: {title}); the user can open it and talk to you here. Do the task with your own tools. "
     "When you're done, end with a report written for the user: they read it in this chat, and {bot} passes on "
     "a line of it. If you need the user to decide something, ask them with clarify.\n"
+    "{process_wait}"
     "For a task with several steps, keep a short checklist with work_progress (through tool_call if it isn't "
     'listed: tool_call {{"name": "work_progress", "arguments": {{"steps": [{{"step": "Read the logs", "state": '
     '"done"}}, {{"step": "Find the cause", "state": "doing"}}]}}}}). If what you made is something the user '
@@ -2242,6 +2250,11 @@ def _row(work: work_store.Work, *, result_chars: int = DIGEST_RESULT_CHARS) -> d
             # Its own turn has ended: Hermes gives it their results as its next.
             row["waiting_for"] = (f"{waits} background agent{'' if waits == 1 else 's'} it started; it carries on "
                                   "by itself when they finish")
+        elif here is not None:
+            with _wake_lock:
+                held = _held.get((str(here), work.ref))
+            if held and _PROCESS_WAIT.fullmatch(held[0]):
+                row["waiting_for"] = held[0]
     steps = (work.progress or {}).get("steps")
     if steps:
         # The workstream's own words: data, as its report is.
@@ -2627,6 +2640,7 @@ def _brief(home: Path, bot: str, work: work_store.Work, instructions: str, coord
         if tree:
             others += " You have a worktree of your own, so only the shared repository's state is theirs too."
     prompt = WORKER_PROMPT.format(
+        process_wait=PROCESS_WAIT_BRIEF if room is None and _watched(work) else "",
         bot=bot, ref=work.ref, title=work.title, instructions=instructions,
         notes=NOTES_BRIEF.format(bot=bot, notes=notes) if notes else "", same_repo=others,
         worktree=work_trees.brief(tree) if tree else "",
@@ -4884,6 +4898,9 @@ def _recover_one(home: Path, store: work_store.Store, broker: Optional[work_brok
     store.set_meta(_CHECK + ref, "")  # an earlier restart's step isn't this one's
     # Read before a continue is sent: the turn it starts clears the disk copy.
     held = _kept_held(store, ref)
+    if _PROCESS_WAIT.fullmatch(held):
+        # An external job may have survived. Never start a competing continuation on recovery.
+        mode = "ask"
     # A row from before turns were stamped can still have run: its steps say so.
     # A job a call started: the phone sent its prompt itself, so it may
     # have begun whether or not its first turn was seen.
@@ -4954,7 +4971,10 @@ def _recover_one(home: Path, store: work_store.Store, broker: Optional[work_brok
             "this bot asks first" if mode == "ask" else "the bot has no free slot")
         line = (f"- {ref} “{work.title}” stopped when Hermes restarted, with nothing uncertain in flight; it "
                 f"wasn't continued because {why}. work_send continues it.")
-    if held:
+    if _PROCESS_WAIT.fullmatch(held):
+        store.update(ref, last_result=held)
+        line += f" {held} Check the original process and logs before continuing. Never relaunch it blindly."
+    elif held:
         # Its last turn had ended and it waited for its agents, whose results
         # the restart lost: what that turn said still reaches the coordinator.
         store.update(ref, last_result=held)
@@ -6500,6 +6520,8 @@ def step_ended(session_id: Any, tool_name: Any, *, tool_call_id: Any = None, sta
     ended = work_store.Store(home).step_ended(work.ref, tool=str(tool_name or ""), tool_call_id=str(tool_call_id or ""),
                                               outcome=outcome, prefix=BRIDGED if tool_name == "tool_call" else "")
     if ended and tool_call_id:
+        if tool_name == "terminal" and status == "ok" and not error_type:
+            _process_receipt(home, work, session_id, result)
         work_decisions.observed(home, work, str(tool_name), str(tool_call_id), status == "ok" and not error_type, result)
 
 
@@ -6840,6 +6862,7 @@ def _turn_started(session_id: Any) -> bool:
             _turn_began.clear()
         # By its workstream, not its session: a mid-turn compaction moves the
         # session the turn ends under.
+        _process_receipts.pop((str(home), work.ref), None)
         _turn_began[_began_key(home, work.ref)] = began
         # The turn its agents' results started (or the user's words): its own
         # end settles the row.
@@ -6908,6 +6931,57 @@ def _turn_ended(session_id: Any, response: Any) -> bool:
     return True
 
 
+_PROCESS_WAIT = re.compile(r"Waiting for (proc_[a-f0-9]{12})\.")
+_PROCESS_LIMIT = 4 * 3600  # backstop only; finite jobs should have their own deadline
+
+
+# The process checkpoint can precede Hermes arming notification. The actual
+# successful terminal result is the contract, scoped to this owner and turn.
+# _lookup follows a verified compaction to its new session during the same
+# turn. Like _turn_began, use the stable (home, ref), not the transient chat ID.
+_process_receipts: dict[tuple[str, str], tuple[float, str]] = {}
+
+
+def _process_receipt(home: Path, work: work_store.Work, session_id: str, result: Any) -> None:
+    if not _watched(work) or session_id != work.session_id:
+        return
+    try:
+        data = json.loads(result) if isinstance(result, str) else result
+    except ValueError:
+        return
+    if (not isinstance(data, dict) or data.get("notify_on_complete") is not True or data.get("error")
+            or data.get("exit_code") != 0 or not isinstance(data.get("session_id"), str)):
+        return
+    with _wake_lock:
+        began = _turn_began.get(_began_key(home, work.ref))
+        if began is not None and work.turn_at == began:
+            if len(_process_receipts) >= 512:
+                _process_receipts.pop(next(iter(_process_receipts)))
+            _process_receipts[(str(home), work.ref)] = (began, data["session_id"])
+
+
+def _process_stall(key: tuple[str, str], held: tuple[str, Optional[float]]) -> None:
+    """One backstop per yielded turn, never a recurring check or a relaunch."""
+    home, ref = Path(key[0]), key[1]
+    with _wake_lock:
+        if _held.get(key) is not held or key not in _held_timers:
+            return  # stopped, another turn began or another callback won
+        _held_timers.pop(key)
+    store = work_store.Store(home)
+    work = store.get(ref)
+    if (not work or not _watched(work) or work.closed_at or work.status != "running"
+            or work.turn_at != held[1] or not work.session_id):
+        return
+    note = f"{held[0]} No result turn after four hours. Verify its existing handle and logs; do not restart the job."
+    with _wake_lock:
+        if _held.get(key) is not held:
+            return
+    try:
+        work_broker.Broker(home).send(work.session_id, note, "after")
+    except Exception:  # noqa: BLE001 — tell the coordinator, not a blind retry
+        _report(home, work, f"- {ref}: {note} Couldn't confirm delivery to its workstream.")
+
+
 def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool) -> bool:
     """Hermes says a turn ended (on_session_end, after post_llm_call): the
     workstream's row is settled with the reply it gave, as done, or as
@@ -6967,16 +7041,37 @@ def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool) -> bool:
         _notice_user_words(home, store, work, began)
         store.update(work.ref, status="interrupted", last_result=text, only_if=_SETTLES)
         return True
+    wait = _PROCESS_WAIT.fullmatch(text) if not failed and _watched(work) and not work.closed_at else None
+    timer = None
     with _wake_lock:
         began = _turn_began.pop(_began_key(home, work.ref), None)
         # Agents it started still run, and Hermes gives it their results as a
         # new turn: it isn't finished, so its row stays running and its
         # coordinator hears nothing until that turn ends.
         holds = not failed and bool(_agents.get((str(home), work.ref)))
-        if holds:
-            _held[(str(home), work.ref)] = (text, began)
+        key = (str(home), work.ref)
+        if wait and (_screen_ask(work.progress, began) or (work.progress or {}).get("ready")):
+            holds = False  # an explicit request for input or review wins
+        elif wait:
+            receipt = _process_receipts.pop(key, None)
+            if began is not None and work.status == "running" and receipt == (began, wait[1]):
+                holds = True
+                held = (text, began)
+                timer = threading.Timer(_PROCESS_LIMIT, _process_stall, args=(key, held))
+                timer.daemon = True
+                _held_timers[key] = timer
+                _held[key] = held
+            else:
+                holds = False
+                failed = True
+                text += " Couldn't verify its completion notification. Check the existing job; don't repeat it."
+        elif holds:
+            _held[key] = (text, began)
     if holds:
         _keep_held(home, work.ref, (text, began))
+        if timer is not None:
+            timer.start()
+            _notice_user_words(home, store, work, began)
         return True
     _settle(home, store, work, text, failed=failed, interrupted=interrupted, began=began)
     return True
@@ -7143,8 +7238,8 @@ def agent_stopped(child: Any, parent: Any = None) -> None:
         del _agents[key]
         if key in _stopped_agents:
             _stopped_agents[key] = (_stopped_agents[key][0], time.time())  # their results' turn may still come
-        if key not in _held:
-            return
+        if key not in _held or _PROCESS_WAIT.fullmatch(_held[key][0]):
+            return  # a notified process retains its own backstop until the next turn
         timer = threading.Timer(HELD_SETTLE_S, _settle_held, args=(key,))
         timer.daemon = True
         earlier = _held_timers.pop(key, None)
@@ -7217,6 +7312,11 @@ def _settle_held(key: tuple[str, str], again: bool = True) -> None:
     done, with the reply its last turn gave."""
     began_key = _began_key(Path(key[0]), key[1])
     with _wake_lock:
+        # A cancelled child-settlement timer may already be executing when
+        # the next turn yields for a process. It must not consume that wait.
+        current = _held.get(key)
+        if current and _PROCESS_WAIT.fullmatch(current[0]):
+            return
         _held_timers.pop(key, None)
         held = _held.pop(key, None)
         # A turn of it runs (its start clears the hold, and may be doing so now): its end settles the row.
@@ -9931,6 +10031,7 @@ def stop() -> None:
         _bot_chat_agents.clear()
         _agent_ids.clear()
         _held.clear()
+        _process_receipts.clear()
         _stopped_agents.clear()
         held_timers = list(_held_timers.values())
         _held_timers.clear()
