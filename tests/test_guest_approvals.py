@@ -2,6 +2,7 @@
 import logging
 import sqlite3
 import sys
+import threading
 import time
 import types
 
@@ -133,6 +134,33 @@ def test_a_guest_approval_answered_cancels_no_owner_alert(pushed, tmp_path, monk
 
 
 # --- Always allow ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("approval", [False, True])
+def test_removed_bot_silences_an_open_turn_before_delivery_and_automatic_approval(loop, lane, api, records, fast, approval):
+    guest = add_guest(records, "dev-a", bots=("laifu", "kumo"))
+    loop.ledger.allow(guest.id, "laifu", "recursive delete")
+    device = peer("dev-a")
+    api.gate = threading.Event()
+    frames = [_frame("run.started", {"run_id": "run_1"})]
+    if approval:
+        frames.append(approval_frame("req_2"))
+    frames.extend([_frame("assistant.delta", {"delta": "after removal"}),
+                   _frame("assistant.completed", {"content": "after removal"}),
+                   _frame("run.completed", {"usage": {}}), _frame("done", {})])
+    api.stream = lambda session_id, body: frames
+    lane.deliver(device, protocol.SEND, send("turn-9901"))
+    loop.poll_once(wait=0)
+    try:
+        assert _until(lambda: loop.ledger.get("turn-9901").run_id == "run_1")
+        records.update(guest.id, bots=("kumo",))
+    finally:
+        api.gate.set()
+    settle(loop)
+    assert not approvals(api)
+    assert not lane.to(device, protocol.DONE) and not lane.to(device, protocol.STREAM)
+    assert not prompts(lane, device)
+    assert loop.ledger.get("turn-9901").state == "lost"
 
 
 def test_always_is_kept_for_that_guest_only(loop, lane, api, records, root, fast):

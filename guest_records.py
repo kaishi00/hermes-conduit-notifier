@@ -11,7 +11,7 @@ try says ``invite_used`` rather than ``invite_unknown``. Expired invites are
 dropped on every write. Nothing here is logged: no secret, no name.
 
 A bot grant is tied to the profile it was granted on. Each profile has a
-random marker in ``.conduit-profile-identity`` inside the profile's own folder
+random marker in ``sessions/.conduit-profile-identity`` inside the profile's own folder
 (``profile_identity``); deleting or replacing the profile leaves a missing or
 different marker, so a replacement with the same name is never silently kept
 or regranted. Guests from before markers existed bind their marker the first
@@ -46,7 +46,9 @@ MAX_GUESTS = 50
 MODES = ("shared", "private")
 SEEN_EVERY_S = 60
 MAX_NAME = 64
-PROFILE_IDENTITY_FILE = ".conduit-profile-identity"
+# Hermes profile create --clone-all excludes sessions for every profile
+# (_CLONE_ALL_HISTORY_EXCLUDE_ROOT), even if the old directory's inode is reused.
+PROFILE_IDENTITY_FILE = "sessions/.conduit-profile-identity"
 _MARKER = re.compile(r"^[A-Za-z0-9_-]{8,128}\Z")
 _thread_lock = threading.Lock()
 _UNSET: Any = object()
@@ -94,7 +96,8 @@ def profile_identity(root: Path, profile: str) -> Optional[str]:
     except FileNotFoundError:
         # Unlike replace(), a hard link never overwrites a concurrent winner.
         # The winner's contents are complete before the name becomes visible.
-        fd, path = tempfile.mkstemp(dir=home, prefix=PROFILE_IDENTITY_FILE + ".")
+        marker.parent.mkdir(mode=0o700, exist_ok=True)  # never create the profile itself
+        fd, path = tempfile.mkstemp(dir=marker.parent, prefix=marker.name + ".")
         try:
             with os.fdopen(fd, "wb") as output:
                 output.write(secrets.token_urlsafe(24).encode("ascii"))
@@ -107,8 +110,7 @@ def profile_identity(root: Path, profile: str) -> Optional[str]:
         value = marker.read_bytes()
     if not value.isascii() or not _MARKER.fullmatch(value.decode("ascii").strip()):
         raise OSError("Unreadable profile identity")
-    # Hermes --clone-all copies hidden files too. A clone under the old name
-    # has a different directory even when the marker came across with it.
+    # Also distinguish a plain directory copy which did include session files.
     return f"{directory.st_ino}:{value.decode('ascii').strip()}"
 
 
@@ -143,6 +145,8 @@ class Guest:
     # Profile keys removed after they were confirmed stale. A later add of one of
     # these keys needs the current grant_revision (explicit owner review).
     tombstones: tuple[str, ...] = field(default=(), repr=False)
+    # Kept only for optional private-chat deletion on revoke, never for access.
+    removed_identities: tuple[tuple[str, Optional[str]], ...] = field(default=(), repr=False)
     unavailable_bots: tuple[str, ...] = field(default=(), repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -219,7 +223,7 @@ def _encode_guest(guest: Guest) -> dict[str, Any]:
     return {"name": guest.name, "mode": guest.mode, "bots": list(guest.bots), "cap": guest.cap_per_day,
             "commands": guest.commands, "created": guest.created_at, "revoked": guest.revoked_at,
             "identities": _encode_identities(guest.identities), "grant_revision": guest.grant_revision,
-            "tombstones": list(guest.tombstones),
+            "tombstones": list(guest.tombstones), "removed_identities": dict(guest.removed_identities),
             "devices": [{"id": d.id, "name": d.name, "joined": d.joined_at, "seen": d.last_seen,
                          **({"push": d.push} if d.push else {})} for d in guest.devices]}
 
@@ -247,6 +251,7 @@ def _decode_guest(guest_id: str, row: dict[str, Any]) -> Guest:
                                for d in row["devices"]),
                  commands=row.get("commands") is True,
                  identities=_decode_identities(row.get("identities"), bots),
+                 removed_identities=_decode_identities(row.get("removed_identities"), tuple(row.get("removed_identities", {}))),
                  grant_revision=revision,
                  tombstones=tuple(dict.fromkeys(raw_tombstones)))
 
@@ -599,9 +604,12 @@ class GuestRecords:
         guest = state.guests.get(guest_id)
         if guest is None:
             return None
-        observed = self._observe_guest(guest)
-        if observed == guest:
-            return observed
+        # The first observation of a legacy name must be made under the lock.
+        # Otherwise a missing name can return between lookup and persistence.
+        if self._profile_identity is None or len(guest.identities) == len(guest.bots):
+            observed = self._observe_guest(guest)
+            if observed == guest:
+                return observed
         with self._edit() as state:
             return self._observe_in_state(state, guest_id) if guest_id in state.guests else None
 
@@ -615,8 +623,10 @@ class GuestRecords:
 
     def all(self) -> list[Guest]:
         state = self._read()
-        observed = [self._observe_guest(guest) for guest in state.guests.values()]
-        if observed != list(state.guests.values()):
+        unbound = self._profile_identity is not None and any(
+            len(g.identities) != len(g.bots) for g in state.guests.values())
+        observed = [] if unbound else [self._observe_guest(g) for g in state.guests.values()]
+        if unbound or observed != list(state.guests.values()):
             with self._edit() as state:
                 observed = [self._observe_in_state(state, gid) for gid in state.guests]
         return sorted(observed, key=lambda g: (g.created_at, g.id))
@@ -658,7 +668,10 @@ class GuestRecords:
                 if given != current.bots:
                     known = dict(current.identities + identities)
                     removed = set(current.tombstones + current.stale_bots) - set(given)
-                    changes.update(bots=given, grant_revision=_new_revision(), tombstones=tuple(sorted(removed)),
+                    previous = dict(current.removed_identities)
+                    for bot in set(current.bots) - set(given):
+                        previous.setdefault(bot, known.get(bot))
+                    changes.update(removed_identities=tuple(previous.items()), bots=given, grant_revision=_new_revision(), tombstones=tuple(sorted(removed)),
                                    identities=tuple((b, known[b]) for b in given if b in known),
                                    unavailable_bots=tuple(b for b in given if b in current.unavailable_bots))
             guest = replace(current, **changes)
@@ -708,6 +721,18 @@ class GuestRecords:
             state.guests[guest_id] = replace(current, devices=tuple(
                 replace(d, push=None) if d.id == device_id else d for d in current.devices))
             return True
+
+    def can_delete_chats(self, guest: Guest, profile: str) -> bool:
+        """Never target a replacement bot, including after explicit regrant."""
+        if self._profile_identity is None:
+            return True
+        known = dict(guest.identities + guest.removed_identities)
+        if not known.get(profile):
+            return False
+        try:
+            return self._profile_identity(profile) == known[profile]
+        except OSError:
+            return False
 
     def revoke(self, guest_id: str) -> Guest:
         with self._update() as state:

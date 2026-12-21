@@ -331,6 +331,10 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         else:
             chat = ledger.chat(chat_id)
             if chat is not None:
+                if chat.profile in guest.stale_bots:
+                    return refused(request, "stale_bot")
+                if chat.profile in guest.unavailable_bots:
+                    return refused(request, "unavailable")
                 if not guest_chats.can_see(guest, chat, None, ledger) or request.get("bot") not in (None, chat.profile):
                     return refused(request, "not_yours")
                 profile = chat.profile
@@ -944,7 +948,7 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
         for chat in loop.ledger.chats_of(guest_id):
             if chat.mode != "private":
                 continue
-            if chat.profile not in guest.live_bots:
+            if not loop.records.can_delete_chats(guest, chat.profile):
                 # Never send a deletion to a replacement sharing the old name.
                 kept.append(chat.id)
                 continue

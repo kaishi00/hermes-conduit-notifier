@@ -262,7 +262,8 @@ async def patch_guest(guest_id: str, request: Request, response: Response) -> An
     """Changes a guest's ``name``, ``mode`` (their new chats only), ``bots``
     ``cap_per_day`` (turns a day; null for no cap) or ``commands`` (whether
     their turns may run commands, code and scheduled jobs on this host; off
-    unless turned on). A field left out stays."""
+    unless turned on). A field left out stays. Send the current ``grant_revision``
+    with ``bots`` to refuse a stale edit rather than overwrite a newer grant."""
     response.headers["Cache-Control"] = "no-store"
     body = await core._read_json_body(request, GUESTS_MAX_BODY_BYTES)
 
@@ -270,7 +271,7 @@ async def patch_guest(guest_id: str, request: Request, response: Response) -> An
         _id(guest_id)
         fields = _object(body)
         if not fields or set(fields) - _PATCH_FIELDS:
-            raise _Refused("invalid", "Change name, mode, bots, cap_per_day or commands")
+            raise _Refused("invalid", "Change name, mode, bots (with optional grant_revision), cap_per_day or commands")
         changes: dict = {}
         if "grant_revision" in fields:
             if "bots" not in fields:

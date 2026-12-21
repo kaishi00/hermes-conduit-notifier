@@ -77,6 +77,9 @@ class InviteLane(FakeLane):
 
 @pytest.fixture
 def host(tmp_path, monkeypatch):
+    # Independent host fixtures must not consume one another's route budget.
+    monkeypatch.setattr(api.guests, "_guests_limiter", api.core._MintLimiter(
+        api.guests.GUESTS_LIMIT, api.guests.GUESTS_WINDOW_S, message="Too many guest requests"))
     root = tmp_path / "hermes"
     for profile, name in (("laifu", "Laifu"), ("kumo", "Kumo the Cloud")):
         (root / "profiles" / profile).mkdir(parents=True)
@@ -160,6 +163,8 @@ def test_deleted_only_bot_never_redirects_private_or_shared_chats(host):
     assert handlers.on_chats(host.loop, missing, None, {"req": "list-002", "bot": "laifu"})["code"] == "stale_bot"
     assert handlers.on_send(host.loop, missing, None, {
         "turn": "turn-001", "req": "send-001", "bot": "laifu", "chat": "new", "text": "hello"})["code"] == "stale_bot"
+    assert handlers.on_send(host.loop, missing, None, {
+        "turn": "turn-002", "req": "send-002", "chat": private.id, "text": "hello"})["code"] == "stale_bot"
     assert not handlers.guest_chats.can_see(missing, private, None, host.ledger)
     assert client.patch(f"{BASE}/guests/{guest.id}", json={"mode": "shared"}).status_code == 200
     assert client.patch(f"{BASE}/guests/{guest.id}", json={
@@ -220,6 +225,18 @@ def test_unreadable_identity_is_not_deletion_and_removal_still_works(host, monke
         assert client.patch(f"{BASE}/guests/{guest.id}", json={
             "bots": ["laifu"], "grant_revision": now.grant_revision}).status_code == 200
     assert host.records.get(guest.id).live_bots == ("laifu",)
+
+
+def test_private_chat_on_removed_unchanged_profile_can_still_be_deleted(host, monkeypatch):
+    guest = add_guest(host.records, "dev-a", mode="private", bots=("laifu", "kumo"))
+    host.ledger.add_chat(ledger_module.Chat("private-chat", "laifu", guest.id, "private", int(host.clock())))
+    host.records.update(guest.id, bots=("kumo",))
+    deleted = []
+    monkeypatch.setattr(handlers.guest_turns, "api_endpoint", lambda home, bot: (bot, "unused"))
+    monkeypatch.setattr(handlers.guest_turns, "delete_chat", lambda bot, _, chat: deleted.append((bot, chat)) or True)
+    assert _client().delete(f"{BASE}/guests/{guest.id}?delete_chats=1").status_code == 200
+    assert deleted == [("laifu", "private-chat")]
+    assert host.ledger.chat("private-chat") is None
 
 
 def test_owner_can_revoke_without_deleting_from_an_unrelated_replacement(host, monkeypatch):

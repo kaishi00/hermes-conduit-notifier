@@ -1001,8 +1001,23 @@ class GuestLoop:
             logger.info("Guest turn isn't this worker's any more: its run is stopped")
             stop_the_run()
 
+        def still_granted() -> bool:
+            # The final send follows ledger.end, so checking for a running
+            # ledger row here would discard every legitimate close.
+            if gone.is_set():
+                return False
+            try:
+                current = self.records.get(guest.id)
+                if (current and current.active and turn.profile in current.live_bots
+                        and dict(current.identities).get(turn.profile) == dict(guest.identities).get(turn.profile)):
+                    return True
+            except (guest_records.GuestRecordError, OSError):
+                logger.warning("Guest access could not be rechecked; stopping the turn")
+            let_go()
+            return False
+
         def on_batch(turn_id: str, n: int, kind: str, body: dict) -> None:
-            if gone.is_set() or not self.holding():
+            if not still_granted() or not self.holding():
                 let_go()
                 raise guest_stream.HookRefused("lost")
             try:
@@ -1018,8 +1033,10 @@ class GuestLoop:
                 raise guest_stream.HookRefused("lost")
 
         def send(kind: str, message_id: str, body: dict) -> None:
-            if gone.is_set():
-                return  # silenced after its batch was kept (a revoke's let_go): it doesn't go
+            # Revoke/Leave intentionally sends the stopped receipt before revoked.
+            stopped = kind == guest_protocol.FAILED and stop.asked.is_set() and outcome.get("failure") == "stopped"
+            if gone.is_set() or (not stopped and not still_granted()):
+                return
             first, *others = audience.peers()
             self.lane.send(first, kind, message_id, body)  # its failures are the pump's, retried with the id
             for other in others:
@@ -1042,6 +1059,8 @@ class GuestLoop:
             """An approval in the guest's turn goes to the guest, never the
             owner: answered at once when the guest always allows every
             pattern it's for on this bot, else put to them as a prompt."""
+            if not still_granted():
+                raise guest_turns.GuestTurnError("lost")
             request_id = data.get("request_id")
             if not isinstance(request_id, str) or not guest_protocol.PROMPT_ID.match(request_id):
                 logger.warning("Guest turn's approval has no usable request id: it waits for Hermes' timeout")
@@ -1139,6 +1158,8 @@ class GuestLoop:
                 except Exception as exc:  # noqa: BLE001 - the guest still hears the turn end
                     logger.warning("Guest turn's run raised (%s)", type(exc).__name__)
                     result = guest_turns.TurnResult(text="", failed="turn_failed")
+            if not (result.failed and stop.asked.is_set()) and not still_granted():
+                result.failed = "lost"
             if result.failed and stop.asked.is_set() and refusal["code"] is None:
                 result.failed = "stopped"  # the guest's Stop: Hermes cancelled the run
             if result.failed in _CLIENT_FAILURES:

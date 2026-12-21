@@ -408,7 +408,7 @@ def test_profile_identity_default_profile_and_corrupt_marker(tmp_path):
     first = records_module.profile_identity(root, "default")
     assert first and records_module.profile_identity(root, "default") == first
     corrupt = tmp_path / "other"
-    (corrupt / "profiles" / "rei").mkdir(parents=True)
+    (corrupt / "profiles" / "rei" / "sessions").mkdir(parents=True)
     (corrupt / "profiles" / "rei" / records_module.PROFILE_IDENTITY_FILE).write_text("")
     with pytest.raises(OSError):
         records_module.profile_identity(corrupt, "rei")
@@ -485,6 +485,39 @@ def test_legacy_grant_binds_first_observed_and_missing_stays_stale(tmp_path, clo
     assert json.loads(missing.path.read_text())["guests"][guest2.id]["identities"]["rei"] is None
     missing_ids.markers["rei"] = "marker-rei-new"
     assert missing.get(guest2.id).stale_bots == ("rei",)
+
+
+@pytest.mark.parametrize("before_upgrade", [True, False])
+def test_unbound_grant_cannot_detect_a_replacement_before_first_observation(tmp_path, clock, before_upgrade):
+    plain = records_module.GuestRecords(tmp_path, profile_names=lambda: {"rei"}, clock=clock)
+    guest = _join(plain)
+    data = json.loads(plain.path.read_text())
+    row = data["guests"][guest.id]
+    for field in ("identities", "grant_revision", "tombstones"):
+        row.pop(field, None)
+    plain.path.write_text(json.dumps(data))
+    ids = Identities(rei="before")
+    if before_upgrade:
+        ids.markers["rei"] = "replacement"
+    upgraded = _tracked(tmp_path, clock, ids)
+    if not before_upgrade:
+        ids.markers["rei"] = "replacement"
+    assert ids.calls == []  # loading the plugin does not observe this grant
+    first = upgraded.get(guest.id)
+    assert first.live_bots == ("rei",) and dict(first.identities) == {"rei": "replacement"}
+    ids.markers["rei"] = "later"
+    assert upgraded.get(guest.id).stale_bots == ("rei",)
+
+
+@pytest.mark.parametrize("reader", ["get", "all"])
+def test_missing_first_observation_cannot_be_replaced_during_binding(tmp_path, clock, reader):
+    plain = records_module.GuestRecords(tmp_path, profile_names=lambda: {"rei"}, clock=clock)
+    guest = _join(plain)
+    answers = iter([None, "replacement"])
+    records = _tracked(tmp_path, clock, lambda bot: next(answers, "replacement"))
+    result = records.get(guest.id) if reader == "get" else records.all()[0]
+    assert result.stale_bots == ("rei",)
+    assert records.get(guest.id).stale_bots == ("rei",)
 
 
 def test_same_key_recreate_is_stale_even_without_a_read_in_between(tmp_path, clock):
