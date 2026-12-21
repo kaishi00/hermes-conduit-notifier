@@ -227,6 +227,7 @@ class _Stop:
 
     def __init__(self) -> None:
         self.original: Optional[guest_records.Guest] = None
+        self.run_id: Optional[str] = None
         self.asked = threading.Event()
         self.stop_run: Optional[Callable[[], Optional[bool]]] = None
         # The worker's let_go, once it runs: a revoke whose run stop Hermes didn't confirm silences
@@ -589,6 +590,14 @@ class GuestLoop:
             stop = self._stops.get(turn.id)
             original = stop.original if stop else None
         return original is not None and not guest.still_grants(original, turn.profile)
+
+    def approval_origin(self, turn: guest_ledger.Turn) -> Optional[guest_records.Guest]:
+        """The original grant of the worker still handling this exact run."""
+        with self._lock:
+            stop = self._stops.get(turn.id)
+            if not stop or stop.asked.is_set() or not turn.run_id or stop.run_id != turn.run_id:
+                return None
+            return stop.original
 
     def still_theirs(self, guest: guest_records.Guest, turn_id: str) -> bool:
         """Whether a turn may run on: its ledger row still running or waiting,
@@ -1075,6 +1084,9 @@ class GuestLoop:
                 return
             patterns = _approval_patterns(data)
             run_id = run["id"]
+            if not run_id or data.get("run_id") != run_id or not self.holding() or stop.asked.is_set():
+                let_go()
+                raise guest_turns.GuestTurnError("lost")
             # A grant answers only an approval Hermes itself offers Always for: never broader than Hermes.
             if (run_id is not None and _offers_always(data)
                     and ledger.is_allowed(guest.id, turn.profile, patterns)):
@@ -1110,6 +1122,7 @@ class GuestLoop:
                     if isinstance(run_id, str) and run_id and run["id"] is None:
                         run["id"] = run_id
                         ledger.set_run(turn.id, run_id)
+                        stop.run_id = run_id
                         if stop.asked.is_set():  # a Stop that came before the run started
                             if stop_the_run() is False:
                                 # Hermes refused it: as a refused stop_turn, nothing more of it goes.

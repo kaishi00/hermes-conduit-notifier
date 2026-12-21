@@ -613,9 +613,13 @@ class Ledger:
             return [r[0] for r in connection.execute(
                 "SELECT prompt FROM prompts WHERE turn_id=? AND open=1 ORDER BY rowid", (turn_id,))]
 
-    def close_prompt(self, turn_id: str, prompt: str) -> bool:
-        """Closes an open prompt: True for the one call that closed it."""
+    def close_prompt(self, turn_id: str, prompt: str, *, run_id: Optional[str] = None) -> bool:
+        """Claim the answer once, in the same transaction as the live-run check."""
         with self._write() as connection:
+            if run_id is not None and not connection.execute(
+                    "SELECT 1 FROM turns WHERE id=? AND run_id=? AND state IN ('running','waiting')",
+                    (turn_id, run_id)).fetchone():
+                return False
             return connection.execute("UPDATE prompts SET open=0 WHERE turn_id=? AND prompt=? AND open=1",
                                       (turn_id, prompt)).rowcount > 0
 
@@ -917,6 +921,41 @@ def guest_turn_for_session(home: Path, session_id: str, *, by_run: bool = False)
     """
     return _hook_read(home, lambda connection: (_active_run(connection, session_id) if by_run
                                                 else _active(connection, session_id)), None)
+
+
+def approval_route(home: Path, run: str, session: str, held: tuple[str, ...],
+                   ancestors: Callable[[], list[str]]) -> tuple[str, tuple[str, ...]]:
+    """Route against one snapshot. An SSE run.started may not have reached set_run yet.
+    A held candidate must positively bind to a *different* run before owner delivery;
+    disappearance (revoke/prune), an unreadable DB or an unbound end is not proof.
+    """
+    def read(connection: sqlite3.Connection) -> tuple[str, tuple[str, ...]]:
+        connection.execute("BEGIN")
+        if connection.execute("SELECT 1 FROM turns WHERE run_id=? LIMIT 1", (run,)).fetchone():
+            return "guest", ()
+        pending = set(held)
+        for turn_id in held:
+            row = connection.execute("SELECT run_id, state FROM turns WHERE id=?", (turn_id,)).fetchone()
+            if not row or (not row[0] and row[1] not in ("running", "waiting")):
+                return "unknown", ()
+            if row[0]:
+                pending.remove(turn_id)
+        # Resolve compaction outside the transaction: a slow state DB must not
+        # keep a read lock on the ledger while run.started is being written.
+        rows = connection.execute(
+            "SELECT t.id,t.chat_id,s.session_id FROM turns t LEFT JOIN turn_sessions s ON t.id=s.turn_id "
+            "WHERE t.state IN ('running','waiting') AND (t.run_id IS NULL OR t.run_id='')").fetchall()
+        connection.rollback()
+        if rows:
+            sessions = {session}
+            if session and all(session not in (chat, noted) for _, chat, noted in rows):
+                sessions.update(ancestors())
+            pending.update(tid for tid, chat, noted in rows if not session or chat in sessions or noted in sessions)
+        return ("hold", tuple(sorted(pending))) if pending else ("owner", ())
+
+    # Caller already observed a ledger. If it vanishes or has no usable schema,
+    # don't convert the failed lookup into an owner's notification.
+    return _hook_read(home, read, ("unknown", ()))
 
 
 def upload_for_hook(home: Path, folder: str) -> Optional[dict]:

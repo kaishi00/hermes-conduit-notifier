@@ -436,10 +436,10 @@ def test_post_approval_response_emits_a_waiting_clear_for_non_guests(hook_env, m
     assert clears[0]["profile"] == "work"
     assert ClearStore(tmp_path).clears(0)["clears"][0]["kind"] == "waiting"
     captured.clear()
-    monkeypatch.setattr(plugin, "_guest_turn", lambda *args, **kwargs: True)
+    monkeypatch.setattr(plugin, "_approval_route", lambda *args: ("guest", ()))
     plugin._post_approval_response(session_id="sess-1", session_key="run-1", choice="once")
     assert _clear_events(captured) == []
-    monkeypatch.setattr(plugin, "_guest_turn", lambda *args, **kwargs: False)
+    monkeypatch.setattr(plugin, "_approval_route", lambda *args: ("owner", ()))
     monkeypatch.setattr(plugin.forks, "inside", lambda: True)
     plugin._post_approval_response(session_id="sess-1", session_key="run-1", choice="once")
     assert _clear_events(captured) == []

@@ -119,7 +119,7 @@ def test_an_approval_reaches_the_guest_not_the_owner(pushed, tmp_path, monkeypat
 
     assert [e for e in pushed if e.get("type") == "approval.needed"] == []
     assert alerts == [] and waiting == []
-    assert steps == [("api_g_chat", "approval")]  # its live steps still say it waits
+    assert steps == []  # no owner-visible activity for a guest prompt
 
 
 def test_a_guest_approval_answered_cancels_no_owner_alert(pushed, tmp_path, monkeypatch):
@@ -130,7 +130,7 @@ def test_a_guest_approval_answered_cancels_no_owner_alert(pushed, tmp_path, monk
     monkeypatch.setattr(plugin.calls, "cancel_alerts", lambda *args: cancelled.append(args))
     monkeypatch.setattr(plugin.live_steps, "step", lambda *args: steps.append(args))
     plugin._post_approval_response(session_key="run_g", session_id="api_g_chat", choice="once")
-    assert cancelled == [] and steps == [("api_g_chat", "thinking")]
+    assert cancelled == [] and steps == []
 
 
 # --- Always allow ---------------------------------------------------------------------
@@ -315,6 +315,72 @@ def test_hermes_saying_the_approval_isnt_pending_closes_the_prompt(loop, lane, a
     settle(loop)
 
 
+@pytest.mark.parametrize("change", ["remove", "replace", "regrant", "same", "device", "revoke", "run", "settled"])
+def test_pending_approval_is_bound_to_the_original_run_and_grant(root, lane, api, fast, change):
+    markers = {"laifu": "first", "kumo": "second"}
+    records = records_module.GuestRecords(root, profile_names=lambda: set(markers), profile_identity=markers.get)
+    loop = make_loop(root, lane, records=records)
+    device = peer("dev-a")
+    guest = add_guest(records, device.id, bots=("laifu", "kumo"))
+    tid = "turn-routing"
+    api.stream = lambda session_id, body: asking(api, "req_1")
+    try:
+        lane.deliver(device, protocol.SEND, send(tid))
+        loop.poll_once(wait=0)
+        assert _until(lambda: prompts(lane, device))
+        assert len(prompts(lane, device)) == 1 and not approvals(api)
+        if change == "revoke":
+            records.revoke(guest.id)
+        elif change == "device":
+            records.remove_device(guest.id, device.id)
+        elif change == "run":
+            loop.ledger.set_run(tid, "run_different")
+        elif change == "settled":
+            assert loop.ledger.close_prompt(tid, "req_1")
+        elif change == "replace":
+            markers["laifu"] = "replacement"
+        else:
+            removed = records.update(guest.id, bots=("kumo",))
+            if change in ("regrant", "same"):
+                if change == "regrant":
+                    markers["laifu"] = "replacement"
+                records.update(guest.id, bots=guest.bots, grant_revision=removed.grant_revision)
+        # The already-acquired envelope can reach its handler after the change.
+        reply = handlers.on_answer(loop, guest, device, answer(tid, "req_1", "always"))
+        assert not reply["ok"] and not approvals(api)
+        assert not loop.ledger.allowed(guest.id, "laifu")
+    finally:
+        try:
+            loop.stop_turn(tid)
+            settle(loop)
+        finally:
+            loop.stop()
+
+
+def test_regrant_during_hermes_answer_cannot_keep_always(loop, lane, api, records, fast, monkeypatch):
+    guest = add_guest(records, "dev-a", bots=("laifu", "kumo"))
+    device = peer("dev-a")
+    api.stream = lambda session_id, body: asking(api, "req_1")
+    lane.deliver(device, protocol.SEND, send("turn-regrant"))
+    loop.poll_once(wait=0)
+    assert _until(lambda: prompts(lane, device))
+    assert not approvals(api)
+    post = turns.answer_approval
+
+    def change_after_post(*args):
+        post(*args)
+        removed = records.update(guest.id, bots=("kumo",))
+        records.update(guest.id, bots=guest.bots, grant_revision=removed.grant_revision)
+
+    monkeypatch.setattr(turns, "answer_approval", change_after_post)
+    lane.deliver(device, protocol.ANSWER, answer("turn-regrant", "req_1", "always"))
+    loop.poll_once(wait=0)
+    settle(loop)
+    assert len(approvals(api)) == 1 and approvals(api)[0]["body"]["choice"] == "once"
+    assert replies(lane, device)[-1] == protocol.reply_body("a-turn-regrant-always", {"choice": "once"})
+    assert not loop.ledger.allowed(guest.id, "laifu")
+
+
 def test_another_guest_cannot_answer(loop, lane, api, records, fast):
     add_guest(records, "dev-a")
     add_guest(records, "dev-b", name="Ben")
@@ -448,7 +514,7 @@ def test_a_compressed_guest_turn_still_sends_the_owner_nothing(pushed, tmp_path,
     alerts = []
     monkeypatch.setattr(plugin.calls, "alert", lambda *args, **kwargs: alerts.append(args))
     # Hermes compressed the chat mid-turn: the hook names the new session, which the stream hasn't reported.
-    monkeypatch.setattr(plugin, "_compaction_ancestors", lambda session_id: ["api_g_chat"]
+    monkeypatch.setattr(plugin, "_compaction_ancestors", lambda session_id, **kwargs: ["api_g_chat"]
                         if session_id == "api_child_chat" else [])
     plugin._pre_approval_request(session_key="agent:main:x", session_id="api_child_chat", turn_id="t",
                                  description="Delete it", command="rm x", pattern_key="delete")
@@ -502,7 +568,7 @@ def test_a_guest_turn_that_fails_sends_the_owner_no_failure_push(pushed, tmp_pat
     assert [e["type"] for e in pushed if e["type"] in ("turn.failed", "response.ready")] == []
 
 
-def test_an_unreadable_ledger_counts_as_the_owners_turn(pushed, tmp_path, monkeypatch, caplog):
+def test_an_unreadable_ledger_holds_approval_but_does_not_change_reply_routing(pushed, tmp_path, monkeypatch, caplog):
     path = tmp_path / "conduit-guests" / ledger_module.FILE_NAME
     path.parent.mkdir(parents=True)
     path.write_bytes(b"this is not a sqlite database" * 100)
@@ -520,8 +586,8 @@ def test_an_unreadable_ledger_counts_as_the_owners_turn(pushed, tmp_path, monkey
                                interrupted=False)
 
     assert [e["type"] for e in pushed if e["type"] in ("approval.needed", "response.ready")] == [
-        "approval.needed", "response.ready"]
-    assert len(alerts) == 1
+        "response.ready"]
+    assert alerts == []
     logged = " ".join(r.getMessage() for r in caplog.records)
     assert "DatabaseError" in logged
     for secret in ("secret folder", "rm -rf secret", "Private words"):

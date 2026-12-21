@@ -136,6 +136,10 @@ keywords: [websocket, profile, plugin_api, isolation, consent, refused, ticket, 
 # What each integration point feeds in Conduit, for whoever reads an alert.
 # Feature map entries are in hermes-conduit docs/FEATURE_MAP.md.
 notes:
+  guest approval ownership: >-
+    When run.started has not bound a guest run, the plugin holds owner notifications. It uses
+    approval.gate.get_pending_gateway_approval to pin and recheck the request before releasing a
+    distinct owner alert. Without that lookup, an ambiguous alert stays suppressed.
   guest lane media paths: >-
     guest_files asks gateway.platforms.base.validate_media_delivery_path whether a file a guest is shown (a
     reply's MEDIA: path) is one Hermes would deliver as media; only then does the guest lane offer it for
@@ -1017,6 +1021,8 @@ imports:
     optional: ["get_active_search_provider"]
   approval.clarify_gateway:
     optional: ["get_clarify_timeout"]
+  approval.gate:
+    optional: ["get_pending_gateway_approval"]
   bots.live_delivery:
     optional: ["*"]
   cron:
@@ -1215,6 +1221,7 @@ module_paths:
   - agent/title_generator
   - agent/web_search_registry
   - approval/clarify_gateway
+  - approval/gate
   - bots/live_delivery
   - cron
   - cron/executions

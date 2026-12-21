@@ -531,10 +531,22 @@ def on_answer(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", 
     choice = request["choice"]
     if prompt["kind"] != "approval" or choice not in prompt["choices"]:
         return refused(request, "bad_choice")
-    if not ledger.close_prompt(turn.id, prompt["prompt"]):
+    original = loop.approval_origin(turn)
+    if original is None or not loop.holding():
+        return refused(request, "prompt_closed")
+
+    def valid_grant() -> bool:
+        current = loop.records.get(original.id)
+        return (current is not None and current.still_grants(original, turn.profile)
+                and any(device.id == peer.id for device in current.devices))
+
+    if not ledger.close_prompt(turn.id, prompt["prompt"], run_id=turn.run_id):
         return refused(request, "prompt_closed")
     try:
         endpoint = guest_turns.api_endpoint(loop.profile_home(turn.profile), turn.profile)
+        if not valid_grant() or not loop.holding() or loop.approval_origin(turn) is not original:
+            ledger.reopen_prompt(turn.id, prompt["prompt"])
+            return refused(request, "not_yours")
         guest_turns.answer_approval(*endpoint, turn.run_id, "deny" if choice == "deny" else "once",
                                     prompt["prompt"])
     except guest_turns.GuestTurnError as exc:
@@ -549,8 +561,13 @@ def on_answer(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", 
         raise
     if choice == "always":
         try:
-            for pattern in prompt["patterns"]:
-                ledger.allow(guest.id, turn.profile, pattern)
+            # Hermes took a one-shot answer. A grant change while the POST was
+            # in flight must not persist Always or report the action as refused.
+            if valid_grant():
+                for pattern in prompt["patterns"]:
+                    ledger.allow(guest.id, turn.profile, pattern)
+            else:
+                choice = "once"
         except Exception as exc:  # noqa: BLE001 - Hermes took the answer: the turn goes on, unkept
             # The next such approval asks again (the safe side). Only the error's type is logged.
             logger.warning("Guest's Always allow not kept (%s): the next one asks again", type(exc).__name__)

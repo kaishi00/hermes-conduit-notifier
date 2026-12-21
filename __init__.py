@@ -1456,6 +1456,8 @@ def _unload() -> None:
     setting's live read come off, the room turns it remembers are forgotten,
     batched work updates are dropped (the Bot Chat's digest carries them), and the delivery and Live Activity threads end (waiting about a second
     for a send in progress). Nothing more goes to the relay from this load."""
+    with _approval_holds_lock:
+        _approval_holds.clear()
     with _pending_lock:
         held = list(_pending_ready.values())
         _pending_ready.clear()
@@ -1625,11 +1627,8 @@ def _guest_turn(session_id: str, session_key: str = "") -> bool:
     the error's code is logged. (The tool rules, guest_rules, fail the other
     way: _guest_sandbox.)
 
-    An approval hook's session key that is a session-stream run's id decides
-    alone: the run is the guest's or it isn't, so the owner's own run in a
-    guest's Shared chat (same session) keeps its push and alert. The ledger
-    is read fresh, so the owner's turn just after a guest's in that chat
-    isn't taken for the guest's."""
+    For ordinary replies only. Approval hooks use _approval_route instead:
+    missing run bindings and read failures must not produce owner prompts."""
     ids = [value for value in dict.fromkeys((session_id, session_key)) if value]
     if not ids:
         return False
@@ -2004,20 +2003,124 @@ def _on_session_finalize(**kwargs: Any) -> None:
     return None
 
 
+# A pre-approval observer runs *before* Hermes sends the approval to the stream.
+# Never wait for the stream in the observer. Only owner notification is deferred;
+# these callbacks never answer an approval or authorize a tool.
+_approval_holds: dict[tuple[str, str], object] = {}
+_approval_holds_lock = threading.Lock()
+_APPROVAL_RECHECKS = (0.05, 0.1, 0.2, 0.4, 0.8, 1.0, 1.0)
+
+
+def _approval_route(kwargs: dict[str, Any], held: tuple[str, ...] = ()) -> tuple[str, tuple[str, ...]]:
+    from . import guest_ledger
+
+    key = _text(kwargs.get("session_key"))
+    session = _text(kwargs.get("session_id"))
+    try:
+        home = get_hermes_home()
+        try:
+            (guest_ledger.ledger_root(home) / guest_ledger.guest_lane.DIRECTORY / guest_ledger.FILE_NAME).stat()
+        except FileNotFoundError:
+            return ("unknown" if held else "owner"), ()
+        if _RUN_ID.fullmatch(key):
+            return guest_ledger.approval_route(
+                home, key, session, held, lambda: _compaction_ancestors(session, home=home, strict=True))
+        ids = [value for value in (session, key) if value]
+        if not ids:
+            return "unknown", ()
+        turn = _find_guest_turn(home, ids, session, strict=True)
+        return ("guest" if turn else "owner"), ()
+    except Exception as exc:  # noqa: BLE001 — uncertainty cannot become an owner card
+        logger.warning("conduit_push: approval attribution unavailable (%s)", type(exc).__name__)
+        return "unknown", ()
+
+
+def _pending_approval_id(kwargs: dict[str, Any]) -> str:
+    """Hermes omits the request id on some hook versions. Pin the pending queue
+    entry only when its command and description agree; never follow its successor."""
+    try:
+        from approval.gate import get_pending_gateway_approval
+    except ImportError:
+        return ""  # No checkable request on older Hermes: never release a held card.
+    entry = get_pending_gateway_approval(kwargs["session_key"])
+    if kwargs.get("request_id") and (not entry or entry.get("request_id") != kwargs["request_id"]):
+        return ""
+    if not entry or any(entry.get(k, "") != kwargs.get(k, "") for k in ("command", "description", "pattern_key")):
+        return ""
+    return _text(entry.get("request_id"))
+
+
+def _hold_owner_approval(kwargs: dict[str, Any], candidates: tuple[str, ...]) -> None:
+    try:
+        request = _pending_approval_id(kwargs)
+    except Exception:  # noqa: BLE001 — recheck only with an independent request identity
+        request = ""
+    # A hook-supplied id can be verified later even if the queue isn't readable yet.
+    # Without either id, a retry could mistake a subsequent identical command for this one.
+    request = request or _text(kwargs.get("request_id"))
+    if not request:
+        return
+    key = (kwargs["session_key"], request)
+    token = object()
+    with _approval_holds_lock:
+        if key in _approval_holds or len(_approval_holds) >= 64:
+            return
+        _approval_holds[key] = token
+
+    def check(index: int, held: tuple[str, ...]) -> None:
+        again = False
+        try:
+            with _approval_holds_lock:
+                if _approval_holds.get(key) is not token:
+                    return
+            route, pending = _approval_route(kwargs, held)
+            if route not in ("owner", "hold"):
+                return
+            if route == "hold" or _pending_approval_id(kwargs) != request:
+                if index + 1 < len(_APPROVAL_RECHECKS):
+                    schedule(index + 1, pending)
+                    again = True
+                return
+            with _approval_holds_lock:
+                if _approval_holds.get(key) is not token:
+                    return
+            _owner_approval(kwargs)
+        except Exception as exc:  # noqa: BLE001 — no fallback to owner
+            logger.warning("conduit_push: approval recheck stopped (%s)", type(exc).__name__)
+        finally:
+            if not again:
+                with _approval_holds_lock:
+                    if _approval_holds.get(key) is token:
+                        del _approval_holds[key]
+
+    def schedule(index: int, held: tuple[str, ...]) -> None:
+        _later(_APPROVAL_RECHECKS[index], lambda: check(index, held))
+
+    try:
+        schedule(0, candidates)
+    except Exception:  # noqa: BLE001 — couldn't start a timer
+        with _approval_holds_lock:
+            _approval_holds.pop(key, None)
+
+
 def _pre_approval_request(**kwargs: Any) -> None:
     # A fork's approval isn't the chat's to ask: Hermes denies it for the
     # review, and the predict route refuses every tool.
     if kwargs.get("surface") == "smart" or forks.inside():
         return
+    route, candidates = _approval_route(kwargs)
+    if route == "hold":
+        _hold_owner_approval(kwargs, candidates)
+    elif route == "owner":
+        _owner_approval(kwargs)
+
+
+def _owner_approval(kwargs: dict[str, Any]) -> None:
     session_id = _text(kwargs.get("session_key"))
     description = _text(kwargs.get("description"))
     _quietly(live_activity.reporter.waiting,
              _text(kwargs.get("session_id")) or session_id, "approval")
     _quietly(live_steps.step, _text(kwargs.get("session_id")) or session_id, "approval")
-    if _guest_turn(_text(kwargs.get("session_id")), session_id):
-        # A guest's turn: the guest lane puts the approval to that guest (guest_loop.py), never to the
-        # owner's push, alert call or Needs you list.
-        return
     wait_session = _text(kwargs.get("session_id")) or session_id
     _quietly(work_tool.needs_you, wait_session, description)
     _quietly(work_tool.steps_wait, wait_session, _approval_named(kwargs))
@@ -2107,11 +2210,16 @@ def _post_approval_response(**kwargs: Any) -> None:
         return  # a fork's answer is no answer to the chat's approval (_pre_approval_request)
     session_key = _text(kwargs.get("session_key"))
     session_id = _text(kwargs.get("session_id"))
-    guest = _guest_turn(session_id, session_key)
-    if not guest:  # a guest's approval rang nobody
-        calls.cancel_alerts(session_key or session_id, "approval")
-        if kwargs.get("surface") != "smart":  # a smart verdict sent no push to clear
-            _quietly(_emit_approval_clear, session_key, session_id)
+    # A later unbound guest turn or temporary ledger failure cannot undo
+    # attribution already established when this run's owner card was sent.
+    # Never treat an ambiguous *new* request as the owner's to get a clear.
+    with _approval_routings_lock:
+        notified = session_key in _approval_routings
+    if not notified and _approval_route(kwargs)[0] != "owner":
+        return
+    calls.cancel_alerts(session_key or session_id, "approval")
+    if kwargs.get("surface") != "smart":  # a smart verdict sent no push to clear
+        _quietly(_emit_approval_clear, session_key, session_id)
     _quietly(live_activity.reporter.thinking, session_id or session_key)
     _quietly(live_steps.step, _text(kwargs.get("session_id")) or session_key, "thinking")
     _quietly(work_tool.answered, _text(kwargs.get("session_id")) or session_key)

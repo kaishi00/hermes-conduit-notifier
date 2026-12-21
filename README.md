@@ -6820,7 +6820,11 @@ limits. While it's off, the bot tells the guest it can't do that here, and its
 file tools keep out of your Hermes folder (its settings, keys and chats);
 files anywhere else work as usual. Turn it on only for someone you'd trust at
 your keyboard. When a tool needs approval, the guest is the one asked, and
-they can choose Always allow.
+they can choose Always allow. If an approval arrives before the guest's run
+is identified, Conduit holds the owner's notification, not the guest's prompt.
+Only a confirmed different run can release that notification while the same
+request is pending. If the run cannot be identified, no owner alert is sent.
+This does not change which tools a guest can use or grant approval.
 
 Guests send pictures, files (up to 16 MB each, 10 to a message) and voice
 messages, as you do. A picture goes to the bot as a picture; any other file,
