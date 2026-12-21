@@ -6952,18 +6952,21 @@ def _process_receipt(home: Path, work: work_store.Work, session_id: str, result:
         data = json.loads(result) if isinstance(result, str) else result
     except ValueError:
         return
-    if (not isinstance(data, dict) or data.get("notify_on_complete") is not True or data.get("error")
-            or data.get("exit_code") != 0 or not isinstance(data.get("session_id"), str)):
+    if not isinstance(data, dict) or not isinstance(data.get("session_id"), str) or not data["session_id"]:
         return
+    notified = data.get("notify_on_complete") is True and not data.get("error") and data.get("exit_code") == 0
     with _wake_lock:
         began = _turn_began.get(_began_key(home, work.ref))
         if began is not None and work.turn_at == began:
             key = (str(home), work.ref)
             old = _process_receipts.get(key)
-            unique = old is None or old == (began, data["session_id"], True)
+            # A second, even silent job makes a handleless wait ambiguous.
+            # Preserve the last proven handle for the explicit form either way.
+            handle = data["session_id"] if notified else old[1] if old else ""
+            unique = notified and (old is None or old == (began, handle, True))
             if not old and len(_process_receipts) >= 512:
                 _process_receipts.pop(next(iter(_process_receipts)))
-            _process_receipts[key] = (began, data["session_id"], unique)
+            _process_receipts[key] = (began, handle, unique)
 
 
 def _process_stall(key: tuple[str, str], held: tuple[str, Optional[float]]) -> None:
@@ -7001,7 +7004,13 @@ def _routine_wait(home: Path, store: work_store.Store, work: work_store.Work, tu
             receipt = _process_receipts.get(key)
             if not receipt or not receipt[2] or receipt[0] != work.turn_at or _agents.get(key):
                 return ""
-        if (store.events(work.ref, since=work.turn_at, limit=1) or store.get_meta(_SHOWN + work.ref)
+        cards = _shown(store, work.ref)
+        if cards is not None:
+            if cards.get("named") is not True or not 0 < cards.get("turn", 0) < work.turn_at:
+                return ""
+        elif store.get_meta(_SHOWN + work.ref):
+            return ""  # damaged or changing metadata isn't proof of delivery
+        if (store.events(work.ref, since=work.turn_at, limit=1)
                 or store.unsettled_steps(work.ref, work.turn_at)
                 or work.ask_id or (work.progress or {}).get("ready") or _screen_ask(work.progress, work.turn_at)):
             return ""

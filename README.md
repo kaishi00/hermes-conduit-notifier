@@ -2467,7 +2467,8 @@ and every bot's own setting too:
   events or unresolved steps, no pending screen/review and no competing agent.
   Don't add a notification just for this. Any other prose follows the usual
   report path. The brief requests concise evidence, not truncation of history.
-  A missing receipt is reported for investigation, not silently trusted. After
+  Missing proof leaves `Still working.` on the normal report path. Only an
+  explicit handle with a missing receipt is reported as failed. After
   four hours without a new turn a single reminder asks the worker to verify
   the job. Restart recovery surfaces the handle for reconciliation rather
   than starting the job again. This does not cancel an OS process, force a
