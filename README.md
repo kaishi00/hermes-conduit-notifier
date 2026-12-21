@@ -2476,7 +2476,12 @@ and every bot's own setting too:
   Don't add a notification just for this. Any other prose follows the usual
   report path. The brief requests concise evidence, not truncation of history.
   Missing proof leaves `Still working.` on the normal report path. Only an
-  explicit handle with a missing receipt is reported as failed. After
+  explicit handle with a missing receipt is reported as failed. A follow-up
+  that interrupted a verified wait can end with the same exact handle if
+  Hermes still has that live, notified process with the same owner. It keeps
+  the original stall deadline and never launches the job or subscribes again.
+  No bare handle, historical result or process list authorizes a new wait.
+  After
   four hours without a new turn a single reminder asks the worker to verify
   the job. Restart recovery surfaces the handle for reconciliation rather
   than starting the job again. This does not cancel an OS process, force a

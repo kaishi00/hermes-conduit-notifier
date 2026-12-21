@@ -193,6 +193,7 @@ def hermes(home, monkeypatch):
     work._unjournaled.clear()
     work._turn_began.clear()
     work._process_receipts.clear()
+    work._rejoins.clear()
     work._replies.clear()
     work._redirecting.clear()
     work._shutting_down.clear()
