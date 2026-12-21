@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.324.1 (2026-12-21)
+
+### Fixes
+
+- Guest approvals no longer send a second alert to the owner when the bot asks before the guest stream has identified its run. In a Shared chat the owner still gets the alert for their own run once it can be distinguished.
+
 ## 0.324.0 (2026-12-21)
 
 ### New and improved
