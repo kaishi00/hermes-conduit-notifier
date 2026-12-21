@@ -118,7 +118,7 @@ def test_an_approval_reaches_the_guest_not_the_owner(pushed, tmp_path, monkeypat
 
     assert [e for e in pushed if e.get("type") == "approval.needed"] == []
     assert alerts == [] and waiting == []
-    assert steps == [("api_g_chat", "approval")]  # its live steps still say it waits
+    assert steps == []  # no owner-visible activity for a guest prompt
 
 
 def test_a_guest_approval_answered_cancels_no_owner_alert(pushed, tmp_path, monkeypatch):
@@ -129,7 +129,7 @@ def test_a_guest_approval_answered_cancels_no_owner_alert(pushed, tmp_path, monk
     monkeypatch.setattr(plugin.calls, "cancel_alerts", lambda *args: cancelled.append(args))
     monkeypatch.setattr(plugin.live_steps, "step", lambda *args: steps.append(args))
     plugin._post_approval_response(session_key="run_g", session_id="api_g_chat", choice="once")
-    assert cancelled == [] and steps == [("api_g_chat", "thinking")]
+    assert cancelled == [] and steps == []
 
 
 # --- Always allow ---------------------------------------------------------------------
@@ -420,7 +420,7 @@ def test_a_compressed_guest_turn_still_sends_the_owner_nothing(pushed, tmp_path,
     alerts = []
     monkeypatch.setattr(plugin.calls, "alert", lambda *args, **kwargs: alerts.append(args))
     # Hermes compressed the chat mid-turn: the hook names the new session, which the stream hasn't reported.
-    monkeypatch.setattr(plugin, "_compaction_ancestors", lambda session_id: ["api_g_chat"]
+    monkeypatch.setattr(plugin, "_compaction_ancestors", lambda session_id, **kwargs: ["api_g_chat"]
                         if session_id == "api_child_chat" else [])
     plugin._pre_approval_request(session_key="agent:main:x", session_id="api_child_chat", turn_id="t",
                                  description="Delete it", command="rm x", pattern_key="delete")
@@ -474,7 +474,7 @@ def test_a_guest_turn_that_fails_sends_the_owner_no_failure_push(pushed, tmp_pat
     assert [e["type"] for e in pushed if e["type"] in ("turn.failed", "response.ready")] == []
 
 
-def test_an_unreadable_ledger_counts_as_the_owners_turn(pushed, tmp_path, monkeypatch, caplog):
+def test_an_unreadable_ledger_holds_approval_but_does_not_change_reply_routing(pushed, tmp_path, monkeypatch, caplog):
     path = tmp_path / "conduit-guests" / ledger_module.FILE_NAME
     path.parent.mkdir(parents=True)
     path.write_bytes(b"this is not a sqlite database" * 100)
@@ -492,8 +492,8 @@ def test_an_unreadable_ledger_counts_as_the_owners_turn(pushed, tmp_path, monkey
                                interrupted=False)
 
     assert [e["type"] for e in pushed if e["type"] in ("approval.needed", "response.ready")] == [
-        "approval.needed", "response.ready"]
-    assert len(alerts) == 1
+        "response.ready"]
+    assert alerts == []
     logged = " ".join(r.getMessage() for r in caplog.records)
     assert "DatabaseError" in logged
     for secret in ("secret folder", "rm -rf secret", "Private words"):
