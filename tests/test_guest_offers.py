@@ -293,6 +293,22 @@ def test_an_old_offer_stops_once_its_chat_or_bot_is_no_longer_the_guests(root, s
     assert _fetch(store, kai, in_owners["file"]) == "not_yours"
 
 
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_picture_offer_denied_for_stale_or_temporarily_unavailable_grant(root, store, unavailable):
+    from dataclasses import replace
+
+    home = root / "profiles" / "rei"
+    (home / "assets").mkdir(parents=True)
+    (home / "assets" / "avatar.png").write_bytes(b"png")
+    guest = _guest("g_mei")
+    offer = store.offer_picture(guest, "rei", home)
+    assert _fetch(store, guest, offer["file"]) == "ok"
+    blocked = replace(guest, unavailable_bots=("rei",)) if unavailable else replace(guest, identities=(("rei", None),))
+    assert blocked.bots == ("rei",) and not blocked.live_bots
+    assert store.offer_picture(blocked, "rei", home) is None
+    assert _fetch(store, blocked, offer["file"]) == "not_yours"
+
+
 def test_a_bots_picture_offer_stops_once_the_bot_is_taken_away(root, store):
     avatar = root / "profiles" / "rei" / "assets" / "avatar.png"
     avatar.parent.mkdir(parents=True)

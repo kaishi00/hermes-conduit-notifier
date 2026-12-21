@@ -226,6 +226,7 @@ class _Stop:
     it as soon as it does."""
 
     def __init__(self) -> None:
+        self.original: Optional[guest_records.Guest] = None
         self.asked = threading.Event()
         self.stop_run: Optional[Callable[[], Optional[bool]]] = None
         # The worker's let_go, once it runs: a revoke whose run stop Hermes didn't confirm silences
@@ -243,9 +244,12 @@ def _kind_for_log(kind: Any) -> str:
 def _profile_names(root: Path) -> set[str]:
     names = {"default"}
     try:
-        names.update(p.name for p in (root / "profiles").iterdir() if p.is_dir())
+        with os.scandir(root / "profiles") as entries:
+            names.update(entry.name for entry in entries if entry.is_dir())
+    except FileNotFoundError:
+        pass  # a default-only installation need not have a profiles directory
     except OSError:
-        pass
+        raise guest_records.GuestRecordError("unavailable", "Could not read the bot list. Try again.") from None
     return names
 
 
@@ -261,6 +265,7 @@ class GuestLoop:
         self.lane = lane if lane is not None else guest_lane.GuestLane(self.root, clock=clock)
         self.records = records if records is not None else guest_records.GuestRecords(
             self.root, profile_names=profile_names or (lambda: _profile_names(self.root)), clock=clock,
+            profile_identity=(lambda bot: guest_records.profile_identity(self.root, bot)) if profile_names is None else None,
             on_pruned=self._invites_pruned)
         self.ledger = ledger if ledger is not None else guest_ledger.Ledger(self.root, clock=clock)
         # Guests' uploads, in chunks, and the files they've finished (stage 3).
@@ -497,7 +502,14 @@ class GuestLoop:
             return True
         self._seen(peer.id)
         try:
-            cached = self.ledger.reply(guest.id, request["req"])
+            # A roster is a current view, not a durable receipt. Scope cached
+            # history to this grant, including changes made on another device.
+            history = opened.header.kind in (guest_protocol.CHATS, guest_protocol.PAGE)
+            cache_key = (f"history:{guest.grant_revision}:{request['req']}" if history else request["req"])
+            if opened.header.kind == guest_protocol.BOTS or (history and guest.unavailable_bots):
+                cached = None
+            else:
+                cached = self.ledger.reply(guest.id, cache_key)
         except Exception as exc:  # noqa: BLE001 - an unreadable cache is never "not answered before"
             logger.warning("Guest ledger unreadable (%s): a %s refused", type(exc).__name__, kind)
             self._send_reply(None, peer, guest_handlers.refused(request, "unavailable"))
@@ -515,7 +527,8 @@ class GuestLoop:
             logger.warning("A guest %s slipped (%s): refused unavailable", kind, type(exc).__name__)
             reply = guest_handlers.refused(request, "unavailable")
         if reply is not None:
-            self._send_reply(guest, peer, reply)
+            self._send_reply(None if opened.header.kind == guest_protocol.BOTS else guest, peer, reply,
+                             cache_key=cache_key)
         return True
 
     def _handle_join(self, peer: "guest_lane.Joining", opened: room_envelope.Opened) -> bool:
@@ -549,7 +562,15 @@ class GuestLoop:
             return True
         if guest is not None and not guest.active:
             self.lane.send(peer, guest_protocol.REVOKED, guest_protocol.revoked_reply_id(request["req"]), guest_protocol.revoked_body())
+        elif guest is not None and (guest.stale_bots or guest.unavailable_bots):
+            code = "stale_bot" if guest.stale_bots else "unavailable"
+            self.lane.send(peer, guest_protocol.REPLY, guest_protocol.reply_id(request["req"]),
+                           guest_handlers.refused(request, code))
         elif cached is not None:
+            # Retain the device token but never replay a removed grant.
+            if tuple(bot["id"] for bot in cached["bots"]) != guest.live_bots:
+                cached = {**cached, "bots": guest_handlers.bot_list(self.home, guest.live_bots,
+                                                                    guest=guest, files=self.files)}
             self.lane.send(peer, guest_protocol.WELCOME, guest_handlers.welcome_id(request["req"]), cached)
         elif guest is not None:
             guest_handlers.finish_join(self, peer, request, guest)
@@ -561,6 +582,13 @@ class GuestLoop:
         """Whether ``peer``'s key is the one the lane keeps for its device id now."""
         stored = self.lane.peer(peer.id)
         return stored is not None and stored.sign_public == peer.sign_public
+
+    def grant_changed(self, guest: guest_records.Guest, turn: guest_ledger.Turn) -> bool:
+        """A queued or waiting turn cannot borrow a later grant for the same bot."""
+        with self._lock:
+            stop = self._stops.get(turn.id)
+            original = stop.original if stop else None
+        return original is not None and not guest.still_grants(original, turn.profile)
 
     def still_theirs(self, guest: guest_records.Guest, turn_id: str) -> bool:
         """Whether a turn may run on: its ledger row still running or waiting,
@@ -576,7 +604,7 @@ class GuestLoop:
                            getattr(exc, "code", type(exc).__name__))
             return False
         return (current is not None and current.state in ("running", "waiting")
-                and record is not None and record.active)
+                and record is not None and record.still_grants(guest, current.profile))
 
     def end_guest_turns(self, guest_id: str, timeout: float = END_TURNS_WAIT_S) -> None:
         """Stops every running or waiting turn of the guest's and waits for
@@ -637,12 +665,13 @@ class GuestLoop:
             logger.info("Guest run not stopped (%s)", getattr(exc, "code", type(exc).__name__))
             return False
 
-    def _send_reply(self, guest: Optional[guest_records.Guest], peer: guest_lane.GuestPeer, body: dict) -> None:
+    def _send_reply(self, guest: Optional[guest_records.Guest], peer: guest_lane.GuestPeer, body: dict,
+                    *, cache_key: Optional[str] = None) -> None:
         """Keeps the reply for the request's redeliveries (not one that may
         pass), then sends it."""
         if guest is not None and (body.get("ok") or body.get("code") not in guest_handlers.TRANSIENT_CODES):
             try:
-                self.ledger.remember_reply(guest.id, body["req"], body)
+                self.ledger.remember_reply(guest.id, cache_key or body["req"], body)
             except _LEDGER_ERRORS as exc:
                 logger.warning("Guest reply not kept (%s)", type(exc).__name__)
         self.lane.send(peer, guest_protocol.REPLY, guest_protocol.reply_id(body["req"]), body)
@@ -861,6 +890,7 @@ class GuestLoop:
             return
         audience = _Audience(peer)
         stop = _Stop()
+        stop.original = guest
         with self._lock:
             self._audiences[turn.id] = audience
             self._stops[turn.id] = stop
@@ -980,8 +1010,22 @@ class GuestLoop:
             logger.info("Guest turn isn't this worker's any more: its run is stopped")
             stop_the_run()
 
+        def still_granted() -> bool:
+            # The final send follows ledger.end, so checking for a running
+            # ledger row here would discard every legitimate close.
+            if gone.is_set():
+                return False
+            try:
+                current = self.records.get(guest.id)
+                if current and current.still_grants(guest, turn.profile):
+                    return True
+            except (guest_records.GuestRecordError, OSError):
+                logger.warning("Guest access could not be rechecked; stopping the turn")
+            let_go()
+            return False
+
         def on_batch(turn_id: str, n: int, kind: str, body: dict) -> None:
-            if gone.is_set() or not self.holding():
+            if not still_granted() or not self.holding():
                 let_go()
                 raise guest_stream.HookRefused("lost")
             try:
@@ -997,8 +1041,10 @@ class GuestLoop:
                 raise guest_stream.HookRefused("lost")
 
         def send(kind: str, message_id: str, body: dict) -> None:
-            if gone.is_set():
-                return  # silenced after its batch was kept (a revoke's let_go): it doesn't go
+            # Revoke/Leave intentionally sends the stopped receipt before revoked.
+            stopped = kind == guest_protocol.FAILED and stop.asked.is_set() and outcome.get("failure") == "stopped"
+            if gone.is_set() or (not stopped and not still_granted()):
+                return
             first, *others = audience.peers()
             self.lane.send(first, kind, message_id, body)  # its failures are the pump's, retried with the id
             for other in others:
@@ -1009,7 +1055,7 @@ class GuestLoop:
                                 getattr(exc, "code", type(exc).__name__))
 
         pump = guest_stream.StreamPump(turn.id, send, interval_s=BATCH_INTERVAL_S, on_batch=on_batch,
-                                       on_close=on_close)
+                                       on_close=on_close, on_idle=lambda: stop.asked.is_set() or still_granted())
         self.live[turn.id] = pump
 
         def on_item(item: dict) -> None:
@@ -1021,6 +1067,8 @@ class GuestLoop:
             """An approval in the guest's turn goes to the guest, never the
             owner: answered at once when the guest always allows every
             pattern it's for on this bot, else put to them as a prompt."""
+            if not still_granted():
+                raise guest_turns.GuestTurnError("lost")
             request_id = data.get("request_id")
             if not isinstance(request_id, str) or not guest_protocol.PROMPT_ID.match(request_id):
                 logger.warning("Guest turn's approval has no usable request id: it waits for Hermes' timeout")
@@ -1113,11 +1161,15 @@ class GuestLoop:
                             ledger.set_prompt_sha(turn.id, guest_turns.prompt_digest(message))
                         except _LEDGER_ERRORS as exc:
                             logger.info("A guest turn's message digest not kept (%s)", type(exc).__name__)
+                    if not still_granted():  # transcription may have waited through a grant change
+                        raise guest_turns.GuestTurnError("lost")
                     result = guest_turns.run_turn(api_url, api_key, turn.chat_id, message,
                                                   author=author, on_item=on_item, on_event=on_event)
                 except Exception as exc:  # noqa: BLE001 - the guest still hears the turn end
                     logger.warning("Guest turn's run raised (%s)", type(exc).__name__)
                     result = guest_turns.TurnResult(text="", failed="turn_failed")
+            if not (result.failed and stop.asked.is_set()) and not still_granted():
+                result.failed = "lost"
             if result.failed and stop.asked.is_set() and refusal["code"] is None:
                 result.failed = "stopped"  # the guest's Stop: Hermes cancelled the run
             if result.failed in _CLIENT_FAILURES:

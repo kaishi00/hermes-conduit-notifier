@@ -9,10 +9,20 @@ made here, handed back once and kept only as a SHA-256 hash, compared in
 constant time. A used invite stays until it would have expired, so a second
 try says ``invite_used`` rather than ``invite_unknown``. Expired invites are
 dropped on every write. Nothing here is logged: no secret, no name.
+
+A bot grant is tied to the profile it was granted on. Each profile has a
+random marker in ``sessions/.conduit-profile-identity`` inside the profile's own folder
+(``profile_identity``); deleting or replacing the profile leaves a missing or
+different marker, so a replacement with the same name is never silently kept
+or regranted. Guests from before markers existed bind their marker the first
+time they are observed; a profile seen missing stays stale. A removed stale
+profile key leaves a tombstone on the guest, so a legacy PATCH cannot quietly
+re-add it without the current ``grant_revision``.
 """
 
 from __future__ import annotations
 
+import stat
 import hashlib
 import hmac
 import json
@@ -36,6 +46,10 @@ MAX_GUESTS = 50
 MODES = ("shared", "private")
 SEEN_EVERY_S = 60
 MAX_NAME = 64
+# Hermes profile create --clone-all excludes sessions for every profile
+# (_CLONE_ALL_HISTORY_EXCLUDE_ROOT), even if the old directory's inode is reused.
+PROFILE_IDENTITY_FILE = "sessions/.conduit-profile-identity"
+_MARKER = re.compile(r"^[A-Za-z0-9_-]{8,128}\Z")
 _thread_lock = threading.Lock()
 _UNSET: Any = object()
 
@@ -45,6 +59,59 @@ class GuestRecordError(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+def _new_revision() -> str:
+    return secrets.token_urlsafe(18)
+
+
+def _legacy_revision(guest_id: str, bots: tuple[str, ...], created_at: int) -> str:
+    """A stable nonempty revision for a grant written before revisions existed."""
+    digest = hashlib.sha256(
+        ("conduit-guest-grant-v1\0" + str(guest_id) + "\0" + str(created_at) + "\0" + ",".join(bots)).encode("utf-8")
+    ).hexdigest()
+    return "legacy-" + digest[:24]
+
+
+def _profile_home(root: Path, profile: str) -> Path:
+    return root if profile == "default" else root / "profiles" / profile
+
+
+def profile_identity(root: Path, profile: str) -> Optional[str]:
+    """Name reuse isn't continuity. Publish a nonsecret marker only in an existing
+    profile directory. A failed read isn't evidence that the profile is gone.
+    """
+    if not profile or profile in (".", "..") or "/" in profile or "\\" in profile:
+        raise OSError("Invalid profile name")
+    home = _profile_home(root, profile)
+    try:
+        directory = home.stat()
+        if not stat.S_ISDIR(directory.st_mode):
+            return None
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    marker = home / PROFILE_IDENTITY_FILE
+    try:
+        value = marker.read_bytes()
+    except FileNotFoundError:
+        # Unlike replace(), a hard link never overwrites a concurrent winner.
+        # The winner's contents are complete before the name becomes visible.
+        marker.parent.mkdir(mode=0o700, exist_ok=True)  # never create the profile itself
+        fd, path = tempfile.mkstemp(dir=marker.parent, prefix=marker.name + ".")
+        try:
+            with os.fdopen(fd, "wb") as output:
+                output.write(secrets.token_urlsafe(24).encode("ascii"))
+            try:
+                os.link(path, marker)
+            except FileExistsError:
+                pass
+        finally:
+            Path(path).unlink(missing_ok=True)
+        value = marker.read_bytes()
+    if not value.isascii() or not _MARKER.fullmatch(value.decode("ascii").strip()):
+        raise OSError("Unreadable profile identity")
+    # Also distinguish a plain directory copy which did include session files.
+    return f"{directory.st_ino}:{value.decode('ascii').strip()}"
 
 
 @dataclass(frozen=True)
@@ -71,10 +138,42 @@ class Guest:
     # Whether the guest's turns may run commands, code and scheduled jobs on the
     # host (guest_rules.COMMAND_TOOLS). Off unless the owner turns it on.
     commands: bool = False
+    # Per-bot markers: a marker string while live, None once observed stale/missing;
+    # a bot absent here is a legacy grant not yet bound. Kept private to the record.
+    identities: tuple[tuple[str, Optional[str]], ...] = field(default=(), repr=False)
+    grant_revision: str = ""
+    # Profile keys removed after they were confirmed stale. A later add of one of
+    # these keys needs the current grant_revision (explicit owner review).
+    tombstones: tuple[str, ...] = field(default=(), repr=False)
+    # Access can end and be granted again without a change of profile identity.
+    # Rotate only the bot being added, not other bots with work in progress.
+    grant_epochs: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    # Kept only for optional private-chat deletion on revoke, never for access.
+    removed_identities: tuple[tuple[str, Optional[str]], ...] = field(default=(), repr=False)
+    unavailable_bots: tuple[str, ...] = field(default=(), repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if not self.grant_revision:
+            object.__setattr__(self, "grant_revision", _legacy_revision(self.id, self.bots, self.created_at))
 
     @property
     def active(self) -> bool:
         return self.revoked_at is None
+
+    @property
+    def stale_bots(self) -> tuple[str, ...]:
+        return tuple(bot for bot, marker in self.identities if marker is None)
+
+    def still_grants(self, original: Guest, profile: str) -> bool:
+        """A queued request belongs to the bot it was accepted for, not its replacement."""
+        return (self.active and self.id == original.id and profile in self.live_bots
+                and dict(self.identities).get(profile) == dict(original.identities).get(profile)
+                and dict(self.grant_epochs).get(profile) == dict(original.grant_epochs).get(profile))
+
+    @property
+    def live_bots(self) -> tuple[str, ...]:
+        blocked = set(self.stale_bots + self.unavailable_bots)
+        return tuple(bot for bot in self.bots if bot not in blocked)
 
 
 @dataclass(frozen=True)
@@ -88,6 +187,9 @@ class Invite:
     expires_at: int
     # Who the guest sees it's from (``guest_handlers.invite_link``'s owner), for the welcome.
     owner: str = ""
+    # The grant's profile markers when the invite was made (for a held new-guest
+    # invite); empty for an invite written before markers existed.
+    identities: tuple[tuple[str, Optional[str]], ...] = field(default=(), repr=False)
 
 
 def _hash(secret: str) -> str:
@@ -107,9 +209,31 @@ def _new_id() -> str:
             return candidate
 
 
+def _encode_identities(identities: tuple[tuple[str, Optional[str]], ...]) -> dict[str, Optional[str]]:
+    return {bot: marker for bot, marker in identities}
+
+
+def _decode_identities(raw: Any, bots: tuple[str, ...]) -> tuple[tuple[str, Optional[str]], ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, dict):
+        raise ValueError("identities")
+    found: dict[str, Optional[str]] = {}
+    for bot, marker in raw.items():
+        if not isinstance(bot, str) or not bot:
+            raise ValueError("identities")
+        if marker is not None and (not isinstance(marker, str) or not marker):
+            raise ValueError("identities")
+        found[bot] = marker
+    return tuple((bot, found[bot]) for bot in bots if bot in found)
+
+
 def _encode_guest(guest: Guest) -> dict[str, Any]:
     return {"name": guest.name, "mode": guest.mode, "bots": list(guest.bots), "cap": guest.cap_per_day,
             "commands": guest.commands, "created": guest.created_at, "revoked": guest.revoked_at,
+            "identities": _encode_identities(guest.identities), "grant_revision": guest.grant_revision,
+            "tombstones": list(guest.tombstones), "removed_identities": dict(guest.removed_identities),
+            "grant_epochs": dict(guest.grant_epochs),
             "devices": [{"id": d.id, "name": d.name, "joined": d.joined_at, "seen": d.last_seen,
                          **({"push": d.push} if d.push else {})} for d in guest.devices]}
 
@@ -117,22 +241,46 @@ def _encode_guest(guest: Guest) -> dict[str, Any]:
 def _decode_guest(guest_id: str, row: dict[str, Any]) -> Guest:
     if row["mode"] not in MODES:
         raise ValueError("mode")
-    return Guest(id=guest_id, name=row["name"], mode=row["mode"], bots=tuple(row["bots"]), cap_per_day=row["cap"],
+    bots = tuple(row["bots"])
+    raw_revision = row.get("grant_revision")
+    if raw_revision is None:
+        revision = _legacy_revision(guest_id, bots, row["created"])
+    elif not isinstance(raw_revision, str) or not raw_revision.strip():
+        raise ValueError("grant_revision")
+    else:
+        revision = raw_revision
+    epochs = row.get("grant_epochs", {})
+    if not isinstance(epochs, dict) or not all(isinstance(v, str) and v for v in epochs.values()):
+        raise ValueError("grant_epochs")
+    raw_tombstones = row.get("tombstones", ())
+    if raw_tombstones is None:
+        raw_tombstones = ()
+    if not isinstance(raw_tombstones, (list, tuple)) or not all(isinstance(bot, str) and bot for bot in raw_tombstones):
+        raise ValueError("tombstones")
+    return Guest(id=guest_id, name=row["name"], mode=row["mode"], bots=bots, cap_per_day=row["cap"],
                  created_at=row["created"], revoked_at=row["revoked"],
                  devices=tuple(Device(id=d["id"], name=d["name"], joined_at=d["joined"], last_seen=d["seen"],
                                       push=d["push"] if isinstance(d.get("push"), dict) else None)
                                for d in row["devices"]),
-                 commands=row.get("commands") is True)
+                 commands=row.get("commands") is True,
+                 identities=_decode_identities(row.get("identities"), bots),
+                 removed_identities=_decode_identities(row.get("removed_identities"), tuple(row.get("removed_identities", {}))),
+                 grant_epochs=tuple((bot, epochs[bot]) for bot in bots if bot in epochs),
+                 grant_revision=revision,
+                 tombstones=tuple(dict.fromkeys(raw_tombstones)))
 
 
 def _encode_invite(invite: Invite, used: bool) -> dict[str, Any]:
     return {"guest": invite.guest_id, "name": invite.name, "mode": invite.mode, "bots": list(invite.bots),
-            "hash": invite.secret_hash, "expires": invite.expires_at, "used": used, "owner": invite.owner}
+            "hash": invite.secret_hash, "expires": invite.expires_at, "used": used, "owner": invite.owner,
+            "identities": _encode_identities(invite.identities)}
 
 
 def _decode_invite(invite_id: str, row: dict[str, Any]) -> tuple[Invite, bool]:
-    return (Invite(id=invite_id, guest_id=row["guest"], name=row["name"], mode=row["mode"], bots=tuple(row["bots"]),
-                   secret_hash=row["hash"], expires_at=row["expires"], owner=row.get("owner") or ""),
+    bots = tuple(row["bots"])
+    return (Invite(id=invite_id, guest_id=row["guest"], name=row["name"], mode=row["mode"], bots=bots,
+                   secret_hash=row["hash"], expires_at=row["expires"], owner=row.get("owner") or "",
+                   identities=_decode_identities(row.get("identities"), bots)),
             bool(row["used"]))
 
 
@@ -158,10 +306,13 @@ def check_guest_name(name: Any) -> str:
 
 class GuestRecords:
     def __init__(self, root: Path, *, profile_names: Callable[[], set[str]], clock: Callable[[], float] = time.time,
-                 on_pruned: Optional[Callable[[list[str]], None]] = None) -> None:
-        self.directory = Path(root) / guest_lane.DIRECTORY
+                 on_pruned: Optional[Callable[[list[str]], None]] = None,
+                 profile_identity: Optional[Callable[[str], Optional[str]]] = None) -> None:
+        self.root = Path(root)
+        self.directory = self.root / guest_lane.DIRECTORY
         self.path = self.directory / FILE_NAME
         self._profile_names = profile_names
+        self._profile_identity = profile_identity
         self._clock = clock
         # Told the ids of the invites a write dropped as expired, once the write is saved
         # (the guest loop deletes their senders from the mailbox).
@@ -186,18 +337,34 @@ class GuestRecords:
             raise GuestRecordError("unreadable", f"{self.path} isn't a guest list this plugin wrote") from None
 
     @contextmanager
-    def _update(self) -> Iterator[_State]:
-        """The records to change, saved when the block ends without raising."""
+    def _lock(self) -> Iterator[None]:
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.directory.chmod(0o700)
         lock_path = self.directory / f".{FILE_NAME}.lock"
         with _thread_lock, open(lock_path, "a+b") as handle, room_identity._exclusive(handle):
+            yield
+
+    @contextmanager
+    def _edit(self) -> Iterator[_State]:
+        """The state to observe/persist, saved when the block ends without raising."""
+        with self._lock():
             state = self._read()
+            before = state.snapshot()
+            yield state
+            if state.snapshot() != before:
+                self._save(state)
+
+    @contextmanager
+    def _update(self) -> Iterator[_State]:
+        """The records to change, saved when the block ends without raising."""
+        with self._lock():
+            state = self._read()
+            before_invites = dict(state.invites)
             before = state.snapshot()
             yield state
             now = int(self._clock())
             state.invites = {iid: pair for iid, pair in state.invites.items() if pair[0].expires_at > now}
-            pruned = [iid for iid, (invite, _) in before[1].items()
+            pruned = [iid for iid, (invite, _) in before_invites.items()
                       if iid not in state.invites and invite.expires_at <= now]
             if state.snapshot() != before:
                 self._save(state)
@@ -225,7 +392,62 @@ class GuestRecords:
         self.path.chmod(0o600)
         room_identity._sync_directory(self.directory)
 
-    # -- checks -----------------------------------------------------------
+    # -- profile identity -------------------------------------------------
+
+    def _observe(self, bots: tuple[str, ...], identities: tuple = ()) -> tuple[tuple, tuple]:
+        """Missing entry = legacy/new grant; None = permanently stale. Never
+        replace a previously bound marker with a new profile's marker.
+        """
+        known = dict(identities)
+        unavailable = []
+        if self._profile_identity is not None:
+            for bot in bots:
+                if known.get(bot, _UNSET) is None:
+                    continue
+                try:
+                    marker = self._profile_identity(bot)
+                except OSError:
+                    unavailable.append(bot)
+                    continue
+                known[bot] = marker if known.get(bot, marker) == marker else None
+        return tuple((bot, known[bot]) for bot in bots if bot in known), tuple(unavailable)
+
+    @staticmethod
+    def _require_live(identities: tuple, unavailable: tuple) -> None:
+        stale = [bot for bot, marker in identities if marker is None]
+        if stale:
+            raise GuestRecordError("stale_bot", "Remove missing bots in Multiplayer > Guests or make a fresh invite: "
+                                   + ", ".join(stale))
+        if unavailable:
+            raise GuestRecordError("unavailable", "Couldn't check these bots right now; try again")
+
+    def _observe_guest(self, guest: Guest) -> Guest:
+        identities, unavailable = self._observe(guest.bots, guest.identities)
+        observed = replace(guest, identities=identities, unavailable_bots=unavailable)
+        if guest.stale_bots != observed.stale_bots:
+            observed = replace(observed, grant_revision=_new_revision())
+        return observed
+
+    def _observe_in_state(self, state: _State, guest_id: str) -> Guest:
+        guest = self._observe_guest(self._guest(state, guest_id))
+        state.guests[guest_id] = guest
+        return guest
+
+    def _existing(self, state: _State, guest_id: str, revision: Optional[str], *, device: bool) -> Guest:
+        guest = self._guest(state, guest_id)
+        if not guest.active:
+            if device:
+                raise GuestRecordError("unknown_guest", "That guest isn't here")
+            raise GuestRecordError("revoked", "That guest is being revoked")
+        current = self._observe_in_state(state, guest_id)
+        # Save only the observation even if later validation refuses the operation.
+        if current != guest:
+            self._save(state)
+        if revision is not None and revision != current.grant_revision:
+            raise GuestRecordError("grant_changed", "This guest's bots changed; reload before continuing")
+        if device:
+            self._require_live(current.identities, current.unavailable_bots)
+        return current
 
     def _check_bots(self, bots: Any, *, retained: tuple[str, ...] = ()) -> tuple[str, ...]:
         if not isinstance(bots, (tuple, list)) or not bots or not all(isinstance(b, str) for b in bots):
@@ -256,18 +478,22 @@ class GuestRecords:
     # -- invites ----------------------------------------------------------
 
     def invite(self, name: str, mode: str, bots: tuple[str, ...], *, guest_id: Optional[str] = None,
-               owner: str = "", vet_bots: Optional[Callable[[tuple[str, ...]], None]] = None) -> tuple[Invite, str]:
+               owner: str = "", vet_bots: Optional[Callable[[tuple[str, ...]], None]] = None,
+               grant_revision: Optional[str] = None) -> tuple[Invite, str]:
         name = self._check_name(name)
         mode = self._check_mode(mode)
-        bots = self._check_bots(bots)
+        if guest_id is None:
+            bots = self._check_bots(bots)
+        elif not isinstance(bots, (tuple, list)) or not bots or not all(isinstance(b, str) for b in bots):
+            raise GuestRecordError("invalid", "A guest needs at least one bot")
         secret = secrets.token_urlsafe(32)
         with self._update() as state:
             if guest_id is not None:
-                guest = state.guests.get(guest_id)
-                if guest is None or not guest.active:
-                    raise GuestRecordError("unknown_guest", "That guest isn't here")
-                # A device gets the guest's current grant, not a stale client snapshot.
-                name, mode, bots = guest.name, guest.mode, guest.bots
+                guest = self._existing(state, guest_id, grant_revision, device=True)
+                name, mode, bots, identities = guest.name, guest.mode, guest.bots, guest.identities
+            else:
+                identities, unavailable = self._observe(bots)
+                self._require_live(identities, unavailable)
             if vet_bots is not None:
                 vet_bots(bots)
             now = int(self._clock())
@@ -279,7 +505,7 @@ class GuestRecords:
                 invite_id = _new_id()
             invite = Invite(id=invite_id, guest_id=guest_id, name=name, mode=mode, bots=bots,
                             secret_hash=_hash(secret), expires_at=now + room_links.INVITE_TTL_S,
-                            owner=owner if isinstance(owner, str) else "")
+                            owner=owner if isinstance(owner, str) else "", identities=identities)
             state.invites[invite_id] = (invite, False)
         return invite, secret
 
@@ -330,41 +556,46 @@ class GuestRecords:
     def join(self, invite_id: str, secret: str, device: Device, *,
              vet_bots: Optional[Callable[[tuple[str, ...]], None]] = None) -> Guest:
         """Uses the invite and adds the device, in one write: when the device
-        can't be added (too many guests, the invite's guest gone), the invite
-        stays unused, so the guest can join with it again."""
+        can't be added (too many guests, the invite's guest gone, a stale or
+        unavailable bot), the invite stays unused, so the guest can join with it
+        again once the owner repairs an existing guest's grant."""
         with self._update() as state:
             invite = self._checked(state, invite_id, secret)
-            guest = self._add(state, invite, device)
-            if vet_bots is not None:
-                # Check the actual grant after admission, not the invite's snapshot.
-                # Raising rolls back both writes, leaving the invite retryable.
-                vet_bots(guest.bots)
-                self._checked(state, invite_id, secret)  # may have expired during setup reads
+            guest = self._add(state, invite, device, vet_bots)
+            invite = self._checked(state, invite_id, secret)  # may have expired during setup reads
             state.invites[invite_id] = (invite, True)
             return guest
 
     def add_device(self, invite: Invite, device: Device) -> Guest:
         with self._update() as state:
-            return self._add(state, invite, device)
+            return self._add(state, invite, device, None)
 
-    def _add(self, state: _State, invite: Invite, device: Device) -> Guest:
+    def _add(self, state: _State, invite: Invite, device: Device,
+             vet_bots: Optional[Callable[[tuple[str, ...]], None]]) -> Guest:
         if any(d.id == device.id for g in state.guests.values() for d in g.devices):
             raise GuestRecordError("invalid", "That device already belongs to a guest")
         now = int(self._clock())
         device = replace(device, joined_at=device.joined_at or now, last_seen=device.last_seen or now)
         if invite.guest_id is not None:
-            guest = state.guests.get(invite.guest_id)
-            if guest is None or not guest.active:
-                raise GuestRecordError("unknown_guest", "That guest isn't here")
+            guest = self._existing(state, invite.guest_id, None, device=True)
             guest = replace(guest, devices=guest.devices + (device,))
         else:
+            identities, unavailable = self._observe(invite.bots, invite.identities)
+            if identities != invite.identities and invite.id in state.invites:
+                # A held link stays unused on refusal, but cannot later follow a reused name.
+                state.invites[invite.id] = (replace(invite, identities=identities), state.invites[invite.id][1])
+                self._save(state)
+            self._require_live(identities, unavailable)
             if len(state.guests) >= MAX_GUESTS:
                 raise GuestRecordError("too_many_guests", f"At most {MAX_GUESTS} guests can be kept")
             guest_id = _new_id()
             while guest_id in state.guests:
                 guest_id = _new_id()
             guest = Guest(id=guest_id, name=invite.name, mode=invite.mode, bots=invite.bots, cap_per_day=None,
-                          created_at=now, revoked_at=None, devices=(device,))
+                          created_at=now, revoked_at=None, devices=(device,), identities=identities,
+                          grant_revision=_new_revision())
+        if vet_bots is not None:
+            vet_bots(guest.bots)
         state.guests[guest.id] = guest
         return guest
 
@@ -383,16 +614,36 @@ class GuestRecords:
     # -- guests -----------------------------------------------------------
 
     def get(self, guest_id: str) -> Optional[Guest]:
-        return self._read().guests.get(guest_id)
+        state = self._read()
+        guest = state.guests.get(guest_id)
+        if guest is None:
+            return None
+        # The first observation of a legacy name must be made under the lock.
+        # Otherwise a missing name can return between lookup and persistence.
+        if self._profile_identity is None or len(guest.identities) == len(guest.bots):
+            observed = self._observe_guest(guest)
+            if observed == guest:
+                return observed
+        with self._edit() as state:
+            return self._observe_in_state(state, guest_id) if guest_id in state.guests else None
 
     def by_device(self, device_id: str) -> Optional[Guest]:
         for guest in self._read().guests.values():
             if any(d.id == device_id for d in guest.devices):
-                return guest
+                current = self.get(guest.id)
+                if current and any(d.id == device_id for d in current.devices):
+                    return current
         return None
 
     def all(self) -> list[Guest]:
-        return sorted(self._read().guests.values(), key=lambda g: (g.created_at, g.id))
+        state = self._read()
+        unbound = self._profile_identity is not None and any(
+            len(g.identities) != len(g.bots) for g in state.guests.values())
+        observed = [] if unbound else [self._observe_guest(g) for g in state.guests.values()]
+        if unbound or observed != list(state.guests.values()):
+            with self._edit() as state:
+                observed = [self._observe_in_state(state, gid) for gid in state.guests]
+        return sorted(observed, key=lambda g: (g.created_at, g.id))
 
     def _guest(self, state: _State, guest_id: str) -> Guest:
         guest = state.guests.get(guest_id)
@@ -402,7 +653,7 @@ class GuestRecords:
 
     def update(self, guest_id: str, *, name: Optional[str] = None, mode: Optional[str] = None,
                bots: Optional[tuple[str, ...]] = None, cap_per_day: Any = _UNSET,
-               commands: Optional[bool] = None,
+               commands: Optional[bool] = None, grant_revision: Optional[str] = None,
                vet_bots: Optional[Callable[[tuple[str, ...], tuple[str, ...]], None]] = None) -> Guest:
         """``vet_bots(had, given)`` runs under the records lock when ``bots``
         changes, so a refusal it raises sees the bots it replaces."""
@@ -418,13 +669,29 @@ class GuestRecords:
                 raise GuestRecordError("invalid", "commands is true or false")
             changes["commands"] = commands
         with self._update() as state:
-            current = self._guest(state, guest_id)
-            if not current.active:
-                raise GuestRecordError("revoked", "That guest is being revoked")
+            current = self._existing(state, guest_id, grant_revision, device=False)
             if bots is not None:
-                changes["bots"] = self._check_bots(bots, retained=current.bots)
+                given = self._check_bots(bots, retained=current.bots)
+                added = tuple(bot for bot in given if bot not in current.bots)
+                if grant_revision is None and set(added).intersection(current.tombstones):
+                    raise GuestRecordError("grant_changed", "Review removed bots before granting them again")
+                identities, unavailable = self._observe(added)
+                self._require_live(identities, unavailable)
                 if vet_bots is not None:
-                    vet_bots(current.bots, changes["bots"])
+                    vet_bots(current.bots, given)
+                if given != current.bots:
+                    known = dict(current.identities + identities)
+                    removed = set(current.tombstones + current.stale_bots) - set(given)
+                    previous = dict(current.removed_identities)
+                    for bot in set(current.bots) - set(given):
+                        previous.setdefault(bot, known.get(bot))
+                    epochs = dict(current.grant_epochs)
+                    epochs.update((bot, _new_revision()) for bot in added)
+                    changes.update(removed_identities=tuple(previous.items()), bots=given,
+                                   grant_revision=_new_revision(), tombstones=tuple(sorted(removed)),
+                                   grant_epochs=tuple((b, epochs[b]) for b in given if b in epochs),
+                                   identities=tuple((b, known[b]) for b in given if b in known),
+                                   unavailable_bots=tuple(b for b in given if b in current.unavailable_bots))
             guest = replace(current, **changes)
             state.guests[guest_id] = guest
             return guest
@@ -432,7 +699,7 @@ class GuestRecords:
     def seen(self, device_id: str) -> None:
         """Note a device was heard from. Writes at most once a minute per device."""
         now = int(self._clock())
-        guest = self.by_device(device_id)
+        guest = next((g for g in self._read().guests.values() if any(d.id == device_id for d in g.devices)), None)
         if guest is None or any(d.id == device_id and now - d.last_seen < SEEN_EVERY_S for d in guest.devices):
             return
         with self._update() as state:
@@ -473,18 +740,33 @@ class GuestRecords:
                 replace(d, push=None) if d.id == device_id else d for d in current.devices))
             return True
 
+    def can_delete_chat(self, guest: Guest, profile: str, identity: Optional[str]) -> bool:
+        """Never target a replacement bot, including after explicit regrant."""
+        if self._profile_identity is None:
+            return True
+        # Only old ledger rows lack identity. Prefer the first removed
+        # binding for those; newer rows have their own identity per chat.
+        expected = identity or dict(guest.identities + guest.removed_identities).get(profile)
+        if not expected:
+            return False
+        try:
+            return self._profile_identity(profile) == expected
+        except OSError:
+            return False
+
     def revoke(self, guest_id: str) -> Guest:
         with self._update() as state:
-            guest = self._guest(state, guest_id)
-            if guest.revoked_at is None:
-                guest = replace(guest, revoked_at=int(self._clock()))
+            observed = self._observe_in_state(state, guest_id)
+            if observed.revoked_at is None:
+                guest = replace(observed, revoked_at=int(self._clock()))
                 state.guests[guest_id] = guest
-            return guest
+                return guest
+            return observed
 
     def remove_device(self, guest_id: str, device_id: str) -> Guest:
         with self._update() as state:
-            current = self._guest(state, guest_id)
-            guest = replace(current, devices=tuple(d for d in current.devices if d.id != device_id))
+            observed = self._observe_in_state(state, guest_id)
+            guest = replace(observed, devices=tuple(d for d in observed.devices if d.id != device_id))
             state.guests[guest_id] = guest
             return guest
 

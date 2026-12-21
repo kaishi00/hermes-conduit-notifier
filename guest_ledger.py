@@ -55,7 +55,7 @@ KEEP_DAYS = 30
 REPLY_KEEP_DAYS = 7
 HOOK_BUSY_MS = 1000
 FILE_NAME = "turns.db"
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 _DAY = 86400
 
 
@@ -89,6 +89,12 @@ class Chat:
     started_by: str  # a guest id, or "owner"
     mode: str  # "shared" / "private", fixed at start
     created_at: int
+    profile_identity: Optional[str] = None  # the bot that created it, not a later namesake
+
+
+def _chat_columns(connection: sqlite3.Connection) -> str:
+    base = "id, profile, started_by, mode, created_at"
+    return base + ", profile_identity" if getattr(connection, "schema_version", 0) >= 7 else base
 
 
 _SCHEMA_V1 = """
@@ -227,6 +233,10 @@ def _migrate(connection: sqlite3.Connection) -> None:
             "folder TEXT PRIMARY KEY, guest TEXT NOT NULL, code TEXT NOT NULL, at INTEGER NOT NULL)")
         connection.execute("CREATE INDEX IF NOT EXISTS upload_failures_guest ON upload_failures (guest, at)")
         connection.execute("PRAGMA user_version=6")
+    if version < 7:
+        if "profile_identity" not in {row[1] for row in connection.execute("PRAGMA table_info(chats)")}:
+            connection.execute("ALTER TABLE chats ADD COLUMN profile_identity TEXT")
+        connection.execute("PRAGMA user_version=7")
 
 
 def _turn(connection: sqlite3.Connection, row: tuple) -> Turn:
@@ -527,15 +537,15 @@ class Ledger:
     def add_chat(self, chat: Chat) -> None:
         with self._write() as connection:
             connection.execute(
-                "INSERT OR IGNORE INTO chats (id, profile, started_by, mode, created_at) VALUES (?,?,?,?,?)",
-                (chat.id, chat.profile, chat.started_by, chat.mode, int(chat.created_at)))
+                "INSERT OR IGNORE INTO chats (id, profile, started_by, mode, created_at, profile_identity) VALUES (?,?,?,?,?,?)",
+                (chat.id, chat.profile, chat.started_by, chat.mode, int(chat.created_at), chat.profile_identity))
 
     def chat(self, chat_id: str) -> Optional[Chat]:
         with self._read() as connection:
             if connection is None:
                 return None
             row = connection.execute(
-                "SELECT id, profile, started_by, mode, created_at FROM chats WHERE id=?", (chat_id,)).fetchone()
+                f"SELECT {_chat_columns(connection)} FROM chats WHERE id=?", (chat_id,)).fetchone()
             return Chat(*row) if row else None
 
     def chats(self, chat_ids: list[str]) -> dict[str, Chat]:
@@ -552,7 +562,7 @@ class Ledger:
                 part = ids[start:start + 500]
                 marks = ",".join("?" for _ in part)
                 for row in connection.execute(
-                        f"SELECT id, profile, started_by, mode, created_at FROM chats WHERE id IN ({marks})", part):
+                        f"SELECT {_chat_columns(connection)} FROM chats WHERE id IN ({marks})", part):
                     found[row[0]] = Chat(*row)
         return found
 
@@ -561,7 +571,7 @@ class Ledger:
             if connection is None:
                 return []
             rows = connection.execute(
-                "SELECT id, profile, started_by, mode, created_at FROM chats WHERE started_by=? "
+                f"SELECT {_chat_columns(connection)} FROM chats WHERE started_by=? "
                 "ORDER BY created_at, id", (guest_id,)).fetchall()
             return [Chat(*r) for r in rows]
 
@@ -1001,7 +1011,7 @@ def chat_for_hooks(home: Path, chat_id: str) -> Optional[Chat]:
     """``Ledger.chat`` for the gateway's hooks (read-only, never cached)."""
     def read(connection: sqlite3.Connection) -> Optional[Chat]:
         row = connection.execute(
-            "SELECT id, profile, started_by, mode, created_at FROM chats WHERE id=?", (chat_id,)).fetchone()
+            f"SELECT {_chat_columns(connection)} FROM chats WHERE id=?", (chat_id,)).fetchone()
         return Chat(*row) if row else None
 
     return _hook_read(home, read, None)
@@ -1031,7 +1041,7 @@ def chats_for_hooks(home: Path) -> tuple[dict[str, Chat], dict[str, str]]:
     the gateway's past-chat search, read once per search."""
     def read(connection: sqlite3.Connection) -> tuple[dict[str, Chat], dict[str, str]]:
         chats = {row[0]: Chat(*row) for row in connection.execute(
-            "SELECT id, profile, started_by, mode, created_at FROM chats")}
+            f"SELECT {_chat_columns(connection)} FROM chats")}
         moved = {row[0]: row[1] for row in connection.execute(
             "SELECT s.session_id, t.chat_id FROM turn_sessions s JOIN turns t ON t.id=s.turn_id")}
         return chats, moved

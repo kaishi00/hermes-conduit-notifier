@@ -6842,6 +6842,22 @@ sees sealed envelopes. Conduit manages guests with these routes:
 (`?bot=&pattern=`) and `GET /guests/chat-authors?ids=`. Each refusal names
 its reason (`unknown_bot`, `unknown_guest`, `invalid`…).
 
+If you rename or delete a bot, open Multiplayer > Guests. Remove the missing
+bot from each affected guest. If it was their only bot, explicitly add a ready
+replacement first or revoke access. A waiting device invite can be retried after
+repair; make a fresh invite for someone who hasn't joined yet. `stale_bot` is
+not a request to run Set up. A temporary read failure doesn't remove access.
+
+The plugin remembers the profile directory and a local `sessions/.conduit-profile-identity`
+marker when granting access. A new bot using the same name doesn't inherit that
+grant. A full copy, restore or move to another filesystem can change that identity
+and require you to review access. Existing grants from before this change bind
+on their first successful profile check, **not at installation**. If the name
+was already reused before that check, even after upgrading, the old file cannot
+tell the profiles apart. Review those grants explicitly. A `grant_revision`
+is for concurrent edits, not proof of who originally owned a profile; it does
+not retain per-bot migration provenance.
+
 ## Setting this Hermes up for rooms (plugin 0.85+)
 
 A room reaches a member's agent through Hermes' API server, which runs the

@@ -633,7 +633,7 @@ def _guest_decide(home: Any, ids: list[str], kwargs: dict[str, Any], private_cha
         commands = guest is not None and guest.active and guest.commands
         if chat is None:
             # No row: the owner's chat, which only an active Shared guest of this bot reaches.
-            if guest is None or not guest.active or guest.mode != "shared" or turn.profile not in guest.bots:
+            if guest is None or not guest.active or guest.mode != "shared" or turn.profile not in guest.live_bots:
                 return guest_rules.UNKNOWN
             return guest_rules.GuestTurn(turn, private=False, commands=commands)
         return guest_rules.GuestTurn(turn, private=chat.mode == "private", commands=commands)

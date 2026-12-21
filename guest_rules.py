@@ -100,8 +100,10 @@ class GuestTurn:
 
 def guest_record(home: Any, guest_id: str) -> Optional[guest_records.Guest]:
     """The guest's record, read fresh from the Hermes root's guest list (read
-    only); None when there is none. Raises when the list can't be read."""
-    records = guest_records.GuestRecords(guest_ledger.ledger_root(Path(home)), profile_names=set)
+    with profile identity checks); None when there is none. Raises when the list can't be read."""
+    root = guest_ledger.ledger_root(Path(home))
+    records = guest_records.GuestRecords(root, profile_names=set,
+                                         profile_identity=lambda bot: guest_records.profile_identity(root, bot))
     return records.get(guest_id)
 
 
@@ -401,7 +403,7 @@ def _guest_view(home: Path, turn: GuestTurn, searched: Path,
     revoked one, a bot that isn't theirs, or another bot's store searched."""
     guest = guest_record(home, turn.guest_id)
     bot = turn.turn.profile
-    if guest is None or not guest.active or bot not in guest.bots:
+    if guest is None or not guest.active or bot not in guest.live_bots:
         raise _Refused("guest")
     if Path(searched).resolve() != guest_chats._profile_home(home, bot).resolve():
         raise _Refused("profile")

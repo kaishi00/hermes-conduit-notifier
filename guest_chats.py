@@ -65,7 +65,9 @@ def can_see(guest: guest_records.Guest, chat: Optional[guest_ledger.Chat], sessi
     if not guest.active:
         return False
     if chat is not None:
-        if chat.profile not in guest.bots:
+        if chat.profile_identity is not None and dict(getattr(guest, "identities", ())).get(chat.profile) != chat.profile_identity:
+            return False
+        if chat.profile not in getattr(guest, "live_bots", guest.bots):
             return False
         if guest.mode == "private" or chat.mode == "private":
             return chat.started_by == guest.id
@@ -91,7 +93,11 @@ def list_for(guest: guest_records.Guest, profile: str, ledger: guest_ledger.Ledg
     GuestRefused ``not_yours`` for a bot that isn't the guest's, ``unavailable``
     when the ledger or the workstream registry can't be read (never a partial
     list), and what ``guest_turns`` raises when the API server can't answer."""
-    if not guest.active or profile not in guest.bots:
+    if guest.active and profile in guest.stale_bots:
+        raise GuestRefused("stale_bot")
+    if guest.active and profile in guest.unavailable_bots:
+        raise GuestRefused("unavailable")
+    if not guest.active or profile not in guest.live_bots:
         raise GuestRefused("not_yours")
     profile_home = _profile_home(home, profile)
     api_url, api_key = guest_turns.api_endpoint(profile_home, profile)
@@ -144,6 +150,10 @@ def page_for(guest: guest_records.Guest, chat_id: str, before: Optional[int], le
         raise GuestRefused("not_yours")
     try:
         chat = ledger.chat(chat_id)
+        if chat is not None and guest.active and chat.profile in guest.stale_bots:
+            raise GuestRefused("stale_bot")
+        if chat is not None and guest.active and chat.profile in guest.unavailable_bots:
+            raise GuestRefused("unavailable")
         if chat is not None and not can_see(guest, chat, None, ledger):
             raise GuestRefused("not_yours")
     except guest_ledger.LedgerReadError:
@@ -238,7 +248,7 @@ def _find_owner_chat(guest: guest_records.Guest, chat_id: str, ledger: guest_led
     """The profile and API endpoint of a chat the ledger doesn't know, once
     Hermes' metadata for it says a Shared guest may see it."""
     failure: Optional[guest_turns.GuestTurnError] = None
-    for profile in guest.bots:
+    for profile in getattr(guest, "live_bots", guest.bots):
         profile_home = _profile_home(home, profile)
         try:
             endpoint = guest_turns.api_endpoint(profile_home, profile)

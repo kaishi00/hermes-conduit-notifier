@@ -2,6 +2,7 @@
 import logging
 import sqlite3
 import sys
+import threading
 import time
 import types
 
@@ -133,6 +134,33 @@ def test_a_guest_approval_answered_cancels_no_owner_alert(pushed, tmp_path, monk
 
 
 # --- Always allow ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("approval", [False, True])
+def test_removed_bot_silences_an_open_turn_before_delivery_and_automatic_approval(loop, lane, api, records, fast, approval):
+    guest = add_guest(records, "dev-a", bots=("laifu", "kumo"))
+    loop.ledger.allow(guest.id, "laifu", "recursive delete")
+    device = peer("dev-a")
+    api.gate = threading.Event()
+    frames = [_frame("run.started", {"run_id": "run_1"})]
+    if approval:
+        frames.append(approval_frame("req_2"))
+    frames.extend([_frame("assistant.delta", {"delta": "after removal"}),
+                   _frame("assistant.completed", {"content": "after removal"}),
+                   _frame("run.completed", {"usage": {}}), _frame("done", {})])
+    api.stream = lambda session_id, body: frames
+    lane.deliver(device, protocol.SEND, send("turn-9901"))
+    loop.poll_once(wait=0)
+    try:
+        assert _until(lambda: loop.ledger.get("turn-9901").run_id == "run_1")
+        records.update(guest.id, bots=("kumo",))
+    finally:
+        api.gate.set()
+    settle(loop)
+    assert not approvals(api)
+    assert not lane.to(device, protocol.DONE) and not lane.to(device, protocol.STREAM)
+    assert not prompts(lane, device)
+    assert loop.ledger.get("turn-9901").state == "lost"
 
 
 def test_always_is_kept_for_that_guest_only(loop, lane, api, records, root, fast):
@@ -620,6 +648,74 @@ def test_hermes_refusing_the_answer_as_malformed_closes_the_prompt(loop, lane, a
     loop.poll_once(wait=0)
     assert replies(lane, device)[-1] == protocol.reply_body("again-0835", code="prompt_closed")
     assert len(approvals(api)) == 1
+
+
+def test_queued_turn_cannot_run_on_regranted_namesake(root, lane, api, fast):
+    markers = {"laifu": "first", "kumo": "second"}
+    records = records_module.GuestRecords(root, profile_names=lambda: set(markers), profile_identity=markers.get)
+    loop = make_loop(root, lane, records=records, max_turns=1)
+    try:
+        guest = add_guest(records, "dev-a", bots=("laifu", "kumo"))
+        device = peer("dev-a")
+        api.stream = lambda session_id, body: Waits(api, [
+            _frame("run.started", {"run_id": "run_1"}), WAIT, _frame("run.cancelled", {}), _frame("done", {})])
+        lane.deliver(device, protocol.SEND, send("turn-9983", bot="kumo"))
+        loop.poll_once(wait=0)
+        assert _until(lambda: api.streams())
+        lane.deliver(device, protocol.SEND, send("turn-9984", bot="laifu"))
+        loop.poll_once(wait=0)
+        assert loop.ledger.get("turn-9984").run_id is None
+        markers["laifu"] = "replacement"
+        removed = records.update(guest.id, bots=("kumo",))
+        records.update(guest.id, bots=guest.bots, grant_revision=removed.grant_revision)
+        lane.deliver(device, protocol.STOP, {"req": "stop-9983", "turn": "turn-9983"})
+        loop.poll_once(wait=0)
+        assert _until(lambda: len(api.streams()) > 1 or loop.ledger.get("turn-9984").state == "lost")
+        assert len(api.streams()) == 1
+        assert loop.ledger.get("turn-9984").run_id is None
+    finally:
+        loop.stop()
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+def test_deferred_prompt_is_invalid_after_bot_removal_and_regrant(root, lane, api, fast, replacement):
+    markers = {"laifu": "original", "kumo": "second"}
+    records = records_module.GuestRecords(root, profile_names=lambda: set(markers), profile_identity=markers.get)
+    loop = make_loop(root, lane, records=records)
+    try:
+        guest = add_guest(records, "dev-a", bots=("laifu", "kumo"))
+        device = peer("dev-a")
+        api.stream = lambda session_id, body: asking(api, "req_1")
+        lane.deliver(device, protocol.SEND, send("turn-9986"))
+        loop.poll_once(wait=0)
+        assert _until(lambda: prompts(lane, device))
+        removed = records.update(guest.id, bots=("kumo",))
+        if replacement:
+            markers["laifu"] = "replacement"
+        records.update(guest.id, bots=guest.bots, grant_revision=removed.grant_revision)
+        lane.deliver(device, protocol.ANSWER, answer("turn-9986", "req_1", "always"))
+        loop.poll_once(wait=0)
+        assert not approvals(api)
+        assert not loop.ledger.allowed(guest.id, "laifu")
+        assert _until(lambda: loop.ledger.get("turn-9986").state == "lost")
+    finally:
+        loop.stop()
+
+
+def test_prompt_wait_ends_when_the_bot_is_removed(loop, lane, api, records, fast):
+    guest = add_guest(records, "dev-a", bots=("laifu", "kumo"))
+    device = peer("dev-a")
+    api.stream = lambda session_id, body: asking(api, "req_1")
+    lane.deliver(device, protocol.SEND, send("turn-9985"))
+    loop.poll_once(wait=0)
+    assert _until(lambda: prompts(lane, device))
+    time.sleep(0.15)  # drain the approval tool batch; the stream is now idle on WAIT
+    assert not any(r["path"].endswith("/stop") for r in api.requests)
+    records.update(guest.id, bots=("kumo",))
+    assert _until(lambda: any(r["path"].endswith("/stop") for r in api.requests))
+    settle(loop)
+    assert not approvals(api) and not lane.to(device, protocol.DONE)
+    assert loop.ledger.get("turn-9985").state == "lost"
 
 
 def test_a_stop_while_the_turn_is_queued_starts_no_run(root, lane, api, records, fast):
