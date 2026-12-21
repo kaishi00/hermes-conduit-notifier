@@ -195,5 +195,23 @@ def test_refusals(db):
     assert response.headers["cache-control"] == "no-store"
 
 
+def test_the_last_turn_rides_along(db, tmp_path):
+    # The Usage card's last-turn figures come from the kept turns of the
+    # chat's chain (reply_speed.py), newest first.
+    _add(db, "a", started=1, ended=50, end_reason="compression")
+    _add(db, "b", parent="a", started=51)
+    db.commit()
+    assert _get("?session_id=a").json()["last_turn"] is None
+    module = api.session_usage._reply_speed()
+    store = module.ReplySpeedStore(tmp_path)
+    store.add_call("a", "t1", 30.0, 34.0, 30.5,
+                   {"output_tokens": 400, "input_tokens": 100, "cache_read_tokens": 1900, "cache_write_tokens": 0})
+    store.add_call("b", "t2", 60.0, 62.0, 60.25,
+                   {"output_tokens": 175, "input_tokens": 50, "cache_read_tokens": 950, "cache_write_tokens": 10})
+    last = _get("?session_id=a").json()["last_turn"]
+    assert last == {"tokens_per_s": 100.0, "ttft_s": 0.25, "output_tokens": 175, "seconds": 1.75,
+                    "input_tokens": 50, "cache_read_tokens": 950, "cache_write_tokens": 10, "calls": 1}
+
+
 def test_the_capability_is_listed():
     assert "session-usage" in api.capabilities.ROUTE_CAPABILITIES

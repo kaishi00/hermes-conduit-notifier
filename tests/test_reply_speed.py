@@ -256,6 +256,46 @@ def test_the_turns_that_ended_longest_ago_go_first(home, monkeypatch):
     assert [(turn["started_at"], turn["calls"]) for turn in store.turns(["s"])] == [(0.0, 2), (20.0, 1)]
 
 
+def test_a_file_from_before_the_context_columns_gains_them(home):
+    store = speeds.ReplySpeedStore(home)
+    with sqlite3.connect(store.path) as db:
+        db.execute("CREATE TABLE turns (session_id TEXT NOT NULL, turn_id TEXT NOT NULL, started_at REAL NOT NULL, "
+                   "ended_at REAL NOT NULL, output_tokens INTEGER NOT NULL, seconds REAL NOT NULL, "
+                   "calls INTEGER NOT NULL, providers TEXT NOT NULL DEFAULT '', PRIMARY KEY (session_id, turn_id))")
+        db.execute("INSERT INTO turns VALUES ('s', 'old', 1.0, 3.0, 10, 1.0, 1, '')")
+    [turn] = store.turns(["s"])
+    assert (turn["input_tokens"], turn["cache_read_tokens"], turn["cache_write_tokens"], turn["first_chunk_at"]) == (0, 0, 0, None)
+    assert store.add_call("s", "new", 10.0, 12.0, 10.5,
+                          {"output_tokens": 10, "input_tokens": 90, "cache_read_tokens": 800, "cache_write_tokens": 10})
+    [turn] = store.turns(["s"])[1:]
+    assert (turn["input_tokens"], turn["cache_read_tokens"], turn["cache_write_tokens"]) == (90, 800, 10)
+    assert turn["first_chunk_at"] == 10.5
+    assert speeds.last_turn(store.turns(["s"]))["ttft_s"] == 0.5
+
+
+def test_call_context_reads_what_the_provider_reported():
+    assert speeds.call_context(10.0, 10.5, {"input_tokens": 90, "cache_read_tokens": 800,
+                                           "cache_write_tokens": 10}) == (90, 800, 10, 0.5)
+    assert speeds.call_context(10.0, None, None) == (0, 0, 0, None)
+    assert speeds.call_context(10.0, 9.0, {"input_tokens": 5}) == (5, 0, 0, None)
+    assert speeds.call_context(10.0, 11.0, {"input_tokens": -5, "cache_read_tokens": True}) == (0, 0, 0, 1.0)
+
+
+def test_a_turn_keeps_its_prompt_cache_and_first_token(home):
+    store = speeds.ReplySpeedStore(home)
+    store.add_call("s", "t", 10.0, 12.0, 10.25,
+                   {"output_tokens": 100, "input_tokens": 90, "cache_read_tokens": 1900, "cache_write_tokens": 10})
+    store.add_call("s", "t", 13.0, 15.0, 14.0,
+                   {"output_tokens": 100, "input_tokens": 100, "cache_read_tokens": 2000, "cache_write_tokens": 0})
+    [turn] = store.turns(["s"])
+    assert (turn["input_tokens"], turn["cache_read_tokens"], turn["cache_write_tokens"]) == (190, 3900, 10)
+    # The first call's wait stands; a later call's doesn't move it.
+    assert turn["first_chunk_at"] == 10.25
+    last = speeds.last_turn(store.turns(["s"]))
+    assert last["ttft_s"] == 0.25 and last["tokens_per_s"] == 72.7 and last["output_tokens"] == 200
+    assert speeds.last_turn([]) is None
+
+
 def test_an_old_hermes_without_cost_columns_is_told_so(home):
     conn = sqlite3.connect(home / "state.db")
     conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, parent_session_id TEXT)")
