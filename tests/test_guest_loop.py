@@ -316,6 +316,37 @@ def _is_accept(body):
 # --- Turns ---------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("mode", ["private", "shared"])
+def test_classic_turn_bound_to_current_grant(loop, lane, api, records, root, mode):
+    guest = add_guest(records, "dev-a", mode=mode, bots=("laifu", "kumo"))
+    device = peer("dev-a")
+    api.stream = lambda session_id, body: reply_frames("Hello")
+
+    def deliver(kind, body):
+        lane.deliver(device, kind, body)
+        assert loop.poll_once(wait=0) == 1
+        settle(loop)
+
+    deliver(protocol.BOTS, {"req": "roster-01", "classic_bot": "laifu"})
+    marker = replies(lane, device)[-1]["data"]["classic"]
+    assert len(marker) == 64
+    deliver(protocol.CLASSIC, send("turn-0001", classic=marker))
+    deliver(protocol.CLASSIC, send("turn-0001", req="repeat-01", classic=marker))
+    ledger = ledger_module.Ledger(root)
+    turn = ledger.get("turn-0001")
+    assert turn.state == "done" and ledger.chat(turn.chat_id).mode == mode
+    assert turn.guest_id == guest.id
+    deliver(protocol.CLASSIC, send("turn-0002", bot="kumo", classic=marker))
+    assert not replies(lane, device)[-1]["ok"]
+    removed = records.update(guest.id, bots=("kumo",))
+    records.update(guest.id, bots=guest.bots, grant_revision=removed.grant_revision)
+    deliver(protocol.CLASSIC, send("turn-0003", classic=marker))
+    assert not replies(lane, device)[-1]["ok"]
+    assert len(api.streams()) == 1 and ledger.get("turn-0003") is None
+    deliver(protocol.BOTS, {"req": "roster-02", "classic_bot": "laifu"})
+    assert replies(lane, device)[-1]["data"]["classic"] != marker
+
+
 def test_a_send_streams_and_closes_with_done_parts(loop, lane, api, records, root):
     guest = add_guest(records, "dev-a")
     device = peer("dev-a")

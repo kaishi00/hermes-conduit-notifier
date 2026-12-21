@@ -655,6 +655,14 @@ cannot establish fairness between actors.
 
 ## Rooms mailbox
 
+Guest Classic calls use the existing sealed guest lane. `guest.bots` with
+`classic_bot` returns an opaque `classic` marker for that guest, device, mode
+and current bot grant. It is a precondition, not a key. `guest.classic` carries
+that marker, `req`, `turn`, `chat`, `bot` and recognized `text` only. The
+ordinary guest turn handler enforces current access, approvals, visibility,
+caps and duplicate protection. The guest performs recognition and speech
+locally; this does not enable provider Live calls or expose owner credentials.
+
 The rooms mailbox in [`mailbox/`](mailbox/) is a small store-and-forward service for linked rooms: agents on Hermes installations owned by different people, taking part in one room. Two installations that can't reach each other leave sealed envelopes in each other's inbox there, using outbound requests only, and the mailbox never sees what the envelopes say. The plugin links installations through it (see Linking with someone, below), and rooms with people you've linked go through those Links with the room bridge (see Rooms with people you've linked, below). See [`mailbox/README.md`](mailbox/README.md) for its protocol, limits and self-hosting.
 
 ## Lock Screen progress (plugin 0.32+)

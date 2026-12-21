@@ -180,6 +180,8 @@ GOOD = {
                     "inbox": "i" * 43, "sign": "g" * 43, "seal": "l" * 43, "mailbox": "https://m.example",
                     "token": "tk"},
     protocol.BOTS: {"req": "req-0001"},
+    protocol.CLASSIC: {"req": "req-0001", "turn": "turn-0001", "chat": "new", "bot": "rei", "text": "hi",
+                       "classic": "a" * 64},
     protocol.CHATS: {"req": "req-0001", "bot": "rei"},
     protocol.PAGE: {"req": "req-0001", "chat": "sess_1", "before": 20},
     protocol.SEND: {"req": "req-0001", "turn": "turn-0001", "chat": "new", "bot": "rei", "text": "hi",
@@ -213,6 +215,13 @@ def test_every_request_kind_parses_and_refuses_junk(kind):
 
 def test_request_kinds_are_the_guest_ones():
     assert protocol.KINDS_FROM_GUEST == frozenset(GOOD)
+
+
+@pytest.mark.parametrize("bad", [{"classic": None}, {"classic": "short"}, {"classic": "z" * 64},
+                                 {"files": []}, {"voice": {}}, {"retry_of": "turn-0000"}, {"bot": None}])
+def test_classic_requires_binding_and_final_text_only(bad):
+    with pytest.raises(envelope.EnvelopeError):
+        protocol.parse_request(protocol.CLASSIC, {**GOOD[protocol.CLASSIC], **bad})
 
 
 def test_answer_choice_is_at_most_2000_chars():
