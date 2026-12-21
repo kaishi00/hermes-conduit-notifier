@@ -421,10 +421,13 @@ CHECK_FAILED = ("This bot's coordinator settings couldn't be checked just now, s
                 "call. Try again in a moment.")
 
 PROCESS_WAIT_BRIEF = (
+    "Keep routine outputs small: filter and count locally, return relevant lines and exact evidence paths. "
+    "Read more on doubt; preserve decisions, constraints, outstanding asks, links and dependencies. "
     "For a long finite build, test or job, use one bounded terminal(background=true, notify=true). Keep full "
     "logs, stop on input needed. With a handle and notify_on_complete confirmed, when only waiting, end with "
     "exactly Waiting for proc_0123456789ab. (use its real handle). No polling or repeat launch. Hermes resumes "
-    "you on exit; verify evidence then. Report blockers, decisions and uncertainty immediately instead.\n"
+    "you on exit; verify evidence then. If you already marked that one launch progress_only with conduit_notify, "
+    "you can instead say exactly Still working. Never use either for blockers, decisions, corrections or uncertainty.\n"
 )
 
 WORKER_PROMPT = (
@@ -6939,7 +6942,7 @@ _PROCESS_LIMIT = 4 * 3600  # backstop only; finite jobs should have their own de
 # successful terminal result is the contract, scoped to this owner and turn.
 # _lookup follows a verified compaction to its new session during the same
 # turn. Like _turn_began, use the stable (home, ref), not the transient chat ID.
-_process_receipts: dict[tuple[str, str], tuple[float, str]] = {}
+_process_receipts: dict[tuple[str, str], tuple[float, str, bool]] = {}
 
 
 def _process_receipt(home: Path, work: work_store.Work, session_id: str, result: Any) -> None:
@@ -6955,9 +6958,12 @@ def _process_receipt(home: Path, work: work_store.Work, session_id: str, result:
     with _wake_lock:
         began = _turn_began.get(_began_key(home, work.ref))
         if began is not None and work.turn_at == began:
-            if len(_process_receipts) >= 512:
+            key = (str(home), work.ref)
+            old = _process_receipts.get(key)
+            unique = old is None or old == (began, data["session_id"], True)
+            if not old and len(_process_receipts) >= 512:
                 _process_receipts.pop(next(iter(_process_receipts)))
-            _process_receipts[(str(home), work.ref)] = (began, data["session_id"])
+            _process_receipts[key] = (began, data["session_id"], unique)
 
 
 def _process_stall(key: tuple[str, str], held: tuple[str, Optional[float]]) -> None:
@@ -6982,7 +6988,30 @@ def _process_stall(key: tuple[str, str], held: tuple[str, Optional[float]]) -> N
         _report(home, work, f"- {ref}: {note} Couldn't confirm delivery to its workstream.")
 
 
-def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool) -> bool:
+def _routine_wait(home: Path, store: work_store.Store, work: work_store.Work, turn: Any) -> str:
+    """A notification opt-out alone says nothing about an answer or a continuation."""
+    from . import explicit_progress
+
+    try:
+        if (not _watched(work) or work.closed_at or work.status != "running" or work.error
+                or not explicit_progress.readiness.quiet(home, work.session_id, turn)):
+            return ""
+        key = (str(home), work.ref)
+        with _wake_lock:
+            receipt = _process_receipts.get(key)
+            if not receipt or not receipt[2] or receipt[0] != work.turn_at or _agents.get(key):
+                return ""
+        if (store.events(work.ref, since=work.turn_at, limit=1) or store.get_meta(_SHOWN + work.ref)
+                or store.unsettled_steps(work.ref, work.turn_at)
+                or work.ask_id or (work.progress or {}).get("ready") or _screen_ask(work.progress, work.turn_at)):
+            return ""
+        note = f"Waiting for {receipt[1]}."
+        return note if _PROCESS_WAIT.fullmatch(note) else ""
+    except Exception:  # noqa: BLE001 — unreadable or uncertain: deliver normally
+        return ""
+
+
+def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool, progress_turn: Any = None) -> bool:
     """Hermes says a turn ended (on_session_end, after post_llm_call): the
     workstream's row is settled with the reply it gave, as done, or as
     failed when Hermes says the turn failed (its text is then the error), and
@@ -7041,6 +7070,8 @@ def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool) -> bool:
         _notice_user_words(home, store, work, began)
         store.update(work.ref, status="interrupted", last_result=text, only_if=_SETTLES)
         return True
+    if not failed and progress_turn and text == "Still working." and session_id == work.session_id:
+        text = _routine_wait(home, store, work, progress_turn) or text
     wait = _PROCESS_WAIT.fullmatch(text) if not failed and _watched(work) and not work.closed_at else None
     timer = None
     with _wake_lock:
@@ -7054,7 +7085,7 @@ def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool) -> bool:
             holds = False  # an explicit request for input or review wins
         elif wait:
             receipt = _process_receipts.pop(key, None)
-            if began is not None and work.status == "running" and receipt == (began, wait[1]):
+            if began is not None and work.status == "running" and receipt and receipt[:2] == (began, wait[1]):
                 holds = True
                 held = (text, began)
                 timer = threading.Timer(_PROCESS_LIMIT, _process_stall, args=(key, held))
@@ -7457,8 +7488,9 @@ def turn_ended(session_id: Any, response: Any) -> bool:
     return _turn_ended(session_id, response) and not _call_job(session_id)
 
 
-def turn_finished(session_id: Any, *, failed: bool, interrupted: bool) -> bool:
-    return _turn_finished(session_id, failed=failed, interrupted=interrupted) and not _call_job(session_id)
+def turn_finished(session_id: Any, *, failed: bool, interrupted: bool, progress_turn: Any = None) -> bool:
+    return _turn_finished(session_id, failed=failed, interrupted=interrupted,
+                          progress_turn=progress_turn) and not _call_job(session_id)
 
 
 # Who answers what a workstream waits on, as its coordinator is told: an

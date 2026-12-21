@@ -2461,6 +2461,12 @@ and every bot's own setting too:
   `Waiting for proc_0123456789ab.` (the actual handle). A matching successful
   terminal receipt with completion notification in that turn keeps it running
   without a finished report. Hermes, not a polling model, delivers the result.
+  An alternative for a worker that already marked its turn as routine progress
+  with a final native `conduit_notify(progress_only=true)` is exactly `Still working.`
+  It requires one verified notified launch, a completed turn, no new ledger
+  events or unresolved steps, no pending screen/review and no competing agent.
+  Don't add a notification just for this. Any other prose follows the usual
+  report path. The brief requests concise evidence, not truncation of history.
   A missing receipt is reported for investigation, not silently trusted. After
   four hours without a new turn a single reminder asks the worker to verify
   the job. Restart recovery surfaces the handle for reconciliation rather
