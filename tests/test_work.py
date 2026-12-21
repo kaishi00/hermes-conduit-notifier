@@ -2308,7 +2308,11 @@ def test_agents_that_end_inside_the_turn_change_nothing(on, hermes):
     assert on.get("W1").status == "done" and not work._held
 
 
-def test_a_failed_or_stopped_turn_isnt_held_for_its_agents(on, hermes, monkeypatch):
+def test_a_failed_or_stopped_turn_isnt_held_for_its_agents(on, hermes, monkeypatch, request):
+    # Don't let a failed/stopped report timer submit into the next fake
+    # gateway, making its otherwise idle Bot Chat look busy.
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    request.addfinalizer(batched)
     start()
     hermes.live(BOT_CHAT, transport=object())
     work.agent_started("child-1", "20261031_work_1")
