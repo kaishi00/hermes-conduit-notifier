@@ -608,6 +608,11 @@ class _WatchJobs:
         self.chat_unclosed: Set[str] = set()
         self.chat_events = 0
         self.chat_heard: Dict[str, int] = {}
+        # Positive start_job answers, keyed by (grant id, the sealed call's
+        # envelope rid): a Watch retry looks one up with list_jobs {start_rid}
+        # on the same grant after a lost acknowledgement. Minimal, in memory
+        # and bounded by the grant's calls.
+        self.start_receipts: Dict[Tuple[str, str], Dict[str, str]] = {}
 
     # Hermes' session API
 
@@ -889,7 +894,8 @@ class _WatchJobs:
 
     # The Watch's calls
 
-    def start(self, args: Dict[str, Any]) -> Dict[str, Any]:
+    def start(self, args: Dict[str, Any], grant: Optional["watch_tools._WatchGrant"] = None) -> Dict[str, Any]:
+        call_grant = grant if grant is not None else self.grant
         instructions = str(args.get("instructions") or "").strip()
         # "Quick:" only routes work on the phone; it isn't part of the task.
         if instructions[:6].lower() == "quick:":
@@ -983,13 +989,31 @@ class _WatchJobs:
                 job.answer_pending = False
                 self.changed.notify_all()
         if answer is None:
+            self._remember_start(job, "accepted", call_grant.grant_id)
             return {"ok": True, "status": "accepted", "job_id": job.job_id, "title": job.title,
                     "message": "The job is starting. Its result will arrive later as a message; don't wait for it."}
         undelivered = watch_tools._watch_undelivered.get()
         if undelivered is not None and answer.get("status") == "not_started":
             # Lost on the way, the failure or cancel goes out as news instead.
             undelivered.append(lambda: self._untake([(job, "outcome_told", False)]))
+        if answer.get("status") in ("started", "accepted"):
+            self._remember_start(job, answer["status"], call_grant.grant_id)
         return answer
+
+    def _remember_start(self, job: "_WatchJob", status: str, grant_id: Optional[str] = None) -> None:
+        """Caches a positive start_job answer under the sealed call's rid for
+        a later list_jobs {start_rid} lookup. In memory, on this grant's jobs,
+        up to its max_calls entries; never for a failed or refused start."""
+        rid = watch_tools._watch_call_rid.get()
+        if not isinstance(rid, str) or not rid:
+            return
+        with self.lock:
+            key = (grant_id if grant_id is not None else self.grant.grant_id, rid)
+            self.start_receipts.pop(key, None)
+            self.start_receipts[key] = {"status": status, "job_id": job.job_id, "title": job.title}
+            limit = max(0, int(self.grant.max_calls))
+            while len(self.start_receipts) > limit:
+                self.start_receipts.pop(next(iter(self.start_receipts)))
 
     def _start_session(self, job: "_WatchJob", instructions: str) -> Dict[str, Any]:
         """Creates the job's Hermes chat and submits its task; the start's answer."""
@@ -1283,6 +1307,19 @@ class _WatchJobs:
                 # voice and Hermes are one assistant (notifier#1248).
                 "message": "Sent to the call's chat, to run after the earlier requests there. "
                            "Its result will arrive later as a message; don't wait for it."}
+
+    def start_receipt(self, grant_id: str, rid: Any) -> Dict[str, Any]:
+        """The positive answer a sealed start_job call gave under ``rid`` on
+        the grant ``grant_id``, for a Watch retry after a lost
+        acknowledgement; otherwise unknown. Read only: it changes no jobs and
+        starts nothing."""
+        with self.lock:
+            stored = self.start_receipts.get((grant_id, rid)) if isinstance(rid, str) else None
+            receipt = dict(stored) if stored is not None else None
+        if receipt is None:
+            return {"ok": True, "status": "unknown"}
+        return {"ok": True, "start_rid": rid, "status": receipt["status"],
+                "job_id": receipt["job_id"], "title": receipt["title"]}
 
     def list(self) -> Dict[str, Any]:
         """Mirrors the phone's list_jobs answer (GeminiLiveToolBridge.listResult)."""
@@ -1802,8 +1839,10 @@ def run_watch_job_call(grant: "watch_tools._WatchGrant", tool: str, args: Dict[s
         return {"ok": False, "status": 403, "detail": "This tool isn't available to the Watch"}
     try:
         if tool == "start_job":
-            return jobs.start(args)
+            return jobs.start(args, grant)
         if tool == "list_jobs":
+            if "start_rid" in args:
+                return jobs.start_receipt(grant.grant_id, args.get("start_rid"))
             return jobs.list()
         if tool == "cancel_job":
             return jobs.cancel(args)

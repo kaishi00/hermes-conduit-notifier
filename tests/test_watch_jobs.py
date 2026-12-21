@@ -1403,6 +1403,156 @@ def test_a_cancel_whose_answer_is_lost_is_told_as_news():
     assert news(grant)["news"] == []
 
 
+# --- Start receipts -------------------------------------------------------------
+
+def sealed_call(grant, tool, args, n):
+    rid = b64u(bytes([n]) * 16)
+    call = {"rid": rid, **api.watch_tools.seal_watch_tool(
+        grant.call_key, "call", grant.grant_id, rid, {"tool": tool, "args": args})}
+    return rid, call
+
+
+def sealed_answer(grant, call, rid, relay=None):
+    relay = relay or FakeRelay()
+    assert api.watch_tools.answer_watch_call(grant, call, relay=relay) == "answered"
+    posts = [r for r in relay.requests if r["method"] == "POST" and r["url"].endswith(f"/results/{rid}")]
+    assert len(posts) == 1
+    return api.watch_tools.open_watch_tool(grant.result_key, "result", grant.grant_id, rid,
+                                           posts[0]["payload"], max_bytes=64 * 1024)
+
+
+def make_separate_grant(tools, grant_id="K" * 22, secret=bytes(range(1, 33)), max_calls=120):
+    grant = api.watch_tools._WatchGrant(grant_id=grant_id, profile=None, tools=tools,
+                                        secret=secret, relay_url=RELAY,
+                                        credential="install-1.gateway-1.secret",
+                                        expires_at=time.monotonic() + 600, max_calls=max_calls)
+    grant.jobs = api.watch_jobs._WatchJobs(grant, max_jobs=5, options={}, server=FakeHermes())
+    return grant
+
+
+def test_a_sealed_list_jobs_looks_up_a_recorded_start_receipt_and_starts_nothing():
+    grant = make_jobs()
+    rid, call = sealed_call(grant, "start_job", {"instructions": "Check the build logs"}, 21)
+    assert sealed_answer(grant, call, rid)["status"] == "started"
+    lookup_rid, lookup = sealed_call(grant, "list_jobs", {"start_rid": rid}, 22)
+    answer = sealed_answer(grant, lookup, lookup_rid)
+    assert answer == {"ok": True, "start_rid": rid, "status": "started",
+                      "job_id": "watch-1", "title": "Check the build logs"}
+    # Read only: the lookup neither starts work nor changes the job list.
+    assert (grant.jobs.started, list(grant.jobs.jobs), len(grant.jobs.server.methods("session.create"))) == (
+        1, ["watch-1"], 1)
+    assert api.watch_jobs.run_watch_job_call(grant, "list_jobs", {})["job_1"].startswith("id=watch-1; ")
+
+
+def test_a_sealed_list_jobs_reports_unknown_for_missing_or_invalid_rids():
+    grant = make_jobs()
+    rid, call = sealed_call(grant, "start_job", {"instructions": "Check the build logs"}, 23)
+    assert sealed_answer(grant, call, rid)["status"] == "started"
+    missing = b64u(bytes([24]) * 16)
+    lookup_rid, lookup = sealed_call(grant, "list_jobs", {"start_rid": missing}, 25)
+    assert sealed_answer(grant, lookup, lookup_rid) == {"ok": True, "status": "unknown"}
+    for n, value in enumerate([123, None, True, False, [], {}, 1.5], start=26):
+        lookup_rid, lookup = sealed_call(grant, "list_jobs", {"start_rid": value}, n)
+        assert sealed_answer(grant, lookup, lookup_rid) == {"ok": True, "status": "unknown"}
+
+
+def test_an_accepted_start_is_looked_up_as_accepted(monkeypatch):
+    monkeypatch.setattr(api.watch_jobs, "WATCH_JOB_START_ANSWER_S", 0.05)
+    grant = make_jobs()
+    release = threading.Event()
+    grant.jobs.server.on_create = lambda: release.wait(5)
+    rid, call = sealed_call(grant, "start_job", {"instructions": "Check the build logs"}, 27)
+    answer = sealed_answer(grant, call, rid)
+    assert (answer["status"], answer["job_id"], answer["title"]) == (
+        "accepted", "watch-1", "Check the build logs")
+    lookup_rid, lookup = sealed_call(grant, "list_jobs", {"start_rid": rid}, 28)
+    assert sealed_answer(grant, lookup, lookup_rid) == {
+        "ok": True, "start_rid": rid, "status": "accepted",
+        "job_id": "watch-1", "title": "Check the build logs"}
+    release.set()
+    deadline = time.monotonic() + 5
+    while grant.jobs.jobs["watch-1"].status == "starting" and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert grant.jobs.jobs["watch-1"].status == "running"
+
+
+@pytest.mark.parametrize("delivery", ["refused", "raised"])
+def test_a_start_receipt_survives_a_lost_acknowledgement(delivery):
+    grant = make_jobs()
+    rid, call = sealed_call(grant, "start_job", {"instructions": "Check the build logs"}, 29)
+
+    def lost(url, method, credential, payload, timeout):
+        if delivery == "raised":
+            raise OSError("relay unreachable")
+        return 404, {"error": "unknown_call"}
+
+    assert api.watch_tools.answer_watch_call(grant, call, relay=lost) == "gone"
+    # One job exists; its result never reached the Watch, but its start receipt was kept.
+    assert (len(grant.jobs.jobs), len(grant.jobs.server.methods("session.create"))) == (1, 1)
+    lookup_rid, lookup = sealed_call(grant, "list_jobs", {"start_rid": rid}, 30)
+    assert sealed_answer(grant, lookup, lookup_rid) == {
+        "ok": True, "start_rid": rid, "status": "started",
+        "job_id": "watch-1", "title": "Check the build logs"}
+
+
+def test_a_repeated_start_envelope_is_dropped_and_its_receipt_still_answers():
+    grant = make_jobs()
+    rid, call = sealed_call(grant, "start_job", {"instructions": "Check the build logs"}, 31)
+    assert sealed_answer(grant, call, rid)["status"] == "started"
+    again = FakeRelay()
+    assert api.watch_tools.answer_watch_call(grant, call, relay=again) is None
+    assert again.requests == []
+    assert (grant.jobs.started, len(grant.jobs.jobs),
+            len(grant.jobs.server.methods("session.create"))) == (1, 1, 1)
+    lookup_rid, lookup = sealed_call(grant, "list_jobs", {"start_rid": rid}, 32)
+    assert sealed_answer(grant, lookup, lookup_rid) == {
+        "ok": True, "start_rid": rid, "status": "started",
+        "job_id": "watch-1", "title": "Check the build logs"}
+
+
+def test_a_failed_start_has_no_positive_receipt():
+    grant = make_jobs()
+    grant.jobs.server.fail["session.create"] = "no provider"
+    rid, call = sealed_call(grant, "start_job", {"instructions": "Check the build logs"}, 33)
+    assert sealed_answer(grant, call, rid)["status"] == "not_started"
+    lookup_rid, lookup = sealed_call(grant, "list_jobs", {"start_rid": rid}, 34)
+    assert sealed_answer(grant, lookup, lookup_rid) == {"ok": True, "status": "unknown"}
+
+
+def test_a_receipt_is_not_visible_on_another_grant_or_without_list_jobs():
+    first = make_jobs()
+    rid, call = sealed_call(first, "start_job", {"instructions": "Check the build logs"}, 35)
+    assert sealed_answer(first, call, rid)["status"] == "started"
+    other = make_separate_grant(api.watch_jobs.WATCH_JOB_TOOLS + api.watch_jobs.WATCH_JOB_CALLS)
+    lookup_rid, lookup = sealed_call(other, "list_jobs", {"start_rid": rid}, 36)
+    assert sealed_answer(other, lookup, lookup_rid) == {"ok": True, "status": "unknown"}
+    # A grant without list_jobs gets the ordinary 403 even with start_rid.
+    start_only = make_jobs()
+    start_only.tools = ("start_job",)
+    own_rid, own_call = sealed_call(start_only, "start_job", {"instructions": "Only starts"}, 37)
+    assert sealed_answer(start_only, own_call, own_rid)["status"] == "started"
+    lookup_rid, lookup = sealed_call(start_only, "list_jobs", {"start_rid": own_rid}, 38)
+    assert sealed_answer(start_only, lookup, lookup_rid) == {
+        "ok": False, "status": 403, "detail": "This tool isn't available to the Watch"}
+
+
+def test_start_receipts_are_in_memory_and_bounded_by_the_grants_max_calls():
+    grant = make_jobs()
+    grant.max_calls = 2
+    job = types.SimpleNamespace(job_id="watch-9", title="Bounded")
+    rids = [b64u(bytes([n]) * 16) for n in (41, 42, 43)]
+    for rid in rids:
+        token = api.watch_tools._watch_call_rid.set(rid)
+        try:
+            grant.jobs._remember_start(job, "started")
+        finally:
+            api.watch_tools._watch_call_rid.reset(token)
+    assert list(grant.jobs.start_receipts) == [(grant.grant_id, rid) for rid in rids[1:]]
+    assert grant.jobs.start_receipt(grant.grant_id, rids[0]) == {"ok": True, "status": "unknown"}
+    assert grant.jobs.start_receipt(grant.grant_id, rids[1])["job_id"] == "watch-9"
+    assert grant.jobs.start_receipt(grant.grant_id, rids[2])["title"] == "Bounded"
+
+
 def test_a_start_with_no_thread_to_spare_never_was(monkeypatch):
     grant = make_jobs()
 

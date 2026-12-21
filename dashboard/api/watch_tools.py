@@ -318,6 +318,10 @@ _watch_executor = ThreadPoolExecutor(max_workers=WATCH_WORKERS, thread_name_pref
 # reaches the Watch (answer_watch_call).
 _watch_undelivered: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar(
     "conduit_watch_undelivered", default=None)
+# The envelope rid of the sealed call a worker is answering: a start_job
+# caches its positive receipt under this, the actual call id.
+_watch_call_rid: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "conduit_watch_call_rid", default=None)
 
 
 def _close_watch_grant_here(grant: _WatchGrant) -> bool:
@@ -423,7 +427,12 @@ def run_watch_tool(grant: _WatchGrant, request: Dict[str, Any]) -> Dict[str, Any
     detail being what the route's HTTPException would carry.
     """
     tool = request.get("tool")
-    args = _clean_watch_args(request.get("args"))
+    raw_args = request.get("args")
+    args = _clean_watch_args(raw_args)
+    if tool == "list_jobs" and isinstance(raw_args, dict) and "start_rid" in raw_args and "start_rid" not in args:
+        # A malformed start_rid (null, bool, number, list, object) still asks
+        # for the receipt lookup, never the ordinary job listing.
+        args["start_rid"] = None
     if tool not in grant.tools:
         return {"ok": False, "status": 403, "detail": "This tool isn't available to the Watch"}
     if tool in watch_jobs.WATCH_JOB_TOOLS or tool in watch_jobs.WATCH_JOB_CALLS or tool == watch_jobs.WATCH_JOB_FOLLOW_UP:
@@ -1051,9 +1060,11 @@ def answer_watch_call(grant: _WatchGrant, call: Any,
         answer = {"ok": False, "status": 429, "detail": "This call has used all its Watch lookups"}
     else:
         token = _watch_undelivered.set(undo)
+        rid_token = _watch_call_rid.set(rid)
         try:
             answer = run(grant, request)
         finally:
+            _watch_call_rid.reset(rid_token)
             _watch_undelivered.reset(token)
     sealed = seal_watch_tool(grant.result_key, "result", grant.grant_id, rid, answer)
     if len(sealed["ct"]) > WATCH_MAX_RESULT_CT_CHARS:
