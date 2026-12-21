@@ -20,6 +20,7 @@ MODULES = (
     "memory",
     "gpt_live",
     "grok_live",
+    "gradium_s2s",
     "speech_server",
     "local_live",
     "local_live_read_back",
