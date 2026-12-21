@@ -47,8 +47,8 @@ MAX_CHAT_ID = 128
 # A records or mailbox refusal's code, as an HTTP status.
 _STATUS = {"invalid": 400, "unknown_bot": 400, "unknown_guest": 404, "unknown_device": 404, "revoked": 409,
            "too_many_invites": 409, "too_many_guests": 409, "bot_not_ready": 409, "unreadable": 503, "mailbox_unavailable": 502,
-           "run_still_going": 503}
-_PATCH_FIELDS = {"name", "mode", "bots", "cap_per_day", "commands"}
+           "run_still_going": 503, "stale_bot": 409, "grant_changed": 409, "unavailable": 503}
+_PATCH_FIELDS = {"name", "mode", "bots", "cap_per_day", "commands", "grant_revision"}
 
 _guests_limiter = core._MintLimiter(GUESTS_LIMIT, GUESTS_WINDOW_S, message="Too many guest requests; try again shortly")
 _guests_executor = ThreadPoolExecutor(max_workers=GUESTS_WORKERS, thread_name_prefix="conduit-guests")
@@ -158,6 +158,15 @@ def _text(value: Any, field: str, *, optional: bool = False) -> Optional[str]:
     return value
 
 
+def _revision(fields: dict) -> Optional[str]:
+    if "grant_revision" not in fields:
+        return None  # clients predating grant revisions
+    value = fields["grant_revision"]
+    if not isinstance(value, str) or not value.strip() or len(value) > 128:
+        raise _Refused("invalid", "grant_revision must be the current guest's revision")
+    return value
+
+
 def _bots(value: Any) -> tuple:
     if not isinstance(value, list) or not value or not all(isinstance(bot, str) for bot in value):
         raise _Refused("invalid", "bots is a list of the bots' profile names")
@@ -204,16 +213,18 @@ async def post_guest_invite(request: Request, response: Response) -> Any:
     def build() -> tuple:
         fields = _object(body)
         guest_id = _text(fields.get("guest_id"), "guest_id", optional=True)
-        return (_text(fields.get("name"), "name"), fields.get("mode"), _bots(fields.get("bots")),
+        if "grant_revision" in fields and guest_id is None:
+            raise _Refused("invalid", "Only an existing guest has a grant_revision")
+        return (_text(fields.get("name"), "name"), fields.get("mode"), _bots(fields.get("bots")), _revision(fields),
                 guest_id if guest_id is None else _id(guest_id), _text(fields.get("owner"), "owner", optional=True))
 
     checked = await _checked(build)
     if isinstance(checked, JSONResponse):
         return checked
-    name, mode, bots, guest_id, owner = checked
+    name, mode, bots, revision, guest_id, owner = checked
     handlers = _module("guest_handlers")
     return await _route(lambda loop: handlers.invite_link(loop.root, name, mode, bots, guest_id=guest_id,
-                                                          owner=owner, loop=loop), "invite", mailbox=True)
+                                                          owner=owner, grant_revision=revision, loop=loop), "invite", mailbox=True)
 
 
 @router.get("/guests")
@@ -261,6 +272,10 @@ async def patch_guest(guest_id: str, request: Request, response: Response) -> An
         if not fields or set(fields) - _PATCH_FIELDS:
             raise _Refused("invalid", "Change name, mode, bots, cap_per_day or commands")
         changes: dict = {}
+        if "grant_revision" in fields:
+            if "bots" not in fields:
+                raise _Refused("invalid", "Only a bots change takes a grant_revision")
+            changes["grant_revision"] = _revision(fields)
         if "name" in fields:
             changes["name"] = _text(fields["name"], "name")
         if "mode" in fields:
@@ -287,6 +302,11 @@ async def patch_guest(guest_id: str, request: Request, response: Response) -> An
             added = [bot for bot in given if bot not in had]
             if added:
                 handlers.refuse_unready(loop.home, added)
+                # A previously removed bot may now be a different profile. Its
+                # old Always approvals must not silently accompany a new grant.
+                for bot in added:
+                    for row in loop.ledger.allowed(guest_id, bot):
+                        loop.ledger.disallow(guest_id, bot, row["pattern"])
 
         guest = loop.records.update(guest_id, **checked, vet_bots=vet_additions)
         return {"ok": True, "guest": handlers.guest_row(guest, loop.ledger)}

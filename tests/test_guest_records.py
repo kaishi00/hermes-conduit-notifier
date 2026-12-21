@@ -6,6 +6,7 @@ import os
 import pathlib
 import stat
 import sys
+import threading
 import types
 
 import pytest
@@ -59,6 +60,8 @@ def clock():
 
 @pytest.fixture
 def records(tmp_path, clock):
+    for profile in ("rei", "asuka"):
+        (tmp_path / "profiles" / profile).mkdir(parents=True)
     return records_module.GuestRecords(tmp_path, profile_names=lambda: {"rei", "asuka"}, clock=clock)
 
 
@@ -350,3 +353,370 @@ def test_join_expiring_during_readiness_check_does_not_add_device(records, clock
         records.join(invite.id, secret, _device(), vet_bots=check)
     assert raised.value.code == "invite_expired"
     assert not records.all()
+
+
+# --- Profile identity and grant revisions ------------------------------------------
+
+
+class Identities:
+    """Fake per-profile markers for records tests."""
+
+    def __init__(self, **markers):
+        self.markers = dict(markers) if markers else {"rei": "marker-rei", "asuka": "marker-asuka"}
+        self.fail = set()
+        self.calls = []
+
+    def __call__(self, profile):
+        self.calls.append(profile)
+        if profile in self.fail:
+            raise OSError("profile temporarily inaccessible")
+        return self.markers.get(profile)
+
+
+def _tracked(root, clock, identities, profile_names=("rei", "asuka")):
+    return records_module.GuestRecords(root, profile_names=lambda: set(profile_names), clock=clock,
+                                       profile_identity=identities)
+
+
+def test_profile_identity_markers_are_exclusive_per_profile_and_recreated(tmp_path):
+    root = tmp_path / "hermes"
+    assert records_module.profile_identity(root, "rei") is None
+    assert not (root / "profiles").exists()  # never creates a profile directory
+    (root / "profiles" / "rei").mkdir(parents=True)
+    first = records_module.profile_identity(root, "rei")
+    assert isinstance(first, str) and first
+    assert records_module.profile_identity(root, "rei") == first
+    marker = root / "profiles" / "rei" / records_module.PROFILE_IDENTITY_FILE
+    assert stat.S_IMODE(marker.stat().st_mode) == 0o600
+    (root / "profiles" / "asuka").mkdir()
+    second = records_module.profile_identity(root, "asuka")
+    assert second and second != first
+    (root / "profiles" / "rei").rename(root / "profiles" / "old-rei")
+    assert records_module.profile_identity(root, "rei") is None
+    (root / "profiles" / "rei").mkdir()
+    recreated = records_module.profile_identity(root, "rei")
+    assert recreated and recreated != first
+    # A full clone can include the marker from the previous directory.
+    marker.write_bytes((root / "profiles" / "old-rei" / records_module.PROFILE_IDENTITY_FILE).read_bytes())
+    assert records_module.profile_identity(root, "rei") != first
+
+
+def test_profile_identity_default_profile_and_corrupt_marker(tmp_path):
+    root = tmp_path / "hermes"
+    assert records_module.profile_identity(root, "default") is None
+    root.mkdir()
+    first = records_module.profile_identity(root, "default")
+    assert first and records_module.profile_identity(root, "default") == first
+    corrupt = tmp_path / "other"
+    (corrupt / "profiles" / "rei").mkdir(parents=True)
+    (corrupt / "profiles" / "rei" / records_module.PROFILE_IDENTITY_FILE).write_text("")
+    with pytest.raises(OSError):
+        records_module.profile_identity(corrupt, "rei")
+
+
+def test_profile_identity_concurrent_first_bind_agrees(tmp_path):
+    root = tmp_path / "hermes"
+    (root / "profiles" / "rei").mkdir(parents=True)
+    barrier = threading.Barrier(4)
+    results = []
+
+    def read():
+        barrier.wait()
+        results.append(records_module.profile_identity(root, "rei"))
+
+    threads = [threading.Thread(target=read) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(results) == 4 and len(set(results)) == 1 and results[0]
+
+
+def test_guest_identity_fields_track_live_stale_and_unavailable(tmp_path, clock):
+    identities = Identities()
+    records = _tracked(tmp_path, clock, identities)
+    guest = _join(records, bots=("rei", "asuka"))
+    assert guest.bots == ("rei", "asuka")
+    assert guest.live_bots == ("rei", "asuka") and guest.stale_bots == () and guest.unavailable_bots == ()
+    assert isinstance(guest.grant_revision, str) and guest.grant_revision
+    old_revision = guest.grant_revision
+    del identities.markers["rei"]
+    missing = records.get(guest.id)
+    assert missing.bots == ("rei", "asuka")
+    assert missing.stale_bots == ("rei",) and missing.live_bots == ("asuka",) and missing.unavailable_bots == ()
+    assert missing.grant_revision != old_revision
+    identities.markers["rei"] = "marker-rei-new"
+    still = records.get(guest.id)
+    assert still.stale_bots == ("rei",) and still.live_bots == ("asuka",)
+    identities.fail.add("asuka")
+    now = records.get(guest.id)
+    assert now.stale_bots == ("rei",) and now.unavailable_bots == ("asuka",) and now.live_bots == ()
+    assert now.grant_revision == still.grant_revision  # a transient failure changes no grant
+
+
+def test_legacy_grant_binds_first_observed_and_missing_stays_stale(tmp_path, clock):
+    plain = records_module.GuestRecords(tmp_path, profile_names=lambda: {"rei", "asuka"}, clock=clock)
+    guest = _join(plain, bots=("rei", "asuka"))
+    stored = json.loads(plain.path.read_text())
+    row = stored["guests"][guest.id]
+    for key in ("identities", "grant_revision", "tombstones"):
+        row.pop(key, None)
+    plain.path.write_text(json.dumps(stored))
+    identities = Identities()
+    records = _tracked(tmp_path, clock, identities)
+    first = records.get(guest.id)
+    assert first.bots == ("rei", "asuka") and first.live_bots == ("rei", "asuka") and first.stale_bots == ()
+    assert isinstance(first.grant_revision, str) and first.grant_revision
+    saved = json.loads(records.path.read_text())["guests"][guest.id]
+    assert saved["identities"] == {"rei": "marker-rei", "asuka": "marker-asuka"}
+    assert records.get(guest.id).grant_revision == first.grant_revision
+    # A legacy grant first observed while missing stays stale after the profile returns.
+    plain2 = records_module.GuestRecords(tmp_path / "other", profile_names=lambda: {"rei"}, clock=clock)
+    guest2 = _join(plain2, bots=("rei",), device_id="dev-bbbb2222")
+    stored2 = json.loads(plain2.path.read_text())
+    row2 = stored2["guests"][guest2.id]
+    for key in ("identities", "grant_revision", "tombstones"):
+        row2.pop(key, None)
+    plain2.path.write_text(json.dumps(stored2))
+    missing_ids = Identities(asuka="marker-asuka")
+    missing = _tracked(tmp_path / "other", clock, missing_ids, profile_names=("rei",))
+    observed = missing.get(guest2.id)
+    assert observed.stale_bots == ("rei",) and observed.live_bots == ()
+    assert json.loads(missing.path.read_text())["guests"][guest2.id]["identities"]["rei"] is None
+    missing_ids.markers["rei"] = "marker-rei-new"
+    assert missing.get(guest2.id).stale_bots == ("rei",)
+
+
+def test_same_key_recreate_is_stale_even_without_a_read_in_between(tmp_path, clock):
+    root = tmp_path / "hermes"
+    (root / "profiles" / "rei").mkdir(parents=True)
+    records = records_module.GuestRecords(
+        root, profile_names=lambda: {"rei"}, clock=clock,
+        profile_identity=lambda bot: records_module.profile_identity(root, bot))
+    guest = _join(records, bots=("rei",))
+    assert guest.live_bots == ("rei",)
+    path = root / "profiles" / "rei"
+    path.rename(root / "profiles" / "rei-old")
+    path.mkdir()  # recreated with the same name before any read observed it missing
+    now = records.get(guest.id)
+    assert now.bots == ("rei",) and now.stale_bots == ("rei",) and now.live_bots == ()
+
+
+def test_new_invite_vets_identity_before_readiness(tmp_path, clock):
+    identities = Identities(rei="marker-rei")
+    records = _tracked(tmp_path, clock, identities)
+    seen = []
+    with pytest.raises(Error) as raised:
+        records.invite("Ann", "private", ("rei", "asuka"), vet_bots=seen.append)
+    assert raised.value.code == "stale_bot" and seen == []
+    assert records.invite_ids() == set()
+    identities.fail.add("rei")
+    with pytest.raises(Error) as raised:
+        records.invite("Ann", "private", ("rei",), vet_bots=seen.append)
+    assert raised.value.code == "unavailable" and seen == []
+    assert records.invite_ids() == set()
+
+
+def test_device_invite_checks_revision_then_identity_before_readiness(tmp_path, clock):
+    identities = Identities()
+    records = _tracked(tmp_path, clock, identities)
+    guest = _join(records, bots=("rei", "asuka"))
+    existing_invites = records.invite_ids()
+    seen = []
+    with pytest.raises(Error) as raised:
+        records.invite("Ann", "private", ("rei",), guest_id=guest.id, grant_revision="old",
+                       vet_bots=seen.append)
+    assert raised.value.code == "grant_changed" and seen == []
+    del identities.markers["asuka"]
+    with pytest.raises(Error) as raised:
+        records.invite("Ann", "private", ("rei",), guest_id=guest.id, vet_bots=seen.append)
+    assert raised.value.code == "stale_bot" and seen == []
+    assert records.invite_ids() == existing_invites
+    assert records.get(guest.id).stale_bots == ("asuka",)
+
+
+def test_held_new_guest_invite_stale_stays_unused_and_needs_fresh(tmp_path, clock):
+    identities = Identities()
+    records = _tracked(tmp_path, clock, identities)
+    invite, secret = records.invite("Ann", "private", ("rei", "asuka"))
+    del identities.markers["asuka"]
+    seen = []
+    with pytest.raises(Error) as raised:
+        records.join(invite.id, secret, _device(), vet_bots=seen.append)
+    assert raised.value.code == "stale_bot" and seen == []
+    assert records.check_invite(invite.id, secret).id == invite.id
+    assert records.all() == []
+    identities.markers["asuka"] = "marker-asuka-new"
+    with pytest.raises(Error) as raised:
+        records.join(invite.id, secret, _device())
+    assert raised.value.code == "stale_bot" and records.all() == []
+    fresh, fresh_secret = records.invite("Ann", "private", ("rei",))
+    joined = records.join(fresh.id, fresh_secret, _device())
+    assert joined.bots == ("rei",) and joined.live_bots == ("rei",)
+
+
+def test_held_new_guest_invite_transient_unavailable_keeps_invite(tmp_path, clock):
+    identities = Identities()
+    records = _tracked(tmp_path, clock, identities)
+    invite, secret = records.invite("Ann", "private", ("rei",))
+    identities.fail.add("rei")
+    with pytest.raises(Error) as raised:
+        records.join(invite.id, secret, _device())
+    assert raised.value.code == "unavailable" and records.all() == []
+    assert records.check_invite(invite.id, secret).id == invite.id
+    identities.fail.clear()
+    joined = records.join(invite.id, secret, _device())
+    assert joined.bots == ("rei",) and joined.live_bots == ("rei",)
+
+
+def test_held_device_invite_stale_then_repair_same_invite_retries(tmp_path, clock):
+    identities = Identities()
+    records = _tracked(tmp_path, clock, identities)
+    guest = _join(records, bots=("rei", "asuka"))
+    invite, secret = records.invite("Ann", "private", ("rei",), guest_id=guest.id)
+    del identities.markers["asuka"]
+    seen = []
+    with pytest.raises(Error) as raised:
+        records.join(invite.id, secret, _device("Second", "dev-bbbb2222"), vet_bots=seen.append)
+    assert raised.value.code == "stale_bot" and seen == []
+    assert records.check_invite(invite.id, secret).id == invite.id
+    assert records.get(guest.id).stale_bots == ("asuka",)
+    repaired = records.update(guest.id, bots=("rei",))
+    assert repaired.bots == ("rei",) and repaired.stale_bots == ()
+    joined = records.join(invite.id, secret, _device("Second", "dev-bbbb2222"))
+    assert joined.bots == ("rei",) and joined.id == guest.id
+
+
+def test_update_requires_current_grant_revision_and_rotates_on_changes(tmp_path, clock):
+    identities = Identities()
+    records = _tracked(tmp_path, clock, identities)
+    guest = _join(records, bots=("rei", "asuka"))
+    first = records.get(guest.id).grant_revision
+    with pytest.raises(Error) as raised:
+        records.update(guest.id, bots=("rei",), grant_revision="old")
+    assert raised.value.code == "grant_changed"
+    assert records.get(guest.id).bots == ("rei", "asuka") and records.get(guest.id).grant_revision == first
+    renamed = records.update(guest.id, name="Anne")
+    assert renamed.grant_revision == first
+    changed = records.update(guest.id, bots=("rei",), grant_revision=first)
+    assert changed.bots == ("rei",) and changed.grant_revision != first
+    second = changed.grant_revision
+    with pytest.raises(Error) as raised:
+        records.update(guest.id, bots=("rei", "asuka"), grant_revision=first)
+    assert raised.value.code == "grant_changed"
+    assert records.get(guest.id).bots == ("rei",) and records.get(guest.id).grant_revision == second
+
+
+def test_stale_invalidation_rotates_revision_and_old_revision_is_rejected(tmp_path, clock):
+    identities = Identities()
+    records = _tracked(tmp_path, clock, identities)
+    guest = _join(records, bots=("rei", "asuka"))
+    old = records.get(guest.id).grant_revision
+    del identities.markers["asuka"]
+    now = records.get(guest.id)
+    assert now.stale_bots == ("asuka",) and now.grant_revision != old
+    with pytest.raises(Error) as raised:
+        records.update(guest.id, bots=("rei",), grant_revision=old)
+    assert raised.value.code == "grant_changed" and records.get(guest.id).bots == ("rei", "asuka")
+    fixed = records.update(guest.id, bots=("rei",), grant_revision=now.grant_revision)
+    assert fixed.bots == ("rei",) and fixed.stale_bots == ()
+
+
+def test_removed_stale_key_tombstone_requires_current_revision_to_readd(tmp_path, clock):
+    identities = Identities()
+    records = _tracked(tmp_path, clock, identities)
+    guest = _join(records, bots=("rei", "asuka"))
+    del identities.markers["asuka"]
+    stale = records.get(guest.id)
+    assert stale.stale_bots == ("asuka",)
+    removed = records.update(guest.id, bots=("rei",))  # legacy removal without a revision still works
+    assert removed.bots == ("rei",) and removed.stale_bots == ()
+    saved = json.loads(records.path.read_text())["guests"][guest.id]
+    assert "asuka" in saved["tombstones"]
+    current = records.get(guest.id).grant_revision
+    identities.markers["asuka"] = "marker-asuka-new"  # same-key replacement is live now
+    with pytest.raises(Error) as raised:
+        records.update(guest.id, bots=("rei", "asuka"))
+    assert raised.value.code == "grant_changed" and records.get(guest.id).bots == ("rei",)
+    with pytest.raises(Error) as raised:
+        records.update(guest.id, bots=("rei", "asuka"), grant_revision=stale.grant_revision)
+    assert raised.value.code == "grant_changed" and records.get(guest.id).bots == ("rei",)
+    readded = records.update(guest.id, bots=("rei", "asuka"), grant_revision=current)
+    assert readded.bots == ("rei", "asuka") and readded.stale_bots == ()
+    assert readded.live_bots == ("rei", "asuka")
+    saved2 = json.loads(records.path.read_text())["guests"][guest.id]
+    assert "asuka" not in saved2["tombstones"]
+
+
+def test_retaining_stale_key_does_not_regrant_same_key_replacement(tmp_path, clock):
+    identities = Identities()
+    records = _tracked(tmp_path, clock, identities)
+    guest = _join(records, bots=("rei", "asuka"))
+    del identities.markers["asuka"]
+    identities.markers["asuka"] = "marker-asuka-new"
+    now = records.get(guest.id)
+    assert now.stale_bots == ("asuka",)
+    kept = records.update(guest.id, bots=("rei", "asuka"), grant_revision=now.grant_revision)
+    assert kept.bots == ("rei", "asuka")
+    assert kept.stale_bots == ("asuka",) and kept.live_bots == ("rei",)
+
+
+def test_unavailable_identity_never_stale_and_removal_still_works(tmp_path, clock):
+    identities = Identities()
+    records = _tracked(tmp_path, clock, identities)
+    guest = _join(records, bots=("rei", "asuka"))
+    old = guest.grant_revision
+    identities.fail.add("rei")
+    now = records.get(guest.id)
+    assert now.unavailable_bots == ("rei",) and now.stale_bots == () and now.live_bots == ("asuka",)
+    assert now.grant_revision == old
+    removed = records.update(guest.id, bots=("rei",), grant_revision=old)
+    assert removed.bots == ("rei",) and removed.unavailable_bots == ("rei",) and removed.live_bots == ()
+    identities.fail.add("asuka")
+    with pytest.raises(Error) as raised:
+        records.update(guest.id, bots=("rei", "asuka"))
+    assert raised.value.code == "unavailable" and records.get(guest.id).bots == ("rei",)
+    identities.fail.clear()
+    live = records.get(guest.id)
+    assert live.unavailable_bots == () and live.live_bots == ("rei",)
+
+
+def test_hidden_live_bot_not_in_roster_stays_live_and_cannot_be_added(tmp_path, clock):
+    identities = Identities(rei="marker-rei", hidden="marker-hidden")
+    root = tmp_path / "hermes"
+    records = _tracked(root, clock, identities, profile_names=("rei", "hidden"))
+    guest = _join(records, bots=("rei", "hidden"))
+    restricted = _tracked(root, clock, identities, profile_names=("rei",))
+    now = restricted.get(guest.id)
+    assert now.bots == ("rei", "hidden") and now.live_bots == ("rei", "hidden") and now.stale_bots == ()
+    removed = restricted.update(guest.id, bots=("rei",))
+    assert removed.bots == ("rei",) and removed.live_bots == ("rei",)
+    with pytest.raises(Error) as raised:
+        restricted.update(guest.id, bots=("rei", "hidden"))
+    assert raised.value.code == "unknown_bot"
+
+
+def test_revoke_and_remove_device_work_with_stale_bot(tmp_path, clock):
+    identities = Identities()
+    records = _tracked(tmp_path, clock, identities)
+    guest = _join(records, bots=("rei",))
+    invite, secret = records.invite("Ann", "private", ("rei",), guest_id=guest.id)
+    records.add_device(records.take_invite(invite.id, secret), _device("Laptop", "dev-bbbb2222"))
+    del identities.markers["rei"]
+    left = records.remove_device(guest.id, "dev-aaaa1111")
+    assert left.stale_bots == ("rei",) and left.live_bots == ()
+    assert [d.id for d in left.devices] == ["dev-bbbb2222"]
+    revoked = records.revoke(guest.id)
+    assert not revoked.active and revoked.stale_bots == ("rei",)
+
+
+def test_older_invite_without_identities_binds_at_join(tmp_path, clock):
+    plain = records_module.GuestRecords(tmp_path, profile_names=lambda: {"rei"}, clock=clock)
+    invite, secret = plain.invite("Ann", "private", ("rei",))
+    identities = Identities()
+    records = _tracked(tmp_path, clock, identities, profile_names=("rei",))
+    joined = records.join(invite.id, secret, _device())
+    assert joined.bots == ("rei",) and joined.live_bots == ("rei",)
+    saved = json.loads(records.path.read_text())
+    assert saved["invites"][invite.id]["used"] is True
+    assert saved["guests"][joined.id]["identities"] == {"rei": "marker-rei"}

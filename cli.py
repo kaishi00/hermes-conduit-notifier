@@ -1199,7 +1199,8 @@ def _guests(args: argparse.Namespace) -> int:
 def _guest_stores(root: Path) -> tuple:
     from . import guest_ledger, guest_loop, guest_records
 
-    return (guest_records.GuestRecords(root, profile_names=lambda: guest_loop._profile_names(root)),
+    return (guest_records.GuestRecords(root, profile_names=lambda: guest_loop._profile_names(root),
+                                      profile_identity=lambda bot: guest_records.profile_identity(root, bot)),
             guest_ledger.Ledger(root))
 
 
@@ -1228,6 +1229,9 @@ def _guests_list(as_json: bool) -> int:
         print(f"  {guest['mode'].capitalize()}, bots: {', '.join(guest['bots'])}; "
               f"{devices} device{'s' if devices != 1 else ''}; {today['turns']}{cap} messages today"
               f"{'; can run commands' if guest.get('commands') and not guest['revoked'] else ''}")
+        if guest.get("stale_bots"):
+            print("  Remove missing bots in Multiplayer > Guests or revoke access: " +
+                  ", ".join(_printable(bot) for bot in guest["stale_bots"]))
         if guest["devices"]:
             print("  Devices: " + ", ".join(
                 f"{_printable(d['name'])} (notifications {'on' if d.get('notifications') else 'off'})"

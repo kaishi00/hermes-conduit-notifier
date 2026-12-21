@@ -1147,6 +1147,54 @@ def test_serves_guests_is_false_when_hermes_or_the_home_cant_be_read(tmp_path, m
 
 @needs_node
 @pytest.mark.parametrize("device", [False, True])
+def test_profile_rename_during_join_rolls_back_until_owner_repairs(root, tmp_path, mailbox_url, monkeypatch, device):
+    monkeypatch.setenv(links_module.ENV_URL, mailbox_url)
+    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile, **_: (home / "profiles" / profile).is_dir())
+    for bot in ("laifu", "kumo"):
+        (root / "profiles" / bot).mkdir(parents=True)
+    host = loop_module.GuestLoop(root, home=root)
+    try:
+        existing = add_guest(host.records, "dev-first", bots=("laifu", "kumo")) if device else None
+        made = handlers.invite_link(root, "Mei", "shared", ("laifu", "kumo"), loop=host,
+                                    guest_id=existing.id if existing else None)
+        invite = _payload(made["url"])
+        app = GuestApp(tmp_path, "second", mailbox_url)
+        admit = host.lane.admit
+
+        def race(peer):
+            token = admit(peer)
+            (root / "profiles" / "kumo").rename(root / "profiles" / "renamed")
+            return token
+
+        monkeypatch.setattr(host.lane, "admit", race)
+        app.join(invite)
+        assert host.poll_once(wait=0) == 1
+        assert app.read() == [(protocol.REPLY, protocol.reply_id("join-0001"),
+                               protocol.reply_body("join-0001", code="stale_bot"))]
+        assert host.records.by_device(app.device) is None and host.lane._store.read() == {}
+        assert app.device not in {row["sender"] for row in host.lane.mailbox().senders()}
+        host.records.check_invite(invite["invite"], invite["secret"])
+        monkeypatch.setattr(host.lane, "admit", admit)
+        if existing:
+            host.records.update(existing.id, bots=("laifu",))
+        else:
+            # A new guest has no row the owner can repair. A fresh invite is needed.
+            assert not host.records.all()
+            invite = _payload(handlers.invite_link(root, "Mei", "shared", ("laifu",), loop=host)["url"])
+        app.join(invite, req="join-0002")
+        assert host.poll_once(wait=0) == 1
+        assert app.read()[0][0] == protocol.WELCOME
+        joined = host.records.by_device(app.device)
+        assert joined.bots == ("laifu",)
+        if existing:
+            assert joined.id == existing.id and host.records.by_device("dev-first").id == joined.id
+    finally:
+        host.stop()
+        assert host.wait_idle(10)
+
+
+@needs_node
+@pytest.mark.parametrize("device", [False, True])
 def test_join_rechecks_grant_after_admit_and_can_retry(host, tmp_path, mailbox_url, monkeypatch, device):
     existing = add_guest(host.records, "dev-first", bots=("laifu",)) if device else None
     made = handlers.invite_link(host.root, "Mei", "shared", ("laifu",), loop=host,

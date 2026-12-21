@@ -249,7 +249,11 @@ def refusal_for(loop: "GuestLoop", guest: guest_records.Guest, turn: guest_ledge
     one of their bots, in a chat they may still see. Otherwise the refusal's
     code. Reads the ledger's chat row, or for an owner's chat Hermes'
     metadata for it, and never anything of the turn itself."""
-    if turn.guest_id != guest.id or turn.profile not in guest.bots:
+    if turn.guest_id == guest.id and turn.profile in guest.stale_bots:
+        return "stale_bot"
+    if turn.guest_id == guest.id and turn.profile in guest.unavailable_bots:
+        return "unavailable"
+    if turn.guest_id != guest.id or turn.profile not in guest.live_bots:
         return "not_yours"
     chat = loop.ledger.chat(turn.chat_id)
     if chat is not None:
@@ -277,6 +281,10 @@ def answer_existing(loop: "GuestLoop", peer: "GuestPeer", turn: guest_ledger.Tur
 def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
     ledger = loop.ledger
     turn_id, chat_id = request["turn"], request["chat"]
+    if request.get("bot") in guest.stale_bots:
+        return refused(request, "stale_bot")
+    if request.get("bot") in guest.unavailable_bots:
+        return refused(request, "unavailable")
     existing = ledger.get(turn_id)
     if existing is not None:
         code = refusal_for(loop, guest, existing)
@@ -317,7 +325,7 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
     try:
         if chat_id == "new":
             profile = request["bot"]
-            if profile not in guest.bots:
+            if profile not in guest.live_bots:
                 return refused(request, "not_yours")
             endpoint = guest_turns.api_endpoint(loop.profile_home(profile), profile)
         else:
@@ -388,6 +396,11 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         _drop_begun(loop, turn, "revoked", forgotten=current is None)
         loop.lane.send(peer, guest_protocol.REVOKED, guest_protocol.revoked_reply_id(request["req"]), guest_protocol.revoked_body())
         return None
+    if profile not in current.live_bots:
+        code = "stale_bot" if profile in current.stale_bots else (
+            "unavailable" if profile in current.unavailable_bots else "not_yours")
+        _drop_begun(loop, turn, code, forgotten=False)
+        return refused(request, code)
     for entry in [*request.get("files", ()), *([request["voice"]] if voice is not None else [])]:
         try:
             ledger.set_upload_chat(entry["upload"], turn.chat_id)  # who else may be shown it (a Shared chat's guests)
@@ -733,7 +746,8 @@ def refuse_unready(home: Any, bots: Any) -> None:
 
 
 def invite_link(root: Any, name: str, mode: str, bots: tuple[str, ...], *, guest_id: Optional[str] = None,
-                owner: Optional[str] = None, loop: Optional["GuestLoop"] = None) -> dict:
+                owner: Optional[str] = None, grant_revision: Optional[str] = None,
+                loop: Optional["GuestLoop"] = None) -> dict:
     """A one-time invite for a guest (or another device of ``guest_id``'s):
     ``{url, link, invite: {id, name, bots, mode, expires_at}}``. ``url`` is the
     ``conduit://guest#`` form older apps read; ``link`` is the same invite as
@@ -746,7 +760,7 @@ def invite_link(root: Any, name: str, mode: str, bots: tuple[str, ...], *, guest
     owner = " ".join(owner.split())[:guest_records.MAX_NAME] if isinstance(owner, str) else ""
     owner = owner or OWNER_FALLBACK
     invite, secret = loop.records.invite(name, mode, bots, guest_id=guest_id, owner=owner,
-                                         vet_bots=lambda given: refuse_unready(loop.home, given))
+                                         grant_revision=grant_revision, vet_bots=lambda given: refuse_unready(loop.home, given))
     token = room_mailbox.new_token()
     lane = loop.lane
     try:
@@ -841,7 +855,7 @@ def _welcome(loop: "GuestLoop", peer: "guest_lane.Joining", request: dict, guest
     """Keeps the join's welcome for its redeliveries, sends it, then deletes
     the invite's sender."""
     welcome = guest_protocol.welcome_body(request["req"], guest.id, invite.owner or OWNER_FALLBACK, token,
-                                          bot_list(loop.home, guest.bots, guest=guest, files=loop.files))
+                                          bot_list(loop.home, guest.live_bots, guest=guest, files=loop.files))
     try:
         loop.ledger.remember_reply(guest.id, join_key(request["req"]), welcome)
     except Exception as exc:  # noqa: BLE001 - the guest still gets its welcome
@@ -855,7 +869,9 @@ def _welcome(loop: "GuestLoop", peer: "guest_lane.Joining", request: dict, guest
 
 def on_bots(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
     """The guest's bots: each id and name, in one envelope."""
-    body = guest_protocol.reply_body(request["req"], {"bots": bot_list(loop.home, guest.bots, guest=guest, files=loop.files),
+    if guest.unavailable_bots:
+        return refused(request, "unavailable")
+    body = guest_protocol.reply_body(request["req"], {"bots": bot_list(loop.home, guest.live_bots, guest=guest, files=loop.files),
                                                       "features": list(guest_protocol.FEATURES)})
     if guest_protocol.encoded_len(body) > guest_protocol.DONE_PART_BYTES:
         return refused(request, "too_large")
@@ -928,6 +944,10 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
         for chat in loop.ledger.chats_of(guest_id):
             if chat.mode != "private":
                 continue
+            if chat.profile not in guest.live_bots:
+                # Never send a deletion to a replacement sharing the old name.
+                kept.append(chat.id)
+                continue
             try:
                 deleted = guest_turns.delete_chat(*guest_turns.api_endpoint(loop.profile_home(chat.profile),
                                                                             chat.profile), chat.id)
@@ -987,6 +1007,7 @@ def guest_row(guest: guest_records.Guest, ledger: guest_ledger.Ledger) -> dict:
     """One guest as the owner's routes and the CLI show them: no secret, no
     token, no message, only what the owner set and counts."""
     return {"id": guest.id, "name": guest.name, "mode": guest.mode, "bots": list(guest.bots),
+            "stale_bots": list(guest.stale_bots), "grant_revision": guest.grant_revision,
             "cap_per_day": guest.cap_per_day, "commands": guest.commands,
             "devices": [{"id": d.id, "name": d.name, "last_seen": d.last_seen, "notifications": bool(d.push)}
                         for d in guest.devices],
@@ -1186,7 +1207,7 @@ def push_close(loop: "GuestLoop", guest_id: str, turn: guest_ledger.Turn, kind: 
     to each of their devices that asked for them. Never raises."""
     try:
         guest = loop.records.get(guest_id)
-        if guest is None or not guest.active:
+        if guest is None or not guest.active or turn.profile not in guest.live_bots:
             return
         profile_home = guest_chats._profile_home(loop.home, turn.profile)
         bot_name = session_titles._bot_name(profile_home)

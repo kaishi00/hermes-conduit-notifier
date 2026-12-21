@@ -243,9 +243,12 @@ def _kind_for_log(kind: Any) -> str:
 def _profile_names(root: Path) -> set[str]:
     names = {"default"}
     try:
-        names.update(p.name for p in (root / "profiles").iterdir() if p.is_dir())
+        with os.scandir(root / "profiles") as entries:
+            names.update(entry.name for entry in entries if entry.is_dir())
+    except FileNotFoundError:
+        pass  # a default-only installation need not have a profiles directory
     except OSError:
-        pass
+        raise guest_records.GuestRecordError("unavailable", "Could not read the bot list. Try again.") from None
     return names
 
 
@@ -261,6 +264,7 @@ class GuestLoop:
         self.lane = lane if lane is not None else guest_lane.GuestLane(self.root, clock=clock)
         self.records = records if records is not None else guest_records.GuestRecords(
             self.root, profile_names=profile_names or (lambda: _profile_names(self.root)), clock=clock,
+            profile_identity=(lambda bot: guest_records.profile_identity(self.root, bot)) if profile_names is None else None,
             on_pruned=self._invites_pruned)
         self.ledger = ledger if ledger is not None else guest_ledger.Ledger(self.root, clock=clock)
         # Guests' uploads, in chunks, and the files they've finished (stage 3).
@@ -497,7 +501,14 @@ class GuestLoop:
             return True
         self._seen(peer.id)
         try:
-            cached = self.ledger.reply(guest.id, request["req"])
+            # A roster is a current view, not a durable receipt. Scope cached
+            # history to this grant, including changes made on another device.
+            history = opened.header.kind in (guest_protocol.CHATS, guest_protocol.PAGE)
+            cache_key = (f"history:{guest.grant_revision}:{request['req']}" if history else request["req"])
+            if opened.header.kind == guest_protocol.BOTS or (history and guest.unavailable_bots):
+                cached = None
+            else:
+                cached = self.ledger.reply(guest.id, cache_key)
         except Exception as exc:  # noqa: BLE001 - an unreadable cache is never "not answered before"
             logger.warning("Guest ledger unreadable (%s): a %s refused", type(exc).__name__, kind)
             self._send_reply(None, peer, guest_handlers.refused(request, "unavailable"))
@@ -515,7 +526,8 @@ class GuestLoop:
             logger.warning("A guest %s slipped (%s): refused unavailable", kind, type(exc).__name__)
             reply = guest_handlers.refused(request, "unavailable")
         if reply is not None:
-            self._send_reply(guest, peer, reply)
+            self._send_reply(None if opened.header.kind == guest_protocol.BOTS else guest, peer, reply,
+                             cache_key=cache_key)
         return True
 
     def _handle_join(self, peer: "guest_lane.Joining", opened: room_envelope.Opened) -> bool:
@@ -549,7 +561,15 @@ class GuestLoop:
             return True
         if guest is not None and not guest.active:
             self.lane.send(peer, guest_protocol.REVOKED, guest_protocol.revoked_reply_id(request["req"]), guest_protocol.revoked_body())
+        elif guest is not None and (guest.stale_bots or guest.unavailable_bots):
+            code = "stale_bot" if guest.stale_bots else "unavailable"
+            self.lane.send(peer, guest_protocol.REPLY, guest_protocol.reply_id(request["req"]),
+                           guest_handlers.refused(request, code))
         elif cached is not None:
+            # Retain the device token but never replay a removed grant.
+            if tuple(bot["id"] for bot in cached["bots"]) != guest.live_bots:
+                cached = {**cached, "bots": guest_handlers.bot_list(self.home, guest.live_bots,
+                                                                    guest=guest, files=self.files)}
             self.lane.send(peer, guest_protocol.WELCOME, guest_handlers.welcome_id(request["req"]), cached)
         elif guest is not None:
             guest_handlers.finish_join(self, peer, request, guest)
@@ -576,7 +596,7 @@ class GuestLoop:
                            getattr(exc, "code", type(exc).__name__))
             return False
         return (current is not None and current.state in ("running", "waiting")
-                and record is not None and record.active)
+                and record is not None and record.active and current.profile in record.live_bots)
 
     def end_guest_turns(self, guest_id: str, timeout: float = END_TURNS_WAIT_S) -> None:
         """Stops every running or waiting turn of the guest's and waits for
@@ -637,12 +657,13 @@ class GuestLoop:
             logger.info("Guest run not stopped (%s)", getattr(exc, "code", type(exc).__name__))
             return False
 
-    def _send_reply(self, guest: Optional[guest_records.Guest], peer: guest_lane.GuestPeer, body: dict) -> None:
+    def _send_reply(self, guest: Optional[guest_records.Guest], peer: guest_lane.GuestPeer, body: dict,
+                    *, cache_key: Optional[str] = None) -> None:
         """Keeps the reply for the request's redeliveries (not one that may
         pass), then sends it."""
         if guest is not None and (body.get("ok") or body.get("code") not in guest_handlers.TRANSIENT_CODES):
             try:
-                self.ledger.remember_reply(guest.id, body["req"], body)
+                self.ledger.remember_reply(guest.id, cache_key or body["req"], body)
             except _LEDGER_ERRORS as exc:
                 logger.warning("Guest reply not kept (%s)", type(exc).__name__)
         self.lane.send(peer, guest_protocol.REPLY, guest_protocol.reply_id(body["req"]), body)
