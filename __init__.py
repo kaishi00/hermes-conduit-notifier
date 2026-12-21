@@ -2290,7 +2290,9 @@ def _work_turn_started(session_id: str) -> bool:
 def _work_turn_finished(session_id: str, kwargs: dict[str, Any]) -> bool:
     try:
         return work_tool.turn_finished(session_id, failed=kwargs.get("failed") is True,
-                                       interrupted=bool(kwargs.get("interrupted")))
+                                       interrupted=bool(kwargs.get("interrupted")),
+                                       progress_turn=kwargs.get("turn_id") if kwargs.get("completed") is True
+                                       and kwargs.get("failed") is False else None)
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         logger.debug("conduit_push: couldn't settle the workstream's turn", exc_info=True)
         return False
