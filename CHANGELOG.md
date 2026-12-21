@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.322.1 (2026-12-21)
+
+### Fixes
+
+- A Watch job start whose reply was lost can be checked on the same call before retrying, so the same work isn't started twice.
+
 ## 0.322.0 (2026-12-21)
 
 ### Fixes
