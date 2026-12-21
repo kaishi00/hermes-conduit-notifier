@@ -7633,7 +7633,7 @@ def app_settings(home: Path) -> dict:
     offers only what this plugin takes), ``quick_steps`` (how many steps a
     lookups turn does in the Bot Chat; ``quick_steps_choices`` lists what
     this plugin takes), ``coordination`` (off, ask or auto;
-    ``coordinations``), ``max_running`` (with ``max_running_limit``),
+    ``coordinations``), ``watch_budget`` (hourly reads and wakeups), ``max_running`` (with ``max_running_limit``),
     ``after_restart`` (continue or ask), ``workstream_approvals`` (chats,
     ask or off), the bot's own approval mode in Hermes (``chat_approvals``),
     ``workstream_model``, the model new workstreams start on and new work
@@ -7648,20 +7648,21 @@ def app_settings(home: Path) -> dict:
             "workstream_approvals": workstream_approvals(home), "chat_approvals": approval_mode(home),
             "workstream_model": store.workstream_model() or None,
             "coordination": store.coordination(), "coordinations": list(work_store.COORDINATION),
+            "watch_budget": store.watch_budget(),
             "quick_steps": store.quick_steps(), "quick_steps_choices": list(work_store.QUICK_STEPS),
             "unavailable": work_broker.unavailable_reason() or ""}
 
 
 def app_set_settings(home: Path, body: Optional[dict]) -> dict:
     """The user's change from Edit Bot > Work: any of ``policy``,
-    ``quick_steps``, ``coordination``, ``max_running``, ``after_restart``,
+    ``quick_steps``, ``coordination``, ``watch_budget``, ``max_running``, ``after_restart``,
     ``workstream_approvals`` and ``workstream_model`` (null for the bot's own), each
     checked before any is kept. Turning workstreams off stops nothing that
     is running. The answer is the settings as they are now."""
     home = Path(home)
     body = body if isinstance(body, dict) else {}
     known = ("policy", "max_running", "after_restart", "workstream_approvals", "workstream_model", "coordination",
-             "quick_steps")
+             "quick_steps", "watch_budget")
     if not any(key in body for key in known):
         return {"ok": False, "error": "missing", "note": f"Send one of {', '.join(known)}."}
     choices = {"policy": work_store.POLICIES, "after_restart": work_store.AFTER_RESTART,
@@ -7670,6 +7671,9 @@ def app_set_settings(home: Path, body: Optional[dict]) -> dict:
     for key, allowed in choices.items():
         if key in body and body[key] not in allowed:
             return {"ok": False, "error": "invalid", "note": f"{key} is one of {', '.join(allowed)}."}
+    if "watch_budget" in body and not work_store.valid_watch_budget(body["watch_budget"]):
+        return {"ok": False, "error": "invalid",
+                "note": "watch_budget requires whole numbers: reads 1–240 and wakeups 1–120 per hour."}
     running = body.get("max_running")
     if "max_running" in body and (isinstance(running, bool) or not isinstance(running, int)
                                   or not 1 <= running <= work_store.MAX_RUNNING_LIMIT):
@@ -7703,6 +7707,8 @@ def app_set_settings(home: Path, body: Optional[dict]) -> dict:
         store.set_workstream_model(picked)
     if "coordination" in body:
         store.set_coordination(body["coordination"])
+    if "watch_budget" in body:
+        store.set_watch_budget(body["watch_budget"])
     if "quick_steps" in body:
         store.set_quick_steps(steps)
         _quick_steps_cache.pop(str(home), None)

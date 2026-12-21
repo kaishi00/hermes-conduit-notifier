@@ -2339,8 +2339,13 @@ and every bot's own setting too:
   fast one is enough. It reads only when a bot has more than one
   open workstream and Coordination isn't off (work that finished, stopped
   or failed more than six hours ago and waits to be resolved no longer
-  counts as other work, plugin 0.168.1+), may make at most thirty watch
-  reads an hour, and may start twelve such turns an hour; past the read cap
+  counts as other work, plugin 0.168.1+). In Edit Bot > Work > Coordination,
+  choose a budget for this bot per rolling hour: Economy (10 helper reads,
+  4 Bot Chat wakeups), Standard (30/12, unchanged by default), High (120/48)
+  or Custom (1–240 reads and 1–120 wakeups). Higher limits can spend more
+  tokens on both models. These limits do not cap total token spend or
+  ordinary work completion updates, change concurrency or grant permissions. Each attempt counts, including
+  retries and timeouts. Editing does not clear the last hour's usage. Past the read cap
   new lines stay on the board without calling the helper, and past the flag
   limit a flag is kept on the board and her next turn says so. Conduit's Work panel lists what she did to keep the work in step
   over the last day (what the helper flagged, what she sent on her own and
@@ -2478,8 +2483,8 @@ its next digest. A secondary bot is named with `?conduit_profile=`.
 | POST | `/api/plugins/conduit_push/workstreams/<ref>/approve` or `/deny` with `{request_id}` | `{ok, work}` |
 | POST | `/api/plugins/conduit_push/workstreams/<question>/approve` or `/decline` (`<question>`: an open question's id, P1, from `coordination`'s items or `/waiting`'s `questions`) | `{ok, id, status}`; `not_now` (409) once it's answered |
 | POST | `/api/plugins/conduit_push/workstreams/<question>/answer` with `{choice}` (0.189.0+; a question whose card's `actions` is `["answer"]`) | `{ok, id, status: "answered"}`; `unknown_choice` (400) for a choice it doesn't offer, `not_now` (409) once it's answered |
-| GET | `/api/plugins/conduit_push/workstreams/settings` | `{ok, policy, policies, quick_steps, quick_steps_choices, coordination, coordinations, max_running, max_running_limit, after_restart, workstream_approvals, chat_approvals, workstream_model, unavailable}` (`policy`: off, strict, lookups or open; `policies`: the ones this plugin takes; `quick_steps`: the steps a lookups turn does in the Bot Chat) |
-| POST | `/api/plugins/conduit_push/workstreams/settings` with any of `{policy, quick_steps, coordination, max_running, after_restart, workstream_approvals, workstream_model}` | the settings as they are now |
+| GET | `/api/plugins/conduit_push/workstreams/settings` | `{ok, policy, policies, quick_steps, quick_steps_choices, coordination, coordinations, watch_budget, max_running, max_running_limit, after_restart, workstream_approvals, chat_approvals, workstream_model, unavailable}` (`policy`: off, strict, lookups or open; `policies`: the ones this plugin takes; `quick_steps`: the steps a lookups turn does in the Bot Chat) |
+| POST | `/api/plugins/conduit_push/workstreams/settings` with any of `{policy, quick_steps, coordination, watch_budget, max_running, after_restart, workstream_approvals, workstream_model}` | the settings as they are now. Send `watch_budget` only if returned by GET and deliberately changed: both integer fields `{reads, wakeups}` together. Omit to preserve the current pair. |
 | POST | `/api/plugins/conduit_push/workstreams/adopt` with `{session_id, title, via, goal?, chat?, result?}` (`via`: `phone` or `watch`; `result`: the reply of a turn that ended before the phone kept it, which settles the row; `chat`: the chat the call is kept with, so the Bot Chat's makes it the coordinator's workstream, `call` on its row; `call`: the call's own id) | `{ok, ref, adopted, work}`; the same call's session again answers with its row, `adopted` false; `taken` (409) for one of the bot's own workstreams' sessions; `invalid` (400) when `session_id`, `title`, `goal`, `chat` or `result` isn't text; `off` (409) when the bot's workstreams are off |
 | POST | `/api/plugins/conduit_push/workstreams/call-ended` with `{chat, call?}` (a call kept with that chat ended, in any voice mode) | `{ok, bot_chat}`; `bot_chat` is true when the chat is the Bot Chat, whose held updates go 15 s later when the hold is this call's (`call`, the id its adopts named); 400 without `chat` |
 

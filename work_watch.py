@@ -15,8 +15,8 @@ Chat decides what to do, under the user's Coordination setting.
 
 The watch never messages a workstream and never acts: it only points. Its
 model is one of Hermes' helper models ("Conduit work watch"); left unset,
-the bot's own model reads. It may make at most CALLS_PER_HOUR reads an hour
-for a bot, and start at most FLAGS_PER_HOUR hidden turns an hour; past the
+the bot's own model reads. Each bot has rolling hourly limits for reads
+and hidden Bot Chat turns (30 and 12 until the owner changes them); past the
 flag limit a flag is only kept on the board, and the Bot Chat's next turn is
 told so.
 """
@@ -45,18 +45,13 @@ TASK_DESCRIPTION = ("Reads what a bot's workstreams report while they work and t
 # Reports a moment apart are read together.
 BATCH_S = 4.0
 NEW_EVENTS = 12
-FLAGS_COUNTED = 500  # an hour's, to count the turns they started
+FLAGS_COUNTED = 500  # more than the maximum reads in one hour, for the overflow notice
 NEW_AGE_S = 3600.0
 OPEN_WORK = 12
 WORK_LINES = 6
 GOAL_CHARS = 300
 WHY_CHARS = 300
 READ_LINES = 6
-# Hidden turns the watch may start in a bot's Bot Chat in an hour.
-FLAGS_PER_HOUR = 12
-# Watch LLM reads allowed per bot in an hour, separate from FLAGS_PER_HOUR so
-# busy workstreams that don't flag cannot trigger unbounded watch model calls.
-CALLS_PER_HOUR = 30
 # How long finished work still counts as other work a report may matter to
 # (as long as work_start holds a new task against it): past it, one
 # workstream working alone costs no read.
@@ -100,7 +95,7 @@ INSTRUCTIONS = (
 FLAG_LINE = ("- A helper model that reads your workstreams' reports as they come thinks {source} and {others} "
              "may affect each other: «{why}» (its read, for you to check, not a finding). What it read: {read}.")
 CAP_LINE = ("The helper that reads your workstreams as they work flagged {count} more {things} in the last hour "
-            "than it may start a turn for ({limit} an hour); they're on the board above. Tell the user their "
+            "than it may start a turn for ({limit}); they're on the board above. Tell the user their "
             "workstreams have been this busy with each other, and what you make of it.")
 
 _ctx: Any = None
@@ -177,9 +172,8 @@ def _start_timer(home: Path, state: dict, delay: Optional[float] = None) -> None
 
 def _calls_capped(store: work_store.Store, now: float) -> bool:
     """Whether the watch already spent its hourly LLM-call cap."""
-    if CALLS_PER_HOUR <= 0:
-        return True
-    return len(store.ledger(since=now - 3600.0, kinds=("watch",), limit=CALLS_PER_HOUR)) >= CALLS_PER_HOUR
+    limit = store.watch_budget()["reads"]
+    return len(store.ledger(since=now - 3600.0, kinds=("watch",), limit=limit)) >= limit
 
 
 def catch_up(home: Path) -> bool:
@@ -342,13 +336,15 @@ def check(home: Path, words: Any = (), ask: Optional[Callable[[str, str], tuple[
         if more or upto < last:
             noticed(home, "")
         return None
-    if _calls_capped(store, now):
+    row = store.reserve_watch_read("events:" + ",".join(str(event["id"]) for event in new))
+    if row is None:
         logger.info("conduit_push: work watch reached its hourly read cap (%d/h); skipping %d line(s) of %s",
-                    CALLS_PER_HOUR, len(new), ", ".join(sorted(sources)))
+                    store.watch_budget()["reads"], len(new), ", ".join(sorted(sources)))
         store.set_meta(_CURSOR, str(last))
         return None
-    flags = store.ledger(since=now - 3600.0, kinds=("flag",), limit=FLAGS_COUNTED)
-    parsed, tokens = (ask or functools.partial(_ask, home))(INSTRUCTIONS, _page(store, new, opened, works, flags, now))
+    flags = store.ledger(since=now - 3600.0, kinds=("flag",), limit=8)
+    page = _page(store, new, opened, works, flags, now)
+    parsed, tokens = (ask or functools.partial(_ask, home))(INSTRUCTIONS, page)
     parsed = parsed if isinstance(parsed, dict) else {}
     why = work_coord._short(parsed.get("why"), WHY_CHARS)
     between = []
@@ -361,11 +357,10 @@ def check(home: Path, words: Any = (), ask: Optional[Callable[[str, str], tuple[
     source = next((event["ref"] for event in new if event["ref"] in between), "")
     others = [ref for ref in between if ref != source][:3]
     flagged = parsed.get("flag") is True and bool(why) and bool(source) and bool(others)
-    store.event_add("", "watch", "watch", "", source="events:" + ",".join(str(event["id"]) for event in new),
-                    detail=json.dumps({"tokens": tokens, "flag": flagged}))
+    store.finish_watch_read(row, tokens, flagged)
     logger.info("conduit_push: work watch read %d line(s) of %s: %s (%d tokens)", len(new), ", ".join(sorted(sources)),
                 "flagged " + ", ".join([source, *others]) if flagged else "nothing to flag", tokens)
-    kept = flagged and _keep_flag(store, works, new, flags, source, others, why, last, now, key=key)
+    kept = flagged and _keep_flag(store, works, new, source, others, why, last, now, key=key)
     flag = None
     if kept:  # None when nothing was flagged, or another process read the same lines first
         woke, read = kept
@@ -385,11 +380,10 @@ def check(home: Path, words: Any = (), ask: Optional[Callable[[str, str], tuple[
     return flag
 
 
-def _keep_flag(store, works: dict, new: list, flags: list, source: str, others: list, why: str, last: int,
+def _keep_flag(store, works: dict, new: list, source: str, others: list, why: str, last: int,
                now: float, *, key: str) -> tuple[bool, list] | None:
     """Keep the flag with the lines it rests on; None when another process
     kept it first."""
-    woke = sum(1 for flag in flags if _detail(flag).get("woke")) < FLAGS_PER_HOUR
     named = [event for event in new if event["ref"] in (source, *others)]
     first = next(event for event in named if event["ref"] == source)  # what the flag is about stays
     read = [first] + [event for event in named if event is not first][-(READ_LINES - 1):]
@@ -398,9 +392,9 @@ def _keep_flag(store, works: dict, new: list, flags: list, source: str, others: 
             had = [event for event in store.events(ref, since=now - work_coord.BOARD_AGE_S, kinds=KINDS,
                                                    limit=WORK_LINES + len(new)) if event["id"] <= last]
             read = had[-1:] + read  # one the helper was shown, not one that came as it answered
-    kept = store.event_add(source, "flag", "watch", why, source="events:" + ",".join(str(event["id"]) for event in read),
-                           key=key, detail=json.dumps({"with": others, "woke": woke, "upto": last}))
-    return (woke, read) if kept else None
+    evidence = "events:" + ",".join(str(event["id"]) for event in read)
+    woke = store.keep_watch_flag(source, why, evidence, key, others, last)
+    return (woke, read) if woke is not None else None
 
 
 def _named(work: work_store.Work) -> str:
@@ -451,15 +445,20 @@ def cap_line(store: work_store.Store) -> str:
     if not held:
         return ""
     store.set_meta(_CAP_SAID, str(time.time()))
-    return CAP_LINE.format(count=len(held), things="thing" if len(held) == 1 else "things", limit=FLAGS_PER_HOUR)
+    # An edit since the overflow must not attribute it to the new allowance.
+    limits = {_detail(flag).get("limit", 12) for flag in held}
+    limit = f"{next(iter(limits))} an hour" if len(limits) == 1 else "the hourly limit changed"
+    return CAP_LINE.format(count=len(held), things="thing" if len(held) == 1 else "things", limit=limit)
 
 
 def metrics(store: work_store.Store, since: float) -> dict:
     """What coordination did since then: the watch's reads and their
     tokens, its flags (and those kept without a turn), the hidden turns the
     Bot Chat was started for, and the messages it sent with how far each got."""
-    reads = store.ledger(since=since, kinds=("watch",), limit=5000)
-    flags = store.ledger(since=since, kinds=("flag",), limit=5000)
+    # The CLI's daily window can contain more than 5,000 of each at
+    # custom budgets. Count all matching rows within ledger retention.
+    reads = store.ledger(since=since, kinds=("watch",), limit=-1)
+    flags = store.ledger(since=since, kinds=("flag",), limit=-1)
     sends = store.sends_since(since)
     failed = ("lost", "refused", "expired", "dropped")
     return {
