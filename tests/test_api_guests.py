@@ -77,6 +77,9 @@ class InviteLane(FakeLane):
 
 @pytest.fixture
 def host(tmp_path, monkeypatch):
+    # Independent host fixtures must not consume one another's route budget.
+    monkeypatch.setattr(api.guests, "_guests_limiter", api.core._MintLimiter(
+        api.guests.GUESTS_LIMIT, api.guests.GUESTS_WINDOW_S, message="Too many guest requests"))
     root = tmp_path / "hermes"
     for profile, name in (("laifu", "Laifu"), ("kumo", "Kumo the Cloud")):
         (root / "profiles" / profile).mkdir(parents=True)
@@ -109,6 +112,202 @@ def add_guest(records, device_id, name="Ayaka", mode="shared", bots=("laifu",)):
 
 
 # --- Invites ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_deleted_profile_is_not_setup_or_a_replacement(host, monkeypatch, replace):
+    guest = add_guest(host.records, "dev-first", bots=("laifu", "kumo"))
+    held, secret = host.records.invite("Ayaka", "shared", guest.bots, guest_id=guest.id)
+    path = host.root / "profiles" / "kumo"
+    path.rename(path.with_name("renamed"))
+    if replace:
+        path.mkdir()
+    monkeypatch.setattr(handlers, "serves_guests", lambda home, profile, **_: (home / "profiles" / profile).is_dir())
+    client = _client()
+    url = f"{BASE}/guests"
+    request = {"name": "Ayaka", "mode": "shared", "guest_id": guest.id, "bots": ["laifu"]}
+    response = client.post(url + "/invites", json=request)
+    device = records_module.Device(id="dev-second", name="Phone", joined_at=0, last_seen=0)
+    code = "joined"
+    try:
+        host.records.join(held.id, secret, device, vet_bots=lambda bots: handlers.refuse_unready(host.root, bots))
+    except records_module.GuestRecordError as exc:
+        code = exc.code
+    row = client.get(url).json()["guests"][0]
+    assert (response.status_code, response.json().get("code"), code, row.get("stale_bots")) == (
+        409, "stale_bot", "stale_bot", ["kumo"])
+    assert not host.lane.senders and not host.records.by_device(device.id)
+    assert host.records.check_invite(held.id, secret)
+    assert row["bots"] == ["laifu", "kumo"]
+    assert [b["id"] for b in handlers.on_bots(host.loop, host.records.get(guest.id), None, {"req": "refresh1"})["data"]["bots"]] == ["laifu"]
+    repair = client.patch(f"{url}/{guest.id}", json={"bots": ["laifu"], "grant_revision": row["grant_revision"]})
+    assert repair.status_code == 200
+    assert repair.json()["guest"]["stale_bots"] == []
+    joined = host.records.join(held.id, secret, device)
+    assert joined.bots == ("laifu",) and joined.id == guest.id
+    assert {d.id for d in joined.devices} == {"dev-first", "dev-second"}
+    assert host.records.by_device("dev-first").bots == ("laifu",)
+    assert host.records.by_device("dev-second").bots == ("laifu",)
+    assert client.post(url + "/invites", json=request).status_code == 200
+
+def test_deleted_only_bot_never_redirects_private_or_shared_chats(host):
+    guest = add_guest(host.records, "dev-a", mode="private")
+    other = add_guest(host.records, "dev-b", bots=("kumo",))
+    private = ledger_module.Chat("private-chat", "laifu", guest.id, "private", int(host.clock()))
+    host.ledger.add_chat(private)
+    client = _client()
+    path = host.root / "profiles" / "laifu"
+    path.rename(path.with_name("long-gone"))
+    missing = host.records.get(guest.id)
+    assert handlers.on_bots(host.loop, missing, None, {"req": "list-001"})["data"]["bots"] == []
+    assert handlers.on_chats(host.loop, missing, None, {"req": "list-002", "bot": "laifu"})["code"] == "stale_bot"
+    assert handlers.on_send(host.loop, missing, None, {
+        "turn": "turn-001", "req": "send-001", "bot": "laifu", "chat": "new", "text": "hello"})["code"] == "stale_bot"
+    assert handlers.on_send(host.loop, missing, None, {
+        "turn": "turn-002", "req": "send-002", "chat": private.id, "text": "hello"})["code"] == "stale_bot"
+    assert not handlers.guest_chats.can_see(missing, private, None, host.ledger)
+    assert client.patch(f"{BASE}/guests/{guest.id}", json={"mode": "shared"}).status_code == 200
+    assert client.patch(f"{BASE}/guests/{guest.id}", json={
+        "bots": ["kumo"], "grant_revision": missing.grant_revision}).status_code == 200
+    assert host.ledger.chat("private-chat") == private
+    assert not handlers.guest_chats.can_see(other, private, None, host.ledger)
+    assert not handlers.guest_chats.can_see(host.records.get(guest.id), private, None, host.ledger)
+
+
+def test_explicit_replacement_does_not_inherit_always_approvals(host):
+    guest = add_guest(host.records, "dev-a", bots=("laifu", "kumo"))
+    host.ledger.allow(guest.id, "kumo", "ls *")
+    host.ledger.allow(guest.id, "laifu", "ls *")
+    path = host.root / "profiles" / "kumo"
+    path.rename(path.with_name("renamed"))
+    path.mkdir()
+    stale = host.records.get(guest.id)
+    client = _client()
+    url = f"{BASE}/guests/{guest.id}"
+    removal = client.patch(url, json={"bots": ["laifu"], "grant_revision": stale.grant_revision})
+    revision = removal.json()["guest"]["grant_revision"]
+    assert client.patch(url, json={"bots": list(guest.bots)}).json()["code"] == "grant_changed"
+    assert client.patch(url, json={"bots": list(guest.bots), "grant_revision": revision}).status_code == 200
+    assert not host.ledger.allowed(guest.id, "kumo")
+    assert host.ledger.is_allowed(guest.id, "laifu", ["ls *"])
+
+
+def test_stale_revision_cannot_regrant_or_invite_after_owner_repair(host):
+    guest = add_guest(host.records, "dev-a", bots=("laifu", "kumo"))
+    client = _client()
+    url = f"{BASE}/guests"
+    old = client.get(url).json()["guests"][0]["grant_revision"]
+    assert isinstance(old, str) and old
+    assert client.patch(f"{url}/{guest.id}", json={"bots": ["laifu"], "grant_revision": old}).status_code == 200
+    stale = {"grant_revision": old, "bots": ["laifu", "kumo"]}
+    for reply in (client.patch(f"{url}/{guest.id}", json=stale), client.post(url + "/invites", json={
+            **stale, "guest_id": guest.id, "name": guest.name, "mode": guest.mode})):
+        assert reply.status_code == 409 and reply.json()["code"] == "grant_changed"
+    assert not host.lane.senders
+    assert host.records.get(guest.id).bots == ("laifu",)
+
+
+def test_unreadable_identity_is_not_deletion_and_removal_still_works(host, monkeypatch):
+    guest = add_guest(host.records, "dev-a", bots=("laifu", "kumo"))
+    identify = records_module.profile_identity
+
+    def unavailable(root, bot):
+        if bot == "laifu":
+            raise PermissionError("profile temporarily inaccessible")
+        return identify(root, bot)
+
+    client = _client()
+    with monkeypatch.context() as m:
+        m.setattr(records_module, "profile_identity", unavailable)
+        now = host.records.get(guest.id)
+        assert not now.stale_bots and now.unavailable_bots == ("laifu",)
+        assert handlers.on_bots(host.loop, now, None, {"req": "list-003"})["code"] == "unavailable"
+        assert client.patch(f"{BASE}/guests/{guest.id}", json={
+            "bots": ["laifu"], "grant_revision": now.grant_revision}).status_code == 200
+    assert host.records.get(guest.id).live_bots == ("laifu",)
+
+
+def test_private_chat_on_removed_unchanged_profile_can_still_be_deleted(host, monkeypatch):
+    guest = add_guest(host.records, "dev-a", mode="private", bots=("laifu", "kumo"))
+    host.ledger.add_chat(ledger_module.Chat("private-chat", "laifu", guest.id, "private", int(host.clock())))
+    host.records.update(guest.id, bots=("kumo",))
+    deleted = []
+    monkeypatch.setattr(handlers.guest_turns, "api_endpoint", lambda home, bot: (bot, "unused"))
+    monkeypatch.setattr(handlers.guest_turns, "delete_chat", lambda bot, _, chat: deleted.append((bot, chat)) or True)
+    assert _client().delete(f"{BASE}/guests/{guest.id}?delete_chats=1").status_code == 200
+    assert deleted == [("laifu", "private-chat")]
+    assert host.ledger.chat("private-chat") is None
+
+
+@pytest.mark.parametrize("removed_again", [False, True])
+def test_delete_after_regrant_targets_new_profile_chats_only(host, monkeypatch, removed_again):
+    guest = add_guest(host.records, "dev-a", mode="private", bots=("laifu", "kumo"))
+    host.ledger.add_chat(ledger_module.Chat("old-private", "laifu", guest.id, "private", int(host.clock())))
+    path = host.root / "profiles" / "laifu"
+    path.rename(path.with_name("renamed"))
+    path.mkdir()
+    removed = host.records.update(guest.id, bots=("kumo",))
+    fresh = host.records.update(guest.id, bots=("laifu", "kumo"), grant_revision=removed.grant_revision)
+    host.ledger.add_chat(ledger_module.Chat("new-private", "laifu", guest.id, "private", int(host.clock()),
+                                           profile_identity=dict(fresh.identities)["laifu"]))
+    if removed_again:
+        host.records.update(guest.id, bots=("kumo",))
+    deleted = []
+    monkeypatch.setattr(handlers.guest_turns, "api_endpoint", lambda home, bot: (bot, "unused"))
+    monkeypatch.setattr(handlers.guest_turns, "delete_chat", lambda bot, _, chat: deleted.append((bot, chat)) or True)
+    assert _client().delete(f"{BASE}/guests/{guest.id}?delete_chats=1").status_code == 200
+    assert deleted == [("laifu", "new-private")]
+    assert host.ledger.chat("old-private") is not None
+    assert host.ledger.chat("new-private") is None
+
+
+def test_same_name_replacement_cannot_use_earlier_chats_or_create_one_from_an_old_send(host, monkeypatch):
+    guest = add_guest(host.records, "dev-a", mode="private", bots=("laifu", "kumo"))
+    path = host.root / "profiles" / "laifu"
+    path.rename(path.with_name("renamed"))
+    path.mkdir()
+    removed = host.records.update(guest.id, bots=("kumo",))
+    fresh = host.records.update(guest.id, bots=guest.bots, grant_revision=removed.grant_revision)
+    for snapshot, cid, allowed in [(guest, "old-private", False), (fresh, "new-private", True)]:
+        chat = ledger_module.Chat(cid, "laifu", guest.id, "private", int(host.clock()),
+                                  profile_identity=dict(snapshot.identities)["laifu"])
+        host.ledger.add_chat(chat)
+        assert handlers.guest_chats.can_see(fresh, host.ledger.chat(cid), None, host.ledger) is allowed
+    req = {"turn": "turn-008", "req": "send-008", "chat": "old-private", "text": "hello"}
+    assert handlers.on_send(host.loop, fresh, None, req)["code"] == "not_yours"
+    with pytest.raises(handlers.guest_chats.GuestRefused) as refused:
+        handlers.guest_chats.page_for(fresh, "old-private", None, host.ledger, host.root)
+    assert refused.value.code == "not_yours"
+    monkeypatch.setattr(host.loop, "holding", lambda: True)
+    monkeypatch.setattr(handlers.guest_turns, "api_endpoint", lambda *_: ("local", "unused"))
+    monkeypatch.setattr(handlers.guest_turns, "create_chat", lambda *a, **kw: pytest.fail("old send reached new bot"))
+    assert handlers.on_send(host.loop, guest, None, {**req, "chat": "new", "bot": "laifu"})["code"] == "not_yours"
+
+
+def test_owner_can_revoke_without_deleting_from_an_unrelated_replacement(host, monkeypatch):
+    guest = add_guest(host.records, "dev-a", mode="private")
+    private = ledger_module.Chat("private-chat", "laifu", guest.id, "private", int(host.clock()))
+    host.ledger.add_chat(private)
+    path = host.root / "profiles" / "laifu"
+    path.rename(path.with_name("renamed"))
+    path.mkdir()
+    monkeypatch.setattr(handlers.guest_turns, "api_endpoint", lambda *_: pytest.fail("not the same bot"))
+    response = _client().delete(f"{BASE}/guests/{guest.id}?delete_chats=1")
+    assert response.status_code == 200
+    assert host.records.get(guest.id) is None
+    assert host.ledger.chat(private.id) == private
+
+
+@pytest.mark.parametrize("revision", [None, "", "  ", True, [], "x" * 129])
+def test_malformed_revision_is_not_a_legacy_edit(host, revision):
+    guest = add_guest(host.records, "dev-a")
+    change = {"bots": ["kumo"], "grant_revision": revision}
+    client = _client()
+    assert client.patch(f"{BASE}/guests/{guest.id}", json=change).status_code == 400
+    assert client.post(f"{BASE}/guests/invites", json={
+        **change, "name": guest.name, "mode": guest.mode, "guest_id": guest.id}).status_code == 400
+    assert host.records.get(guest.id).bots == ("laifu",)
+    assert not host.lane.senders
 
 
 def test_invite_route_returns_a_guest_url(host, caplog):
@@ -210,6 +409,7 @@ def test_list_shows_usage_and_private_sessions(host):
     assert answer["private_sessions"] == ["chat_ben"]
     by_name = {row["name"]: row for row in answer["guests"]}
     assert by_name["Ayaka"] == {
+        "stale_bots": [], "grant_revision": shared.grant_revision,
         "id": shared.id, "name": "Ayaka", "mode": "shared", "bots": ["laifu", "kumo"], "cap_per_day": None,
         "commands": False, "devices": [{"id": "dev-a", "name": "Pixel", "last_seen": int(host.clock.now),
                                                        "notifications": False}],

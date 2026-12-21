@@ -519,6 +519,26 @@ def test_turns_past_the_limit_wait_their_turn(loop, lane, api, records):
 # --- The record and the dedupe ------------------------------------------------------
 
 
+def test_replaying_roster_and_history_after_a_grant_change_never_restores_removed_bot(loop, lane, api, records, root):
+    guest = add_guest(records, "dev-a", mode="private", bots=("laifu", "kumo"))
+    loop.ledger.add_chat(ledger_module.Chat("api_private", "laifu", guest.id, "private", 1))
+    api.sessions = [{"id": "api_private", "title": "Private", "last_active": 2, "source": "conduit_guest"}]
+
+    def read():
+        lane.deliver(peer("dev-a"), protocol.BOTS, {"req": "roster01"})
+        lane.deliver(peer("dev-a"), protocol.CHATS, {"req": "history1", "bot": "laifu"})
+        assert loop.poll_once(wait=0) == 2
+        return replies(lane, "dev-a")[-2:]
+
+    roster, history = read()
+    assert [bot["id"] for bot in roster["data"]["bots"]] == ["laifu", "kumo"]
+    assert history["data"]["chats"][0]["id"] == "api_private"
+    records.update(guest.id, bots=("kumo",))
+    roster, history = read()
+    assert [bot["id"] for bot in roster["data"]["bots"]] == ["kumo"]
+    assert history == protocol.reply_body("history1", code="not_yours")
+
+
 def test_a_cached_reply_is_never_sent_to_another_guest(loop, lane, api, records, root):
     a = add_guest(records, "dev-a", name="Ayaka", mode="private")
     b = add_guest(records, "dev-b", name="Ben", mode="private")

@@ -560,6 +560,25 @@ def test_a_guests_search_stays_on_their_own_bot(ledger, home):
     assert _kept(answer, sent) == ["owner_chat"]
 
 
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_missing_or_unreadable_profile_denies_search_and_owner_chat_access(ledger, home, monkeypatch, unavailable):
+    ledger.begin("turn-9981", "g-c", "owner_chat", "laifu")
+    ledger.begin("turn-9982", "g-c", "api_shared_c", "laifu")
+    decide = lambda: plugin._guest_decide(home, ["owner_chat"], {"session_id": "owner_chat"}, True)
+    assert isinstance(decide(), plugin.guest_rules.GuestTurn)
+    sent = _found("owner_chat", "api_shared_c")
+    assert "api_shared_c" in _kept(_search("api_shared_c", sent), sent)
+
+    def identify(root, bot):
+        if unavailable:
+            raise OSError("offline")
+        return None
+
+    monkeypatch.setattr(plugin.guest_rules.guest_records, "profile_identity", identify)
+    assert decide() is plugin.guest_rules.UNKNOWN
+    assert json.loads(_search("api_shared_c", sent)) == FAILED
+
+
 def test_a_revoked_or_unreadable_guest_searches_nothing(ledger, home, tmp_path):
     ledger.begin("turn-0923", "g-c", "api_shared_c", "laifu")
     sent = _found("owner_chat", "api_shared_c")

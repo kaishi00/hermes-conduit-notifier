@@ -254,6 +254,10 @@ def _profile_home(root: Path, profile: str) -> Path:
     return root if profile == "default" else root / "profiles" / profile
 
 
+def _granted_profiles(guest: Any) -> tuple:
+    return tuple(getattr(guest, "live_bots", getattr(guest, "bots", ())))
+
+
 class GuestFiles:
     def __init__(self, root: Any, ledger: guest_ledger.Ledger, *, clock: Callable[[], float] = time.time) -> None:
         self.root = Path(root)
@@ -393,7 +397,7 @@ class GuestFiles:
             # The Hermes root holds the owner's keys, pairings, memories and chats: only its caches
             # (pictures a bot made) are a guest's to fetch, whatever Hermes would deliver. Compared
             # case-folded too, so a differently cased path on a case-insensitive disk is no way in.
-            profiles = (chat.profile,) if chat is not None else tuple(getattr(guest, "bots", ()))
+            profiles = (chat.profile,) if chat is not None else _granted_profiles(guest)
             if not self._in_cache(real, profiles) or _within(real.casefold(), os.path.realpath(
                     self.root / guest_lane.DIRECTORY).casefold()):
                 return None
@@ -411,7 +415,7 @@ class GuestFiles:
 
     def offer_picture(self, guest: Any, bot: str, profile_home: Any) -> Optional[dict]:
         """A guest's bot's picture (its profile's assets/avatar file) as an offer, None without one."""
-        if bot not in tuple(getattr(guest, "bots", ())):
+        if bot not in _granted_profiles(guest):
             return None
         path = picture_path(profile_home)
         if path is None:
@@ -437,7 +441,7 @@ class GuestFiles:
         checks (the caller rechecks the session off the reading thread). Raises
         what the ledger raises when it can't be read."""
         row = self.ledger.offer(guest.id, offer_id)
-        if row is None or row["bot"] is None or row["bot"] not in tuple(getattr(guest, "bots", ())):
+        if row is None or row["bot"] is None or row["bot"] not in _granted_profiles(guest):
             return False
         if row["chat"] is None:
             return bool(getattr(guest, "active", False))  # a bot's picture
@@ -495,7 +499,7 @@ class GuestFiles:
             except Exception as exc:  # noqa: BLE001 — what can't be checked isn't offered
                 logger.info("Media path check failed (%s): no offer", type(exc).__name__)
                 return False
-        profiles = (chat.profile,) if chat is not None else tuple(getattr(guest, "bots", ()))
+        profiles = (chat.profile,) if chat is not None else _granted_profiles(guest)
         return any(_within(real, os.path.realpath(_profile_home(self.root, profile) / "cache"))
                    for profile in profiles)
 
