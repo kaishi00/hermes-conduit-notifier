@@ -2639,7 +2639,7 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         # What linked people answered this chat's asks since (link_ask_tool), once.
         ("link_answers", None if child else (lambda: _link_answers_note(session_id))),
         # A coordinator Bot Chat's open work (work_tool).
-        ("work_digest", None if child else (lambda: _work_digest(session_id, told))),
+        ("work_digest", None if child else (lambda: _work_digest(session_id, told, kwargs.get("conversation_history")))),
         # Another chat's own questions that still wait on the user (work_tool).
         ("asked", None if child else (lambda: _asked_note(session_id, turn_surface.turn_entry(session_id) == "spoken"))),
         # Reactions the user added to messages since (reactions), once.
@@ -2802,9 +2802,10 @@ def _told(history: Any) -> standing_notes.Told:
         return standing_notes.never_told
 
 
-def _work_digest(session_id: str, told: standing_notes.Told = standing_notes.never_told) -> str | None:
+def _work_digest(session_id: str, told: standing_notes.Told = standing_notes.never_told,
+                 history: Any = None) -> str | None:
     try:
-        return work_tool.digest(session_id, told=told)
+        return work_tool.digest(session_id, told=told, history=history)
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         logger.debug("conduit_push: work digest failed", exc_info=True)
         return None
