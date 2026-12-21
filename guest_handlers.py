@@ -352,7 +352,8 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         if chat_id == "new":
             chat_id = guest_turns.create_chat(*endpoint, guest_id=guest.id)
             try:
-                ledger.add_chat(guest_ledger.Chat(chat_id, profile, guest.id, guest.mode, int(loop.clock())))
+                ledger.add_chat(guest_ledger.Chat(chat_id, profile, guest.id, guest.mode, int(loop.clock()),
+                                                  profile_identity=dict(guest.identities).get(profile)))
             except Exception:
                 guest_turns.delete_chat(*endpoint, chat_id)
                 raise
@@ -400,7 +401,7 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         _drop_begun(loop, turn, "revoked", forgotten=current is None)
         loop.lane.send(peer, guest_protocol.REVOKED, guest_protocol.revoked_reply_id(request["req"]), guest_protocol.revoked_body())
         return None
-    if profile not in current.live_bots:
+    if not current.still_grants(guest, profile):
         code = "stale_bot" if profile in current.stale_bots else (
             "unavailable" if profile in current.unavailable_bots else "not_yours")
         _drop_begun(loop, turn, code, forgotten=False)
@@ -948,7 +949,7 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
         for chat in loop.ledger.chats_of(guest_id):
             if chat.mode != "private":
                 continue
-            if not loop.records.can_delete_chats(guest, chat.profile):
+            if not loop.records.can_delete_chat(guest, chat.profile, chat.profile_identity):
                 # Never send a deletion to a replacement sharing the old name.
                 kept.append(chat.id)
                 continue

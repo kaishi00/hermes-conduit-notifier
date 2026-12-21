@@ -65,6 +65,8 @@ def can_see(guest: guest_records.Guest, chat: Optional[guest_ledger.Chat], sessi
     if not guest.active:
         return False
     if chat is not None:
+        if chat.profile_identity is not None and dict(getattr(guest, "identities", ())).get(chat.profile) != chat.profile_identity:
+            return False
         if chat.profile not in getattr(guest, "live_bots", guest.bots):
             return False
         if guest.mode == "private" or chat.mode == "private":

@@ -161,6 +161,11 @@ class Guest:
     def stale_bots(self) -> tuple[str, ...]:
         return tuple(bot for bot, marker in self.identities if marker is None)
 
+    def still_grants(self, original: Guest, profile: str) -> bool:
+        """A queued request belongs to the bot it was accepted for, not its replacement."""
+        return (self.active and self.id == original.id and profile in self.live_bots
+                and dict(self.identities).get(profile) == dict(original.identities).get(profile))
+
     @property
     def live_bots(self) -> tuple[str, ...]:
         blocked = set(self.stale_bots + self.unavailable_bots)
@@ -722,15 +727,17 @@ class GuestRecords:
                 replace(d, push=None) if d.id == device_id else d for d in current.devices))
             return True
 
-    def can_delete_chats(self, guest: Guest, profile: str) -> bool:
+    def can_delete_chat(self, guest: Guest, profile: str, identity: Optional[str]) -> bool:
         """Never target a replacement bot, including after explicit regrant."""
         if self._profile_identity is None:
             return True
-        known = dict(guest.identities + guest.removed_identities)
-        if not known.get(profile):
+        # Only old ledger rows lack identity. Prefer the first removed
+        # binding for those; newer rows have their own identity per chat.
+        expected = identity or dict(guest.identities + guest.removed_identities).get(profile)
+        if not expected:
             return False
         try:
-            return self._profile_identity(profile) == known[profile]
+            return self._profile_identity(profile) == expected
         except OSError:
             return False
 

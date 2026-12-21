@@ -239,6 +239,28 @@ def test_private_chat_on_removed_unchanged_profile_can_still_be_deleted(host, mo
     assert host.ledger.chat("private-chat") is None
 
 
+@pytest.mark.parametrize("removed_again", [False, True])
+def test_delete_after_regrant_targets_new_profile_chats_only(host, monkeypatch, removed_again):
+    guest = add_guest(host.records, "dev-a", mode="private", bots=("laifu", "kumo"))
+    host.ledger.add_chat(ledger_module.Chat("old-private", "laifu", guest.id, "private", int(host.clock())))
+    path = host.root / "profiles" / "laifu"
+    path.rename(path.with_name("renamed"))
+    path.mkdir()
+    removed = host.records.update(guest.id, bots=("kumo",))
+    fresh = host.records.update(guest.id, bots=("laifu", "kumo"), grant_revision=removed.grant_revision)
+    host.ledger.add_chat(ledger_module.Chat("new-private", "laifu", guest.id, "private", int(host.clock()),
+                                           profile_identity=dict(fresh.identities)["laifu"]))
+    if removed_again:
+        host.records.update(guest.id, bots=("kumo",))
+    deleted = []
+    monkeypatch.setattr(handlers.guest_turns, "api_endpoint", lambda home, bot: (bot, "unused"))
+    monkeypatch.setattr(handlers.guest_turns, "delete_chat", lambda bot, _, chat: deleted.append((bot, chat)) or True)
+    assert _client().delete(f"{BASE}/guests/{guest.id}?delete_chats=1").status_code == 200
+    assert deleted == [("laifu", "new-private")]
+    assert host.ledger.chat("old-private") is not None
+    assert host.ledger.chat("new-private") is None
+
+
 def test_owner_can_revoke_without_deleting_from_an_unrelated_replacement(host, monkeypatch):
     guest = add_guest(host.records, "dev-a", mode="private")
     private = ledger_module.Chat("private-chat", "laifu", guest.id, "private", int(host.clock()))

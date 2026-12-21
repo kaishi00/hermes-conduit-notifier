@@ -67,7 +67,8 @@ class StreamPump:
                  max_item_bytes: int = 180_000, clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep, retries: int = 4,
                  on_batch: Optional[Callable[[str, int, str, dict], None]] = None,
-                 on_close: Optional[Callable[[str, list], None]] = None) -> None:
+                 on_close: Optional[Callable[[str, list], None]] = None,
+                 on_idle: Optional[Callable[[], bool]] = None) -> None:
         self._turn = turn_id
         self._send = send
         self._interval = interval_s
@@ -77,6 +78,7 @@ class StreamPump:
         self._retries = retries
         self._on_batch = on_batch
         self._on_close = on_close
+        self._on_idle = on_idle
         self._cond = threading.Condition()
         self._pending: list[dict] = []
         self._closing: Optional[tuple[str, tuple]] = None
@@ -147,9 +149,16 @@ class StreamPump:
     def _run(self) -> None:
         try:
             while True:
+                # Approval requests may park the SSE reader without another event.
+                # Check the grant outside the condition, never while blocking feed/close.
                 with self._cond:
-                    while not self._pending and self._closing is None:
-                        self._cond.wait()
+                    idle = not self._cond.wait_for(lambda: self._pending or self._closing is not None,
+                                                   timeout=1.0 if self._on_idle else None)
+                if idle and self._on_idle is not None:
+                    if not self._on_idle():
+                        return
+                    continue
+                with self._cond:
                     if self._pending and self._closing is None:
                         wait = self._interval - (self._clock() - self._last_send)
                         if wait > 0:

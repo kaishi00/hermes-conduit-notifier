@@ -650,6 +650,49 @@ def test_hermes_refusing_the_answer_as_malformed_closes_the_prompt(loop, lane, a
     assert len(approvals(api)) == 1
 
 
+def test_queued_turn_cannot_run_on_regranted_namesake(root, lane, api, fast):
+    markers = {"laifu": "first", "kumo": "second"}
+    records = records_module.GuestRecords(root, profile_names=lambda: set(markers), profile_identity=markers.get)
+    loop = make_loop(root, lane, records=records, max_turns=1)
+    try:
+        guest = add_guest(records, "dev-a", bots=("laifu", "kumo"))
+        device = peer("dev-a")
+        api.stream = lambda session_id, body: Waits(api, [
+            _frame("run.started", {"run_id": "run_1"}), WAIT, _frame("run.cancelled", {}), _frame("done", {})])
+        lane.deliver(device, protocol.SEND, send("turn-9983", bot="kumo"))
+        loop.poll_once(wait=0)
+        assert _until(lambda: api.streams())
+        lane.deliver(device, protocol.SEND, send("turn-9984", bot="laifu"))
+        loop.poll_once(wait=0)
+        assert loop.ledger.get("turn-9984").run_id is None
+        markers["laifu"] = "replacement"
+        removed = records.update(guest.id, bots=("kumo",))
+        records.update(guest.id, bots=guest.bots, grant_revision=removed.grant_revision)
+        lane.deliver(device, protocol.STOP, {"req": "stop-9983", "turn": "turn-9983"})
+        loop.poll_once(wait=0)
+        assert _until(lambda: len(api.streams()) > 1 or loop.ledger.get("turn-9984").state == "lost")
+        assert len(api.streams()) == 1
+        assert loop.ledger.get("turn-9984").run_id is None
+    finally:
+        loop.stop()
+
+
+def test_prompt_wait_ends_when_the_bot_is_removed(loop, lane, api, records, fast):
+    guest = add_guest(records, "dev-a", bots=("laifu", "kumo"))
+    device = peer("dev-a")
+    api.stream = lambda session_id, body: asking(api, "req_1")
+    lane.deliver(device, protocol.SEND, send("turn-9985"))
+    loop.poll_once(wait=0)
+    assert _until(lambda: prompts(lane, device))
+    time.sleep(0.15)  # drain the approval tool batch; the stream is now idle on WAIT
+    assert not any(r["path"].endswith("/stop") for r in api.requests)
+    records.update(guest.id, bots=("kumo",))
+    assert _until(lambda: any(r["path"].endswith("/stop") for r in api.requests))
+    settle(loop)
+    assert not approvals(api) and not lane.to(device, protocol.DONE)
+    assert loop.ledger.get("turn-9985").state == "lost"
+
+
 def test_a_stop_while_the_turn_is_queued_starts_no_run(root, lane, api, records, fast):
     loop = make_loop(root, lane, max_turns=1)
     try:

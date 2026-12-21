@@ -596,7 +596,7 @@ class GuestLoop:
                            getattr(exc, "code", type(exc).__name__))
             return False
         return (current is not None and current.state in ("running", "waiting")
-                and record is not None and record.active and current.profile in record.live_bots)
+                and record is not None and record.still_grants(guest, current.profile))
 
     def end_guest_turns(self, guest_id: str, timeout: float = END_TURNS_WAIT_S) -> None:
         """Stops every running or waiting turn of the guest's and waits for
@@ -1008,8 +1008,7 @@ class GuestLoop:
                 return False
             try:
                 current = self.records.get(guest.id)
-                if (current and current.active and turn.profile in current.live_bots
-                        and dict(current.identities).get(turn.profile) == dict(guest.identities).get(turn.profile)):
+                if current and current.still_grants(guest, turn.profile):
                     return True
             except (guest_records.GuestRecordError, OSError):
                 logger.warning("Guest access could not be rechecked; stopping the turn")
@@ -1047,7 +1046,7 @@ class GuestLoop:
                                 getattr(exc, "code", type(exc).__name__))
 
         pump = guest_stream.StreamPump(turn.id, send, interval_s=BATCH_INTERVAL_S, on_batch=on_batch,
-                                       on_close=on_close)
+                                       on_close=on_close, on_idle=lambda: stop.asked.is_set() or still_granted())
         self.live[turn.id] = pump
 
         def on_item(item: dict) -> None:
@@ -1153,6 +1152,8 @@ class GuestLoop:
                             ledger.set_prompt_sha(turn.id, guest_turns.prompt_digest(message))
                         except _LEDGER_ERRORS as exc:
                             logger.info("A guest turn's message digest not kept (%s)", type(exc).__name__)
+                    if not still_granted():  # transcription may have waited through a grant change
+                        raise guest_turns.GuestTurnError("lost")
                     result = guest_turns.run_turn(api_url, api_key, turn.chat_id, message,
                                                   author=author, on_item=on_item, on_event=on_event)
                 except Exception as exc:  # noqa: BLE001 - the guest still hears the turn end

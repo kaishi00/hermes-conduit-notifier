@@ -484,7 +484,7 @@ def test_a_version_2_ledger_is_read_fail_closed_until_migrated(tmp_path, clock):
     ledger.allow("g1", "rei", "x")
     assert len(ledger.allowed("g1", "rei")) == 1
     with sqlite3.connect(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == ledger_module.SCHEMA_VERSION == 6
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == ledger_module.SCHEMA_VERSION == 7
 
 
 def _indexes(path):
@@ -568,7 +568,7 @@ def test_a_version_4_ledger_is_read_by_hooks_before_a_writer_migrates_it(tmp_pat
     ledger = Ledger(tmp_path, clock=clock)
     ledger.allow("g1", "rei", "x")  # the next write migrates it
     with sqlite3.connect(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == ledger_module.SCHEMA_VERSION == 6
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == ledger_module.SCHEMA_VERSION == 7
     assert ledger_module.guest_turn_for_session(tmp_path, "c1").extras == {}
 
 
