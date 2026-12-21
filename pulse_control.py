@@ -954,7 +954,7 @@ def state(pulse_store: Any, home: Path, now: Optional[float] = None) -> dict[str
     now = time.time() if now is None else now
     chat, problem = pulse.home_chat(pulse_store, Path(home), looks_elsewhere=True)
     ticked = pulse_store.get("last_tick_at")
-    running = _number(ticked) and now - ticked <= pulse.STALE_TICK_S
+    running = pulse.recently_ticked(ticked, now)
     lease = pulse_store.get(pulse_delivery.store.LEADER)
     zone = pulse.report_zone(pulse_store, Path(home), now)
     trouble = pulse.turn_trouble(pulse_store, zone) if pulse_store.get("enabled") else None

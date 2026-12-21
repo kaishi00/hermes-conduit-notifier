@@ -671,12 +671,18 @@ def _pulse(args: argparse.Namespace) -> int:
             or (action in ("memory", "ahead") and (args.value or "").strip() in ("now", "forget")) \
             or (action == "followups" and (args.value or "").strip() in ("on", "now")) else 0
     pulse_store = pulse.open_store(home)
+    def isolation_warning() -> str:
+        if pulse.recently_ticked(pulse_store.get("last_tick_at"), time.time()):
+            return ""
+        return pulse.isolation_problem()
+
     if action in ("on", "off"):
         pulse_store.set("enabled", action == "on")
         if action == "on":
-            print("Pulse is on. The dashboard sends the first delivery check within a minute; "
-                  "see `hermes conduit-push pulse status`.")
-            if pulse_store.get("memory"):
+            problem = isolation_warning()
+            print("Pulse is on. " + (problem or "The dashboard sends the first delivery check within a minute; "
+                                     "see `hermes conduit-push pulse status`."))
+            if not problem and pulse_store.get("memory"):
                 print("It also reads chats once they've been quiet for 20 minutes (2 when you named a day or a time) "
                       "and keeps what's worth remembering, "
                       "using Hermes's \"Pulse memory\" auxiliary model. `hermes conduit-push pulse memory off` stops that.")
@@ -690,7 +696,7 @@ def _pulse(args: argparse.Namespace) -> int:
             print("Pulse is off: `hermes conduit-push pulse on` first.")
             return 1
         pulse_store.set("probe_requested", True)
-        print("Asked the dashboard for a delivery check; it goes out within a minute.")
+        print("Delivery check requested. " + (isolation_warning() or "It goes out within a minute."))
         return 0
     if action == "home":
         value = (args.value or "").strip()
@@ -760,10 +766,12 @@ def _pulse(args: argparse.Namespace) -> int:
     print(f"Delivery check every {pulse_store.get('probe_interval_hours')} hours")
     if pulse_store.get("enabled"):
         ticked, now = pulse_store.get("last_tick_at"), time.time()
-        if isinstance(ticked, bool) or not isinstance(ticked, (int, float)) or now - ticked > pulse.STALE_TICK_S:
-            print(f"Warning: the dashboard hasn't run Pulse in the last {int(pulse.STALE_TICK_S // 60)} minutes. "
-                  "Check that it's running this build and was restarted after `plugins install`; "
-                  "if it was, its log says when its Hermes can't run Pulse.")
+        if not pulse.recently_ticked(ticked, now):
+            problem = pulse.isolation_problem() or (
+                f"the dashboard hasn't run Pulse in the last {int(pulse.STALE_TICK_S // 60)} minutes. "
+                "Check that it's running this build and was restarted after `plugins install`; "
+                "if it was, its log says when its Hermes can't run Pulse.")
+            print(f"Warning: {problem}")
         else:
             print(f"Dashboard last checked: {max(0, int(now - ticked))} s ago")
             lease = pulse_store.get(pulse_delivery.store.LEADER)

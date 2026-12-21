@@ -834,6 +834,45 @@ def test_a_hermes_before_the_host_flag_runs_pulse_in_its_dashboard(live, db, mon
     assert live.store.get("last_tick_at")
 
 
+def test_isolated_pulse_explains_a_stale_loop_without_taking_the_lease(live, db, monkeypatch, caplog, capsys):
+    db.session()
+    config = types.SimpleNamespace(load_config=lambda: {"plugins": {"isolation": " HOST "}})
+    monkeypatch.setitem(sys.modules, "hermes_cli.config", config)
+    monkeypatch.setattr(sys.modules["hermes_constants"], "get_hermes_home", pulse.get_hermes_home)
+    monkeypatch.setattr(pulse, "_said_no_host", False)
+    monkeypatch.setenv("HERMES_PLUGIN_HOST_PROCESS", "1")
+    live.store.set("enabled", True)
+    # Even an imported TUI table isn't the parent process's session host.
+    with caplog.at_level("WARNING"):
+        pulse.tick()
+        pulse.tick()
+    assert not live.sent() and not live.store.get(store.LEADER) and not live.store.get("last_tick_at")
+    assert caplog.text.count("plugins.isolation: host") == 1
+    home = pulse.get_hermes_home()
+    problem = control.state(live.store, home)["host_problem"]
+    assert "plugins.isolation: host" in problem and "in_process" in problem
+    status = types.SimpleNamespace(conduit_push_action="pulse", pulse_action="status", value="")
+    monkeypatch.delenv("HERMES_PLUGIN_HOST_PROCESS")  # CLI knows only the profile's config
+    assert cli.dispatch(status) == 0
+    out = capsys.readouterr().out
+    assert problem in out and "dashboard hasn't" not in out
+    for action in ("on", "probe"):
+        assert cli.dispatch(types.SimpleNamespace(conduit_push_action="pulse", pulse_action=action, value="")) == 0
+        out = capsys.readouterr().out
+        assert problem in out and "within a minute" not in out
+    config.load_config = lambda: {"plugins": {"isolation": "in_process"}}
+    pulse.tick()
+    assert len(live.sent()) == 1
+    lease = live.store.get(store.LEADER)
+    monkeypatch.setenv("HERMES_PLUGIN_HOST_PROCESS", "1")  # cross-profile route, not explicit host mode
+    assert pulse.host_problem() == ""
+    config.load_config = lambda: {"plugins": {"isolation": "host"}}
+    pulse.tick()
+    assert live.store.get(store.LEADER) == lease and len(live.sent()) == 1
+    assert control.state(live.store, home)["host_problem"] == ""
+    assert cli.dispatch(status) == 0 and problem not in capsys.readouterr().out
+
+
 def test_a_dashboard_that_cant_run_pulse_says_so(live, db, monkeypatch, caplog):
     db.session()
     live.store.set("enabled", True)
