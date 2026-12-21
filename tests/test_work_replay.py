@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from test_work import (BOT_CHAT, WORKER, batched, call, hermes, home, on, plugin, start, work)  # noqa: F401
+from test_work import (BOT_CHAT, WORKER, call, hermes, home, on, plugin, start, submitted_to, work)  # noqa: F401
 
 replay = work.work_replay
 standing = sys.modules[work.__package__ + ".standing_notes"]
@@ -18,6 +18,8 @@ def seed(store):
     store.event_add("W1", "changed", "worker", CHANGE)
     store.event_add("W1", "assumes", "worker", "Depends on schema v7")
     store.event_add("W1", "user", "user", "No production release")
+    store.event_add("W1", "sent", "coordinator", "Wait on the staging report", source="outbox:pending")
+    store.event_add("W1", "flag", "watch", "Watch the other region")
     store.mark_seen(["W1"])
 
 
@@ -46,6 +48,8 @@ def test_actual_hook_keeps_cache_prefix_asks_decisions_and_dependencies(on, herm
     for i in range(2):
         short = turn(history, hook=True)
         assert history[:2] == previous
+        assert "Wait on the staging report" in short and "not in its chat yet" in short
+        assert "Watch the other region" in short
         assert replay.REMINDER in short and FACT.strip() not in short and CHANGE.strip() not in short
         for token in ["W1", "A1", "Depends on schema v7", "No production release", "declined by the user",
                       "Staging only", "Which region?", "no answer yet"]:
@@ -162,6 +166,50 @@ def test_budget_expansion_after_truncated_board_restores_revealed_events(on, her
     assert FACT.strip() not in turn(rows)
     monkeypatch.setattr(work.work_coord, "BOARD_CHARS", 3200)
     assert FACT.strip() in turn(rows)
+
+
+def test_outgoing_wait_only_while_replayed_and_unchanged(on, hermes):
+    seed(on)
+    on.add("ask_out", title="Verify the full staging revision in both regions", status="waiting",
+           executor={"bot": "nahida"})
+    on.add("ask_in", title="Peer needs help", goal="Check the current head", status="running",
+           requested_by={"bot": "peer"})
+    on.mark_seen(["A1", "A2"])
+    rows = []
+    assert "Verify the full" in turn(rows)
+    short = turn(rows)
+    assert "A1 same outgoing ask, waiting on nahida" in short and "Verify the full" not in short
+    assert "A2" in short and "Check the current head" in short and "work_reply" in short
+    assert "Verify the full" in turn([])
+    on.update("A1", status="done", last_result="Not deployed")
+    assert "Not deployed" in turn(rows)
+
+
+def test_only_exact_hidden_report_suppresses_duplicate_text(on, hermes, monkeypatch):
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    start()
+    start(title="Peer check", instructions="Test payment checkout separately.")
+    work.turn_started(WORKER)
+    on.event_add("W1", "changed", "worker", "Changed the canary count")
+    on.event_add("W1", "assumes", "worker", "Depends on staging")
+    work.turn_ended(WORKER, "Verified both regions.")
+    work.turn_finished(WORKER, failed=False, interrupted=False)
+    work.flush_wakes()
+    text = submitted_to(hermes, BOT_CHAT)[-1]["text"]
+    assert "Changed the canary count" in text and "Verified both regions." in text and "@session:" in text
+    current = {"role": "user", "content": text, "display_kind": "hidden"}
+    short = work.digest(BOT_CHAT, history=[current])
+    assert "Report in this update" in short and "Verified both regions." not in short
+    assert "Changed the canary count" not in short and "Depends on staging" in short
+    assert "Verified both regions." in call("work_read", {"ref": "W1"})["result"]
+    for wrong in [dict(current, display_kind=None), dict(current, content=text[:-1]), dict(current, role="tool")]:
+        on.update("W1", seen_at=0)
+        assert "Verified both regions." in work.digest(BOT_CHAT, history=[wrong])
+    on.update("W1", seen_at=0)
+    replay.clear()
+    assert "Verified both regions." in work.digest(BOT_CHAT, history=[current])
+    on.update("W1", last_result="Correction: one region failed.")
+    assert "Correction: one region failed." in work.digest(BOT_CHAT, history=[current])
 
 
 def test_compact_is_strict_opt_in_and_keeps_links_worker_scope_and_detail(on, hermes):
