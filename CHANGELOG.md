@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.323.0 (2026-12-21)
+
+### New and improved
+
+- Usage Details now also shows the last reply’s speed, time to first chunk, cache usage and reasoning tokens when available, beside the chat's totals.
+
 ## 0.322.1 (2026-12-21)
 
 ### Fixes
