@@ -261,6 +261,29 @@ def test_delete_after_regrant_targets_new_profile_chats_only(host, monkeypatch, 
     assert host.ledger.chat("new-private") is None
 
 
+def test_same_name_replacement_cannot_use_earlier_chats_or_create_one_from_an_old_send(host, monkeypatch):
+    guest = add_guest(host.records, "dev-a", mode="private", bots=("laifu", "kumo"))
+    path = host.root / "profiles" / "laifu"
+    path.rename(path.with_name("renamed"))
+    path.mkdir()
+    removed = host.records.update(guest.id, bots=("kumo",))
+    fresh = host.records.update(guest.id, bots=guest.bots, grant_revision=removed.grant_revision)
+    for snapshot, cid, allowed in [(guest, "old-private", False), (fresh, "new-private", True)]:
+        chat = ledger_module.Chat(cid, "laifu", guest.id, "private", int(host.clock()),
+                                  profile_identity=dict(snapshot.identities)["laifu"])
+        host.ledger.add_chat(chat)
+        assert handlers.guest_chats.can_see(fresh, host.ledger.chat(cid), None, host.ledger) is allowed
+    req = {"turn": "turn-008", "req": "send-008", "chat": "old-private", "text": "hello"}
+    assert handlers.on_send(host.loop, fresh, None, req)["code"] == "not_yours"
+    with pytest.raises(handlers.guest_chats.GuestRefused) as refused:
+        handlers.guest_chats.page_for(fresh, "old-private", None, host.ledger, host.root)
+    assert refused.value.code == "not_yours"
+    monkeypatch.setattr(host.loop, "holding", lambda: True)
+    monkeypatch.setattr(handlers.guest_turns, "api_endpoint", lambda *_: ("local", "unused"))
+    monkeypatch.setattr(handlers.guest_turns, "create_chat", lambda *a, **kw: pytest.fail("old send reached new bot"))
+    assert handlers.on_send(host.loop, guest, None, {**req, "chat": "new", "bot": "laifu"})["code"] == "not_yours"
+
+
 def test_owner_can_revoke_without_deleting_from_an_unrelated_replacement(host, monkeypatch):
     guest = add_guest(host.records, "dev-a", mode="private")
     private = ledger_module.Chat("private-chat", "laifu", guest.id, "private", int(host.clock()))

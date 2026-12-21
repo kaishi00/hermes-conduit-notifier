@@ -145,6 +145,9 @@ class Guest:
     # Profile keys removed after they were confirmed stale. A later add of one of
     # these keys needs the current grant_revision (explicit owner review).
     tombstones: tuple[str, ...] = field(default=(), repr=False)
+    # Access can end and be granted again without a change of profile identity.
+    # Rotate only the bot being added, not other bots with work in progress.
+    grant_epochs: tuple[tuple[str, str], ...] = field(default=(), repr=False)
     # Kept only for optional private-chat deletion on revoke, never for access.
     removed_identities: tuple[tuple[str, Optional[str]], ...] = field(default=(), repr=False)
     unavailable_bots: tuple[str, ...] = field(default=(), repr=False, compare=False)
@@ -164,7 +167,8 @@ class Guest:
     def still_grants(self, original: Guest, profile: str) -> bool:
         """A queued request belongs to the bot it was accepted for, not its replacement."""
         return (self.active and self.id == original.id and profile in self.live_bots
-                and dict(self.identities).get(profile) == dict(original.identities).get(profile))
+                and dict(self.identities).get(profile) == dict(original.identities).get(profile)
+                and dict(self.grant_epochs).get(profile) == dict(original.grant_epochs).get(profile))
 
     @property
     def live_bots(self) -> tuple[str, ...]:
@@ -229,6 +233,7 @@ def _encode_guest(guest: Guest) -> dict[str, Any]:
             "commands": guest.commands, "created": guest.created_at, "revoked": guest.revoked_at,
             "identities": _encode_identities(guest.identities), "grant_revision": guest.grant_revision,
             "tombstones": list(guest.tombstones), "removed_identities": dict(guest.removed_identities),
+            "grant_epochs": dict(guest.grant_epochs),
             "devices": [{"id": d.id, "name": d.name, "joined": d.joined_at, "seen": d.last_seen,
                          **({"push": d.push} if d.push else {})} for d in guest.devices]}
 
@@ -244,6 +249,9 @@ def _decode_guest(guest_id: str, row: dict[str, Any]) -> Guest:
         raise ValueError("grant_revision")
     else:
         revision = raw_revision
+    epochs = row.get("grant_epochs", {})
+    if not isinstance(epochs, dict) or not all(isinstance(v, str) and v for v in epochs.values()):
+        raise ValueError("grant_epochs")
     raw_tombstones = row.get("tombstones", ())
     if raw_tombstones is None:
         raw_tombstones = ()
@@ -257,6 +265,7 @@ def _decode_guest(guest_id: str, row: dict[str, Any]) -> Guest:
                  commands=row.get("commands") is True,
                  identities=_decode_identities(row.get("identities"), bots),
                  removed_identities=_decode_identities(row.get("removed_identities"), tuple(row.get("removed_identities", {}))),
+                 grant_epochs=tuple((bot, epochs[bot]) for bot in bots if bot in epochs),
                  grant_revision=revision,
                  tombstones=tuple(dict.fromkeys(raw_tombstones)))
 
@@ -676,7 +685,11 @@ class GuestRecords:
                     previous = dict(current.removed_identities)
                     for bot in set(current.bots) - set(given):
                         previous.setdefault(bot, known.get(bot))
-                    changes.update(removed_identities=tuple(previous.items()), bots=given, grant_revision=_new_revision(), tombstones=tuple(sorted(removed)),
+                    epochs = dict(current.grant_epochs)
+                    epochs.update((bot, _new_revision()) for bot in added)
+                    changes.update(removed_identities=tuple(previous.items()), bots=given,
+                                   grant_revision=_new_revision(), tombstones=tuple(sorted(removed)),
+                                   grant_epochs=tuple((b, epochs[b]) for b in given if b in epochs),
                                    identities=tuple((b, known[b]) for b in given if b in known),
                                    unavailable_bots=tuple(b for b in given if b in current.unavailable_bots))
             guest = replace(current, **changes)

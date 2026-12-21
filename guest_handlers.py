@@ -255,6 +255,8 @@ def refusal_for(loop: "GuestLoop", guest: guest_records.Guest, turn: guest_ledge
         return "unavailable"
     if turn.guest_id != guest.id or turn.profile not in guest.live_bots:
         return "not_yours"
+    if turn.state in _LIVE and loop.grant_changed(guest, turn):
+        return "not_yours"
     chat = loop.ledger.chat(turn.chat_id)
     if chat is not None:
         if chat.profile != turn.profile or not guest_chats.can_see(guest, chat, None, loop.ledger):
@@ -350,6 +352,15 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         if not loop.holding():
             return refused(request, "unavailable")  # the lease went while this was checked: nothing starts
         if chat_id == "new":
+            # Resolving the endpoint and reading attachments can outlive the grant.
+            # Do not create an empty session on a replacement from a previous send.
+            current = loop.records.get(guest.id)
+            if current is None or not current.still_grants(guest, profile):
+                if current and profile in current.stale_bots:
+                    return refused(request, "stale_bot")
+                if current and profile in current.unavailable_bots:
+                    return refused(request, "unavailable")
+                return refused(request, "not_yours")
             chat_id = guest_turns.create_chat(*endpoint, guest_id=guest.id)
             try:
                 ledger.add_chat(guest_ledger.Chat(chat_id, profile, guest.id, guest.mode, int(loop.clock()),

@@ -226,6 +226,7 @@ class _Stop:
     it as soon as it does."""
 
     def __init__(self) -> None:
+        self.original: Optional[guest_records.Guest] = None
         self.asked = threading.Event()
         self.stop_run: Optional[Callable[[], Optional[bool]]] = None
         # The worker's let_go, once it runs: a revoke whose run stop Hermes didn't confirm silences
@@ -582,6 +583,13 @@ class GuestLoop:
         stored = self.lane.peer(peer.id)
         return stored is not None and stored.sign_public == peer.sign_public
 
+    def grant_changed(self, guest: guest_records.Guest, turn: guest_ledger.Turn) -> bool:
+        """A queued or waiting turn cannot borrow a later grant for the same bot."""
+        with self._lock:
+            stop = self._stops.get(turn.id)
+            original = stop.original if stop else None
+        return original is not None and not guest.still_grants(original, turn.profile)
+
     def still_theirs(self, guest: guest_records.Guest, turn_id: str) -> bool:
         """Whether a turn may run on: its ledger row still running or waiting,
         and its guest still active. Read right before a turn's run is made and
@@ -882,6 +890,7 @@ class GuestLoop:
             return
         audience = _Audience(peer)
         stop = _Stop()
+        stop.original = guest
         with self._lock:
             self._audiences[turn.id] = audience
             self._stops[turn.id] = stop

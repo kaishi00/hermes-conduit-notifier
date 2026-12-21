@@ -677,6 +677,31 @@ def test_queued_turn_cannot_run_on_regranted_namesake(root, lane, api, fast):
         loop.stop()
 
 
+@pytest.mark.parametrize("replacement", [False, True])
+def test_deferred_prompt_is_invalid_after_bot_removal_and_regrant(root, lane, api, fast, replacement):
+    markers = {"laifu": "original", "kumo": "second"}
+    records = records_module.GuestRecords(root, profile_names=lambda: set(markers), profile_identity=markers.get)
+    loop = make_loop(root, lane, records=records)
+    try:
+        guest = add_guest(records, "dev-a", bots=("laifu", "kumo"))
+        device = peer("dev-a")
+        api.stream = lambda session_id, body: asking(api, "req_1")
+        lane.deliver(device, protocol.SEND, send("turn-9986"))
+        loop.poll_once(wait=0)
+        assert _until(lambda: prompts(lane, device))
+        removed = records.update(guest.id, bots=("kumo",))
+        if replacement:
+            markers["laifu"] = "replacement"
+        records.update(guest.id, bots=guest.bots, grant_revision=removed.grant_revision)
+        lane.deliver(device, protocol.ANSWER, answer("turn-9986", "req_1", "always"))
+        loop.poll_once(wait=0)
+        assert not approvals(api)
+        assert not loop.ledger.allowed(guest.id, "laifu")
+        assert _until(lambda: loop.ledger.get("turn-9986").state == "lost")
+    finally:
+        loop.stop()
+
+
 def test_prompt_wait_ends_when_the_bot_is_removed(loop, lane, api, records, fast):
     guest = add_guest(records, "dev-a", bots=("laifu", "kumo"))
     device = peer("dev-a")
