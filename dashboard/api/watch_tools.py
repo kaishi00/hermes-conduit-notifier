@@ -427,7 +427,12 @@ def run_watch_tool(grant: _WatchGrant, request: Dict[str, Any]) -> Dict[str, Any
     detail being what the route's HTTPException would carry.
     """
     tool = request.get("tool")
-    args = _clean_watch_args(request.get("args"))
+    raw_args = request.get("args")
+    args = _clean_watch_args(raw_args)
+    if tool == "list_jobs" and isinstance(raw_args, dict) and "start_rid" in raw_args and "start_rid" not in args:
+        # A malformed start_rid (null, bool, number, list, object) still asks
+        # for the receipt lookup, never the ordinary job listing.
+        args["start_rid"] = None
     if tool not in grant.tools:
         return {"ok": False, "status": 403, "detail": "This tool isn't available to the Watch"}
     if tool in watch_jobs.WATCH_JOB_TOOLS or tool in watch_jobs.WATCH_JOB_CALLS or tool == watch_jobs.WATCH_JOB_FOLLOW_UP:

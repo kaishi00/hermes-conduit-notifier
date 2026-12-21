@@ -1451,8 +1451,9 @@ def test_a_sealed_list_jobs_reports_unknown_for_missing_or_invalid_rids():
     missing = b64u(bytes([24]) * 16)
     lookup_rid, lookup = sealed_call(grant, "list_jobs", {"start_rid": missing}, 25)
     assert sealed_answer(grant, lookup, lookup_rid) == {"ok": True, "status": "unknown"}
-    lookup_rid, lookup = sealed_call(grant, "list_jobs", {"start_rid": 123}, 26)
-    assert sealed_answer(grant, lookup, lookup_rid) == {"ok": True, "status": "unknown"}
+    for n, value in enumerate([123, None, True, False, [], {}, 1.5], start=26):
+        lookup_rid, lookup = sealed_call(grant, "list_jobs", {"start_rid": value}, n)
+        assert sealed_answer(grant, lookup, lookup_rid) == {"ok": True, "status": "unknown"}
 
 
 def test_an_accepted_start_is_looked_up_as_accepted(monkeypatch):
