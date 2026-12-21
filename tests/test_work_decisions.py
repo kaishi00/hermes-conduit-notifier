@@ -35,7 +35,7 @@ def setup_case(on, hermes, *, refs=("W1",), choice=False):
     assert p == "P1"
 
 
-def execute(on, hermes, monkeypatch, ref="W1", *, stamp=True, step="ok", applied=True, tagged=True):
+def execute(on, hermes, monkeypatch, ref="W1", *, stamp=True, step="ok", applied=True, tagged=True, repeat=False):
     monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
     monkeypatch.setattr(work.work_watch, "noticed", lambda *a, **k: None)
     who = on.get(ref).session_id
@@ -56,6 +56,8 @@ def execute(on, hermes, monkeypatch, ref="W1", *, stamp=True, step="ok", applied
         plugin._post_tool_call(session_id=who, tool_name=tool, tool_call_id="change",
                                status="error" if step == "error" else "ok", result=result)
     kwargs = {"changed": PROOF}
+    if repeat:
+        assert call("work_progress", kwargs, session_id=who)["ok"]
     if applied:
         kwargs["applied"] = "P1"
     assert call("work_progress", kwargs, session_id=who)["ok"]
@@ -145,6 +147,22 @@ def test_all_targets_required_and_no_cross_chat_lookup(on, hermes, monkeypatch):
     assert not call("work_propose", {"inspect": other})["ok"]
     assert not call("work_propose", {"handled": "P1", "evidence": {}, "id": other, "answer": "approved"})["ok"]
     assert on.proposal(other)["status"] == "open"
+
+
+def test_repeated_evidence_in_the_action_turn_keeps_one_event(on, hermes, monkeypatch):
+    setup_case(on, hermes)
+    execute(on, hermes, monkeypatch, repeat=True)
+    assert verify()["ok"]
+    assert len(on.events("W1", kinds=("changed",))) == 1
+
+
+def test_oversized_action_evidence_is_not_silently_clipped(on, hermes):
+    start()
+    long = "x" * (work.work_store.EVENT_CHARS + 1)
+    result = call("work_progress", {"applied": "P1", "changed": long}, session_id=WORKER)
+    assert not result["ok"] and str(work.work_store.EVENT_CHARS) in result["note"]
+    assert not on.events("W1", kinds=("changed",))
+    assert call("work_progress", {"changed": long}, session_id=WORKER)["ok"]
 
 
 def test_queued_even_if_later_done_and_delivered_does_not_count(on, hermes, monkeypatch):

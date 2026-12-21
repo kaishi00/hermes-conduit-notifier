@@ -2023,17 +2023,27 @@ def _progress(home: Path, args: dict, session_id: Any) -> dict:
                         "in a moment."}
     if work is None or found is None:
         return {"ok": False, "error": "not_workstream", "note": NOT_WORKSTREAM}
+    # The coordinator must be able to quote exactly the same evidence the
+    # ledger holds. Never turn a clipped prefix into a handling receipt.
+    evidence = ""
+    if "applied" in args:
+        changed = args.get("changed")
+        evidence = " ".join(changed.split()) if isinstance(changed, str) else ""
+        if not evidence or len(evidence) > work_store.EVENT_CHARS:
+            return {"ok": False, "ref": work.ref, "error": "evidence", "note":
+                    f"applied needs one changed line of at most {work_store.EVENT_CHARS} characters. Nothing recorded."}
     # What it found, relies on or changed, for the coordinator (work_coord):
     # kept as it comes, with or without a checklist.
     reported, wrong = work_coord.report(work_store.Store(found), work, args, session_id)
-    if (reported and _watched(work) and args.get("applied") and isinstance(args.get("changed"), str)
-            and args["changed"].strip() and not args.get("screen")):
+    # A repeated changed line adds no event. It can still be attested now:
+    # verify requires the exact event in this session and action turn.
+    if not wrong and evidence and _watched(work) and args.get("applied") and not args.get("screen"):
         try:
             registry = work_store.Store(found)
             row = registry.proposal(str(args["applied"]).strip().upper())
             if work_decisions.eligible(row) and work.session_id == session_id and not _call_of(work):
                 work_coord.check_deliveries(found, registry, work, _in_transcript)
-                work_decisions.applied(registry, work, row, " ".join(args["changed"].split()))
+                work_decisions.applied(registry, work, row, evidence)
         except Exception:  # noqa: BLE001 — recording progress does not depend on a receipt
             logger.debug("conduit_push: no action evidence kept", exc_info=True)
     if reported and _watched(work):
