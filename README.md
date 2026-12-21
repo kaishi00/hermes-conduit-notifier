@@ -2377,6 +2377,22 @@ and every bot's own setting too:
   and she tells you. None of this changes what Hermes lets a workstream's
   tools do: approvals, dangerous-command rules and `/yolo` stay as you set
   them.
+- **Optional dependency checks** (per profile, Hermes plugin settings → Conduit Push →
+  Workstream dependency checks): `normal` uses the regular helper. `local`
+  sends matching route, source file or GitHub PR changes against another
+  worker's assumption directly to Bot Chat for review. `jev-go-no-overage`
+  adds Jev 1.16 via OpenCode Go System One for ambiguous overlaps, including
+  unscoped issue numbers. **First disable Use balance on your Go subscription**;
+  the plugin cannot verify that provider setting. Use this option only with
+  that profile's `OPENCODE_GO_API_KEY` in `.env`. Go sees fixed categories
+  (report types, artifact type, whether the peer is active and named), never
+  the reports, names, IDs, files or code. No other decision endpoint is tried.
+  Only single findings/changes with two watched streams and no recent flags
+  qualify. Only a positive hint requests review; uncertainty, missing keys,
+  errors or low Go allowance use the original helper. A fallback can cost
+  two reads; the last slot stays available for normal coordination. Hints may
+  add reviews; they cannot approve, suppress delivery or redirect a worker.
+  Restore `normal` to switch off. Existing model assignments are unchanged.
 - While workstreams work, a helper model reads what they report (plugin
   0.155+). A work update only comes when a turn ends; in between, each new
   line in the ledger (a worker's `found`, `assumes` or `changed`, or what you

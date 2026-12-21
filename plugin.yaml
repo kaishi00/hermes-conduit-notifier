@@ -75,6 +75,16 @@ provides_tools:
 provides_middleware:
   - tool_execution
 config_schema:
+  work_watch_route:
+    type: str
+    choices: [normal, local, jev-go-no-overage]
+    default: normal
+    label: Workstream dependency checks
+    description: >-
+      Local flags shared route, PR or file changes against assumptions for Bot Chat review.
+      Jev also checks uncertain pairs via OpenCode Go using categories only.
+      Choose it only with Go Use balance disabled and this profile's Go key.
+      Unavailable or uncertain decisions use the normal helper.
   cleanup_disbanded_rooms:
     type: str
     choices: [delete, "off"]

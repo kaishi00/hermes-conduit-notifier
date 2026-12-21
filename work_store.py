@@ -1228,6 +1228,11 @@ class Store:
             return con.execute("INSERT INTO events (ref, kind, who, source, at) VALUES ('', 'watch', 'watch', ?, ?)",
                                (source, now)).lastrowid
 
+    def release_watch_spare(self, row: int) -> None:
+        """A positive decision used the original slot, not the fallback slot."""
+        with self._db() as con:
+            con.execute("DELETE FROM events WHERE id = ? AND kind = 'watch' AND source LIKE 'decision:%'", (row,))
+
     def finish_watch_read(self, row: int, tokens: int, flagged: bool) -> None:
         with self._db() as con:
             con.execute("UPDATE events SET detail = ? WHERE id = ? AND kind = 'watch'",

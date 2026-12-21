@@ -343,8 +343,15 @@ def check(home: Path, words: Any = (), ask: Optional[Callable[[str, str], tuple[
         store.set_meta(_CURSOR, str(last))
         return None
     flags = store.ledger(since=now - 3600.0, kinds=("flag",), limit=8)
-    page = _page(store, new, opened, works, flags, now)
-    parsed, tokens = (ask or functools.partial(_ask, home))(INSTRUCTIONS, page)
+    from . import work_decision
+    hint = None
+    if len(works) == len(opened) == 2 and len(fresh) == 1 and len(new) == 1:
+        hint = work_decision.inspect(home, store, new, opened, flags, now - work_coord.BOARD_AGE_S, KINDS)
+    if hint is None:
+        page = _page(store, new, opened, works, flags, now)
+        parsed, tokens = (ask or functools.partial(_ask, home))(INSTRUCTIONS, page)
+    else:
+        parsed, tokens = hint
     parsed = parsed if isinstance(parsed, dict) else {}
     why = work_coord._short(parsed.get("why"), WHY_CHARS)
     between = []
@@ -366,7 +373,10 @@ def check(home: Path, words: Any = (), ask: Optional[Callable[[str, str], tuple[
         woke, read = kept
         flag = {"ref": source, "with": others, "why": why, "woke": woke}
         if woke and _tell is not None:
-            line = FLAG_LINE.format(
+            template = FLAG_LINE if hint is None else (
+                "- A dependency check suggests {source} and {others} may affect each other: «{why}» "
+                "(a hint for you to check, not a finding). Original reports: {read}.")
+            line = template.format(
                 source=_named(works[source]), others=" and ".join(_named(works[ref]) for ref in others), why=why,
                 read="; ".join(f"{event['ref']} {_SAID[event['kind']]}, {_ago(event['at'])}: «{event['text']}»"
                                for event in read))
