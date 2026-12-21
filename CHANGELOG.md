@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.327.1 (2026-12-21)
+
+### Fixes
+
+- A follow-up to a workstream waiting on a build can return to the same verified running job instead of reporting that its completion notification could not be verified.
+
 ## 0.327.0 (2026-12-21)
 
 ### New and improved
