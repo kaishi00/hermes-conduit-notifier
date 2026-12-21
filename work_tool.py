@@ -64,7 +64,7 @@ import threading
 import time
 import types
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, NamedTuple, Optional
 import uuid
 from urllib.parse import quote, unquote
 
@@ -426,7 +426,9 @@ PROCESS_WAIT_BRIEF = (
     "For a long finite build, test or job, use one bounded terminal(background=true, notify=true). Keep full "
     "logs, stop on input needed. With a handle and notify_on_complete confirmed, when only waiting, end with "
     "exactly Waiting for proc_0123456789ab. (use its real handle). No polling or repeat launch. Hermes resumes "
-    "you on exit; verify evidence then. If you already marked that one launch progress_only with conduit_notify, "
+    "you on exit; verify evidence then. A follow-up can return to the interrupted wait with the same exact "
+    "handle while that job is still running. Never relaunch it. If you already marked that one launch "
+    "progress_only with conduit_notify, "
     "you can instead say exactly Still working. Never use either for blockers, decisions, corrections or uncertainty.\n"
 )
 
@@ -1975,6 +1977,7 @@ def _stop(store: work_store.Store, broker: work_broker.Broker, work: work_store.
     with _wake_lock:
         _redirecting.discard((str(home), work.ref))
         # A stop is its end, whatever its agents bring.
+        _rejoins.pop((str(home), work.ref), None)
         waited = _held.pop((str(home), work.ref), None) is not None
         waiting = _held_timers.pop((str(home), work.ref), None)
         children = set(_agents.get((str(home), work.ref)) or ())
@@ -6869,8 +6872,15 @@ def _turn_started(session_id: Any) -> bool:
         _turn_began[_began_key(home, work.ref)] = began
         # The turn its agents' results started (or the user's words): its own
         # end settles the row.
-        _held.pop((str(home), work.ref), None)
-        waiting = _held_timers.pop((str(home), work.ref), None)
+        key = (str(home), work.ref)
+        prior = _held.pop(key, None)
+        waiting = _held_timers.pop(key, None)
+        proof = _rejoins.pop(key, None)
+        if (prior and waiting is not None and proof and proof.turn == prior[1] == work.turn_at
+                and prior[0] == f"Waiting for {proof.owner.handle}." and work.status == "running"
+                and not work.closed_at and _watched(work)):
+            # Only the immediate successor can return to an interrupted wait.
+            _rejoins[key] = proof._replace(turn=began)
     if waiting is not None:
         waiting.cancel()
     # Whether or not this process held it: a hold a reload left on disk
@@ -6942,7 +6952,52 @@ _PROCESS_LIMIT = 4 * 3600  # backstop only; finite jobs should have their own de
 # successful terminal result is the contract, scoped to this owner and turn.
 # _lookup follows a verified compaction to its new session during the same
 # turn. Like _turn_began, use the stable (home, ref), not the transient chat ID.
-_process_receipts: dict[tuple[str, str], tuple[float, str, bool]] = {}
+class _Owner(NamedTuple):
+    handle: str
+    parent: str
+    task: str
+    session_key: str
+    started: float
+
+
+class _Rejoin(NamedTuple):
+    turn: float
+    owner: _Owner
+    deadline: float
+
+
+# Only a launch admitted by the normal native hook can seed these. No
+# checkpoint, model text, list result or saved reply can authorize a wait.
+_process_receipts: dict[tuple[str, str], tuple[float, str, bool, Optional[_Owner]]] = {}
+_rejoins: dict[tuple[str, str], _Rejoin] = {}
+
+
+def _live_owner(handle: str, parent: str) -> Optional[_Owner]:
+    """Snapshot identity only, not output. Never import/start a second registry."""
+    try:
+        module = sys.modules.get("terminal_backends.process_registry") or sys.modules.get("tools.process_registry")
+        if module is None:
+            return None
+        job = module.process_registry.get(handle)
+        if (job is None or job.id != handle or not parent or job.parent_session_id != parent
+                or job.detached is not False or job.exited is not False or job.exit_code is not None
+                or job.notify_on_complete is not True or not job.owner_task_id or not job.started_at > 0):
+            return None
+        return _Owner(job.id, parent, job.owner_task_id, job.session_key, job.started_at)
+    except Exception:  # noqa: BLE001 — old or unavailable registry: same-turn proof only
+        return None
+
+
+def _same_process(home: Path, owner: _Owner, session_id: str) -> bool:
+    if session_id != owner.parent:
+        try:
+            from . import _compaction_ancestors
+
+            if owner.parent not in _compaction_ancestors(session_id, home=home, strict=True):
+                return False
+        except Exception:  # noqa: BLE001 — no proof this chat continues the launcher's
+            return False
+    return _live_owner(owner.handle, owner.parent) == owner
 
 
 def _process_receipt(home: Path, work: work_store.Work, session_id: str, result: Any) -> None:
@@ -6955,6 +7010,7 @@ def _process_receipt(home: Path, work: work_store.Work, session_id: str, result:
     if not isinstance(data, dict) or not isinstance(data.get("session_id"), str) or not data["session_id"]:
         return
     notified = data.get("notify_on_complete") is True and not data.get("error") and data.get("exit_code") == 0
+    owner = _live_owner(data["session_id"], session_id) if notified else None
     with _wake_lock:
         began = _turn_began.get(_began_key(home, work.ref))
         if began is not None and work.turn_at == began:
@@ -6963,10 +7019,10 @@ def _process_receipt(home: Path, work: work_store.Work, session_id: str, result:
             # A second, even silent job makes a handleless wait ambiguous.
             # Preserve the last proven handle for the explicit form either way.
             handle = data["session_id"] if notified else old[1] if old else ""
-            unique = notified and (old is None or old == (began, handle, True))
+            unique = notified and (old is None or old[:3] == (began, handle, True))
             if not old and len(_process_receipts) >= 512:
                 _process_receipts.pop(next(iter(_process_receipts)))
-            _process_receipts[key] = (began, handle, unique)
+            _process_receipts[key] = (began, handle, unique, owner if unique else None)
 
 
 def _process_stall(key: tuple[str, str], held: tuple[str, Optional[float]]) -> None:
@@ -7048,6 +7104,7 @@ def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool, progress
         # longer resolves leaves it until that workstream's next turn: one
         # entry per workstream at most.)
         turn_gateway = _turn_gateways.pop((str(home), work.ref), None)
+        prior_wait = _rejoins.pop((str(home), work.ref), None)
     store = work_store.Store(home)
     if work.status == "stopped":
         with _wake_lock:
@@ -7079,6 +7136,11 @@ def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool, progress
         _notice_user_words(home, store, work, began)
         store.update(work.ref, status="interrupted", last_result=text, only_if=_SETTLES)
         return True
+    # Check only the precise prior wait, outside the wake lock. A handleless
+    # status still needs a fresh launch, even after an unrelated follow-up.
+    rejoin = (prior_wait if prior_wait and not failed and work.turn_at == prior_wait.turn
+              and text == f"Waiting for {prior_wait.owner.handle}." and session_id == work.session_id
+              and _same_process(home, prior_wait.owner, session_id) else None)
     if not failed and progress_turn and text == "Still working." and session_id == work.session_id:
         text = _routine_wait(home, store, work, progress_turn) or text
     wait = _PROCESS_WAIT.fullmatch(text) if not failed and _watched(work) and not work.closed_at else None
@@ -7094,10 +7156,19 @@ def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool, progress
             holds = False  # an explicit request for input or review wins
         elif wait:
             receipt = _process_receipts.pop(key, None)
-            if began is not None and work.status == "running" and receipt and receipt[:2] == (began, wait[1]):
+            now = time.monotonic()
+            launch = receipt is not None and receipt[:2] == (began, wait[1])
+            resume = receipt is None and rejoin and rejoin.turn == began and rejoin.deadline > now
+            if began is not None and work.status == "running" and (launch or resume):
                 holds = True
                 held = (text, began)
-                timer = threading.Timer(_PROCESS_LIMIT, _process_stall, args=(key, held))
+                deadline = now + _PROCESS_LIMIT
+                if resume and rejoin is not None:
+                    deadline = rejoin.deadline
+                    _rejoins[key] = rejoin
+                elif receipt is not None and receipt[3] is not None:
+                    _rejoins[key] = _Rejoin(began, receipt[3], deadline)
+                timer = threading.Timer(deadline - now, _process_stall, args=(key, held))
                 timer.daemon = True
                 _held_timers[key] = timer
                 _held[key] = held
@@ -10073,6 +10144,7 @@ def stop() -> None:
         _agent_ids.clear()
         _held.clear()
         _process_receipts.clear()
+        _rejoins.clear()
         _stopped_agents.clear()
         held_timers = list(_held_timers.values())
         _held_timers.clear()
