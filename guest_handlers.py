@@ -57,6 +57,7 @@ Only codes and sizes are logged, never a name, a token or a message.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import logging
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -280,6 +281,13 @@ def answer_existing(loop: "GuestLoop", peer: "GuestPeer", turn: guest_ledger.Tur
 # --- Handlers ---------------------------------------------------------------------
 
 
+def _classic_marker(guest: guest_records.Guest, device: str, bot: str) -> str:
+    # A precondition, not a credential. Do not disclose a profile marker or an
+    # editable owner revision. Re-adding this bot rotates its epoch, not others'.
+    binding = [guest.id, device, bot, guest.mode, dict(guest.identities).get(bot), dict(guest.grant_epochs).get(bot)]
+    return hashlib.sha256(json.dumps(binding, separators=(",", ":")).encode()).hexdigest()
+
+
 def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
     ledger = loop.ledger
     turn_id, chat_id = request["turn"], request["chat"]
@@ -287,6 +295,9 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         return refused(request, "stale_bot")
     if request.get("bot") in guest.unavailable_bots:
         return refused(request, "unavailable")
+    if "classic" in request and (request["bot"] not in guest.live_bots or
+                                 request["classic"] != _classic_marker(guest, peer.id, request["bot"])):
+        return refused(request, "not_yours")
     existing = ledger.get(turn_id)
     if existing is not None:
         code = refusal_for(loop, guest, existing)
@@ -412,7 +423,8 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         _drop_begun(loop, turn, "revoked", forgotten=current is None)
         loop.lane.send(peer, guest_protocol.REVOKED, guest_protocol.revoked_reply_id(request["req"]), guest_protocol.revoked_body())
         return None
-    if not current.still_grants(guest, profile):
+    if not current.still_grants(guest, profile) or (
+            "classic" in request and request["classic"] != _classic_marker(current, peer.id, profile)):
         code = "stale_bot" if profile in current.stale_bots else (
             "unavailable" if profile in current.unavailable_bots else "not_yours")
         _drop_begun(loop, turn, code, forgotten=False)
@@ -904,8 +916,13 @@ def on_bots(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
     """The guest's bots: each id and name, in one envelope."""
     if guest.unavailable_bots:
         return refused(request, "unavailable")
+    extra = {}
+    if bot := request.get("classic_bot"):
+        if bot not in guest.live_bots:
+            return refused(request, "stale_bot" if bot in guest.stale_bots else "not_yours")
+        extra["classic"] = _classic_marker(guest, peer.id, bot)
     body = guest_protocol.reply_body(request["req"], {"bots": bot_list(loop.home, guest.live_bots, guest=guest, files=loop.files),
-                                                      "features": list(guest_protocol.FEATURES)})
+                                                      "features": list(guest_protocol.FEATURES), **extra})
     if guest_protocol.encoded_len(body) > guest_protocol.DONE_PART_BYTES:
         return refused(request, "too_large")
     return body
@@ -1264,6 +1281,7 @@ HANDLERS: dict[str, Any] = {
     guest_protocol.BOTS: on_bots,
     guest_protocol.LEAVE: on_leave,
     guest_protocol.SEND: on_send,
+    guest_protocol.CLASSIC: on_send,
     guest_protocol.CHATS: on_chats,
     guest_protocol.PAGE: on_page,
     guest_protocol.SYNC: on_sync,

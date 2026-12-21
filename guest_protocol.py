@@ -37,6 +37,7 @@ from typing import Any, Optional
 from . import room_envelope
 
 SEND = "guest.send"
+CLASSIC = "guest.classic"
 STREAM = "guest.stream"
 DONE = "guest.done"
 FAILED = "guest.failed"
@@ -59,7 +60,7 @@ ATTACH = "guest.attach"
 FILE = "guest.file"
 CHUNK = "guest.chunk"
 PUSH = "guest.push"
-KINDS_FROM_GUEST = frozenset({JOIN, BOTS, CHATS, PAGE, SEND, STOP, ANSWER, SYNC, LEAVE, UPLOAD, ATTACH, FILE, PUSH})
+KINDS_FROM_GUEST = frozenset({JOIN, BOTS, CHATS, PAGE, SEND, CLASSIC, STOP, ANSWER, SYNC, LEAVE, UPLOAD, ATTACH, FILE, PUSH})
 
 TURN_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}\Z")
 # The chat id is the Hermes session id.
@@ -491,6 +492,8 @@ def parse_request(kind: str, body: Any) -> dict:
         if not isinstance(device, dict):
             raise _malformed("device is an object with a name")
         out["device"] = {"name": _string(device, "name", 80)}
+    elif kind == BOTS and "classic_bot" in body:
+        out["classic_bot"] = _bot(body["classic_bot"])
     elif kind == CHATS:
         out["bot"] = _bot(body.get("bot"))
     elif kind == PAGE:
@@ -500,7 +503,14 @@ def parse_request(kind: str, body: Any) -> dict:
         out["chat"] = chat
         if body.get("before") is not None:
             out["before"] = _int_from(body["before"], 0, "before")
-    elif kind == SEND:
+    elif kind in (SEND, CLASSIC):
+        if kind == CLASSIC:
+            marker = body.get("classic")
+            if not isinstance(marker, str) or not _DIGEST.match(marker) or any(
+                    key in body for key in ("files", "voice", "retry_of")):
+                raise _malformed("a Classic turn needs its grant marker and text only")
+            out["classic"] = marker
+            out["bot"] = _bot(body.get("bot"))
         out["turn"] = _turn_id(body.get("turn"))
         out["chat"] = _chat_id(body.get("chat"))
         if body.get("files") is not None:
