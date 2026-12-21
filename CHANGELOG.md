@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.326.0 (2026-12-21)
+
+### New and improved
+
+- A workstream waiting on a notified build or test can stay open without telling Bot Chat it finished or asking repeatedly whether the job is done.
+
 ## 0.325.0 (2026-12-21)
 
 ### New and improved
