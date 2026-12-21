@@ -28,13 +28,63 @@ _recent: OrderedDict[tuple[Path, str], Receipt] = OrderedDict()
 CHATS = 64
 REFRESH = 12
 HEAD = "Bot workstreams.\n"
-REMINDER = ("Same: details unchanged from above. If missing, use work_read before acting. "
-            "For the current roster use work_list.")
+REMINDER = "Same: see above; work_read before acting if missing. Roster: work_list."
+
+
+# Exact same-turn evidence only. Neither report text nor wake text is kept
+# here. A different process, a restart or eviction just repeats the report.
+class Report(NamedTuple):
+    ref: str
+    revision: str
+    events: frozenset[int]
+
+
+_lines: OrderedDict[tuple[Path, str, str], Report] = OrderedDict()
+_updates: OrderedDict[tuple[Path, str, str], tuple[Report, ...]] = OrderedDict()
+
+
+def _revision(work: Any) -> str:
+    return fingerprint(work.session_id, work.updated_at, work.status, work.title, work.last_result)
+
+
+def remember_report(home: Path, work: Any, line: str, events: set[int]) -> None:
+    key = home, work.coordinator, fingerprint(line)
+    with _lock:
+        _lines[key] = Report(work.ref, _revision(work), frozenset(events))
+        _lines.move_to_end(key)
+        while len(_lines) > 256:
+            _lines.popitem(last=False)
+
+
+def submitting(home: Path, session: str, lines: list[str], text: str) -> None:
+    with _lock:
+        reports = tuple(found for line in lines if (found := _lines.get((home, session, fingerprint(line)))))
+        if reports:
+            key = home, session, fingerprint(text)
+            _updates[key] = reports
+            _updates.move_to_end(key)
+            while len(_updates) > CHATS:
+                _updates.popitem(last=False)
+
+
+def included(home: Path, session: str, history: Any, works: list) -> dict[str, frozenset[int]]:
+    if not isinstance(history, list) or not history or not isinstance(history[-1], dict):
+        return {}
+    row = history[-1]
+    if (row.get("role") != "user" or row.get("display_kind") != "hidden" or row.get("api_content")
+            or row.get("_compressed_summary") or not isinstance(row.get("content"), str)):
+        return {}
+    with _lock:
+        reports = _updates.get((home, session, fingerprint(row["content"])), ())
+    current = {work.ref: work for work in works}
+    return {r.ref: r.events for r in reports if r.ref in current and r.revision == _revision(current[r.ref])}
 
 
 def clear() -> None:
     with _lock:
         _recent.clear()
+        _lines.clear()
+        _updates.clear()
 
 
 def fingerprint(*parts: Any) -> str:

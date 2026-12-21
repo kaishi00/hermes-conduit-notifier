@@ -708,7 +708,7 @@ def _post_tool_call(**kwargs: Any) -> None:
                  kwargs.get("result"))
         _quietly(functools.partial(work_tool.step_ended, _text(kwargs.get("session_id")), kwargs.get("tool_name"),
                                    tool_call_id=kwargs.get("tool_call_id"), status=kwargs.get("status"),
-                                   error_type=kwargs.get("error_type")))
+                                   error_type=kwargs.get("error_type"), result=kwargs.get("result")))
     # Every session counts, subagents and cron runs included (3.6).
     try:
         pulse.post_tool_call(**kwargs)

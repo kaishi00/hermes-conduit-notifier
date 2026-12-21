@@ -171,14 +171,10 @@ ANSWER_OWN_AHEAD = ". You went ahead with «{ahead}»: undo what doesn't fit the
 # What the user added with an answer given by voice or in another chat.
 ANSWER_WORDS = ". They added: «{note}»."
 # After a work update's lines, in place of "tell the user what came back".
-WAKE_TAIL = ("First see whether what came back matters to your other work (the board in your note, and any "
-             "other work a report itself says it affects), finished work and work waiting for the user's review "
-             "included: act on it as your coordination setting says, and when you ask the user about a result, "
-             "name the other work it touches in the same message. Then the user: tell them in a line or two when a result is "
-             "ready for them, with its link, when you changed a workstream's course or started or stopped "
-             "one, or when you need them. The full report is in the workstream's chat, and work_read has it if "
-             "they ask. When there's nothing they need to hear (they already know it, or it's only routine "
-             "progress), answer with exactly [SILENT] and nothing else: they see nothing. ")
+WAKE_TAIL = ("First check what matters to your other work (board and affected tasks, finished work and work "
+             "waiting for the user's review included). Follow coordination rules; name affected work when asking. "
+             "Briefly tell the user about new results with links (work_read for details), starts, stops, redirects "
+             "or needed input. Otherwise reply exactly [SILENT]. ")
 WORKER_BRIEF = ("\n\n{bot} keeps this bot's workstreams in step, and reads these as you write them. With "
                 "work_progress, say in a line each: found, something you learned that other work may depend on "
                 "(\"the v1 API now returns 410\", \"merge() loses the newer edit: 1 of 4 sync tests fails\"); "
@@ -210,7 +206,7 @@ _TURN_SAID = {"found": "found", "assumes": "relies on", "changed": "changed"}
 
 
 def turn_for_others(store: work_store.Store, work: work_store.Work, began: Optional[float],
-                    others: list[work_store.Work]) -> str:
+                    others: list[work_store.Work], *, included: Optional[set[int]] = None) -> str:
     """For the work update of a turn that ended: what it reported with
     work_progress during the turn, and the other work (``others``, newest
     first) it may touch. '' when it reported nothing, nothing else is
@@ -233,6 +229,8 @@ def turn_for_others(store: work_store.Store, work: work_store.Work, began: Optio
         keep.add(index)
     lines = "; ".join(f"{_TURN_SAID[events[index]['kind']]} «{_short(events[index]['text'], EVENT_CHARS)}»"
                       for index in sorted(keep))
+    if included is not None:
+        included.update(events[i]["id"] for i in keep if events[i]["kind"] in ("found", "changed"))
     if len(events) > len(keep):
         lines += TURN_LINES_MORE.format(count=len(events) - len(keep))
     named = ", ".join(f"{other.ref} “{_short(other.title, 60)}” ({_STATUS_SAID.get(other.status, other.status)})"
@@ -564,6 +562,10 @@ class BoardEvidence(NamedTuple):
     events: list[dict]
     delivered: dict
     sticky: set[str]
+    routine: dict[str, int]
+
+
+BOARD_KINDS = ("user", "found", "assumes", "changed", "sent", "flag")
 
 
 def board(home: Path, store: work_store.Store, works: list[work_store.Work], ago: Callable[[float], str],
@@ -581,8 +583,7 @@ def board(home: Path, store: work_store.Store, works: list[work_store.Work], ago
         try:
             read_user_words(home, store, work)
             check_deliveries(home, store, work, in_transcript)
-            events = store.events(work.ref, since=now - BOARD_AGE_S, kinds=("user", "found", "assumes", "changed",
-                                                                            "sent", "flag"), limit=40)
+            events = store.events(work.ref, since=now - BOARD_AGE_S, kinds=BOARD_KINDS, limit=40)
         except sqlite3.Error:
             logger.debug("conduit_push: couldn't read a workstream's ledger", exc_info=True)
             continue
@@ -594,7 +595,9 @@ def board(home: Path, store: work_store.Store, works: list[work_store.Work], ago
             # Keep identity and delivery state from the same read as the
             # rendered lines. Repeated text can be a genuinely new event.
             sticky = {text for event, (_, text) in zip(events, lines) if event["kind"] not in ("found", "changed")}
-            ledger[work.ref] = BoardEvidence(events, delivered, sticky)
+            routine = {text: event["id"] for event, (_, text) in zip(events, lines)
+                       if event["kind"] in ("found", "changed")}
+            ledger[work.ref] = BoardEvidence(events, delivered, sticky, routine)
         lines = _newest_of_each(events, lines)
         if lines:
             drawn[work.ref] = lines
@@ -740,7 +743,8 @@ DISMISSED_TAIL = ("They took it off their list without answering: it isn't their
                   "you did as it is, and don't ask again unless something new came up.")
 
 
-def proposals_lines(store: work_store.Store, ago: Callable[[float], str]) -> list[str]:
+def proposals_lines(store: work_store.Store, ago: Callable[[float], str], *,
+                    records: Optional[dict[str, dict]] = None) -> list[str]:
     """What the Bot Chat asked the user and hasn't heard back on, and what
     they answered lately, so a later turn doesn't ask the same again."""
     try:
@@ -771,6 +775,8 @@ def proposals_lines(store: work_store.Store, ago: Callable[[float], str]) -> lis
                 else "Don't ask again unless something new came up.")
         lines.append(f"- {row['id']}{about}, {row['status']} by the user {ago(row['answered_at'])}: "
                      f"«{text}».{answer} {tail}")
+        if records is not None:
+            records[lines[-1]] = row
     return lines
 
 
@@ -822,6 +828,11 @@ SCHEMA = {
         "words": {"type": "string", "description": "Their answer in their own words, in place of answer, when "
                                                    "it's none of the choices and no plain yes or no."},
         "note": {"type": "string", "description": "What the user said, in their words, if it adds anything."},
+        "handled": {"type": "string", "description": "Bot Chat only: P1 after independently verifying the entire "
+                    "decision was carried out on every target, never on acceptance, status or a report alone."},
+        "evidence": {"type": "object", "additionalProperties": {"type": "string"},
+                     "description": "With handled: each ref to its exact verified work_progress.changed line."},
+        "inspect": {"type": "string", "description": "Bot Chat only: retrieve a decision (P1), not permission."},
         "withdraw": {"type": "string", "description": "An open question (P1) that no longer needs an answer."}},
         "required": []},
 }
