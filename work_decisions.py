@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from pathlib import Path
 import json
+import sqlite3
 import threading
 from typing import Any, NamedTuple, TypeGuard
 
@@ -21,6 +22,7 @@ class Action(NamedTuple):
     revision: str
     session: str
     item: str
+    prompt: str
     evidence: str = ""
     turn: float = 0
     succeeded: tuple[str, str] | None = None
@@ -70,11 +72,11 @@ def eligible(row: dict | None) -> TypeGuard[dict]:
     return row["status"] == "answered" and bool(row["answer"]) and row["answer"] in choices
 
 
-def dispatched(store: work_store.Store, chat: str, row: dict, ref: str, session: str, item: str) -> None:
+def dispatched(store: work_store.Store, chat: str, row: dict, ref: str, session: str, item: str, words: str) -> None:
     key = _key(store, chat, row)
     with _lock:
         _verified.pop(key, None)
-        _actions[key, ref] = Action(work_replay.fingerprint(row), session, item)
+        _actions[key, ref] = Action(work_replay.fingerprint(row), session, item, work_replay.fingerprint(words))
         _actions.move_to_end((key, ref))
         while len(_actions) > 256:
             _actions.popitem(last=False)
@@ -149,15 +151,46 @@ def applied(store: work_store.Store, work: work_store.Work, row: dict, evidence:
     return True
 
 
-def _state(row: dict, works: dict, events: dict, policy: str) -> str:
+def _latest_prompts(home: Path, sessions: list[str]) -> dict[str, str]:
+    """A correction can already be saved but not yet imported into the ledger.
+
+    Read each target's newest user row in one snapshot. Even a queued steer,
+    compaction, an unreadable transcript or an ambiguous row must fail full.
+    Only digests of prompt text leave this function.
+    """
+    try:
+        db = sqlite3.connect((home / "state.db").as_uri() + "?mode=ro", uri=True, timeout=0.2)
+        try:
+            db.execute("BEGIN")
+            stamps = {}
+            for session in sessions:
+                row = db.execute("SELECT content, active, display_kind FROM messages WHERE session_id = ? "
+                                 "AND role = 'user' ORDER BY id DESC LIMIT 1", (session,)).fetchone()
+                if not row or row[1] != 1 or row[2] == "steer" or not isinstance(row[0], str):
+                    return {}
+                stamps[session] = work_replay.fingerprint(row[0])
+            return stamps
+        finally:
+            db.close()
+    except (sqlite3.Error, ValueError):
+        return {}
+
+
+def _state(home: Path, row: dict, works: dict, events: dict, policy: str,
+           expected: dict[str, str] | None = None) -> str:
     parts = []
+    sessions = []
     for ref in work_store.proposal_refs(row):
         work = works.get(ref)
         if (not work or ref not in events or work.status != "done" or not work.last_result
                 or (work.progress or {}).get("screen") or work.reopened_at > work.turn_at):
             return ""
         parts.append((vars(work) | {"seen_at": 0}, events[ref]))
-    return work_replay.fingerprint(row, policy, parts)
+        sessions.append(work.session_id)
+    prompts = _latest_prompts(home, sessions)
+    if len(prompts) != len(sessions) or (expected is not None and prompts != expected):
+        return ""
+    return work_replay.fingerprint(row, policy, parts, prompts)
 
 
 def verify(store: work_store.Store, chat: str, row: dict, evidence: Any, policy: str, since: float) -> bool:
@@ -186,7 +219,8 @@ def verify(store: work_store.Store, chat: str, row: dict, evidence: Any, policy:
                (e["kind"] == "sent" and e["at"] > action.turn and e["source"].split(":")[1:2] != [action.item])
                for e in events[ref]):
             return False
-    version = _state(row, works, events, policy)
+    expected = {action.session: action.prompt for action in actions.values() if action}
+    version = _state(store.home, row, works, events, policy, expected)
     with _lock:
         if not version or any(_actions.get((key, ref)) != action for ref, action in actions.items()):
             return False
@@ -205,7 +239,7 @@ def verified(store: work_store.Store, chat: str, row: dict, works: dict, events:
     key = _key(store, chat, row)
     with _lock:
         expected = _verified.get(key)
-    if expected and expected == _state(row, works, events, policy):
+    if expected and expected == _state(store.home, row, works, events, policy):
         return expected
     with _lock:
         if _verified.get(key) == expected:

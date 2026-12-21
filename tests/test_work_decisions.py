@@ -109,7 +109,7 @@ def test_incomplete_or_changed_evidence_never_suffices(on, hermes, monkeypatch, 
     assert QUESTION in turn(rows) and QUESTION in turn(rows)
 
 
-@pytest.mark.parametrize("damage", ["restart", "truncated", "compact", "policy", "revision", "new_event", "missing"])
+@pytest.mark.parametrize("damage", ["restart", "truncated", "compact", "policy", "revision", "new_event", "missing", "unreadable"])
 def test_fail_full_after_a_real_shortened_note(on, hermes, monkeypatch, damage):
     setup_case(on, hermes)
     execute(on, hermes, monkeypatch)
@@ -118,6 +118,8 @@ def test_fail_full_after_a_real_shortened_note(on, hermes, monkeypatch, damage):
     assert QUESTION in turn(rows) and QUESTION not in turn(rows)
     if damage == "restart":
         work.work_decisions.clear()
+    elif damage == "unreadable":
+        (on.home / "state.db").rename(on.home / "unavailable.db")
     elif damage == "truncated":
         rows[0]["api_content"] = rows[0]["api_content"][:-4]
     elif damage == "compact":
@@ -163,6 +165,19 @@ def test_oversized_action_evidence_is_not_silently_clipped(on, hermes):
     assert not result["ok"] and str(work.work_store.EVENT_CHARS) in result["note"]
     assert not on.events("W1", kinds=("changed",))
     assert call("work_progress", {"changed": long}, session_id=WORKER)["ok"]
+
+
+@pytest.mark.parametrize("scenario", ["correction", "missing_transcript", "steer"])
+def test_worker_changes_before_ledger_sync_block_verification(on, hermes, monkeypatch, scenario):
+    setup_case(on, hermes)
+    execute(on, hermes, monkeypatch)
+    if scenario == "missing_transcript":
+        (on.home / "state.db").rename(on.home / "unavailable.db")
+    else:
+        _chat_db(on.home, [(WORKER, "user", "Correction: hold this rollout.", "steer" if scenario == "steer" else None)])
+    assert not verify()["ok"]
+    rows = []
+    assert QUESTION in turn(rows) and QUESTION in turn(rows)
 
 
 def test_queued_even_if_later_done_and_delivered_does_not_count(on, hermes, monkeypatch):

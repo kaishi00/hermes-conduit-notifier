@@ -4196,7 +4196,7 @@ def _deliver(store: work_store.Store, broker: work_broker.Broker, work: work_sto
     if kind == "send":
         work_coord.sent(store, work, said or words, item, outcome, own)
         if decision and outcome == "started" and (not tip or tip == work.session_id):
-            work_decisions.dispatched(store, work.coordinator, decision, work.ref, work.session_id, item)
+            work_decisions.dispatched(store, work.coordinator, decision, work.ref, work.session_id, item, words)
     how_it_went = {"started": "It's working on it now.", "redirected": "It took it into the turn it was working on.",
                    "steered": "It added it to the turn it's working on.",
                    "queued": "It's queued: it runs when the current turn ends."}[outcome]
