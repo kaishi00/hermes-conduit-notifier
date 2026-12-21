@@ -5627,6 +5627,27 @@ and Conduit offers Done and Not now but no Do it. When the entry's link,
 place or notes hold a Teams, Zoom, Google Meet or Webex join link, the look
 gets an `open` button labelled Join with that link.
 
+## Where Pulse can run
+
+Pulse needs `conduit_push` enabled **in the process hosting that profile's
+chats**: a gateway serving Conduit through its session authority, or a
+running dashboard / `hermes serve` with a session host. A messaging-only
+gateway or the CLI alone isn't enough. Pulse uses one leader per home.
+
+With `plugins.isolation: host`, the plugin runs separately. It can't reopen
+an idle Conduit chat and submit a turn. Pulse can stay switched on without
+running. Restarting the dashboard in the same mode won't help. Check the
+profile's `plugins.isolation` setting and the host logs. Pulse settings and
+`hermes conduit-push pulse status` explain this when available; some Hermes
+versions skip plugin CLI commands in host mode, and a missing plugin route
+can't show the warning.
+
+If you trust **all** enabled plugins and control this profile, you can use
+`hermes config set plugins.isolation in_process` for that profile and restart
+the chat host. This changes isolation for the whole profile, not just Pulse.
+Otherwise keep isolation and leave Pulse off. Conduit never changes this
+setting for you.
+
 ## Pulse says when its turns fail (plugin 0.225.0+)
 
 Pulse's reports, briefs, follow-ups and delivery checks are turns in its

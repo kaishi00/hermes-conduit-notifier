@@ -709,6 +709,8 @@ def _hosts_chats() -> bool:
     the CLI have neither. A Hermes from before the plugin manager knew of a
     session host (before v0.22.0, notifier#513) has no such flag: there the
     dashboard is the process with its web server loaded."""
+    if os.environ.get("HERMES_PLUGIN_HOST_PROCESS") == "1":
+        return False  # even an imported method table here is not the parent's
     if host.on_authority():
         return True
     manager = getattr(_ctx, "_manager", None)
@@ -721,31 +723,61 @@ def _dashboard_here() -> bool:
     return DASHBOARD_MODULE in sys.modules
 
 
+def recently_ticked(ticked: Any, now: float) -> bool:
+    return isinstance(ticked, (int, float)) and not isinstance(ticked, bool) and now - ticked <= STALE_TICK_S
+
+
+def isolation_problem() -> str:
+    """Read the profile setting, not Hermes's isolation_mode(): a host child
+    reports in_process to avoid recursion. The child marker alone also covers
+    other profiles' dashboard routes, even without explicit isolation."""
+    try:
+        from hermes_cli.config import load_config
+        plugins = load_config().get("plugins")
+    except Exception:  # older Hermes or unreadable config: don't guess
+        return ""
+    if isinstance(plugins, dict) and str(plugins.get("isolation")).strip().lower() == "host":
+        return ("Pulse can't send turns with plugins.isolation: host. It needs plugins.isolation: in_process "
+                "and a restart of the gateway or dashboard that hosts your chats. Only switch if you trust "
+                "all enabled plugins; this changes isolation for the whole profile.")
+    return ""
+
+
 def host_problem() -> str:
-    """Why the dashboard answering a request can't run Pulse: "hermes_too_old"
-    when its Hermes has no session host Pulse can send turns through, else "".
+    """Why the dashboard answering a request can't run Pulse: a description
+    for an isolated host, the legacy hermes_too_old code, or no known problem.
     A gateway's listener is left out: its chats wait on its session authority.
     From the process alone, never _ctx: the dashboard's routes load their own
     copy of this module (core._plugin_package_module), which never registers."""
+    if os.environ.get("HERMES_PLUGIN_HOST_PROCESS") == "1":
+        return isolation_problem()
     if not _dashboard_here() or host.gateway_runs_here() or host.available():
         return ""
     return "hermes_too_old"
 
 
 def _say_no_host() -> None:
-    """Once, in a dashboard whose Hermes can't run Pulse while it's on, so a
-    silent loop has a line in the log (notifier#513)."""
+    """Explain a silent loop once in a dashboard or an isolated plugin host."""
     global _said_no_host
-    if _said_no_host or not host_problem():
+    if _said_no_host or not (_dashboard_here() or os.environ.get("HERMES_PLUGIN_HOST_PROCESS") == "1"):
         return
     try:
-        if not (Path(get_hermes_home()) / store.DB_NAME).exists() or not open_store(get_hermes_home()).get("enabled"):
+        home = get_hermes_home()
+        if not (Path(home) / store.DB_NAME).exists():
+            return
+        settings = open_store(home)
+        if not settings.get("enabled") or recently_ticked(settings.get("last_tick_at"), time.time()):
             return
     except Exception:  # noqa: BLE001 — an unreadable store is no reason to fail every tick
         logger.debug("conduit_push: Pulse couldn't read whether it's on", exc_info=True)
         return
-    logger.warning("conduit_push: Pulse is on, but this Hermes can't run it: its dashboard has no session host "
+    problem = host_problem()
+    if not problem:
+        return
+    if problem == "hermes_too_old":
+        problem = ("Pulse is on, but this Hermes can't run it: its dashboard has no session host "
                    "that takes a turn into a chat (session.resume and prompt.submit). Update Hermes.")
+    logger.warning("conduit_push: %s", problem)
     _said_no_host = True
 
 
