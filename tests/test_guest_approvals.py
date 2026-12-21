@@ -315,6 +315,72 @@ def test_hermes_saying_the_approval_isnt_pending_closes_the_prompt(loop, lane, a
     settle(loop)
 
 
+@pytest.mark.parametrize("change", ["remove", "replace", "regrant", "same", "device", "revoke", "run", "settled"])
+def test_pending_approval_is_bound_to_the_original_run_and_grant(root, lane, api, fast, change):
+    markers = {"laifu": "first", "kumo": "second"}
+    records = records_module.GuestRecords(root, profile_names=lambda: set(markers), profile_identity=markers.get)
+    loop = make_loop(root, lane, records=records)
+    device = peer("dev-a")
+    guest = add_guest(records, device.id, bots=("laifu", "kumo"))
+    tid = "turn-routing"
+    api.stream = lambda session_id, body: asking(api, "req_1")
+    try:
+        lane.deliver(device, protocol.SEND, send(tid))
+        loop.poll_once(wait=0)
+        assert _until(lambda: prompts(lane, device))
+        assert len(prompts(lane, device)) == 1 and not approvals(api)
+        if change == "revoke":
+            records.revoke(guest.id)
+        elif change == "device":
+            records.remove_device(guest.id, device.id)
+        elif change == "run":
+            loop.ledger.set_run(tid, "run_different")
+        elif change == "settled":
+            assert loop.ledger.close_prompt(tid, "req_1")
+        elif change == "replace":
+            markers["laifu"] = "replacement"
+        else:
+            removed = records.update(guest.id, bots=("kumo",))
+            if change in ("regrant", "same"):
+                if change == "regrant":
+                    markers["laifu"] = "replacement"
+                records.update(guest.id, bots=guest.bots, grant_revision=removed.grant_revision)
+        # The already-acquired envelope can reach its handler after the change.
+        reply = handlers.on_answer(loop, guest, device, answer(tid, "req_1", "always"))
+        assert not reply["ok"] and not approvals(api)
+        assert not loop.ledger.allowed(guest.id, "laifu")
+    finally:
+        try:
+            loop.stop_turn(tid)
+            settle(loop)
+        finally:
+            loop.stop()
+
+
+def test_regrant_during_hermes_answer_cannot_keep_always(loop, lane, api, records, fast, monkeypatch):
+    guest = add_guest(records, "dev-a", bots=("laifu", "kumo"))
+    device = peer("dev-a")
+    api.stream = lambda session_id, body: asking(api, "req_1")
+    lane.deliver(device, protocol.SEND, send("turn-regrant"))
+    loop.poll_once(wait=0)
+    assert _until(lambda: prompts(lane, device))
+    assert not approvals(api)
+    post = turns.answer_approval
+
+    def change_after_post(*args):
+        post(*args)
+        removed = records.update(guest.id, bots=("kumo",))
+        records.update(guest.id, bots=guest.bots, grant_revision=removed.grant_revision)
+
+    monkeypatch.setattr(turns, "answer_approval", change_after_post)
+    lane.deliver(device, protocol.ANSWER, answer("turn-regrant", "req_1", "always"))
+    loop.poll_once(wait=0)
+    settle(loop)
+    assert len(approvals(api)) == 1 and approvals(api)[0]["body"]["choice"] == "once"
+    assert replies(lane, device)[-1] == protocol.reply_body("a-turn-regrant-always", {"choice": "once"})
+    assert not loop.ledger.allowed(guest.id, "laifu")
+
+
 def test_another_guest_cannot_answer(loop, lane, api, records, fast):
     add_guest(records, "dev-a")
     add_guest(records, "dev-b", name="Ben")

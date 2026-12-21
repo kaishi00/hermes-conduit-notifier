@@ -613,9 +613,13 @@ class Ledger:
             return [r[0] for r in connection.execute(
                 "SELECT prompt FROM prompts WHERE turn_id=? AND open=1 ORDER BY rowid", (turn_id,))]
 
-    def close_prompt(self, turn_id: str, prompt: str) -> bool:
-        """Closes an open prompt: True for the one call that closed it."""
+    def close_prompt(self, turn_id: str, prompt: str, *, run_id: Optional[str] = None) -> bool:
+        """Claim the answer once, in the same transaction as the live-run check."""
         with self._write() as connection:
+            if run_id is not None and not connection.execute(
+                    "SELECT 1 FROM turns WHERE id=? AND run_id=? AND state IN ('running','waiting')",
+                    (turn_id, run_id)).fetchone():
+                return False
             return connection.execute("UPDATE prompts SET open=0 WHERE turn_id=? AND prompt=? AND open=1",
                                       (turn_id, prompt)).rowcount > 0
 

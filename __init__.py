@@ -2038,8 +2038,10 @@ def _approval_route(kwargs: dict[str, Any], held: tuple[str, ...] = ()) -> tuple
 def _pending_approval_id(kwargs: dict[str, Any]) -> str:
     """Hermes omits the request id on some hook versions. Pin the pending queue
     entry only when its command and description agree; never follow its successor."""
-    from approval.gate import get_pending_gateway_approval
-
+    try:
+        from approval.gate import get_pending_gateway_approval
+    except ImportError:
+        return ""  # No checkable request on older Hermes: never release a held card.
     entry = get_pending_gateway_approval(kwargs["session_key"])
     if kwargs.get("request_id") and (not entry or entry.get("request_id") != kwargs["request_id"]):
         return ""
