@@ -15,6 +15,15 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.328.2 (2026-12-22)
+
+### Fixes
+
+- A workstream waiting on a background job no longer reports itself finished when it's asked something meanwhile
+  and answers that it's still working. Its Bot Chat hears once, when the job is done.
+- An interactive card that fails with an enormous error no longer copies all of it out of the card, which could stop
+  the other cards in the app too.
+
 ## 0.328.1 (2026-12-22)
 
 ### Fixes
