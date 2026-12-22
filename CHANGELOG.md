@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.329.3 (2026-12-22)
+
+### Fixes
+
+- When a workstream carries out a decision again and reports it in the same words as before, its Bot Chat can now
+  mark the decision as handled. Before, the repeated words counted as old evidence, so the full question kept coming
+  back in the Bot Chat's notes.
+
 ## 0.329.2 (2026-12-22)
 
 ### Fixes
