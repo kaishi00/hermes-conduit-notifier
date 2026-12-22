@@ -887,7 +887,12 @@ def _at_screen(home: Any, session_ids: list[str]) -> bool:
         # gateway's authority can label its chat cli.
         if transport is None and any(turn_surface.sent_from_conduit_on_authority(value) for value in session_ids):
             elsewhere = True
-        if not elsewhere and reply_sources.turn_source(platform, transport) in SCREEN_SOURCES:
+        source = reply_sources.turn_source(platform, transport)
+        if source is None and transport is None:
+            # A client typing into a chat the authority runs says which it is
+            # when it connects: Hermes Desktop, the web dashboard, the TUI.
+            source = reply_sources.turn_client_source()
+        if not elsewhere and source in SCREEN_SOURCES:
             return True
         # Hermes' terminal app: no app socket, and not a messaging platform.
         # A fanout is app clients (a chat open on several), never a terminal.

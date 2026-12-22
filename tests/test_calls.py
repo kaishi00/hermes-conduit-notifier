@@ -2249,6 +2249,16 @@ def test_a_question_at_a_screen_rings_before_hermes_gives_up_on_it(home, fake, c
 
 
 
+@pytest.mark.parametrize("client, at_screen", [("desktop", True), ("terminal", True), (None, False)])
+def test_a_turn_another_client_sent_on_the_authority_is_at_its_screen(home, monkeypatch, client, at_screen):
+    _from(monkeypatch, "local", None)
+    monkeypatch.setattr(calls.chat_on_screen, "on_screen", lambda home, session: False)
+    monkeypatch.setattr(calls.reply_sources, "turn_client_source", lambda: client)
+    assert calls._at_screen(home, ["st-1"]) is at_screen
+    monkeypatch.setitem(calls.turn_surface._authority_turns, "st-1", True)
+    assert calls._at_screen(home, ["st-1"]) is False, "Conduit sent it"
+
+
 def test_a_cli_labelled_turn_conduit_reported_isnt_at_a_terminal(home, monkeypatch):
     # The gateway's authority labels a chat made without a source cli.
     _from(monkeypatch, "cli", None)

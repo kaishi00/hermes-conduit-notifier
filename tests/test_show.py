@@ -631,6 +631,19 @@ def test_a_cli_labelled_turn_conduit_reported_draws_its_cards(tool_home, monkeyp
     assert _call({"title": "Dinner", "cards": [MAP]}, session_id="s2")["error"] == "not_conduit", "another chat's"
 
 
+@pytest.mark.parametrize("client, drawn", [("desktop", False), ("terminal", False), (None, True)])
+def test_a_turn_another_client_sent_on_the_authority_draws_no_cards(tool_home, monkeypatch, client, drawn):
+    # No socket and a local label: the client's own announcement tells it apart.
+    _exchange(PresentStore(tool_home), features=("chat-cards",))
+    _bound_platform(monkeypatch, "local")
+    monkeypatch.setattr(tool.reply_sources, "turn_client_source", lambda: client)
+    answer = _call({"title": "Dinner", "cards": [MAP]}, session_id="s1")
+    assert (answer.get("ok") is True) is drawn
+    assert drawn or answer["error"] == "not_conduit"
+    monkeypatch.setitem(tool.turn_surface._authority_turns, "s1", True)
+    assert _call({"title": "Dinner", "cards": [MAP]}, session_id="s1")["ok"] is True, "Conduit's report outranks it"
+
+
 def test_a_turn_source_lookup_that_fails_draws_no_cards(tool_home, monkeypatch):
     _exchange(PresentStore(tool_home), features=("chat-cards",))
 
