@@ -15,6 +15,15 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.329.2 (2026-12-22)
+
+### Fixes
+
+- A message typed in Hermes Desktop, the web dashboard or the terminal app on a
+  recent Hermes gets its board as text there instead of cards only Conduit can
+  draw, and its alert call waits as it does for any turn you're following at a
+  screen.
+
 ## 0.329.1 (2026-12-22)
 
 ### Fixes
