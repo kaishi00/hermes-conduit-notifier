@@ -7054,8 +7054,12 @@ def _process_stall(key: tuple[str, str], held: tuple[str, Optional[float]]) -> N
         _report(home, work, f"- {ref}: {note} Couldn't confirm delivery to its workstream.")
 
 
-def _routine_wait(home: Path, store: work_store.Store, work: work_store.Work, turn: Any) -> str:
-    """A notification opt-out alone says nothing about an answer or a continuation."""
+def _routine_wait(home: Path, store: work_store.Store, work: work_store.Work, turn: Any,
+                  live: Optional[_Rejoin] = None) -> str:
+    """The exact wait a marked "Still working." stands for, or "". A
+    notification opt-out alone says nothing about an answer or a continuation:
+    it needs this turn's one launch or, in a turn that launched nothing,
+    ``live``, the wait this turn interrupted, its job just proven running."""
     from . import explicit_progress
 
     try:
@@ -7065,7 +7069,13 @@ def _routine_wait(home: Path, store: work_store.Store, work: work_store.Work, tu
         key = (str(home), work.ref)
         with _wake_lock:
             receipt = _process_receipts.get(key)
-            if not receipt or not receipt[2] or receipt[0] != work.turn_at or _agents.get(key):
+            if _agents.get(key):
+                return ""
+            if receipt:
+                handle = receipt[1] if receipt[2] and receipt[0] == work.turn_at else ""
+            else:
+                handle = live.owner.handle if live and live.deadline > time.monotonic() else ""
+            if not handle:
                 return ""
         cards = _shown(store, work.ref)
         if cards is not None:
@@ -7077,7 +7087,7 @@ def _routine_wait(home: Path, store: work_store.Store, work: work_store.Work, tu
                 or store.unsettled_steps(work.ref, work.turn_at)
                 or work.ask_id or (work.progress or {}).get("ready") or _screen_ask(work.progress, work.turn_at)):
             return ""
-        note = f"Waiting for {receipt[1]}."
+        note = f"Waiting for {handle}."
         return note if _PROCESS_WAIT.fullmatch(note) else ""
     except Exception:  # noqa: BLE001 — unreadable or uncertain: deliver normally
         return ""
@@ -7143,13 +7153,15 @@ def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool, progress
         _notice_user_words(home, store, work, began)
         store.update(work.ref, status="interrupted", last_result=text, only_if=_SETTLES)
         return True
-    # Check only the precise prior wait, outside the wake lock. A handleless
-    # status still needs a fresh launch, even after an unrelated follow-up.
+    # Check only the precise prior wait, outside the wake lock. A marked
+    # "Still working." can stand for it as it can for a fresh launch (notifier
+    # issue 1878); an unmarked one is an ordinary report.
+    routine = bool(not failed and progress_turn and text == "Still working." and session_id == work.session_id)
     rejoin = (prior_wait if prior_wait and not failed and work.turn_at == prior_wait.turn
-              and text == f"Waiting for {prior_wait.owner.handle}." and session_id == work.session_id
+              and (routine or text == f"Waiting for {prior_wait.owner.handle}.") and session_id == work.session_id
               and _same_process(home, prior_wait.owner, session_id) else None)
-    if not failed and progress_turn and text == "Still working." and session_id == work.session_id:
-        text = _routine_wait(home, store, work, progress_turn) or text
+    if routine:
+        text = _routine_wait(home, store, work, progress_turn, rejoin) or text
     wait = _PROCESS_WAIT.fullmatch(text) if not failed and _watched(work) and not work.closed_at else None
     timer = None
     with _wake_lock:

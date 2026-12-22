@@ -268,3 +268,46 @@ test("a tap's bound label is a message too, so one that isn't plain keeps its st
   assert.equal(plain.card.sections[0].items[0].label, "Book 2 seats");
   assert.deepEqual(plain.errors, []);
 });
+
+test("a card's own error is cut before it leaves the worker, however it was thrown", () => {
+  const throwing = (code) => runtime().createCard({
+    type: "composed",
+    state: [{ name: "n", number: 1 }],
+    code,
+    sections: [{ items: [{ kind: "button", label: "Go", action: "run", on: "go" }, { kind: "text", text: "Kept" }] }],
+  }).dispatch({ path: "sections.0.items.0" });
+  for (const thrown of ["new Error('x'.repeat(3e6))", "'x'.repeat(3e6)", "{ message: ['x'.repeat(3e6)] }"]) {
+    const out = throwing(`function go() { throw ${thrown}; }`);
+    assert.equal(out.errors.length, 1);
+    assert.equal(out.errors[0].length, 500);
+    assert.ok(out.errors[0].startsWith("sections.0.items.0: x") && out.errors[0].endsWith("\u2026"));
+    assert.equal(out.card.sections[0].items[1].text, "Kept");
+  }
+  // One that can't be read as text is said, not thrown again.
+  const unreadable = throwing("function go() { throw { toString() { throw 1; } }; }");
+  assert.deepEqual(unreadable.errors, ["sections.0.items.0: an error that can't be read"]);
+  // The name a handler gives is the card's own text too.
+  const named = throwing("function go() { return { ['y'.repeat(3e6)]: 1 }; }");
+  assert.equal(named.errors[0].length, 500);
+});
+
+test("a worker's answer stays small when a card's errors are huge, on load too", () => {
+  const posted = [];
+  class WorkerGlobalScope {}
+  const scope = Object.assign(new WorkerGlobalScope(), { WorkerGlobalScope, postMessage: (answer) => posted.push(answer) });
+  new Function("globalThis", source)(scope);
+  const huge = "x".repeat(1e6);
+  const items = Array.from({ length: 30 }, () => ({ kind: "text", text: "Kept", bind: [{ to: "text", expr: "bad()" }] }));
+  scope.onmessage({ data: { op: "load", id: 1, card: {
+    type: "composed", state: [], code: `function derive() { return { bad() { throw new Error("${huge}"); } }; }`,
+    sections: [{ items }],
+  } } });
+  // A failure outside the card's own parts takes the other way out.
+  const broken = {};
+  Object.defineProperty(broken, "state", { get() { throw new Error(huge); } });
+  scope.onmessage({ data: { op: "load", id: 2, card: broken } });
+  assert.deepEqual(posted.map((answer) => answer.id), [1, 2]);
+  assert.equal(posted[0].errors.length, 20);
+  assert.equal(posted[1].errors[0].length, 500);
+  assert.ok(JSON.stringify(posted[0].errors).length < 20 * 510);
+});
