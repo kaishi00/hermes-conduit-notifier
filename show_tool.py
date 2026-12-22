@@ -1391,14 +1391,19 @@ def _desktop_app() -> bool:
 
 def _source_of(session: str) -> str | None:
     """Where the turn came from. Conduit's own report outranks the platform
-    on the gateway's authority, which can label its chat cli (the same
-    answer __init__._turn_source gives the board rule)."""
+    on the gateway's authority, which can label its chat cli, and any other
+    client there says which it is when it connects (the same answers
+    __init__._turn_source gives the board rule)."""
+    source = _turn_source()
     try:
-        if reply_sources.current_transport() is None and turn_surface.sent_from_conduit_on_authority(session):
-            return "conduit"
+        if reply_sources.current_transport() is None:
+            if turn_surface.sent_from_conduit_on_authority(session):
+                return "conduit"
+            if source is None:
+                return reply_sources.turn_client_source()
     except Exception:  # noqa: BLE001 — _turn_source answers a failed lookup
         logger.debug("conduit_push: the turn's connection is unreadable", exc_info=True)
-    return _turn_source()
+    return source
 
 
 def _turn_source() -> str | None:
