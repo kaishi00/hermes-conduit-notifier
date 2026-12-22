@@ -772,7 +772,7 @@ def _pulse(args: argparse.Namespace) -> int:
     if pulse_store.get("enabled"):
         ticked, now = pulse_store.get("last_tick_at"), time.time()
         if not pulse.recently_ticked(ticked, now):
-            problem = pulse.isolation_problem() or (
+            problem = isolation_warning() or (
                 f"the dashboard hasn't run Pulse in the last {int(pulse.STALE_TICK_S // 60)} minutes. "
                 "Check that it's running this build and was restarted after `plugins install`; "
                 "if it was, its log says when its Hermes can't run Pulse.")

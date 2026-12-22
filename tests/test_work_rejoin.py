@@ -183,7 +183,7 @@ def test_a_marked_still_working_keeps_the_wait_a_follow_up_interrupted(on, herme
     assert "build passed" in wake["text"] and on.get("W1").status == "done"
 
 
-@pytest.mark.parametrize("case", ["exited", "expired", "second_launch", "agent", "news", "no_wait"])
+@pytest.mark.parametrize("case", ["exited", "expired", "agent", "news", "no_wait"])
 def test_a_marked_still_working_needs_the_live_wait_and_no_news(on, hermes, job, case):
     begin(on, hermes)
     finish("Built the first half." if case == "no_wait" else WAIT)
@@ -195,9 +195,6 @@ def test_a_marked_still_working_needs_the_live_wait_and_no_news(on, hermes, job,
     work.turn_started(WORKER_1)
     if case == "exited":
         job.exited = True
-    if case == "second_launch":
-        work._process_receipt(on.home, on.get("W1"), WORKER_1,
-                              {"session_id": "proc_000000000001", "notify_on_complete": False, "exit_code": 0})
     if case == "agent":
         work.agent_started("child-1", WORKER_1)
     if case == "news":
@@ -209,3 +206,17 @@ def test_a_marked_still_working_needs_the_live_wait_and_no_news(on, hermes, job,
         return
     assert not on.get_meta("held:W1") and on.get("W1").status == "done"
     assert submitted_to(hermes, BOT_CHAT)
+
+
+def test_a_marked_still_working_names_a_second_launch_as_the_doubt(on, hermes, job):
+    """As the handle's own words do: the update never says only "Still working."."""
+    begin(on, hermes)
+    finish()
+    hermes.calls.clear()
+    work.turn_started(WORKER_1)
+    work._process_receipt(on.home, on.get("W1"), WORKER_1,
+                          {"session_id": "proc_000000000001", "notify_on_complete": False, "exit_code": 0})
+    routine(on)
+    assert on.get("W1").status == "failed" and not on.get_meta("held:W1")
+    text = submitted_to(hermes, BOT_CHAT)[0]["text"]
+    assert "still running" in text and "another background job" in text and "Still working." not in text

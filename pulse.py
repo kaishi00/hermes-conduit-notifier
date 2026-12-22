@@ -187,7 +187,11 @@ def build_stamp() -> str:
 
 _build = build_stamp()
 _said_stale = False
-_said_no_host = False
+# Per profile, when to look again whether this process can't run Pulse: never,
+# once said. Each loaded copy of this module says it once (the dashboard's
+# routes load their own, which never ticks).
+_next_host_check: dict[str, float] = {}
+HOST_CHECK_S = 600.0
 
 
 def _owner_gone(owner: Any) -> bool:
@@ -757,12 +761,18 @@ def host_problem() -> str:
 
 
 def _say_no_host() -> None:
-    """Explain a silent loop once in a dashboard or an isolated plugin host."""
-    global _said_no_host
-    if _said_no_host or not (_dashboard_here() or os.environ.get("HERMES_PLUGIN_HOST_PROCESS") == "1"):
+    """Explain a silent loop once per profile in a dashboard or an isolated
+    plugin host. With nothing to say, the store and the config are read again
+    every HOST_CHECK_S rather than every tick, so Pulse turned on later or a
+    changed isolation still shows (notifier issue 1845)."""
+    if not (_dashboard_here() or os.environ.get("HERMES_PLUGIN_HOST_PROCESS") == "1"):
         return
     try:
         home = get_hermes_home()
+        now = time.monotonic()
+        if now < _next_host_check.get(str(home), 0.0):
+            return
+        _next_host_check[str(home)] = now + HOST_CHECK_S
         if not (Path(home) / store.DB_NAME).exists():
             return
         settings = open_store(home)
@@ -778,7 +788,7 @@ def _say_no_host() -> None:
         problem = ("Pulse is on, but this Hermes can't run it: its dashboard has no session host "
                    "that takes a turn into a chat (session.resume and prompt.submit). Update Hermes.")
     logger.warning("conduit_push: %s", problem)
-    _said_no_host = True
+    _next_host_check[str(home)] = float("inf")
 
 
 def tick(now: Optional[float] = None) -> None:
