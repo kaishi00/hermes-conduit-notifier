@@ -974,7 +974,9 @@ def test_the_model_draws_cards_only_when_they_help():
     # The rule beside every turn and the description set the bar; the user's own wishes come first.
     skill = (pathlib.Path(tool.__file__).parent / "skills" / tool.SKILL_NAME / "SKILL.md").read_text(encoding="utf-8")
     for text in (tool.BOARD_RULE, tool.SCHEMA["description"], skill):
-        assert "most answers" in text.lower() and "how they want cards used, do as they say" in text
+        assert "how they want cards used, do as they say" in text
+        assert "most answers" not in text.lower(), "no default-to-text framing"
+        assert "plain text" not in text.lower(), "no default-to-text framing"
     assert "Prefer cards, which Conduit draws natively, on a call or in a typed chat" not in tool.SCHEMA["description"]
     # Eric, 2026-11-24: nothing stops a reply drawing several boards.
     assert "At most one board" not in tool.BOARD_RULE
@@ -983,6 +985,10 @@ def test_the_model_draws_cards_only_when_they_help():
     assert "second board in a reply only when" in " ".join(skill.split())
     for text in (tool.BOARD_RULE, tool.SCHEMA["description"], skill):
         assert "the weather" in text, "the three set the same bar"
+        assert "architecture" in text and "workflow" in text
+        assert "never for an explanation" not in text
+    assert "substantive explanation" in tool.BOARD_RULE
+    assert "depth the task requires" in tool.IN_CHAT_NOTE
     # The user's wishes stand as their own sentence, not inside the "never" list.
     assert "a few points. When the user has said how they want cards used" in tool.SCHEMA["description"]
     assert "bullet points. When the user has said how they want cards used" in " ".join(skill.split())

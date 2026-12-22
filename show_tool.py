@@ -76,9 +76,10 @@ SCHEMA: dict[str, Any] = {
         "Show something on the user's phone screen in Conduit. On a voice call, use it for anything better seen "
         "than heard: tables, charts, forecasts, recipes and other step-by-step instructions, lists, comparisons, "
         "code, images and links, and whenever the user asks to see or show something. Never ask whether to show a "
-        "card: show it, or answer in text. In a typed chat most answers need no card: use one only when the user "
-        "asks to see something or it shows what prose and a short list can't (the weather or a forecast, several "
-        "places, a plan by day, numbers to compare, a list to tick off, a diff), never for an explanation, advice, a short "
+        "card: show it, or answer in text. In a typed chat, show a card when the user "
+        "asks to see something or a visual materially improves understanding (the weather or a forecast, several "
+        "places, a plan by day, numbers to compare, a workflow, system architecture, UI states, a list to tick off, a diff). "
+        "Use visuals proactively for substantial explanations of relationships or processes; skip them for a trivial "
         "answer or a few points. When the user has said how they want cards used, do as they say. When you do "
         "show something, prefer cards, which Conduit draws natively: a map with pins and a route, one place in detail, several "
         "places to swipe through, big numbers (stats), a line, bar or pie chart, a weather forecast, a comparison "
@@ -115,13 +116,13 @@ SCHEMA: dict[str, Any] = {
         "one, and media may be a direct https link or a local image file inside the gateway's images, screenshots or "
         "cache folder (such as a screenshot path from a tool result). For anything else, "
         "write Markdown: tables for data, numbered lists for steps, ![description](url) for images (direct image "
-        "URLs you actually found) and [title](url) for links. Then say in a sentence that it's on their screen and "
+        "URLs you actually found) and [title](url) for links. On a voice call, say in a sentence that it's on their screen and "
         "give the gist; don't read it out, and don't repeat it in your reply. In a typed chat, use it only for "
-        "cards and write the rest in your reply: Markdown alone shows nothing there. If the answer lists "
+        "cards and write the rest in your reply at the depth the task requires: Markdown alone shows nothing there. If the answer lists "
         f"problems, fix those cards and show the whole board again. The cards parameter lists each card field "
         f"without its inside: before you first fill a field in this chat, call with card_fields naming it (and "
-        f"no cards) to read its shape. For a trip plan, a comparison, a dashboard, a tracker or "
-        f"options to choose between, load "
+        f"no cards) to read its shape. For a trip plan, a comparison, an architecture or workflow explanation, "
+        f"a dashboard, a tracker or options to choose between, load "
         f"skill_view(\"conduit_push:{SKILL_NAME}\") first."
     ),
     "parameters": {
@@ -175,7 +176,7 @@ NO_LOCAL_MEDIA_NOTE = ("This version of Conduit can't draw local host images ins
 SHOWN_NOTE = ("On the user's screen. Say in a sentence that it's there and give the gist; don't read it out or "
               "repeat it in your reply.")
 IN_CHAT_NOTE = ("The cards are shown in the chat; Markdown isn't, so put anything else in your reply. Give the "
-                "gist in a sentence or two; don't repeat the cards' details.")
+                "explanation at the depth the task requires; do not repeat the cards' details.")
 TYPED_CHAT_NOTE = ("This turn shows in the chat, not on a call's screen, and the chat draws cards but not Markdown, "
                    "so nothing was shown: write it in your reply instead.")
 CHAT_NO_CARDS_NOTE = ("This version of Conduit draws no cards in a chat. Put the markdown below in your reply "
@@ -234,12 +235,12 @@ REVIEW_ELSEWHERE_NOTE = ("cards[{index}].review: {id} belongs to {ref}, which ma
                          "with for {ref}, and send what the user says about it to {ref} with work_send")
 
 
-BOARD_RULE = ("[Conduit draws boards, but most answers read best as plain text: an explanation, advice, a short "
-              "answer, a few points or a conversation get no board. Draw one only when the user asks to see "
-              "something or the answer would be hard to read without it (the weather or a forecast, places on a map, a plan by "
-              "day, numbers to compare across options or over time, a list to tick off, changes to code or a "
-              "config as a diff): show it with conduit_show as cards (through tool_search and tool_call when it's "
-              "deferred), with next for the obvious follow-ups, and keep your reply to the gist. Draw a second "
+BOARD_RULE = ("[Conduit draws boards. Draw a board proactively when a visual "
+              "materially improves understanding, even without an explicit request (the weather or a forecast, places on a map, "
+              "a plan by day, numbers to compare, system architecture, multi-stage workflows, UI states, a list to tick off, "
+              "changes to code or a config as a diff). For an explanatory visual, load the drawing-boards skill and choose a "
+              "format early; after research, show it with conduit_show as cards (through tool_search and tool_call when it's "
+              "deferred). Keep the substantive explanation in your reply alongside the board, without duplicating it. Draw a second "
               "board in a reply only when it shows something the first doesn't. When the user has said how they want cards used, do as they say. Never draw data "
               "as an HTML ::preview page.]")
 TEMPLATES_RULE = "[Your saved card templates (conduit_show type template): {names}.]"

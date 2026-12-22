@@ -1,6 +1,6 @@
 ---
 name: drawing-boards
-description: Recipes for boards in Conduit (conduit_show cards) - a trip plan, comparing options, a dashboard from the user's own data, a tracker, showing changes as a diff, options to look at and pick from (a quick pick or a design review in rounds), and composed cards with buttons and fields (an email ready to send, a day's agenda, watches, an idea to act on) and with state and code that answer on the device (calculators, scalers, planners), saved as templates - with which cards to use, in what order, and what to leave to the reply.
+description: Recipes for boards in Conduit (conduit_show cards) - a trip plan, comparing options, architecture and workflow explanations, a dashboard from the user's own data, a tracker, showing changes as a diff, options to look at and pick from (a quick pick or a design review in rounds), and composed cards with buttons and fields (an email ready to send, a day's agenda, watches, an idea to act on) and with state and code that answer on the device (calculators, scalers, planners), saved as templates - with which cards to use, in what order, and what to leave to the reply.
 ---
 
 # Drawing boards in Conduit
@@ -26,19 +26,21 @@ shows nothing. Then call it again with the board.
 
 ## Ground rules
 
-- **Only when it helps.** Most answers are plain text. Draw a board when the
-  user asks to see something or the answer would be hard to read without one
-  (the weather or a forecast, a plan by day, places on a map, numbers to
-  compare, a list to tick off, a diff), never for an explanation, advice, a
-  short answer or a few bullet points. When the user has said how they want cards used, do as they say.
+- **When it helps.** Draw a board
+  proactively when a visual materially improves understanding, even without
+  an explicit request (the weather or a forecast, a plan by day, places on a
+  map, numbers to compare, system architecture, multi-stage workflows, UI
+  states, a list to tick off, a diff). Skip decorative cards for a short answer
+  or a few bullet points. When the user has said how they want cards used, do as they say.
 - **Real data only.** Numbers, prices, ratings, forecasts and photos come
   from a tool, a site or the user's files, and name their source. Never fill
   a table with guesses. For a screenshot or image file you produced locally
   (in the gateway's `images`, `screenshots` or `cache` folder), pass its path
   or `MEDIA:<path>` on a `media` card or a `composed` card's `image` element,
   and reuse the same `live` name to swap the frame in place as work proceeds.
-- **Short reply.** The board carries the detail; your reply gives the gist in
-  a sentence or two and never repeats the cards.
+- **Complement the board.** Keep the explanation at the depth the task
+  requires; use prose for reasoning, caveats and details that the visual does
+  not communicate. Do not repeat the cards.
 - **One board is usually enough.** Draw a second board in a reply only when
   it shows something the first doesn't. To change a board, show the whole
   board again. A card with a `live` name replaces the earlier one of that name.
@@ -79,6 +81,16 @@ For "compare NVDA, AAPL and MSFT this year" or "which of these laptops".
    `recommended` at most.
 
 `next`: "Over 5 years", "Add Google", "Which is cheapest to run?".
+
+## Explaining systems and workflows
+
+For architecture, state transitions or a process with multiple stages, identify
+what the visual needs to communicate before researching the details. Once the
+relationships are verified, use a timeline for a sequence, composed cards for
+components and state, or supported HTML or media for a diagram that cards cannot
+express well. Keep the written explanation alongside it. A table or an ASCII
+diagram alone is not a rich visual. On clients that cannot display the selected
+format, use the supported fallback.
 
 ## A dashboard from the user's data
 

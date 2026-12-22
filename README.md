@@ -4545,13 +4545,17 @@ the schema's `board` section.
   list of named values). The newest save wins. Hermes hears a changed card
   once, at the chat's next turn, with its values.
 - **Recipes.** The `conduit_push:drawing-boards` skill holds the plans for a
-  trip, a comparison, a dashboard from the user's data and a tracker. On a
-  turn from a Conduit that draws boards, Hermes gets a short rule on when to
-  draw one: only when the user asks to see something or the answer would be
-  hard to read without it, never for an explanation, advice or a short
-  answer, a second one in a reply only when it shows something the first
-  doesn't, the user's own wishes about cards first, and
-  never data as an HTML `::preview` page. A Conduit that draws the HTML a
+  trip, a comparison, architecture and workflow explanations, a dashboard
+  from the user's data and a tracker. On a turn from a Conduit that draws
+  boards, Hermes gets a short rule on when to draw one: proactively when a
+  visual materially improves understanding, even without an explicit request
+  (the weather or a forecast, places on a map, a plan by day, numbers to
+  compare, system architecture, multi-stage workflows, UI states, a list to
+  tick off, a diff), loading the skill for an explanatory visual to choose a
+  format early and keeping the substantive explanation in the reply
+  alongside the board, a second one in a reply only when it shows something
+  the first doesn't, the user's own wishes about cards first, and never data
+  as an HTML `::preview` page. A Conduit that draws the HTML a
   reply writes (`reply-html` in its exchange: a page in a card, and
   `<details>`, `<mark>`, `<kbd>` and colored text) hears it may write HTML,
   but only for a visual no card covers, never for data a card can show.
