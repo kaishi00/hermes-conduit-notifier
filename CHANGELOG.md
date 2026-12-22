@@ -15,6 +15,16 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.329.1 (2026-12-22)
+
+### Fixes
+
+- A workstream asked for news while a background job runs, and that started a second job it can't be sure of, now
+  tells its Bot Chat which one is in doubt instead of only "Still working."
+- A decision whose choices were shortened is always shown to the Bot Chat in full.
+- Where Pulse can't run because plugins are isolated, the plugin checks its settings every ten minutes instead of
+  every tick.
+
 ## 0.329.0 (2026-12-22)
 
 ### Fixes
