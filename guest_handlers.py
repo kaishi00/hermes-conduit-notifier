@@ -7,7 +7,9 @@ device (``GuestPeer``) and the parsed request. A handler returns the
 envelopes. The loop sends the reply and keeps it for ``req``'s redeliveries,
 except for codes that may pass (``TRANSIENT_CODES``).
 
-A send (``on_send``) is checked in this order: a turn id the ledger already
+A send (``on_send``) is checked in this order: a bot whose grant can't be used
+now (``stale_bot``, ``unavailable``), a Classic call's mark (``not_yours`` once
+the grant or the mode changed), a turn id the ledger already
 has (one still the guest's is answered as a sync from the start; another
 guest's, or one on a bot or in a chat they can't reach any more, is
 ``not_yours``), text starting with ``/`` (``slash_refused``), the daily cap
@@ -379,11 +381,7 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
             # Do not create an empty session on a replacement from a previous send.
             current = loop.records.get(guest.id)
             if current is None or not current.still_grants(guest, profile):
-                if current and profile in current.stale_bots:
-                    return refused(request, "stale_bot")
-                if current and profile in current.unavailable_bots:
-                    return refused(request, "unavailable")
-                return refused(request, "not_yours")
+                return refused(request, (current and _grant_refusal(current, profile)) or "not_yours")
             chat_id = guest_turns.create_chat(*endpoint, guest_id=guest.id)
             try:
                 ledger.add_chat(guest_ledger.Chat(chat_id, profile, guest.id, guest.mode, int(loop.clock()),

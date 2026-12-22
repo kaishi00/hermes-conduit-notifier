@@ -153,6 +153,41 @@ def test_a_held_requests_answer_leaves_the_delivered_card_alone(routing, pushed,
     assert clears == [('run_owner', 'shared')] and visible.count('cancel_alerts') == 1
 
 
+@pytest.mark.parametrize('first, calls_stay', [('example', True), ('another', False)])
+def test_answering_one_of_two_delivered_approvals_keeps_the_others_notification(
+        first, calls_stay, routing, pushed, monkeypatch):
+    ledger, visible, _, queue, _ = routing
+    ledger.set_run('turn-candidate', 'run_guest')
+    asked = {command: dict(session_key='run_owner', session_id='shared', command=command, description='ask')
+             for command in ('example', 'another')}
+    for one in asked.values():
+        plugin._pre_approval_request(**one)
+    assert len(pushed) == 2
+    clears = []
+    monkeypatch.setattr(plugin, '_emit_approval_clear', lambda key, chat: clears.append((key, chat)))
+    plugin._post_approval_response(**asked.pop(first), choice='once')
+    assert not clears and 'thinking' not in visible and 'answered' not in visible
+    assert visible.count('steps_resume') == 1  # the answered one's own wait ends
+    # The call and the Needs you entry are the newest approval's.
+    assert ('cancel_alerts' not in visible) == calls_stay
+    queue.pop('run_owner')
+    plugin._post_approval_response(**asked.popitem()[1], choice='once')
+    assert clears == [('run_owner', 'shared')] and visible.count('answered') == 1
+
+
+def test_an_approval_that_ended_unreported_does_not_keep_the_notification(routing, pushed, monkeypatch):
+    ledger, _, _, queue, ask = routing
+    ledger.set_run('turn-candidate', 'run_guest')
+    ask('run_owner')  # interrupted: Hermes never says it ended
+    other = dict(session_key='run_owner', session_id='shared', command='another', description='ask')
+    plugin._pre_approval_request(**other)
+    queue.pop('run_owner')
+    clears = []
+    monkeypatch.setattr(plugin, '_emit_approval_clear', lambda key, chat: clears.append((key, chat)))
+    plugin._post_approval_response(**other, choice='once')
+    assert clears == [('run_owner', 'shared')]
+
+
 def test_a_hook_id_that_a_different_request_replaces_expires_without_a_card(routing, pushed):
     ledger, visible, timers, queue, _ = routing
     queue.clear()

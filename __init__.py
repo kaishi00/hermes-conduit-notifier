@@ -2205,6 +2205,19 @@ def _approval_named(kwargs: dict) -> str:
     return f"{pattern}\n{command}" if pattern or command else ""
 
 
+def _others_wait(session_key: str, named: str, delivered: tuple[str, ...]) -> bool:
+    """Whether an approval other than ``named`` was delivered under
+    ``session_key`` and still waits. An interrupted one may never report its
+    end, so Hermes' own queue has the last word where it can be read."""
+    if "" in delivered or not any(name != named for name in delivered):
+        return False
+    try:
+        from approval.gate import get_pending_gateway_approval
+        return get_pending_gateway_approval(session_key) is not None
+    except Exception:  # noqa: BLE001 — an older Hermes: go by what was delivered
+        return True
+
+
 def _post_approval_response(**kwargs: Any) -> None:
     if forks.inside():
         return  # a fork's answer is no answer to the chat's approval (_pre_approval_request)
@@ -2220,6 +2233,19 @@ def _post_approval_response(**kwargs: Any) -> None:
     if routing is not None and named and "" not in routing[2] and named not in routing[2]:
         # Another request in this chat, whose card never went (held, or a smart
         # verdict): the delivered one still waits, so its card and call stay.
+        return
+    if notified and named and _others_wait(session_key, named, routing[2]):
+        # One of several delivered here: the chat's notification stays for the others. Its call and
+        # Needs you entry are the newest's (calls_store keeps one per chat), so they go only with it.
+        if kwargs.get("surface") == "smart":
+            return  # a smart verdict was never delivered: it settles none of these
+        if routing[2][-1] == named:
+            calls.cancel_alerts(session_key, "approval")
+        with _approval_routings_lock:
+            current = _approval_routings.get(session_key)
+            if current is not None:
+                _approval_routings[session_key] = (*current[:2], tuple(n for n in current[2] if n != named))
+        _quietly(work_tool.steps_resume, session_id or session_key, named)
         return
     if not notified and _approval_route(kwargs)[0] != "owner":
         return
@@ -2577,9 +2603,9 @@ def _emit_turn_start_clear(session_id: str) -> None:
 
 # The last alert routing (chat, room id) each approval push used, by the
 # session_key it named first, with the approvals (_approval_named) alerted
-# under that key since its last clear. The response hook gets that key even when it
+# under that key since its last clear, newest last. The response hook gets that key even when it
 # isn't given the wait session id again, so its clear matches the push.
-_approval_routings: dict[str, tuple[str, str, frozenset[str]]] = {}
+_approval_routings: dict[str, tuple[str, str, tuple[str, ...]]] = {}
 _approval_routings_lock = threading.Lock()
 
 
@@ -2589,7 +2615,8 @@ def _remember_approval_routing(session_key: str, chat: str, room: str, named: st
         return
     with _approval_routings_lock:
         earlier = _approval_routings.pop(key, None)
-        _approval_routings[key] = (chat, room, (earlier[2] if earlier else frozenset()) | {named})
+        others = tuple(name for name in earlier[2] if name != named) if earlier else ()
+        _approval_routings[key] = (chat, room, (*others, named))
         while len(_approval_routings) > MAX_TURN_STARTS:
             del _approval_routings[next(iter(_approval_routings))]
 
