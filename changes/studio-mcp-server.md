@@ -1,3 +1,3 @@
 ### New and improved
 
-- `hermes conduit-push studio-mcp` serves the `conduit_studio` tool to MCP clients on this host over stdio.
+- Claude Code, opencode and other agents on your Hermes host can work in Conduit Studio: add `hermes conduit-push studio-mcp` as an MCP server and they get the same tool your bots have.

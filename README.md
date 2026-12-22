@@ -5381,6 +5381,21 @@ each time that changes, until the bot puts it in the plan. The plugin
 knows a film's chat from the film's copy on this host (`/studio/films`), so a
 hosted Hermes, which keeps no films, gets neither.
 
+Other agents on this host (Claude Code, opencode, any MCP client) take part
+too: `hermes conduit-push studio-mcp` serves the same `conduit_studio` tool
+over MCP on stdin and stdout, pictures included, with nothing else to install.
+In Claude Code:
+
+```sh
+claude mcp add conduit-studio -- hermes conduit-push studio-mcp
+```
+
+Such an agent works as the profile's bot: Studio shows it under the bot's name,
+and it shares the bot's notes. Give it a profile of its own
+(`hermes -p <profile> conduit-push studio-mcp`) to keep the two apart. It has no
+chat for Studio to say "changes are waiting" in, so it reads them when it calls
+`notes`. A call the client cancels, or leaves open when it closes, is taken back.
+
 One queue serves every profile on the host, in the root home's
 `conduit-studio/`, so a computer keeps one poll open per Hermes. The tool is
 listed whether or not a computer has had Studio on (one that has, in the last

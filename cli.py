@@ -37,7 +37,7 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
     )
     commands.add_parser("test-call", help="Ring the device calls ring now, at once, and say where it went or where it stopped")
     commands.add_parser("unpair", help="Revoke this profile's relay credentials, on every device it notifies")
-    commands.add_parser("studio-mcp", help="Serve Conduit Studio to MCP clients on this host over stdio")
+    commands.add_parser("studio-mcp", help="Serve Conduit Studio to MCP clients on this host (Claude Code, opencode) over stdin and stdout")
     redact = commands.add_parser(
         "redact",
         help="Redact chat text from pushes; choice labels still transit so cards stay answerable",
