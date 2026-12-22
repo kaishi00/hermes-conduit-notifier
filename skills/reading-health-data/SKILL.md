@@ -106,7 +106,11 @@ Watch. Percentages are 0 to 100.
 Nutrition is what the user logs, often through a food app: `dietary_energy`
 (kcal), `dietary_water` (mL), `dietary_caffeine`, the macronutrients in g and
 the vitamins and minerals in mg or mcg, as daily totals. A day with nothing
-logged isn't a fast. Hearing is sound levels in dBASPL (environmental and
+logged isn't a fast. With detailed readings on, `samples` may also give a
+reading's `food` (its name) and `sync_id` or `external_id`, the food app's own
+ids. A food is one reading per nutrient; readings that share an id are the
+same food, but not every app shares one, so don't count foods by id alone.
+Hearing is sound levels in dBASPL (environmental and
 headphone audio, and how much AirPods reduced the sound around them). Other
 data covers what the user records, usually by hand or from a device:
 `blood_glucose` (mg/dL), `insulin_delivery` (IU), `inhaler_usage`, `falls`,

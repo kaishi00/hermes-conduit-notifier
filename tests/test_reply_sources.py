@@ -199,12 +199,15 @@ def test_on_the_gateways_authority_a_turn_conduit_reported_is_conduits(tmp_path,
     assert plugin._turn_source("local", "local-1") is None, "before its turn starts"
     assert surfaces.note(False, "hi", session_id="local-1")
     assert plugin._turn_source("local", "local-1") == "conduit"
+    # A local chat made without a source is labelled cli; Conduit's report still wins.
+    assert plugin._turn_source("cli", "local-1") == "conduit"
     Store(tmp_path).set_notify("conduit", False)
     assert plugin._source_notifies("local", "local-1") is False
     # Another chat, and the next turn with no report (Desktop, the dashboard), stay unknown.
     assert plugin._turn_source("local", "local-2") is None
     surfaces.note(False, "from Desktop", session_id="local-1")
     assert plugin._turn_source("local", "local-1") is None
+    assert plugin._turn_source("cli", "local-1") == "terminal"
     assert plugin._source_notifies("local", "local-1") is True
     # A turn that never reaches note() (Pulse's) doesn't keep an earlier mark.
     surfaces.record_for_authority(surfaces.Report("local-1", surfaces.text_sha256("again"), "iphone", "typed"))

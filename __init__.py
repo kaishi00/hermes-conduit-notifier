@@ -1809,9 +1809,11 @@ def _turn_source(platform: Any, session_id: str = "") -> str | None:
         return None
     transport = reply_sources.current_transport()
     source = reply_sources.turn_source(platform, transport)
-    if source is None and transport is None and turn_surface.sent_from_conduit_on_authority(session_id):
+    if transport is None and turn_surface.sent_from_conduit_on_authority(session_id):
         # The gateway's session authority binds no client to a turn; the
         # report Conduit sent ahead of it is what says it came from Conduit.
+        # It outranks the platform's name: a local chat made without a source
+        # is labelled cli, which turn_source reads as the terminal.
         return "conduit"
     if source is None and transport is None:
         # Any other client typing into a chat the authority runs says which
