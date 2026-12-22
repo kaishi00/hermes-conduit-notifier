@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.328.0 (2026-12-22)
+
+### New and improved
+
+- Claude Code, opencode and other agents on your Hermes host can work in Conduit Studio: add `hermes conduit-push studio-mcp` as an MCP server and they get the same tool your bots have.
+
 ## 0.327.2 (2026-12-22)
 
 ### Fixes
