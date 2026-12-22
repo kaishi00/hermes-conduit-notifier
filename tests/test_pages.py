@@ -520,7 +520,7 @@ def test_the_data_routes_refuse_bad_requests(route_home, monkeypatch):
 
 def test_the_routes_act_for_the_profile_they_name(route_home, monkeypatch):
     # Each request runs inside the profile scope it names, where _calls_home is that profile's home.
-    homes = {None: route_home / "default", "work": route_home / "work"}
+    homes = {None: route_home / "default", "default": route_home / "default", "work": route_home / "work"}
     current = {"profile": None}
 
     @contextlib.contextmanager
@@ -533,12 +533,88 @@ def test_the_routes_act_for_the_profile_they_name(route_home, monkeypatch):
 
     monkeypatch.setattr(api.core, "_profile_scope", scope)
     monkeypatch.setattr(api.core, "_calls_home", lambda: homes[current["profile"]])
-    page_id = _published(homes["work"])["id"]
+    default_id = _published(homes["default"], title="Default Page", html="<p>default</p>")["id"]
+    work_id = _published(homes["work"], title="Work Page", html=HTML)["id"]
     http = _http()
-    assert [row["id"] for row in http.get(f"{BASE}/pages?profile=work").json()["pages"]] == [page_id]
-    assert http.get(f"{BASE}/pages").json()["pages"] == []
-    assert http.get(f"{BASE}/pages/{page_id}/html").status_code == 404
-    assert http.get(f"{BASE}/pages/{page_id}/html?profile=work").text == HTML
+    assert [row["id"] for row in http.get(f"{BASE}/pages?profile=work").json()["pages"]] == [work_id]
+    assert [row["id"] for row in http.get(f"{BASE}/pages").json()["pages"]] == [default_id]
+    assert [row["id"] for row in http.get(f"{BASE}/pages?profile=default").json()["pages"]] == [default_id]
+    assert http.get(f"{BASE}/pages/{work_id}/html").status_code == 404
+    assert http.get(f"{BASE}/pages/{default_id}/html?profile=work").status_code == 404
+    work_html = http.get(f"{BASE}/pages/{work_id}/html?profile=work")
+    assert work_html.status_code == 200 and work_html.text == HTML
+    assert work_html.headers["content-type"] == "text/html; charset=utf-8"
+    assert work_html.headers["x-conduit-page-version"] == "1"
+
+
+def test_conduit_profile_routing_and_consent_gate(route_home, monkeypatch):
+    homes = {None: route_home / "default", "work": route_home / "work"}
+    current = {"profile": None}
+
+    @contextlib.contextmanager
+    def scope(profile):
+        current["profile"] = profile
+        try:
+            yield
+        finally:
+            current["profile"] = None
+
+    async def refused(name):
+        return name == "disabled"
+
+    monkeypatch.setattr(api.core, "_profile_scope", scope)
+    monkeypatch.setattr(api.core, "_calls_home", lambda: homes[current["profile"]])
+    monkeypatch.setattr(api.core, "_plugin_refused_on", refused)
+
+    work_id = _published(homes["work"], title="Work Page", html=HTML)["id"]
+    _published(homes["work"], title="Work Page", html="<p>v2</p>", page_id=work_id)
+    http = _http()
+
+    listed = http.get(f"{BASE}/pages?conduit_profile=work")
+    assert listed.status_code == 200 and [row["id"] for row in listed.json()["pages"]] == [work_id]
+    meta = http.get(f"{BASE}/pages/{work_id}?conduit_profile=work")
+    assert meta.status_code == 200 and meta.json()["page"]["current"] == 2
+    html = http.get(f"{BASE}/pages/{work_id}/html?v=1&conduit_profile=work")
+    assert html.status_code == 200 and html.text == HTML
+    assert html.headers["content-type"] == "text/html; charset=utf-8"
+    assert html.headers["x-conduit-page-version"] == "1"
+
+    saved = http.put(f"{BASE}/pages/{work_id}/data/k?conduit_profile=work", json={"value": 42})
+    assert saved.status_code == 200 and pages.PageStore(homes["work"]).data(work_id) == {"k": 42}
+    assert http.get(f"{BASE}/pages/{work_id}/data?conduit_profile=work").json()["data"] == {"k": 42}
+    assert http.delete(f"{BASE}/pages/{work_id}/data/k?conduit_profile=work").json()["removed"] is True
+
+    conflict = http.get(f"{BASE}/pages?profile=default&conduit_profile=work")
+    assert conflict.status_code == 400 and conflict.headers["cache-control"] == "no-store"
+
+    denied = http.get(f"{BASE}/pages?conduit_profile=disabled")
+    assert denied.status_code == 404 and denied.headers["cache-control"] == "no-store"
+    assert http.get(f"{BASE}/pages/{work_id}/html?conduit_profile=disabled").status_code == 404
+
+
+def test_plugin_host_child_style_unprefixed_router_serves_pages(route_home, monkeypatch):
+    # Hermes PLG-3 strips ?profile= before forwarding to the secondary profile's
+    # plugin_host_child (op_asgi), which mounts router at "/" with HERMES_HOME set
+    # to that profile's home.
+    secondary = route_home / "secondary"
+    monkeypatch.setattr(api.core, "_calls_home", lambda: secondary)
+    page_id = _published(secondary, title="Hosted Page", html=HTML)["id"]
+    _published(secondary, title="Hosted Page", html="<p>v2</p>", page_id=page_id)
+
+    app = FastAPI()
+    app.include_router(api.router)
+    http = TestClient(app)
+
+    listed = http.get("/pages")
+    assert listed.status_code == 200 and [row["id"] for row in listed.json()["pages"]] == [page_id]
+    meta = http.get(f"/pages/{page_id}")
+    assert meta.status_code == 200 and meta.json()["page"]["current"] == 2
+    current = http.get(f"/pages/{page_id}/html", headers={"Accept": "application/json"})
+    assert current.status_code == 200 and current.text == "<p>v2</p>"
+    assert current.headers["content-type"] == "text/html; charset=utf-8"
+    assert current.headers["x-conduit-page-version"] == "2"
+    v1 = http.get(f"/pages/{page_id}/html?v=1", headers={"Accept": "application/json"})
+    assert v1.status_code == 200 and v1.text == HTML and v1.headers["x-conduit-page-version"] == "1"
 
 
 def test_pages_are_a_capability():
