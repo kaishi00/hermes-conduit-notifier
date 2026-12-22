@@ -1432,7 +1432,8 @@ def test_a_sealed_feed_report_carries_its_feed_inside_and_threads_by_the_feed():
     keys = _keys()
     sealed = e2e.seal_event(_feed_report(), keys, installation_id=INSTALLATION, gateway_id=GATEWAY, now=1_760_000_000)
     wire = json.dumps(sealed)
-    for shown in ("Backups", "nas", FEED["id"], FEED["report"]):
+    # The body by a phrase: a short word can turn up by chance in the sealed base64.
+    for shown in ("Backups", "failed on nas", FEED["id"], FEED["report"]):
         assert shown not in wire, shown
     assert sealed["level"] == "active", "the level routes beside the envelope"
     inner = e2e.open_event(sealed, keys, installation_id=INSTALLATION, gateway_id=GATEWAY)
