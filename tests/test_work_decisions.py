@@ -202,3 +202,22 @@ def test_explicit_receipts_cannot_suppress_open_decisions_or_conditions(on, herm
                     {"new": "not the original scope"}, {"answer": "only with approval"}, {"text": "https://example.org"},
                     {"status": "answered", "answer": "free-form"}):
         assert not work.work_decisions.eligible({**row, **changes})
+
+
+@pytest.mark.parametrize("choice", ["Region…", "See https://example.com", "MEDIA:/tmp/a.png", "@session:abc"])
+def test_a_shortened_or_linked_choice_keeps_the_full_decision(on, hermes, choice):
+    """Choices are kept as JSON, where an ellipsis is an escape (notifier issue 1844)."""
+    setup_case(on, hermes)
+    for choices, answer in ((["East", choice], "East"), (["East", "West"], "East")):
+        p = on.proposal_add(("W1",), QUESTION, choices=choices)
+        on.proposal_answer(p, "answered", answer)
+        assert work.work_decisions.eligible(on.proposal(p)) is (choice not in choices)
+
+
+def test_an_unknown_question_and_another_chats_get_the_same_answer(on, hermes):
+    """What another chat asked isn't given away by the refusal (notifier issue 1844)."""
+    setup_case(on, hermes)
+    other = on.proposal_add(("W1",), "A private question", chat="another-chat")
+    answers = [call("work_propose", {"inspect": item}) for item in (other, "P99")]
+    assert answers[0] == answers[1] and answers[0]["error"] == "no_such_proposal"
+    assert "asked here" in answers[0]["note"] and "private" not in str(answers[0])

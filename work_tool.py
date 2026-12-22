@@ -1339,7 +1339,9 @@ def _decision(store: work_store.Store, chat: str, args: dict) -> dict:
     item = str(args.get("inspect" if read else "handled") or "").strip().upper()
     row = store.proposal(item)
     if not row or row.get("chat"):
-        return {"ok": False, "error": "no_such_proposal"}
+        # The same for an id nobody asked and for another chat's question.
+        return {"ok": False, "error": "no_such_proposal",
+                "note": "No question with that id was asked here."}
     if read:
         return {"ok": True, "id": item, "refs": work_store.proposal_refs(row), "question": row["text"],
                 "choices": work_store.proposal_choices(row), "status": row["status"], "answer": row["answer"],
@@ -7162,6 +7164,11 @@ def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool, progress
               and _same_process(home, prior_wait.owner, session_id) else None)
     if routine:
         text = _routine_wait(home, store, work, progress_turn, rejoin) or text
+        with _wake_lock:
+            launched = _process_receipts.get((str(home), work.ref))
+        if text == "Still working." and rejoin and launched and launched[0] == rejoin.turn:
+            # It also launched a job that can't be verified: report that doubt below, as the handle's words do.
+            text = f"Waiting for {rejoin.owner.handle}."
     wait = _PROCESS_WAIT.fullmatch(text) if not failed and _watched(work) and not work.closed_at else None
     timer = None
     with _wake_lock:

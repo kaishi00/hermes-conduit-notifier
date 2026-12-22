@@ -61,12 +61,13 @@ def eligible(row: dict | None) -> TypeGuard[dict]:
     if not row or row.get("chat") or row.get("source") or row.get("going_ahead") or row.get("new"):
         return False
     refs = work_store.proposal_refs(row)
+    choices = work_store.proposal_choices(row)
+    # The choices as asked, not their JSON, which writes an ellipsis as an escape.
     if len(row["text"]) > work_coord.PROPOSAL_CHARS or any(
-            token in row["text"] or token in row.get("choices", "") for token in ("://", "@session:", "MEDIA:", "…")):
+            token in text for text in (row["text"], *choices) for token in ("://", "@session:", "MEDIA:", "…")):
         return False
     if not refs or not row.get("answered_at") or not all(ref.startswith("W") for ref in refs):
         return False
-    choices = work_store.proposal_choices(row)
     if row["status"] == "approved":
         return not choices and not row["answer"]
     return row["status"] == "answered" and bool(row["answer"]) and row["answer"] in choices
@@ -157,6 +158,11 @@ def _latest_prompts(home: Path, sessions: list[str]) -> dict[str, str]:
     Read each target's newest user row in one snapshot. Even a queued steer,
     compaction, an unreadable transcript or an ambiguous row must fail full.
     Only digests of prompt text leave this function.
+
+    This runs before the coordinator's turn, so it waits 200 ms for a busy
+    database, not the second other readers do: missing it only shows the
+    decision in full. So does an older messages table with no active or
+    display_kind column, where a steer can't be told from a prompt.
     """
     try:
         db = sqlite3.connect((home / "state.db").as_uri() + "?mode=ro", uri=True, timeout=0.2)

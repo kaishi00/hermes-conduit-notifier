@@ -839,7 +839,7 @@ def test_isolated_pulse_explains_a_stale_loop_without_taking_the_lease(live, db,
     config = types.SimpleNamespace(load_config=lambda: {"plugins": {"isolation": " HOST "}})
     monkeypatch.setitem(sys.modules, "hermes_cli.config", config)
     monkeypatch.setattr(sys.modules["hermes_constants"], "get_hermes_home", pulse.get_hermes_home)
-    monkeypatch.setattr(pulse, "_said_no_host", False)
+    monkeypatch.setattr(pulse, "_next_host_check", {})
     monkeypatch.setenv("HERMES_PLUGIN_HOST_PROCESS", "1")
     live.store.set("enabled", True)
     # Even an imported TUI table isn't the parent process's session host.
@@ -873,13 +873,46 @@ def test_isolated_pulse_explains_a_stale_loop_without_taking_the_lease(live, db,
     assert cli.dispatch(status) == 0 and problem not in capsys.readouterr().out
 
 
+def test_a_quiet_isolated_host_rarely_reads_the_store_and_still_notices_a_change(live, db, monkeypatch, caplog):
+    """notifier issue 1845: nothing to report is checked every ten minutes, per profile."""
+    db.session()
+    config = types.SimpleNamespace(load_config=lambda: {"plugins": {"isolation": "in_process"}})
+    monkeypatch.setitem(sys.modules, "hermes_cli.config", config)
+    monkeypatch.setattr(pulse, "_next_host_check", {})
+    monkeypatch.setenv("HERMES_PLUGIN_HOST_PROCESS", "1")
+    clock, opened = [1000.0], []
+    monkeypatch.setattr(pulse.time, "monotonic", lambda: clock[0])
+    open_store = pulse.open_store
+    monkeypatch.setattr(pulse, "open_store", lambda home: opened.append(home) or open_store(home))
+    live.store.set("enabled", True)
+    with caplog.at_level("WARNING"):
+        for _ in range(5):
+            pulse._say_no_host()
+        assert len(opened) == 1 and "isolation" not in caplog.text
+        config.load_config = lambda: {"plugins": {"isolation": "host"}}
+        pulse._say_no_host()
+        assert len(opened) == 1
+        clock[0] += pulse.HOST_CHECK_S
+        pulse._say_no_host()
+        assert len(opened) == 2 and caplog.text.count("plugins.isolation: host") == 1
+        # Said once: never again for this profile, however long it runs.
+        clock[0] += 10 * pulse.HOST_CHECK_S
+        pulse._say_no_host()
+        assert len(opened) == 2
+        # Another profile in the same process has its own.
+        home = pulse.get_hermes_home()
+        monkeypatch.setattr(pulse, "get_hermes_home", lambda: home.parent / "another")
+        pulse._say_no_host()
+        assert len(pulse._next_host_check) == 2
+
+
 def test_a_dashboard_that_cant_run_pulse_says_so(live, db, monkeypatch, caplog):
     db.session()
     live.store.set("enabled", True)
     live.ctx._manager = types.SimpleNamespace()
     monkeypatch.setitem(sys.modules, pulse.DASHBOARD_MODULE, types.ModuleType(pulse.DASHBOARD_MODULE))
     monkeypatch.delitem(sys.modules, "tui_gateway.server")  # no session host
-    monkeypatch.setattr(pulse, "_said_no_host", False)
+    monkeypatch.setattr(pulse, "_next_host_check", {})
     with caplog.at_level("WARNING"):
         pulse.tick()
         pulse.tick()
