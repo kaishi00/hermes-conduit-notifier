@@ -720,7 +720,8 @@ SCHEMAS: dict[str, dict] = {
                                                         "asked, and the ask stays open for your answer.")},
             "routine": {"type": "boolean", "description": "Only with open=true and no text or other fields: "
                         "still working, no news. Waits for the next turn. For blockers, questions, decisions, "
-                        "dependencies, corrections, urgency or doubt, send text immediately instead."},
+                        "dependencies, corrections, urgency or doubt, send text immediately instead. A "
+                        "bot on another Hermes with an older plugin may hear it at once."},
             "entry_state": directory_tool.ENTRY_STATE_SCHEMA,
             "moved_to": {"type": "string", "description": "With entry_state moved: the bot that has it now."}},
             "required": ["ref"]},
@@ -3739,7 +3740,8 @@ def _reply(home: Path, store: work_store.Store, args: dict) -> dict:
                             f"where it stands in text with open. Nothing was sent; {ask.ref} is still open."}
         # Only an explicit, payload-free signal can wait. Never classify
         # status text (even one word), an answer or another tool's fields.
-        routine = args.get("routine") is True and set(args) == {"ref", "open", "routine"} and args["open"] is True
+        # open may come as "true", as it may on any reply; routine itself must be a real true.
+        routine = args.get("routine") is True and set(args) == {"ref", "open", "routine"}
         return _reply_open(home, store, ask, ROUTINE_TEXT if routine else text, routine=routine)
     report = ""
     if args.get("from"):
@@ -3853,6 +3855,11 @@ def _reply_open(home: Path, store: work_store.Store, ask: work_store.Work, text:
                     "note": f"That couldn't be queued for {_ask_bot(ask)} just now, so nothing was sent; "
                             f"{ask.ref} is still open. Try again in a moment."}
         store.outbox_done(store.outbox_add("", TELL_KIND, asker, text), "accepted")
+        if routine:
+            return {"ok": True, "ref": ask.ref, "status": "running",
+                    "note": f"Still working queued for {_ask_bot(ask)}, over the user's Link to that Hermes: it "
+                            "waits there for that bot's next turn, or arrives at once if its plugin is older. "
+                            f"{ask.ref} stays open: {still}."}
         return {"ok": True, "ref": ask.ref, "status": "running",
                 "note": f"Told {_ask_bot(ask)}, over the user's Link to that Hermes, where {ask.ref} stands. "
                         f"It stays open: {still}."}
@@ -7175,7 +7182,15 @@ def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool, progress
             else:
                 holds = False
                 failed = True
-                text += " Couldn't verify its completion notification. Check the existing job; don't repeat it."
+                if (receipt is not None and receipt[0] == began and rejoin and rejoin.turn == began
+                        and rejoin.owner.handle == wait[1]):
+                    # The job it names is proven alive: what's unclear is the other one this turn launched.
+                    text += (" That job is still running, but this turn also launched another background job, so "
+                             "it isn't only waiting. Check both; don't repeat either.")
+                else:
+                    text += " Couldn't verify its completion notification. Check the existing job; don't repeat it."
+                if _agents.get(key):
+                    text += " Agents it started are still running, and their results still arrive."
         elif holds:
             _held[key] = (text, began)
     if holds:

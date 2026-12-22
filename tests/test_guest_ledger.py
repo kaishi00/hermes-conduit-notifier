@@ -450,6 +450,19 @@ def test_a_prompt_is_open_until_answered_or_the_turn_ends(ledger):
     assert ledger.prompt("t1", "p1") is None and ledger.open_prompts("t1") == []
 
 
+def test_only_the_run_that_asked_can_claim_a_prompt_and_only_while_live(ledger):
+    ledger.begin("t1", "g1", "c1", "rei")
+    ledger.set_run("t1", "run_1")
+    ledger.open_prompt("t1", "p1", "approval", ["recursive delete"], ["once", "deny"])
+    ledger.waiting("t1")
+    assert ledger.close_prompt("t1", "p1", run_id="run_2") is False
+    assert ledger.open_prompts("t1") == ["p1"]  # the wrong run took nothing
+    assert ledger.close_prompt("t1", "p1", run_id="run_1") is True
+    ledger.reopen_prompt("t1", "p1")
+    ledger.end("t1", "failed", failure="stopped", last_n=2)
+    assert ledger.close_prompt("t1", "p1", run_id="run_1") is False
+
+
 def test_a_turn_is_found_by_every_session_it_ran_under(tmp_path, clock):
     ledger = Ledger(tmp_path, clock=clock)
     ledger.begin("t1", "g1", "sess1", "rei")

@@ -129,3 +129,39 @@ def test_unrelated_owner_does_not_wait_and_guest_without_chat_id_does(routing, p
     ledger.set_run('turn-candidate', 'run_guest')
     timers.pop()()
     assert len(pushed) == 1 and visible.count('alert') == 1
+
+
+def test_a_held_requests_answer_leaves_the_delivered_card_alone(routing, pushed, monkeypatch):
+    ledger, visible, _, queue, ask = routing
+    ledger.set_run('turn-candidate', 'run_guest')
+    ask('run_owner')
+    assert len(pushed) == 1
+    # A second request in the same chat, whose card is held: the owner's run can't be told apart now.
+    ledger.end_lost('turn-candidate')
+    ledger.begin('turn-next', 'guest', 'shared', 'default')
+    other = dict(session_key='run_owner', session_id='shared', command='another', description='ask')
+    queue['run_owner'] = 'req_other'
+    monkeypatch.setattr(plugin, '_approval_route', lambda *a: ('hold', ('turn-next',)))
+    plugin._pre_approval_request(**other)
+    assert len(pushed) == 1
+    clears = []
+    monkeypatch.setattr(plugin, '_emit_approval_clear', lambda key, chat: clears.append((key, chat)))
+    plugin._post_approval_response(**other, choice='once')
+    assert not clears and 'cancel_alerts' not in visible and 'thinking' not in visible
+    plugin._post_approval_response(session_key='run_owner', session_id='shared', command='example',
+                                   description='ask', choice='once')
+    assert clears == [('run_owner', 'shared')] and visible.count('cancel_alerts') == 1
+
+
+def test_a_hook_id_that_a_different_request_replaces_expires_without_a_card(routing, pushed):
+    ledger, visible, timers, queue, _ = routing
+    queue.clear()
+    plugin._pre_approval_request(session_key='run_owner', session_id='shared', request_id='first',
+                                 command='example', description='ask')
+    ledger.set_run('turn-candidate', 'run_guest')
+    timers.pop()()
+    queue['run_owner'] = 'second'  # the same command again, as another request
+    for _ in range(10):
+        if timers:
+            timers.pop(0)()
+    assert not timers and not plugin._approval_holds and not visible and not pushed

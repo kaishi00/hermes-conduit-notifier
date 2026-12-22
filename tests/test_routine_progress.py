@@ -111,6 +111,15 @@ def test_urgent_text_while_buffered_still_wakes(bots, hermes, monkeypatch):
     assert not call("work_reply", {"ref": "A1", "routine": True}, session_id=NAHIDA_CHAT)["ok"]
 
 
+def test_open_as_a_string_waits_too_and_routine_must_be_true(bots, hermes, monkeypatch):
+    store = ask(bots, hermes, monkeypatch)
+    refused = call("work_reply", {"ref": "A1", "open": "true", "routine": "true"}, session_id=NAHIDA_CHAT)
+    assert refused["error"] == "missing" and not store.routine_pending()
+    assert call("work_reply", {"ref": "A1", "open": "true", "routine": True}, session_id=NAHIDA_CHAT)["ok"]
+    work.flush_wakes()
+    assert len(store.routine_pending()) == 1 and not hermes.named("prompt.submit")
+
+
 def test_uncertain_buffer_availability_delivers_normally(bots, hermes, monkeypatch):
     ask(bots, hermes, monkeypatch)
     monkeypatch.setattr(store_mod.Store, "routine_progress", lambda *a: (_ for _ in ()).throw(sqlite3.Error()))
@@ -126,7 +135,8 @@ def test_linked_progress_uses_existing_envelope_and_checks_payload(bots, hermes,
     work.flush_wakes()
     hermes.calls.clear()
     as_home(monkeypatch, far.kazuha)
-    assert call("work_reply", {"ref": "A1", "open": True, "routine": True}, session_id=KAZUHA_CHAT)["ok"]
+    sent = call("work_reply", {"ref": "A1", "open": True, "routine": True}, session_id=KAZUHA_CHAT)
+    assert sent["ok"] and "queued for" in sent["note"] and "older" in sent["note"] and "Told" not in sent["note"]
     far.flush()
     work.flush_wakes()
     assert not submitted_to(hermes, BOT_CHAT)

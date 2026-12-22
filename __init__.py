@@ -2142,7 +2142,7 @@ def _owner_approval(kwargs: dict[str, Any]) -> None:
     _root = _chat_root(session_id)
     _remember_approval_routing(
         session_id, _root if _root and _root != session_id and _event_session_key(_root) else "",
-        room[0] if room else "")
+        room[0] if room else "", _approval_named(kwargs))
     # A coordinated workstream's is named by its ref, as the Bot Chat's work
     # (notifier issue 908): this push is how the user hears of it.
     wait = "" if room_title else work_tool.wait_title(wait_session)
@@ -2213,8 +2213,14 @@ def _post_approval_response(**kwargs: Any) -> None:
     # A later unbound guest turn or temporary ledger failure cannot undo
     # attribution already established when this run's owner card was sent.
     # Never treat an ambiguous *new* request as the owner's to get a clear.
+    named = _approval_named(kwargs)
     with _approval_routings_lock:
-        notified = session_key in _approval_routings
+        routing = _approval_routings.get(session_key)
+    notified = routing is not None
+    if routing is not None and named and "" not in routing[2] and named not in routing[2]:
+        # Another request in this chat, whose card never went (held, or a smart
+        # verdict): the delivered one still waits, so its card and call stay.
+        return
     if not notified and _approval_route(kwargs)[0] != "owner":
         return
     calls.cancel_alerts(session_key or session_id, "approval")
@@ -2570,19 +2576,20 @@ def _emit_turn_start_clear(session_id: str) -> None:
 
 
 # The last alert routing (chat, room id) each approval push used, by the
-# session_key it named first. The response hook gets that key even when it
+# session_key it named first, with the approvals (_approval_named) alerted
+# under that key since its last clear. The response hook gets that key even when it
 # isn't given the wait session id again, so its clear matches the push.
-_approval_routings: dict[str, tuple[str, str]] = {}
+_approval_routings: dict[str, tuple[str, str, frozenset[str]]] = {}
 _approval_routings_lock = threading.Lock()
 
 
-def _remember_approval_routing(session_key: str, chat: str, room: str) -> None:
+def _remember_approval_routing(session_key: str, chat: str, room: str, named: str = "") -> None:
     key = _text(session_key)
     if not key:
         return
     with _approval_routings_lock:
-        _approval_routings.pop(key, None)
-        _approval_routings[key] = (chat, room)
+        earlier = _approval_routings.pop(key, None)
+        _approval_routings[key] = (chat, room, (earlier[2] if earlier else frozenset()) | {named})
         while len(_approval_routings) > MAX_TURN_STARTS:
             del _approval_routings[next(iter(_approval_routings))]
 
@@ -2592,7 +2599,8 @@ def _take_approval_routing(session_key: str) -> tuple[str, str] | None:
     if not key:
         return None
     with _approval_routings_lock:
-        return _approval_routings.pop(key, None)
+        stored = _approval_routings.pop(key, None)
+        return stored[:2] if stored is not None else None
 
 
 def _approval_clear_routing(session_key: str, session_id: str = "") -> tuple[str, str, str, str]:
