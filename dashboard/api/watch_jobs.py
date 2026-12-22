@@ -996,14 +996,16 @@ class _WatchJobs:
         if undelivered is not None and answer.get("status") == "not_started":
             # Lost on the way, the failure or cancel goes out as news instead.
             undelivered.append(lambda: self._untake([(job, "outcome_told", False)]))
-        if answer.get("status") in ("started", "accepted"):
-            self._remember_start(job, answer["status"], call_grant.grant_id)
+        if answer.get("status") == "started":
+            self._remember_start(job, "started", call_grant.grant_id)
         return answer
 
     def _remember_start(self, job: "_WatchJob", status: str, grant_id: Optional[str] = None) -> None:
         """Caches a positive start_job answer under the sealed call's rid for
         a later list_jobs {start_rid} lookup. In memory, on this grant's jobs,
-        up to its max_calls entries; never for a failed or refused start."""
+        up to its max_calls entries; never for a failed or refused start. A
+        renewal takes the jobs, not this: the lookup stays on the grant that
+        carried the start, which answers until it closes."""
         rid = watch_tools._watch_call_rid.get()
         if not isinstance(rid, str) or not rid:
             return

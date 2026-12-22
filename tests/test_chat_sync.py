@@ -570,3 +570,13 @@ def test_an_unreadable_file_is_not_read_as_an_empty_store(store, monkeypatch):
     with pytest.raises(sync_store.ChatSyncError) as exc:
         store.snapshot()
     assert exc.value.code == "unavailable"
+
+
+def test_a_change_and_a_rename_in_one_sync_share_a_revision(store, clock):
+    store.sync(_body(PHONE, drafts={"a": _draft("same", 1000), "b": _draft("old", 1000)}, device="Old Phone"))
+    seen = store.sync(_body(PHONE, drafts={"a": _draft("same", 1000), "b": _draft("new", 2000)},
+                            device="New Phone"))
+    assert seen["revision"] == 2
+    assert seen["drafts"]["b"]["text"] == "new"
+    assert {seen["drafts"][key]["by_name"] for key in ("a", "b")} == {"New Phone"}
+    assert store.snapshot()["revision"] == 2

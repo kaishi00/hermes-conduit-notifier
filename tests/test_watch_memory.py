@@ -30,6 +30,7 @@ def load():
 
 api = load()
 wt = api.watch_tools
+MEMORY_CONTEXT = api.memory.memory_context  # the fixture replaces it
 
 
 @pytest.fixture
@@ -313,8 +314,36 @@ def test_watch_never_returns_provider_diagnostics_or_oversized_facts(setup, monk
     _, grant = opened(client)
     monkeypatch.setattr(api.memory, "memory_context", lambda *a, **kw: {"context": "話" * 8000, "recall": True})
     assert call(grant, "context")["context"] == ""
-    monkeypatch.setattr(api.memory, "memory_context", lambda *a, **kw: {"context": "safe\npartial…"})
-    assert call(grant, "context")["context"] == "safe"
     monkeypatch.setattr(api.memory, "run_memory_recall", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("SECRET")))
     answer = call(grant, "recall", query="SECRET")
     assert answer["status"] == 503 and "SECRET" not in str(answer) + caplog.text
+
+
+@pytest.mark.parametrize("notes, expected", [
+    ("Trails off…", "Trails off…"),
+    ("Likes tea\nTrails off…", "Likes tea\nTrails off…"),
+    # Cut at the limit, the second line would read as its opposite.
+    ("Likes tea\nEats peanuts" + " " * 7980 + "never", "Likes tea"),
+    ("話" * 9000, ""),
+])
+def test_the_watch_gets_whole_notes_and_keeps_their_own_ellipsis(setup, monkeypatch, notes, expected):
+    client, _ = setup
+    monkeypatch.setattr(api.memory, "memory_context", MEMORY_CONTEXT)
+    monkeypatch.setattr(api.memory, "_hermes_memory_config", lambda: {})
+    monkeypatch.setattr(api.memory, "_hermes_builtin_memory", lambda config: notes)
+    monkeypatch.setattr(api.memory, "_configured_memory_provider", lambda config: "")
+    monkeypatch.setattr(api.memory._memory_providers, "get", lambda *a: None)
+    _, grant = opened(client)
+    assert call(grant, "context")["context"] == expected
+    phone = MEMORY_CONTEXT()["context"]  # the phone's own answer still cuts to its limit
+    assert phone == (notes if len(notes) <= 8000 else notes[:7999].rstrip() + "…")
+
+
+def test_a_renewal_of_a_lost_grant_comes_without_memory_but_with_its_tools(setup):
+    client, seen = setup
+    _, grant = opened(client)
+    wt._watch_grants = wt._WatchGrants()  # the gateway restarted
+    reply, renewal = opened(client, carry_jobs_from=grant.grant_id)
+    assert reply["tools"] == ["web_search"]
+    refused(call(renewal, "context"))
+    assert not seen

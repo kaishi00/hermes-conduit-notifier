@@ -109,12 +109,10 @@ def _fetch(grant: Any, permission: Permission, op: str, query: Optional[str]) ->
         if op == "context":
             result = memory.memory_context(key, limiter_key=limiter)
             context = result.get("context") or ""
-            # The legacy builtin path clips at a character boundary. Drop
-            # its possible fragment, and omit an oversized relay body rather
-            # than cut a qualification off a fact. Allow for JSON escaping.
-            if context.endswith("…"):
-                context = context.rpartition("\n")[0]
-            if len(json.dumps(context, ensure_ascii=False).encode("utf-8")) > 17_000:
+            # Whole lines already (memory_context, for the Watch). Omit an
+            # oversized relay body rather than cut a qualification off a
+            # fact. Allow for JSON escaping.
+            if len(json.dumps(context, ensure_ascii=False).encode("utf-8")) > watch_jobs.WATCH_JOB_ANSWER_BYTES:
                 context = ""
             return {"context": context, "recall": result.get("recall") is True and permission.permits(grant, "recall")}
         result = memory.run_memory_recall(query, key, limiter_key=limiter)

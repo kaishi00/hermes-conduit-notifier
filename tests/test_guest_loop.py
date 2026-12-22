@@ -347,6 +347,44 @@ def test_classic_turn_bound_to_current_grant(loop, lane, api, records, root, mod
     assert replies(lane, device)[-1]["data"]["classic"] != marker
 
 
+def _classic(loop, lane, records):
+    guest = add_guest(records, "dev-a", mode="shared", bots=("laifu",))
+    device = peer("dev-a")
+    lane.deliver(device, protocol.BOTS, {"req": "roster-01", "classic_bot": "laifu"})
+    assert loop.poll_once(wait=0) == 1
+    settle(loop)
+    return guest, device, replies(lane, device)[-1]["data"]["classic"]
+
+
+def test_a_mode_change_while_a_classic_turn_begins_runs_nothing(loop, lane, api, records, monkeypatch):
+    guest, device, marker = _classic(loop, lane, records)
+    begin = loop.ledger.begin
+
+    def changing(*args, **kwargs):
+        made = begin(*args, **kwargs)
+        records.update(guest.id, mode="private")  # the same bot, still granted
+        return made
+
+    monkeypatch.setattr(loop.ledger, "begin", changing)
+    lane.deliver(device, protocol.CLASSIC, send("turn-0001", classic=marker))
+    assert loop.poll_once(wait=0) == 1
+    settle(loop)
+    answer = replies(lane, device)[-1]
+    assert answer["ok"] is False and answer["code"] == "not_yours"
+    assert api.streams() == [] and not accepts(lane, device)
+    assert loop.ledger.get("turn-0001").state not in ("running", "waiting")
+
+
+def test_a_classic_turn_cannot_run_a_slash_command(loop, lane, api, records):
+    _, device, marker = _classic(loop, lane, records)
+    lane.deliver(device, protocol.CLASSIC, send("turn-0001", text="/model", classic=marker))
+    assert loop.poll_once(wait=0) == 1
+    settle(loop)
+    answer = replies(lane, device)[-1]
+    assert answer["ok"] is False and answer["code"] == "slash_refused"
+    assert api.streams() == [] and loop.ledger.get("turn-0001") is None
+
+
 def test_a_send_streams_and_closes_with_done_parts(loop, lane, api, records, root):
     guest = add_guest(records, "dev-a")
     device = peer("dev-a")

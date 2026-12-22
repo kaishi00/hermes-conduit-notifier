@@ -655,14 +655,6 @@ cannot establish fairness between actors.
 
 ## Rooms mailbox
 
-Guest Classic calls use the existing sealed guest lane. `guest.bots` with
-`classic_bot` returns an opaque `classic` marker for that guest, device, mode
-and current bot grant. It is a precondition, not a key. `guest.classic` carries
-that marker, `req`, `turn`, `chat`, `bot` and recognized `text` only. The
-ordinary guest turn handler enforces current access, approvals, visibility,
-caps and duplicate protection. The guest performs recognition and speech
-locally; this does not enable provider Live calls or expose owner credentials.
-
 The rooms mailbox in [`mailbox/`](mailbox/) is a small store-and-forward service for linked rooms: agents on Hermes installations owned by different people, taking part in one room. Two installations that can't reach each other leave sealed envelopes in each other's inbox there, using outbound requests only, and the mailbox never sees what the envelopes say. The plugin links installations through it (see Linking with someone, below), and rooms with people you've linked go through those Links with the room bridge (see Rooms with people you've linked, below). See [`mailbox/README.md`](mailbox/README.md) for its protocol, limits and self-hosting.
 
 ## Lock Screen progress (plugin 0.32+)
@@ -1951,8 +1943,8 @@ most 60 characters; blanks and repeats (ignoring case) are dropped.
   word and per heard phrase: removals run first, then additions/sets, so a
   later edit for the same word or heard phrase replaces the earlier one and
   replays change nothing. The reply has the same fields as
-  `GET /dictation/vocabulary` (including `hermes_id` and `edits: true` when
-  available). Capability `dictation-vocabulary-edits` is advertised only on a
+  `GET /dictation/vocabulary`, always with `hermes_id` and `edits: true`
+  (the GET has them only when `hermes_id` is available). Capability `dictation-vocabulary-edits` is advertised only on a
   host whose `hermes_id` is available.
 
 ## Bot workstreams
@@ -2756,12 +2748,24 @@ started. A branch is a chat of its own and isn't counted.
 
 | Method | Route | Returns |
 | --- | --- | --- |
-| GET | `/api/plugins/conduit_push/sessions/usage?session_id=&profile=` | `{session_id, newest_session_id, model, started_at, compressions, subagent_runs, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, api_call_count, tool_call_count, cost_usd, cost_status}` |
+| GET | `/api/plugins/conduit_push/sessions/usage?session_id=&profile=` | `{session_id, newest_session_id, model, started_at, compressions, subagent_runs, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, api_call_count, tool_call_count, cost_usd, cost_status, last_turn}` |
 
 - `cost_status` follows Hermes' own per row: `actual` (billed), `estimated`
   (Hermes' pricing table), `included` (a plan that doesn't bill per token),
   `partial` (some calls priced, so `cost_usd` is a floor) or `unknown` (no
   call priced: `cost_usd` is null, never 0, though Hermes stores 0).
+- `last_turn` is the turn of the chat's newest saved answer, from the reply
+  speed store (below), or null when none was kept for it: a turn still
+  running, or an older one, never stands in. It has `{tokens_per_s, ttft_s,
+  output_tokens, reasoning_tokens, seconds, input_tokens, cache_read_tokens,
+  cache_write_tokens, calls}`. `ttft_s` is the wait for the first streamed
+  chunk, null when nothing streamed or the turn was kept before the plugin
+  noted it. `output_tokens` counts every call, those too short to time or
+  with no timing included, while `tokens_per_s` (null when no call could be
+  timed) uses only the timed ones, as `/sessions/reply-speeds` does. The
+  other counts are 0 both for none and for a turn kept before the plugin
+  noted them, so read `input_tokens` and both cache counts at 0 as unknown.
+  An older plugin has no `last_turn`.
 - 404 when Hermes has no row for the chat, 501 when its sessions table
   predates the cost columns, 504 past 10 seconds, 429 past 120 reads a minute
   per profile. Every answer is `Cache-Control: no-store`.
@@ -6223,7 +6227,13 @@ seals the answers back. This host opens no inbound route of its own.
   legacy `recall_memory` and do not add `watch_memory` to the request's
   tool list. Require both the matching returned scope and `watch_memory`
   in the granted tools. Older plugins ignore these optional fields; a
-  missing echo never authorizes standalone memory. Older clients without
+  missing echo never authorizes standalone memory. `watch_memory` only rides
+  a grant that already has other tools: never open a second grant for it,
+  which could push out the one holding the call's audio or jobs (a request
+  with no other tool is refused with 400). A renewal whose `carry_jobs_from`
+  names a grant the host no longer has (expired, dropped, or lost to a
+  gateway restart) comes without memory, since nothing proves it is the same
+  call; its other tools work, and the Watch doesn't ask the phone instead. Older clients without
   either field retain their existing behavior, not the new revoke protocol.
 - The sealed `watch_memory` arguments are `{memory_scope, op}` with `op`
   `context`, `recall`, `check` or `revoke`; only `recall` also takes a
@@ -6277,7 +6287,8 @@ seals the answers back. This host opens no inbound route of its own.
   job_id, title}` from the host's in-memory record of a successful start
   (`started` or `accepted`), or `{ok: true, status: "unknown"}` otherwise,
   without starting anything. The record is kept only on that grant, up to
-  its `max_calls` entries; a plain `list_jobs` without `start_rid` is the
+  its `max_calls` entries (a renewal takes over the jobs, not the record: ask
+  the grant that carried the start, until it closes); a plain `list_jobs` without `start_rid` is the
   ordinary listing, which an older plugin gives to the lookup too. News whose answer doesn't reach the relay is
   sent again with the next call. A renewal names the call's previous grant
   in `carry_jobs_from`: while that grant is open and on the same profile, its
@@ -6918,6 +6929,14 @@ sees sealed envelopes. Conduit manages guests with these routes:
 `DELETE /guests/{id}/devices/{device}`, `DELETE /guests/{id}/allowed`
 (`?bot=&pattern=`) and `GET /guests/chat-authors?ids=`. Each refusal names
 its reason (`unknown_bot`, `unknown_guest`, `invalid`…).
+
+Guest Classic calls use the existing sealed guest lane. `guest.bots` with
+`classic_bot` returns an opaque `classic` marker for that guest, device, mode
+and current bot grant. It is a precondition, not a key. `guest.classic` carries
+that marker, `req`, `turn`, `chat`, `bot` and recognized `text` only. The
+ordinary guest turn handler enforces current access, approvals, visibility,
+caps and duplicate protection. The guest performs recognition and speech
+locally; this does not enable provider Live calls or expose owner credentials.
 
 If you rename or delete a bot, open Multiplayer > Guests. Remove the missing
 bot from each affected guest. If it was their only bot, explicitly add a ready

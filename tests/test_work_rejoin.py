@@ -137,3 +137,16 @@ def test_no_durable_reauthorization_from_registry_or_disk(on, hermes, job, monke
     work.turn_started(WORKER_1)
     finish()
     assert on.get("W1").status == "failed" and not on.get_meta("held:W1")
+
+
+def test_another_launch_is_named_as_the_doubt_not_the_live_job(on, hermes, job):
+    begin(on, hermes)
+    finish()
+    work.turn_started(WORKER_1)
+    work.step_started(WORKER_1, "terminal", {"command": "serve"}, tool_call_id="second")
+    work.step_ended(WORKER_1, "terminal", status="ok", tool_call_id="second",
+                    result=json.dumps({"session_id": "proc_000000000000", "exit_code": 0}))
+    finish()
+    assert on.get("W1").status == "failed"
+    text = submitted_to(hermes, BOT_CHAT)[0]["text"]
+    assert "still running" in text and "another background job" in text and "Couldn't verify" not in text

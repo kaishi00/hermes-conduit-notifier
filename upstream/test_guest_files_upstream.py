@@ -107,6 +107,9 @@ def _run(tmp_path: Path) -> dict:
 
 
 def test_the_bot_reads_an_uploaded_pdf_and_conduit_push_json_gets_no_offer(tmp_path: Path) -> None:
+    """Hermes gives a refused read no error code, so this matches the
+    refusal's words. If it fails on a new Hermes with ``secret_read`` still a
+    refusal, only the words changed: update them here, the plugin is fine."""
     result = _run(tmp_path)
     # The guest turn's read_file reaches its uploaded PDF through real Hermes.
     assert "Guest report body 12345" in result["read"], result["read"]

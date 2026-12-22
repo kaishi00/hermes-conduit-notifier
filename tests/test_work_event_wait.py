@@ -115,6 +115,41 @@ def test_wait_follows_compaction_not_a_branch(on, hermes):
     assert on.get("W1").status == "done"
 
 
+def test_a_branchs_wait_is_not_the_workstreams(on, hermes):
+    begin(on, hermes)
+    branch = WORKER_1 + "b"
+    _state_db(on.home, [(WORKER_1, None, "branched"), (branch, WORKER_1, None)])
+    work.turn_ended(branch, WAIT)
+    work.turn_finished(branch, failed=False, interrupted=False)
+    assert on.get("W1").session_id == WORKER_1 and on.get("W1").status == "running"
+    assert not on.get_meta("held:W1") and (str(on.home), "W1") not in work._held_timers
+
+
+def test_ready_wins_over_the_wait(on, hermes):
+    begin(on, hermes)
+    assert call("work_progress", {"steps": [{"step": "Draft", "state": "done"}], "ready": True},
+                session_id=WORKER_1)["ok"]
+    finish()
+    assert on.get("W1").status == "ready" and not on.get_meta("held:W1")
+    assert (str(on.home), "W1") not in work._held_timers
+    assert len(submitted_to(hermes, BOT_CHAT)) == 1
+
+
+def test_an_unverified_wait_says_its_agents_still_run_and_they_still_report(on, hermes):
+    begin(on, hermes, notify_on_complete=False)
+    work.agent_started("child-1", WORKER_1)
+    finish()
+    wake, = submitted_to(hermes, BOT_CHAT)
+    assert "Couldn't verify" in wake["text"] and "Agents it started are still running" in wake["text"]
+    hermes.calls.clear()
+    hermes._sessions[f"rt-{BOT_CHAT}"]["running"] = False  # the Bot Chat answered that update
+    work.agent_stopped("child-1", WORKER_1)
+    work.turn_started(WORKER_1)  # Hermes gives it the agent's result
+    finish("The agent found the cause.")
+    assert on.get("W1").status == "done"
+    assert "found the cause" in submitted_to(hermes, BOT_CHAT)[0]["text"]
+
+
 def test_agent_end_does_not_disarm_job_or_mark_done(on, hermes, monkeypatch):
     begin(on, hermes)
     work.agent_started("child-1", WORKER_1)

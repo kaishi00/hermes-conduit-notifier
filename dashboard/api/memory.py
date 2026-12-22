@@ -660,10 +660,12 @@ def memory_context(key: str = "", limiter_key: Optional[str] = None) -> Dict[str
     # for its own tools, which the voice model can't call. Its memory is
     # reached through recall, unless it offers voice facts of its own.
     voice = _provider_voice_context(entry, deadline) if entry is not None else None
-    if not voice:
+    if not voice and _watch_read_allowed.get() is None:
         context = _clip_block(builtin, MEMORY_CONTEXT_MAX_CHARS) if builtin else ""
     else:
-        context = _complete_memory_lines((voice, builtin), MEMORY_CONTEXT_MAX_CHARS)
+        # The Watch gets whole lines from Hermes' own notes too: no cut fact, and no
+        # guessing whether a line's last "…" is the note's or a cut's.
+        context = _complete_memory_lines((voice or "", builtin), MEMORY_CONTEXT_MAX_CHARS)
     recall = entry is not None
     label = name if recall else ("builtin" if builtin else None)
     result: Dict[str, Any] = {

@@ -437,3 +437,37 @@ def test_an_on_close_that_declines_sends_no_close():
     assert pump.join(10)
 
     assert recorder.sent() == []
+
+
+def test_an_idle_pump_stops_when_its_grant_is_gone():
+    fake, recorder, asked = FakeTime(), Recorder(), []
+    pump = make(recorder, fake, on_idle=lambda: asked.append(1) and False)
+    assert pump.join(10)  # nothing fed: the first idle check ends it
+    pump.finish("late", {})
+    assert len(asked) == 1 and recorder.sent() == []
+
+
+def test_an_idle_pump_whose_grant_holds_still_sends_a_later_prompt_and_its_close():
+    fake, recorder, asked = FakeTime(), Recorder(), threading.Event()
+    fake.hold.set()
+
+    def granted():
+        asked.set()
+        return True
+
+    pump = make(recorder, fake, on_idle=granted, interval_s=0.0)
+    assert asked.wait(10)
+    pump.prompt("p1", "approval", "Run it?", ["once", "deny"])
+    assert recorder.started.wait(10)
+    pump.finish("done", {})
+    assert pump.join(10)
+    assert [c[0] for c in recorder.sent()] == [protocol.PROMPT, protocol.DONE]
+
+
+def test_a_finish_wakes_an_idle_pump_without_an_idle_check():
+    fake, recorder, asked = FakeTime(), Recorder(), []
+    fake.hold.set()
+    pump = make(recorder, fake, on_idle=lambda: asked.append(1) or True)
+    pump.finish("done", {})
+    assert pump.join(10)
+    assert not asked and [c[0] for c in recorder.sent()] == [protocol.DONE]
