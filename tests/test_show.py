@@ -620,6 +620,17 @@ def test_a_work_update_counts_while_it_waits_behind_a_long_turn_and_not_after_it
         turns.start_turn("s1")
 
 
+def test_a_cli_labelled_turn_conduit_reported_draws_its_cards(tool_home, monkeypatch):
+    # The gateway's authority labels a chat made without a source cli.
+    _exchange(PresentStore(tool_home), features=("chat-cards",))
+    _bound_platform(monkeypatch, "cli")
+    turns = tool.turn_surface
+    assert _call({"title": "Dinner", "cards": [MAP]}, session_id="s1")["error"] == "not_conduit", "the terminal's own turn"
+    monkeypatch.setitem(turns._authority_turns, "s1", True)
+    assert _call({"title": "Dinner", "cards": [MAP]}, session_id="s1")["ok"] is True
+    assert _call({"title": "Dinner", "cards": [MAP]}, session_id="s2")["error"] == "not_conduit", "another chat's"
+
+
 def test_a_turn_source_lookup_that_fails_draws_no_cards(tool_home, monkeypatch):
     _exchange(PresentStore(tool_home), features=("chat-cards",))
 

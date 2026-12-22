@@ -882,12 +882,16 @@ def _at_screen(home: Any, session_ids: list[str]) -> bool:
         transport = reply_sources.current_transport()
         # The plugin's own work update was sent from no screen, whichever
         # client has the chat open; Conduit's on-screen chats still count.
-        woken = any(turn_surface.woken(value) for value in session_ids)
-        if not woken and reply_sources.turn_source(platform, transport) in SCREEN_SOURCES:
+        elsewhere = any(turn_surface.woken(value) for value in session_ids)
+        # Nor is a turn Conduit reported sending a terminal's, though the
+        # gateway's authority can label its chat cli.
+        if transport is None and any(turn_surface.sent_from_conduit_on_authority(value) for value in session_ids):
+            elsewhere = True
+        if not elsewhere and reply_sources.turn_source(platform, transport) in SCREEN_SOURCES:
             return True
         # Hermes' terminal app: no app socket, and not a messaging platform.
         # A fanout is app clients (a chat open on several), never a terminal.
-        if (not woken and not reply_sources._is_app_socket(transport) and reply_sources._fanout_peers(transport) is None
+        if (not elsewhere and not reply_sources._is_app_socket(transport) and reply_sources._fanout_peers(transport) is None
                 and isinstance(platform, str)
                 and platform.strip().lower() in TERMINAL_PLATFORMS):
             return True
