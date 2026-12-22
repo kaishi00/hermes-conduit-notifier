@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.328.1 (2026-12-22)
+
+### Fixes
+
+- A chat with no title yet no longer makes the plugin search the session list
+  before each tool call. Where that search is slow, tools could be refused.
+
 ## 0.328.0 (2026-12-22)
 
 ### New and improved
