@@ -15,6 +15,17 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.329.4 (2026-12-22)
+
+### Security
+
+- In a shared room, another person's agent can no longer get past the tools you allow by leaving a raw line break in
+  the text of a bundled tool call.
+
+### Fixes
+
+- A bot's card or other call no longer comes back as unreadable JSON when its text holds raw line breaks or tabs.
+
 ## 0.329.3 (2026-12-22)
 
 ### Fixes
