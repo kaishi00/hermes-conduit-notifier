@@ -201,6 +201,8 @@ def test_on_the_gateways_authority_a_turn_conduit_reported_is_conduits(tmp_path,
     assert plugin._turn_source("local", "local-1") == "conduit"
     # A local chat created without a source defaults to cli; Conduit's report still wins.
     assert plugin._turn_source("cli", "local-1") == "conduit"
+    # Another platform keeps its own source; the cli default is the only one the report outranks.
+    assert plugin._turn_source("telegram", "local-1") == "messaging"
     Store(tmp_path).set_notify("conduit", False)
     assert plugin._source_notifies("local", "local-1") is False
     # Another chat, and the next turn with no report (Desktop, the dashboard), stay unknown.
