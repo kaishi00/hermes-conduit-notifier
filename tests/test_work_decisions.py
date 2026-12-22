@@ -158,6 +158,31 @@ def test_repeated_evidence_in_the_action_turn_keeps_one_event(on, hermes, monkey
     assert len(on.events("W1", kinds=("changed",))) == 1
 
 
+@pytest.mark.parametrize("earlier", [PROOF, PROOF.upper()])
+def test_the_same_words_from_a_new_action_count_for_it(on, hermes, monkeypatch, earlier):
+    setup_case(on, hermes)
+    old = on.get("W1")
+    args = {"changed": earlier}
+    assert call("work_progress", args, session_id=old.session_id)["ok"]
+    events = on.events("W1", kinds=("changed",))
+    assert len(events) == 1
+    execute(on, hermes, monkeypatch, repeat=True)
+    assert verify()["ok"]
+    events = on.events("W1", kinds=("changed",))
+    assert [e["text"] for e in events] == [earlier, PROOF]  # once for the new action, however often it's said
+    assert events[1]["at"] >= on.get("W1").turn_at > events[0]["at"]
+    rows = []
+    assert QUESTION in turn(rows) and QUESTION not in turn(rows)
+
+
+def test_the_same_words_without_an_action_stay_one_event(on, hermes, monkeypatch):
+    setup_case(on, hermes)
+    assert call("work_progress", {"changed": PROOF}, session_id=on.get("W1").session_id)["ok"]
+    execute(on, hermes, monkeypatch, tagged=False)
+    assert not verify()["ok"]
+    assert len(on.events("W1", kinds=("changed",))) == 1
+
+
 def test_oversized_action_evidence_is_not_silently_clipped(on, hermes):
     start()
     long = "x" * (work.work_store.EVENT_CHARS + 1)
