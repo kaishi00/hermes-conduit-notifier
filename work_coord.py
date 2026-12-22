@@ -451,6 +451,18 @@ def report(store: work_store.Store, work: work_store.Work, args: dict, session_i
     return kept, ""
 
 
+def attested(store: work_store.Store, work: work_store.Work, text: str, session_id: Any, decision: str) -> bool:
+    """Keeps a changed line again when a new action says it word for word (or
+    in another case) as an earlier turn did: ``report`` took it for the old
+    line, which is no evidence of this action. Once per turn and decision."""
+    source = f"session:{session_id}"
+    if any(e["text"] == text and e["source"] == source
+           for e in store.events(work.ref, since=work.turn_at, kinds=("changed",))):
+        return False
+    return store.event_add(work.ref, "changed", "worker", text, source=source,
+                           key=f"changed:{work.ref}:{decision}:{work.turn_at}")
+
+
 # What the user wrote in a workstream's own chat
 
 def read_user_words(home: Path, store: work_store.Store, work: work_store.Work) -> int:

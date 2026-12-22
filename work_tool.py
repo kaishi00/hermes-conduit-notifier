@@ -2059,14 +2059,16 @@ def _progress(home: Path, args: dict, session_id: Any) -> dict:
     # kept as it comes, with or without a checklist.
     reported, wrong = work_coord.report(work_store.Store(found), work, args, session_id)
     # A repeated changed line adds no event. It can still be attested now:
-    # verify requires the exact event in this session and action turn.
+    # verify requires the exact event in this session and action turn, so a
+    # line only an earlier turn reported is kept again for this action.
     if not wrong and evidence and _watched(work) and args.get("applied") and not args.get("screen"):
         try:
             registry = work_store.Store(found)
             row = registry.proposal(str(args["applied"]).strip().upper())
             if work_decisions.eligible(row) and work.session_id == session_id and not _call_of(work):
                 work_coord.check_deliveries(found, registry, work, _in_transcript)
-                work_decisions.applied(registry, work, row, evidence)
+                if work_decisions.applied(registry, work, row, evidence):
+                    reported += work_coord.attested(registry, work, evidence, session_id, row["id"])
         except Exception:  # noqa: BLE001 — recording progress does not depend on a receipt
             logger.debug("conduit_push: no action evidence kept", exc_info=True)
     if reported and _watched(work):
