@@ -20,7 +20,7 @@ from hermes_constants import get_hermes_home
 from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, device_asks, call_tool, carried_display, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, conduit_here, cron_bot_chat, cron_push_outcomes, cron_recovery_scope, cron_runs, goal_continuations,
                desktop_selected, dictation_vocabulary, event_routes, event_routes_tool, feed_tool, forks, guest_rules, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notifications_clear, notify_tool, page_tool, pc_control_tool, pet_say_tool, phone_tool, present_tool, profile_copies, project_pins, pulse, pulse_tag,
-               quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
+               quiet_turns, reactions, reply_asks, reply_sources, reply_speed, resume_trace, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
                room_memory, room_planner, room_posts, room_rules, room_tool, standing_notes,
                push_place, room_wakeups, screen_lock, session_titles, settings_tool, show_tool, studio_tool, tool_dispatch, turn_surface, voice_archive,
@@ -704,6 +704,9 @@ def _post_tool_call(**kwargs: Any) -> None:
         # A Bot Chat turn that acted on its work (work_tool.check_reply).
         _quietly(work_tool.work_called, _text(kwargs.get("session_id")), kwargs.get("turn_id"), kwargs.get("tool_name"),
                  kwargs.get("args"), kwargs.get("result"), kwargs.get("status"))
+        # One that asked the user through a tool (reply_asks.replied).
+        _quietly(reply_asks.tool_called, _text(kwargs.get("session_id")), kwargs.get("turn_id"),
+                 kwargs.get("tool_name"), kwargs.get("args"), kwargs.get("status"))
         _quietly(work_tool.card_shown, _text(kwargs.get("session_id")), kwargs.get("tool_name"), kwargs.get("args"),
                  kwargs.get("result"))
         _quietly(functools.partial(work_tool.step_ended, _text(kwargs.get("session_id")), kwargs.get("tool_name"),
@@ -968,6 +971,8 @@ def _post_llm_call(**kwargs: Any) -> None:
     if not workstream and not pulse_turn:
         # A Bot Chat reply that shows work cards from a turn that started nothing (work_claims).
         _quietly(work_tool.check_reply, session_id, kwargs.get("turn_id"), response)
+        # One that asks the user something in plain text only (reply_asks).
+        _quietly(reply_asks.replied, session_id, kwargs.get("turn_id"), response)
     # A script's, one-shot's or Kanban worker's turn is quiet, unless it
     # wrote its push with conduit_notify (taken whatever happens, so it never
     # rides a later turn's reply).
@@ -2757,6 +2762,8 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         _note_lead_routing(session_id, kwargs.get("turn_id"), kwargs.get("user_message"))
         # The ask a Bot Chat's quick steps hand on to a workstream (work_tool).
         _quietly(work_tool.note_turn_ask, session_id, kwargs.get("turn_id"), kwargs.get("user_message"))
+        # Whether the user wrote it, for when its reply's asks are read.
+        _quietly(reply_asks.turn_started, session_id, kwargs.get("turn_id"), kwargs.get("user_message"))
         # A work update of waits only, whose answer sends no push (notifier issue 908).
         _quietly(work_tool.note_wait_wake, session_id, kwargs.get("turn_id"), kwargs.get("user_message"))
         # Which work a work update is about, for its answer's push to say (push_place).

@@ -365,8 +365,13 @@ _ADDED_PROPOSAL_COLUMNS = (("also", "TEXT NOT NULL DEFAULT ''"), ("new", "TEXT N
                            # The bot goes ahead on its recommendation until the user answers.
                            ("going_ahead", "INTEGER NOT NULL DEFAULT 0"),
                            # "clarify": a clarify question that ran out unanswered, kept;
-                           # ``source_id`` is its card's request id.
-                           ("source", "TEXT NOT NULL DEFAULT ''"), ("source_id", "TEXT NOT NULL DEFAULT ''"))
+                           # ``source_id`` is its card's request id. "reply": one a Bot Chat
+                           # reply asked in plain text (reply_asks).
+                           ("source", "TEXT NOT NULL DEFAULT ''"), ("source_id", "TEXT NOT NULL DEFAULT ''"),
+                           # What it asks for: ACTION, WORDS, or "" for its choices or a yes or no.
+                           ("kind", "TEXT NOT NULL DEFAULT ''"))
+ACTION = "action"  # a step only the user can do by hand
+WORDS = "words"  # an answer in the user's own words
 # Who can start a job of their own that's kept here too (M5): a call's
 # job runs as the call says, never under the coordinator's limit.
 CALL_VIA = ("phone", "watch")
@@ -1307,12 +1312,14 @@ class Store:
 
     def proposal_add(self, refs: Any, text: str, new: str = "", *, chat: str = "",
                      choices: Optional[list[str]] = None, recommended: str = "", going_ahead: bool = False,
-                     source: str = "", source_id: str = "") -> str:
+                     source: str = "", source_id: str = "", kind: str = "") -> str:
         """A question the Bot Chat asked the user, about the workstreams in
         ``refs`` (one ref, or a list; the first is ``ref``), or one another
         chat asked (``chat``, its session). ``choices`` are its options
-        (none: a yes or no), ``recommended`` the one the bot would pick,
-        and ``going_ahead`` that it does so until the user answers."""
+        (none: a yes or no, or with ``kind`` WORDS an answer in words),
+        ``recommended`` the one the bot would pick, and ``going_ahead`` that
+        it does so until the user answers. ``kind`` ACTION is a step the
+        user does by hand."""
         refs = [refs] if isinstance(refs, str) else list(refs or ())
         with self._db() as con:
             row = con.execute("SELECT value FROM meta WHERE key = 'next_P'").fetchone()
@@ -1320,9 +1327,9 @@ class Store:
             con.execute("INSERT INTO meta (key, value) VALUES ('next_P', ?) ON CONFLICT(key) DO UPDATE SET value = ?",
                         (str(number + 1), str(number + 1)))
             con.execute("INSERT INTO proposals (id, ref, also, text, new, created_at, chat, choices, recommended, "
-                        "going_ahead, source, source_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "going_ahead, source, source_id, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (f"P{number}", refs[0] if refs else "", " ".join(refs[1:]), text, new, time.time(), chat,
-                         json.dumps(list(choices or [])), recommended, int(bool(going_ahead)), source, source_id))
+                         json.dumps(list(choices or [])), recommended, int(bool(going_ahead)), source, source_id, kind))
         return f"P{number}"
 
     def proposal_reword(self, item: str, refs: list[str], text: str, new: Optional[str] = None, *,

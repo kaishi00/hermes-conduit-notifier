@@ -790,7 +790,8 @@ SCHEMA = {
                     "answer or dismiss it or you withdraw it, past this turn and restarts, and their answer comes "
                     "back to this chat as a new message. Call it with text (the question, with what you found and what "
                     "you recommend) and, for options, choices (two to four) with the one you recommend; you get "
-                    "an id (P1), and ask them in your reply. going_ahead says you carry on with your "
+                    "an id (P1), and ask them in your reply. For a step only they can do by hand (plug something "
+                    "in, sign in somewhere), give text and kind action. going_ahead says you carry on with your "
                     "recommendation until they answer; only when the coordination setting is Auto, and never "
                     "for a step that can't be undone (sending outside, deleting, paying, merging, changing "
                     "production): for those, wait for their answer. In the Bot Chat, a question about "
@@ -812,6 +813,9 @@ SCHEMA = {
         "choices": {"type": "array", "items": {"type": "string"},
                     "description": "Two to four short options, when it isn't a yes or no."},
         "recommended": {"type": "string", "description": "The choice you recommend, one of choices."},
+        "kind": {"type": "string", "enum": [work_store.ACTION],
+                 "description": "action: a step only the user can do by hand. Its card offers Done and Can't do it "
+                                "unless you give choices."},
         "going_ahead": {"type": "boolean",
                         "description": "You carry on with your recommendation until they answer (Auto only, "
                                        "never for a step that can't be undone)."},
@@ -930,6 +934,9 @@ def _asked_before(store: work_store.Store, refs: list[str], new: str, *, besides
 
 
 CHOICES_MIN, CHOICES_MAX, CHOICE_CHARS = 2, 4, 60
+# How a step only the user can do is answered. No "Later": an answered card
+# leaves the list, so putting a step off is leaving its card there.
+ACTION_CHOICES = ("Done", "Can't do it")
 # How many of the day's answered questions a new one about no workstream is
 # held against, newest first.
 CLOSED_COMPARED = 50
@@ -942,6 +949,8 @@ WAIT_UNDER_ASK = (" The coordination setting is Ask Me First, so you don't go ah
 def _choices(args: dict) -> tuple[Optional[list[str]], str, Optional[dict]]:
     """The question's options and the recommended one, or why they're refused."""
     raw = args.get("choices")
+    if raw in (None, "", []) and args.get("kind") == work_store.ACTION:
+        raw = list(ACTION_CHOICES)
     if raw in (None, "", []):
         recommended = _short(args.get("recommended"), CHOICE_CHARS)
         if recommended:
@@ -981,8 +990,10 @@ def _chat_gone(home: Path, chat: str) -> bool:
 
 def free_answer(row: dict) -> bool:
     """Whether a question is answered in the user's own words: a clarify
-    question with no choices to tap, kept after it ran out."""
-    return row.get("source") == "clarify" and not work_store.proposal_choices(row)
+    question with no choices to tap, kept after it ran out, or an open
+    question a reply asked in plain text (reply_asks)."""
+    return ((row.get("source") == "clarify" or row.get("kind") == work_store.WORDS)
+            and not work_store.proposal_choices(row))
 
 
 def _answer(row: dict, given: str) -> tuple[str, str]:
@@ -1195,6 +1206,10 @@ def propose(home: Path, store: work_store.Store, args: dict, session_id: Any, ch
     text = _short(args.get("text"), PROPOSAL_CHARS)
     if not text:
         return {"ok": False, "error": "missing", "note": "Say what you ask in text, or give id and answer."}
+    kind = str(args.get("kind") or "")
+    if kind not in ("", work_store.ACTION):
+        return {"ok": False, "error": "missing",
+                "note": "kind is action, for a step only the user can do by hand; leave it out for a question."}
     choices, recommended, refused = _choices(args)
     if refused is not None:
         return refused
@@ -1269,7 +1284,7 @@ def propose(home: Path, store: work_store.Store, args: dict, session_id: Any, ch
     going_ahead = wants_ahead and mode(store) == "auto"
     declined = _refused(store, refs, text, chat)[0]
     made = store.proposal_add(refs, text, new if declined is not None else "", chat=chat, choices=choices,
-                              recommended=recommended, going_ahead=going_ahead)
+                              recommended=recommended, going_ahead=going_ahead, kind=kind)
     covers = f" It covers {_listed(refs)}; their answer is for each." if len(refs) > 1 else ""
     if going_ahead:
         until = (f"You may carry on with «{recommended}» until they answer; if they pick otherwise, undo what "
@@ -1397,7 +1412,8 @@ def question_card(row: dict, titles: Optional[dict[str, str]] = None) -> dict:
     Needs you list: ``actions`` are how the user answers an open one
     (Approve and Decline, or ``answer`` with one of its ``choices``), and
     ``chat`` the chat that asked when it isn't the Bot Chat. ``words``
-    answers any open one in the user's own words (issue 4965)."""
+    answers any open one in the user's own words (issue 4965).
+    ``hand_step`` is a step only the user can do."""
     refs = work_store.proposal_refs(row)
     titles = titles or {}
     choices = work_store.proposal_choices(row)
@@ -1410,7 +1426,7 @@ def question_card(row: dict, titles: Optional[dict[str, str]] = None) -> dict:
             "answer": row["answer"], "answered_at": row["answered_at"], "why": [], "actions": actions,
             "choices": choices, "recommended": row.get("recommended") or "",
             "going_ahead": bool(row.get("going_ahead")), "chat": row.get("chat") or "",
-            "source": row.get("source") or ""}
+            "source": row.get("source") or "", "hand_step": row.get("kind") == work_store.ACTION}
 
 
 def app_items(store: work_store.Store, titles: Optional[dict[str, str]] = None,

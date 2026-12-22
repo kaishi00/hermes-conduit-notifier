@@ -2144,6 +2144,20 @@ and every bot's own setting too:
   line, or stay silent when the reply only pointed at earlier work. If the
   check can't be read (provider error, timeout, or unparseable output), it
   fails closed and skips waking the Bot Chat (plugin 0.240.0+).
+- A Bot Chat reply that asks you something in plain text, or names a step
+  only you can do, from a turn that asked nothing with `work_propose` or
+  `clarify`, is kept on your Needs you list. The same helper model reads the
+  reply and points at the ask; the plugin files the reply's own words, never
+  the helper's, and doesn't wake the bot. A step offers Done and Can't do
+  it, a question with options in the reply offers those, one that spells out
+  what you'd say yes to offers Approve and Decline, and any other is
+  answered in your own words. After your own message it waits two minutes
+  and files nothing if you write again. It never files one that waits
+  already, or one you declined or dismissed in the last day, reads no
+  silent reply, and files nothing when the reply can't be read. A restart
+  in those two minutes drops the check.
+- `work_propose` with `kind: action` files a step only you can do by hand,
+  answered Done or Can't do it unless the bot gives its own choices.
 - A work update stays hidden through the Bot Chat's compactions. A context
   engine that hands back the rows it keeps without their display kind
   (LCM-X 0.30.4) turned every work update it carried into what looked like
