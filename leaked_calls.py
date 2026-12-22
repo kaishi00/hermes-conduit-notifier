@@ -216,6 +216,6 @@ def _node_value(node: list[Any], body: str) -> Any:
 
 def _json(text: str) -> Any:
     try:
-        return json.loads(text)
-    except ValueError:
+        return json.loads(text, strict=False)  # models write raw line breaks in strings
+    except (ValueError, RecursionError):
         return None

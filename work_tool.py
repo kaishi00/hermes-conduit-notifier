@@ -1136,7 +1136,7 @@ def _arguments(args: Any) -> dict:
     if isinstance(args, str):
         try:
             args = json.loads(args, strict=False)
-        except ValueError:
+        except (ValueError, RecursionError):
             return {}
     if not isinstance(args, dict):
         return {}
@@ -1144,7 +1144,7 @@ def _arguments(args: Any) -> dict:
     if isinstance(inner, str):
         try:
             inner = json.loads(inner, strict=False)
-        except ValueError:
+        except (ValueError, RecursionError):
             inner = None
     if isinstance(inner, dict) and set(args) <= {"name", "arguments"}:
         return inner
@@ -2092,7 +2092,7 @@ def _progress(home: Path, args: dict, session_id: Any) -> dict:
     if isinstance(raw, str):
         try:
             raw = json.loads(raw, strict=False)
-        except ValueError:
+        except (ValueError, RecursionError):
             raw = None
     if not isinstance(raw, list):
         return {"ok": False, "ref": work.ref, "error": "missing",

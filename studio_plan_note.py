@@ -123,7 +123,7 @@ def _args(call: Any) -> dict[str, Any]:
     if isinstance(args, str):
         try:
             args = json.loads(args, strict=False)
-        except ValueError:
+        except (ValueError, RecursionError):
             return {}
     return args if isinstance(args, dict) else {}
 

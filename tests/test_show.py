@@ -1051,6 +1051,14 @@ def test_a_cards_string_that_doesnt_parse_says_where(tool_home):
     assert "cards" not in _exchange(PresentStore(tool_home)), "nothing reaches the phone"
 
 
+def test_a_cards_string_may_hold_raw_line_breaks(tool_home):
+    # As Hermes reads a call's own JSON (notifier #1848).
+    _exchange(PresentStore(tool_home), features=("show-cards", "board-cards"))
+    answer = _call({"title": "Today", "cards": '[{"type": "callout", "callout": {"text": "One\n\tTwo"}}]'})
+    assert answer["ok"] is True and "problems" not in answer, answer
+    assert answer["cards"][0]["callout"]["text"].startswith("One")
+
+
 def test_cards_that_parse_but_are_invalid_keep_the_old_answer(tool_home):
     _exchange(PresentStore(tool_home), features=("show-cards", "board-cards"))
     answer = _call({"title": "Bruit", "cards": json.dumps([{"type": "checklist"}])})
