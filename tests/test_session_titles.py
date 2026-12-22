@@ -128,7 +128,8 @@ def test_an_untitled_session_is_not_searched_for_by_gateway_key(tmp_path, monkey
     assert titles.read_or_raise(tmp_path, "untitled") == ""
     assert listed == []
     assert titles.read_or_raise(tmp_path, "agent:main:telegram:group:-100:7") == "Infra"
-    assert set(listed) == {"agent:main:telegram:group:-100:7"}  # retried on an older Hermes
+    # Not a session id, so it is listed. Twice: this fake takes no include_hidden.
+    assert set(listed) == {"agent:main:telegram:group:-100:7"}
 
 
 def test_a_clarify_question_is_titled_on_the_middleware_path(sent, monkeypatch):
