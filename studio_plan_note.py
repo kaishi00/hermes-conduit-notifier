@@ -122,7 +122,7 @@ def _args(call: Any) -> dict[str, Any]:
     args = function.get("arguments")
     if isinstance(args, str):
         try:
-            args = json.loads(args)
+            args = json.loads(args, strict=False)
         except ValueError:
             return {}
     return args if isinstance(args, dict) else {}

@@ -215,6 +215,20 @@ def test_a_bridged_calls_unreadable_arguments_text_gets_the_parsers_words():
         assert tools.unreadable_arguments(fine) is None
 
 
+def test_raw_line_breaks_in_a_bridged_calls_json_text_are_read_as_hermes_reads_them():
+    # notifier#1848: models leave literal newlines and tabs inside long
+    # strings; Hermes reads those (strict=False), so the plugin does too.
+    inner = '{"title": "Trip", "note": "Day one\n\tDay two"}'
+    calls = '[{"name": "conduit_show", "arguments": ' + inner + "}]"
+    for args in ({"calls": calls}, {"calls": [{"name": "conduit_show", "arguments": inner}]},
+                 {"name": "conduit_show", "arguments": inner}):
+        assert tools.unreadable_calls(args) is None
+        assert tools.unreadable_arguments(args) is None
+        assert tools.called(args) == [("conduit_show", {"title": "Trip", "note": "Day one\n\tDay two"})]
+    # JSON that is broken some other way is still refused, with where.
+    assert "Expecting" in tools.unreadable_calls({"calls": '[{"name": "conduit_show"]'})
+
+
 def test_calls_through_the_bridge_count_toward_the_caps():
     four = bridged(*[("conduit_calendar", {"action": "events"})] * 4)
     assert check("tool_call", four, tools.Turn("report", calls=2)).allowed

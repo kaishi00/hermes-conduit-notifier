@@ -829,7 +829,7 @@ def _cards_unwrapped(given: Any, problems: list[str] | None = None, depth: int =
         return given
     if _is_card_json(given):
         try:
-            given = json.loads(given)
+            given = json.loads(given, strict=False)
         except json.JSONDecodeError as error:
             if problems is not None:
                 problems.append(_not_json_note(given, error, where))
