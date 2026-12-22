@@ -196,6 +196,31 @@ def test_a_client_that_leaves_takes_its_call_back(store, client):
     assert not waiting(store)
 
 
+def test_a_client_that_stops_reading_can_still_take_its_calls_back(store, monkeypatch):
+    store.note_computer(PC, "Asuka", "windows")
+    client = Client()
+    handle, sending = tool.handle, threading.Event()
+
+    def frames(args, **kwargs):
+        if args["action"] != "frames":
+            return handle(args, **kwargs)
+        sending.set()
+        return "x" * 1_000_000  # more than a pipe holds
+
+    monkeypatch.setattr(tool, "handle", frames)
+    call(client, {"action": "notes"}, id=1)
+    assert until(lambda: waiting(store))
+    call(client, {"action": "frames"}, id=2)
+    assert sending.wait(5)
+    time.sleep(0.1)  # its answer is stuck in the pipe by now
+    client.send("notifications/cancelled", {"requestId": 1})
+    try:
+        assert until(lambda: not waiting(store))
+    finally:
+        client.read()
+        client.close()
+
+
 def test_a_call_that_breaks_is_still_answered(client, monkeypatch):
     monkeypatch.setattr(tool, "handle", lambda args, **_: {"content": [{}]})
     call(client, {"action": "notes"}, id=5)

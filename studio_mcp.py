@@ -56,14 +56,16 @@ class _Server:
     def __init__(self, profile: str, writer: BinaryIO) -> None:
         self.profile = profile
         self.writer = writer
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()  # calls and threads
+        # Apart from lock: a client that stops reading can still cancel or leave.
+        self.writing = threading.Lock()
         self.calls: dict[Any, threading.Event] = {}
         self.threads: set[threading.Thread] = set()
         self.closing = False
 
     def send(self, message: dict[str, Any]) -> None:
         line = json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False).encode("utf-8") + b"\n"
-        with self.lock:
+        with self.writing:
             try:
                 self.writer.write(line)
                 self.writer.flush()
