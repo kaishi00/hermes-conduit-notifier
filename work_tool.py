@@ -1135,7 +1135,7 @@ def _arguments(args: Any) -> dict:
     guessed {"name": ..., "arguments": {...}} wrapper is opened."""
     if isinstance(args, str):
         try:
-            args = json.loads(args)
+            args = json.loads(args, strict=False)
         except ValueError:
             return {}
     if not isinstance(args, dict):
@@ -1143,7 +1143,7 @@ def _arguments(args: Any) -> dict:
     inner = args.get("arguments")
     if isinstance(inner, str):
         try:
-            inner = json.loads(inner)
+            inner = json.loads(inner, strict=False)
         except ValueError:
             inner = None
     if isinstance(inner, dict) and set(args) <= {"name", "arguments"}:
@@ -2091,7 +2091,7 @@ def _progress(home: Path, args: dict, session_id: Any) -> dict:
         raw = list((work.progress or {}).get("steps") or [])  # a ready mark alone keeps the list
     if isinstance(raw, str):
         try:
-            raw = json.loads(raw)
+            raw = json.loads(raw, strict=False)
         except ValueError:
             raw = None
     if not isinstance(raw, list):

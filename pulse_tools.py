@@ -243,7 +243,7 @@ def called(args: Any) -> list[tuple[str, dict]]:
     calls = args.get("calls")
     if isinstance(calls, str):
         try:
-            calls = json.loads(calls)
+            calls = json.loads(calls, strict=False)
         except (ValueError, RecursionError):
             calls = None
     if isinstance(calls, dict):
@@ -256,7 +256,7 @@ def called(args: Any) -> list[tuple[str, dict]]:
         arguments = entry.get("arguments", entry.get("args"))
         if isinstance(arguments, str):
             try:
-                arguments = json.loads(arguments)
+                arguments = json.loads(arguments, strict=False)
             except (ValueError, RecursionError):
                 arguments = None
         found.append((str(entry["name"]).strip(), arguments if isinstance(arguments, dict) else {}))
@@ -270,7 +270,7 @@ def unreadable_calls(args: Any) -> str | None:
     if not isinstance(calls, str):
         return None
     try:
-        json.loads(calls)
+        json.loads(calls, strict=False)
     except RecursionError:
         return "nested too deeply"
     except ValueError as error:
@@ -292,7 +292,7 @@ def unreadable_arguments(args: Any) -> tuple[str, str] | None:
     if calls is not None:
         if isinstance(calls, str):
             try:
-                calls = json.loads(calls)
+                calls = json.loads(calls, strict=False)
             except (ValueError, RecursionError):
                 return None
         if isinstance(calls, dict):
@@ -307,7 +307,7 @@ def unreadable_arguments(args: Any) -> tuple[str, str] | None:
         if not isinstance(arguments, str) or not arguments.strip():
             continue
         try:
-            json.loads(arguments)
+            json.loads(arguments, strict=False)
         except RecursionError:
             return where, "nested too deeply"
         except ValueError as error:

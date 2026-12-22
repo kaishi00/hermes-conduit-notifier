@@ -467,7 +467,7 @@ def _called_calls(args: Any) -> list[tuple[str, Any]]:
     calls = args.get("calls")
     if isinstance(calls, str):
         try:
-            calls = json.loads(calls)
+            calls = json.loads(calls, strict=False)
         except (ValueError, RecursionError):
             calls = None
     if isinstance(calls, dict):
@@ -479,7 +479,7 @@ def _called_calls(args: Any) -> list[tuple[str, Any]]:
             called_args = entry.get("arguments", entry.get("args"))
             if isinstance(called_args, str):
                 try:
-                    called_args = json.loads(called_args)
+                    called_args = json.loads(called_args, strict=False)
                 except (ValueError, RecursionError):
                     called_args = None
             found.append((str(entry.get("name")).strip(), called_args))
@@ -495,7 +495,7 @@ def _called_names(args: Any) -> list[str]:
     calls = args.get("calls")
     if isinstance(calls, str):
         try:
-            calls = json.loads(calls)
+            calls = json.loads(calls, strict=False)
         except (ValueError, RecursionError):
             calls = None
     if isinstance(calls, dict):

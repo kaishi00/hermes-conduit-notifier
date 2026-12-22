@@ -815,6 +815,9 @@ def test_a_tool_call_the_hooks_see_is_checked_by_the_tools_it_names(host):
     assert _blocked(bridged(calls=[{"name": "web_search"}, {"name": "terminal"}]))
     assert bridged(calls=json.dumps([{"name": "memory", "arguments": {}}]))["message"] == rules.LEARNING_BLOCK
     assert bridged(calls={"name": "execute_code"})["message"] == rules.NEVER_BLOCK.format(tool="execute_code")
+    # Hermes reads a raw line break inside JSON text, so it's read here too.
+    broken_lines = '[{"name": "terminal", "arguments": {"command": "id\nwhoami"}}]'
+    assert bridged(calls=broken_lines)["message"] == rules.TOOL_BLOCK.format(tool="terminal")
     # Nothing Hermes would run: the bridge as before.
     assert bridged() is None and bridged(calls="not json") is None and bridged(name="tool_call") is None
     _choose(host, "room-b", tools="talk", search_chats=True)
