@@ -782,14 +782,6 @@ def guest_readiness(hermes: Hermes, home: Path, profile: str, *,
     return ready, blocker
 
 
-def ready_for_guests(hermes: Hermes, home: Path, profile: str, *,
-                     choices: Optional[list[dict]] = None) -> bool:
-    """Same local checks as GET rooms/setup, without building the policy preview
-    or probing for free ports under the guest records lock. A stopped server
-    always needs a restart, regardless of which ports are free."""
-    return guest_readiness(hermes, home, profile, choices=choices)[0]
-
-
 def state(hermes: Hermes, home: Path, profile: str, ceiling: Any = None, mcp_servers: Any = None) -> dict:
     """What setting ``profile`` up (in ``home``) would do, and what blocks
     it: ``needs`` and ``blockers``; ``ready`` when there's neither. A

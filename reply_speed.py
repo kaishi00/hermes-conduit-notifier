@@ -322,7 +322,9 @@ def speed(turn: dict[str, Any]) -> float | None:
 def last_turn(turns: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The newest kept turn as the Usage card's last-turn figures, or None when
     no turn was kept. Output and writing seconds ride along under their
-    reply-route names, so a client reads one shape for a turn."""
+    reply-route names, so a client reads one shape for a turn. The output here
+    counts every call of the turn, short and untimed ones included (what it
+    used); ``replies`` counts only the timed ones its speed is made of."""
     if not turns:
         return None
     turn = max(turns, key=lambda item: float(item["started_at"]))

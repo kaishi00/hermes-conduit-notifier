@@ -7,7 +7,9 @@ device (``GuestPeer``) and the parsed request. A handler returns the
 envelopes. The loop sends the reply and keeps it for ``req``'s redeliveries,
 except for codes that may pass (``TRANSIENT_CODES``).
 
-A send (``on_send``) is checked in this order: a turn id the ledger already
+A send (``on_send``) is checked in this order: a bot whose grant can't be used
+now (``stale_bot``, ``unavailable``), a Classic call's mark (``not_yours`` once
+the grant or the mode changed), a turn id the ledger already
 has (one still the guest's is answered as a sync from the start; another
 guest's, or one on a bot or in a chat they can't reach any more, is
 ``not_yours``), text starting with ``/`` (``slash_refused``), the daily cap
@@ -245,15 +247,28 @@ def sync_turn(loop: "GuestLoop", peer: "GuestPeer", turn: guest_ledger.Turn, aft
         loop.lane.send(peer, kind, guest_protocol.message_id(turn.id, body["n"]), body)
 
 
+def _grant_refusal(guest: guest_records.Guest, bot: Optional[str]) -> Optional[str]:
+    """Why a grant the guest holds on ``bot`` can't be used now, or None:
+    ``stale_bot`` when the bot changed since it was shared (the owner shares
+    it again), ``unavailable`` when it can't serve guests at the moment."""
+    if bot in guest.stale_bots:
+        return "stale_bot"
+    if bot in guest.unavailable_bots:
+        return "unavailable"
+    return None
+
+
 def refusal_for(loop: "GuestLoop", guest: guest_records.Guest, turn: guest_ledger.Turn) -> Optional[str]:
     """None when ``turn`` is still the guest's to read or retry: theirs, on
     one of their bots, in a chat they may still see. Otherwise the refusal's
-    code. Reads the ledger's chat row, or for an owner's chat Hermes'
-    metadata for it, and never anything of the turn itself."""
-    if turn.guest_id == guest.id and turn.profile in guest.stale_bots:
-        return "stale_bot"
-    if turn.guest_id == guest.id and turn.profile in guest.unavailable_bots:
-        return "unavailable"
+    code. Their own turn on a bot whose grant can't be used now says so
+    (``_grant_refusal``); a turn still running must also be on the grant it
+    was accepted under (``loop.grant_changed``), so one accepted before a
+    change of mode or bot is ``not_yours`` though the bot is granted again.
+    Reads the ledger's chat row, or for an owner's chat Hermes' metadata for
+    it, and never anything of the turn itself."""
+    if turn.guest_id == guest.id and (code := _grant_refusal(guest, turn.profile)) is not None:
+        return code
     if turn.guest_id != guest.id or turn.profile not in guest.live_bots:
         return "not_yours"
     if turn.state in _LIVE and loop.grant_changed(guest, turn):
@@ -291,10 +306,9 @@ def _classic_marker(guest: guest_records.Guest, device: str, bot: str) -> str:
 def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
     ledger = loop.ledger
     turn_id, chat_id = request["turn"], request["chat"]
-    if request.get("bot") in guest.stale_bots:
-        return refused(request, "stale_bot")
-    if request.get("bot") in guest.unavailable_bots:
-        return refused(request, "unavailable")
+    code = _grant_refusal(guest, request.get("bot"))
+    if code is not None:
+        return refused(request, code)
     if "classic" in request and (request["bot"] not in guest.live_bots or
                                  request["classic"] != _classic_marker(guest, peer.id, request["bot"])):
         return refused(request, "not_yours")
@@ -367,11 +381,7 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
             # Do not create an empty session on a replacement from a previous send.
             current = loop.records.get(guest.id)
             if current is None or not current.still_grants(guest, profile):
-                if current and profile in current.stale_bots:
-                    return refused(request, "stale_bot")
-                if current and profile in current.unavailable_bots:
-                    return refused(request, "unavailable")
-                return refused(request, "not_yours")
+                return refused(request, (current and _grant_refusal(current, profile)) or "not_yours")
             chat_id = guest_turns.create_chat(*endpoint, guest_id=guest.id)
             try:
                 ledger.add_chat(guest_ledger.Chat(chat_id, profile, guest.id, guest.mode, int(loop.clock()),
@@ -425,8 +435,7 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         return None
     if not current.still_grants(guest, profile) or (
             "classic" in request and request["classic"] != _classic_marker(current, peer.id, profile)):
-        code = "stale_bot" if profile in current.stale_bots else (
-            "unavailable" if profile in current.unavailable_bots else "not_yours")
+        code = _grant_refusal(current, profile) or "not_yours"
         _drop_begun(loop, turn, code, forgotten=False)
         return refused(request, code)
     for entry in [*request.get("files", ()), *([request["voice"]] if voice is not None else [])]:

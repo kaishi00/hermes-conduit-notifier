@@ -1561,6 +1561,21 @@ def test_a_receipt_is_not_visible_on_another_grant_or_without_list_jobs():
         "ok": False, "status": 403, "detail": "This tool isn't available to the Watch"}
 
 
+def test_a_renewal_takes_the_jobs_but_not_the_start_receipt(tmp_path, monkeypatch):
+    server, relay = FakeHermes(), RenewingRelay()
+    monkeypatch.setattr(api.watch_tools, "_watch_grants", api.watch_tools._WatchGrants())
+    _, old = open_jobs_grant(tmp_path, server, relay, tools=["start_job", "list_jobs"])
+    rid, start = sealed_call(old, "start_job", {"instructions": "Check the build logs"}, 46)
+    assert sealed_answer(old, start, rid)["status"] == "started"
+    renewed, new = open_jobs_grant(tmp_path, server, relay, tools=["start_job", "list_jobs"],
+                                   carry_jobs_from=old.grant_id)
+    assert renewed["jobs_carried_from"] == old.grant_id and new.jobs is old.jobs
+    lookup_rid, lookup = sealed_call(new, "list_jobs", {"start_rid": rid}, 47)
+    assert sealed_answer(new, lookup, lookup_rid) == {"ok": True, "status": "unknown"}
+    lookup_rid, lookup = sealed_call(old, "list_jobs", {"start_rid": rid}, 48)
+    assert sealed_answer(old, lookup, lookup_rid)["job_id"] == "watch-1"
+
+
 def test_start_receipts_are_in_memory_and_bounded_by_the_grants_max_calls():
     grant = make_jobs()
     grant.max_calls = 2
