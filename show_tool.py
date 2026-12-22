@@ -1149,7 +1149,7 @@ def _handle_cards(args: dict[str, Any], session: str, cards: list[dict[str, Any]
     # Conduit's, and its chat draws the cards from this answer, whichever
     # client has it open (and never a Desktop board).
     woken = turn_surface.woken(session)
-    source = _turn_source() if cards and not woken else None
+    source = _source_of(session) if cards and not woken else None
     if source == "desktop" and _desktop_app():
         # Hermes Desktop (not the web dashboard, which turn_source counts as
         # "desktop" too) draws a board through the plugin's Desktop half,
@@ -1387,6 +1387,18 @@ def _desktop_app() -> bool:
         return reply_sources.is_desktop_app(reply_sources.current_transport())
     except Exception:  # noqa: BLE001 — unknown: the board goes as Markdown
         return False
+
+
+def _source_of(session: str) -> str | None:
+    """Where the turn came from. Conduit's own report outranks the platform
+    on the gateway's authority, which can label its chat cli (the same
+    answer __init__._turn_source gives the board rule)."""
+    try:
+        if reply_sources.current_transport() is None and turn_surface.sent_from_conduit_on_authority(session):
+            return "conduit"
+    except Exception:  # noqa: BLE001 — _turn_source answers a failed lookup
+        logger.debug("conduit_push: the turn's connection is unreadable", exc_info=True)
+    return _turn_source()
 
 
 def _turn_source() -> str | None:

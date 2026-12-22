@@ -2249,6 +2249,17 @@ def test_a_question_at_a_screen_rings_before_hermes_gives_up_on_it(home, fake, c
 
 
 
+def test_a_cli_labelled_turn_conduit_reported_isnt_at_a_terminal(home, monkeypatch):
+    # The gateway's authority labels a chat made without a source cli.
+    _from(monkeypatch, "cli", None)
+    monkeypatch.setattr(calls.chat_on_screen, "on_screen", lambda home, session: False)
+    assert calls._at_screen(home, ["st-1"]) is True
+    monkeypatch.setitem(calls.turn_surface._authority_turns, "st-1", True)
+    assert calls._at_screen(home, ["st-1"]) is False
+    monkeypatch.setattr(calls.chat_on_screen, "on_screen", lambda home, session: True)
+    assert calls._at_screen(home, ["st-1"]) is True, "Conduit has it on screen"
+
+
 def test_the_plugins_own_work_update_isnt_at_a_screen_because_desktop_has_it_open(home, monkeypatch):
     # .52, 2026-11-09: Hermes binds a work update to whichever client has the
     # Bot Chat open, though none sent it.

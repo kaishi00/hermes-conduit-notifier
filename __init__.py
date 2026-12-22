@@ -1800,8 +1800,9 @@ def _continues_compaction(child: dict, parent: dict) -> bool:
 
 def _turn_source(platform: Any, session_id: str = "") -> str | None:
     """Where this turn's message was sent (reply_sources.turn_source), with
-    two of the plugin's own answers first: its own work update was sent by
-    no client (None), and a chat open on Conduit and another client counts
+    the plugin's own answers first: its own work update was sent by no
+    client (None), a turn Conduit reported sending on the gateway's
+    authority is Conduit's, and a chat open on Conduit and another client counts
     as Conduit's while a Conduit has it on screen, since that Conduit is
     where the user is (Eric, 2026-11-09: Desktop open beside the phone kept
     the board rule and cards from the phone)."""
@@ -1809,9 +1810,11 @@ def _turn_source(platform: Any, session_id: str = "") -> str | None:
         return None
     transport = reply_sources.current_transport()
     source = reply_sources.turn_source(platform, transport)
-    if source is None and transport is None and turn_surface.sent_from_conduit_on_authority(session_id):
+    if transport is None and turn_surface.sent_from_conduit_on_authority(session_id):
         # The gateway's session authority binds no client to a turn; the
         # report Conduit sent ahead of it is what says it came from Conduit.
+        # It outranks the platform's name: a local chat made without a source
+        # is labelled cli, which turn_source reads as the terminal.
         return "conduit"
     if source is None and transport is None:
         # Any other client typing into a chat the authority runs says which
