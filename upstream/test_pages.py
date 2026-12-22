@@ -1,10 +1,11 @@
 """Live Pages across profiles on a real Hermes dashboard (notifier#1858).
 
 Verifies that the plugin's /pages routes (list, meta, versioned HTML with
-Content-Type and X-Conduit-Page-Version headers, and per-page data) stay
-isolated per profile both in-process (launch profile and ?conduit_profile=)
-and through Hermes PLG-3's secondary plugin host (?profile=second), and that a
-profile that hasn't enabled the plugin is refused.
+Content-Type, X-Conduit-Page-Version, and sandbox CSP headers, and per-page
+data) stay isolated per profile both in-process (launch profile and
+?conduit_profile=) and through Hermes PLG-3's secondary plugin host
+(?profile=second), and that a profile that hasn't enabled the plugin is
+refused.
 """
 
 from __future__ import annotations
@@ -13,7 +14,9 @@ import contextlib
 import importlib.util
 import urllib.error
 import urllib.request
-from typing import Dict, Tuple
+from typing import Any, Dict, Tuple
+
+import pytest
 
 from conftest import ROOT, TOKEN
 from test_profile_routing import _hermes_gates_profile_consent
@@ -39,6 +42,16 @@ def _raw_get(dashboard, path: str, **query: str) -> Tuple[int, Dict[str, str], b
             return exc.code, headers, exc.read()
 
 
+def _assert_html_headers(headers: Dict[str, str], version: int, context: Any) -> None:
+    assert headers.get("content-type", "").lower() == "text/html; charset=utf-8", (context, headers)
+    assert headers.get("x-conduit-page-version") == str(version), (context, headers)
+    assert headers.get("cache-control") == "no-store", (context, headers)
+    assert headers.get("x-content-type-options", "").lower() == "nosniff", (context, headers)
+    csp = headers.get("content-security-policy", "")
+    assert csp.startswith("sandbox allow-scripts"), (context, headers)
+    assert "allow-same-origin" not in csp.lower(), (context, headers)
+
+
 def test_live_pages_follow_profile_and_preserve_html_headers(dashboard):
     launch_store = _PAGE_STORE.PageStore(dashboard.home)
     second_store = _PAGE_STORE.PageStore(dashboard.home / "profiles" / "second")
@@ -61,10 +74,7 @@ def test_live_pages_follow_profile_and_preserve_html_headers(dashboard):
 
             status, headers, raw = _raw_get(dashboard, f"pages/{launch_id}/html", **query)
             assert status == 200 and raw.decode("utf-8") == launch_html, (query, status, raw)
-            assert headers.get("content-type", "").lower().startswith("text/html"), headers
-            assert headers.get("x-conduit-page-version") == "1", headers
-            assert headers.get("cache-control") == "no-store", headers
-            assert headers.get("content-security-policy", "").startswith("sandbox allow-scripts"), headers
+            _assert_html_headers(headers, 1, query)
 
             status, _ = dashboard.get(f"pages/{second_id}", **query)
             assert status == 404, (query, status)
@@ -85,14 +95,11 @@ def test_live_pages_follow_profile_and_preserve_html_headers(dashboard):
 
             status, headers, raw = _raw_get(dashboard, f"pages/{second_id}/html", **scope)
             assert status == 200 and raw.decode("utf-8") == second_v2, (scope, status, raw)
-            assert headers.get("content-type", "").lower().startswith("text/html"), (scope, headers)
-            assert headers.get("x-conduit-page-version") == "2", (scope, headers)
-            assert headers.get("cache-control") == "no-store", (scope, headers)
-            assert headers.get("content-security-policy", "").startswith("sandbox allow-scripts"), (scope, headers)
+            _assert_html_headers(headers, 2, scope)
 
             status, headers, raw = _raw_get(dashboard, f"pages/{second_id}/html", v="1", **scope)
             assert status == 200 and raw.decode("utf-8") == second_v1, (scope, status, raw)
-            assert headers.get("x-conduit-page-version") == "1", (scope, headers)
+            _assert_html_headers(headers, 1, scope)
 
             # Isolation: launch's page is not visible on second.
             status, _ = dashboard.get(f"pages/{launch_id}", **scope)
@@ -105,16 +112,24 @@ def test_live_pages_follow_profile_and_preserve_html_headers(dashboard):
             assert second_store.data(second_id).get(key) == param
             status, removed = dashboard.request("DELETE", f"pages/{second_id}/data/{key}", **scope)
             assert status == 200 and removed.get("removed") is True, (scope, removed)
-
-        # Profile consent: a profile that hasn't enabled the plugin is refused.
-        if _hermes_gates_profile_consent(dashboard):
-            for param in ("profile", "conduit_profile"):
-                status, body = dashboard.get("pages", **{param: "disabled"})
-                assert status in (401, 403, 404), (param, status, body)
-                status, body = dashboard.get(f"pages/{launch_id}/html", **{param: "disabled"})
-                assert status in (401, 403, 404), (param, status, body)
     finally:
         with contextlib.suppress(Exception):
             launch_store.delete(launch_id)
         with contextlib.suppress(Exception):
             second_store.delete(second_id)
+
+
+def test_live_pages_respect_profile_consent(dashboard):
+    if not _hermes_gates_profile_consent(dashboard):
+        pytest.skip("this Hermes has no per-profile plugin consent")
+    launch_store = _PAGE_STORE.PageStore(dashboard.home)
+    launch_id = launch_store.publish("Consent Check", "<!DOCTYPE html><html><body>hi</body></html>")["id"]
+    try:
+        for param in ("profile", "conduit_profile"):
+            status, body = dashboard.get("pages", **{param: "disabled"})
+            assert status in (401, 403, 404), (param, status, body)
+            status, body = dashboard.get(f"pages/{launch_id}/html", **{param: "disabled"})
+            assert status in (401, 403, 404), (param, status, body)
+    finally:
+        with contextlib.suppress(Exception):
+            launch_store.delete(launch_id)
