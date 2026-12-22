@@ -108,6 +108,29 @@ def test_an_untitled_session_keeps_the_relay_copy(sent):
     assert "title" not in sent[0]
 
 
+def test_an_untitled_session_is_not_searched_for_by_gateway_key(tmp_path, monkeypatch):
+    # The key lookup is a session listing, which runs inside pre_llm_call and
+    # pre_tool_call. A session id is never a gateway key, so it can't match.
+    listed = []
+
+    class DB(FakeSessionDB):
+        def get_session(self, session_id):
+            return {"id": session_id} if session_id == "untitled" else None
+
+        def list_sessions_rich(self, **kwargs):
+            listed.append(kwargs.get("session_key"))
+            return super().list_sessions_rich(**kwargs)
+
+    state = types.ModuleType("hermes_state")
+    state.SessionDB = DB
+    monkeypatch.setitem(sys.modules, "hermes_state", state)
+
+    assert titles.read_or_raise(tmp_path, "untitled") == ""
+    assert listed == []
+    assert titles.read_or_raise(tmp_path, "agent:main:telegram:group:-100:7") == "Infra"
+    assert set(listed) == {"agent:main:telegram:group:-100:7"}  # retried on an older Hermes
+
+
 def test_a_clarify_question_is_titled_on_the_middleware_path(sent, monkeypatch):
     queued = []
     monkeypatch.setattr(loop.client, "load_state", lambda: {"credential": "x"})

@@ -213,7 +213,11 @@ def read_or_raise(home: Any, key: str) -> str:
         value = getter(key) if getter else None
         if not value and hasattr(db, "list_sessions_rich"):
             # Approval hooks carry the gateway session key, not the session id.
-            value = hermes_store.latest_row_of_key(db, key).get("title")
+            # An untitled session's id is not a key, and the key lookup is a
+            # listing: too slow to run for nothing before every tool call.
+            by_id = getattr(db, "get_session", None)
+            if not (by_id and by_id(key)):
+                value = hermes_store.latest_row_of_key(db, key).get("title")
         return value.strip() if isinstance(value, str) else ""
     finally:
         try:
