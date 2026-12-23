@@ -15,6 +15,15 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.329.9 (2026-12-23)
+
+### Fixes
+
+- Pulse no longer takes a day for said in Chinese or Japanese when only its
+  characters were, scattered over other words, and it keeps a date whose
+  numbers are written in characters (下午四点) when it was said a few messages
+  earlier.
+
 ## 0.329.8 (2026-12-23)
 
 ### Fixes
