@@ -4630,6 +4630,11 @@ the schema's `board` section.
   `<Series name values />` inside it for several lines, and `<Table columns
   rows />`. A Conduit without `card-charts` in its exchange gets such an
   element as text, and a chart card of a newer kind as its nearest one.
+- **Taking a card out.** `POST /boards/export` (`card`: the one on screen,
+  with what the user set on it) answers with its `title`, its `markdown` and
+  its `tables`, each table or chart as `{title, csv}` (`card_export.py`,
+  `card-export`). Text a spreadsheet would run as a formula stays text.
+  Nothing is kept. Conduit makes the picture itself.
 - **Recipes.** The `conduit_push:drawing-boards` skill holds the plans for a
   trip, a comparison, a dashboard from the user's data and a tracker. On a
   turn from a Conduit that draws boards, Hermes gets a short rule on when to

@@ -220,6 +220,39 @@ async def post_reply_cards(request: Request, response: Response, profile: Option
         raise core._unexpected("ui-cards", exc, feature="Cards in a reply")
 
 
+# --- A card taken out of Conduit --------------------------------------------------
+#
+# Copying a card's text and saving its tables: Conduit sends the card as it's
+# drawn, with what the user set on it, and nothing is kept (card_export).
+
+# A card full of tables is about 2.5 MB.
+EXPORT_MAX_BODY_BYTES = 4 * 1024 * 1024
+_export_limiter = core._MintLimiter(60, 60.0, message="Too many exports; try again shortly")
+
+
+def export_card(body: Any) -> Dict[str, Any]:
+    exported = core._plugin_package_module("card_export").export(body.get("card") if isinstance(body, dict) else None)
+    if exported is None:
+        raise core.TokenError(400, "Expected a JSON object with a card")
+    return exported
+
+
+@router.post("/boards/export")
+async def post_board_export(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    profile = await core._conduit_route_profile_no_store(request, profile)
+    body = await core._read_json_body(request, EXPORT_MAX_BODY_BYTES)
+    try:
+        return await core._run_scoped(profile, core._limited(_export_limiter, profile, lambda: export_card(body)))
+    except core.TokenError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc), headers=NO_STORE)
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **NO_STORE}
+        raise
+    except Exception as exc:
+        raise core._unexpected("card-export", exc, feature="Cards")
+
+
 # --- Taps on a card's buttons ---------------------------------------------------
 #
 # A card's tap button (conduit_show, issue 1946): Conduit posts the tap here,
