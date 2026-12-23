@@ -245,6 +245,10 @@ BOARD_RULE = ("[Conduit draws boards, but most answers read best as plain text: 
               "deferred), with next for the obvious follow-ups, and keep your reply to the gist. Draw a second "
               "board in a reply only when it shows something the first doesn't. When the user has said how they want cards used, do as they say. Never draw data "
               "as an HTML ::preview page.]")
+# What every version of the rule says (standing_notes): Conduit's and Hermes
+# Desktop's, the default and Proactive boards. One slot for them all, so a chat
+# whose newest copy is another version hears the rule it now has.
+BOARD_RULE_SLOT = " draws boards"
 TEMPLATES_RULE = "[Your saved card templates (conduit_show type template): {names}.]"
 # A profile's display.conduit_proactive_boards, switched on in Conduit's
 # Settings > Chat: when it's true the rule beside a turn draws boards
@@ -294,13 +298,6 @@ def proactive_boards_enabled() -> bool:
         logger.debug("conduit_push: couldn't read the proactive boards setting", exc_info=True)
         return False
     return isinstance(display, dict) and display.get(PROACTIVE_BOARDS_SETTING) is True
-
-
-def board_slot(rule: str | None) -> str | None:
-    """What every version of this rule opens with (standing_notes): the default and the
-    Proactive boards rule share it, so switching the setting tells a chat the rule it now has."""
-    return next((slot for slot in ("[Conduit draws boards", "[Hermes Desktop draws boards")
-                 if rule and rule.startswith(slot)), None)
 
 
 def board_rule(turn_source: str | None, desktop_half: Callable[[], bool] = lambda: False) -> str | None:

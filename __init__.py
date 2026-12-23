@@ -2995,8 +2995,7 @@ def _board_rule(platform: Any, session_id: str = "") -> str | None:
 
 
 def _untold_board_rule(platform: Any, session_id: str, told: standing_notes.Told) -> str | None:
-    rule = _board_rule(platform, session_id)
-    return standing_notes.unless_told(rule, told, slot=show_tool.board_slot(rule))
+    return standing_notes.unless_told(_board_rule(platform, session_id), told, slot=show_tool.BOARD_RULE_SLOT)
 
 
 def _told(history: Any) -> standing_notes.Told:

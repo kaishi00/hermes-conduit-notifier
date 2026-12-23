@@ -178,16 +178,16 @@ def test_browser_page_line_through_the_hook(progress_gateway, client):
 
 def test_switching_proactive_boards_off_again_tells_the_default_rule_again():
     show = plugin.show_tool
+    slot = show.BOARD_RULE_SLOT
+    # The last pair: switched on from Hermes Desktop, then off and back in Conduit.
     for default, proactive in ((show.BOARD_RULE, show.PROACTIVE_BOARD_RULE),
                                (show.REPLY_HTML_BOARD_RULE, show.REPLY_HTML_PROACTIVE_BOARD_RULE),
-                               (show.DESKTOP_BOARD_RULE, show.DESKTOP_PROACTIVE_BOARD_RULE)):
-        slot = show.board_slot(default)
-        assert slot and show.board_slot(proactive) == slot
+                               (show.DESKTOP_BOARD_RULE, show.DESKTOP_PROACTIVE_BOARD_RULE),
+                               (show.BOARD_RULE, show.DESKTOP_PROACTIVE_BOARD_RULE)):
         # Newest first: the default rule, then the setting switched on.
         told = standing.told_by(["again\n\n" + proactive, "hi\n\n" + default])
         assert standing.unless_told(proactive, told, slot=slot) is None
         assert standing.unless_told(default, told, slot=slot) == default
-    assert show.board_slot(None) is None
 
 
 def test_the_hook_tells_the_default_rule_after_proactive_boards_goes_off(monkeypatch):
