@@ -168,6 +168,15 @@ def test_a_series_left_out_leaves_the_others_following_the_state(kind, labels, e
     assert [each["values"] for each in _elements(answer["card"])[0]["chart"]["series"]] == drawn
 
 
+def test_series_from_the_code_past_what_a_kind_draws_go():
+    card = card_markup.compile_card(
+        '<Card title="A"><Script>function derive() { return { balance: [5, 6] } }</Script><Chart kind="donut" labels={["a", "b"]} '
+        'series={[{name: "Left", values: balance}, {name: "Paid", values: [1, 2]}]} /></Card>', True)
+    answer = _drawn(card)
+    assert not answer.get("errors")
+    assert _elements(answer["card"])[0]["chart"]["series"] == [{"name": "Left", "values": [5, 6]}]
+
+
 @pytest.mark.parametrize("bind, why", [
     ({"to": "values", "expr": "[1, 2, 3]"}, "one value for each label"),
     ({"to": "values", "expr": "['a', 'b']"}, "must be numbers"),

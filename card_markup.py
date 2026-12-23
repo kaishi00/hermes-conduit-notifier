@@ -926,7 +926,10 @@ class _Compiler:
         if isinstance(labels, Expr):
             out["bind"] = [{"to": "labels", "expr": labels.source}]
         if whole is not None:
-            out.setdefault("bind", []).append({"to": "values", "expr": whole.source})
+            # One list for each series drawn: a donut takes the first.
+            most = card_schema.max_series(kind)
+            expr = whole.source if len(lines) <= most else f"({whole.source}).slice(0, {most})"
+            out.setdefault("bind", []).append({"to": "values", "expr": expr})
         elif any(isinstance(values, Expr) for _, values in lines):
             each = [values.source if isinstance(values, Expr) else json.dumps(values) for _, values in lines]
             out.setdefault("bind", []).append({"to": "values", "expr": each[0] if len(each) == 1 else f"[{', '.join(each)}]"})
