@@ -258,6 +258,21 @@ flour: `${125 * s.servings} g`, water: `${80 * s.servings} ml` }; }`; a
 bound to `flour` and `water`; an action Send bound to `` `Scale the method
 for ${servings}` ``. Never compute in your reply what the card computes.
 
+### Written in your reply
+
+When the drawing rule beside a turn says Conduit draws `ui` blocks, write a
+composed card straight into a typed reply instead of calling `conduit_show`:
+a ```` ```ui ```` block with one `<Card title live>`, drawn as you write it.
+It is the same card with the same limits, written as tags: `<State>` for
+`state`, `<Script>` for `code`, a tag per element, `Column`, `Row`, `Grid`
+and `Tabs` for sections (more than six elements go on by themselves). A
+value in braces that isn't a literal is the `bind`, and `start` is its
+starting value. Put it where the card goes, with the gist in a sentence
+around it. Say nothing of the block itself. If the next turn tells you part
+of it wasn't drawn, fix that when you write the card again. Use
+`conduit_show` for the ready-made card types, on a voice call, in a group
+room, and for saved templates.
+
 ### Saving it as a template
 
 When the user will want the same kind of card again, save it once with

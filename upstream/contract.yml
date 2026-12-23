@@ -1324,6 +1324,7 @@ routes:
   - GET /boards/rooms
   - DELETE /boards/taps
   - POST /boards/taps
+  - POST /boards/ui
   - POST /browser/closed
   - GET /calls
   - PUT /calls

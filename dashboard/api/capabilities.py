@@ -547,6 +547,9 @@ ROUTE_CAPABILITIES = (
     # user stops changing it, for every Conduit, and heard by Hermes at the
     # chat's next turn (Cards Hermes shows).
     "card-state",
+    # POST /boards/ui: the cards a reply's ``ui`` blocks write, compiled as
+    # the reply streams (Cards Hermes shows).
+    "ui-cards",
     # GET /boards/rooms: the boards agents showed in a room this host runs,
     # which Conduit draws under their messages (Cards Hermes shows).
     "room-boards",

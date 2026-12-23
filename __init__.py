@@ -2849,6 +2849,8 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         ("checklist", None if child else (lambda: _checklist_note(session_id))),
         # Interactive cards the user changed in Conduit since (card_state_store), once.
         ("card_state", None if child else (lambda: _card_state_note(session_id))),
+        # What wasn't drawn of the card the last reply wrote (card_markup), once.
+        ("ui_card", None if child else (lambda: _ui_card_note(kwargs.get("conversation_history")))),
         # A card's tap button the user tapped, with their message about it (card_actions), once.
         ("tap", None if child else (lambda: _tap_note(session_id, kwargs.get("user_message")))),
         # "@pulse" typed in this message: its turn adds it to Pulse, or the plugin does (pulse_tag).
@@ -2968,6 +2970,16 @@ def _card_state_note(session_id: str) -> str | None:
         return card_state_store.CardStateStore(get_hermes_home()).note(session_id)
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         logger.debug("conduit_push: card state note failed", exc_info=True)
+        return None
+
+
+def _ui_card_note(history: Any) -> str | None:
+    try:
+        from . import card_markup
+
+        return card_markup.problems_note(history)
+    except Exception:  # noqa: BLE001 — a hook must never break the turn
+        logger.debug("conduit_push: reply card note failed", exc_info=True)
         return None
 
 

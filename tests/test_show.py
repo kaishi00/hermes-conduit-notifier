@@ -978,6 +978,13 @@ def test_a_conduit_that_draws_reply_html_hears_it_may_but_only_where_no_card_fit
         "Hermes Desktop doesn't draw it"
 
 
+def test_a_conduit_that_draws_ui_blocks_hears_how_to_write_one(tool_home):
+    _exchange(PresentStore(tool_home), features=BOARD_FEATURES + (tool.card_markup.FEATURE,))
+    assert tool.board_rule("conduit") == f"{tool.BOARD_RULE}\n{tool.UI_RULE}"
+    # One block of its own, so it is told once (standing_notes splits at blank lines).
+    assert "\n\n" not in tool.UI_RULE
+
+
 def _load_display(monkeypatch, display, seen=None):
     hermes_cli = types.ModuleType("hermes_cli")
     hermes_cli.__path__ = []
