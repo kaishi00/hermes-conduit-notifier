@@ -254,11 +254,11 @@ _THE_FIFTH = re.compile(rf"\bthe {_DAY_NUMBER}\b(?!:|\s*(?:[ap]\.?m\b|o'clock))"
 # The day of the month a line gives, its number captured: "5 dec", "dec 5", "on the 5th", "29.12", "3/4" (either way
 # round). Not a price, a score, a version or a rank ("9.50", "2-0", "1.2.3", "the 1st").
 _DAY_OF_MONTH = re.compile(
-    rf"\b({_DAY_NUMBER})(?:st|nd|rd|th)?\.?\s+(?:of\s+)?{_MONTH.pattern}|{_MONTH.pattern}\s+(?:the\s+)?({_DAY_NUMBER})(?:st|nd|rd|th)?\b(?!:)"
-    rf"|\b(?:on|by|for|from|until|till)\s+the\s+({_DAY_NUMBER})(?:st|nd|rd|th)\b"
+    rf"\b({_DAY_NUMBER})(?:st|nd|rd|th)?\.?\s+(?:of\s+)?{_MONTH.pattern}|{_MONTH.pattern}\.?\s+(?:the\s+)?({_DAY_NUMBER})(?:st|nd|rd|th)?\b(?!:)"
+    rf"|\b(?:on|by|for|from|until|till)\s+the\s+({_DAY_NUMBER})(?:st|nd|rd|th)?\b(?!:|\s*(?:[ap]\.?m\b|o'clock))"
     rf"|(?<![\d.])({_DAY_NUMBER})\.\s?(?:0?[1-9]|1[0-2])\b(?!\.?\d)|(?<![\d/])({_DAY_NUMBER})/({_DAY_NUMBER})\b(?!/?\d)")
-# "3 may be enough", never "5 May" or "may 5".
-_MODAL_MAY = re.compile(r"\bmay\b(?!\s+(?:the\s+)?\d)")
+# "3 may be enough", never "5 May", "may 5" or a "5 may" that ends its phrase.
+_MODAL_MAY = re.compile(r"\b(?:may|MAY)\b(?!\s+(?:the\s+)?\d|\s*(?:$|[.,;:!?)]))")
 _CLOCK = re.compile(r"\b\d{1,2}(?::\d{2}\s*(?:[ap]\.?m\b\.?)?|\s*[ap]\.?m\b\.?)|\b(?:noon|midnight)\b|\d{1,2}\s*[点點時时]")
 _DUE = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?")
 _YEARLY = re.compile(r"(?:(\d{4})-)?(\d{2})-(\d{2})")
@@ -719,8 +719,10 @@ def _on_named_day(when: datetime, said: str) -> bool:
     return not named or _weekday(when) in named
 
 
-def _said_near(words: Any, chunk: Sequence[Any], row: Any, when: Optional[datetime] = None) -> bool:
-    """Whether the words that gave a date (``when``, for a due date) were said
+def _said_near(words: Any, chunk: Sequence[Any], row: Any, when: Optional[datetime] = None,
+               day: Optional[int] = None) -> bool:
+    """Whether the words that gave a date (``when`` for a due date, its ``day``
+    of the month for a yearly one) were said
     for ``row``'s item: each part on its row or the row either side
     ("Friday?" "Yes"), a time never from a sentence before the day's ("The
     plumber comes at 5. Tomorrow the dentist." isn't tomorrow at 5), nor
@@ -760,14 +762,17 @@ def _said_near(words: Any, chunk: Sequence[Any], row: Any, when: Optional[dateti
         return len(said) + len(re.findall(_CJK, said)) >= FAR_DATE_CHARS and (
             any(char.isdigit() for char in said) or _CJK_NUMBER.search(said) is not None)
 
+    own_date = _norm(_MODAL_MAY.sub(" ", _text(row["content"])))
+    days = {int(number) for found in _DAY_OF_MONTH.findall(own_date) for number in found if number}
+    day = when.day if when is not None else day
+    another_day = bool(days) and day is not None and day not in days
     places = said_in(near, word_for_word=False)
     if all(places):
+        # "5 Dec" said before a line that says "6 Dec" is another thing's; said after it, a correction.
+        if another_day and all(there[0] < at for found in places for there in found):
+            return False
         return in_order(places)
-    if when is not None and not _on_named_day(when, own):
-        return False
-    own = _norm(_MODAL_MAY.sub(" ", _text(row["content"])))
-    days = {int(number) for day in _DAY_OF_MONTH.findall(own) for number in day if number}
-    if (when is not None and days and when.day not in days) or not (days or dated(_CLOCK.sub(" ", own))):
+    if another_day or not (days or dated(_CLOCK.sub(" ", own_date))) or (when is not None and not _on_named_day(when, own)):
         return False
     if in_order([found or (far if numbered(part) else []) for part, found, far in zip(parts, places, said_in(users))]):
         return True
@@ -905,7 +910,7 @@ def _yearly(value: Any, occasion: Any, words: Any, chunk: Sequence[Any], row: An
     for a due date. A year before MIN_YEAR or after the one it was said
     in is left out, and so is one that makes 29 February no real date."""
     found = _YEARLY.fullmatch(value.strip()) if isinstance(value, str) else None
-    if found is None or not _said_near(words, chunk, row):
+    if found is None or not _said_near(words, chunk, row, day=int(found[3])):
         return "", ""
     year, month, day = (int(found[1]) if found[1] else None), int(found[2]), int(found[3])
     if not _real(2000, month, day):  # a leap year: 29 February is a real date
